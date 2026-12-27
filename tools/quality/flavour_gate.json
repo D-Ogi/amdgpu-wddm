@@ -1159,6 +1159,17 @@
    }
   },
   {
+   "name": "BC250_PIPELINE_SYNC_GFX10",
+   "where": "mesa-wddm src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.c (triplet, system and hosted lines)",
+   "does": "lab-only diagnostic override for per-queue inter-submit WAIT_REG_MEM pipeline sync on GFX10",
+   "lab": {
+    "every": [
+     "amdgpu_wddm_radv.dll",
+     "vulkan_radeon.dll"
+    ]
+   }
+  },
+  {
    "name": "BC250_BVH_BUILD",
    "where": "mesa-wddm src/vulkan/runtime/vk_acceleration_structure.c (one Mesa line, 701f7696 and later)",
    "does": "BD-102 diagnostic: another acceleration structure builder",
