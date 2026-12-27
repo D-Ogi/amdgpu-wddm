@@ -22,6 +22,7 @@
 #define STATUS_IO_TIMEOUT -5
 #define STATUS_DEVICE_DATA_ERROR -6
 #define FAULT -7
+#define STATUS_ACCESS_DENIED -8
 #define TRUE 1
 #define FALSE 0
 #define InterlockedIncrement(x) (++*(x))
@@ -57,6 +58,7 @@ typedef struct {
     BOOLEAN Initialized, Admitted, Unwound, MonitorPoweredOff, BacklightReadbackStale;
     unsigned BacklightLock;
     ULONG GopBlPwmPeriodCntl, GopBlPwmCntl2, GopBlPwmCntl;
+    ULONG DmuSeg2Dw;
 } PHOENIX_DCN314_STATE;
 static PHOENIX_DCN314_STATE display;
 static PHOENIX_KMD_STATE testKmd;
@@ -64,6 +66,7 @@ static BC250_DEVICE dev;
 /* DMU segment 1 and 2 offsets here are dword indices below 0x3000. */
 #define NREG 0x3000u
 static ULONG registers[NREG], reads[NREG], attempts[NREG], first[NREG], last[NREG];
+static ULONG readCount, lastRead;
 /* Faults apply to one numbered access. A dropped write reports success,
  * but the next read returns the old value. */
 static ULONG failRead, failWrite, readNumber, writeNumber, dropWrite, nthDrop, corruptRead, nthCorrupt,
@@ -178,6 +181,8 @@ static NTSTATUS PhxDcnReadSeg2(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN
         abort();
     }
     if (scanMock.phase) return scan_read(2u, offset, out);
+    ++readCount;
+    lastRead = offset;
     ++reads[offset];
     if (offset == failRead && readNumber == reads[offset]) {
         return FAULT;
@@ -283,13 +288,19 @@ static void ExReleaseFastMutex(unsigned *lock)
 #define PASSIVE_LEVEL 0
 #define KeGetCurrentIrql() scanMock.irql
 
-static NTSTATUS PhxDcnReadPipeU32(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN314_STATE *dcn,
-                                 ULONG pipe, ULONG offset, uint32_t *out)
+/* Production pipe and OTG readers use a nonzero segment base. Mirror the
+ * sole simulated DMU segment after the first NREG words of the mock BAR. */
+static ULONG PhxDcnBar5Dwords(const PHOENIX_KMD_STATE *state)
 {
-    if (pipe != 0u) {
-        abort();
-    }
-    return PhxDcnReadSeg2U32(state, dcn, offset, out);
+    if (state != &testKmd) abort();
+    return 2u * NREG;
+}
+
+static NTSTATUS PhxDcnReadRaw32(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN314_STATE *dcn,
+                               ULONG offset, ULONG *out)
+{
+    if (offset < NREG || offset >= 2u * NREG) abort();
+    return PhxDcnReadSeg2(state, dcn, offset - NREG, out);
 }
 
 #include "phoenix_dcn314_handover_actual.inc"
@@ -319,6 +330,8 @@ static void reset(void)
     memset(last, 0, sizeof(last));
     memset(&dev, 0, sizeof(dev));
     memset(&display, 0, sizeof(display));
+    display.DmuSeg2Dw = NREG;
+    readCount = lastRead = 0u;
     memset(&plan, 0, sizeof(plan));
     memset(&req, 0, sizeof(req));
     memset(&snap, 0, sizeof(snap));
@@ -902,8 +915,139 @@ static void handover(void)
           "native control read failure skips address");
 }
 
+/* The initial capture precedes changes to the inherited plane. Four OTG
+ * controls, eleven timing words and saved keepout must all be readable.
+ * Check the position of each required read, including the five optional
+ * samples before keepout, to catch a skipped read or a late failure. */
+static const struct {
+    ULONG offset;
+    unsigned order;
+} initialRequired[] = {
+    {DCN(OTG0_CONTROL), 20u},
+    {DCN(OTG0_CONTROL) + DCN(OTG_STRIDE), 40u},
+    {DCN(OTG0_CONTROL) + 2u * DCN(OTG_STRIDE), 60u},
+    {DCN(OTG0_CONTROL) + 3u * DCN(OTG_STRIDE), 80u},
+    {DCN(OTG0_H_TOTAL), 81u},
+    {DCN(OTG0_H_BLANK_START_END), 82u},
+    {DCN(OTG0_H_SYNC_A), 83u},
+    {DCN(OTG0_H_SYNC_A_CNTL), 84u},
+    {DCN(OTG0_V_TOTAL), 85u},
+    {DCN(OTG0_V_TOTAL_MIN), 86u},
+    {DCN(OTG0_V_TOTAL_MAX), 87u},
+    {DCN(OTG0_V_TOTAL_CONTROL), 88u},
+    {DCN(OTG0_V_BLANK_START_END), 89u},
+    {DCN(OTG0_V_SYNC_A), 90u},
+    {DCN(OTG0_V_SYNC_A_CNTL), 91u},
+    {DCN(OTG0_VUPDATE_KEEPOUT), 97u}
+};
+static const ULONG initialOptional[] = {
+    DCN(OTG0_STATUS_POSITION), DCN(OTG0_STATUS_FRAME_COUNT), DCN(OTG0_DOUBLE_BUFFER_CONTROL),
+    DCN(OTG0_GLOBAL_SYNC_STATUS), DCN(OTG0_MASTER_UPDATE_LOCK)
+};
+
+static void initial_reset(void)
+{
+    reset();
+    /* 1600 x 2560 inherited timing. Both polarity fields and the disabled
+     * variable total limits really can be zero. */
+    VALUE(OTG0_CONTROL) = 0x00011301u;
+    VALUE(OTG0_H_TOTAL) = 1819u;
+    VALUE(OTG0_H_BLANK_START_END) = (160u << 16) | 1760u;
+    VALUE(OTG0_H_SYNC_A) = 30u << 16;
+    VALUE(OTG0_V_TOTAL) = 2689u;
+    VALUE(OTG0_V_BLANK_START_END) = (100u << 16) | 2660u;
+    VALUE(OTG0_V_SYNC_A) = 4u << 16;
+}
+
+static void initial_success(unsigned h, unsigned v)
+{
+    BC250_PHX_DCN314_PREFLIGHT_IN input = {0};
+    PHX_DCN_INITIAL_OTG otg = {0};
+    BC250_PHX_DCN314_OTG_TIMING timing = {0};
+    unsigned i;
+    NTSTATUS status;
+
+    status = PhxDcnReadInitialDisplay(&testKmd, &display, &input, &otg);
+    check(status == STATUS_SUCCESS && writes == 0u && stalls == 0u, "initial capture reads only");
+    check(readCount == 97u && lastRead == DCN(OTG0_VUPDATE_KEEPOUT), "complete initial capture");
+    for (i = 0u; i < sizeof(initialRequired) / sizeof(initialRequired[0]); ++i) {
+        check(reads[initialRequired[i].offset] == 1u, "one read per required word");
+    }
+    for (i = 0u; i < DCN(OTG_COUNT); ++i) {
+        check(input.Pipes[i].OtgControl == registers[initialRequired[i].offset], "initial OTG routing");
+    }
+    check(otg.Regs.OtgControl == VALUE(OTG0_CONTROL), "initial timing uses pipe zero");
+    check(Bc250PhxDcn314DecodeOtgTiming(&otg.Regs, &timing), "decode initial timing");
+    check(timing.HActive == 1600u && timing.VActive == 2560u &&
+          timing.HTotal == 1820u && timing.VTotal == 2690u, "initial geometry");
+    check(timing.HSyncPos == h && timing.VSyncPos == v &&
+          timing.HSyncWidth == 30u && timing.VSyncWidth == 4u, "initial sync");
+    check(otg.VTotalMin == VALUE(OTG0_V_TOTAL_MIN) && otg.VTotalMax == VALUE(OTG0_V_TOTAL_MAX) &&
+          otg.VTotalControl == VALUE(OTG0_V_TOTAL_CONTROL) &&
+          otg.Keepout == VALUE(OTG0_VUPDATE_KEEPOUT), "initial restore inputs");
+}
+
+static void initial_display(void)
+{
+    unsigned i, fault;
+    BC250_PHX_DCN314_PREFLIGHT_IN input;
+    PHX_DCN_INITIAL_OTG otg;
+    NTSTATUS status;
+
+    initial_reset();
+    initial_success(1u, 1u);
+    initial_reset();
+    VALUE(OTG0_H_SYNC_A_CNTL) = DCN(OTG_H_SYNC_A_POL_MASK);
+    VALUE(OTG0_V_TOTAL_MIN) = 2689u;
+    VALUE(OTG0_V_TOTAL_MAX) = 2823u;
+    VALUE(OTG0_V_TOTAL_CONTROL) = 1u;
+    VALUE(OTG0_VUPDATE_KEEPOUT) = 7u;
+    for (i = 1u; i < DCN(OTG_COUNT); ++i) registers[initialRequired[i].offset] = i << 4;
+    initial_success(0u, 1u);
+    initial_reset();
+    VALUE(OTG0_V_SYNC_A_CNTL) = DCN(OTG_V_SYNC_A_POL_MASK);
+    initial_success(1u, 0u);
+
+    for (i = 0u; i < sizeof(initialOptional) / sizeof(initialOptional[0]); ++i) {
+        initial_reset();
+        failRead = initialOptional[i];
+        initial_success(1u, 1u);
+        check(reads[failRead] == 1u, "status sample remains diagnostic");
+    }
+    for (i = 0u; i < sizeof(initialRequired) / sizeof(initialRequired[0]); ++i) {
+        const ULONG offset = initialRequired[i].offset;
+        for (fault = 0u; fault < 2u; ++fault) {
+            initial_reset();
+            memset(&input, 0, sizeof(input));
+            memset(&otg, 0, sizeof(otg));
+            if (fault == 0u) failRead = offset;
+            else registers[offset] = UINT32_MAX;
+            status = PhxDcnReadInitialDisplay(&testKmd, &display, &input, &otg);
+            check(status == (fault == 0u ? FAULT : STATUS_DEVICE_DATA_ERROR), "initial read refusal");
+            check(reads[offset] == 1u && readCount == initialRequired[i].order &&
+                  lastRead == offset && writes == 0u && stalls == 0u, "stop on first invalid OTG sample");
+        }
+    }
+    initial_reset();
+    failRead = SURFACE;
+    status = PhxDcnReadInitialDisplay(&testKmd, &display, &input, &otg);
+    check(status == FAULT && lastRead == SURFACE && !writes, "preserve pipe zero control failure");
+    initial_reset();
+    display.DmuSeg2Dw = 0u;
+    status = PhxDcnReadInitialDisplay(&testKmd, &display, &input, &otg);
+    check(status == STATUS_DEVICE_NOT_READY && !readCount && !writes, "missing DMU segment");
+    otg.Keepout = UINT32_MAX;
+    status = PhxDcnReadInitialOtgWord(&testKmd, &display, 0u, DCN(OTG0_VUPDATE_KEEPOUT), &otg.Keepout);
+    check(status == STATUS_DEVICE_NOT_READY && !otg.Keepout && !readCount && !writes, "missing OTG base");
+    display.DmuSeg2Dw = PhxDcnBar5Dwords(&testKmd) - DCN(OTG0_VUPDATE_KEEPOUT);
+    otg.Keepout = UINT32_MAX;
+    status = PhxDcnReadInitialOtgWord(&testKmd, &display, 0u, DCN(OTG0_VUPDATE_KEEPOUT), &otg.Keepout);
+    check(status == STATUS_ACCESS_DENIED && !otg.Keepout && !readCount && !writes, "OTG beyond BAR");
+}
+
 void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
 {
+    initial_display();
     scan_state();
     handover();
     panel();

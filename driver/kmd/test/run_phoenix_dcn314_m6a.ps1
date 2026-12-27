@@ -60,10 +60,14 @@ $actual = @(
         if ($defs.Count -ne 1) { throw "Expected one definition of $name" }
         $defs[0].Value
     }
-    $snap = [regex]::Matches($dcnText, '(?ms)^typedef struct _PHX_DCN_HOTSWAP_SNAPSHOT \{.*?^\} PHX_DCN_HOTSWAP_SNAPSHOT;')
-    if ($snap.Count -ne 1) { throw 'Expected one hot-swap snapshot type' }
-    $snap[0].Value
-    foreach ($name in 'LogScanState', 'LogPanelState', 'WaitBacklightUpdate', 'WriteBacklightReg',
+    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG') {
+        $snap = [regex]::Matches($dcnText, "(?ms)^typedef struct _$name \{.*?^\} $name;")
+        if ($snap.Count -ne 1) { throw "Expected one definition of $name" }
+        $snap[0].Value
+    }
+    foreach ($name in 'ReadPipe', 'ReadOtg', 'ReadPipeU32', 'ReadInitialOtgWord',
+                      'ReadInitialTiming', 'ReadInitialDisplay',
+                      'LogScanState', 'LogPanelState', 'WaitBacklightUpdate', 'WriteBacklightReg',
                       'SetBacklightLevelHw', 'MonitorBacklight', 'RestoreGopBacklight', 'FlipWriteSequence',
                       'ReadDscl0Regs', 'CaptureHotswapPlane', 'CaptureHotswapSnapshot',
                       'AcquireOtg0LockPassive', 'WriteRqDlgTtuRegs',

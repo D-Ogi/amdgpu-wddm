@@ -375,22 +375,6 @@ PhxDcnReadPipeU32(_In_ const PHOENIX_KMD_STATE *Kmd,
 }
 
 static NTSTATUS
-PhxDcnReadOtgU32(_In_ const PHOENIX_KMD_STATE *Kmd,
-                 _In_ const PHOENIX_DCN314_STATE *Dcn,
-                 ULONG Otg,
-                 ULONG Reg0Off,
-                 _Out_ uint32_t *OutVal)
-{
-    ULONG tmp;
-    NTSTATUS status;
-
-    tmp = 0u;
-    status = PhxDcnReadOtg(Kmd, Dcn, Otg, Reg0Off, &tmp);
-    *OutVal = (uint32_t)tmp;
-    return status;
-}
-
-static NTSTATUS
 PhxDcnReadMp1(_In_ const PHOENIX_KMD_STATE *Kmd,
               _In_ const PHOENIX_DCN314_STATE *Dcn,
               ULONG RegOff,
@@ -3225,6 +3209,145 @@ typedef struct _PHX_DCN_START_SCRATCH {
     BC250_PHX_DCN314_PREFLIGHT_OUT PfTmpOut;
 } PHX_DCN_START_SCRATCH;
 
+typedef struct _PHX_DCN_INITIAL_OTG {
+    BC250_PHX_DCN314_OTG_REGS Regs;
+    uint32_t VTotalMin;
+    uint32_t VTotalMax;
+    uint32_t VTotalControl;
+    uint32_t Keepout;
+} PHX_DCN_INITIAL_OTG;
+
+/* Initial state at PASSIVE_LEVEL only. Polarity and disabled limits can be
+ * zero. Reject the all-ones value used by the scan loss check. */
+static NTSTATUS
+PhxDcnReadInitialOtgWord(_In_ const PHOENIX_KMD_STATE *Kmd,
+                         _In_ const PHOENIX_DCN314_STATE *Dcn,
+                         ULONG Otg,
+                         ULONG Reg0Off,
+                         _Out_ uint32_t *Value)
+{
+    ULONG raw = 0u;
+    NTSTATUS status = PhxDcnReadOtg(Kmd, Dcn, Otg, Reg0Off, &raw);
+
+    if (NT_SUCCESS(status) && raw == 0xFFFFFFFFu) {
+        status = STATUS_DEVICE_DATA_ERROR;
+    }
+    if (!NT_SUCCESS(status)) {
+        *Value = 0u;
+        GuardLog("phx-dcn314: start refused: otg%u register=0x%X status=0x%08X",
+                 Otg, Reg0Off, (ULONG)status);
+        return status;
+    }
+    *Value = (uint32_t)raw;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+PhxDcnReadInitialTiming(_In_ const PHOENIX_KMD_STATE *Kmd,
+                        _In_ const PHOENIX_DCN314_STATE *Dcn,
+                        _Inout_ PHX_DCN_INITIAL_OTG *Otg)
+{
+    const struct {
+        ULONG Reg;
+        uint32_t *Value;
+    } required[] = {
+        {BC250_PHX_DCN314_OTG0_H_TOTAL, &Otg->Regs.HTotal},
+        {BC250_PHX_DCN314_OTG0_H_BLANK_START_END, &Otg->Regs.HBlankStartEnd},
+        {BC250_PHX_DCN314_OTG0_H_SYNC_A, &Otg->Regs.HSyncA},
+        {BC250_PHX_DCN314_OTG0_H_SYNC_A_CNTL, &Otg->Regs.HSyncACntl},
+        {BC250_PHX_DCN314_OTG0_V_TOTAL, &Otg->Regs.VTotal},
+        {BC250_PHX_DCN314_OTG0_V_TOTAL_MIN, &Otg->VTotalMin},
+        {BC250_PHX_DCN314_OTG0_V_TOTAL_MAX, &Otg->VTotalMax},
+        {BC250_PHX_DCN314_OTG0_V_TOTAL_CONTROL, &Otg->VTotalControl},
+        {BC250_PHX_DCN314_OTG0_V_BLANK_START_END, &Otg->Regs.VBlankStartEnd},
+        {BC250_PHX_DCN314_OTG0_V_SYNC_A, &Otg->Regs.VSyncA},
+        {BC250_PHX_DCN314_OTG0_V_SYNC_A_CNTL, &Otg->Regs.VSyncACntl}
+    };
+    ULONG i;
+    ULONG otgPos = 0u, otgFrame = 0u, otgDbuf = 0u, otgGss = 0u, otgLock = 0u;
+    NTSTATUS status;
+
+    for (i = 0u; i < sizeof(required) / sizeof(required[0]); ++i) {
+        status = PhxDcnReadInitialOtgWord(Kmd, Dcn, 0u, required[i].Reg, required[i].Value);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+    }
+
+    /* Only these five samples are diagnostic. Stop can restore the keepout. */
+    (void)PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_POSITION, &otgPos);
+    (void)PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_FRAME_COUNT, &otgFrame);
+    (void)PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_DOUBLE_BUFFER_CONTROL, &otgDbuf);
+    (void)PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS, &otgGss);
+    (void)PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, &otgLock);
+    status = PhxDcnReadInitialOtgWord(Kmd, Dcn, 0u, BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT, &Otg->Keepout);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    GuardLog("phx-dcn314: otg0 htot=0x%08X hblk=0x%08X hsync=0x%08X/%08X vtot=0x%08X vblk=0x%08X vsync=0x%08X/%08X",
+             Otg->Regs.HTotal, Otg->Regs.HBlankStartEnd, Otg->Regs.HSyncA, Otg->Regs.HSyncACntl,
+             Otg->Regs.VTotal, Otg->Regs.VBlankStartEnd, Otg->Regs.VSyncA, Otg->Regs.VSyncACntl);
+    GuardLog("phx-dcn314: otg0 vmin=0x%08X vmax=0x%08X vctrl=0x%08X pos=0x%08X frame=0x%08X",
+             Otg->VTotalMin, Otg->VTotalMax, Otg->VTotalControl, otgPos, otgFrame);
+    GuardLog("phx-dcn314: otg0 dbuf=0x%08X gss=0x%08X lock=0x%08X keepout=0x%08X", otgDbuf, otgGss, otgLock, Otg->Keepout);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+PhxDcnReadInitialDisplay(_In_ const PHOENIX_KMD_STATE *Kmd,
+                         _In_ const PHOENIX_DCN314_STATE *Dcn,
+                         _Inout_ BC250_PHX_DCN314_PREFLIGHT_IN *Input,
+                         _Inout_ PHX_DCN_INITIAL_OTG *Otg)
+{
+    ULONG pipe;
+    NTSTATUS status;
+
+    for (pipe = 0u; pipe < BC250_PHX_DCN314_HUBP_COUNT; pipe++) {
+        BC250_PHX_DCN314_PREFLIGHT_PIPE *p = &Input->Pipes[pipe];
+        ULONG flipInt = 0u;
+
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_SURFACE_CONFIG, &p->SurfaceConfig);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_ADDR_CONFIG, &p->AddrConfig);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_TILING_CONFIG, &p->TilingConfig);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, &p->ViewportStart);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION, &p->ViewportDim);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &p->DchubpCntl);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH, &p->SurfacePitch);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_VMID_SETTINGS_0, &p->VmidSettings0);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_PRI_ADDR, &p->PrimaryAddrLo);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_PRI_ADDR_HI, &p->PrimaryAddrHi);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_META_ADDR, &p->MetaAddrLo);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_META_ADDR_HI, &p->MetaAddrHi);
+        status = PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_CONTROL, &p->SurfaceControl);
+        if (!NT_SUCCESS(status) && pipe == 0u) {
+            return status;
+        }
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &p->FlipControl);
+        (void)PhxDcnReadPipe(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_FLIP_INTERRUPT, &flipInt);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &p->EarliestInuseHi1);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE, &p->EarliestInuseLo);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &p->EarliestInuseHi2);
+        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_CURSOR0_0_CURSOR_CONTROL, &p->CursorControl);
+        /* An unreadable peer must not look like a disabled OTG. */
+        status = PhxDcnReadInitialOtgWord(Kmd, Dcn, pipe, BC250_PHX_DCN314_OTG0_CONTROL, &p->OtgControl);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+
+        GuardLog("phx-dcn314: pipe%u cfg=0x%08X addr=0x%08X tile=0x%08X vp=0x%08X/0x%08X cntl=0x%08X pitch=0x%08X vmid=0x%08X",
+                 pipe, p->SurfaceConfig, p->AddrConfig, p->TilingConfig,
+                 p->ViewportStart, p->ViewportDim, p->DchubpCntl, p->SurfacePitch, p->VmidSettings0);
+        GuardLog("phx-dcn314: pipe%u pri=0x%04X_%08X inuse=0x%08X_%08X(hi2=0x%08X) meta=0x%04X_%08X",
+                 pipe, p->PrimaryAddrHi, p->PrimaryAddrLo, p->EarliestInuseHi1, p->EarliestInuseLo,
+                 p->EarliestInuseHi2, p->MetaAddrHi, p->MetaAddrLo);
+        GuardLog("phx-dcn314: pipe%u sctrl=0x%08X fctrl=0x%08X fint=0x%08X cur=0x%08X otg=0x%08X",
+                 pipe, p->SurfaceControl, p->FlipControl, flipInt, p->CursorControl, p->OtgControl);
+    }
+    Otg->Regs.OtgControl = Input->Pipes[0].OtgControl;
+    return PhxDcnReadInitialTiming(Kmd, Dcn, Otg);
+}
+
 NTSTATUS
 PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
 {
@@ -3234,21 +3357,11 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     uint32_t dmuSeg1;
     uint32_t dmuSeg2;
     uint32_t mp1Seg0;
-    BC250_PHX_DCN314_OTG_REGS otgRegs;
+    PHX_DCN_INITIAL_OTG otg;
     BC250_PHX_DCN314_OTG_TIMING otgTiming;
     BC250_PHX_DCN314_DSCL_REGS dscl0;
-    ULONG pipe;
     ULONG dchubbubHostVm;
     ULONG dchubbubCtrl;
-    ULONG otgPos;
-    ULONG otgFrame;
-    ULONG otgDbuf;
-    ULONG otgGss;
-    ULONG otgLock;
-    ULONG otgKeepout;
-    ULONG otgVTotalMin;
-    ULONG otgVTotalMax;
-    ULONG otgVTotalCtrl;
     ULONG dpgCtrl;
     ULONG dpgRamp;
     ULONG dpgDims;
@@ -3308,7 +3421,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     if (scratch == NULL) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    RtlZeroMemory(&otgRegs, sizeof(otgRegs));
+    RtlZeroMemory(&otg, sizeof(otg));
     RtlZeroMemory(&otgTiming, sizeof(otgTiming));
     RtlZeroMemory(&dscl0, sizeof(dscl0));
 
@@ -3325,80 +3438,11 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
              scratch->PfIn.VmFbLocationBase, scratch->PfIn.VmFbLocationTop, scratch->PfIn.VmFbOffset,
              dchubbubHostVm, dchubbubCtrl);
 
-    for (pipe = 0u; pipe < BC250_PHX_DCN314_HUBP_COUNT; pipe++) {
-        BC250_PHX_DCN314_PREFLIGHT_PIPE *p = &scratch->PfIn.Pipes[pipe];
-        ULONG flipInt = 0u;
-
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_SURFACE_CONFIG, &p->SurfaceConfig);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_ADDR_CONFIG, &p->AddrConfig);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_TILING_CONFIG, &p->TilingConfig);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, &p->ViewportStart);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION, &p->ViewportDim);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &p->DchubpCntl);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH, &p->SurfacePitch);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_VMID_SETTINGS_0, &p->VmidSettings0);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_PRI_ADDR, &p->PrimaryAddrLo);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_PRI_ADDR_HI, &p->PrimaryAddrHi);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_META_ADDR, &p->MetaAddrLo);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_META_ADDR_HI, &p->MetaAddrHi);
-        status = PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_CONTROL, &p->SurfaceControl);
-        if (!NT_SUCCESS(status) && pipe == 0u) {
-            ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-            return status;
-        }
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &p->FlipControl);
-        (void)PhxDcnReadPipe(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_FLIP_INTERRUPT, &flipInt);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &p->EarliestInuseHi1);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE, &p->EarliestInuseLo);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &p->EarliestInuseHi2);
-        (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_CURSOR0_0_CURSOR_CONTROL, &p->CursorControl);
-        (void)PhxDcnReadOtgU32(kmd, dcn, pipe, BC250_PHX_DCN314_OTG0_CONTROL, &p->OtgControl);
-
-        GuardLog("phx-dcn314: pipe%u cfg=0x%08X addr=0x%08X tile=0x%08X vp=0x%08X/0x%08X cntl=0x%08X pitch=0x%08X vmid=0x%08X",
-                 pipe, p->SurfaceConfig, p->AddrConfig, p->TilingConfig,
-                 p->ViewportStart, p->ViewportDim, p->DchubpCntl, p->SurfacePitch, p->VmidSettings0);
-        GuardLog("phx-dcn314: pipe%u pri=0x%04X_%08X inuse=0x%08X_%08X(hi2=0x%08X) meta=0x%04X_%08X",
-                 pipe, p->PrimaryAddrHi, p->PrimaryAddrLo, p->EarliestInuseHi1, p->EarliestInuseLo,
-                 p->EarliestInuseHi2, p->MetaAddrHi, p->MetaAddrLo);
-        GuardLog("phx-dcn314: pipe%u sctrl=0x%08X fctrl=0x%08X fint=0x%08X cur=0x%08X otg=0x%08X",
-                 pipe, p->SurfaceControl, p->FlipControl, flipInt, p->CursorControl, p->OtgControl);
+    status = PhxDcnReadInitialDisplay(kmd, dcn, &scratch->PfIn, &otg);
+    if (!NT_SUCCESS(status)) {
+        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
+        return status;
     }
-
-    /* Read OTG0 timing & status registers. */
-    otgRegs.OtgControl = scratch->PfIn.Pipes[0].OtgControl;
-    otgPos = 0u;
-    otgFrame = 0u;
-    otgDbuf = 0u;
-    otgGss = 0u;
-    otgLock = 0u;
-    otgKeepout = 0u;
-    otgVTotalMin = 0u;
-    otgVTotalMax = 0u;
-    otgVTotalCtrl = 0u;
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_OTG0_H_TOTAL, &otgRegs.HTotal);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_OTG0_H_BLANK_START_END, &otgRegs.HBlankStartEnd);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_OTG0_H_SYNC_A, &otgRegs.HSyncA);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_OTG0_H_SYNC_A_CNTL, &otgRegs.HSyncACntl);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_OTG0_V_TOTAL, &otgRegs.VTotal);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MIN, &otgVTotalMin);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MAX, &otgVTotalMax);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_CONTROL, &otgVTotalCtrl);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_OTG0_V_BLANK_START_END, &otgRegs.VBlankStartEnd);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_OTG0_V_SYNC_A, &otgRegs.VSyncA);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_OTG0_V_SYNC_A_CNTL, &otgRegs.VSyncACntl);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_STATUS_POSITION, &otgPos);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_STATUS_FRAME_COUNT, &otgFrame);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_DOUBLE_BUFFER_CONTROL, &otgDbuf);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS, &otgGss);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, &otgLock);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT, &otgKeepout);
-
-    GuardLog("phx-dcn314: otg0 htot=0x%08X hblk=0x%08X hsync=0x%08X/%08X vtot=0x%08X vblk=0x%08X vsync=0x%08X/%08X",
-             otgRegs.HTotal, otgRegs.HBlankStartEnd, otgRegs.HSyncA, otgRegs.HSyncACntl,
-             otgRegs.VTotal, otgRegs.VBlankStartEnd, otgRegs.VSyncA, otgRegs.VSyncACntl);
-    GuardLog("phx-dcn314: otg0 vmin=0x%08X vmax=0x%08X vctrl=0x%08X pos=0x%08X frame=0x%08X",
-             otgVTotalMin, otgVTotalMax, otgVTotalCtrl, otgPos, otgFrame);
-    GuardLog("phx-dcn314: otg0 dbuf=0x%08X gss=0x%08X lock=0x%08X keepout=0x%08X", otgDbuf, otgGss, otgLock, otgKeepout);
 
     (void)PhxDcnReadDscl0Regs(kmd, dcn, &dscl0);
     GuardLog("phx-dcn314: dscl0 mode=0x%08X ctrl=0x%08X auto=0x%08X recout=0x%08X/0x%08X mpc=0x%08X lb=0x%08X/0x%08X",
@@ -3444,8 +3488,8 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     PhxDcnCapturePanelState(kmd, dcn);
 
     /* 3. Decode & validate OTG0 timing. */
-    if (!Bc250PhxDcn314DecodeOtgTiming(&otgRegs, &otgTiming)) {
-        GuardLog("phx-dcn314: OTG0 timing decode failed (otg_ctrl=0x%08X)", otgRegs.OtgControl);
+    if (!Bc250PhxDcn314DecodeOtgTiming(&otg.Regs, &otgTiming)) {
+        GuardLog("phx-dcn314: OTG0 timing decode failed (otg_ctrl=0x%08X)", otg.Regs.OtgControl);
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_DEVICE_DATA_ERROR;
     }
@@ -3501,7 +3545,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
             &scratch->PfTmpOut) &&
         scratch->PfTmpOut.PixelFormat == BC250_PHX_DCN314_PIXEL_FMT_ARGB8888) {
         status = PhxDcnPerformHotswapNativeReset(Device, kmd, dcn,
-                                                 &otgRegs, &otgTiming,
+                                                 &otg.Regs, &otgTiming,
                                                  &scratch->PfTmpOut, &scratch->PfIn, &dscl0);
         if (!NT_SUCCESS(status)) {
             ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
@@ -3577,16 +3621,16 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     dcn->GopDpgR = dpgR;
     dcn->GopDpgG = dpgG;
     dcn->GopDpgB = dpgB;
-    dcn->GopOtgVTotal = otgRegs.VTotal;
-    dcn->GopOtgVTotalMin = otgVTotalMin;
-    dcn->GopOtgVTotalMax = otgVTotalMax;
-    dcn->GopOtgVTotalControl = otgVTotalCtrl;
-    dcn->GopOtgVBlankStartEnd = otgRegs.VBlankStartEnd;
-    dcn->GopOtgVSyncA = otgRegs.VSyncA;
+    dcn->GopOtgVTotal = otg.Regs.VTotal;
+    dcn->GopOtgVTotalMin = otg.VTotalMin;
+    dcn->GopOtgVTotalMax = otg.VTotalMax;
+    dcn->GopOtgVTotalControl = otg.VTotalControl;
+    dcn->GopOtgVBlankStartEnd = otg.Regs.VBlankStartEnd;
+    dcn->GopOtgVSyncA = otg.Regs.VSyncA;
     dcn->GopOtgGlobalCtrl0 = 0u;
     dcn->GopOtgGlobalCtrl1 = 0u;
     dcn->GopOtgGlobalCtrl2 = 0u;
-    dcn->GopOtgVupdateKeepout = otgKeepout;
+    dcn->GopOtgVupdateKeepout = otg.Keepout;
     (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &dcn->GopOtgGlobalCtrl0);
     (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &dcn->GopOtgGlobalCtrl1);
     (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &dcn->GopOtgGlobalCtrl2);
