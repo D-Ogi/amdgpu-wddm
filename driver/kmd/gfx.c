@@ -1256,8 +1256,16 @@ typedef struct _GFX_KILL_CONTEXT {
     ULONG Seq;
     ULONG Vmid;
     ULONG Slot;                         // the fence slot of the ring being recovered: node 0's or node 2's
-    ULONGLONG Deadline;
+    ULONGLONG Start;                    // GfxKillNow at the start of the budget
 } GFX_KILL_CONTEXT;
+
+// 100 ns units. Not KeQueryInterruptTime: that value moves only at a clock tick, by default 15.6 ms apart, so a budget
+// of 10 ms would end at the first tick, after 0 to 15.6 ms.
+static ULONGLONG GfxKillNow(void)
+{
+    ULONG64 qpc;
+    return KeQueryInterruptTimePrecise(&qpc);
+}
 
 static int GfxKillRetired(void* Context)
 {
@@ -1265,11 +1273,12 @@ static int GfxKillRetired(void* Context)
     return bc250_fence_reached((ULONG)bc250_gfx_fence_read(c->Adev, c->Slot), c->Seq);
 }
 
-// KeQueryInterruptTime is 100 ns units. KeStallExecutionProcessor, not KeDelayExecutionThread: the kill must be
-// re-issued in a tight loop and the total is bounded to 10 ms, which a stall at APC_LEVEL (GartLock) may hold.
+// amdgpu's own 10 ms budget (amdgpu_ring_soft_recovery: ktime_add_us(.., 10000)). KeStallExecutionProcessor, not
+// KeDelayExecutionThread: the kill must be re-issued in a tight loop and the total is bounded to 10 ms, which a stall
+// at APC_LEVEL (GartLock) may hold.
 static int GfxKillExpired(void* Context)
 {
-    return KeQueryInterruptTime() >= ((GFX_KILL_CONTEXT*)Context)->Deadline;
+    return GfxKillNow() - ((GFX_KILL_CONTEXT*)Context)->Start >= (ULONGLONG)BC250_SOFT_RECOVER_US * 10ull;
 }
 
 // The fence page is memory, not a register: GfxKillRetired reads it whatever the backend. The kill is a register
@@ -1308,7 +1317,6 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     NTSTATUS status, fault;
     ULONG faultOffset;
     ULONG wedgedGrbmStatus = 0;
-    ULONGLONG start;
     unsigned kills = 0;
     int refused = 0;
     ULONG verdict;
@@ -1361,9 +1369,7 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     kill.Seq = ringSeq;
     kill.Vmid = Vmid;
     kill.Slot = Compute ? BC250_COMPUTE_FENCE_SLOT : BC250_SUBMIT_FENCE_SLOT;
-    // amdgpu's own 10 ms budget (amdgpu_ring_soft_recovery: ktime_add_us(.., 10000)).
-    start = KeQueryInterruptTime();
-    kill.Deadline = start + (ULONGLONG)BC250_SOFT_RECOVER_US * 10ull;
+    kill.Start = GfxKillNow();
     previousBackend = adev->backend;
     adev->backend = &gfx->Sequence;
     SequenceBegin(&gfx->Sequence, Device, FALSE, NULL, 0);
@@ -1391,7 +1397,7 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     faultOffset = gfx->Sequence.FaultOffset;
     adev->backend = previousBackend;
     *Kills = kills;
-    *Micros = (ULONG)((KeQueryInterruptTime() - start) / 10ull);
+    *Micros = (ULONG)((GfxKillNow() - kill.Start) / 10ull);
 
     // Do not reopen or signal here. ResetEngine still has to commit its WDDM queue
     // and scheduler boundary under the same lock as the private timeout latch.
