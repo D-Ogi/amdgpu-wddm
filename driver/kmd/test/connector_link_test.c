@@ -3153,7 +3153,7 @@ static void apply_vrr(void)
     CHECK(put_on(&m)==STATUS_SUCCESS && !strstr(told,"msa=") && !strstr(told,"drr="));
     CHECK(!link.UsedVrr && !link.UsedDpMsaIgnore && !device.CommittedVrrActive);
 #else
-    unsigned plain;
+    unsigned plain,n;
     CHECK(put_on(&m)==STATUS_SUCCESS);
     ASKED("otg-off clocks pipe pixel-clock (0 148500 kHz) dp otg-program output-program scaler 0=route dp-program "
           "aux-open phy (148500 kHz) 0=atom-stream tx-on (0 270000 kHz x4, drive 0.0) 0=route aux-write pattern "
@@ -3167,10 +3167,13 @@ static void apply_vrr(void)
     plain=boundary_steps-2;                  /* the session for the MSA bit is the last one */
     m.VrrEligible=FALSE;CHECK(put_on(&m)==STATUS_SUCCESS && !strstr(told,"msa=") && !strstr(told,"drr="));
     CHECK(!device.CommittedVrrActive && boundary_steps==plain);
-    /* The disable clears the bit in a session of its own. */
+    /* The disable clears the bit in a session of its own. A session that does not open carries no write. */
     m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);CHECK(put_on(&m)==STATUS_SUCCESS);
     boundary_steps=event_count=0;CHECK(ConnectorLinkDisable(&device,7u)==STATUS_SUCCESS && !dp_msa_ignore_last);
-    balanced();
+    n=(unsigned)event_index("aux-open",0)+1;balanced();
+    m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);CHECK(put_on(&m)==STATUS_SUCCESS);
+    boundary_steps=event_count=0;fail_step=n;CHECK(ConnectorLinkDisable(&device,7u)==STATUS_SUCCESS);
+    CHECK(fault_triggered && dp_msa_ignore_last==1 && !link.UsedVrr && !link.UsedDpMsaIgnore);balanced();
     /* Each failure leaves the mode with its fixed rate, and the bit is off again. */
     m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);drr_fail=1;
     CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"aux-open msa=1 aux-close drr=1125..1125 aux-open msa=0 aux-close "));
@@ -3178,6 +3181,8 @@ static void apply_vrr(void)
     m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);msa_fail=1;
     CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"aux-open msa=1 aux-close ") && !strstr(told,"drr="));
     CHECK(!link.UsedVrr && !link.UsedDpMsaIgnore && !device.CommittedVrrActive);
+    m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);show.fail_at=plain+1;      /* the opening */
+    CHECK(put_on(&m)==STATUS_SUCCESS && !strstr(told,"msa=") && !strstr(told,"drr=") && !link.Aux.Open);
     m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);show.fail_at=plain+2;      /* the close: the next one ends the session */
     CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"aux-open msa=1 aux-close msa=0 aux-close ") && !strstr(told,"drr="));
     CHECK(!link.UsedVrr && !link.UsedDpMsaIgnore && !link.Aux.Open);

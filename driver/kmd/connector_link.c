@@ -602,6 +602,18 @@ static void HdmiVrrStopActiveSlotsLocked(CONNECTOR_LINK* c)
     KeReleaseSpinLock(&c->Device->DpAudio.Lock,irql);
     c->Hdmi.Io=savedIo;
 }
+// IGNORE_MSA_TIMING_PARAM of the sink, in an AUX session of its own. A session that an earlier close could not end is
+// used again. The close comes also after an opening that failed, because that can leave registers to restore.
+static NTSTATUS DpMsaIgnore(CONNECTOR_LINK* c,int Ignore)
+{
+    NTSTATUS status=STATUS_SUCCESS,close;
+    c->UsedDpMsaIgnore=FALSE;
+    if(!c->Aux.Open)status=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+    if(NT_SUCCESS(status))status=Bc250AuxDpcdSetIgnoreMsaTiming(&c->Aux,Ignore);
+    if(NT_SUCCESS(status) && Ignore)c->UsedDpMsaIgnore=TRUE;
+    close=CloseAux(c);
+    return NT_SUCCESS(status)?close:status;
+}
 static void ClearDeviceVrrState(BC250_DEVICE* Device)
 {
     if(!Device)return;
@@ -637,16 +649,7 @@ static void ConnectorLinkDisarmVrrLocked(CONNECTOR_LINK* c,BC250_DEVICE* Device,
             (void)DpVrrPacketUpdateLocked(c,0,NULL,0u,0u);
             c->UsedDpVrrPackets=FALSE;
         }
-        if(c->UsedDpMsaIgnore) {
-            BOOLEAN opened=FALSE;
-            if(!c->Aux.Open && NT_SUCCESS(Bc250AuxOpenForDetection(&c->Aux,&c->Io)))
-                opened=TRUE;
-            if(c->Aux.Open)
-                (void)Bc250AuxDpcdSetIgnoreMsaTiming(&c->Aux,0);
-            if(opened)
-                (void)CloseAux(c);
-            c->UsedDpMsaIgnore=FALSE;
-        }
+        if(c->UsedDpMsaIgnore)(void)DpMsaIgnore(c,0);
         HdmiVrrStopActiveSlotsLocked(c);
         (void)Bc250OptcDisableDrr(&c->Io,vt);
     } else {
@@ -1943,23 +1946,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     ClearDeviceVrrState(d);
     if(m->VrrEligible && Bc250DcnCapsVrr(d->DcnCaps)) {
         BOOLEAN vrrReady=TRUE;
-        BOOLEAN auxOpenedHere=FALSE;
-        if(m->Protocol==BC250_LINK_DP) {
-            NTSTATUS auxSt=STATUS_SUCCESS;
-            if(!c->Aux.Open) {
-                auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
-                if(NT_SUCCESS(auxSt)) auxOpenedHere=TRUE;
-            }
-            if(NT_SUCCESS(auxSt)) {
-                auxSt=Bc250AuxDpcdSetIgnoreMsaTiming(&c->Aux,1);
-                if(NT_SUCCESS(auxSt)) c->UsedDpMsaIgnore=TRUE;
-            }
-            if(auxOpenedHere) {
-                NTSTATUS closeSt=CloseAux(c);
-                if(!NT_SUCCESS(closeSt)) vrrReady=FALSE;
-            }
-            if(!NT_SUCCESS(auxSt)) vrrReady=FALSE;
-        }
+        if(m->Protocol==BC250_LINK_DP && !NT_SUCCESS(DpMsaIgnore(c,1)))vrrReady=FALSE;
         if(vrrReady && Bc250OptcSetDrr(&c->Io,m->VrrRange.VTotalNominal,m->VrrRange.VTotalNominal,
                                        m->VrrRange.VTotalNominal)==0) {
             BOOLEAN pktOk=TRUE;
@@ -1986,15 +1973,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
                 ConnectorPrimeVrrStateCache(d,BC250_VRR_STATE_INACTIVE,0u);
             }
         } else if(c->UsedDpMsaIgnore) {
-            BOOLEAN rbOpened=FALSE;
-            if(!c->Aux.Open && NT_SUCCESS(Bc250AuxOpenForDetection(&c->Aux,&c->Io)))
-                rbOpened=TRUE;
-            if(c->Aux.Open) {
-                (void)Bc250AuxDpcdSetIgnoreMsaTiming(&c->Aux,0);
-                if(rbOpened || auxOpenedHere)
-                    (void)CloseAux(c);
-            }
-            c->UsedDpMsaIgnore=FALSE;
+            (void)DpMsaIgnore(c,0);
         }
     }
     LINK_CALL(c,BC250_LINK_GENERATION,LinkOwned(c)?STATUS_SUCCESS:STATUS_RETRY);
