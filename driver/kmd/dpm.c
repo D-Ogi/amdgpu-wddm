@@ -2116,6 +2116,32 @@ static void DpmPersistDecision(BC250_DPM_STATE* S, const struct bc250_dpm_reques
     }
 }
 
+// This start does not govern: the floor, and no curve of its own.
+static void DpmHoldFloor(BC250_DEVICE* Device, BC250_DPM_STATE* S)
+{
+    bc250_dpm_init(&S->Gov, BC250_DPM_FLOOR_LEVEL);
+    S->BurstState = "off: the start does not govern";
+    S->SustainState = Bc250DpmSustainState(0, 0);
+    DpmInstallCurve(S, NULL);           // the table's own line: nothing here applies a level
+    DpmPublish(Device, S, NULL, FALSE);
+}
+
+// The stored settings of this start cannot be read: the fixed floor, and no governor thread.
+static void DpmRefuseStart(BC250_DEVICE* Device, BC250_DPM_STATE* S)
+{
+    DpmDecideFixed(&S->Decision, BC250_DPM_REASON_REGISTRY);
+    S->Decision.confirmed = 0;
+    S->Confirmed = FALSE;
+    S->JointOn = FALSE;
+    S->SsOn = FALSE;
+    S->WideUv = FALSE;
+    InterlockedExchange(&Device->Smu.WideUv, 0);
+    InterlockedExchange(&Device->Smu.PassiveClock, 0);
+    InterlockedExchange(&S->PowerCapActiveW, 0);
+    DpmHoldFloor(Device, S);
+    GuardLog("dpm: state read refused, fixed floor and no governor worker");
+}
+
 void DpmStart(BC250_DEVICE* Device)
 {
     BC250_DPM_STATE* s = &Device->Dpm;
@@ -2169,16 +2195,16 @@ void DpmStart(BC250_DEVICE* Device)
     if (!Device->FullWddm ||
         !bc250_board_supported((unsigned)InterlockedCompareExchange(&Device->BoardMemoryProviderId, 0, 0))) {
         d->reason = BC250_DPM_REASON_NOT_RUN;
-        bc250_dpm_init(&s->Gov, BC250_DPM_FLOOR_LEVEL);
-        s->BurstState = "off: the start does not govern";
-        s->SustainState = Bc250DpmSustainState(0, 0);
-        DpmInstallCurve(s, NULL);       // the table's own line: nothing here applies a level
-        DpmPublish(Device, s, NULL, FALSE);
+        DpmHoldFloor(Device, s);
         DpmUnlock(s);
         return;
     }
     DpmReadRequest(Device, &r);
-    if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) goto StateRefused;
+    if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) {
+        DpmRefuseStart(Device, s);
+        DpmUnlock(s);
+        return;
+    }
     // Honor the passive mode latched by startup.c (SmuObserveClock vs SmuPrepareClock) so mid-start registry edits
     // cannot split clock preparation from governor policy ("apply": "next-start").
     if (r.smu_online) {
@@ -2211,7 +2237,11 @@ void DpmStart(BC250_DEVICE* Device)
             GuardLog("dpm: governor mode DpmGovernorMode %lu (board %u) -> %s", govMode, boardOk ? 1u : 0u,
                      s->SsOn ? "state-space-q10" : "scalar");
     }
-    if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) goto StateRefused;
+    if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) {
+        DpmRefuseStart(Device, s);
+        DpmUnlock(s);
+        return;
+    }
     GuardLog("dpm: DpmMode %lu%s DpmMaxMHz %lu%s -> %s, ceiling %lu MHz, reason %lu%s%s", r.mode,
              r.mode_present ? "" : " (absent)", r.max_mhz, r.max_present ? "" : " (absent)",
              d->mode == BC250_DPM_MODE_DPM ? "DPM" : (d->mode == BC250_DPM_MODE_PASSIVE ? "passive" : "fixed-lab"),
@@ -2261,24 +2291,6 @@ void DpmStart(BC250_DEVICE* Device)
                  (ULONG)BC250_DPM_HW_SAMPLE_US);
         DpmPowerRegister(Device);
     }
-    DpmUnlock(s);
-    return;
-StateRefused:
-    DpmDecideFixed(d, BC250_DPM_REASON_REGISTRY);
-    d->confirmed = 0;
-    s->Confirmed = FALSE;
-    s->JointOn = FALSE;
-    s->SsOn = FALSE;
-    s->WideUv = FALSE;
-    InterlockedExchange(&Device->Smu.WideUv, 0);
-    InterlockedExchange(&Device->Smu.PassiveClock, 0);
-    InterlockedExchange(&s->PowerCapActiveW, 0);
-    bc250_dpm_init(&s->Gov, BC250_DPM_FLOOR_LEVEL);
-    s->BurstState = "off: the start does not govern";
-    s->SustainState = Bc250DpmSustainState(0, 0);
-    DpmInstallCurve(s, NULL);
-    DpmPublish(Device, s, NULL, FALSE);
-    GuardLog("dpm: state read refused, fixed floor and no governor worker");
     DpmUnlock(s);
 }
 
