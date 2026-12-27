@@ -3571,8 +3571,8 @@ static void case_virtual_graph_rows(void)
    case 4:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
    case 5:bytes=(ULONGLONG)0x0aaaaaaau*4096;break;
    case 6:destination=19*4096+64;break;
-   case 7:source=MAXULONGLONG-4159;destination=19*4096+4032;bytes=64;break;
-   case 8:destination=MAXULONGLONG-4159;source=16*4096+4032;bytes=64;break;
+   case 7:source=MAXULONGLONG-32;destination=19*4096+4064;bytes=64;break;
+   case 8:destination=MAXULONGLONG-32;source=16*4096+4064;bytes=64;break;
    case 9:gfx.PagingWindowReady=0;break;
    case 10:gfx.PagingCopyStaging.size=PAGE_SIZE-1;break;
    case 11:gfx.PagingCopyStaging.mc=ROUTE_MC_BASE-4096;break;
@@ -3639,4 +3639,316 @@ static void case_virtual_graph_rows(void)
  check(status==STATUS_SUCCESS && written && nextResume==3,
        "the virtual graph builder accepts a cycle of three pages beside the staging page");
  check(!flush_lock_depth && !flush_region_depth,"virtual graph rows balance the lifetime lock");
+}
+
+/* The graph builder of a physical operation. Its endpoints are MDLs or aperture ranges, never plain
+ * local addresses: a graph of local pages has no permutation to publish. */
+static void case_page_graph_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ struct {MDL mdl;PFN_NUMBER pages[4];} first={{4*4096,0},{0x123,0x789,0x456,0xABC}};
+ struct {MDL mdl;PFN_NUMBER pages[4];} second={{4*4096,0},{0xFED,0x987,0x654,0x321}};
+ BC250_PAGING_ENDPOINT source,destination;
+ __declspec(align(8)) u32 buf[1024];ULONG written;unsigned nextResume;NTSTATUS status;unsigned row;
+ static const char* const rows[]={
+  "a device that is not there","a source that is not there","a destination that is not there",
+  "a DMA buffer that is not there","a zero byte count",
+  "a command offset that is not dword aligned","a command offset behind the paging buffer",
+  "a source that is a plain local address","a destination that is a plain local address",
+  "a source shorter than the byte count","a destination shorter than the byte count"};
+ for(row=0;row<RTL_NUMBER_OF(rows);row++) {
+  const BC250_PAGING_ENDPOINT* src=&source;const BC250_PAGING_ENDPOINT* dst=&destination;
+  BC250_DEVICE* device;ULONGLONG bytes=3*4096;ULONG command=0;PVOID buffer=buf;
+  RouteReady(&d,&gfx,&ring);device=&d;
+  memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+  source.Mdl=&first.mdl;source.Length=3*4096;
+  destination.Mdl=&second.mdl;destination.Length=3*4096;
+  switch(row) {
+   case 0:device=NULL;break;
+   case 1:src=NULL;break;
+   case 2:dst=NULL;break;
+   case 3:buffer=NULL;break;
+   case 4:bytes=0;break;
+   case 5:command=2;break;
+   case 6:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+   case 7:source.Mdl=NULL;source.Address=ROUTE_MC_BASE+0x1000;break;
+   case 8:destination.Mdl=NULL;destination.Address=ROUTE_MC_BASE+0x2000;break;
+   case 9:source.Length=32;break;
+   default:destination.Length=32;break;
+  }
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildPageGraph(device,src,dst,bytes,buffer,command,1u<<20,1u<<20,0,
+                                 &written,&nextResume);
+  check(status==STATUS_INVALID_PARAMETER && !written && !nextResume &&
+        all_pattern(buf,1024,0xCCCCCCCCu),RouteRowName("the physical graph builder",rows[row]));
+ }
+ check(!flush_lock_depth && !flush_region_depth,"physical graph rows balance the lifetime lock");
+}
+
+__declspec(align(8)) static unsigned char route_capture_storage[16384];
+
+static void RouteGraphPages(void)
+{
+ unsigned i;
+ for(i=0;i<3;i++){virtual_graph_pages[i]=0x55550000ull+(ULONGLONG)i*4096;
+                  virtual_graph_pages[3+i]=0x55550000ull+(ULONGLONG)((i+1)%3)*4096;}
+}
+
+/* The capture promises that the workspace of the planner and the identities that must outlive it are
+ * disjoint, and that all of them lie inside the storage the caller handed in. Read that from the
+ * pointers the capture published, so a changed offset or a changed workspace size breaks this check. */
+static void RouteCaptureLayout(const PAGING_GRAPH_CAPTURE* Capture,SIZE_T Bytes)
+{
+ const unsigned char* begin=(const unsigned char*)Capture;
+ const unsigned char* body=begin+sizeof(*Capture);
+ check((const unsigned char*)Capture->Readers==body &&
+       Capture->Writer==Capture->Readers+(SIZE_T)Capture->PageCount*2 &&
+       Capture->Queue==Capture->Writer+(SIZE_T)Capture->PageCount*2 &&
+       Capture->Forward==Capture->Queue+(SIZE_T)Capture->PageCount*2 &&
+       (const unsigned char*)Capture->Moves==
+        (const unsigned char*)(Capture->Forward+(SIZE_T)Capture->PageCount*2),
+       "the planner arrays of a capture follow each other behind its header");
+ check(Capture->SourceIndex==(unsigned*)(Capture->Pages+(SIZE_T)Capture->PageCount*2) &&
+       Capture->DestinationIndex==Capture->SourceIndex+Capture->PageCount &&
+       Capture->SystemPages==(unsigned char*)(Capture->DestinationIndex+Capture->PageCount)+
+                             (SIZE_T)Capture->PageCount*2,
+       "the retained arrays of a capture follow each other behind its workspace");
+ check((const unsigned char*)(Capture->Moves+(SIZE_T)Capture->PageCount*3)<=
+        (const unsigned char*)Capture->Pages &&
+       (const unsigned char*)Capture->Pages>=body &&
+       Capture->SystemPages+Capture->Identities<=begin+Bytes,
+       "the planner workspace and the retained identities are disjoint inside the storage");
+}
+
+static void case_capture_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ PAGING_GRAPH_CAPTURE* c;PAGING_GRAPH_BATCH batch;BC250_PAGING_COPY_SLICE slice;
+ __declspec(align(8)) u32 buf[1024];ULONG written;ULONGLONG next;
+ unsigned nextBand,nextAction,row;NTSTATUS status;SIZE_T needed;
+ const ULONGLONG root=4096,source=16*4096,destination=19*4096,bytes=12288;
+ static const char* const allocating[]={
+  "a device that is not there","a zero root","a zero byte count"};
+ static const char* const inplace[]={
+  "a device that is not there","a zero root","a zero byte count",
+  "storage that is not there","storage shorter than the size it asked for",
+  "storage one byte off an eight-byte boundary","storage two bytes off an eight-byte boundary"};
+ static const char* const engine[]={
+  "a device without graphics state","an engine that is not ready","a ring that is not there",
+  "a device pointer that is not there","a staging page below one page",
+  "a staging page below the MC base of VRAM",
+  "a staging page that overflows the physical base of VRAM"};
+ static const char* const retained[]={
+  "a device without graphics state","an engine that is not ready","a ring that is not there",
+  "a device pointer that is not there","a staging page below one page",
+  "a staging page that is not the one of the capture",
+  "an MC base of VRAM that is not the one of the capture",
+  "a physical base of VRAM that is not the one of the capture"};
+
+ check(!GfxPagingCaptureStorageSize(0,0,0),"the capture size refuses a zero byte count");
+ check(!GfxPagingCaptureStorageSize(MAXULONGLONG,0,1),
+       "the capture size refuses a source that overflows its own byte count");
+ check(!GfxPagingCaptureStorageSize(0,MAXULONGLONG,1),
+       "the capture size refuses a destination that overflows its own byte count");
+ check(!GfxPagingCaptureStorageSize(0,0,(ULONGLONG)0x0aaaaaaau*4096),
+       "the capture size refuses more pages than one graph can hold");
+ check(GfxPagingCaptureStorageSize(0,0,1)>sizeof(PAGING_GRAPH_CAPTURE),
+       "the capture size of one byte holds the header and one page of arrays");
+
+ for(row=0;row<RTL_NUMBER_OF(allocating);row++) {
+  RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;RouteGraphPages();c=NULL;
+  status=GfxPagingCaptureVirtualGraph(row==0?NULL:&d,row==1?0:root,source,destination,
+                                      row==2?0:bytes,1u<<20,&c);
+  virtual_graph_map=0;
+  check(status==STATUS_INVALID_PARAMETER && !c,
+        RouteRowName("the allocating capture",allocating[row]));
+ }
+
+ needed=GfxPagingCaptureStorageSize(source,destination,bytes);
+ check(needed>0 && needed+8<=sizeof(route_capture_storage),
+       "the storage of the capture rows holds one capture of three pages");
+ for(row=0;row<RTL_NUMBER_OF(inplace);row++) {
+  PVOID storage=route_capture_storage;SIZE_T given=needed;
+  BC250_DEVICE* device=&d;ULONGLONG rootValue=root,byteCount=bytes;
+  RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;RouteGraphPages();c=NULL;
+  switch(row) {
+   case 0:device=NULL;break;
+   case 1:rootValue=0;break;
+   case 2:byteCount=0;break;
+   case 3:storage=NULL;break;
+   case 4:given=needed-1;break;
+   case 5:storage=route_capture_storage+1;break;
+   default:storage=route_capture_storage+2;break;
+  }
+  status=GfxPagingCaptureVirtualGraphInPlace(device,rootValue,source,destination,byteCount,1u<<20,
+                                             storage,given,&c);
+  virtual_graph_map=0;
+  check(status==STATUS_INVALID_PARAMETER && !c,RouteRowName("the in-place capture",inplace[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(engine);row++) {
+  RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;RouteGraphPages();c=NULL;
+  if(row<4)RouteEngineRow(&d,&gfx,row);
+  else if(row==4)gfx.PagingCopyStaging.size=PAGE_SIZE-1;
+  else if(row==5)gfx.PagingCopyStaging.mc=ROUTE_MC_BASE-4096;
+  else gfx.PagingCopyStaging.mc=MAXULONGLONG-1023;
+  status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source,destination,bytes,1u<<20,
+                                             route_capture_storage,needed,&c);
+  virtual_graph_map=0;
+  check(status==STATUS_INVALID_PARAMETER && !c,RouteRowName("the in-place capture",engine[row]));
+ }
+
+ /* The accepted capture. Its storage is poisoned first, so the clearing it does is visible. */
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;RouteGraphPages();c=NULL;
+ memset(route_capture_storage,0xA5,sizeof(route_capture_storage));
+ status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source,destination,bytes,1u<<20,
+                                            route_capture_storage,needed,&c);
+ virtual_graph_map=0;
+ check(status==STATUS_SUCCESS && c==(PAGING_GRAPH_CAPTURE*)route_capture_storage &&
+       c->PageCount==3 && c->Identities==3 && !c->Linear && c->BandCount &&
+       c->ScratchMc==ROUTE_MC_BASE+ROUTE_STAGING_OFFSET && c->VramMcBase==ROUTE_MC_BASE &&
+       c->VramPhysical==ROUTE_PHYSICAL_BASE,
+       "the in-place capture accepts a cycle of three pages and retains both bases of VRAM");
+ if(c) {
+  RouteCaptureLayout(c,needed);
+  check(route_capture_storage[needed-1]==0,"the in-place capture clears the whole storage it was given");
+  check(route_capture_storage[needed]==0xA5,"the in-place capture clears nothing behind its storage");
+
+  /* The planner of a captured graph. A band at the end of the graph is a finished plan, not a refusal. */
+  for(row=0;row<3;row++) {
+   unsigned band=row==1?c->BandCount+1:row==2?c->BandCount:0;
+   unsigned action=row==2?1:0;
+   memset(&batch,0xCD,sizeof(batch));nextBand=nextAction=0xEE;
+   check(GfxPagingPlanCapturedGraph(row?c:NULL,band,action,16,&batch,&nextBand,&nextAction)==
+         PagingPermutationInvalid && !batch.Count && nextBand==band && nextAction==action,
+         RouteRowName("the captured graph planner",
+                      row==0?"a capture that is not there":row==1?"a band behind the graph"
+                                                                :"an action inside the band behind the graph"));
+  }
+  check(GfxPagingPlanCapturedGraph(c,c->BandCount,0,16,&batch,&nextBand,&nextAction)==
+        PagingPermutationDone && !batch.Count,
+        "the captured graph planner accepts the band at the end of the graph and reports a finished plan");
+
+  /* The builder of a captured batch. Its own arguments, then the engine state and the two bases of VRAM
+   * that the capture holds: each of them alone must stop the batch. */
+  for(row=0;row<6;row++) {
+   PVOID buffer=buf;ULONG command=0;BC250_DEVICE* device=&d;PAGING_GRAPH_CAPTURE* capture=c;
+   unsigned requiredBefore=c->RequiredDwords;
+   switch(row) {
+    case 0:device=NULL;break;
+    case 1:capture=NULL;break;
+    case 2:buffer=NULL;break;
+    case 3:command=2;break;
+    case 4:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+    default:c->RequiredDwords=0;break;
+   }
+   memset(buf,0xCC,sizeof(buf));memset(&batch,0xCD,sizeof(batch));
+   status=GfxPagingEmitCapturedGraph(device,capture,0,0,buffer,command,1u<<20,1u<<20,&written,
+                                     &batch,&nextBand,&nextAction);
+   c->RequiredDwords=requiredBefore;
+   check(status==STATUS_INVALID_PARAMETER && !written && !batch.Count &&
+         all_pattern(buf,1024,0xCCCCCCCCu),
+         RouteRowName("the captured batch builder",
+                      row==0?"a device that is not there":row==1?"a capture that is not there":
+                      row==2?"a DMA buffer that is not there":
+                      row==3?"a command offset that is not dword aligned":
+                      row==4?"a command offset behind the paging buffer"
+                            :"a capture without a published packet cost"));
+  }
+  for(row=0;row<RTL_NUMBER_OF(retained);row++) {
+   if(row<4)RouteEngineRow(&d,&gfx,row);
+   else if(row==4)gfx.PagingCopyStaging.size=PAGE_SIZE-1;
+   else if(row==5)gfx.PagingCopyStaging.mc=c->ScratchMc+4096;
+   else if(row==6)d.VramMcBase=c->VramMcBase+4096;
+   else d.VramPhysical.QuadPart=(long long)(c->VramPhysical+4096);
+   memset(buf,0xCC,sizeof(buf));memset(&batch,0xCD,sizeof(batch));
+   status=GfxPagingEmitCapturedGraph(&d,c,0,0,buf,0,1u<<20,1u<<20,&written,&batch,
+                                     &nextBand,&nextAction);
+   check(status==STATUS_INVALID_PARAMETER && !written && !batch.Count &&
+         all_pattern(buf,1024,0xCCCCCCCCu),
+         RouteRowName("the captured batch builder",retained[row]));
+   d.Gfx=&gfx;gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
+   gfx.PagingCopyStaging.mc=c->ScratchMc;gfx.PagingCopyStaging.size=4096;
+   d.VramMcBase=c->VramMcBase;d.VramPhysical.QuadPart=(long long)c->VramPhysical;
+  }
+  memset(buf,0xCC,sizeof(buf));virtual_graph_map=1;
+  status=GfxPagingEmitCapturedGraph(&d,c,0,0,buf,0,1u<<20,1u<<20,&written,&batch,
+                                    &nextBand,&nextAction);
+  virtual_graph_map=0;
+  check(status==STATUS_SUCCESS && written && batch.Count,
+        "the captured batch builder accepts the retained graph with both bases of VRAM unchanged");
+ }
+
+ /* A linear capture: the two sides have different page offsets, so the capture is a run of slices and
+  * not a graph. The slice reader and the linear builder own their own refusals. */
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;c=NULL;
+ for(row=0;row<3;row++){virtual_graph_pages[row]=0x55550000ull+(ULONGLONG)row*4096;
+                        virtual_graph_pages[3+row]=0x55560000ull+(ULONGLONG)row*4096;}
+ needed=GfxPagingCaptureStorageSize(source,destination+64,bytes-64);
+ status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source,destination+64,bytes-64,1u<<20,
+                                           route_capture_storage,needed,&c);
+ virtual_graph_map=0;
+ check(status==STATUS_SUCCESS && c && c->Linear,
+       "a capture of two sides with different page offsets is a run of slices");
+ if(c) {
+  unsigned sourcePages=c->SourcePageCount,destinationPages=c->DestinationPageCount;
+  check(GfxPagingCapturedLinearSlice(c,0,&slice,&next) && slice.Bytes && next==slice.Bytes,
+        "the slice reader accepts the start of a linear capture");
+  memset(&slice,0xCD,sizeof(slice));next=0xEE;
+  check(!GfxPagingCapturedLinearSlice(NULL,0,&slice,&next) && !slice.Bytes && !next,
+        RouteRowName("the slice reader","a capture that is not there"));
+  check(!GfxPagingCapturedLinearSlice(c,c->Owner.Bytes,&slice,&next) && !slice.Bytes,
+        RouteRowName("the slice reader","progress at the end of the capture"));
+  c->Linear=0;
+  check(!GfxPagingCapturedLinearSlice(c,0,&slice,&next) && !slice.Bytes,
+        RouteRowName("the slice reader","a capture that is not a run of slices"));
+  c->Linear=1;c->SourcePageCount=0;
+  check(!GfxPagingCapturedLinearSlice(c,0,&slice,&next) && !slice.Bytes,
+        RouteRowName("the slice reader","a slice outside the source pages of the capture"));
+  c->SourcePageCount=sourcePages;c->DestinationPageCount=0;
+  check(!GfxPagingCapturedLinearSlice(c,0,&slice,&next) && !slice.Bytes,
+        RouteRowName("the slice reader","a slice outside the destination pages of the capture"));
+  c->DestinationPageCount=destinationPages;
+  for(row=0;row<4;row++) {
+   PVOID buffer=buf;ULONG command=0;BC250_DEVICE* device=&d;
+   switch(row) {
+    case 0:device=NULL;break;
+    case 1:buffer=NULL;break;
+    case 2:command=2;break;
+    default:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+   }
+   memset(buf,0xCC,sizeof(buf));memset(&slice,0xCD,sizeof(slice));
+   status=GfxPagingEmitCapturedLinear(device,c,buffer,command,1u<<20,&written,&slice,&next);
+   check(status==STATUS_INVALID_PARAMETER && !written && !slice.Bytes &&
+         all_pattern(buf,1024,0xCCCCCCCCu),
+         RouteRowName("the linear builder",
+                      row==0?"a device that is not there":row==1?"a DMA buffer that is not there":
+                      row==2?"a command offset that is not dword aligned"
+                            :"a command offset behind the paging buffer"));
+  }
+  for(row=0;row<RTL_NUMBER_OF(retained);row++) {
+   if(row<4)RouteEngineRow(&d,&gfx,row);
+   else if(row==4)gfx.PagingCopyStaging.size=PAGE_SIZE-1;
+   else if(row==5)gfx.PagingCopyStaging.mc=c->ScratchMc+4096;
+   else if(row==6)d.VramMcBase=c->VramMcBase+4096;
+   else d.VramPhysical.QuadPart=(long long)(c->VramPhysical+4096);
+   memset(buf,0xCC,sizeof(buf));memset(&slice,0xCD,sizeof(slice));
+   status=GfxPagingEmitCapturedLinear(&d,c,buf,0,1u<<20,&written,&slice,&next);
+   check(status==STATUS_INVALID_PARAMETER && !written && !slice.Bytes &&
+         all_pattern(buf,1024,0xCCCCCCCCu),RouteRowName("the linear builder",retained[row]));
+   d.Gfx=&gfx;gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
+   gfx.PagingCopyStaging.mc=c->ScratchMc;gfx.PagingCopyStaging.size=4096;
+   d.VramMcBase=c->VramMcBase;d.VramPhysical.QuadPart=(long long)c->VramPhysical;
+  }
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingEmitCapturedLinear(&d,c,buf,0,1u<<20,&written,&slice,&next);
+  check(status==STATUS_SUCCESS && written && slice.Bytes && next==slice.Bytes,
+        "the linear builder accepts the retained run with both bases of VRAM unchanged");
+  c->Progress=c->Owner.Bytes;
+  memset(buf,0xCC,sizeof(buf));memset(&slice,0xCD,sizeof(slice));
+  check(GfxPagingEmitCapturedLinear(&d,c,buf,0,1u<<20,&written,&slice,&next)==
+        STATUS_INVALID_PARAMETER && !written && !slice.Bytes && next==c->Owner.Bytes &&
+        all_pattern(buf,1024,0xCCCCCCCCu),
+        RouteRowName("the linear builder","a run that has no byte left"));
+ }
+ check(!flush_lock_depth && !flush_region_depth,"capture rows balance the lifetime lock");
 }
