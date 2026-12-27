@@ -77,6 +77,34 @@ size_t Bc250Dml201WorkspaceSize(void);
 int Bc250Dml201Plan(const BC250_DML201_INPUT *input, void *workspace,
                    size_t bytes, BC250_DML201_PLAN *plan);
 
+/* Number of horizontal slices used by DML20 for the DCN201 clock range. */
+static inline unsigned int Bc250Dml201DscSlices(unsigned int pixelClockKhz)
+{
+    return pixelClockKhz>680000 ? 4u : pixelClockKhz>340000 ? 2u : 1u;
+}
+
+/* Check the compressed timing model for one unscaled RGB32 DP SST pipe.
+ * Set both InputBpc and OutputBpc explicitly to 8 or 10. They must match.
+ * The caller must separately prove routing, capacity with FEC and spread,
+ * PPS, an available encoder and the trained link. No hardware is accessed. */
+typedef struct BC250_DML201_DSC_INPUT {
+    unsigned int EngineCount;     /* Explicit single engine. No fallback. */
+    unsigned int LinkRateCode;    /* 10, 20, 30 (HBR, HBR2, HBR3) */
+    unsigned int InputBpc;        /* 8 or 10, independently specified */
+    unsigned int TargetBppX16;    /* Exact sixteenths. DML20 drops fractions. */
+    unsigned int Slices;          /* Horizontal count */
+} BC250_DML201_DSC_INPUT;
+
+typedef struct BC250_DML201_DSC_PLAN {
+    BC250_DML201_PLAN Pipe;
+    unsigned int DscClockKhz;     /* Minimum with clock spread, rounded up */
+    unsigned int DelayPixels;
+} BC250_DML201_DSC_PLAN;
+
+int Bc250Dml201PlanDsc(const BC250_DML201_INPUT *input,
+                      const BC250_DML201_DSC_INPUT *dsc, void *workspace,
+                      size_t bytes, BC250_DML201_DSC_PLAN *plan);
+
 enum { BC250_DML201_RGB32 = 0, BC250_DML201_NV12 = 1 };
 /* One output, up to two distinct unsplit RGB32-storage or NV12 planes. RGB8
  * and RGB10A2 have the same storage bandwidth; this does not admit HDR.

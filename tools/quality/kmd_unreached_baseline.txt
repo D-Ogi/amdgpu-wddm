@@ -49,6 +49,9 @@ driver/shim/bc250_atom.c	BatchCheck
 driver/shim/bc250_atom.c	Bc250AtomExecuteBatch
 driver/shim/bc250_dcn201_pipe.c	Bc250Dcn201GroupProgramBlanked
 driver/shim/bc250_dcn201_pipe.c	sameOutput
+driver/shim/bc250_dml201.c	Bc250Dml201DscSlices	prepared display part (DSC)
+driver/shim/bc250_dml201.c	Bc250Dml201PlanDsc	prepared display part (DSC)
+driver/shim/bc250_dml201.c	prepareDscCheck	prepared display part (DSC)
 driver/shim/bc250_dp_dsc.c	Bc250DpDscCapsFromHfScds	prepared display part (DSC)
 driver/shim/bc250_dp_dsc.c	Bc250DpFecSetReady	prepared display part (DSC)
 driver/shim/bc250_dpm.c	bc250_dpm_compute_on

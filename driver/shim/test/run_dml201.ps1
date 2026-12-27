@@ -83,3 +83,19 @@ $policyArgs=@('/nologo','/TC','/W4','/WX','/O2','/MT','/fp:precise','-fuse-ld=ll
 if($LASTEXITCODE){throw 'DML pipe policy host compilation failed'}
 & "$Out\dml201_pipe_policy_test.exe"
 if($LASTEXITCODE){throw 'DML pipe policy host assertions failed'}
+# Test the whole compressed mode from receiver data through the last DLG calculation.
+foreach($flavour in 'lab','release'){
+    $dscArgs=@('/nologo','/TC','/W4','/WX','/O2','/MT','/fp:precise','-fuse-ld=lld',
+        "/I$($msvc.FullName)\include","/I$sdk\ucrt","/I$repo\third_party\linux-amdgpu",
+        "/I$repo\driver\shim","/I$repo\driver\shim\dml201","/I$repo\driver\kmd",
+        "/Fo$Out\","/Fe$Out\dml201_dsc_$flavour.exe","$PSScriptRoot\dml201_dsc_test.c",
+        "$repo\driver\shim\bc250_dml201.c","$repo\driver\kmd\edid.c",
+        "$repo\driver\shim\bc250_dp_dsc.c","$repo\driver\shim\bc250_dsc_pps.c",
+        "$repo\driver\shim\bc250_dp_train.c")
+    if($flavour -eq 'lab'){$dscArgs+='/DAMDGPU_WDDM_LAB_FLAVOUR'}
+    $dscArgs+=@('/link',"/LIBPATH:$($msvc.FullName)\lib\x64","/LIBPATH:$lib\ucrt\x64","/LIBPATH:$lib\um\x64")
+    & $cl @dscArgs
+    if($LASTEXITCODE){throw "DML DSC $flavour host compilation failed"}
+    & "$Out\dml201_dsc_$flavour.exe"
+    if($LASTEXITCODE){throw "DML DSC $flavour host assertions failed"}
+}

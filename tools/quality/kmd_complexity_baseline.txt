@@ -208,7 +208,6 @@
 28	cognitive-complexity	driver/shim/bc250_cu_mode.c	bc250_cu_info_from_wgps
 27	cognitive-complexity	driver/shim/bc250_cu_mode.c	bc250_cu_mode_apply
 27	cognitive-complexity	driver/shim/bc250_ddc.c	bc250_ddc_close
-49	cognitive-complexity	driver/shim/bc250_dml201.c	planPipes
 104	cognitive-complexity	driver/shim/bc250_dp_cec.c	Bc250DpCecTransmit
 27	cognitive-complexity	driver/shim/bc250_dp_pcon.c	Bc250DpPconSetColorConv
 52	cognitive-complexity	driver/shim/bc250_dp_pcon.c	negotiateSourceControlled

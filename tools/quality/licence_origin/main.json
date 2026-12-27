@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5848,
+  "ours": 5850,
   "mixed": 79,
   "foreign": 120
  },
@@ -3189,6 +3189,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/dpm_sustain_log.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/dsc_dml201.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -8606,6 +8611,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/shim/test/dml201_cursor_plane_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/shim/test/dml201_dsc_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
