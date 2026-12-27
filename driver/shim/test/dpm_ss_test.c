@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "bc250_dpm_ss.h"
+#include "replay.h"
 
 static int g_checks;
 static int g_failures;
@@ -924,30 +925,7 @@ static void test_config_copy(void)
 	CHECK(s.idle_exits == 5u);					/* no episode, nothing to count */
 }
 
-/* One replay of a day in the life of the part, for each of eight settings, and one number for all decisions of it. The
- * load, the die and the power walk toward a goal that changes, on a grid that lands exactly on the limits of the rules.
- * The tests above say which decisions are right. This one says that a change of the code changed one of them: if that
- * was the purpose, put the new number here and name the reason in the commit. */
-static unsigned int replay_next(unsigned int *seed, unsigned int range)
-{
-	*seed = *seed * 1664525u + 1013904223u;
-	return (*seed >> 12) % range;
-}
-
-static unsigned int replay_mix(unsigned int hash, unsigned int value)
-{
-	unsigned int i;
-
-	for (i = 0; i < 4u; i++) hash = (hash ^ ((value >> (8u * i)) & 0xFFu)) * 16777619u;	/* FNV-1a */
-	return hash;
-}
-
-static int replay_walk(int now, int goal, int step)
-{
-	if (now < goal) return goal - now < step ? goal : now + step;
-	return now - goal < step ? goal : now - step;
-}
-
+/* One replay for each of eight settings (replay.h). */
 enum { REPLAY_PLAIN, REPLAY_IDLE, REPLAY_COMPUTE, REPLAY_POWER, REPLAY_TUNED, REPLAY_REFUSED, REPLAY_STABLE, REPLAY_MIXED,
        REPLAY_COUNT };
 
