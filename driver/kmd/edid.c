@@ -352,118 +352,203 @@ static void ParseHfScds(BC250_EDID_INFO* Info, const unsigned char* Scds, unsign
     }
 }
 
+// CTA-861 data block tags, the extended tags (the first payload byte of a block with tag 7), and the three
+// organisation identifiers (OUI) that this parser reads.
+enum bc250_cta_tag {
+    BC250_CTA_TAG_AUDIO = 1,
+    BC250_CTA_TAG_VIDEO = 2,
+    BC250_CTA_TAG_VENDOR = 3,
+    BC250_CTA_TAG_SPEAKER = 4,
+    BC250_CTA_TAG_EXTENDED = 7
+};
+enum bc250_cta_ext_tag {
+    BC250_CTA_EXT_COLORIMETRY = 0x05,
+    BC250_CTA_EXT_HDR_STATIC = 0x06,
+    BC250_CTA_EXT_YCBCR420_VIDEO = 0x0E,
+    BC250_CTA_EXT_YCBCR420_CAP_MAP = 0x0F,
+    BC250_CTA_EXT_HF_SCDB = 0x79
+};
+#define BC250_OUI_HDMI 0x000C03ul
+#define BC250_OUI_HDMI_FORUM 0xC45DD8ul
+#define BC250_OUI_AMD 0x00001Aul
+
 static int ValidCtaVic(unsigned long Vic)
 {
     return Vic >= 1ul && Vic <= 219ul && Vic != 128ul;
 }
 
+// The VIC of a short video descriptor. Bit 7 means "native" for VIC 1 to 64 only.
+static unsigned long SvdVic(unsigned char Svd)
+{
+    return (Svd >= 129u && Svd <= 192u) ? (Svd & 0x7Ful) : Svd;
+}
+
+// The functions below take one CTA-861 data block each: p is its payload, len the length that ParseCta checked.
+
+static void AddAudioDescriptors(BC250_EDID_INFO* Info, const unsigned char* p, unsigned long len)
+{
+    unsigned long k;
+    for (k = 0; k + 3 <= len && Info->SadCount < BC250_EDID_MAX_SADS; k += 3) {
+        BC250_EDID_SAD* s = &Info->Sads[Info->SadCount];
+        s->Format = (unsigned char)((p[k] >> 3) & 0x0Fu);
+        s->Channels = (unsigned char)((p[k] & 0x07u) + 1u);
+        s->Rates = (unsigned char)(p[k + 1] & 0x7Fu);
+        s->Byte2 = p[k + 2];
+        if (s->Format != 0) Info->SadCount++;
+    }
+}
+
+static void AddVideoDescriptors(BC250_EDID_INFO* Info, const unsigned char* p, unsigned long len)
+{
+    unsigned long k;
+    for (k = 0; k < len; k++) {
+        unsigned long vic = SvdVic(p[k]);
+        // An invalid VIC keeps its place: the 4:2:0 capability map counts the descriptors.
+        if (Info->CtaVicCount < BC250_EDID_MAX_CTA_VICS)
+            Info->CtaVics[Info->CtaVicCount++] = (unsigned char)(ValidCtaVic(vic) ? vic : 0ul);
+        AddVic(Info, vic);
+    }
+}
+
+// HDMI 1.4b 8.3.2: the OUI and the 2-byte CEC physical address (p[3..4]) are always there. Optional byte 5 bit 4 is
+// DC_30bit (10 bpc deep color), optional byte 6 is Max_TMDS_Clock in units of 5 MHz.
+static void ParseHdmiVsdb(BC250_EDID_INFO* Info, const unsigned char* p, unsigned long len)
+{
+    unsigned short cecPhys = (unsigned short)(((unsigned short)p[3] << 8) | (unsigned short)p[4]);
+    Info->Hdmi = 1;
+    if (!Info->HasCecPhysAddr && cecPhys != 0xFFFFu) {
+        Info->HasCecPhysAddr = 1;
+        Info->CecPhysAddr = cecPhys;
+    }
+    if (len >= 6 && (p[5] & 0x10u)) Info->HdmiDc30bit = 1;
+    if (len >= 7 && p[6] && (!Info->MaxTmdsClockKhz || (unsigned long)p[6] * 5000ul < Info->MaxTmdsClockKhz))
+        Info->MaxTmdsClockKhz = (unsigned long)p[6] * 5000ul;
+}
+
+// AMD FreeSync VSDB v1/v2. Version 3 uses a different payload layout (Linux drm_edid.c amd_vsdb_v3_payload) and does
+// not store Hz in bytes 5..6.
+static void ParseFreeSyncVsdb(BC250_EDID_INFO* Info, const unsigned char* p)
+{
+    unsigned char ver = p[3];
+    if ((ver != 1u && ver != 2u) || p[5] == 0u || p[6] <= p[5]) return;
+    Info->HasFreeSync = 1;
+    Info->FreeSyncVersion = ver;
+    Info->FreeSyncMinHz = (unsigned long)p[5];
+    Info->FreeSyncMaxHz = (unsigned long)p[6];
+}
+
+static void ParseVendorBlock(BC250_EDID_INFO* Info, const unsigned char* p, unsigned long len)
+{
+    unsigned long oui;
+    if (len < 5ul) return;
+    oui = (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16);
+    if (oui == BC250_OUI_HDMI) {
+        ParseHdmiVsdb(Info, p, len);
+    } else if (oui == BC250_OUI_HDMI_FORUM && len >= 7ul) {
+        Info->Hdmi = 1;
+        ParseHfScds(Info, p + 3, len - 3ul);
+    } else if (oui == BC250_OUI_AMD && len >= 7ul) {
+        ParseFreeSyncVsdb(Info, p);
+    }
+}
+
+static void ParseHdrStatic(BC250_EDID_INFO* Info, const unsigned char* p, unsigned long len)
+{
+    if (len < 3ul || Info->HasHdrStatic) return;
+    Info->HasHdrStatic = 1;
+    Info->HdrEotf = p[1];
+    Info->HdrStaticDescriptors = p[2];
+    if (len >= 4ul) Info->HdrMaxLum = p[3];
+    if (len >= 5ul) Info->HdrMaxFall = p[4];
+    if (len >= 6ul) Info->HdrMinLum = p[5];
+}
+
+static void AddYCbCr420Only(BC250_EDID_INFO* Info, unsigned long Vic)
+{
+    unsigned long j;
+    if (!ValidCtaVic(Vic) || Info->YCbCr420OnlyCount >= BC250_EDID_MAX_Y420_VICS) return;
+    for (j = 0; j < Info->YCbCr420OnlyCount; j++)
+        if (Info->YCbCr420OnlyVics[j] == (unsigned char)Vic) return;
+    Info->YCbCr420OnlyVics[Info->YCbCr420OnlyCount++] = (unsigned char)Vic;
+}
+
+// No map bytes: all video descriptors of the EDID can use 4:2:0.
+static void ParseYCbCr420CapMap(BC250_EDID_INFO* Info, const unsigned char* p, unsigned long len)
+{
+    unsigned long k;
+    Info->HasYCbCr420CapMap = 1;
+    if (len == 1ul) Info->YCbCr420CapMapAll = 1;
+    for (k = 1; k < len && k <= 8ul; k++)
+        Info->YCbCr420CapMapMask |= ((unsigned long long)p[k]) << ((k - 1ul) * 8ul);
+}
+
+static void ParseExtendedBlock(BC250_EDID_INFO* Info, const unsigned char* p, unsigned long len)
+{
+    unsigned long k;
+    if (len < 1ul) return;
+    switch (p[0]) {
+    case BC250_CTA_EXT_COLORIMETRY:
+        if (len < 3ul) break;
+        Info->HasColorimetry = 1;
+        Info->ColorimetryFlags |= p[1];
+        Info->ColorimetryExt |= p[2];
+        break;
+    case BC250_CTA_EXT_HDR_STATIC:
+        ParseHdrStatic(Info, p, len);
+        break;
+    case BC250_CTA_EXT_YCBCR420_VIDEO:
+        for (k = 1; k < len; k++) AddYCbCr420Only(Info, SvdVic(p[k]));
+        break;
+    case BC250_CTA_EXT_YCBCR420_CAP_MAP:
+        ParseYCbCr420CapMap(Info, p, len);
+        break;
+    case BC250_CTA_EXT_HF_SCDB:                 // HDMI 2.1 Table 10-7: p[1..2] reserved, then the payload of the HF-VSDB
+        if (len < 7ul) break;
+        Info->Hdmi = 1;
+        ParseHfScds(Info, p + 3, len - 3ul);
+        break;
+    default:
+        break;
+    }
+}
+
+static void ParseDataBlock(BC250_EDID_INFO* Info, unsigned long tag, const unsigned char* p, unsigned long len)
+{
+    switch (tag) {
+    case BC250_CTA_TAG_AUDIO: AddAudioDescriptors(Info, p, len); break;
+    case BC250_CTA_TAG_VIDEO: AddVideoDescriptors(Info, p, len); break;
+    case BC250_CTA_TAG_VENDOR: ParseVendorBlock(Info, p, len); break;
+    case BC250_CTA_TAG_SPEAKER:                 // the first block wins
+        if (len < 1ul || Info->HasSpeaker) break;
+        Info->HasSpeaker = 1;
+        Info->Speaker = p[0];
+        break;
+    case BC250_CTA_TAG_EXTENDED: ParseExtendedBlock(Info, p, len); break;
+    default: break;
+    }
+}
+
 static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
 {
-    unsigned long dtdStart = b[2], i, k;
+    unsigned long dtdStart = b[2], i;
 
     Info->CtaBlocks++;
     if (dtdStart > 127 || (dtdStart != 0 && dtdStart < 4)) return;
     if (b[3] & 0x40u) Info->BasicAudio = 1;
     Info->CtaSupportFlags |= (unsigned char)(b[3] & (BC250_EDID_CTA_YCBCR444 | BC250_EDID_CTA_YCBCR422));
+    if (dtdStart == 0) return;                  // no data blocks and no detailed timings
     // Data block collection, revision 3 and later: from byte 4 up to the first detailed timing.
-    if (b[1] >= 3 && dtdStart >= 4) {
-        for (i = 4; i < dtdStart; ) {
-            unsigned long tag = b[i] >> 5, len = b[i] & 0x1Fu;
-            const unsigned char* p = b + i + 1;
-            if (i + 1 + len > dtdStart) break;          // a block that runs past the collection: stop
-            if (tag == 1) {                             // audio: short audio descriptors, 3 bytes each
-                for (k = 0; k + 3 <= len && Info->SadCount < BC250_EDID_MAX_SADS; k += 3) {
-                    BC250_EDID_SAD* s = &Info->Sads[Info->SadCount];
-                    s->Format = (unsigned char)((p[k] >> 3) & 0x0Fu);
-                    s->Channels = (unsigned char)((p[k] & 0x07u) + 1u);
-                    s->Rates = (unsigned char)(p[k + 1] & 0x7Fu);
-                    s->Byte2 = p[k + 2];
-                    if (s->Format != 0) Info->SadCount++;
-                }
-            } else if (tag == 2) {                      // video: short video descriptors
-                for (k = 0; k < len; k++) {
-                    unsigned long svd = p[k];
-                    unsigned long vic = (svd >= 129 && svd <= 192) ? (svd & 0x7Fu) : svd; // bit 7 = native for 1-64
-                    if (Info->CtaVicCount < BC250_EDID_MAX_CTA_VICS)
-                        Info->CtaVics[Info->CtaVicCount++] = (unsigned char)(ValidCtaVic(vic) ? vic : 0ul);
-                    AddVic(Info, vic);
-                }
-            } else if (tag == 3 && len >= 5 && p[0] == 0x03 && p[1] == 0x0C && p[2] == 0x00) {
-                // HDMI 1.4b 8.3.2: HDMI VSDB includes OUI and 2-byte CEC physical address (p[3..4]).
-                // Optional byte 5 bit 4 is DC_30bit (10 bpc deep color); optional byte 6 is Max_TMDS_Clock in 5 MHz.
-                unsigned short cecPhys = (unsigned short)(((unsigned short)p[3] << 8) | (unsigned short)p[4]);
-                Info->Hdmi = 1;
-                if (!Info->HasCecPhysAddr && cecPhys != 0xFFFFu) {
-                    Info->HasCecPhysAddr = 1;
-                    Info->CecPhysAddr = cecPhys;
-                }
-                if (len >= 6 && (p[5] & 0x10u)) Info->HdmiDc30bit = 1;
-                if (len >= 7 && p[6] && (!Info->MaxTmdsClockKhz || (unsigned long)p[6] * 5000ul < Info->MaxTmdsClockKhz))
-                    Info->MaxTmdsClockKhz = (unsigned long)p[6] * 5000ul;
-            } else if (tag == 3 && len >= 7 && p[0] == 0xD8 && p[1] == 0x5D && p[2] == 0xC4) {
-                // HDMI Forum VSDB (OUI C4-5D-D8): SCDS payload starts at p[3].
-                Info->Hdmi = 1;
-                ParseHfScds(Info, p + 3, len - 3ul);
-            } else if (tag == 3 && len >= 7 && p[0] == 0x1A && p[1] == 0x00 && p[2] == 0x00) {
-                // AMD FreeSync VSDB v1/v2 (OUI 00-00-1A). Version 3 uses a different payload layout
-                // (Linux drm_edid.c amd_vsdb_v3_payload) and does not store Hz in bytes 5..6.
-                unsigned char ver = p[3];
-                if ((ver == 1u || ver == 2u) && p[5] > 0u && p[6] > p[5]) {
-                    Info->HasFreeSync = 1;
-                    Info->FreeSyncVersion = ver;
-                    Info->FreeSyncMinHz = (unsigned long)p[5];
-                    Info->FreeSyncMaxHz = (unsigned long)p[6];
-                }
-            } else if (tag == 4 && len >= 1 && !Info->HasSpeaker) {         // speaker allocation
-                Info->HasSpeaker = 1;
-                Info->Speaker = p[0];
-            } else if (tag == 7 && len >= 1) {                              // CTA-861 extended tag
-                unsigned char ext = p[0];
-                if (ext == 0x05u && len >= 3ul) {                           // Colorimetry Data Block
-                    Info->HasColorimetry = 1;
-                    Info->ColorimetryFlags |= p[1];
-                    Info->ColorimetryExt |= p[2];
-                } else if (ext == 0x06u && len >= 3ul && !Info->HasHdrStatic) { // HDR Static Metadata Data Block
-                    Info->HasHdrStatic = 1;
-                    Info->HdrEotf = p[1];
-                    Info->HdrStaticDescriptors = p[2];
-                    if (len >= 4ul) Info->HdrMaxLum = p[3];
-                    if (len >= 5ul) Info->HdrMaxFall = p[4];
-                    if (len >= 6ul) Info->HdrMinLum = p[5];
-                } else if (ext == 0x0Eu && len >= 2ul) {                    // YCbCr 4:2:0 Video Data Block
-                    for (k = 1; k < len && Info->YCbCr420OnlyCount < BC250_EDID_MAX_Y420_VICS; k++) {
-                        unsigned long svd = p[k];
-                        unsigned long vic = (svd >= 129 && svd <= 192) ? (svd & 0x7Fu) : svd;
-                        unsigned long j;
-                        int dup = 0;
-                        if (!ValidCtaVic(vic)) continue;
-                        for (j = 0; j < Info->YCbCr420OnlyCount; j++)
-                            if (Info->YCbCr420OnlyVics[j] == (unsigned char)vic) { dup = 1; break; }
-                        if (!dup) Info->YCbCr420OnlyVics[Info->YCbCr420OnlyCount++] = (unsigned char)vic;
-                    }
-                } else if (ext == 0x0Fu) {                                  // YCbCr 4:2:0 Capability Map Data Block
-                    Info->HasYCbCr420CapMap = 1;
-                    if (len == 1ul) {
-                        Info->YCbCr420CapMapAll = 1;
-                    } else {
-                        for (k = 1; k < len && (k - 1ul) < 8ul; k++)
-                            Info->YCbCr420CapMapMask |= ((unsigned long long)p[k]) << ((k - 1ul) * 8ul);
-                    }
-                } else if (ext == 0x79u && len >= 7ul) {                    // HDMI Forum SCDB (HDMI 2.1 Table 10-7)
-                    Info->Hdmi = 1;
-                    // p[0]=0x79, p[1..2]=reserved (0x00), p[3..]=SCDS (identical layout to HF-VSDB after OUI).
-                    ParseHfScds(Info, p + 3, len - 3ul);
-                }
-            }
-            i += 1 + len;
-        }
+    for (i = 4; b[1] >= 3 && i < dtdStart; ) {
+        unsigned long len = b[i] & 0x1Fu;
+        if (i + 1 + len > dtdStart) break;      // a block that runs past the collection: stop
+        ParseDataBlock(Info, b[i] >> 5, b + i + 1, len);
+        i += 1 + len;
     }
     // Detailed timings of the extension, up to a pixel clock of 0 or the checksum byte.
-    if (dtdStart >= 4)
-        for (i = dtdStart; i + 18 <= 127; i += 18) {
-            if (b[i] == 0 && b[i + 1] == 0) break;
-            AddDtd(Info, b + i, 0);
-        }
+    for (i = dtdStart; i + 18 <= 127; i += 18) {
+        if (b[i] == 0 && b[i + 1] == 0) break;
+        AddDtd(Info, b + i, 0);
+    }
 }
 
 // A 20-byte VESA DisplayID Detailed Timing Descriptor:
