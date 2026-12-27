@@ -172,4 +172,12 @@ static __inline unsigned char Bc250LogFirst(long Count, unsigned long Lines)
     return (unsigned long)Count - 1u < Lines;
 }
 
+/* A line at each power of two of the same counter: 1, 2, 4 and so on up to 2^31, 32 lines for each 2^32 calls. */
+static __inline unsigned char Bc250LogDoubling(long Count)
+{
+    const unsigned long count = (unsigned long)Count;
+
+    return count != 0 && (count & (count - 1u)) == 0;
+}
+
 #endif /* BC250_LOG_RATE_H */

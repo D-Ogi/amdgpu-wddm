@@ -2120,7 +2120,7 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
     begin=KeQueryPerformanceCounter(NULL).QuadPart;
     // The first 32 calls, every power of two, and a request that changes the state within the first 1024 calls.
     // BD-247: after a rotated commit dxgkrnl repeated FALSE past call 32, and a later TRUE was not in the log.
-    logged=Bc250LogFirst(call,32) || (call&(call-1))==0 ||
+    logged=Bc250LogFirst(call,32) || Bc250LogDoubling(call) ||
         (Bc250LogFirst(call,1024) && (Visibility->Visible ? TRUE : FALSE)!=device->SourceVisible);
 
     // Normal PASSIVE_LEVEL visibility DDI only. The shared quiet restore helper

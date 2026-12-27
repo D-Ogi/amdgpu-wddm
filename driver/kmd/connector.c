@@ -269,7 +269,7 @@ void ConnectorChildRecord(BC250_DEVICE* Device, ULONG Kind, BOOLEAN Connected, L
     // Torn reads of ChildLast by a summary on another processor cost one diagnostic line, never a decision.
     c->ChildLast = e;
     slot = InterlockedIncrement(&c->ChildEventCount) - 1;
-    if (slot >= (LONG)BC250_CONNECTOR_CHILD_EVENTS) return;
+    if ((ULONG)slot >= BC250_CONNECTOR_CHILD_EVENTS) return;      // no sign: the count wraps, and slot is an index
     c->ChildEvents[slot] = e;
     ChildEventLog("event", (ULONG)slot, &e);
 }

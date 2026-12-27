@@ -19,7 +19,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     const char* reason = "empty";
     LONG call = InterlockedIncrement(Commit ? &Device->Modeset.InheritedCommitCalls : Enum ? &Device->Modeset.InheritedCofuncCalls :
         &Device->Modeset.InheritedSupportCalls);
-    const BOOLEAN log = call > 0 && call <= 16;
+    const BOOLEAN log = Bc250LogFirst(call, 16);
     const char op = Commit ? 'C' : Enum ? 'E' : 'S'; // commit / enum / supported
     ULONG scaling = D3DKMDT_VPPS_UNINITIALIZED;
     ULONG rotation = D3DKMDT_VPPR_UNINITIALIZED;

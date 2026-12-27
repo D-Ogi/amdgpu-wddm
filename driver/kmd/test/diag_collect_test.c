@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "power_phase.h"
+#include "log_rate.h"
 #include "display_start.h"
 #include "diag_info.h"
 

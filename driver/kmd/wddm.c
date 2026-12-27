@@ -1529,7 +1529,7 @@ void WddmDesktopCompositorEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESC
         InterlockedExchange(&Device->DesktopCompositorReported, 1);
         if (before != cpu) {
             const LONG changes = InterlockedIncrement(&Device->DesktopCompositorChanges);
-            if (changes <= 8)
+            if (Bc250LogFirst(changes, 8))
                 GuardLog("wddm: desktop compositor pid %lu is the %s UMD, route %lu, new GDI textures: %s",
                          Data->Pid, cpu ? "CPU" : "GPU", route,
                          cpu ? (apertureOffered ? "aperture, CPU view" : "VRAM, no aperture") : "VRAM");
@@ -1538,7 +1538,7 @@ void WddmDesktopCompositorEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESC
         Data->NtStatus = (ULONG)STATUS_SUCCESS;
     } else {
         const LONG refused = InterlockedIncrement(&Device->DesktopCompositorRefused);
-        if (refused <= 4)
+        if (Bc250LogFirst(refused, 4))
             GuardLog("wddm: desktop compositor report of pid %lu refused: abi %lu route %lu reason %lu",
                      Data->Pid, Data->AbiVersion, route, reason);
         Data->Status = BC250_ESCAPE_STATUS_REFUSED;
@@ -1860,7 +1860,7 @@ static BOOLEAN WddmReport(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOT
         BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
         LONG failures = (wddm != NULL) ? InterlockedIncrement(&wddm->ReportFailures) : 1;
 
-        if (failures <= 8 || (failures & 0x3FF) == 0)
+        if (Bc250LogFirst(failures, 8) || (failures & 0x3FF) == 0)
             GuardLog("wddm: synchronize for interrupt type %u failed 0x%08X (failure %ld)",
                      (ULONG)Data->InterruptType, status, failures);
         return FALSE;
@@ -7858,7 +7858,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     if (Bc250GdiCompositorPlacement(gdiType, InterlockedCompareExchange(&device->DesktopCpuCompositor, 0, 0) != 0,
                                     apertureOffered, &policy)) {
         const LONG placed = InterlockedIncrement(&device->GdiCpuCompositorPlaced);
-        if (placed <= 4 || placed % 1000 == 0)
+        if (Bc250LogFirst(placed, 4) || (ULONG)placed % 1000u == 0)
             GuardLog("wddm: standard texture %lu with a CPU view for the CPU compositor (%lux%lu, %llu bytes)",
                      (ULONG)placed, (ULONG)private->Width, (ULONG)private->Height, (ULONGLONG)private->Size);
     }
@@ -14422,7 +14422,7 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
     WddmMpoCapsFactor(&pCaps->MaxStretchFactor, stretch ? BC250_WDDM_MPO_STRETCH_BITS : BC250_WDDM_MPO_ONE_BITS);
     WddmMpoCapsFactor(&pCaps->MaxShrinkFactor, stretch ? BC250_WDDM_MPO_SHRINK_BITS : BC250_WDDM_MPO_ONE_BITS);
     note = InterlockedIncrement(&device->MpoCapsCalls);
-    if (note <= BC250_WDDM_MPO3_LOG_CALLS) {
+    if (Bc250LogFirst(note, BC250_WDDM_MPO3_LOG_CALLS)) {
         // Integers only, in thousandths: no float in a log line. Two lines, because one format is over the
         // guardlog-width limit of 159 characters. The second line names the lab bit when it is set.
         GuardLog("wddm: MPO caps %ld src %u planes %u rgb %u yuv %u", note, pCaps->VidPnSourceId, pCaps->MaxPlanes,
@@ -14450,7 +14450,7 @@ static NTSTATUS Bc250WddmGetPostCompositionCaps(_In_ const HANDLE hAdapter,
     WddmMpoCapsFactor(&pCaps->MaxStretchFactor, BC250_WDDM_MPO_ONE_BITS);
     WddmMpoCapsFactor(&pCaps->MaxShrinkFactor, BC250_WDDM_MPO_ONE_BITS);
     note = InterlockedIncrement(&device->MpoCapsCalls);
-    if (note <= BC250_WDDM_MPO3_LOG_CALLS) {
+    if (Bc250LogFirst(note, BC250_WDDM_MPO3_LOG_CALLS)) {
         GuardLog("wddm: MPO post caps %ld src %u stretch 1000 shrink 1000", note, pCaps->VidPnSourceId);
     }
     return STATUS_SUCCESS;
@@ -14584,7 +14584,7 @@ static unsigned WddmMpo3CheckScaled(_In_ BC250_DEVICE* Device, _In_ const BC250_
     if (verdict == BC250_PLANE_OK && *Scanout != BC250_SCANOUT_ADMIT_OK) verdict = BC250_PLANE_SCANOUT;
     if (verdict == BC250_PLANE_OK && !plan.Identity) { verdict = WddmPlaneDml(Device, &r, &plan, &dml); dmlRan = TRUE; }
     *PlaneVerdict = verdict;
-    if (Note <= BC250_WDDM_MPO3_LOG_CALLS) {
+    if (Bc250LogFirst(Note, BC250_WDDM_MPO3_LOG_CALLS)) {
         GuardLog("wddm: MPO3 check %ld scaled surf %lux%lu p %lu f %lu identity %d -> %s", Note, r.SurfaceWidth,
                  r.SurfaceHeight, r.SurfacePitch, r.PlaneFormat, plan.Identity, Bc250PlaneVerdictText(verdict));
         if (dmlRan) {
@@ -14705,7 +14705,7 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
     if (pCheck->PlaneCount==2) {
         BC250_LINK_OVERLAY_CHECK group;
         NTSTATUS groupStatus=WddmMpo3CheckGroup(device,wddm,pCheck,post,&group);
-        if (note<=BC250_WDDM_MPO3_LOG_CALLS) {
+        if (Bc250LogFirst(note, BC250_WDDM_MPO3_LOG_CALLS)) {
             GuardLog("wddm: MPO3 group %ld status %x result %lu described %lu gen %lu budget %lu",note,
                 (ULONG)groupStatus,(ULONG)group.Result,(ULONG)group.Described,(ULONG)group.Generation,
                 (ULONG)group.WithinCurrentBudget);
@@ -14745,7 +14745,7 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
     pCheck->Supported = verdict == BC250_MPO3_OK ? TRUE : FALSE;
     // FailingPlane is the first plane this adapter cannot take: the second one when only the count refused.
     if (!pCheck->Supported) pCheck->ReturnInfo.FailingPlane = verdict == BC250_MPO3_COUNT && pCheck->PlaneCount > 1 ? 1u : 0u;
-    if (note <= BC250_WDDM_MPO3_LOG_CALLS) {
+    if (Bc250LogFirst(note, BC250_WDDM_MPO3_LOG_CALLS)) {
         // Four lines: one with every field is wider than BC250_LOG_TEXT (guardlog-width). The format is the
         // allocation's own (D3DDDIFORMAT, 0 for none).
         if (p != NULL && candidate.Format == 0) (void)WddmScanoutDescribe(p->hAllocation, &candidate);
@@ -14948,7 +14948,7 @@ static NTSTATUS Bc250WddmPostMultiPlaneOverlayPresent(_In_ const HANDLE hAdapter
     InterlockedIncrement(&wddm->Mpo3PostPresents);
     note = InterlockedIncrement(&wddm->Mpo3Notes);
     (void)pPost;                        // read by the log line only, which the host fixture does not evaluate
-    if (note <= BC250_WDDM_MPO3_LOG_CALLS)
+    if (Bc250LogFirst(note, BC250_WDDM_MPO3_LOG_CALLS))
         GuardLog("wddm: MPO3 post-present target %u layer %lu id %llu (this driver asks for none)",
                  (ULONG)pPost->VidPnTargetId, (ULONG)pPost->LayerIndex, pPost->PresentID);
     return STATUS_SUCCESS;

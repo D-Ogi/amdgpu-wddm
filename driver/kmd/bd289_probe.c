@@ -51,7 +51,7 @@ static char g_Ring[BD289_RING_LINES][BD289_RING_TEXT];
 
 static BOOLEAN Budget(volatile LONG* Used, LONG Lines, LONG Limit)
 {
-    return InterlockedExchangeAdd(Used, Lines) + Lines <= Limit;
+    return (ULONG)InterlockedExchangeAdd(Used, Lines) <= (ULONG)(Limit - Lines);    // no sign: it wraps after 2^32 lines
 }
 
 static ULONG RingSlot(ULONG Seq)
@@ -277,7 +277,7 @@ BOOLEAN Bd289ProbeEnd(void)
     if (!safe) InterlockedIncrement(&g_UnmapKept);
     if (lost) write = Budget(&g_LostLines, 4, BD289_LOST_LINES);
     else if (g_Probe.Remapped) write = Budget(&g_RemapLines, 4, BD289_REMAP_LINES);
-    else write = (index <= 4 || (index & (index - 1)) == 0) && Budget(&g_InfoLines, 2, BD289_INFO_LINES);
+    else write = (Bc250LogFirst(index, 4) || Bc250LogDoubling(index)) && Budget(&g_InfoLines, 2, BD289_INFO_LINES);
     // Into the bd289 ring: every lost probe, every probe with a remap, and the probes the log ring gets.
     if (write || lost || g_Probe.Remapped)
     {

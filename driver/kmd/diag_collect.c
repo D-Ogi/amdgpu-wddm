@@ -148,7 +148,7 @@ NTSTATUS Bc250CollectDiagnosticInfo(_In_ const PDEVICE_OBJECT PhysicalDeviceObje
                                       Args->BucketingString, Args->DescriptionString);
     Args->BufferSizeOut = out;
     // What dxgkrnl and the HLK job send is not in a page on this PC: the first calls of a load say it.
-    if (call <= BC250_DIAG_LOG_CALLS)
+    if (Bc250LogFirst((LONG)call, BC250_DIAG_LOG_CALLS))
         GuardLog("diag: #%lu type %lu in %lu hadapter %s out %lu -> 0x%08lX %s", call, (ULONG)Args->Type,
                  (ULONG)Args->BufferSizeIn, Args->hAdapter ? "set" : "null", out, (ULONG)status,
                  Args->BucketingString);

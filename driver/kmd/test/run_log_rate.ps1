@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\log-rate",[switch]$NoGapReset,[switch]$FanBlockGrow,[switch]$SignedCount,[switch]$RawCount)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\log-rate",[switch]$NoGapReset,[switch]$FanBlockGrow,[switch]$SignedCount,[switch]$RawCount,[switch]$RawVariable,[switch]$RawLimit)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -31,20 +31,51 @@ if($always -ne 4 -or $boost -ne 2){
     exit 1
 }
 # A counter that only its first calls log goes through Bc250LogFirst (log_rate.h): the plain comparison is signed and
-# lets every call through after 2^31 of them. CompletionRetries is no log line: it is a retry budget that a delivered
-# report sets back to 0. -RawCount is the control: it adds a plain comparison to the text that is read, never to the tree.
-$raw=[regex]'InterlockedIncrement\((?:[^()]|\([^()]*\))*\)\s*<=?'
+# lets every call through after 2^31 of them. An index from such a counter is worse: it goes negative. The rule reads
+# three forms, and each has a control that adds it to the text that is read, never to the tree:
+#   -RawCount      the counter in the comparison itself
+#   -RawVariable   the counter in a signed variable, which the same function then compares
+#   -RawLimit      any value against a limit whose name says that it counts log lines
+# A 64-bit counter does not wrap, so a LONG64 of the same function may be compared. Two sites are no log rule. CompletionRetries is a retry budget that a delivered report sets back to 0. The Next
+# index of access_record.c stops at the capacity before it is incremented.
+$direct=[regex]'InterlockedIncrement\((?:[^()]|\([^()]*\))*\)\s*<=?'
+$stored=[regex]'(?<![\w.>])(\w+)\s*=\s*(?!=)(?![^;]*\(ULONG\)\s*Interlocked)[^;]*?InterlockedIncrement\((?:[^()]|\([^()]*\))*\)'
+$limit=[regex]'(?<![\w.>])(\w+)\s*<=?\s*BC250_\w*LOG_(?:CALLS|LINES)\b'
+$control=@(
+    if($RawCount){'if (InterlockedIncrement(&wddm->BlitSkips) <= 8) return;'}
+    if($RawVariable){'LONG placed = wddm ? InterlockedIncrement(&wddm->BlitSkips) : 1;'+"`n    if (placed <= 8) return;"}
+    if($RawLimit){'if (Note <= BC250_WDDM_MPO3_LOG_CALLS) return;'}
+)
 $sources=@(Get-ChildItem "$repo\driver\kmd\*" -File -Include *.c,*.h,*.inc)
 if($sources.Count -lt 50){throw "driver\kmd: only $($sources.Count) source files were found"}
 $found=@(foreach($file in $sources){
-    $text=[IO.File]::ReadAllText($file.FullName)
-    if($RawCount -and $file.Name -eq 'wddm.c'){$text+="`nif (InterlockedIncrement(&wddm->BlitSkips) <= 8) return;`n"}
-    foreach($hit in $raw.Matches($text)){
+    $text=[IO.File]::ReadAllText($file.FullName).Replace("`r`n","`n")
+    if($file.Name -eq 'wddm.c'){foreach($line in $control){$text+="`n{`n    $line`n}`n"}}
+    foreach($hit in $direct.Matches($text)){
         if($hit.Value -notmatch 'CompletionRetries'){"$($file.Name): $($hit.Value)"}
+    }
+    foreach($hit in $limit.Matches($text)){
+        $head=$text.Substring(0,$hit.Index)
+        $head=$head.Substring([Math]::Max(0,$head.LastIndexOf("`n{")))
+        if($head -notmatch "\bLONG64\s+$($hit.Groups[1].Value)\b"){"$($file.Name): $($hit.Value)"}
+    }
+    foreach($hit in $stored.Matches($text)){
+        if($hit.Value -match 'g_Access\.Next'){continue}
+        $from=$hit.Index+$hit.Length
+        $end=$text.IndexOf("`n}",$from)
+        $body=if($end -lt 0){$text.Substring($from)}else{$text.Substring($from,$end-$from)}
+        $name=$hit.Groups[1].Value
+        foreach($use in [regex]::Matches($body,"(?<![\w.>)])$name\s*(?:<=?|>=)\s*[\w()]+")){
+            # Two blocks of one function can each have a counter of this name. The nearest declaration counts.
+            $own=[regex]::Matches($body.Substring(0,$use.Index),"\b(LONG64|LONG|ULONG|UINT)\s+$name\b")
+            if($own.Count -and $own[$own.Count-1].Groups[1].Value -ne 'LONG'){continue}
+            "$($file.Name): $($use.Value.Trim())"
+            break
+        }
     }
 })
 if($found.Count){
-    Write-Host "FAIL signed comparison of a log counter, use Bc250LogFirst: $($found -join '; ')"
+    Write-Host "FAIL signed comparison of a counter that wraps, use Bc250LogFirst or a cast to ULONG: $($found -join '; ')"
     Write-Output 'test-end: source checks exit 1'
     exit 1
 }

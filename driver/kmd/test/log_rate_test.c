@@ -174,6 +174,12 @@ int main(void)
     /* The counter is at zero again after 2^32 calls: the first lines once more, and no more than those. */
     CHECK(FirstLines(ULONG_MAX - 50u, 100u, 8u) == 8u);
 
+    /* ---- the powers of two: a line each, 2^31 included, and none at the zero after 2^32 calls ------------- */
+    CHECK(!Bc250LogDoubling(0) && !Bc250LogDoubling(-1) && !Bc250LogDoubling(LONG_MIN + 1));
+    CHECK(Bc250LogDoubling(LONG_MIN));
+    for (i = 0, lines = 0; i < 100000u; i++) lines += Bc250LogDoubling((long)i);
+    CHECK(lines == 17u);                            /* 1, 2, 4 to 65536 */
+
     printf("PASS log_rate: %lu calls in the last case, %lu lines, %lu summaries, %lu silent\n",
            r.Calls, r.Written, r.Summaries, r.Skipped);
     return 0;
