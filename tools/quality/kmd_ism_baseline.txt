@@ -15,6 +15,7 @@ cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.RecoveryModeActive
 cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.RecoveryVisible
 cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.Suspended
 cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.UsedDpHdrPackets	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
+cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.UsedHdr10	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
 cluster BC250_ATOM_RESULT.Status LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster BC250_ATOM_RESULT.Status LINK_MODE.Inherited
 cluster BC250_ATOM_RESULT.Status LINK_MODE.Valid
@@ -27,9 +28,6 @@ cluster CONNECTOR_LINK.Active CONNECTOR_LINK.HdrMetaValid	the link writes its wh
 cluster CONNECTOR_LINK.Active CONNECTOR_LINK.NeedsDisable
 cluster CONNECTOR_LINK.Active CONNECTOR_LINK.Phase
 cluster CONNECTOR_LINK.Active CONNECTOR_LINK.Suspended
-cluster CONNECTOR_LINK.Active CONNECTOR_LINK.UsedDpHdrPackets	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.Active CONNECTOR_LINK.UsedPconColorConv	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.Active CONNECTOR_LINK.UsedVrr	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.Active LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.Active LINK_MODE.Inherited
 cluster CONNECTOR_LINK.Active LINK_MODE.Valid
@@ -38,8 +36,6 @@ cluster CONNECTOR_LINK.Active _BC250_DEVICE.ModeActive
 cluster CONNECTOR_LINK.Active _BC250_DEVICE.SourceVisible
 cluster CONNECTOR_LINK.Active _vcs_dpi_display_pipe_dest_params_st.drr_display
 cluster CONNECTOR_LINK.Active _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster CONNECTOR_LINK.Active dc_crtc_timing.display_color_depth
-cluster CONNECTOR_LINK.Active dc_crtc_timing.pixel_encoding
 cluster CONNECTOR_LINK.ClockSession LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.ClockSession LINK_MODE.Inherited
 cluster CONNECTOR_LINK.ClockSession LINK_MODE.Valid
@@ -49,28 +45,8 @@ cluster CONNECTOR_LINK.ClockSession _BC250_DEVICE.SourceVisible
 cluster CONNECTOR_LINK.ClockSession _vcs_dpi_display_pipe_dest_params_st.drr_display
 cluster CONNECTOR_LINK.ClockSession _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
 cluster CONNECTOR_LINK.HdrMetaValid CONNECTOR_LINK.Phase	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.HdrMetaValid CONNECTOR_LINK.UsedDpHdrPackets	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.HdrMetaValid LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.HdrMetaValid LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.HdrMetaValid LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.HdrMetaValid LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.HdrMetaValid _BC250_DEVICE.ModeActive	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.HdrMetaValid _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.HdrMetaValid _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.HdrMetaValid _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.HdrMetaValid dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.HdrMetaValid dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.Inherited LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.Inherited LINK_MODE.Inherited
-cluster CONNECTOR_LINK.Inherited LINK_MODE.Valid
-cluster CONNECTOR_LINK.Inherited LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.Inherited _BC250_DEVICE.SourceVisible
-cluster CONNECTOR_LINK.Inherited _vcs_dpi_display_pipe_dest_params_st.drr_display
-cluster CONNECTOR_LINK.Inherited _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster CONNECTOR_LINK.Inherited dc_crtc_timing.display_color_depth
-cluster CONNECTOR_LINK.Inherited dc_crtc_timing.pixel_encoding
-cluster CONNECTOR_LINK.NeedsDisable CONNECTOR_LINK.Phase
-cluster CONNECTOR_LINK.NeedsDisable CONNECTOR_LINK.UsedDpHdrPackets	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.NeedsDisable LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.NeedsDisable LINK_MODE.Inherited
 cluster CONNECTOR_LINK.NeedsDisable LINK_MODE.Valid
@@ -79,9 +55,6 @@ cluster CONNECTOR_LINK.NeedsDisable _BC250_DEVICE.ModeActive
 cluster CONNECTOR_LINK.NeedsDisable _BC250_DEVICE.SourceVisible
 cluster CONNECTOR_LINK.NeedsDisable _vcs_dpi_display_pipe_dest_params_st.drr_display
 cluster CONNECTOR_LINK.NeedsDisable _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster CONNECTOR_LINK.NeedsDisable dc_crtc_timing.display_color_depth
-cluster CONNECTOR_LINK.NeedsDisable dc_crtc_timing.pixel_encoding
-cluster CONNECTOR_LINK.Phase CONNECTOR_LINK.UsedDpHdrPackets	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.Phase LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.Phase LINK_MODE.Inherited
 cluster CONNECTOR_LINK.Phase LINK_MODE.Valid
@@ -90,17 +63,6 @@ cluster CONNECTOR_LINK.Phase _BC250_DEVICE.ModeActive
 cluster CONNECTOR_LINK.Phase _BC250_DEVICE.SourceVisible
 cluster CONNECTOR_LINK.Phase _vcs_dpi_display_pipe_dest_params_st.drr_display
 cluster CONNECTOR_LINK.Phase _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster CONNECTOR_LINK.Phase dc_crtc_timing.display_color_depth
-cluster CONNECTOR_LINK.Phase dc_crtc_timing.pixel_encoding
-cluster CONNECTOR_LINK.RecoveryModeActive LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.RecoveryModeActive LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.RecoveryModeActive _BC250_DEVICE.ModeActive
-cluster CONNECTOR_LINK.RecoveryVisible LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.RecoveryVisible LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.RecoveryVisible _BC250_DEVICE.ModeActive
-cluster CONNECTOR_LINK.Suspended LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.Suspended LINK_MODE.Valid
-cluster CONNECTOR_LINK.Suspended LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.Suspended _BC250_DEVICE.ModeActive
 cluster CONNECTOR_LINK.UsedDpHdrPackets LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.UsedDpHdrPackets LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
@@ -110,96 +72,25 @@ cluster CONNECTOR_LINK.UsedDpHdrPackets _BC250_DEVICE.ModeActive	the link writes
 cluster CONNECTOR_LINK.UsedDpHdrPackets _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster CONNECTOR_LINK.UsedDpHdrPackets _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
 cluster CONNECTOR_LINK.UsedDpHdrPackets _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpHdrPackets dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpHdrPackets dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpMsaIgnore CONNECTOR_LINK.UsedDpVrrPackets	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpMsaIgnore CONNECTOR_LINK.UsedVrr	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpMsaIgnore LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpMsaIgnore LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpMsaIgnore LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpMsaIgnore LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpMsaIgnore _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpMsaIgnore _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpMsaIgnore _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpMsaIgnore dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpMsaIgnore dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpVrrPackets CONNECTOR_LINK.UsedVrr	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpVrrPackets LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpVrrPackets LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpVrrPackets LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpVrrPackets LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpVrrPackets _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedDpVrrPackets _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpVrrPackets _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpVrrPackets dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedDpVrrPackets dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedHdr10 LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedHdr10 LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedHdr10 LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedHdr10 LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedHdr10 _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedHdr10 _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedHdr10 _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedHdr10 dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedHdr10 dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
+cluster CONNECTOR_LINK.UsedHdr10 LINK_MODE.Hdr10	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
+cluster CONNECTOR_LINK.UsedHdr10 LINK_MODE.Inherited	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
+cluster CONNECTOR_LINK.UsedHdr10 LINK_MODE.Valid	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
+cluster CONNECTOR_LINK.UsedHdr10 LINK_MODE.VrrEligible	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
+cluster CONNECTOR_LINK.UsedHdr10 _BC250_DEVICE.ModeActive	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
+cluster CONNECTOR_LINK.UsedHdr10 _BC250_DEVICE.SourceVisible	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
+cluster CONNECTOR_LINK.UsedHdr10 _vcs_dpi_display_pipe_dest_params_st.drr_display	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
+cluster CONNECTOR_LINK.UsedHdr10 _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
 cluster CONNECTOR_LINK.UsedPconColorConv CONNECTOR_LINK.UsedPconFrl	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconColorConv LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconColorConv LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconColorConv LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconColorConv LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconColorConv _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconColorConv _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedPconColorConv _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedPconColorConv dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedPconColorConv dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedPconFrl LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconFrl LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconFrl LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconFrl LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconFrl _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedPconFrl _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedPconFrl _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedPconFrl dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedPconFrl dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedVrr LINK_MODE.Hdr10	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedVrr LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedVrr LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedVrr LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedVrr _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster CONNECTOR_LINK.UsedVrr _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedVrr _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedVrr dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster CONNECTOR_LINK.UsedVrr dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
 cluster LINK_MODE.Hdr10 LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster LINK_MODE.Hdr10 LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster LINK_MODE.Hdr10 LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster LINK_MODE.Hdr10 _BC250_DEVICE.ModeActive	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster LINK_MODE.Hdr10 _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster LINK_MODE.Hdr10 _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster LINK_MODE.Hdr10 _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster LINK_MODE.Hdr10 dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster LINK_MODE.Hdr10 dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
 cluster LINK_MODE.Inherited LINK_MODE.Valid
 cluster LINK_MODE.Inherited LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster LINK_MODE.Inherited _BC250_DEVICE.ModeActive
-cluster LINK_MODE.Inherited _BC250_DEVICE.SourceVisible
-cluster LINK_MODE.Inherited _vcs_dpi_display_pipe_dest_params_st.drr_display
-cluster LINK_MODE.Inherited _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster LINK_MODE.Inherited dc_crtc_timing.display_color_depth
-cluster LINK_MODE.Inherited dc_crtc_timing.pixel_encoding
 cluster LINK_MODE.Valid LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster LINK_MODE.Valid _BC250_DEVICE.ModeActive
-cluster LINK_MODE.Valid _BC250_DEVICE.SourceVisible
-cluster LINK_MODE.Valid _vcs_dpi_display_pipe_dest_params_st.drr_display
-cluster LINK_MODE.Valid _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster LINK_MODE.Valid dc_crtc_timing.display_color_depth
-cluster LINK_MODE.Valid dc_crtc_timing.pixel_encoding
 cluster LINK_MODE.VrrEligible _BC250_DEVICE.ModeActive	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster LINK_MODE.VrrEligible _BC250_DEVICE.SourceVisible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster LINK_MODE.VrrEligible _vcs_dpi_display_pipe_dest_params_st.drr_display	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster LINK_MODE.VrrEligible _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster LINK_MODE.VrrEligible dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
-cluster LINK_MODE.VrrEligible dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
 cluster _BC250_CONNECTOR.HdrMetaHasData _BC250_CONNECTOR.HdrMetaPrimed	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster _BC250_CPU_STATE.Confirmed _BC250_CPU_STATE.Mark
 cluster _BC250_CPU_STATE.CoreConfirmed _BC250_CPU_STATE.CoreMark
@@ -221,8 +112,6 @@ cluster _BC250_DEVICE.ModeActive _BC250_DEVICE.SourceVisible
 cluster _BC250_DEVICE.ModeActive _BC250_MODESET.PipeChanged
 cluster _BC250_DEVICE.ModeActive _vcs_dpi_display_pipe_dest_params_st.drr_display
 cluster _BC250_DEVICE.ModeActive _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster _BC250_DEVICE.ModeActive dc_crtc_timing.display_color_depth
-cluster _BC250_DEVICE.ModeActive dc_crtc_timing.pixel_encoding
 cluster _BC250_DEVICE.PowerWitnessArmed _BC250_PSP.PowerSuspended
 cluster _BC250_DEVICE.PowerWitnessArmed _BC250_WDDM.RetainedPowerPause
 cluster _BC250_DEVICE.PowerWitnessArmed _BC250_WDDM.Stopping
@@ -239,10 +128,6 @@ cluster _BC250_DEVICE.RetainedPowerPhase _BC250_PSP.PowerSuspended
 cluster _BC250_DEVICE.RetainedPowerPhase _BC250_WDDM.RetainedPowerPause
 cluster _BC250_DEVICE.RetainedPowerPhase _BC250_WDDM.Stopping
 cluster _BC250_DEVICE.RetainedPowerPhase _BC250_WDDM.VSyncArmed
-cluster _BC250_DEVICE.SourceVisible _vcs_dpi_display_pipe_dest_params_st.drr_display
-cluster _BC250_DEVICE.SourceVisible _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster _BC250_DEVICE.SourceVisible dc_crtc_timing.display_color_depth
-cluster _BC250_DEVICE.SourceVisible dc_crtc_timing.pixel_encoding
 cluster _BC250_DPM_SNAP.ComputeOn _BC250_DPM_SNAP.ComputeSet
 cluster _BC250_DPM_STATE.CurveConfirmed _BC250_DPM_STATE.CurvePending
 cluster _BC250_FAN_OWNER.PendingRenew _BC250_FAN_OWNER.PendingSet
@@ -294,10 +179,6 @@ cluster _BC250_WDDM.WriterDeposit _BC250_WDDM.WriterResumed
 cluster _BC250_WDDM.WriterReady _BC250_WDDM.WriterResumed
 cluster _DCN_CURSOR.ImageValid _DCN_CURSOR.Ready
 cluster _vcs_dpi_display_pipe_dest_params_st.drr_display _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
-cluster _vcs_dpi_display_pipe_dest_params_st.drr_display dc_crtc_timing.display_color_depth
-cluster _vcs_dpi_display_pipe_dest_params_st.drr_display dc_crtc_timing.pixel_encoding
-cluster _vcs_dpi_display_pipe_dest_params_st.synchronize_timings dc_crtc_timing.display_color_depth
-cluster _vcs_dpi_display_pipe_dest_params_st.synchronize_timings dc_crtc_timing.pixel_encoding
 dead BC250_DP_PCON_RESULT.AlreadyTrained	the negotiation answers through its return value, which the caller acts on; the record keeps this for a diagnostic reader
 dead BC250_DP_PCON_RESULT.ElapsedUs	the negotiation answers through its return value, which the caller acts on; the record keeps this for a diagnostic reader
 dead BC250_DP_PCON_RESULT.LinkMode	the negotiation answers through its return value, which the caller acts on; the record keeps this for a diagnostic reader

@@ -1740,24 +1740,18 @@ static NTSTATUS MeasureDto(CONNECTOR_LINK* c,const LINK_MODE* m)
     return status;
 }
 
-static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC250_LINK_SURFACE* Restore,
-    BOOLEAN BlankUntilPlane)
+static ULONG WireDepth(const LINK_MODE* m) { return m->WireBpc==10u?10u:8u; }
+
+// The steps of Apply. A step returns at its first failure and takes nothing back. Every caller runs DisableOwned with
+// success directly before Apply. That clears what an earlier Apply left, also a failed one, so nothing is armed when
+// Apply begins: no converter, no packet, no variable refresh rate.
+// Depth is the depth that the calls of this mode change name. It is 0 for a link that never had 10 bpc or HDR10: such a
+// link keeps the calls without a depth.
+
+// The timing generator is off: the clocks, the pipe, the pixel clock, the timing, the output, the scaler and the route.
+static NTSTATUS ApplyPipe(CONNECTOR_LINK* c,LINK_MODE* m,ULONG Depth)
 {
-    NTSTATUS status,close;BC250_OPTC_SYNC sync;
-    BC250_DCN201_CLOCKS clocks;
-    BC250_DP_TRAIN_IO train={c,LinkOwned,TrainRead,TrainWrite,TrainEnable,TrainPattern,TrainDrive,
-        TrainDisable,AtomNow,LinkDelay};
-    BC250_DEVICE* d=c->Device;
-    const ULONG wireBpc=m->WireBpc==10u?10u:8u;
-    const BOOLEAN useHdrPath=(wireBpc==10u || m->Hdr10 || c->UsedHdr10)?TRUE:FALSE;
-    if(c->Aux.Open)return STATUS_INVALID_DEVICE_STATE;
-    if(m->DscPlan.Mode!=BC250_DSC_PLAN_NONE) {
-        LinkStep(c,BC250_LINK_DSC,FALSE);SaveFailure(c,STATUS_NOT_SUPPORTED);
-        return STATUS_NOT_SUPPORTED;
-    }
-    if(useHdrPath)c->UsedHdr10=TRUE;
-    c->Phase=2;
-    DcnCursorPipeGone(d);       // the pointer comes back at the end, on the new pipe
+    NTSTATUS status;BC250_OPTC_SYNC sync;BC250_DCN201_CLOCKS clocks;
     LINK_CALL(c,BC250_LINK_OTG_DISABLE,Bc250OptcDisable(&c->Io));
     LINK_CALL(c,BC250_LINK_CLOCK_READ,Bc250Dcn201ReadClocks(&c->Io,c->CrystalKhz,&clocks));
     if(clocks.DchubRefClockKhz!=m->Clocks.DchubRefClockKhz ||
@@ -1766,221 +1760,236 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     LINK_CALL(c,BC250_LINK_PIPE,Bc250Dcn201PipeApply(&c->Io,&m->Dml,&m->Clocks));
     // BD-197: hubp201_program_requestor wrote the plan's DET plane-1 base into HUBPRET_CONTROL; the format
     // registers of every later surface write keep it.
-    DcnPipeConnectorPlan(d,m->Dml.Rq.plane1_base_address);
+    DcnPipeConnectorPlan(c->Device,m->Dml.Rq.plane1_base_address);
     c->Phase=3;
-    if(useHdrPath) {
-        LINK_ATOM(c,BC250_LINK_PIXEL_CLOCK,Bc250LinkAtomClockBpc(&c->Atom,m->Protocol,m->Timing.PixelClockKhz,wireBpc));
-        LINK_CALL(c,BC250_LINK_OUTPUT,Bc250Dcn201PhyPllDeepColor(&c->Io,m->Protocol,wireBpc));
+    if(Depth) {
+        LINK_ATOM(c,BC250_LINK_PIXEL_CLOCK,Bc250LinkAtomClockBpc(&c->Atom,m->Protocol,m->Timing.PixelClockKhz,Depth));
+        LINK_CALL(c,BC250_LINK_OUTPUT,Bc250Dcn201PhyPllDeepColor(&c->Io,m->Protocol,Depth));
     } else {
         LINK_ATOM(c,BC250_LINK_PIXEL_CLOCK,Bc250LinkAtomClock(&c->Atom,m->Protocol,m->Timing.PixelClockKhz));
     }
     sync.VReady=m->Dml.VReady;sync.VStartup=m->Dml.VStartup;
     sync.VUpdateOffset=m->Dml.VUpdateOffset;sync.VUpdateWidth=m->Dml.VUpdateWidth;
     LINK_CALL(c,BC250_LINK_TIMING,Bc250OptcProgram(&c->Io,&m->Timing,&sync,m->Protocol==BC250_LINK_DP));
-    if(useHdrPath) {
-        LINK_CALL(c,BC250_LINK_OUTPUT,Bc250Dcn201OutputProgramEx(&c->Io,&m->Dml,wireBpc,m->Protocol));
+    if(Depth) {
+        LINK_CALL(c,BC250_LINK_OUTPUT,Bc250Dcn201OutputProgramEx(&c->Io,&m->Dml,Depth,m->Protocol));
         LINK_CALL(c,BC250_LINK_OUTPUT,Bc250Dcn201ColorBypass(&c->Io,0u));
     } else {
         LINK_CALL(c,BC250_LINK_OUTPUT,Bc250Dcn201OutputProgram(&c->Io,&m->Dml));
     }
-    DcnPlaneShapeModeset(d,TRUE);            // BD-223: the mode shape replaces the shape of a plane
+    DcnPlaneShapeModeset(c->Device,TRUE);    // BD-223: the mode shape replaces the shape of a plane
     LINK_CALL(c,BC250_LINK_SCALER,Bc250ScalerProgramStopped(&c->Io,&m->Scaler,&c->ScalerResult));
     LINK_CALL(c,BC250_LINK_ROUTE,Bc250Dcn201Route(&c->Io,m->Protocol,1));
-    c->Protocol=m->Protocol;c->PixelKhz=m->Timing.PixelClockKhz;c->Lanes=m->Lanes;c->Rate=m->Rate;
-    c->Phase=4;
-    if(m->Protocol==BC250_LINK_DP) {
-        c->TrainBpc=wireBpc;
-        if(useHdrPath) {
-            LINK_CALL(c,BC250_LINK_STREAM,Bc250DpStreamProgramEx(&c->Io,&m->Timing,wireBpc,
-                m->Hdr10?1:0,m->Hdr10?1:0));
-        } else {
-            LINK_CALL(c,BC250_LINK_STREAM,Bc250DpStreamProgram(&c->Io,&m->Timing));
-        }
-        LinkStep(c,BC250_LINK_AUX_OPEN,FALSE);
-        status=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
-        if(!NT_SUCCESS(status))SaveFailure(c,status);
-        if(NT_SUCCESS(status)) {
-            const BOOLEAN pconEn=Bc250DcnCapsPcon(d->DcnCaps)?TRUE:FALSE;
-            BC250_DP_PCON_IO pconIo;
-            PconIoInit(c,&pconIo);
-            if(pconEn && m->PconPlan.Mode==BC250_PCON_MODE_FRL && m->PconPlan.SourceCtl) {
-                enum BC250_DP_PCON_STATUS pconSt=Bc250DpPconNegotiate(&pconIo,&m->PconPlan,&c->PconResult);
-                if(c->PconResult.TouchedConfig) { c->UsedPconFrl=TRUE; c->PconGeneration=c->Generation; }
-                if(pconSt==BC250_DP_PCON_OK) {
-                    c->ActivePconFrlGbps=c->PconResult.TrainedFrlGbps;
-                } else if(pconSt==BC250_DP_PCON_TMDS_FALLBACK) {
-                    c->ActivePconFrlGbps=0;
-                } else {
-                    if(pconSt!=BC250_DP_PCON_CANCELLED) {
-                        PconLowerCeilingLocked(c,m->PconPlan.MinFrlGbps,c->PconResult.TrainedFrlGbps);
-                    }
-                    c->UsedPconFrl=FALSE;c->ActivePconFrlGbps=0;
-                    if(!c->UsedPconColorConv) c->PconGeneration=0;
-                    status=STATUS_IO_DEVICE_ERROR;
-                    LinkStep(c,BC250_LINK_PCON,FALSE);SaveFailure(c,status);
-                }
-            } else if(m->PconPlan.Mode!=BC250_PCON_MODE_FRL) {
-                c->ActivePconFrlGbps=0;
-            }
-            if(NT_SUCCESS(status)) {
-                enum BC250_DP_TRAIN_STATUS trainStatus=useHdrPath ?
-                    Bc250DpTrainBpc(&train,Caps,m->Timing.PixelClockKhz,wireBpc,&c->Training) :
-                    Bc250DpTrain(&train,Caps,m->Timing.PixelClockKhz,&c->Training);
-                if(trainStatus!=BC250_DP_TRAIN_OK) {
-                    status=STATUS_IO_DEVICE_ERROR;
-                    // Training may already have saved a failed I/O before disabling
-                    // the PHY. A training timeout has no ATOM failure provenance.
-                    LinkStep(c,BC250_LINK_TRAIN,FALSE);SaveFailure(c,status);
-                }
-                TrainingResult(c,m->Timing.PixelClockKhz);
-            }
-            if(NT_SUCCESS(status) && pconEn && m->PconPlan.Mode==BC250_PCON_MODE_FRL && !m->PconPlan.SourceCtl) {
-                enum BC250_DP_PCON_STATUS pconSt=Bc250DpPconNegotiate(&pconIo,&m->PconPlan,&c->PconResult);
-                if(pconSt==BC250_DP_PCON_OK) {
-                    c->ActivePconFrlGbps=c->PconResult.TrainedFrlGbps;
-                } else {
-                    if(pconSt!=BC250_DP_PCON_CANCELLED) {
-                        PconLowerCeilingLocked(c,m->PconPlan.MinFrlGbps,c->PconResult.TrainedFrlGbps);
-                    }
-                    c->ActivePconFrlGbps=0;
-                    status=STATUS_IO_DEVICE_ERROR;
-                    LinkStep(c,BC250_LINK_PCON,FALSE);SaveFailure(c,status);
-                }
-            }
-            if(NT_SUCCESS(status) && pconEn &&
-               (m->PconPlan.ColorConv!=BC250_PCON_COLOR_CONV_NONE || c->UsedPconColorConv)) {
-                enum BC250_DP_PCON_STATUS ccSt;
-                if(m->PconPlan.ColorConv!=BC250_PCON_COLOR_CONV_NONE) {
-                    // Latch before writing 0x3052/0x3051 so a partial failure still disarms cleanly on rollback.
-                    c->UsedPconColorConv=TRUE;
-                    c->PconGeneration=c->Generation;
-                }
-                ccSt=Bc250DpPconSetColorConv(&pconIo,m->PconPlan.ColorConv);
-                if(ccSt==BC250_DP_PCON_OK) {
-                    c->UsedPconColorConv=(m->PconPlan.ColorConv!=BC250_PCON_COLOR_CONV_NONE)?TRUE:FALSE;
-                    if(!c->UsedPconFrl && !c->UsedPconColorConv) c->PconGeneration=0;
-                } else {
-                    status=STATUS_IO_DEVICE_ERROR;
-                    LinkStep(c,BC250_LINK_PCON,FALSE);SaveFailure(c,status);
-                }
-            }
-        }
-        if(NT_SUCCESS(status))RtlZeroMemory(&c->Failure,sizeof(c->Failure));
-        else LogFailure(&c->TrainingCleanup,"training-cleanup");
-        LinkStep(c,BC250_LINK_AUX_CLOSE,FALSE);
-        close=CloseAux(c);if(NT_SUCCESS(status))status=close;
-        if(!NT_SUCCESS(status)) {SaveFailure(c,status);return status;}
-        m->Rate=c->Training.Rate;m->Lanes=c->Training.Lanes;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS PconFailed(CONNECTOR_LINK* c)
+{
+    LinkStep(c,BC250_LINK_PCON,FALSE);SaveFailure(c,STATUS_IO_DEVICE_ERROR);
+    return STATUS_IO_DEVICE_ERROR;
+}
+
+// The HDMI side of the converter: trained now when the source controls it, only checked when the converter trains by
+// itself. A check writes no register of the converter, so it leaves nothing to take back, and it has no fallback.
+static NTSTATUS ApplyPconFrl(CONNECTOR_LINK* c,const LINK_MODE* m,const BC250_DP_PCON_IO* Io)
+{
+    const enum BC250_DP_PCON_STATUS result=Bc250DpPconNegotiate(Io,&m->PconPlan,&c->PconResult);
+    if(result==BC250_DP_PCON_OK || result==BC250_DP_PCON_TMDS_FALLBACK) {
+        c->ActivePconFrlGbps=c->PconResult.TrainedFrlGbps;      // 0 after the fallback to TMDS
+        if(c->PconResult.TouchedConfig) {c->UsedPconFrl=TRUE;c->PconGeneration=c->Generation;}
+        return STATUS_SUCCESS;
+    }
+    // A negotiation that fails has already cleared the converter. After a cancellation the sink can be another one.
+    if(result!=BC250_DP_PCON_CANCELLED)
+        PconLowerCeilingLocked(c,m->PconPlan.MinFrlGbps,c->PconResult.TrainedFrlGbps);
+    return PconFailed(c);
+}
+
+static NTSTATUS ApplyPconColor(CONNECTOR_LINK* c,const LINK_MODE* m,const BC250_DP_PCON_IO* Io)
+{
+    if(m->PconPlan.ColorConv==BC250_PCON_COLOR_CONV_NONE)return STATUS_SUCCESS;
+    // Latch before writing 0x3052/0x3051 so a partial failure still disarms cleanly on rollback.
+    c->UsedPconColorConv=TRUE;c->PconGeneration=c->Generation;
+    return Bc250DpPconSetColorConv(Io,m->PconPlan.ColorConv)==BC250_DP_PCON_OK?STATUS_SUCCESS:PconFailed(c);
+}
+
+static NTSTATUS ApplyTraining(CONNECTOR_LINK* c,const LINK_MODE* m,const UCHAR* Caps,ULONG Depth)
+{
+    BC250_DP_TRAIN_IO io={c,LinkOwned,TrainRead,TrainWrite,TrainEnable,TrainPattern,TrainDrive,
+        TrainDisable,AtomNow,LinkDelay};
+    const enum BC250_DP_TRAIN_STATUS result=Depth ?
+        Bc250DpTrainBpc(&io,Caps,m->Timing.PixelClockKhz,Depth,&c->Training) :
+        Bc250DpTrain(&io,Caps,m->Timing.PixelClockKhz,&c->Training);
+    if(result!=BC250_DP_TRAIN_OK) {
+        // Training may already have saved a failed I/O before disabling
+        // the PHY. A training timeout has no ATOM failure provenance.
+        LinkStep(c,BC250_LINK_TRAIN,FALSE);SaveFailure(c,STATUS_IO_DEVICE_ERROR);
+    }
+    TrainingResult(c,m->Timing.PixelClockKhz);
+    return result==BC250_DP_TRAIN_OK?STATUS_SUCCESS:STATUS_IO_DEVICE_ERROR;
+}
+
+// The AUX channel is open. A converter that the source controls trains its HDMI side before the DP link, and one that
+// trains by itself does it after the DP link.
+static NTSTATUS ApplySink(CONNECTOR_LINK* c,const LINK_MODE* m,const UCHAR* Caps,ULONG Depth)
+{
+    const BOOLEAN pcon=Bc250DcnCapsPcon(c->Device->DcnCaps)?TRUE:FALSE;
+    const BOOLEAN frl=m->PconPlan.Mode==BC250_PCON_MODE_FRL;
+    BC250_DP_PCON_IO io;NTSTATUS status=STATUS_SUCCESS;
+    PconIoInit(c,&io);
+    if(pcon && frl && m->PconPlan.SourceCtl)status=ApplyPconFrl(c,m,&io);
+    if(NT_SUCCESS(status))status=ApplyTraining(c,m,Caps,Depth);
+    if(NT_SUCCESS(status) && pcon && frl && !m->PconPlan.SourceCtl)status=ApplyPconFrl(c,m,&io);
+    if(NT_SUCCESS(status) && pcon)status=ApplyPconColor(c,m,&io);
+    return status;
+}
+
+static NTSTATUS ApplyDp(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,ULONG Depth)
+{
+    NTSTATUS status,close;
+    c->TrainBpc=WireDepth(m);
+    if(Depth) {
+        LINK_CALL(c,BC250_LINK_STREAM,Bc250DpStreamProgramEx(&c->Io,&m->Timing,Depth,
+            m->Hdr10?1:0,m->Hdr10?1:0));
     } else {
-        ULONG symKhz=m->Timing.PixelClockKhz;
-        if(useHdrPath) {
-            if(m->Protocol==BC250_LINK_HDMI) {
-                ULONG s=Bc250LinkAtomHdmiSymbolClock(m->Timing.PixelClockKhz,wireBpc);
-                if(s)symKhz=s;
-            }
-            LINK_ATOM(c,BC250_LINK_STREAM,Bc250LinkAtomStreamBpc(&c->Atom,m->Protocol,
-                m->Timing.PixelClockKhz,4,0,wireBpc));
-            if(m->Protocol==BC250_LINK_HDMI) {
-                BC250_HDR_PACKET drm;
-                const BC250_HDR_PACKET* drmPtr=NULL;
-                if(m->Hdr10) {
-                    if(!Bc250HdrBuildHdmiDrmInfoFrame(BC250_HDR_EOTF_PQ,
-                        c->HdrMetaValid?&c->HdrMeta:NULL,&drm))
-                        return STATUS_INVALID_PARAMETER;
-                    drmPtr=&drm;
-                }
-                LINK_CALL(c,BC250_LINK_STREAM,Bc250HdmiStreamProgramEx(&c->Hdmi,&c->Atom.Io,
-                    m->Timing.PixelClockKhz,m->Timing.HActive,m->Timing.VActive,
-                    m->Timing.HActive+m->Timing.HBlank,m->Timing.VActive+m->Timing.VBlank,
-                    wireBpc,m->Hdr10?1:0,drmPtr)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
-            }
-        } else {
-            LINK_ATOM(c,BC250_LINK_STREAM,Bc250LinkAtomStream(&c->Atom,m->Protocol,m->Timing.PixelClockKhz,4,0));
-            if(m->Protocol==BC250_LINK_HDMI) {
-                LINK_CALL(c,BC250_LINK_STREAM,Bc250HdmiStreamProgram(&c->Hdmi,&c->Atom.Io,
-                    m->Timing.PixelClockKhz,m->Timing.HActive,m->Timing.VActive,
-                    m->Timing.HActive+m->Timing.HBlank,m->Timing.VActive+m->Timing.VBlank)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
-            }
+        LINK_CALL(c,BC250_LINK_STREAM,Bc250DpStreamProgram(&c->Io,&m->Timing));
+    }
+    LinkStep(c,BC250_LINK_AUX_OPEN,FALSE);
+    status=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+    if(NT_SUCCESS(status))status=ApplySink(c,m,Caps,Depth);
+    else SaveFailure(c,status);
+    if(NT_SUCCESS(status))RtlZeroMemory(&c->Failure,sizeof(c->Failure));
+    else LogFailure(&c->TrainingCleanup,"training-cleanup");
+    LinkStep(c,BC250_LINK_AUX_CLOSE,FALSE);
+    close=CloseAux(c);if(NT_SUCCESS(status))status=close;
+    if(!NT_SUCCESS(status)) {SaveFailure(c,status);return status;}
+    m->Rate=c->Training.Rate;m->Lanes=c->Training.Lanes;
+    return STATUS_SUCCESS;
+}
+
+// The HDMI packets of a stream: with HDR10 the frame that names the transfer function and the metadata of the display.
+static NTSTATUS ApplyHdmiStream(CONNECTOR_LINK* c,const LINK_MODE* m,ULONG Depth)
+{
+    NTSTATUS status;BC250_HDR_PACKET drm;
+    const ULONG width=m->Timing.HActive,height=m->Timing.VActive;
+    const ULONG total=width+m->Timing.HBlank,lines=height+m->Timing.VBlank;
+    if(!Depth) {
+        LINK_CALL(c,BC250_LINK_STREAM,Bc250HdmiStreamProgram(&c->Hdmi,&c->Atom.Io,m->Timing.PixelClockKhz,
+            width,height,total,lines)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
+        return STATUS_SUCCESS;
+    }
+    if(m->Hdr10 && !Bc250HdrBuildHdmiDrmInfoFrame(BC250_HDR_EOTF_PQ,c->HdrMetaValid?&c->HdrMeta:NULL,&drm))
+        return STATUS_INVALID_PARAMETER;
+    LINK_CALL(c,BC250_LINK_STREAM,Bc250HdmiStreamProgramEx(&c->Hdmi,&c->Atom.Io,m->Timing.PixelClockKhz,
+        width,height,total,lines,Depth,m->Hdr10?1:0,m->Hdr10?&drm:NULL)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS ApplyTmds(CONNECTOR_LINK* c,const LINK_MODE* m,ULONG Depth)
+{
+    NTSTATUS status;
+    ULONG symbolKhz=m->Timing.PixelClockKhz;
+    if(Depth) {
+        if(m->Protocol==BC250_LINK_HDMI) {
+            const ULONG deep=Bc250LinkAtomHdmiSymbolClock(m->Timing.PixelClockKhz,Depth);
+            if(deep)symbolKhz=deep;
         }
-        c->TxKhz=symKhz;
-        c->NeedsDisable=TRUE;
-        LINK_ATOM(c,BC250_LINK_TX_ENABLE,Bc250LinkAtomTransmitter(&c->Atom,BC250_LINK_TX_ON,m->Protocol,symKhz,4,0,0));
-        // Firmware may select DVI during transmitter enable: DC reapplies setup.
-        LINK_CALL(c,BC250_LINK_ROUTE,Bc250Dcn201Route(&c->Io,m->Protocol,1));
+        LINK_ATOM(c,BC250_LINK_STREAM,Bc250LinkAtomStreamBpc(&c->Atom,m->Protocol,
+            m->Timing.PixelClockKhz,4,0,Depth));
+    } else {
+        LINK_ATOM(c,BC250_LINK_STREAM,Bc250LinkAtomStream(&c->Atom,m->Protocol,m->Timing.PixelClockKhz,4,0));
     }
-    c->Phase=5;
-    LINK_CALL(c,BC250_LINK_OTG_ENABLE,Bc250OptcEnable(&c->Io));
-    if(m->Protocol==BC250_LINK_DP && m->Timing.PixelClockKhz>m->Clocks.DpRefClockKhz) {
-        LINK_CALL(c,BC250_LINK_OTG_ENABLE,MeasureDto(c,m));
+    if(m->Protocol==BC250_LINK_HDMI) {
+        status=ApplyHdmiStream(c,m,Depth);if(!NT_SUCCESS(status))return status;
     }
+    c->TxKhz=symbolKhz;
+    c->NeedsDisable=TRUE;
+    LINK_ATOM(c,BC250_LINK_TX_ENABLE,Bc250LinkAtomTransmitter(&c->Atom,BC250_LINK_TX_ON,m->Protocol,symbolKhz,4,0,0));
+    // Firmware may select DVI during transmitter enable: DC reapplies setup.
+    LINK_CALL(c,BC250_LINK_ROUTE,Bc250Dcn201Route(&c->Io,m->Protocol,1));
+    return STATUS_SUCCESS;
+}
+
+// The timing runs: the surface of the driver on the plane, then the stream and the picture.
+static NTSTATUS ApplyPicture(CONNECTOR_LINK* c,const LINK_MODE* m,const BC250_LINK_SURFACE* Restore,
+    BOOLEAN BlankUntilPlane,ULONG Depth)
+{
+    NTSTATUS status;
+    BC250_DEVICE* d=c->Device;
+    BOOLEAN blank;
+    const LONG runtime=Restore && m->Inherited?0:1;
     d->RuntimePost=d->Post;d->RuntimePost.Width=m->Timing.HActive;d->RuntimePost.Height=m->Timing.VActive;
     d->RuntimePost.Pitch=m->Pitch;d->RuntimePost.ColorFormat=D3DDDIFMT_A8R8G8B8;
     d->RuntimePost.PhysicAddress=d->RuntimeFramebufferPhysical;d->RuntimePost.TargetId=BC250_CHILD_UID;
     // The reserved buffer was cleared at allocation. Do not erase old pixels
     // during a transaction that may have to return to this same surface.
-    InterlockedExchange(&d->RuntimePostValid,Restore && m->Inherited?0:1);
-    InterlockedExchange(&d->RuntimeDisplayChanged,Restore && m->Inherited?0:1);
-    if(Restore) {
-        LINK_CALL(c,BC250_LINK_SURFACE_APPLY,DcnLinkSurfaceRestore(d,Restore));
-    } else {LINK_CALL(c,BC250_LINK_SURFACE_APPLY,DcnRuntimeSurface(d,!BlankUntilPlane));}
+    InterlockedExchange(&d->RuntimePostValid,runtime);
+    InterlockedExchange(&d->RuntimeDisplayChanged,runtime);
+    LINK_CALL(c,BC250_LINK_SURFACE_APPLY,Restore?DcnLinkSurfaceRestore(d,Restore):DcnRuntimeSurface(d,!BlankUntilPlane));
     if(m->Protocol==BC250_LINK_DP) {
         LINK_CALL(c,BC250_LINK_UNBLANK,Bc250DpStreamUnblank(&c->Io,m->Timing.PixelClockKhz,m->Rate));
-        if(useHdrPath) {
-            if(m->Hdr10)c->UsedDpHdrPackets=TRUE;
-            LINK_CALL(c,BC250_LINK_UNBLANK,DpInfoUpdateLocked(c,m->Hdr10?1:0,wireBpc,m->Hdr10?1:0,
-                (m->Hdr10 && c->HdrMetaValid)?&c->HdrMeta:NULL));
-            if(!m->Hdr10)c->UsedDpHdrPackets=FALSE;
-        }
     }
-    if(useHdrPath) {
-        LINK_CALL(c,BC250_LINK_UNBLANK,Bc250Dcn201OutputBlankEx(&c->Io,m->Timing.HActive,m->Timing.VActive,
-            Restore && !Restore->Visible && !BlankUntilPlane && !InterlockedCompareExchange(&d->StartVisibilityPending,0,0),
-            wireBpc));
-    } else {
-        LINK_CALL(c,BC250_LINK_UNBLANK,Bc250Dcn201OutputBlank(&c->Io,m->Timing.HActive,m->Timing.VActive,
-            Restore && !Restore->Visible && !BlankUntilPlane && !InterlockedCompareExchange(&d->StartVisibilityPending,0,0)));
+    if(m->Protocol==BC250_LINK_DP && Depth) {
+        if(m->Hdr10)c->UsedDpHdrPackets=TRUE;
+        LINK_CALL(c,BC250_LINK_UNBLANK,DpInfoUpdateLocked(c,m->Hdr10?1:0,Depth,m->Hdr10?1:0,
+            (m->Hdr10 && c->HdrMetaValid)?&c->HdrMeta:NULL));
     }
+    blank=Restore && !Restore->Visible && !BlankUntilPlane &&
+        !InterlockedCompareExchange(&d->StartVisibilityPending,0,0);
+    LINK_CALL(c,BC250_LINK_UNBLANK,Depth ?
+        Bc250Dcn201OutputBlankEx(&c->Io,m->Timing.HActive,m->Timing.VActive,blank,Depth) :
+        Bc250Dcn201OutputBlank(&c->Io,m->Timing.HActive,m->Timing.VActive,blank));
     if(m->Protocol==BC250_LINK_HDMI) {
         LINK_CALL(c,BC250_LINK_HDMI_MUTE,Bc250HdmiStreamMute(&c->Hdmi,0)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
     }
+    return STATUS_SUCCESS;
+}
+
+// Arms the variable refresh rate at its nominal total. A failure leaves the mode with its fixed rate and does not fail
+// Apply.
+static void ApplyVrr(CONNECTOR_LINK* c,const LINK_MODE* m)
+{
+    BC250_DEVICE* d=c->Device;
+    const BC250_VRR_RANGE* range=&m->VrrRange;
+    const BOOLEAN dp=m->Protocol==BC250_LINK_DP;
     ClearDeviceVrrState(d);
-    if(m->VrrEligible && Bc250DcnCapsVrr(d->DcnCaps)) {
-        BOOLEAN vrrReady=TRUE;
-        if(m->Protocol==BC250_LINK_DP && !NT_SUCCESS(DpMsaIgnore(c,1)))vrrReady=FALSE;
-        if(vrrReady && Bc250OptcSetDrr(&c->Io,m->VrrRange.VTotalNominal,m->VrrRange.VTotalNominal,
-                                       m->VrrRange.VTotalNominal)==0) {
-            BOOLEAN pktOk=TRUE;
-            c->UsedVrr=TRUE;
-            if(m->Protocol==BC250_LINK_DP) {
-                (void)DpVrrPacketUpdateLocked(c,1,&m->VrrRange,BC250_VRR_STATE_INACTIVE,0u);
-            } else if(m->Protocol==BC250_LINK_HDMI) {
-                NTSTATUS hdmiVrrSt=HdmiVrrPacketUpdateLocked(c,1,&m->VrrRange,&m->Timing,BC250_VRR_STATE_INACTIVE,0u);
-                if(!NT_SUCCESS(hdmiVrrSt)) {
-                    GuardLog("connector-link: HDMI VRR packet init failed %08lX; disarming DRR",(ULONG)hdmiVrrSt);
-                    (void)Bc250OptcDisableDrr(&c->Io,m->VrrRange.VTotalNominal);
-                    c->UsedVrr=FALSE;
-                    pktOk=FALSE;
-                }
-            }
-            if(pktOk) {
-                d->CommittedVrrTiming=m->Timing;
-                d->CommittedVrrRange=m->VrrRange;
-                InterlockedExchange(&d->CommittedVrrMinVTotal,(LONG)m->VrrRange.VTotalMin);
-                InterlockedExchange(&d->CommittedVrrMaxVTotal,(LONG)m->VrrRange.VTotalMax);
-                InterlockedExchange(&d->LastProgrammedVTotalMin,(LONG)m->VrrRange.VTotalNominal);
-                InterlockedExchange(&d->LastProgrammedVTotalMax,(LONG)m->VrrRange.VTotalNominal);
-                InterlockedExchange(&d->CommittedVrrActive,1);
-                ConnectorPrimeVrrStateCache(d,BC250_VRR_STATE_INACTIVE,0u);
-            }
-        } else if(c->UsedDpMsaIgnore) {
-            (void)DpMsaIgnore(c,0);
+    if(!m->VrrEligible || !Bc250DcnCapsVrr(d->DcnCaps))return;
+    if((dp && !NT_SUCCESS(DpMsaIgnore(c,1))) ||
+       Bc250OptcSetDrr(&c->Io,range->VTotalNominal,range->VTotalNominal,range->VTotalNominal)!=0) {
+        if(c->UsedDpMsaIgnore)(void)DpMsaIgnore(c,0);
+        return;
+    }
+    c->UsedVrr=TRUE;
+    if(dp) {
+        (void)DpVrrPacketUpdateLocked(c,1,range,BC250_VRR_STATE_INACTIVE,0u);
+    } else if(m->Protocol==BC250_LINK_HDMI) {
+        const NTSTATUS status=HdmiVrrPacketUpdateLocked(c,1,range,&m->Timing,BC250_VRR_STATE_INACTIVE,0u);
+        if(!NT_SUCCESS(status)) {
+            GuardLog("connector-link: HDMI VRR packet init failed %08lX; disarming DRR",(ULONG)status);
+            (void)Bc250OptcDisableDrr(&c->Io,range->VTotalNominal);
+            c->UsedVrr=FALSE;
+            return;
         }
     }
-    LINK_CALL(c,BC250_LINK_GENERATION,LinkOwned(c)?STATUS_SUCCESS:STATUS_RETRY);
+    d->CommittedVrrTiming=m->Timing;
+    d->CommittedVrrRange=*range;
+    InterlockedExchange(&d->CommittedVrrMinVTotal,(LONG)range->VTotalMin);
+    InterlockedExchange(&d->CommittedVrrMaxVTotal,(LONG)range->VTotalMax);
+    InterlockedExchange(&d->LastProgrammedVTotalMin,(LONG)range->VTotalNominal);
+    InterlockedExchange(&d->LastProgrammedVTotalMax,(LONG)range->VTotalNominal);
+    InterlockedExchange(&d->CommittedVrrActive,1);
+    ConnectorPrimeVrrStateCache(d,BC250_VRR_STATE_INACTIVE,0u);
+}
+
+// The mode is on the screen and the sink is still the same one: from here it is the current mode.
+static void ApplyCommitted(CONNECTOR_LINK* c,const LINK_MODE* m,const UCHAR* Caps,BOOLEAN Restored,
+    BOOLEAN BlankUntilPlane)
+{
+    BC250_DEVICE* d=c->Device;
     c->Phase=6;c->Active=TRUE;c->Inherited=m->Inherited;c->Current=*m;
     if(!m->Hdr10)c->HdrMetaValid=FALSE;
     ConnectorResetHdrMetaCache(d);
-    InterlockedExchange(&d->CommittedWireBpc,(LONG)wireBpc);
+    InterlockedExchange(&d->CommittedWireBpc,(LONG)WireDepth(m));
     InterlockedExchange(&d->CommittedHdr10,m->Hdr10?1:0);
     RtlCopyMemory(c->Caps,Caps,sizeof(c->Caps));SignalFor(&m->Timing,&c->Signal);
     InterlockedExchange(&d->Modeset.SourceWidth,(LONG)m->Timing.HActive);
@@ -1988,12 +1997,40 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
     d->Modeset.Scaling=BC250_SCALING_IDENTITY;
     InterlockedExchange(&d->CommitBlankPending,BlankUntilPlane?1:0);
     d->SourceVisible=InterlockedCompareExchange(&d->StartVisibilityPending,0,0)?FALSE:
-        ((Restore || BlankUntilPlane)?c->RecoveryVisible:TRUE);
-    d->ModeActive=Restore?c->RecoveryModeActive:TRUE;
+        ((Restored || BlankUntilPlane)?c->RecoveryVisible:TRUE);
+    d->ModeActive=Restored?c->RecoveryModeActive:TRUE;
     CursorPipe(c,m,FALSE);      // Bc250Dcn201PipeApply wrote the plan's cursor TTU with the rest of the requestor
     GuardLog("connector-link: enabled generation %lu protocol %lu %lux%lu pitch %lu pixel %lu kHz lanes %lu rate %lu",
         c->Generation,m->Protocol,m->Timing.HActive,m->Timing.VActive,m->Pitch,m->Timing.PixelClockKhz,
         m->Lanes,m->Rate);
+}
+
+static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC250_LINK_SURFACE* Restore,
+    BOOLEAN BlankUntilPlane)
+{
+    NTSTATUS status;ULONG depth;
+    if(c->Aux.Open)return STATUS_INVALID_DEVICE_STATE;
+    if(m->DscPlan.Mode!=BC250_DSC_PLAN_NONE) {
+        LinkStep(c,BC250_LINK_DSC,FALSE);SaveFailure(c,STATUS_NOT_SUPPORTED);
+        return STATUS_NOT_SUPPORTED;
+    }
+    if(WireDepth(m)==10u || m->Hdr10)c->UsedHdr10=TRUE;
+    depth=c->UsedHdr10?WireDepth(m):0u;
+    c->Phase=2;
+    DcnCursorPipeGone(c->Device);       // the pointer comes back at the end, on the new pipe
+    status=ApplyPipe(c,m,depth);if(!NT_SUCCESS(status))return status;
+    c->Protocol=m->Protocol;c->PixelKhz=m->Timing.PixelClockKhz;c->Lanes=m->Lanes;c->Rate=m->Rate;
+    c->Phase=4;
+    status=m->Protocol==BC250_LINK_DP?ApplyDp(c,m,Caps,depth):ApplyTmds(c,m,depth);if(!NT_SUCCESS(status))return status;
+    c->Phase=5;
+    LINK_CALL(c,BC250_LINK_OTG_ENABLE,Bc250OptcEnable(&c->Io));
+    if(m->Protocol==BC250_LINK_DP && m->Timing.PixelClockKhz>m->Clocks.DpRefClockKhz) {
+        LINK_CALL(c,BC250_LINK_OTG_ENABLE,MeasureDto(c,m));
+    }
+    status=ApplyPicture(c,m,Restore,BlankUntilPlane,depth);if(!NT_SUCCESS(status))return status;
+    ApplyVrr(c,m);
+    LINK_CALL(c,BC250_LINK_GENERATION,LinkOwned(c)?STATUS_SUCCESS:STATUS_RETRY);
+    ApplyCommitted(c,m,Caps,Restore!=NULL,BlankUntilPlane);
     return STATUS_SUCCESS;
 }
 
