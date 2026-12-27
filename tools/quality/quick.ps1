@@ -1624,7 +1624,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='record-properties-controls';s='driver\contract\test\run_record_properties.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
  )
  # Every runner is in this file, and every runner tests the tree it lives in: one that took its sources from
- # -Root\bc250-win tested the main checkout from any worktree, which is how three suites rotted unseen (BD-053).
+ # -Root\bc250-win tested the main checkout from any worktree, which is how three suites rotted unseen.
+ # It declares no inputs, so the cache never answers for it: it reads the test files of the whole tree through git.
  Check 'host-suite-coverage' {
   # A script without its comments: a name in a comment runs nothing.
   $code={param($path)
@@ -1657,16 +1658,22 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   }
   if($orphans){throw "tools\build runners that nothing runs (gate them, or list them in host-runner-allow.json with an owner): $($orphans -join ', ')"}
   # The same rule for the unittest files: a row runs the directory and the pattern of each one, or this file or a runner
-  # names its path. The tests under experiments\ belong to the record of their experiment. A test script without
+  # starts it by its path. The tests under experiments\ belong to the record of their experiment. A test script without
   # unittest is outside this rule: the tool that it belongs to runs it, or its README says which inputs it needs.
-  $reach=@([regex]::Matches($self,'discover -s "\$repo[\\/]([^"]+)"(?: -p [''"]([^''"]+)[''"])?') | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern=if($_.Groups[2].Success){$_.Groups[2].Value}else{'test*.py'}} })
-  $list=[regex]::Match($self,'(?s)foreach\(\$suite in (.+?)\) \{').Groups[1].Value
-  $reach+=@([regex]::Matches($list,"'([^']+)'") | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern='test*.py'} })
-  $named=((@($self)+@($runners | ForEach-Object { & $code (Join-Path $tree $_) })) -join "`n").Replace('\','/')
+  # The rule reads two forms of the command: one directory with an optional quoted pattern, and the loop of
+  # tool-python-suites. Any other form fails, because the rule cannot tell which files it runs. The backslash before the
+  # blank keeps these expressions from finding themselves.
+  $single=[regex]::Matches($self,'-m unittest\ discover -s "\$repo[\\/]([^"$]+)"(?: -p ([''"])([^''"$]+)\2)?(?=\s*[;}])')
+  $loops=[regex]::Matches($self,'foreach\(\$suite in ([^)]+)\) \{\s*& python -B -m unittest\ discover -s "\$repo\\\$suite"; if\(\$LASTEXITCODE -ne 0\)\{throw')
+  $commands=[regex]::Matches($self,'unittest\ discover').Count
+  if($commands -ne $single.Count+$loops.Count){throw "$($commands-$single.Count-$loops.Count) commands that discover Python tests have a form that this rule does not read"}
+  $reach=@($single | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern=if($_.Groups[3].Success){$_.Groups[3].Value}else{'test*.py'}} })
+  $reach+=@($loops | ForEach-Object { [regex]::Matches($_.Groups[1].Value,"'([^']+)'") } | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern='test*.py'} })
+  $started=@([regex]::Matches(((@($self)+@($runners | ForEach-Object { & $code (Join-Path $tree $_) })) -join "`n").Replace('\','/'),'& \S*python\S*(?: -\w+)* "[^"\n]*?/((?:driver|tools|compute)/[^"\n]+\.py)"') | ForEach-Object { $_.Groups[1].Value })
   $tests=@(git -C $tree ls-files 'test_*.py' '**/test_*.py' | Where-Object { $_ -notmatch '^(evidence|experiments)/' -and (Get-Content -LiteralPath "$tree\$_" -Raw) -match '(?m)^\s*(import|from) unittest' })
   $unrun=@($tests | Where-Object {
    $dir=$_ -replace '/[^/]+$',''; $leaf=$_ -replace '^.*/',''
-   !@($reach | Where-Object { $_.Dir -eq $dir -and $leaf -like $_.Pattern }).Count -and !$named.Contains($_) })
+   !@($reach | Where-Object { $_.Dir -eq $dir -and $leaf -like $_.Pattern }).Count -and $started -cnotcontains $_ })
   if(!$tests){throw 'git lists no Python test: the rule for them cannot decide'}
   if($unrun){throw "Python tests that no row runs (tool-python-suites): $($unrun -join ', ')"}
   if($stale -or $bad){throw "host-runner-allow.json entries that are referenced, gone or without an owner and a reason: $(($stale+$bad) -join ', ')"}

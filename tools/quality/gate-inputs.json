@@ -961,11 +961,6 @@
       ],
       "timeout": 600
     },
-    "host-suite-coverage": {
-      "inputs": [
-        "host"
-      ]
-    },
     "link-atom": {
       "inputs": [
         "host"
