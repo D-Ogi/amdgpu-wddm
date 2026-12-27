@@ -1920,7 +1920,6 @@ static void CpuRequestIn(const BC250_ESCAPE_CPU* Data, CPU_REQUEST_IN* In)
     In->Reserved0 = Data->Reserved[0];
     In->Reserved1 = Data->Reserved[1];
     In->TrialMs = Data->TrialMs;
-    In->SearchSteps = Data->UvSteps ? Data->UvSteps : BC250_CPU_SEARCH_MAX_STEPS;
     In->CoreMask = Data->CoreMask;
     In->Whea = Data->WheaEvents;
     In->Checksum = Data->ChecksumErrors;
@@ -1930,21 +1929,21 @@ static void CpuRequestIn(const BC250_ESCAPE_CPU* Data, CPU_REQUEST_IN* In)
     In->Settings.max_mhz = Data->MaxMHz;
     In->Settings.uv_given = (In->Given & BC250_CPU_GIVEN_UV) ? 1 : 0;
     In->Settings.uv_steps = Data->UvSteps;
+    In->SearchSteps = In->Settings.uv_steps ? In->Settings.uv_steps : BC250_CPU_SEARCH_MAX_STEPS;
     In->Settings.temp_given = (In->Given & BC250_CPU_GIVEN_TEMP) ? 1 : 0;
     In->Settings.temp_c = Data->TempC;
 }
 
 // READ: NoAdapterSynchronization alone. KEEP: that, or HardwareAccess for one release. Every other operation:
-// HardwareAccess alone. Any other flag word is refused, per operation, and so is any other ABI, size, operation
-// number or reserved word.
-static BOOLEAN CpuRequestAdmitted(const CPU_REQUEST_IN* In, ULONG Size, ULONG EscapeFlags)
+// HardwareAccess alone. Any other flag word is refused, per operation, and so is any other ABI, operation number or
+// reserved word. CpuRequest has checked the size.
+static BOOLEAN CpuRequestAdmitted(const CPU_REQUEST_IN* In, ULONG EscapeFlags)
 {
     D3DDDI_ESCAPEFLAGS expectedRead = {0}, expectedWrite = {0};
 
     expectedRead.NoAdapterSynchronization = 1;
     expectedWrite.HardwareAccess = 1;
-    if (In->Abi != BC250_CPU_ABI || Size != sizeof(BC250_ESCAPE_CPU) || In->Op > BC250_CPU_OP_SEARCH_STEP ||
-        In->Reserved0 || In->Reserved1) return FALSE;
+    if (In->Abi != BC250_CPU_ABI || In->Op > BC250_CPU_OP_SEARCH_STEP || In->Reserved0 || In->Reserved1) return FALSE;
     if (In->Op == BC250_CPU_OP_READ) return EscapeFlags == expectedRead.Value ? TRUE : FALSE;
     if (In->Op == BC250_CPU_OP_KEEP)
         return (EscapeFlags == expectedRead.Value || EscapeFlags == expectedWrite.Value) ? TRUE : FALSE;
@@ -2072,9 +2071,9 @@ static NTSTATUS CpuSearchBeginLocked(BC250_DEVICE* Device, const CPU_REQUEST_IN*
     bc250_cpu_search_begin(&s->Search, In->SearchSteps, BC250_CPU_SEARCH_LOAD_MS, s->Snap.VoltageMv,
                            s->Applied.max_given ? s->Applied.max_mhz
                            : (s->BaselineValid ? s->BaselineRead.table_mhz : 0u));
+    (void)bc250_cpu_search_next(&s->Search, NULL);       // asks for step 1
     if (!s->OnTrial) s->TrialBefore = s->Applied;
     KeReleaseSpinLock(&s->SnapLock, irql);
-    (void)bc250_cpu_search_next(&s->Search, NULL);       // asks for step 1
     status = CpuSearchStepApply(Device, Error);
     if (!NT_SUCCESS(status)) return status;
     CpuTrialStart(s, window);
@@ -2088,14 +2087,18 @@ static NTSTATUS CpuSearchStepLocked(BC250_DEVICE* Device, const CPU_REQUEST_IN* 
 {
     BC250_CPU_STATE* s = &Device->Cpu;
     struct bc250_cpu_sample sample;
+    enum bc250_cpu_search_action next;
     NTSTATUS status;
+    KIRQL irql;
 
     if (!s->Search.running) return STATUS_INVALID_DEVICE_STATE;
     status = CpuReadStage(Device, FALSE, BC250_CPU_GETTER_GAP_MS);
     if (!NT_SUCCESS(status)) return status;
     CpuSample(Device, &s->Applied, In->Loaded, In->Whea, In->Checksum, &sample);
-    if (bc250_cpu_search_next(&s->Search, &sample) == BC250_CPU_SEARCH_APPLY)
-        return CpuSearchStepApply(Device, Error);
+    KeAcquireSpinLock(&s->SnapLock, &irql);
+    next = bc250_cpu_search_next(&s->Search, &sample);
+    KeReleaseSpinLock(&s->SnapLock, irql);
+    if (next == BC250_CPU_SEARCH_APPLY) return CpuSearchStepApply(Device, Error);
     CpuRevert(Device, "search done");
     GuardLog("cpu: the undervolt search stops: %lu steps tested, the deepest that passed is %lu, the one that "
              "failed did so with sign %lu", s->Search.tested, s->Search.best, s->Search.fail);
@@ -2274,13 +2277,14 @@ void CpuRequest(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Data, ULONG Size, BOOLEA
     CPU_REQUEST_IN in;
     BOOLEAN write;
 
+    if (Size != sizeof(*Data)) return;          // the dispatcher admits this size only; no byte is read or written before
     CpuRequestIn(Data, &in);
     write = in.Op != BC250_CPU_OP_READ ? TRUE : FALSE;
     Data->Version = BC250_KMD_VERSION;
     Data->Status = BC250_ESCAPE_STATUS_REFUSED;
     Data->NtStatus = (ULONG)status;
     Data->Flags = Data->Error = 0;
-    if (!CpuRequestAdmitted(&in, Size, EscapeFlags)) return;
+    if (!CpuRequestAdmitted(&in, EscapeFlags)) return;
     // Every operation that sends a mailbox message needs an administrator, READBACK included (0.7.211). Reading
     // a voltage is not a privilege, but holding CpuLock and the SMU owner lock for 19 messages is: an
     // unprivileged loop of readbacks would delay the worker's revert and put mailbox traffic under a compute

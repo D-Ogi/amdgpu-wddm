@@ -90,6 +90,9 @@ static void Reset(void)
 
     memset(&native_firmware, 0, sizeof(native_firmware));
     memset(&device, 0, sizeof(device));
+    native_guards = 0;
+    native_between = NULL;
+    native_mutex_held = 0;
     native_time = 0;
     native_stall_us = 0;
     native_sleep_ms = 0;
@@ -1517,6 +1520,42 @@ static void test_a_search_ends_with_its_trial(void)
     }
 }
 
+/* A READ takes SnapLock and no other lock, so each field that it copies under that lock must be written under it.
+ * The search runs here from its first step to the sign that stops it. */
+static void test_what_a_read_copies_is_written_under_its_lock(void)
+{
+    BC250_CPU_STATE *s = &device.Cpu;
+    BC250_ESCAPE_CPU d;
+
+    SearchBegin(&d);
+    CpuEscape(&d, BC250_CPU_OP_CANCEL, 0, 0, 0);
+    NativeGuard(&s->SnapLock, &s->Search, sizeof(s->Search));
+    NativeGuard(&s->SnapLock, &s->Snap, sizeof(s->Snap));
+    NativeGuard(&s->SnapLock, &s->OnTrial, sizeof(s->OnTrial));
+    NativeGuard(&s->SnapLock, &s->TrialDeadline, sizeof(s->TrialDeadline));
+    NativeGuard(&s->SnapLock, &s->TrialSerial, sizeof(s->TrialSerial));
+    NativeGuard(&s->SnapLock, &s->RevertOwed, sizeof(s->RevertOwed));
+    NativeGuard(&s->SnapLock, &s->LeftoverOwed, sizeof(s->LeftoverOwed));
+    native_firmware.cpu_mv = 1300u;
+    CpuEscape(&d, BC250_CPU_OP_SEARCH_BEGIN, 0, 0, 0);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.SearchStep == 1u && d.SearchTested == 0);
+    native_firmware.cpu_mv = 1290u;
+    SearchStep(&d, 0);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && (d.Flags & BC250_CPU_FLAG_SEARCHING));
+    CHECK(d.SearchStep == 2u && d.SearchBest == 1u && d.SearchTested == 1u && d.SearchFail == 0);
+    native_firmware.cpu_mv = 1280u;
+    SearchStep(&d, 1u);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
+    CHECK(!(d.Flags & (BC250_CPU_FLAG_SEARCHING | BC250_CPU_FLAG_ON_TRIAL)) && native_firmware.scale == 0);
+    CHECK(d.SearchBest == 1u && d.SearchTested == 2u && d.SearchFail == BC250_CPU_FAIL_WHEA);
+    CpuEscape(&d, BC250_CPU_OP_READ, 0, 0, 0);
+    CHECK(d.SearchBest == 1u && d.SearchTested == 2u && d.SearchFail == BC250_CPU_FAIL_WHEA);
+    native_guards = 0;
+    CpuStop(&device);
+    printf("  %-31s best step %lu of %lu tested, sign %lu\n", "search_state_under_its_lock", d.SearchBest,
+           d.SearchTested, d.SearchFail);
+}
+
 int main(void)
 {
     test_ramp();
@@ -1551,6 +1590,7 @@ int main(void)
     test_a_mask_that_was_not_sent_never_comes_back();
     test_the_reply_of_a_write_is_one_picture();
     test_a_search_ends_with_its_trial();
+    test_what_a_read_copies_is_written_under_its_lock();
     printf("cpu native (the boost probe's sweep, the default cap, the boot record): %ld checks, %ld failures\n",
            native_checks, native_failures);
     return native_failures != 0 ? 1 : 0;

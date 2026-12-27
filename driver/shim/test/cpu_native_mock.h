@@ -160,6 +160,37 @@ static void KeInitializeSpinLock(PKSPIN_LOCK lock) { *lock = 0; }
 static int native_mutex_held;
 static void (*native_between)(void);
 
+/* The fields that a lock owns. A test arms the guard after the driver load; from then on every change of a guarded
+ * field must lie between an acquire and a release of its lock. The release keeps a copy, and the next acquire finds a
+ * change that came without the lock. */
+#define NATIVE_GUARDS 8
+static struct {
+    PKSPIN_LOCK lock;
+    const void *at;
+    size_t size;
+    unsigned char copy[256];
+} native_guard[NATIVE_GUARDS];
+static unsigned int native_guards;
+
+static void NativeGuard(PKSPIN_LOCK lock, const void *at, size_t size)
+{
+    CHECK(native_guards < NATIVE_GUARDS && size <= sizeof(native_guard[0].copy));
+    if (native_guards >= NATIVE_GUARDS || size > sizeof(native_guard[0].copy)) return;
+    native_guard[native_guards].lock = lock;
+    native_guard[native_guards].at = at;
+    native_guard[native_guards].size = size;
+    memcpy(native_guard[native_guards++].copy, at, size);
+}
+
+static void NativeGuardCheck(PKSPIN_LOCK lock)
+{
+    unsigned int i;
+
+    for (i = 0; i < native_guards; i++)
+        if (native_guard[i].lock == lock)
+            CHECK(memcmp(native_guard[i].copy, native_guard[i].at, native_guard[i].size) == 0);
+}
+
 static void KeAcquireSpinLock(PKSPIN_LOCK lock, KIRQL *irql)
 {
     if (native_between != NULL && !native_mutex_held) {
@@ -169,13 +200,18 @@ static void KeAcquireSpinLock(PKSPIN_LOCK lock, KIRQL *irql)
         writer();
     }
     CHECK(*lock == 0);                      /* a leaf lock, held once: no recursion and no lock order to change */
+    NativeGuardCheck(lock);
     *lock = 1;
     *irql = 2;                              /* DISPATCH_LEVEL */
 }
 
 static void KeReleaseSpinLock(PKSPIN_LOCK lock, KIRQL irql)
 {
+    unsigned int i;
+
     CHECK(*lock == 1 && irql == 2);
+    for (i = 0; i < native_guards; i++)
+        if (native_guard[i].lock == lock) memcpy(native_guard[i].copy, native_guard[i].at, native_guard[i].size);
     *lock = 0;
 }
 

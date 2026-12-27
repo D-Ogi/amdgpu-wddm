@@ -28,7 +28,7 @@ param(
     [string]$Source = '',
     [ValidateSet('', 'store-unmarked', 'store-errors-ignored', 'keep-errors-ignored', 'mask-errors-ignored', 'mark-blessed',
         'drop-not-said', 'mask-end-not-said', 'mask-drop-unmarked', 'refused-mask-stays', 'reply-outside-the-lock',
-        'search-outlives-its-trial')]
+        'search-outlives-its-trial', 'search-outside-the-lock')]
     [string]$Mutation = ''
 )
 
@@ -102,6 +102,7 @@ $mutations = @{
     # The reply of a write built after the lock goes, which is where a change of the worker's can cross it.
     'reply-outside-the-lock' = @('cpu', "        CpuReply(Device, &in, Data, status, error);`n        CpuUnlock(s);", "        CpuUnlock(s);`n        CpuReply(Device, &in, Data, status, error);")
     'search-outlives-its-trial' = @('cpu', '    S->Search.running = 0;', '')
+    'search-outside-the-lock' = @('cpu', "    KeAcquireSpinLock(&s->SnapLock, &irql);`n    next = bc250_cpu_search_next(&s->Search, &sample);", "    next = bc250_cpu_search_next(&s->Search, &sample);`n    KeAcquireSpinLock(&s->SnapLock, &irql);")
 }
 if ($Mutation) {
     $file, $live, $broken = $mutations[$Mutation]
