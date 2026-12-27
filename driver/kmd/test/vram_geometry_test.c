@@ -29,15 +29,7 @@ typedef int BOOLEAN;
 typedef unsigned char UCHAR;
 #define MAXULONG 0xffffffffUL
 #define MAXULONGLONG (~0ull)
-#define BC250_VRAM_TOP_RESERVED (32ull<<20)
-#define BC250_GART_WINDOW (2ull<<20)
-#define BC250_GART_SCRATCH_OFFSET 4096ull
-#define BC250_VIDMM_GIANT_PAGE_BYTES (1024ull*1024*1024)
-#define BC250_VIDMM_HUGE_PAGE_BYTES (2ull*1024*1024)
-#define BC250_LARGE_PAGE_LAYOUT_NONE 0u
-#define BC250_LARGE_PAGE_LAYOUT_GIANT 1u
-#define BC250_LARGE_PAGE_LAYOUT_HUGE 2u
-#define BC250_TABLE_BUDGET_CAP (64ull*1024*1024)
+/* ACTUAL_CONSTANTS */
 /* The log of the extracted code, kept: the start log must name the layout in force, and the test reads it. */
 static char log_lines[8][200];
 static unsigned log_count;
@@ -453,10 +445,45 @@ static void small_carveout_cases(void)
   CHECK(VidMmLargePageContext(&d,off,&pte)==0 && pte.large_pages==1 && pte.huge_pages_only==0);
  }
 }
+/* The size of the page table segment: 1/32 of the usable VRAM, whole 64 KiB, at least 4 MiB and at most 64 MiB. With the
+   reservation at 64 MiB and the top 32 MiB, the usable VRAM is the VRAM less 96 MiB. The expected sizes are written
+   down, not computed. */
+static void table_size_cases(void)
+{
+ static const struct {ULONGLONG usable,table;} rows[]={
+  {8ull<<30,64ull<<20},{(2ull<<30)+(2ull<<20),64ull<<20},
+  {2ull<<30,64ull<<20},{(2ull<<30)-(2ull<<20),65472ull<<10},      /* the cap, and one 64 KiB step below it */
+  {1ull<<30,32ull<<20},{(1ull<<30)+(1ull<<20),32ull<<20},         /* 32 KiB more is no whole step */
+  {130ull<<20,4160ull<<10},{128ull<<20,4ull<<20},{126ull<<20,4ull<<20},   /* the minimum, and one step above it */
+  {(4ull<<20)+65536ull,4ull<<20},                                 /* the smallest one: 64 KiB for applications */
+  {4ull<<20,0},{(4ull<<20)-65536ull,0},{65536ull,0},              /* no room for both segments: refused */
+ };
+ /* The paging process maps a window of 1 GiB with 4 KiB pages: 512 tables of level 0 and one of each higher level. */
+ const ULONGLONG paging_tables=(512ull+1+1+1)*4096;
+ unsigned i;
+ for(i=0;i<sizeof(rows)/sizeof(rows[0]);i++){
+  BC250_DEVICE d;ULONGLONG off,len,table,tablelen;BOOLEAN fits;
+  unit(&d);d.VramLength=rows[i].usable+(96ull<<20);d.DisplayReservationEnd=64ull<<20;
+  fits=WddmMemoryLayout(&d,&off,&len,&table,&tablelen);
+  CHECK(!fits==!rows[i].table && tablelen==rows[i].table);
+  if(!fits){CHECK(!off && !len && !table);continue;}
+  CHECK(off==(64ull<<20) && len==rows[i].usable-rows[i].table && table==off+len && tablelen>=paging_tables);
+ }
+ /* The 2 MiB layout is for a segment below 1 GiB, and the tables do not count: 1057 MiB less 33 MiB is 1 GiB. */
+ for(i=0;i<2;i++){
+  BC250_DEVICE d;ULONGLONG off,len,table,tablelen;BOOLEAN fits;
+  unit(&d);d.VramLength=(1057ull<<20)-i*65536ull+(96ull<<20);d.DisplayReservationEnd=64ull<<20;
+  CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen) && len==BC250_VIDMM_GIANT_PAGE_BYTES-i*65536ull);
+  d.LargePageLayout=BC250_LARGE_PAGE_LAYOUT_HUGE;
+  fits=WddmMemoryLayout(&d,&off,&len,&table,&tablelen);
+  CHECK(i==0 ? !fits && !len : fits && len==BC250_VIDMM_GIANT_PAGE_BYTES-65536ull);
+ }
+}
 int main(void){
  ULONG gib;
  caps_cases();
  range_cases();
+ table_size_cases();
  small_carveout_cases();
  for(gib=8;gib<=16;gib+=4){
   BC250_DEVICE d;BC250_GART g;ULONGLONG off,len,table,tablelen;int mismatch;

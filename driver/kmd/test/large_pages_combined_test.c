@@ -26,7 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PAGE_SIZE 0x1000        // wdm.h; table_budget.h takes it when it is there
+#define PAGE_SIZE 0x1000        // wdm.h
 #include "bc250_gmc.h"
 #include "bc250_pte.h"
 #include "device_profile.h"
@@ -38,7 +38,6 @@
 #include "paging_pt_shadow.h"
 #include "paging_window.h"
 #include "scanout_admit.h"
-#include "table_budget.h"
 #include "umd_blob.h"
 
 // ---- the kernel names the extracted text uses -------------------------------------------------------------------

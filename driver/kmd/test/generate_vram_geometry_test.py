@@ -3,6 +3,7 @@
 """Extract production VRAM geometry/capability code for CPU-only contract tests."""
 from pathlib import Path
 import argparse
+import re
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--source', type=Path, required=True)
@@ -18,6 +19,20 @@ parser.add_argument('--range-mutation', choices=['none', 'framebuffer-length'], 
 parser.add_argument('--layout-mutation', choices=['none', 'huge-no-round', 'huge-both-levels', 'gap-table-overlap'], default='none')
 args = parser.parse_args()
 parts = []
+# The constants that the functions below name, from the files that define them.
+constants = []
+for filename, names in [
+    ('bc250kmd.h', ['BC250_VRAM_GART_BELOW', 'BC250_VRAM_POOL_BELOW', 'BC250_VRAM_TOP_RESERVED',
+                    'BC250_VIDMM_HUGE_PAGE_BYTES', 'BC250_VIDMM_GIANT_PAGE_BYTES', 'BC250_TABLE_BUDGET_CAP',
+                    'BC250_LARGE_PAGE_LAYOUT_NONE', 'BC250_LARGE_PAGE_LAYOUT_GIANT', 'BC250_LARGE_PAGE_LAYOUT_HUGE']),
+    ('gart.c', ['BC250_GART_WINDOW', 'BC250_GART_SCRATCH_OFFSET']),
+]:
+    source = (args.source / filename).read_text(encoding='utf-8')
+    for name in names:
+        found = re.findall(r'^#define ' + name + r'\b.*$', source, flags=re.M)
+        if len(found) != 1:
+            raise SystemExit(f'{name} must be defined once in {filename}')
+        constants.append(found[0])
 functions = [
     ('vram.c', 'NTSTATUS VramStart('),
     ('vram.c', 'void VramStop('),
@@ -78,6 +93,10 @@ for filename, name in functions:
         body = body.replace(original, '0u')
     parts.append(body)
 fixture = Path(__file__).with_name('vram_geometry_test.c').read_text()
-args.out.write_text(fixture.replace('/* ACTUAL_SOURCE */', '\n'.join(parts)))
+for marker, text in [('/* ACTUAL_CONSTANTS */', constants), ('/* ACTUAL_SOURCE */', parts)]:
+    if fixture.count(marker) != 1:
+        raise SystemExit(f'{marker} must be in the test once')
+    fixture = fixture.replace(marker, '\n'.join(text))
+args.out.write_text(fixture)
 print('Extracted production VRAM start, framebuffer, top-of-VRAM check, layout, large-page layout choice and context, '
       'GART, aperture and capability patch')

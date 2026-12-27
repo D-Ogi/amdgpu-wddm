@@ -39,7 +39,6 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "paging_drain.h"
 #include "power_drain.h"         // BD-188: the bounded wait of the retained way down and its busy reasons
 #include "power_loss.h"          // BD-188 D-2: the ResetEngine rule for a job that the power took
-#include "table_budget.h"        // BD-028 stage B: the 64 MiB cap on the table segment
 #include "object_index.h"
 #include "wddm_mpo_storage.h"
 #include "dcn_overlay_input.h"
