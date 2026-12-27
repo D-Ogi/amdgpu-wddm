@@ -1514,6 +1514,12 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='paging-private-slot-reuse';s='driver\kmd\test\run_paging_private.ps1';a=@('-Kits',$Kits,'-ReuseFirstQueueSlot');Fails=$true}
   @{n='paging-pt-shadow';s='driver\kmd\test\run_paging_pt_shadow.ps1';a=@('-Kits',$Kits)}
   @{n='paging-stream';s='driver\kmd\test\run_paging_stream.ps1';a=@('-Kits',$Kits)}
+  @{n='paging-submit';s='driver\kmd\test\run_paging_submit.ps1';a=@('-Root',$Workspace)}
+  @{n='paging-submit-undo-refused';s='driver\kmd\test\run_paging_submit.ps1';a=@('-Root',$Workspace,'-Mutation','undo-refused');Fails=$true}
+  @{n='paging-submit-keep-refused';s='driver\kmd\test\run_paging_submit.ps1';a=@('-Root',$Workspace,'-Mutation','keep-refused');Fails=$true}
+  @{n='paging-submit-keep-claim';s='driver\kmd\test\run_paging_submit.ps1';a=@('-Root',$Workspace,'-Mutation','keep-claim');Fails=$true}
+  @{n='paging-submit-no-fence-room';s='driver\kmd\test\run_paging_submit.ps1';a=@('-Root',$Workspace,'-Mutation','no-fence-room');Fails=$true}
+  @{n='paging-submit-no-own-pad';s='driver\kmd\test\run_paging_submit.ps1';a=@('-Root',$Workspace,'-Mutation','no-own-pad');Fails=$true}
   @{n='paging-window';s='driver\kmd\test\run_paging_window.ps1';a=@('-Kits',$Kits)}
   @{n='shim-replay';s='driver\shim\test\run.ps1';a=@('-Kits',$Kits)}
   @{n='shim-gfx';s='driver\shim\test\run_gfx.ps1';a=@('-Kits',$Kits)}
