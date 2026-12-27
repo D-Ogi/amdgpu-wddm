@@ -189,6 +189,59 @@ static void boundaries(void)
     CHECK(!model.Pipe.Valid && !model.DscClockKhz && !model.DelayPixels);
 }
 
+static void engineLimits(void)
+{
+    BC250_DML201_DSC_PLAN model;
+    BC250_DML201_DSC_INPUT d = {1, 10, 8, 128, 2};
+    BC250_DML201_INPUT *p = &f.request.Pipe;
+    CHECK(Bc250Dml201DscSlices(340000) == 1);
+    CHECK(Bc250Dml201DscSlices(340001) == 2);
+    CHECK(Bc250Dml201DscSlices(680000) == 2);
+    CHECK(Bc250Dml201DscSlices(680001) == 4);
+
+    /* Keep a whole number of pixels per slice and an aligned pitch on
+     * both sides of the limit. No receiver filter runs before this test. */
+    fixture(514000, 8, 2, 2);
+    p->HActive = 5184;
+    p->HTotal = p->HActive + 160;
+    p->PitchPixels = 5248;
+    CHECK(Bc250Dml201PlanDsc(p, &d, workspace, bytes, &model) == BC250_DML201_OK);
+    CHECK(model.Pipe.Valid && model.DelayPixels == 3510 && model.DscClockKhz == 171849);
+    p->HActive += 2;
+    p->HTotal += 2;
+    CHECK(Bc250Dml201PlanDsc(p, &d, workspace, bytes, &model) == BC250_DML201_INVALID);
+    CHECK(!model.Pipe.Valid && !model.DscClockKhz && !model.DelayPixels);
+    p->HActive = p->PitchPixels = 5760;
+    p->HTotal = p->HActive + 160;
+    CHECK(Bc250Dml201PlanDsc(p, &d, workspace, bytes, &model) == BC250_DML201_INVALID);
+
+    p->HActive = p->PitchPixels = 3840;
+    p->HFrontPorch = 8;
+    p->HSyncWidth = 8;
+    p->HTotal = p->HActive + 31;
+    CHECK(Bc250Dml201PlanDsc(p, &d, workspace, bytes, &model) == BC250_DML201_INVALID);
+    p->HTotal = p->HActive + 160;
+    p->HSyncWidth = 7;
+    CHECK(Bc250Dml201PlanDsc(p, &d, workspace, bytes, &model) == BC250_DML201_INVALID);
+    p->HSyncWidth = 8;
+    p->VFrontPorch = p->VSyncWidth = 1;
+    p->VTotal = p->VActive + 2;
+    CHECK(Bc250Dml201PlanDsc(p, &d, workspace, bytes, &model) == BC250_DML201_INVALID);
+}
+
+static void hbr3(void)
+{
+    fixture(750000, 8, 4, 1);
+    f.sink.Dpcd[1] = 30;
+    f.request.LinkRateCode = 20;
+    rejected(__LINE__); /* HBR2 cannot carry this timing on one lane. */
+    f.request.LinkRateCode = 30;
+    CHECK(plan() && out.Transport.LinkRateCode == 30 && out.Transport.Lanes == 1);
+    CHECK(out.Transport.TargetBppX16 == 128 && out.Transport.CompressedKbps == 6192000);
+    CHECK(out.Transport.NumSlicesH == 4 && out.Transport.Pps.SliceChunkSize == 960);
+    CHECK(out.Display.DscClockKhz == 250753 && out.Display.DelayPixels == 3798);
+}
+
 int main(void)
 {
     bytes = Bc250Dml201WorkspaceSize();
@@ -199,6 +252,8 @@ int main(void)
     depths(10);
     rejections();
     boundaries();
+    engineLimits();
+    hbr3();
     free(workspace);
     printf("DML201 DSC: %u checks, %u errors\n", checks, errors);
     return errors ? 1 : 0;

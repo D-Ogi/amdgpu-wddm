@@ -117,7 +117,7 @@ static inline int Bc250DscPlanDml201(const BC250_DCN_CAPS *caps, const BC250_SIN
     if (!Bc250DscSolveTarget(caps,&common,timing,request->Pipe.OutputBpc,
             request->LinkRateCode,request->Pipe.DpLanes,out->BudgetKbps,
             BC250_DSC_PLAN_DP_SST,BC250_DP_DSC_RX_DECOMPRESS,0,t) ||
-        t->CompressedKbps>out->BudgetKbps || !Bc250DscDml201Payload(caps,&sink->DscCaps,request,t) ||
+        !Bc250DscDml201Payload(caps,&sink->DscCaps,request,t) ||
         !Bc250DscBuildDpPpsSdp(&t->Pps,&out->Packet)) goto refuse;
 
     d.EngineCount=caps->DscCount;

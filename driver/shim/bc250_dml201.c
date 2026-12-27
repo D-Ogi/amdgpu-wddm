@@ -308,6 +308,17 @@ typedef struct BC250_DSC_CHECK {
     double ClockMhz;
 } BC250_DSC_CHECK;
 
+/* display_mode_vba_20.c, DSC slice count in mode support. The adapter
+ * accepts at most 1200 MHz. Higher clock ranges are outside this model. */
+unsigned int Bc250Dml201DscSlices(unsigned int pixelClockKhz)
+{
+    return pixelClockKhz>680000 ? 4u : pixelClockKhz>340000 ? 2u : 1u;
+}
+
+/* dscceComputeDelay in display_mode_vba_20.c limits the aggregate RGB
+ * width to 5184. Check the progressive OPTC minima even for direct callers.
+ * PROVENANCE: AMD DC (MIT), Linux c03c1a14, dc/optc/dcn201/dcn201_optc.c
+ * (32 blank pixels, 8 sync pixels and 3 blank lines). */
 static int prepareDscCheck(BC250_DSC_CHECK *c, const BC250_DML201_INPUT *i,
                            const BC250_DML201_DSC_INPUT *d)
 {
@@ -324,8 +335,6 @@ static int prepareDscCheck(BC250_DSC_CHECK *c, const BC250_DML201_INPUT *i,
     case 30: c->Rate=dm_dp_rate_hbr3; break;
     default: return 0;
     }
-    /* dscceComputeDelay requires an aggregate RGB width of at most
-     * 5184 pixels. The single-engine DCN201 range uses 1, 2 or 4 slices. */
     slices=Bc250Dml201DscSlices(i->PixelClockKhz);
     if (d->Slices!=slices || i->HActive%slices) return 0;
     c->Timing=i;
@@ -354,8 +363,9 @@ static void setDscPipe(BC250_DML201_WORKSPACE *w, const BC250_DSC_CHECK *c)
 }
 
 /* The support pass retains the bpp but not the successful rate. Replay
- * its ordered attempts with its own rounding. Transport must separately
- * account for FEC, blanking and the cost of each slice. */
+ * its ordered attempts with its own rounding. The pinned model leaves
+ * FECOverhead at zero. Retain the same factor as its DP calculation if
+ * the model ever sets that field. Transport enforces FEC and slice cost. */
 static int dscRateMatches(const struct vba_vars_st *v, unsigned int level,
                           const BC250_DML201_DSC_INPUT *d)
 {
@@ -397,9 +407,11 @@ static int dscClockLimits(const struct vba_vars_st *v, const display_clocks_and_
     double spread=c->Timing->ZeroDownspread ? 0.0 : dcn201_soc.dcn_downspread_percent;
     double disp=RoundToDFSGranularityDown(limit->dispclk_mhz,vco);
     double dpp=RoundToDFSGranularityDown(limit->dppclk_mhz,vco);
+    /* The support flags use model clocks. Also bound the rounded kHz
+     * value returned to the caller against the selected row. */
     return v->DISPCLKDPPCLKVCOSpeed==vco && v->DISPCLKDPPCLKDSCCLKDownSpreading==spread &&
         v->Downspreading==(c->Timing->ZeroDownspread ? 0.0 : dcn201_soc.downspread_percent) &&
-        v->MaxDSCCLK[level]==limit->dscclk_mhz && c->ClockMhz<=limit->dscclk_mhz &&
+        v->MaxDSCCLK[level]==limit->dscclk_mhz &&
         c->ClockKhz<=limit->dscclk_mhz*1000.0 &&
         v->PHYCLKPerState[level]==limit->phyclk_mhz &&
         clock->dispclk_mhz>0.0 && clock->dispclk_mhz<=disp &&

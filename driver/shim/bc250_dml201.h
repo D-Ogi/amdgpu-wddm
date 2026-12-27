@@ -78,10 +78,7 @@ int Bc250Dml201Plan(const BC250_DML201_INPUT *input, void *workspace,
                    size_t bytes, BC250_DML201_PLAN *plan);
 
 /* Number of horizontal slices used by DML20 for the DCN201 clock range. */
-static inline unsigned int Bc250Dml201DscSlices(unsigned int pixelClockKhz)
-{
-    return pixelClockKhz>680000 ? 4u : pixelClockKhz>340000 ? 2u : 1u;
-}
+unsigned int Bc250Dml201DscSlices(unsigned int pixelClockKhz);
 
 /* Check the compressed timing model for one unscaled RGB32 DP SST pipe.
  * Set both InputBpc and OutputBpc explicitly to 8 or 10. They must match.
