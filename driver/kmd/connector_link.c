@@ -628,6 +628,31 @@ static void ClearDeviceVrrState(BC250_DEVICE* Device)
     RtlZeroMemory(&Device->CommittedVrrTiming,sizeof(Device->CommittedVrrTiming));
     ConnectorResetVrrStateCache(Device);
 }
+// No mode is on the wire: the next one starts with 8 bits, without the metadata of a display and without a refresh
+// range. CommittedHdr10 goes first, because a flip at DIRQL reads it before it fills the metadata cache.
+static void WireReset(BC250_DEVICE* Device)
+{
+    CONNECTOR_LINK* c=Device->ConnectorLink;
+    if(c)c->HdrMetaValid=FALSE;
+    InterlockedExchange(&Device->CommittedWireBpc,8);
+    InterlockedExchange(&Device->CommittedHdr10,0);
+    ConnectorResetHdrMetaCache(Device);
+    ClearDeviceVrrState(Device);
+}
+// The source has no picture on the screen, and no commit blank waits for a flip.
+static void SourceOff(BC250_DEVICE* Device)
+{
+    InterlockedExchange(&Device->CommitBlankPending,0);
+    Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
+}
+// The container id that Windows gave for the monitor (DpAudioContainerId): the next monitor has another one.
+static void AudioSinkForget(BC250_DEVICE* Device)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&Device->DpAudio.Lock,&irql);
+    Device->DpAudio.PortId=0;Device->DpAudio.OsManufacturer=0;Device->DpAudio.OsProduct=0;
+    KeReleaseSpinLock(&Device->DpAudio.Lock,irql);
+}
 // Device and the link c are both required. The hardware half below reads Device->Mmio and the fields of c with no
 // guard, and each of the three callers holds a device it has already dereferenced and a link whose UsedVrr it has
 // already read. The asserts state that contract: the kernel build defines no DBG, so they leave no code in either
@@ -1625,20 +1650,13 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     if(c->Active)c->Generation=sinkGeneration;
     // A detach ends the rollback scope. A later sink, even with the same mode,
     // must never receive the previous monitor's timing as error recovery.
-    c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;c->HdrMetaValid=FALSE;
-    ConnectorResetHdrMetaCache(Device);
-    ClearDeviceVrrState(Device);
+    c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->Detached.Valid=FALSE;
+    WireReset(Device);SourceOff(Device);AudioSinkForget(Device);
     KeAcquireSpinLock(&Device->Connector.CecLock,&irql);
     Bc250DpCecStateDetach(&Device->Connector.Cec);
     KeReleaseSpinLock(&Device->Connector.CecLock,irql);
-    InterlockedExchange(&Device->CommittedWireBpc,8);
-    InterlockedExchange(&Device->CommittedHdr10,0);
     InterlockedExchange(&Device->RuntimeDisplayChanged,1);
     InterlockedExchange(&Device->RuntimePostValid,0);
-    InterlockedExchange(&Device->CommitBlankPending,0);Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
-    KeAcquireSpinLock(&Device->DpAudio.Lock,&irql);
-    Device->DpAudio.PortId=0;Device->DpAudio.OsManufacturer=0;Device->DpAudio.OsProduct=0;
-    KeReleaseSpinLock(&Device->DpAudio.Lock,irql);
     finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
     if(!NT_SUCCESS(finish))status=finish;
     return status;
@@ -2038,7 +2056,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
     const BC250_TARGET_TIMING* Timing,ULONG SourceWidth,ULONG SourceHeight,
     D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling,ULONG PathFlags,BC250_PATH_RESULT* Result)
 {
-    CONNECTOR_LINK* c;ULONG i,primary=0;NTSTATUS status,finish=STATUS_SUCCESS,rollback=STATUS_NOT_SUPPORTED;KIRQL irql;
+    CONNECTOR_LINK* c;ULONG i,primary=0;NTSTATUS status,finish=STATUS_SUCCESS,rollback=STATUS_NOT_SUPPORTED;
     BOOLEAN exclusive=FALSE,changed=FALSE,blanked=FALSE,previousCommitBlank=FALSE;
     BC250_LINK_SURFACE previousSurface={0};
     BC250_CONNECTOR_FAILURE_DIAG originalFailure={0};
@@ -2165,8 +2183,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         if(!NT_SUCCESS(status))goto done;
         if(!hwActive) {
             c->Current.Valid=FALSE;c->Previous.Valid=FALSE;
-            InterlockedExchange(&Device->CommitBlankPending,0);
-            Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
+            SourceOff(Device);
             out->Outcome=BC250_PATH_UNCHANGED;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
             status=STATUS_SUCCESS;goto done;
         }
@@ -2225,16 +2242,8 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         // separate ConnectorLinkDisable path and cannot restore an absent sink.
         // The same sink is still there: the post-display release may need this mode (BD-090).
         if(c->Previous.Valid) {c->Detached=c->Previous;c->DetachedGeneration=Snapshot->Generation;}
-        c->Current.Valid=FALSE;c->Previous.Valid=FALSE;c->HdrMetaValid=FALSE;
-        ConnectorResetHdrMetaCache(Device);
-        ClearDeviceVrrState(Device);
-        InterlockedExchange(&Device->CommittedWireBpc,8);
-        InterlockedExchange(&Device->CommittedHdr10,0);
-        InterlockedExchange(&Device->CommitBlankPending,0);
-        Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
-        KeAcquireSpinLock(&Device->DpAudio.Lock,&irql);
-        Device->DpAudio.PortId=0;Device->DpAudio.OsManufacturer=0;Device->DpAudio.OsProduct=0;
-        KeReleaseSpinLock(&Device->DpAudio.Lock,irql);
+        c->Current.Valid=FALSE;c->Previous.Valid=FALSE;
+        WireReset(Device);SourceOff(Device);AudioSinkForget(Device);
         out->Outcome=BC250_PATH_OFF;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
     }
 recover:
@@ -2266,13 +2275,7 @@ recover:
         if(!NT_SUCCESS(rollback)) {
             Begin(c,Snapshot->Generation,TRUE);(void)Bc250Dcn201PlaneBlank(&c->Io,1);
             InterlockedExchange(&Device->RuntimePostValid,0);
-            InterlockedExchange(&Device->CommitBlankPending,0);
-            InterlockedExchange(&Device->CommittedWireBpc,8);
-            InterlockedExchange(&Device->CommittedHdr10,0);
-            ConnectorResetHdrMetaCache(Device);
-            ClearDeviceVrrState(Device);
-            c->HdrMetaValid=FALSE;
-            Device->SourceVisible=FALSE;Device->ModeActive=FALSE;c->Active=FALSE;
+            WireReset(Device);SourceOff(Device);c->Active=FALSE;
             out->Outcome=BC250_PATH_DARK;out->Picture=BC250_PATH_PICTURE_OFF;out->PrimaryPipes=0;
         } else {
             out->Outcome=BC250_PATH_RECOVERED;out->Picture=BC250_PATH_PICTURE_SYNC_LOST;out->PrimaryPipes=1;
@@ -2485,12 +2488,9 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
     } else {
         KIRQL cecIrql;
         Begin(c,Generation,TRUE);(void)DisableOwned(c);
-        c->Active=FALSE;c->HdrMetaValid=FALSE;Device->SourceVisible=FALSE;
+        c->Active=FALSE;Device->SourceVisible=FALSE;
         InterlockedExchange(&Device->RuntimePostValid,0);
-        InterlockedExchange(&Device->CommittedWireBpc,8);
-        InterlockedExchange(&Device->CommittedHdr10,0);
-        ConnectorResetHdrMetaCache(Device);
-        ClearDeviceVrrState(Device);
+        WireReset(Device);
         KeAcquireSpinLock(&Device->Connector.CecLock,&cecIrql);
         Bc250DpCecResumeChanged(&Device->Connector.Cec);
         KeReleaseSpinLock(&Device->Connector.CecLock,cecIrql);
@@ -2672,12 +2672,9 @@ NTSTATUS ConnectorLinkRelease(BC250_DEVICE* Device)
     // A start refused after the inherited pipe was adopted comes here too (connector.c): the cursor that the adoption
     // made ready goes off, and the caps (DcnCursorCaps, a connector that is not enabled) report no hardware pointer.
     DcnCursorPipeGone(Device);
-    InterlockedExchange(&Device->CommittedWireBpc,8);
-    InterlockedExchange(&Device->CommittedHdr10,0);
+    WireReset(Device);
     RtlZeroMemory(&Device->AdjustedColorimetry,sizeof(Device->AdjustedColorimetry));
     Device->TargetSdrWhiteLevel=0;
-    ConnectorResetHdrMetaCache(Device);
-    ClearDeviceVrrState(Device);
     if(c) CecDisableOnReleaseLocked(c);
     {
         KIRQL irql;
