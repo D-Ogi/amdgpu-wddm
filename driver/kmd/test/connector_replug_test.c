@@ -102,7 +102,7 @@ static BOOLEAN Queue(void* context)
     CHECK(d->Connector.Pending==1);
     ++Queues; return QueueResult;
 }
-static BOOLEAN WaveCallerIsAdmin(void) { return Admin; }
+static BOOLEAN CallerIsAdmin(void) { return Admin; }
 static BOOLEAN LabDiagnosticsAllowed(void) { ++LabChecks;return LabEnabled; }
 static void LabEscapeAdmitted(int family,const char* marker)
 { CHECK(family==LabEscapeConnectorReplug && !strcmp(marker,"lab:connector-replug"));++Markers; }

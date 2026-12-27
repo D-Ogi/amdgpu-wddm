@@ -1760,6 +1760,11 @@
         "host"
       ]
     },
+    "hang-recovery-tick-clock": {
+      "inputs": [
+        "host"
+      ]
+    },
     "hang-recovery-count-refused": {
       "inputs": [
         "host"

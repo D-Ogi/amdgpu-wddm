@@ -239,7 +239,7 @@ static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG g,BOOLEAN changed)
 }
 static LONG InterlockedExchange(volatile LONG* p,LONG v) { LONG old=*p;*p=v;return old; }
 static LONG InterlockedCompareExchange(volatile LONG* p,LONG v,LONG expected) { LONG old=*p;if(old==expected)*p=v;return old; }
-static unsigned hdr_meta_resets, vrr_state_resets, dp_info_writes, dp_info_stops, hdmi_hdr_updates, hdmi_vrr_updates, optc_drr_sets, optc_drr_disables, dp_msa_ignore_writes, last_tx_on_khz;
+static unsigned hdr_meta_resets, vrr_state_resets, dp_info_writes, dp_info_stops, dp_info_armed, dp_info_fail_write, hdmi_hdr_updates, hdmi_vrr_updates, optc_drr_sets, optc_drr_disables, dp_msa_ignore_writes, last_tx_on_khz;
 static int dp_msa_ignore_last;
 static void ConnectorResetHdrMetaCache(BC250_DEVICE* d) { (void)d; ++hdr_meta_resets; }
 static void ConnectorResetVrrStateCache(BC250_DEVICE* d) { (void)d; ++vrr_state_resets; }
@@ -818,9 +818,9 @@ int Bc250VrrBuildDpAdaptiveSyncSdp(unsigned ver,uint32_t vt,BC250_HDR_PACKET* ou
 int Bc250VrrBuildHdmiVtem(int en,unsigned vf,unsigned baseHz,int rb,BC250_HDR_PACKET* out)
 { (void)en;(void)vf;(void)baseHz;(void)rb;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
 long Bc250DpInfoPacketWrite(BC250_DISP_IO* io,unsigned slot,const BC250_HDR_PACKET* pkt)
-{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && pkt && spin_locks==1); (void)slot; ++dp_info_writes; return 0; }
+{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && pkt && spin_locks==1); ++dp_info_writes; dp_info_armed|=1u<<slot; return dp_info_writes==dp_info_fail_write?STATUS_IO_DEVICE_ERROR:0; }
 long Bc250DpInfoPacketsStop(BC250_DISP_IO* io,unsigned mask)
-{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && spin_locks==1); (void)mask; ++dp_info_stops; return 0; }
+{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && spin_locks==1); dp_info_armed&=~mask; ++dp_info_stops; return 0; }
 
 static void reset(unsigned kind)
 {
@@ -831,7 +831,7 @@ static void reset(unsigned kind)
     inherited_restores=inherited_frees=nested_primary=hdmi_fail_once=0;
     device.Mmio=&fake_mmio;device.PciId=0x13FE1002ul;device.DcnCaps=Bc250DcnCapsForPciId(device.PciId);device.Profile=DeviceRow(0x1002u,0x13FEu);
     device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
-    hdr_meta_resets=vrr_state_resets=dp_info_writes=dp_info_stops=hdmi_hdr_updates=hdmi_vrr_updates=optc_drr_sets=optc_drr_disables=dp_msa_ignore_writes=last_tx_on_khz=0;
+    hdr_meta_resets=vrr_state_resets=dp_info_writes=dp_info_stops=dp_info_armed=dp_info_fail_write=hdmi_hdr_updates=hdmi_vrr_updates=optc_drr_sets=optc_drr_disables=dp_msa_ignore_writes=last_tx_on_khz=0;
     dp_msa_ignore_last=-1;
     rundown_fail=0;rundown_refs=0;cec_guarded_data=NULL;
     cec_mock_enabled=0;cec_mock_fail_aux=0;memset(cec_dpcd,0,sizeof(cec_dpcd));cec_esi_irq=0;
@@ -2636,14 +2636,9 @@ static void hdr10_lifecycle(void)
 #endif
 }
 
-static void vrr_lifecycle(void)
+/* DP FreeSync + Adaptive-Sync SDP sink (40..144 Hz sink driven at 1080p60: mode clamps max to 60 Hz). */
+static void vrr_dp_sink(void)
 {
-    BC250_PATH_RESULT r;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    BC250_LINK_HANDOFF h;
-#endif
-
-    /* DP FreeSync + Adaptive-Sync SDP sink (40..144 Hz sink driven at 1080p60: mode clamps max to 60 Hz). */
     reset(BC250_SINK_DP);
     snapshot.Sink.Info.Reason = BC250_EDID_OK;
     snapshot.Sink.ExtCaps.IgnoreMsaTiming = 1;
@@ -2652,6 +2647,16 @@ static void vrr_lifecycle(void)
     snapshot.Sink.Info.FreeSyncVersion = 2;
     snapshot.Sink.Info.FreeSyncMinHz = 40ul;
     snapshot.Sink.Info.FreeSyncMaxHz = 144ul;
+}
+
+static void vrr_lifecycle(void)
+{
+    BC250_PATH_RESULT r;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    BC250_LINK_HANDOFF h;
+#endif
+
+    vrr_dp_sink();
     CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
         D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE, &r) == STATUS_SUCCESS);
     balanced();
@@ -2671,6 +2676,18 @@ static void vrr_lifecycle(void)
     CHECK(ConnectorLinkHandoff(&device, &h) == STATUS_SUCCESS);
     balanced();
     CHECK(device.CommittedVrrActive == 0 && optc_drr_disables == 1u && dp_msa_ignore_last == 0);
+    CHECK(!dp_info_armed);
+
+    /* A packet write that fails can leave its packet on. The mode still comes up, and the disable stops the packet. */
+    vrr_dp_sink();
+    dp_info_fail_write = 1u;
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE, &r) == STATUS_SUCCESS);
+    balanced();
+    CHECK(device.CommittedVrrActive == 1 && dp_info_armed);
+    CHECK(ConnectorLinkDisable(&device, 7u) == STATUS_SUCCESS);
+    balanced();
+    CHECK(device.CommittedVrrActive == 0 && !dp_info_armed);
 
     /* HDMI 2.1 VTEM sink: commit arms DRR + VTEM slot 6, live update succeeds under DpAudio.Lock, disable disarms. */
     reset(BC250_SINK_HDMI);

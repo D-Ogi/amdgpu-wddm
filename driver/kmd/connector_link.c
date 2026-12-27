@@ -529,6 +529,8 @@ static NTSTATUS DpVrrPacketUpdateLocked(CONNECTOR_LINK* c,int Enable,const BC250
     }
     RtlZeroMemory(&io,sizeof(io));
     io.Context=c->Device;io.Read=DpInfoRead;io.Write=DpInfoWrite;io.Stall=DpInfoStall;io.BudgetUs=1000u;
+    // Before the first write, as for the HDR packets: a write that fails can leave its packet on for the next mode.
+    if(Enable)c->UsedDpVrrPackets=TRUE;
     KeAcquireSpinLock(&c->Device->DpAudio.Lock,&irql);
     if(sendSpd)status=Bc250DpInfoPacketWrite(&io,BC250_DP_GSP_SPD,&spd);
     else status=Bc250DpInfoPacketsStop(&io,BC250_DP_GSP_MASK_SPD);
@@ -1963,8 +1965,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
             BOOLEAN pktOk=TRUE;
             c->UsedVrr=TRUE;
             if(m->Protocol==BC250_LINK_DP) {
-                if(NT_SUCCESS(DpVrrPacketUpdateLocked(c,1,&m->VrrRange,BC250_VRR_STATE_INACTIVE,0u)))
-                    c->UsedDpVrrPackets=TRUE;
+                (void)DpVrrPacketUpdateLocked(c,1,&m->VrrRange,BC250_VRR_STATE_INACTIVE,0u);
             } else if(m->Protocol==BC250_LINK_HDMI) {
                 NTSTATUS hdmiVrrSt=HdmiVrrPacketUpdateLocked(c,1,&m->VrrRange,&m->Timing,BC250_VRR_STATE_INACTIVE,0u);
                 if(!NT_SUCCESS(hdmiVrrSt)) {
@@ -2773,7 +2774,6 @@ NTSTATUS ConnectorLinkUpdateVrrState(BC250_DEVICE* Device,ULONG Generation,ULONG
         return STATUS_DEVICE_NOT_READY;
     if(c->Current.Protocol==BC250_LINK_DP) {
         status=DpVrrPacketUpdateLocked(c,1,&c->Current.VrrRange,State,FixedHz);
-        if(NT_SUCCESS(status))c->UsedDpVrrPackets=TRUE;
     } else if(c->Current.Protocol==BC250_LINK_HDMI) {
         Begin(c,Generation,FALSE);
         status=HdmiVrrPacketUpdateLocked(c,1,&c->Current.VrrRange,&c->Current.Timing,State,FixedHz);

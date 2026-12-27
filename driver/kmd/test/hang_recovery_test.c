@@ -147,6 +147,50 @@ static unsigned model_soft_recover(struct model_gpu* g, unsigned* kills, int* re
     return verdict;
 }
 
+/* The kill callbacks of gfx.c with models of the calls into Windows and the shim. Time moves only in a stall. The exact
+ * clock shows it at once, and the clock of KeQueryInterruptTime only at a tick, 15.625 ms apart by default. */
+typedef unsigned long ULONG;
+typedef unsigned long long ULONGLONG;
+typedef unsigned long long ULONG64;
+#define NT_SUCCESS(s) ((s) >= 0)
+#define UNREFERENCED_PARAMETER(p) (void)(p)
+#define CLOCK_TICK 156250ull
+struct amdgpu_device { int Unused; };
+typedef struct _BC250_GFX { struct { long Fault; } Sequence; } BC250_GFX;
+static ULONGLONG g_time, g_drained;
+static ULONGLONG KeQueryInterruptTime(void) { return g_time - g_time % CLOCK_TICK; }
+static ULONGLONG KeQueryInterruptTimePrecise(ULONG64* qpc) { *qpc = g_time; return g_time; }
+static void KeStallExecutionProcessor(ULONG us) { g_time += us * 10ull; }
+static unsigned bc250_gfx_fence_read(struct amdgpu_device* adev, unsigned slot) { (void)adev; (void)slot; return g_time >= g_drained; }
+static void bc250_gfx_soft_recover_vmid(struct amdgpu_device* adev, unsigned vmid) { (void)adev; (void)vmid; }
+#include "gfx_kill_actual.inc"
+
+/* The budget is 10 ms at each distance to the next tick: a ring that drains in 9.9 ms is recovered, and one that never
+ * drains gets 100 kills. */
+static int check_kill_budget(void)
+{
+    BC250_GFX gfx = { { 0 } };
+    struct amdgpu_device adev = { 0 };
+    GFX_KILL_CONTEXT kill = { 0 };
+    unsigned kills, drains;
+    int refused;
+    ULONGLONG phase, start;
+
+    (void)KeQueryInterruptTime();       /* only -TickClock uses it */
+    kill.Gfx = &gfx; kill.Adev = &adev; kill.Seq = 1;
+    for (phase = 0; phase < CLOCK_TICK; phase += 1000) {
+        for (drains = 0; drains < 2; drains++) {
+            start = g_time = 1000 * CLOCK_TICK + phase;
+            g_drained = drains ? start + 99000 : ~0ull;
+            kill.Start = GfxKillNow();
+            CHECK(Bc250HangKillLoop(&g_GfxKillOps, &kill, &kills, &refused) ==
+                  (drains ? BC250_HANG_VERDICT_DRAINED : BC250_HANG_VERDICT_NOT_DRAINED));
+            CHECK(kills == (drains ? 99u : 100u) && !refused && g_time - start == kills * 1000ull);
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
     struct model_gpu g;
@@ -305,6 +349,8 @@ int main(void)
     model_gpu_init(&g, 0, 0);
     CHECK(model_soft_recover(&g, &kills, &refused) == BC250_HANG_VERDICT_NOT_DRAINED);
     CHECK(kills == 100 && g.Landed == 100 && !refused);
+
+    if (check_kill_budget()) return 1;
 
     /* The loop over a refusing path (the GART sequence, as 0.7.216.16 ran it): the first refusal ends the loop and
      * no refused kill is counted. 0.7.216.16 recorded 95 kills here, and none had reached the register. */

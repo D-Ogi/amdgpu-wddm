@@ -271,9 +271,7 @@ NTSTATUS Bc250SetPointerShape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SET
 
 // The escape runs in the caller's context, and these escapes are for administrators. BD-167 (K4): check the
 // effective caller through the subject context, which is the impersonation token when a thread impersonates a
-// client. The old form read the process primary token, so a privileged service that impersonated an
-// unprivileged client still passed. This is the same check WaveCallerIsAdmin already makes; both exist because
-// CallerIsAdmin is called before WaveEscape is defined.
+// client. The primary token of a service must not admit its unprivileged client.
 static BOOLEAN CallerIsAdmin(void)
 {
     SECURITY_SUBJECT_CONTEXT subject;
@@ -560,20 +558,6 @@ static NTSTATUS LogEscape(_In_ BC250_DEVICE* device, _In_ const DXGKARG_ESCAPE* 
     return STATUS_SUCCESS;
 }
 
-static BOOLEAN WaveCallerIsAdmin(void)
-{
-    SECURITY_SUBJECT_CONTEXT subject;
-    BOOLEAN admin;
-    // Use the effective caller, including an impersonated client. A service's
-    // privileged primary token must not authorize its unprivileged client.
-    SeCaptureSubjectContext(&subject);
-    SeLockSubjectContext(&subject);
-    admin = SeTokenIsAdmin(SeQuerySubjectContextToken(&subject));
-    SeUnlockSubjectContext(&subject);
-    SeReleaseSubjectContext(&subject);
-    return admin;
-}
-
 static void WaveEscape(BC250_DEVICE* Device, BC250_ESCAPE_WAVES* Data, ULONG Flags)
 {
     ULONG abi = Data->AbiVersion, op = Data->Op, reserved = Data->Reserved;
@@ -600,7 +584,7 @@ static void WaveEscape(BC250_DEVICE* Device, BC250_ESCAPE_WAVES* Data, ULONG Fla
     // HardwareAccess asks dxgkrnl for GPU idle, which defeats a live wave read.
     // Own locks protect selectors and lifetime without requesting that idle wait.
     required.NoAdapterSynchronization = 1;
-    if (!WaveCallerIsAdmin()) {
+    if (!CallerIsAdmin()) {
         status = STATUS_ACCESS_DENIED;
         Data->Status = BC250_ESCAPE_STATUS_NOT_ADMIN;
     } else if (Flags == required.Value && abi == BC250_WAVE_ABI_VERSION && op == 0 && reserved == 0) {
@@ -637,7 +621,7 @@ static void ConnectorReplugEscape(BC250_DEVICE* Device, BC250_ESCAPE_CONNECTOR_R
     required.NoAdapterSynchronization = 1;
     // HardwareAccess would exclude the flip whose overlap this arm measures.
     // The connector's queue lock and stop drain protect this software request.
-    if (!WaveCallerIsAdmin()) {
+    if (!CallerIsAdmin()) {
         status = STATUS_ACCESS_DENIED;
         Data->Status = BC250_ESCAPE_STATUS_NOT_ADMIN;
     } else if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
