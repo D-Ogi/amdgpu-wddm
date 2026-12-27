@@ -14,6 +14,9 @@
  *   5. A read-back that is not the committed point asks for a resync.
  *   6. The governor gives up after BC250_DPM_ERROR_LIMIT failed transitions in a row, and not before.
  *   7. The fan gets the mean busy share of its whole second, not the share of one tick.
+ *   8. The CPU limit of the joint power arm reaches the CPU surface in the tick that decides it, under both policies,
+ *      and a governor that gave up takes it back.
+ * And in every tick of every case: no line and no store under a spin lock, and no spin lock left held.
  */
 #define WIN32_NO_STATUS
 #include <windows.h>
@@ -61,12 +64,16 @@ typedef struct _BC250_DEVICE {
 static unsigned checks, failures;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
-/* The world around the tick. Spin says that a spin lock is held, so a log line or a store under it is a defect. */
+/* The two verdicts over the whole run. Start() clears the world below, so they live outside it. */
+static int spin_bad;            /* a line or a store under a spin lock */
+static int text_lost;           /* a line that Text had no room for, so Saw() could miss it */
+
+/* The world around the tick. Spin counts the spin locks that are held. */
 static struct {
     ULONGLONG Now, LogMs;
     ULONG Mhz, Vid;
     LONG TemperatureMc;
-    int SetFails, StoreFails, Spin, Bad;
+    int SetFails, StoreFails, Spin;
     ULONG SetPoints, TempReads, ClockReads, MetricsSamples, HwmonSamples, FanSteps, Lines;
     ULONG LastSetMhz, LastSetMv, LastFanBusy;
     struct { const WCHAR* Name; ULONG Value; int Present; } Disk[8];
@@ -79,14 +86,19 @@ static ULONGLONG GuardLogMilliseconds(void) { return m.LogMs; }
 
 static void Note(const char* format, ...)
 {
+    const size_t room = sizeof(m.Text) - m.Used - 1;    /* one byte stays for the zero after the line feed */
     va_list args;
     int n;
 
-    if (m.Spin) m.Bad = 1;
+    if (m.Spin) spin_bad = 1;
     va_start(args, format);
-    n = vsnprintf(m.Text + m.Used, sizeof(m.Text) - m.Used - 2, format, args);
+    n = vsnprintf(m.Text + m.Used, room, format, args);
     va_end(args);
-    if (n > 0) m.Used += (size_t)n;
+    if (n < 0 || (size_t)n >= room) {
+        text_lost = 1;
+        return;
+    }
+    m.Used += (size_t)n;
     m.Text[m.Used++] = '\n';
     m.Text[m.Used] = 0;
 }
@@ -112,7 +124,7 @@ static NTSTATUS Write(const WCHAR* name, const ULONG* value)
 {
     int i = Find(name);
 
-    if (m.Spin) m.Bad = 1;
+    if (m.Spin) spin_bad = 1;
     if (m.StoreFails) return STATUS_INSUFFICIENT_RESOURCES;
     if (i < 0)
         for (i = 0; i < ARRAYSIZE(m.Disk) && m.Disk[i].Name != NULL; i++) ;
@@ -226,6 +238,8 @@ static void Start(void)
     s->CurveTrialMs = BC250_DPM_CURVE_TRIAL_MS;
     bc250_dpm_init(&s->Gov, BC250_DPM_TOP_LEVEL);
     s->Gov.level = BC250_DPM_FLOOR_LEVEL;
+    bc250_dpm_ss_init(&s->Ss, BC250_DPM_TOP_LEVEL);
+    bc250_dpm_ss_sync_config(&s->Ss, &s->Gov);
     s->Decision.mode = BC250_DPM_MODE_DPM;
     s->Decision.requested = BC250_DPM_MODE_DPM;
     s->Decision.max_level = BC250_DPM_TOP_LEVEL;
@@ -254,6 +268,7 @@ static void Tick(void)
     device.Dpm.HwGfxActive = (LONG)(40u * busy_permille / 1000u);
     ring_busy = busy_permille != 0;
     DpmTick(&device, &device.Dpm, &tick);
+    CHECK(m.Spin == 0);
 }
 
 static void Ticks(unsigned n) { while (n--) Tick(); }
@@ -298,17 +313,21 @@ static void TestSessionMarker(void)
 }
 
 /* Rule 3: a curve the escape set reaches the hardware in the next tick even when the level does not change, and
- * the level it reaches the hardware at is the one the governor holds. */
+ * the level it reaches the hardware at is the one the governor holds. The level is the top one: the floor's voltage
+ * is the same in both curves, so there the hardware would show nothing. */
 static void TestCurveAtTheSameLevel(void)
 {
     struct bc250_clock_curve curve;
     unsigned int i;
-    ULONG level;
+    ULONG level, mv;
 
     Start();
-    Busy(0);
-    Ticks(10);
+    Busy(1000);
+    Ticks(400);
     level = device.Dpm.Gov.level;
+    mv = m.LastSetMv;
+    CHECK(level == BC250_DPM_TOP_LEVEL);
+    CHECK(mv == bc250_dpm_curve_level_mv(&device.Dpm.Curve, level));
     bc250_clock_curve_default(&curve);
     for (i = 1; i < BC250_CURVE_POINTS; i++) curve.mv[i] -= 5;   /* the floor level stays at the floor voltage */
     CHECK(bc250_dpm_curve_set_ex(&device.Dpm.Curve, &curve, BC250_DPM_CURVE_TRIAL_MS, 0, NULL) ==
@@ -317,7 +336,7 @@ static void TestCurveAtTheSameLevel(void)
     CHECK(device.Dpm.Gov.level == level);
     CHECK(m.SetPoints == 1);
     CHECK(m.LastSetMhz == bc250_dpm_level_mhz(level));
-    CHECK(m.LastSetMv == bc250_dpm_curve_level_mv(&device.Dpm.Curve, level));
+    CHECK(m.LastSetMv == mv - 5);
     CHECK(device.Dpm.Curve.applied == device.Dpm.Curve.serial);
     Tick();
     CHECK(m.SetPoints == 0);            /* one re-apply, not one a tick */
@@ -361,7 +380,7 @@ static void TestReadBackMismatch(void)
  * start finds the fixed clock on the disk with the record of who wrote it. */
 static void TestGiveUp(void)
 {
-    unsigned fails = 0, i;
+    unsigned fails = 0, asked = 0, i;
 
     Start();
     Busy(1000);
@@ -378,9 +397,16 @@ static void TestGiveUp(void)
     CHECK(Stored(DPM_SETTING_MODE) == BC250_DPM_MODE_FIXED);
     CHECK(Stored(DPM_SETTING_CLOSED) == BC250_DPM_REASON_SMU_ERROR);
     CHECK(device.Dpm.Session.marked == 0);
+    /* The part answers again. The clock is still where the last transition failed, above the floor, so a governor that
+     * went on would come down without a load and go up again with one. */
+    CHECK(m.Mhz > bc250_dpm_level_mhz(BC250_DPM_FLOOR_LEVEL));
     m.SetFails = 0;
-    Ticks(40);
-    CHECK(m.SetPoints == 0);            /* a governor that gave up asks for nothing more */
+    for (i = 0; i < 800; i++) {
+        Busy(i < 400 ? 0 : 1000);
+        Tick();
+        asked += m.SetPoints;
+    }
+    CHECK(asked == 0);                  /* a governor that gave up asks for nothing more */
 }
 
 /* Rule 7: the fan control reads the mean busy share of its whole second, not the share of the last tick. */
@@ -400,6 +426,51 @@ static void TestFanWindow(void)
     CHECK(m.LastFanBusy > 400 && m.LastFanBusy < 600);
 }
 
+/* Rule 8, for one policy: a hot and fully loaded GPU takes CPU clock away, the limit is what cpu.c reads in the same
+ * tick, and both ways out of it leave no limit behind. */
+static void TestJointArm(BOOLEAN StateSpace)
+{
+    const ULONG base = 3500;
+    unsigned i, caps = 0;
+
+    Start();
+    device.Dpm.SsOn = StateSpace;
+    device.Dpm.JointOn = TRUE;
+    device.Cpu.JointReady = 1;
+    device.Cpu.JointBaseMHz = (LONG)base;
+    Busy(1000);
+    Ticks(200);
+    CHECK(device.Dpm.Gov.level > BC250_DPM_FLOOR_LEVEL);
+    CHECK(device.Cpu.JointWantMHz == 0);
+    /* Which policy decides: only the state-space one moves the state in Ss. */
+    CHECK((device.Dpm.Ss.gpu_busy_slow != 0) == (StateSpace != FALSE));
+    CHECK((device.Dpm.Snap.SsOn != FALSE) == (StateSpace != FALSE));
+    m.TemperatureMc = BC250_DPM_HOT_MC + 1000;
+    for (i = 0; i < 400; i++) {
+        Tick();
+        CHECK((ULONG)device.Cpu.JointWantMHz == device.Dpm.Joint.cap_mhz);
+        if (device.Dpm.Joint.cap_mhz != 0) caps++;
+    }
+    CHECK(caps != 0);
+    CHECK(device.Cpu.JointWantMHz >= BC250_JOINT_MIN_MHZ && (ULONG)device.Cpu.JointWantMHz < base);
+    CHECK(device.Dpm.Joint.engages == 1);
+    CHECK(device.Dpm.Snap.JointWantMHz == device.Dpm.Joint.cap_mhz);
+    /* The GPU is free and cool: the whole limit goes. */
+    m.TemperatureMc = 55000;
+    Busy(0);
+    Ticks(800);
+    CHECK(device.Cpu.JointWantMHz == 0);
+    CHECK(device.Dpm.Joint.releases == 1);
+    /* The limit is there again, and the governor gives up: nobody would ever take it back. */
+    Busy(1000);
+    m.TemperatureMc = BC250_DPM_HOT_MC + 1000;
+    Ticks(400);
+    CHECK(device.Cpu.JointWantMHz != 0);
+    device.Dpm.GaveUp = TRUE;
+    Tick();
+    CHECK(device.Cpu.JointWantMHz == 0);
+}
+
 int main(void)
 {
     TestPaused();
@@ -409,7 +480,10 @@ int main(void)
     TestReadBackMismatch();
     TestGiveUp();
     TestFanWindow();
-    CHECK(!m.Bad);                      /* nothing wrote to the log or the disk under a spin lock */
+    TestJointArm(FALSE);
+    TestJointArm(TRUE);
+    CHECK(!spin_bad);
+    CHECK(!text_lost);
     printf("dpm_tick_test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

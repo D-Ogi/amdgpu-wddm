@@ -1419,6 +1419,16 @@ static ULONG DpmSessionMark(BC250_DPM_STATE* S, DPM_TICK* T, ULONG Target, ULONG
     return Target;
 }
 
+// Why the level changes, for its transition line. BD-329: a raise the sustained rule chose says so, and so does a
+// raise that the thermal ramp's fast lane let past one level (the throttle column cannot show it: the lane cuts
+// nothing).
+static const char* DpmLoadReason(const struct bc250_dpm_governor* Gov, BOOLEAN CurveTake)
+{
+    if (Gov->sustain_used) return CurveTake ? "load sustained, curve" : "load sustained";
+    if (Gov->ramp_fast_used) return CurveTake ? "load fast, curve" : "load fast";
+    return CurveTake ? "load, curve" : "load";
+}
+
 // The level this tick chose reaches the hardware, or a changed curve's voltage does at an unchanged level. Both
 // ways end the same: the governor gives up after BC250_DPM_ERROR_LIMIT failed transitions in a row, or the
 // candidate curve counts as applied.
@@ -1429,12 +1439,8 @@ static void DpmApplyTarget(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T
 
     if (Target != S->Gov.level) {
         // The level changes, so the transaction carries the new curve's voltage anyway.
-        // BD-329: a raise the sustained rule chose says so in its transition line, and so does a raise that the
-        // thermal ramp's fast lane let past one level (the throttle column cannot show it: the lane cuts nothing).
-        const char* why = S->Gov.sustain_used ? (CurveTake ? "load sustained, curve" : "load sustained")
-                        : S->Gov.ramp_fast_used ? (CurveTake ? "load fast, curve" : "load fast")
-                                                : (CurveTake ? "load, curve" : "load");
-        applied = DpmApplyEx(Device, S, T, Target, why, S->Gov.recall_used ? TRUE : FALSE, CurveSerial);
+        applied = DpmApplyEx(Device, S, T, Target, DpmLoadReason(&S->Gov, CurveTake),
+                             S->Gov.recall_used ? TRUE : FALSE, CurveSerial);
     } else if (CurveTake) {
         // The level does not change, so without this the new voltage would reach the hardware at the next
         // level change, which can be minutes away. One re-apply of the same clock: the settle loop does not
