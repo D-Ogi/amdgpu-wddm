@@ -1197,6 +1197,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='guard-start-not-durable';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreDurability');Fails=$true}
   @{n='guard-start-ignore-confirm-epoch';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreConfirmEpoch');Fails=$true}
   @{n='guard-start-ignore-stage-lock';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreStageLock');Fails=$true}
+  @{n='guard-start-cut-history';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-CutHistory');Fails=$true}
   @{n='guard-start-ignore-waiting-starts';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreWaitingStarts');Fails=$true}
   @{n='start-health';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace)}
   @{n='start-health-no-flush';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-IgnoreFlush');Fails=$true}

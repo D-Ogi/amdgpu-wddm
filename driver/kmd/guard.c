@@ -177,10 +177,23 @@ void GuardCleanup(void)
     DriverStateClose();
 }
 
+// One more stage at the end of the history. A full history loses its oldest stages: the end of the trail is what
+// matters after a hang. Only whole numbers go, because a part of a number reads as another stage.
+static void StageHistoryAdd(BC250_STAGE Stage)
+{
+    WCHAR item[16];
+    SIZE_T used = wcslen(g_History), drop = 0;
+
+    if (!NT_SUCCESS(RtlStringCchPrintfW(item, RTL_NUMBER_OF(item), L"%u ", (ULONG)Stage))) return;
+    while (used - drop + wcslen(item) >= RTL_NUMBER_OF(g_History))
+        while (g_History[drop++] != L' ') {}
+    RtlMoveMemory(g_History, g_History + drop, (used - drop + 1) * sizeof(WCHAR));
+    (void)RtlStringCchCatW(g_History, RTL_NUMBER_OF(g_History), item);
+}
+
 void GuardStage(BC250_STAGE Stage)
 {
     HANDLE key;
-    WCHAR item[16];
     UNICODE_STRING name;
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || !DriverStateReady()) return;
@@ -190,14 +203,7 @@ void GuardStage(BC250_STAGE Stage)
         return;
     }
     InterlockedExchange(&g_LastStage, (LONG)Stage);
-
-    // Keep the tail if the history is full: the end of the trail is what matters after a hang.
-    if (NT_SUCCESS(RtlStringCchPrintfW(item, RTL_NUMBER_OF(item), L"%u ", (ULONG)Stage)) &&
-        !NT_SUCCESS(RtlStringCchCatW(g_History, RTL_NUMBER_OF(g_History), item)))
-    {
-        RtlMoveMemory(g_History, g_History + 64, sizeof(g_History) - 64 * sizeof(WCHAR));
-        RtlStringCchCatW(g_History, RTL_NUMBER_OF(g_History), item);
-    }
+    StageHistoryAdd(Stage);
 
     if (NT_SUCCESS(OpenParameters(&key))) {
         WriteDword(key, L"LastStage", (ULONG)Stage);

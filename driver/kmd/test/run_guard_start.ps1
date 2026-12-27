@@ -6,6 +6,7 @@ param(
     [switch]$IgnoreDurability,
     [switch]$IgnoreConfirmEpoch,
     [switch]$IgnoreStageLock,
+    [switch]$CutHistory,
     [switch]$IgnoreWaitingStarts
 )
 $ErrorActionPreference = 'Stop'
@@ -51,7 +52,7 @@ if ($IgnoreConfirmEpoch) {
 [IO.File]::WriteAllText((Join-Path $Out 'release_actual.inc'), $releaseCode)
 
 # Synchronized GuardStage / GuardLastStage slice (renamed so Bc250StartDevice still uses the admission counter mock).
-$stageFirst = $source.IndexOf('void GuardStage(BC250_STAGE Stage)')
+$stageFirst = $source.IndexOf('static void StageHistoryAdd(BC250_STAGE Stage)')
 $stageLast = $source.IndexOf('// A failed read is 0', $stageFirst)
 if ($stageFirst -lt 0 -or $stageLast -lt 0) { throw 'guard.c GuardStage section not found' }
 $stageCode = $source.Substring($stageFirst, $stageLast - $stageFirst)
@@ -59,6 +60,9 @@ $stageCode = $stageCode.Replace('void GuardStage(', 'static void RealGuardStage(
 if ($IgnoreStageLock) {
     $stageCode = Edit-One $stageCode '    KeWaitForSingleObject(&g_GuardStageLock, Executive, KernelMode, FALSE, NULL);' '    (void)g_GuardStageLock;' 'IgnoreStageLock-acquire'
     $stageCode = $stageCode.Replace('KeReleaseMutex(&g_GuardStageLock, FALSE);', '(void)g_GuardStageLock;')
+}
+if ($CutHistory) {
+    $stageCode = Edit-One $stageCode '        while (g_History[drop++] != L'' '') {}' '        drop += 64;' 'CutHistory'
 }
 [IO.File]::WriteAllText((Join-Path $Out 'stage_actual.inc'), $stageCode)
 
