@@ -24,6 +24,7 @@ static partial class UnitTests
         CurveFields();
         CpuFields();
         FanFields();
+        RequestTexts();
         CurveResults();
         CpuResults();
         FanResults();
@@ -196,6 +197,30 @@ static partial class UnitTests
             Sent(FanCurve.Custom(new uint[] { 40, 80 }, new uint[] { 30, 100 }).Request(AskedGeneration, false)), "a custom fan curve, after a test");
         Equal("104 op 3 profile 0 points 0 " + none + " " + none + " fixed 60 lease 2000 store 0/0 gen 77",
             Sent(new FanTest(60, 1000, 2000, new FanBoard()).Request(AskedGeneration)), "the fan test");
+    }
+
+    // The log line and the plan name what a request carries, and nothing that it does not carry.
+    static void RequestTexts()
+    {
+        Action<string, string, CpuTrial> trial = (details, given, t) =>
+        {
+            Equal(", window 45000 ms" + details, t.Details, "the log line of the trial with " + given);
+            Equal(given, t.Given, "the plan of the trial with " + given);
+        };
+        trial(", clock 3400 MHz", "3400 MHz", new CpuTrial(3400, null, null, 45000));
+        trial(", undervolt 8 steps", "8 undervolt steps", new CpuTrial(null, 8, null, 45000));
+        trial(", cap 90 C", "90 C cap", new CpuTrial(null, null, 90, 45000));
+        trial(", clock 3400 MHz, undervolt 8 steps, cap 90 C", "3400 MHz, 8 undervolt steps, 90 C cap", new CpuTrial(3400, 8, 90, 45000));
+
+        Equal(", fan profile " + FanCurves.NameOf(FanState.ProfileQuiet), FanCurve.Preset(FanState.ProfileQuiet).Details, "the log line of a curve of the driver");
+        // A custom curve uses each of its places.
+        uint[] c = { 30, 40, 50, 60, 70, 75, 80, 85 }, pct = { 20, 25, 30, 40, 55, 70, 85, 100 };
+        Equal(KmdReply.FanCurveSlots, c.Length, "the longest custom curve");
+        var full = FanCurve.Custom(c, pct);
+        Equal(", fan profile " + FanCurves.NameOf(FanState.ProfileCustom) + ", curve 30:20,40:25,50:30,60:40,70:55,75:70,80:85,85:100", full.Details,
+            "the log line of a custom curve");
+        Equal("104 op 2 profile 0 points 8 30,40,50,60,70,75,80,85 20,25,30,40,55,70,85,100 fixed 0 lease 0 store 1/0 gen 77",
+            Sent(full.Request(AskedGeneration, true)), "a custom fan curve of 8 points");
     }
 
     // Each set of the flags given, as the state that came back. The text names the accepted sets, all others must fail.
