@@ -1520,6 +1520,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # The frozen gfx job frame and the VM flush on the ring.
   @{n='gfx-vm-flush';s='driver\shim\test\run_gfx_vm_flush.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   @{n='gfx-vm-flush-wrong-ack';s='driver\shim\test\run_gfx_vm_flush.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-WrongAckMask');Fails=$true}
+  @{n='gfx-vm-flush-job-null-code';s='driver\shim\test\run_gfx_vm_flush.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-JobNullCode');Fails=$true}
   @{n='queue-reset';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   @{n='queue-reset-no-rptr-zero';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-NoRptrZero');Fails=$true}
   @{n='queue-reset-kiq-wr-confirm';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-KiqWrConfirm');Fails=$true}
