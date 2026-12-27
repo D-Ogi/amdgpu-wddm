@@ -1468,6 +1468,7 @@ static partial class UnitTests
         HangRecordTests(args[0]);
         UmaTests(args[0]);
         SystemTuningTests();
+        TuneRequestTests(args[0], header);
         TunerTests(args[0], header);
         TunerViewTests();
         FanTests(args[0], header);

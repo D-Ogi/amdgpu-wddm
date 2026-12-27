@@ -103,15 +103,15 @@ static partial class UnitTests
         v = CpuSpeed.View(s, null, 3900, TrialEnd.None);
         Check(v.Pick == 3900 && v.Step == SpeedStep.Test && v.ButtonEnabled, "after the restart the card opens at the speed that waits for its test");
         p = SpeedPlan(s, 3900);
-        Check(!p.Refused && p.Writes.Count == 0 && p.Tune != null && p.Tune.Kind == "cpu-trial" && p.Tune.MaxMHz == 3900 && p.Tune.UvSteps == 24 && p.Tune.TempC == null &&
-            p.Tune.WindowMs == TunerPlan.DefaultWindowMs, "the test carries the clock and its voltage: " + p.Refusal);
+        Check(!p.Refused && p.Writes.Count == 0 && Asks(p.Tune, 3900, 24, null) &&
+            ((CpuTrial)p.Tune).WindowMs == TunerPlan.DefaultWindowMs, "the test carries the clock and its voltage: " + p.Refusal);
         foreach (var mhz in CpuSpeed.Choices().Where(x => x > 3500 && x <= 3900))
-            Check(SpeedPlan(s, mhz).Tune.UvSteps == OcUnlock.CpuMinUvSteps(mhz), mhz + " MHz travels with its own voltage");
+            Check(Asks(SpeedPlan(s, mhz).Tune, mhz, OcUnlock.CpuMinUvSteps(mhz), null), mhz + " MHz travels with its own voltage");
         // A start whose processor has not answered yet: the reading comes first, in the same action.
         s.Cpu = CpuFixture(CpuState.FlagValid | CpuState.FlagTuneOn);
         p = SpeedPlan(s, 3900);
         Check(!p.Refused && p.Tune == null && p.TuneSteps.Select(t => t.Kind).SequenceEqual(new[] { "cpu-readback", "cpu-trial" }), "an unread processor is read first: " + p.Refusal);
-        Check(p.TuneSteps.Last().UvSteps == 24 && p.TuneSteps.Last().WindowMs == TunerPlan.DefaultWindowMs, "the test after the reading is the same request");
+        Check(Asks(p.TuneSteps.Last(), 3900, 24, null) && ((CpuTrial)p.TuneSteps.Last()).WindowMs == TunerPlan.DefaultWindowMs, "the test after the reading is the same request");
         // One card and one stored profile, and the next step changes between the button and the plan. The person agreed to
         // the step of the button: getting ready for a restart is not a test, and a test is not getting ready.
         var ready = SpeedState(raw, OcUnlock.Air, OcUnlock.Air, Board, CpuFixture(CpuState.FlagValid));
@@ -175,7 +175,7 @@ static partial class UnitTests
         Check(v.Step == SpeedStep.Standard && v.ButtonEnabled && !TunePlan("cpu-reset", s).Refused, "the way back to the standard speed");
         Refused(SpeedPlan(s, 3900), "already", "the speed in use");
         // A lower speed takes less undervolt with it, so the deep value of the faster one does not stay behind.
-        Check(SpeedPlan(s, 3700).Tune.UvSteps == 16, "3700 MHz after 3900 MHz: 16 steps");
+        Check(Asks(SpeedPlan(s, 3700).Tune, 3700, 16, null), "3700 MHz after 3900 MHz: 16 steps");
         // A person's own temperature limit goes back with the standard speed; the card says so before the click.
         s.Cpu.AppliedTempC = CpuTuning.DefaultTempC - 2;
         Check(CpuSpeed.View(s, 3500, null, TrialEnd.None).Next.Contains(CpuTuning.DefaultTempC.ToString()), "an own temperature limit goes back too, and the card says so");

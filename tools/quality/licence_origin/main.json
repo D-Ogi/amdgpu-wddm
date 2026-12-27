@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5825,
+  "ours": 5832,
   "mixed": 79,
   "foreign": 120
  },
@@ -24266,6 +24266,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/amdgpu_wddm_control/src/KmdRequests.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/amdgpu_wddm_control/src/LabelLayout.cs": {
    "state": "tracked",
    "class": "ours",
@@ -24531,6 +24536,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/amdgpu_wddm_control/src/TuneRequest.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/amdgpu_wddm_control/src/Tuner.cs": {
    "state": "tracked",
    "class": "ours",
@@ -24792,6 +24802,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/test/TestPaths.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/test/TuneRequestTests.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

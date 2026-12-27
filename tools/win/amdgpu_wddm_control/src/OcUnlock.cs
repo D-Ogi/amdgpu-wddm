@@ -129,7 +129,8 @@ namespace AmdgpuWddmControl
         {
             if (p.Action != Action && p.Action != CpuSpeed.Action) return null;
             var writes = p.Writes.Select(w => w.Name + (w.Delete ? "-" : "=" + w.Number.ToString(CultureInfo.InvariantCulture)));
-            var requests = p.TuneSteps.Concat(new[] { p.Tune }).Where(t => t != null && t.Kind != "cpu-readback")
+            // Nothing but a processor trial follows a reading here. Another request would stop the plan at this cast.
+            var requests = p.TuneSteps.Concat(new[] { p.Tune }).Where(t => t != null && !(t is CpuReadback)).Cast<CpuTrial>()
                 .Select(t => string.Format(CultureInfo.InvariantCulture, "{0}={1}/{2}", t.Kind, t.MaxMHz, t.UvSteps));
             return string.Join(",", new[] { p.Board.ToString("X8", CultureInfo.InvariantCulture) }.Concat(writes).Concat(requests));
         }

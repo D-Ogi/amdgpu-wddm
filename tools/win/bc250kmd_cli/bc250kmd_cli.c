@@ -680,7 +680,7 @@ typedef struct _BC250_VIDEO_MEMORY {
 
 // What a caller asks the CPU surface for (Bc250Cpu). Size is sizeof(BC250_CPU_REQUEST), so that an older caller
 // and a newer DLL recognize each other instead of reading past the buffer. tools/win/amdgpu_wddm_control mirrors
-// it in src/Native.cs and its unit tests check the offsets against this text.
+// it in src/KmdRequests.cs and its unit tests check the offsets against this text.
 typedef struct _BC250_CPU_REQUEST {
     ULONG Size;                             // sizeof(BC250_CPU_REQUEST), 56
     ULONG Op;                               // BC250_CPU_OP_*
@@ -697,8 +697,8 @@ typedef struct _BC250_CPU_REQUEST {
 } BC250_CPU_REQUEST; // 56 bytes on Windows
 
 // What a caller asks the case fan control for (Bc250Fan). Size is sizeof(BC250_FAN_REQUEST), for the same reason as
-// BC250_CPU_REQUEST. tools/win/amdgpu_wddm_control mirrors it in src/Native.cs and its unit tests check the offsets
-// against this text.
+// BC250_CPU_REQUEST. tools/win/amdgpu_wddm_control mirrors it in src/KmdRequests.cs and its unit tests check the
+// offsets against this text.
 typedef struct _BC250_FAN_REQUEST {
     ULONG Size;                             // sizeof(BC250_FAN_REQUEST), 104
     ULONG Op;                               // BC250_FAN_OP_*
