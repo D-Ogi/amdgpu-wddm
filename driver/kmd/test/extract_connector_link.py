@@ -38,9 +38,9 @@ def main():
     data = source.read_text(encoding="utf-8")
     types = data[data.index("#define LINK_TAG"):data.index("static ULONGLONG LinkNow")]
     names = (
-        "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall DpInfoRead DpInfoWrite DpInfoStall HdmiInfoOwned HdmiInfoRead HdmiInfoWrite HdmiInfoDelay DpInfoUpdateLocked DpVrrPacketUpdateLocked HdmiVrrPacketUpdateLocked HdmiVrrStopActiveSlotsLocked DpMsaIgnore ClearDeviceVrrState ConnectorLinkDisarmVrrLocked Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay PlanWire Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
+        "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall DpInfoRead DpInfoWrite DpInfoStall HdmiInfoOwned HdmiInfoRead HdmiInfoWrite HdmiInfoDelay DpInfoUpdateLocked DpVrrPacketUpdateLocked HdmiVrrPacketUpdateLocked HdmiVrrStopActiveSlotsLocked DpMsaIgnore ClearDeviceVrrState WireReset SourceOff AudioSinkForget ConnectorLinkDisarmVrrLocked Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay PlanWire Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
         "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable PconCurrent PconRead PconWrite PconDelay PconIoInit PconLowerCeilingLocked ConnectorLinkDisarmPconLocked DscRead DscWrite DscIoInit ConnectorLinkDisarmDscLocked CecRead CecWrite CecDelay CecIoInit CecSnapshotBeginLocked CecCommitDeltaLocked CecSuspendLocked CecResumeReapplyAuxLocked CecResumeReapplyLocked CecDisableOnReleaseLocked "
-        "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable ConnectorLinkCheck TrainingResult MeasureDto WireDepth ApplyPipe PconFailed ApplyPconFrl ApplyPconColor ApplyTraining ApplySink ApplyDp ApplyHdmiStream ApplyTmds ApplyPicture ApplyVrr ApplyCommitted Apply ConnectorLinkCommitResult ConnectorLinkCommit "
+        "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable ConnectorLinkCheck TrainingResult MeasureDto WireDepth ApplyPipe PconFailed ApplyPconFrl ApplyPconColor ApplyTraining ApplySink ApplyDp ApplyHdmiStream ApplyTmds ApplyPicture ApplyVrr ApplyCommitted Apply PathAnswer CommitBridge SameWire TimingOnWire AdmitTiming AdmitDetach CommitAdmit CommitBlank CapturePrevious CommitSwitch CommitRecover CommitChange CommitLink ConnectorLinkCommitResult ConnectorLinkCommit "
         "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkSuspend ConnectorLinkResume ConnectorLinkResumeChanged "
         "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease ConnectorLinkGetLimits ConnectorLinkGetPconLimits ConnectorLinkUpdateHdrMeta ConnectorLinkUpdateVrrState CecFillReplyFromState ConnectorCecRequest"
     ).split()
@@ -58,11 +58,11 @@ def main():
             depth += (data[end] == "{") - (data[end] == "}")
             end += 1
         body = data[start:end]
-        if args.wrong_recovery_target and name == "ConnectorLinkCommitResult":
-            needle = "Apply(c,&c->Previous,c->Caps,&previousSurface,previousCommitBlank && !previousSurface.Visible)"
+        if args.wrong_recovery_target and name == "CommitRecover":
+            needle = "Apply(c,&c->Previous,c->Caps,Surface,BlankUntilPlane)"
             if body.count(needle) != 1:
                 raise SystemExit("Expected one previous-plan recovery")
-            body = body.replace(needle, "Apply(c,&c->Next,c->Caps,&previousSurface,previousCommitBlank && !previousSurface.Visible)")
+            body = body.replace(needle, "Apply(c,&c->Next,c->Caps,Surface,BlankUntilPlane)")
         if args.keep_resume_suspended and name == "ConnectorLinkResumeChanged":
             # BD-188: 31v3's changed-sink resume, which left the link suspended.
             needle = "if(c)c->Suspended=FALSE;"
@@ -81,9 +81,9 @@ def main():
             if body.count(needle) != 1:
                 raise SystemExit("Surface adoption mutation anchor changed")
             body = body.replace(needle, "(void)0;")
-        if args.omit_detached_mode and name == "ConnectorLinkCommitResult":
+        if args.omit_detached_mode and name == "CommitSwitch":
             # BD-090: an OS detach that forgets the mode it took down, so the release falls back to the first target.
-            needle = "if(c->Previous.Valid) {c->Detached=c->Previous;c->DetachedGeneration=Snapshot->Generation;}"
+            needle = "if(c->Previous.Valid) {c->Detached=c->Previous;c->DetachedGeneration=r->Snapshot->Generation;}"
             if body.count(needle) != 1:
                 raise SystemExit("Detached mode mutation anchor changed")
             body = body.replace(needle, "(void)0;")
@@ -143,11 +143,11 @@ def main():
             body = body.replace(needle, "WRITE_REGISTER_ULONG(c->Device->Mmio+Dword,Value)")
         if args.omit_diagnostic_replay and name == "ConnectorLinkLogOpen":
             body = body[:body.index("{")] + "{ (void)Device; }"
-        if args.nested_hdmi_stop and name == "ConnectorLinkCommitResult":
-            needle = "HdmiLinkStopOwned(Device)"
-            if body.count(needle) != 2:
+        if args.nested_hdmi_stop and name == "CommitSwitch":
+            needle = "HdmiLinkStopOwned(d)"
+            if body.count(needle) != 1:
                 raise SystemExit("Nested HDMI stop mutation anchor changed")
-            body = body.replace(needle, "HdmiLinkStop(Device)", 1)
+            body = body.replace(needle, "HdmiLinkStop(d)")
         if args.omit_generation and name == "LinkOwned":
             needle = "c->Cleanup || ConnectorGenerationCurrent(c->Device,c->Generation)"
             if body.count(needle) != 1:
@@ -163,7 +163,7 @@ def main():
             if body.count(needle) != 1:
                 raise SystemExit("Open cleanup mutation anchor changed")
             body = body.replace(needle, "(void)c->AtomWorkspace;")
-        if args.omit_cold_recovery and name == "ConnectorLinkCommitResult":
+        if args.omit_cold_recovery and name == "CommitChange":
             needle = "c->Previous.Valid=c->Active && c->Current.Valid;"
             if body.count(needle) != 1:
                 raise SystemExit("Cold recovery mutation anchor changed")
@@ -178,9 +178,9 @@ def main():
             if body.count(needle) != 1:
                 raise SystemExit("TX disable mutation anchor changed")
             body = body.replace(needle, "if(c->NeedsDisable)")
-        if args.omit_first_failure and name == "ConnectorLinkCommitResult":
-            needle = "RetainFailure(Device,&c->Failure);"
-            if body.count(needle) != 2:
+        if args.omit_first_failure and name in ("CommitRecover", "CommitLink"):
+            needle = "RetainFailure(d,&c->Failure);"
+            if body.count(needle) != 1:
                 raise SystemExit("Original failure mutation anchors changed")
             body = body.replace(needle, "(void)c->Failure;")
         chunks.append(f'#line {data.count(chr(10), 0, start)+1} "connector_link.c"\n{body}\n')
