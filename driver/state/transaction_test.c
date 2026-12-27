@@ -142,38 +142,38 @@ int main(void)
     h.origin=AMDGPU_TRANSFER_LEGACY;h.source_schema=1;h.transaction[0]=1;h.device_hash[0]=2;h.source_boot[0]=3;
     memcpy(h.catalog,AmdgpuStateCatalogId(),64);strcpy_s(h.source_version,32,"0.7.216.101");strcpy_s(h.destination_version,32,"0.7.216.102");
     CHECK(AmdgpuTransferCapture(&h,Empty,NULL,buffer,sizeof(buffer),&bytes)==0);
-    Reset();CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);steps=call;NoLeaks();
+    Reset();CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);steps=call;NoLeaks();
     root=FindKey(1,L"StateV2");gens=FindKey(root,L"Generations");
     gen=FindKey(gens,L"01000000000000000000000000000000");data=FindKey(gen,L"Data");
     value=FindValue(data,L"CpuTune");CHECK(value && memory.values[value].type==REG_DWORD && *(DWORD*)memory.values[value].data==0);
     // A replay after activation must preserve a later user change.
     *(DWORD*)memory.values[value].data=1;durable=memory;call=0;
-    CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0 && *(DWORD*)memory.values[value].data==1);NoLeaks();
+    CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0 && *(DWORD*)memory.values[value].data==1);NoLeaks();
     for(i=1;i<=steps;i++) {
-        Reset();fail_at=i;CHECK(!NT_SUCCESS(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)));NoLeaks();
-        Crash();CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();
+        Reset();fail_at=i;CHECK(!NT_SUCCESS(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)));NoLeaks();
+        Crash();CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);NoLeaks();
     }
     // Finishing a retained receipt does not need its old source generation and
     // cannot replay over edits made after the original activation.
-    CHECK(DriverStateFinishAccepted((HANDLE)1,(const AMDGPU_TRANSFER_HEADER*)buffer)==0);NoLeaks();
+    CHECK(DriverStateFinishAcceptedAt((HANDLE)1,L"StateV2",(const AMDGPU_TRANSFER_HEADER*)buffer)==0);NoLeaks();
     // CURRENT imports recheck the freeze at activation, after all data flushes.
-    Reset();CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);
+    Reset();CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);
     root=FindKey(1,L"StateV2");
     {DWORD one=1;WCHAR owner[]=L"02000000000000000000000000000000";
      CHECK(Put((HANDLE)(uintptr_t)root,L"Frozen",REG_DWORD,&one,4)==0);
      CHECK(Put((HANDLE)(uintptr_t)root,L"FrozenBy",REG_SZ,owner,sizeof(owner))==0);}
     h.origin=AMDGPU_TRANSFER_CURRENT;h.source_schema=2;h.source_generation[0]=1;h.transaction[0]=2;
     CHECK(AmdgpuTransferCapture(&h,Empty,NULL,buffer,sizeof(buffer),&bytes)==0);
-    thaw_before_activate=1;CHECK(!NT_SUCCESS(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)));NoLeaks();
+    thaw_before_activate=1;CHECK(!NT_SUCCESS(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)));NoLeaks();
     value=FindValue(root,L"Active");CHECK(((WCHAR*)memory.values[value].data)[1]==L'1');
     {DWORD one=1;CHECK(Put((HANDLE)(uintptr_t)root,L"Frozen",REG_DWORD,&one,4)==0);}
     // A failed pointer flush leaves complete Ready data; retry without a crash
     // completes durability and preserves subsequent edits instead of replaying.
-    fail_active_flush=1;CHECK(!NT_SUCCESS(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)));NoLeaks();
+    fail_active_flush=1;CHECK(!NT_SUCCESS(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)));NoLeaks();
     CHECK(((WCHAR*)memory.values[value].data)[1]==L'2');
     gens=FindKey(root,L"Generations");gen=FindKey(gens,L"02000000000000000000000000000000");data=FindKey(gen,L"Data");
     {DWORD choice=1;CHECK(Put((HANDLE)(uintptr_t)data,L"CpuTune",REG_DWORD,&choice,4)==0);}
-    CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();
+    CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);NoLeaks();
     value=FindValue(data,L"CpuTune");CHECK(value && *(DWORD*)memory.values[value].data==1);
     // A transfer gives the new driver no boot-loop guard count, from every origin, and keeps the settings and
     // the start record (lab 22631, 2026-10-20: the count 2 of the old driver refused the new one).
@@ -190,13 +190,13 @@ int main(void)
             old.origin=AMDGPU_TRANSFER_LEGACY;old.source_schema=1;memset(old.source_generation,0,16);
             memset(old.transaction,0,16);old.transaction[0]=1;
             CHECK(AmdgpuTransferCapture(&old,Empty,NULL,buffer,sizeof(buffer),&bytes)==0);
-            CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);
+            CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);
             root=FindKey(1,L"StateV2");
             CHECK(Put((HANDLE)(uintptr_t)root,L"Frozen",REG_DWORD,&one,4)==0);
             CHECK(Put((HANDLE)(uintptr_t)root,L"FrozenBy",REG_SZ,id,sizeof(id))==0);
         }
         CHECK(AmdgpuTransferCapture(&g,Guarded,NULL,buffer,sizeof(buffer),&bytes)==0);
-        CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();
+        CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);NoLeaks();
         root=FindKey(1,L"StateV2");gens=FindKey(root,L"Generations");gen=FindKey(gens,id);
         data=FindKey(gen,L"Data");CHECK(data!=0);
         CHECK(!FindValue(data,L"UnconfirmedStarts"));
@@ -204,8 +204,8 @@ int main(void)
         record=FindKey(data,L"StartRecord");
         value=record?FindValue(record,L"UnconfirmedStarts"):0;CHECK(value && *(DWORD*)memory.values[value].data==2);
     }
-    Reset();irql=1;CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==STATUS_INVALID_DEVICE_STATE && !call);
-    irql=0;system_thread=0;CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==STATUS_INVALID_DEVICE_STATE && !call);
+    Reset();irql=1;CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==STATUS_INVALID_DEVICE_STATE && !call);
+    irql=0;system_thread=0;CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==STATUS_INVALID_DEVICE_STATE && !call);
     system_thread=1;
     // Path validation and multi-segment per-adapter commit + fault injection + DeviceHash publication.
     {

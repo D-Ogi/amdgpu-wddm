@@ -637,99 +637,95 @@ NTSTATUS DriverStateAdapterReceipt(DRIVER_STATE_ADAPTER *adapter,AMDGPU_TRANSFER
 NTSTATUS DriverStateReceipt(AMDGPU_TRANSFER_HEADER *receipt)
 { return DriverStateAdapterReceipt(&PrimaryAdapter,receipt); }
 
+// The values that a start of this adapter reads, and the full-WDDM choice that DriverEntry already took for the driver.
+static NTSTATUS ConfirmInputs(DRIVER_STATE_ADAPTER *a)
+{
+    AMDGPU_STATE_VALUE value;ULONG full=0;NTSTATUS status=ValidateInputsAdapter(a);
+    if(NT_SUCCESS(status))
+        status=QueryAdapterUnlocked(a,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
+    return NT_SUCCESS(status) && full!=EntryFullWddm?STATUS_REVISION_MISMATCH:status;
+}
+static NTSTATUS BindDevice(const DRIVER_STATE_ADAPTER *a,const unsigned char deviceHash[32])
+{
+    unsigned char boot[16];
+    AmdgpuStateBootToken(SharedUserData->BootId,boot);
+    return Native(AmdgpuTransferBind(&a->AcceptedTransfer,deviceHash,a->AcceptedTransfer.transaction,boot,ProductVersion),0);
+}
+// Make the confirmed candidate the active generation and read it back.
+static NTSTATUS CommitCandidate(DRIVER_STATE_ADAPTER *a,PCWSTR rootPath)
+{
+    NTSTATUS status=PersistFactoryAt(a,rootPath);
+    if(NT_SUCCESS(status))status=DriverStateCommitTransferAt(Shared,rootPath,a->Candidate,a->CandidateBytes);
+    // Keep the candidate through any commit failure, including a lost Active
+    // flush. Commit's idempotent path will never replay current user choices.
+    if(!NT_SUCCESS(status))return status;
+    ExFreePoolWithTag(a->Candidate,STATE_TAG);a->Candidate=NULL;a->CandidateBytes=0;
+    a->FactoryPrepared=FALSE;
+    return LoadActiveAt(a,rootPath,FALSE);
+}
+static NTSTATUS PublishReady(DRIVER_STATE_ADAPTER *a)
+{
+    NTSTATUS status=Open(a->Root,L"Volatile",KEY_READ|KEY_WRITE,TRUE,TRUE,&a->Volatile);
+    if(NT_SUCCESS(status))InterlockedExchange(&a->Ready,1);
+    return status;
+}
+// The primary adapter: DriverEntry already loaded its generation or prepared a candidate. A failure before the commit
+// is complete keeps the candidate for the next start of the device. After it the registry holds the generation.
+static NTSTATUS ActivatePrimary(DRIVER_STATE_ADAPTER *a,const unsigned char deviceHash[32])
+{
+    HANDLE root=NULL;WCHAR active[33],expected[33];BOOLEAN published=FALSE;
+    NTSTATUS status=BindDevice(a,deviceHash);
+    if(!NT_SUCCESS(status) || DriverStateAdapterReady(a))return status;
+    if(!a->Candidate) {
+        status=ConfirmInputs(a);
+        if(NT_SUCCESS(status))status=DriverStateFinishAcceptedAt(Shared,L"StateV2",&a->AcceptedTransfer);
+        return NT_SUCCESS(status)?PublishReady(a):status;
+    }
+    if(NT_SUCCESS(Open(Shared,L"StateV2",KEY_READ,FALSE,FALSE,&root))) {
+        status=String(root,L"Active",active,33);ZwClose(root);
+        Hex(a->AcceptedTransfer.transaction,expected);
+        published=NT_SUCCESS(status) && !wcscmp(active,expected);
+    }
+    status=published?STATUS_SUCCESS:RefreshCandidate(a);
+    if(NT_SUCCESS(status))status=ConfirmInputs(a);
+    if(NT_SUCCESS(status))status=CommitCandidate(a,L"StateV2");
+    if(NT_SUCCESS(status))status=ConfirmInputs(a);
+    return NT_SUCCESS(status)?PublishReady(a):status;
+}
+// Any other adapter has its own subtree and nothing from DriverEntry: load its generation, or make a fresh one when
+// the subtree has never had one. A damaged generation is an error and never a fresh start.
+static NTSTATUS ActivateOther(DRIVER_STATE_ADAPTER *a,const unsigned char deviceHash[32])
+{
+    NTSTATUS status=LoadActiveAt(a,a->RootPath,FALSE);
+    if(NT_SUCCESS(status)) {
+        status=BindDevice(a,deviceHash);
+        if(NT_SUCCESS(status))status=ConfirmInputs(a);
+        if(NT_SUCCESS(status))status=DriverStateFinishAcceptedAt(Shared,a->RootPath,&a->AcceptedTransfer);
+    } else if(!a->HasActive && (status==STATUS_OBJECT_NAME_NOT_FOUND || status==STATUS_OBJECT_PATH_NOT_FOUND)) {
+        status=PrepareAdapterFresh(a,deviceHash);
+        if(NT_SUCCESS(status))status=ConfirmInputs(a);
+        if(NT_SUCCESS(status))status=CommitCandidate(a,a->RootPath);
+        if(NT_SUCCESS(status))status=BindDevice(a,deviceHash);
+        if(NT_SUCCESS(status))status=ConfirmInputs(a);
+    }
+    return NT_SUCCESS(status)?PublishReady(a):status;
+}
 NTSTATUS DriverStateAdapterActivate(DRIVER_STATE_ADAPTER *adapter,const unsigned char deviceHash[32])
 {
-    unsigned char boot[16];ULONG full=0;AMDGPU_STATE_VALUE value;NTSTATUS status;
-    BOOLEAN published=FALSE;
+    WCHAR rootPath[BC250_STATE_ADAPTER_SUBPATH_CHARS];NTSTATUS status;
     if(!adapter || !deviceHash || !PsIsSystemThread(PsGetCurrentThread()))return STATUS_INVALID_DEVICE_STATE;
     if(!Acquire())return STATUS_INVALID_DEVICE_STATE;
-    AmdgpuStateBootToken(SharedUserData->BootId,boot);
-    if(adapter!=&PrimaryAdapter) {
-        WCHAR rootPath[BC250_STATE_ADAPTER_SUBPATH_CHARS];
-        if(!Bc250StateAdapterSubpath(deviceHash,rootPath)){status=STATUS_INVALID_PARAMETER;goto done;}
-        if(DriverStateAdapterReady(adapter)) {
-            status=RtlCompareMemory(adapter->DeviceHash,deviceHash,32)==32?STATUS_SUCCESS:STATUS_REVISION_MISMATCH;
-            goto done;
-        }
+    if(adapter==&PrimaryAdapter)status=ActivatePrimary(adapter,deviceHash);
+    else if(!Bc250StateAdapterSubpath(deviceHash,rootPath))status=STATUS_INVALID_PARAMETER;
+    else if(DriverStateAdapterReady(adapter))
+        status=RtlCompareMemory(adapter->DeviceHash,deviceHash,32)==32?STATUS_SUCCESS:STATUS_REVISION_MISMATCH;
+    else {
         CloseAdapterFull(adapter);
         RtlCopyMemory(adapter->RootPath,rootPath,sizeof(rootPath));
         RtlCopyMemory(adapter->DeviceHash,deviceHash,32);
-        status=LoadActiveAt(adapter,adapter->RootPath,FALSE);
-        if(NT_SUCCESS(status)) {
-            status=Native(AmdgpuTransferBind(&adapter->AcceptedTransfer,deviceHash,
-                                             adapter->AcceptedTransfer.transaction,boot,ProductVersion),0);
-            if(!NT_SUCCESS(status))goto adapter_fail;
-            status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto adapter_fail;
-            status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
-            if(!NT_SUCCESS(status))goto adapter_fail;
-            if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto adapter_fail;}
-            status=DriverStateFinishAcceptedAt(Shared,adapter->RootPath,&adapter->AcceptedTransfer);
-            if(!NT_SUCCESS(status))goto adapter_fail;
-        } else if(!adapter->HasActive &&
-                  (status==STATUS_OBJECT_NAME_NOT_FOUND || status==STATUS_OBJECT_PATH_NOT_FOUND)) {
-            status=PrepareAdapterFresh(adapter,deviceHash);if(!NT_SUCCESS(status))goto adapter_fail;
-            status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto adapter_fail;
-            status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
-            if(!NT_SUCCESS(status))goto adapter_fail;
-            if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto adapter_fail;}
-            status=PersistFactoryAt(adapter,adapter->RootPath);if(!NT_SUCCESS(status))goto adapter_fail;
-            status=DriverStateCommitTransferAt(Shared,adapter->RootPath,adapter->Candidate,adapter->CandidateBytes);
-            if(!NT_SUCCESS(status))goto adapter_fail;
-            ExFreePoolWithTag(adapter->Candidate,STATE_TAG);adapter->Candidate=NULL;adapter->CandidateBytes=0;
-            adapter->FactoryPrepared=FALSE;
-            status=LoadActiveAt(adapter,adapter->RootPath,FALSE);if(!NT_SUCCESS(status))goto adapter_fail;
-            status=Native(AmdgpuTransferBind(&adapter->AcceptedTransfer,deviceHash,
-                                             adapter->AcceptedTransfer.transaction,boot,ProductVersion),0);
-            if(!NT_SUCCESS(status))goto adapter_fail;
-            status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto adapter_fail;
-            status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
-            if(!NT_SUCCESS(status))goto adapter_fail;
-            if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto adapter_fail;}
-        } else {
-            goto adapter_fail;
-        }
-        status=Open(adapter->Root,L"Volatile",KEY_READ|KEY_WRITE,TRUE,TRUE,&adapter->Volatile);
-        if(!NT_SUCCESS(status))goto adapter_fail;
-        InterlockedExchange(&adapter->Ready,1);
-        goto done;
-adapter_fail:
-        CloseAdapterFull(adapter);
-        goto done;
+        status=ActivateOther(adapter,deviceHash);
+        if(!NT_SUCCESS(status))CloseAdapterFull(adapter);
     }
-    status=Native(AmdgpuTransferBind(&adapter->AcceptedTransfer,deviceHash,adapter->AcceptedTransfer.transaction,boot,ProductVersion),0);
-    if(!NT_SUCCESS(status) || DriverStateAdapterReady(adapter))goto done;
-    if(adapter->Candidate) {
-        HANDLE root=NULL;WCHAR active[33],expected[33];
-        status=Open(Shared,L"StateV2",KEY_READ,FALSE,FALSE,&root);
-        if(NT_SUCCESS(status)) {
-            status=String(root,L"Active",active,33);ZwClose(root);
-            Hex(adapter->AcceptedTransfer.transaction,expected);
-            published=NT_SUCCESS(status) && !wcscmp(active,expected);
-        }
-        if(!published){status=RefreshCandidate(adapter);if(!NT_SUCCESS(status))goto done;}
-    }
-    status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto done;
-    status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
-    if(!NT_SUCCESS(status))goto done;
-    if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto done;}
-    if(adapter->Candidate) {
-        status=PersistFactoryAt(adapter,L"StateV2");if(!NT_SUCCESS(status))goto done;
-        status=DriverStateCommitTransfer(Shared,adapter->Candidate,adapter->CandidateBytes);if(!NT_SUCCESS(status))goto done;
-        // Keep the candidate through any commit failure, including a lost Active
-        // flush. Commit's idempotent path will never replay current user choices.
-        ExFreePoolWithTag(adapter->Candidate,STATE_TAG);adapter->Candidate=NULL;adapter->CandidateBytes=0;
-        adapter->FactoryPrepared=FALSE;
-        status=LoadActiveAt(adapter,L"StateV2",FALSE);if(!NT_SUCCESS(status))goto done;
-        status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto done;
-        status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
-        if(!NT_SUCCESS(status))goto done;
-        if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto done;}
-    } else {
-        status=DriverStateFinishAccepted(Shared,&adapter->AcceptedTransfer);if(!NT_SUCCESS(status))goto done;
-    }
-    status=Open(adapter->Root,L"Volatile",KEY_READ|KEY_WRITE,TRUE,TRUE,&adapter->Volatile);
-    if(NT_SUCCESS(status))InterlockedExchange(&adapter->Ready,1);
-done:
     Release();return status;
 }
 NTSTATUS DriverStateActivate(const unsigned char deviceHash[32])
