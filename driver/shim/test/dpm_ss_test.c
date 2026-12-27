@@ -12,6 +12,8 @@
  *      compute context profile).
  *   4. Closed-loop coupled two-node APU plant simulation + 1 Hz noisy metrics replay (< 87.3 C steady-state).
  *   5. 100,000-tick deterministic fuzz & overflow / 50 MHz grid invariant stress test.
+ *   6. The values themselves: the ceiling table, the corners of the attribution ramps, both slopes against an
+ *      independent fit, and the settings that are taken over from the classic governor.
  */
 #include <stdio.h>
 #include <string.h>
@@ -701,8 +703,232 @@ static void test_rule_order(void)
 	bc250_dpm_ss_step(&s, &in, &out);
 	CHECK(out.dtctl_fast_mc_s > 0);
 }
+
+/* The ceiling table by value. With a floor of 0 and a top of 1024 the function returns its Q10 fraction itself, so
+ * each number of the 5 x 4 table is visible here. The table is written a second time on purpose: a changed number
+ * must be changed in two places. */
+static void test_manifold_values(void)
+{
+	static const int t[5] = { 74000, 78000, 82000, 85000, 87000 };
+	static const unsigned int p[4] = { 0u, 15000u, 35000u, 60000u };
+	static const unsigned int want[5][4] = {
+		{ 640u, 896u, 1024u, 1024u },
+		{ 576u, 832u, 960u, 1024u },
+		{ 448u, 704u, 896u, 960u },
+		{ 256u, 512u, 704u, 768u },
+		{ 0u, 192u, 256u, 256u },
+	};
+	unsigned int i, j;
+
+	for (i = 0; i < 5u; i++) {
+		for (j = 0; j < 4u; j++) {
+			CHECK(bc250_dpm_ss_manifold_cap(t[i], p[j], 0u, 1024u) == want[i][j]);
+			/* The middle of a cell is the mean of its four corners. */
+			if (i < 4u && j < 3u)
+				CHECK(bc250_dpm_ss_manifold_cap((t[i] + t[i + 1u]) / 2, (p[j] + p[j + 1u]) / 2u, 0u, 1024u) ==
+				      (want[i][j] + want[i + 1u][j] + want[i][j + 1u] + want[i + 1u][j + 1u]) / 4u);
+		}
+	}
+	/* One quarter along one side only: 576 + (448 - 576) / 4 and 576 + (832 - 576) / 4. */
+	CHECK(bc250_dpm_ss_manifold_cap(79000, 0u, 0u, 1024u) == 544u);
+	CHECK(bc250_dpm_ss_manifold_cap(78000, 3750u, 0u, 1024u) == 640u);
+	/* Outside the table the nearest edge counts. */
+	CHECK(bc250_dpm_ss_manifold_cap(-40000, 0u, 0u, 1024u) == 640u);
+	CHECK(bc250_dpm_ss_manifold_cap(120000, 0xFFFFFFFFu, 0u, 1024u) == 256u);
+	/* The level is rounded to the nearest one: 6 + 24 x 0.5625 = 19.5 gives 20. No room gives the floor. */
+	CHECK(bc250_dpm_ss_manifold_cap(78000, 0u, 6u, 30u) == 20u);
+	CHECK(bc250_dpm_ss_manifold_cap(74000, 60000u, 6u, 30u) == 30u);
+	CHECK(bc250_dpm_ss_manifold_cap(74000, 60000u, 10u, 10u) == 10u);
+}
+
+/* The GPU's share of the heat at and beside each corner of its three ramps. Each number is worked out by hand from
+ * the description in the header of the function: 256 at the cold end, 1024 at the hot end, a straight line between. */
+static void test_alpha_values(void)
+{
+	static const struct { int tctl, tgfx, tgfx_ok; unsigned int gfx, cpu; int power_ok, want; } row[] = {
+		/* No GFX reading: the GPU answers for all of it. */
+		{ 60000, 30000, 0, 0u, 90000u, 1, 1024 },
+		/* The GFX temperature alone, 75 C to 81 C, with a split of 6 C or more. */
+		{ 81000, 75000, 1, 0u, 0u, 0, 256 },
+		{ 82500, 76500, 1, 0u, 0u, 0, 448 },
+		{ 84000, 78000, 1, 0u, 0u, 0, 640 },
+		{ 84500, 80999, 1, 0u, 0u, 0, 1023 },
+		{ 84500, 81000, 1, 0u, 0u, 0, 1024 },
+		/* The split alone, 6 C down to 2 C, with a cool GFX reading. */
+		{ 75000, 70000, 1, 0u, 0u, 0, 448 },
+		{ 74000, 70000, 1, 0u, 0u, 0, 640 },
+		{ 72001, 70000, 1, 0u, 0u, 0, 1023 },
+		{ 72000, 70000, 1, 0u, 0u, 0, 1024 },
+		{ 65000, 70000, 1, 0u, 0u, 0, 1024 },
+		/* The larger of the two counts. */
+		{ 82500, 78000, 1, 0u, 0u, 0, 640 },
+		{ 80500, 76500, 1, 0u, 0u, 0, 640 },
+		{ 80000, -2147483647, 1, 0u, 0u, 0, 256 },
+		/* The rail powers can only raise the share, from 20 W on: the mean with the GPU's part of the power. */
+		{ 80000, 70000, 1, 19999u, 0u, 1, 256 },
+		{ 80000, 70000, 1, 20000u, 0u, 1, 640 },
+		{ 80000, 70000, 1, 40000u, 40000u, 1, 384 },
+		{ 80000, 70000, 1, 40000u, 40000u, 0, 256 },
+		{ 80000, 70000, 1, 3000000000u, 3000000000u, 1, 384 },
+		{ 72000, 70000, 1, 0u, 80000u, 1, 1024 },
+		/* The wall: a straight line to 1024 from 84.5 C to 86.5 C, from the share that the rest gave. */
+		{ 84500, 70000, 1, 0u, 0u, 0, 256 },
+		{ 85000, 70000, 1, 0u, 0u, 0, 448 },
+		{ 85500, 70000, 1, 0u, 0u, 0, 640 },
+		{ 85500, 78000, 1, 0u, 0u, 0, 832 },
+		{ 86499, 70000, 1, 0u, 0u, 0, 1023 },
+		{ 86500, 70000, 1, 0u, 90000u, 1, 1024 },
+	};
+	unsigned int i;
+
+	for (i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+		int got = bc250_dpm_ss_alpha_q10(row[i].tctl, row[i].tgfx, row[i].tgfx_ok, row[i].gfx, row[i].cpu,
+						 row[i].power_ok);
+		if (got != row[i].want) printf("alpha row %u: %d, expected %d\n", i, got, row[i].want);
+		CHECK(got == row[i].want);
+	}
+}
+
+/* The two slopes against a least-squares fit in double over a history that this test keeps itself. The fit has no
+ * code in common with the driver's integer one: it centres the samples first. */
+static int reference_slope(const double *ms, const double *mc, unsigned int end, unsigned int count, double now,
+			   double min_span, double max_span)
+{
+	double mt = 0, my = 0, sxy = 0, sxx = 0, slope;
+	unsigned int i;
+
+	if (end < count) return 0;
+	if (now - ms[end - count] > max_span || ms[end - 1u] - ms[end - count] < min_span) return 0;
+	for (i = end - count; i < end; i++) { mt += ms[i]; my += mc[i]; }
+	mt /= count;
+	my /= count;
+	for (i = end - count; i < end; i++) {
+		sxy += (ms[i] - mt) * (mc[i] - my);
+		sxx += (ms[i] - mt) * (ms[i] - mt);
+	}
+	slope = sxy / sxx * 1000.0;
+	if (slope > 100000.0) slope = 100000.0;
+	if (slope < -100000.0) slope = -100000.0;
+	return (int)slope;
+}
+
+static void test_slopes(void)
+{
+	static double ms[6000], mc[6000], slot_ms[6000], slot_mc[6000];
+	struct bc250_dpm_ss s;
+	struct bc250_dpm_ss_input in;
+	struct bc250_dpm_ss_output out;
+	unsigned int i, n = 0, slots = 0, seed = 7u, big = 0, seen_fast = 0, seen_slow = 0;
+	double now = 0, since_slot = 0;
+	int temp = 70000;
+
+	bc250_dpm_ss_init(&s, BC250_DPM_TOP_LEVEL);
+	in = base_input();
+	for (i = 0; i < 6000u; i++) {
+		int fast, slow, d_fast, d_slow;
+
+		seed = seed * 1103515245u + 12345u;
+		in.dt_ms = 15u + (seed >> 16) % 25u;			/* 15 to 39 ms, never even */
+		if (i % 1500u == 700u) in.dt_ms = 900u;			/* a slow tick: the window grows and holds */
+		if (i % 1500u == 1400u) in.dt_ms = 5000u;		/* a stall: both windows start again */
+		temp += (int)((seed >> 8) % 1601u) - 800;
+		if (i % 500u == 250u) temp = temp > 60000 ? 0 : 127000;	/* a jump that reaches the limit of the slope */
+		if (temp < 0) temp = 0;
+		if (temp > 127000) temp = 127000;
+		in.tctl_valid = i % 97u != 0u;				/* a missing reading is not a sample */
+		in.tctl_mc = temp;
+		if (in.dt_ms > 1000u) { n = 0; slots = 0; since_slot = 0; }
+		fast = in.tctl_valid ? reference_slope(ms, mc, n, 40u, now, 500.0, 2000.0) : 0;
+		slow = in.tctl_valid ? reference_slope(slot_ms, slot_mc, slots, 20u, now, 1000.0, 10000.0) : 0;
+		now += in.dt_ms > 1000u ? 1000.0 : (double)in.dt_ms;
+		if (in.tctl_valid) {
+			ms[n] = now; mc[n++] = temp;
+			since_slot += in.dt_ms > 1000u ? 1000.0 : (double)in.dt_ms;
+			if (slots == 0u || since_slot >= 250.0) {
+				slot_ms[slots] = now; slot_mc[slots++] = temp;
+				since_slot = 0;
+			}
+		}
+		bc250_dpm_ss_step(&s, &in, &out);
+		d_fast = out.dtctl_fast_mc_s - fast;
+		d_slow = out.dtctl_slow_mc_s - slow;
+		if (d_fast > 1 || d_fast < -1 || d_slow > 1 || d_slow < -1)
+			printf("tick %u: fast %d reference %d, slow %d reference %d\n", i, out.dtctl_fast_mc_s, fast,
+			       out.dtctl_slow_mc_s, slow);
+		CHECK(d_fast <= 1 && d_fast >= -1);
+		CHECK(d_slow <= 1 && d_slow >= -1);
+		if (out.dtctl_fast_mc_s != 0) seen_fast++;
+		if (out.dtctl_slow_mc_s != 0) seen_slow++;
+		if (out.dtctl_fast_mc_s == 100000 || out.dtctl_fast_mc_s == -100000) big++;
+	}
+	CHECK(seen_fast > 4000u && seen_slow > 4000u && big > 0u);	/* the comparison was not of zeros */
+}
+
+/* What the classic governor holds, this one takes over: each setting arrives in its own field. */
+static void test_config_copy(void)
+{
+	struct bc250_dpm_governor g;
+	struct bc250_dpm_ss s;
+	unsigned int k;
+
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	for (k = 0; k < 2u; k++) {
+		bc250_dpm_ss_init(&s, BC250_DPM_TOP_LEVEL);
+		CHECK(s.level == BC250_DPM_FLOOR_LEVEL && s.thermal_cap == BC250_DPM_TOP_LEVEL &&
+		      s.power_cap_level == BC250_DPM_TOP_LEVEL && s.last_alpha_q10 == BC250_DPM_SS_ALPHA_MAX_Q10);
+		CHECK(s.zone_quiet_ms == BC250_DPM_CAP_MS_MAX && s.cap_ms == BC250_DPM_CAP_MS_MAX &&
+		      s.raise_ms == BC250_DPM_CAP_MS_MAX && s.rate_cool_ms == BC250_DPM_CAP_MS_MAX);
+		s.idle = 1; s.idle_quiet_ms = 11u; s.idle_work_accum = 12u; s.idle_work_ms = 13u;
+		s.power_step_ms = 14u; s.power_rel_ms = 15u; s.power_cap_level = 20u;
+		g.max_level = 25u; g.subfloor_ok = (int)k; g.stable = (int)k;
+		g.tune.up_permille = 901u; g.tune.target_permille = 802u; g.tune.down_permille = 703u;
+		g.tune.power_cap_w = k ? 100u : 0u;
+		g.compute.on = (int)k; g.compute.up_permille = 604u; g.compute.target_permille = 505u;
+		g.compute.down_permille = 406u;
+		g.idle_on = (int)k; g.idle = (int)k; g.idle_level = 3u; g.idle_hold_ms = 307u;
+		g.idle_busy_permille = 28u; g.idle_leave_permille = 109u;
+		bc250_dpm_ss_sync_config(&s, &g);
+		CHECK(s.max_level == 25u && s.thermal_cap == 25u && s.subfloor_refused == !k && s.stable == (int)k);
+		CHECK(memcmp(&s.tune, &g.tune, sizeof(s.tune)) == 0);
+		CHECK(s.compute_on == (int)k && s.compute_up == 604u && s.compute_target == 505u && s.compute_down == 406u);
+		CHECK(s.idle_on == (int)k && s.idle_level == (k ? 3u : BC250_DPM_FLOOR_LEVEL));
+		CHECK(s.idle_hold_ms == 307u && s.idle_busy_permille == 28u && s.idle_leave_permille == 109u);
+		/* An idle episode goes on only when the classic governor is idle too. */
+		CHECK(s.idle == (int)k && s.idle_quiet_ms == (k ? 11u : 0u) && s.idle_work_ms == (k ? 13u : 0u) &&
+		      s.idle_work_accum == (k ? 12u : 0u));
+		/* A new power limit starts its own timers and gives back the clock that the old one took. */
+		CHECK(s.power_cap_level == (k ? 25u : 20u) && s.power_step_ms == (k ? 0u : 14u) &&
+		      s.power_rel_ms == (k ? 0u : 15u));
+	}
+	/* The caps come back inside the floor and the ceiling. The floor is 800 MHz, or 1000 MHz after a refusal. */
+	s.thermal_cap = 0u; s.power_cap_level = 0u;
+	bc250_dpm_ss_sync_config(&s, &g);
+	CHECK(s.thermal_cap == BC250_DPM_THERMAL_FLOOR_LEVEL && s.power_cap_level == BC250_DPM_THERMAL_FLOOR_LEVEL);
+	g.subfloor_ok = 0;
+	bc250_dpm_ss_sync_config(&s, &g);
+	CHECK(s.thermal_cap == BC250_DPM_FLOOR_LEVEL && s.power_cap_level == BC250_DPM_FLOOR_LEVEL);
+	bc250_dpm_ss_set_level(&s, BC250_DPM_OC_TOP_LEVEL + 1u);
+	CHECK(s.level == BC250_DPM_OC_TOP_LEVEL);
+	/* A pause ends the idle episode, forgets both windows and gives the CPU back its clock. */
+	s.idle = 1; s.idle_exits = 4u; s.idle_quiet_ms = 1u; s.idle_work_accum = 1u; s.idle_work_ms = 1u;
+	s.rate_count = 40u; s.slope_count = 20u; s.rate_head = 5u; s.slope_head = 5u; s.rate_over_ms = 9u; s.slope_acc_ms = 9u;
+	s.cpu_cap_mhz = 3000u; s.joint_reason = BC250_JOINT_CAPPING;
+	s.cpu_engage_ms = 1u; s.cpu_step_ms = 1u; s.cpu_free_ms = 1u; s.cpu_cool_ms = 1u;
+	bc250_dpm_ss_pause(&s);
+	CHECK(!s.idle && s.idle_exits == 5u && !s.idle_quiet_ms && !s.idle_work_accum && !s.idle_work_ms);
+	CHECK(!s.rate_count && !s.slope_count && !s.rate_head && !s.slope_head && !s.rate_over_ms && !s.slope_acc_ms);
+	CHECK(!s.cpu_cap_mhz && s.joint_reason == BC250_JOINT_FREE);
+	CHECK(!s.cpu_engage_ms && !s.cpu_step_ms && !s.cpu_free_ms && !s.cpu_cool_ms);
+	bc250_dpm_ss_idle_leave(&s);
+	CHECK(s.idle_exits == 5u);					/* no episode, nothing to count */
+}
+
 int main(void)
 {
+	test_manifold_values();
+	test_alpha_values();
+	test_slopes();
+	test_config_copy();
 	test_rule_order();
 	test_layer1_safety();
 	test_layer2_attribution_and_manifold();
