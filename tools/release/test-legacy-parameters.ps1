@@ -44,8 +44,9 @@ Check ($names.values.Contains('CuMode') -and $names.values.Contains('DpmMaxMHz')
 Check ($names.subkeys.Contains('StartRecord') -and $names.subkeys.Contains('StopRecord') -and $names.subkeys.Contains('HangRecovery')) 'StartRecord, StopRecord and HangRecovery begin catalog paths'
 Check (-not $names.subkeys.Contains('DefaultsV2')) 'DefaultsV2 is never a legacy subkey'
 $guard = Get-Content -LiteralPath (Join-Path $repo 'driver\kmd\guard.c') -Raw
-$raw = @([regex]::Matches($guard, '(?:ParameterDword|LabQueryQword)\(key, L"(\w+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-Check ($raw.Count -ge 5) "guard.c reads raw selectors from Parameters: $($raw -join ', ')"
+# LabPagingRingStartNonce is a value of the persistent state, not of Parameters.
+$raw = @([regex]::Matches($guard, '(?:Parameter(?:OrDefault)?Dword\(DriverObject|LabQueryQword\(key(?!, L"Lab)|LabReadHang\(DriverObject, \d), L"(\w+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+Check ($raw.Count -ge 20 -and 'EnableHardwarePointer' -in $raw -and 'LabAccessRecord' -in $raw -and 'PagingRingStartNonce' -in $raw) "guard.c reads raw selectors from Parameters: $($raw -join ', ')"
 $overlap = @($raw | Where-Object { $names.values.Contains($_) })
 Check ($overlap.Count -eq 0) "no raw selector of guard.c is a catalog name, so the cleanup cannot take one ($(if ($overlap.Count) { $overlap -join ', ' } else { 'none' }))"
 $plan = Get-LegacyParametersPlan -ValueNames @('CuMode', 'dpmmaxmhz', 'BootLogo', 'EnableHardwarePointer', 'LabScaledPlane', 'PagingRingStartBytes', 'NotInCatalog', '') `
