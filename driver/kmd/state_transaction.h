@@ -7,7 +7,5 @@
 // file, device/package/boot/transaction binding before this registry commit.
 // An already applied transaction is never replayed over current user choices.
 NTSTATUS DriverStateOpenRootPath(HANDLE shared,PCWSTR rootSubpath,BOOLEAN create,PHANDLE key);
-NTSTATUS DriverStateCommitTransfer(HANDLE shared,const void *buffer,ULONG bytes);
-NTSTATUS DriverStateFinishAccepted(HANDLE shared,const AMDGPU_TRANSFER_HEADER *receipt);
 NTSTATUS DriverStateCommitTransferAt(HANDLE shared,PCWSTR rootSubpath,const void *buffer,ULONG bytes);
 NTSTATUS DriverStateFinishAcceptedAt(HANDLE shared,PCWSTR rootSubpath,const AMDGPU_TRANSFER_HEADER *receipt);

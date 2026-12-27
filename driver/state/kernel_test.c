@@ -211,12 +211,8 @@ static NTSTATUS DriverStateOpenRootPath(HANDLE shared,PCWSTR subpath,BOOLEAN cre
 }
 static NTSTATUS DriverStateCommitTransferAt(HANDLE shared,PCWSTR rootSubpath,const void *buffer,ULONG bytes)
 {(void)shared;commits++;TestPublishAt(rootSubpath,buffer,bytes);return 0;}
-static NTSTATUS DriverStateCommitTransfer(HANDLE shared,const void *buffer,ULONG bytes)
-{return DriverStateCommitTransferAt(shared,L"StateV2",buffer,bytes);}
 static NTSTATUS DriverStateFinishAcceptedAt(HANDLE shared,PCWSTR rootSubpath,const AMDGPU_TRANSFER_HEADER *h)
 {(void)shared;(void)rootSubpath;(void)h;return 0;}
-static NTSTATUS DriverStateFinishAccepted(HANDLE shared,const AMDGPU_TRANSFER_HEADER *h)
-{return DriverStateFinishAcceptedAt(shared,L"StateV2",h);}
 void DriverStateClose(void);
 /* ACTUAL_KERNEL */
 typedef struct {unsigned unused;} BC250_DEVICE;
