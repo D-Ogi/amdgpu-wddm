@@ -483,7 +483,7 @@ static struct bc250_dpm_input tick(unsigned int busy, int temp_c, unsigned int d
 	in.dt_ms = dt;
 	in.ring_busy = 0;		/* the ring is empty: only the idle state of 0.7.207 reads this */
 	in.sdma_permille = 0;		/* the paging node is idle: the idle state alone reads this too */
-	in.compute_contexts = 0;	/* no compute client: the graphics thresholds, as every case before BD-127 */
+	in.compute_work = 0;	/* no compute client: the graphics thresholds, as every case before BD-127 */
 	in.curve_serial = 0;		/* no curve change: the recall of BD-228 keeps the serial it was confirmed with */
 	return in;
 }
@@ -901,7 +901,7 @@ static int ref_raise(const struct bc250_dpm_tune *t)
 			struct bc250_dpm_governor g;
 			/* Through tick(), which sets EVERY field, and never field by field: an input this reference
 			 * leaves unset is read by bc250_dpm_step all the same, and the reference then measures
-			 * something else than the tune it is validating. BD-127 left compute_contexts unset here,
+			 * something else than the tune it is validating. BD-127 left compute_work unset here,
 			 * and because the compute set is on by default a non-zero stack slot made this reference
 			 * govern with 400/300/200 instead of *t: gcc 12.2 -O1 reported 807 failures of invariant 2
 			 * where MSVC /Od reported none (BD-127 review). */
@@ -2522,7 +2522,7 @@ static unsigned int run_until_below(struct bc250_dpm_governor *g, unsigned int l
 	return i;
 }
 
-/* One tick as the KMD runs it: a step under the curve of serial with compute contexts open, and a confirmed
+/* One tick as the KMD runs it: a step under the curve of serial with or without compute work, and a confirmed
  * transaction when the level changes. */
 static unsigned int run_rc(struct bc250_dpm_governor *g, unsigned int busy, int temp_mc, unsigned int serial,
 			   unsigned int compute)
@@ -2531,7 +2531,7 @@ static unsigned int run_rc(struct bc250_dpm_governor *g, unsigned int busy, int 
 	unsigned int level, before = g->level;
 	in.temperature_mc = temp_mc;
 	in.curve_serial = serial;
-	in.compute_contexts = compute;
+	in.compute_work = compute;
 	level = bc250_dpm_step(g, &in);
 	CHECK(level <= g->max_level && level <= g->thermal_cap);
 	if (level != before) {
@@ -2609,12 +2609,21 @@ static void test_ramp_recall(void)
 	CHECK(run_rc(&g, 1000, 80000, 1, 0) <= n + 1u && g.recall_raises == 0 && g.recall_serial == 1);
 	CHECK(run_rc(&g, 1000, 80000, 1, 0) <= n + 1u && g.recall_raises == 0);
 
-	/* A change of the threshold set ends the recall: a compute client opens a context during the stall. */
+	/* A change of the threshold set during the stall is another load: only the running level stays recalled. */
 	held_at(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL);
 	(void)run_until_below(&g, L(11), 80000, 400);
 	n = g.level;
 	CHECK(run_rc(&g, 1000, 80000, 0, 1) <= n + 1u && g.recall_raises == 0);
+
+	/* A compute client beside a game that holds its clock, one burst every few seconds: each burst changes the set two
+	 * times and no transaction follows, because the level stays. The stall after it comes back as without the client. */
+	held_at(&g, BC250_DPM_TOP_LEVEL);
+	for (i = 0; i < 1200; i++) CHECK(run_rc(&g, 1000, 80000, 0, i % 160u < 40u) == BC250_DPM_TOP_LEVEL);
+	CHECK(g.compute_entries == 8u && g.recall_valid && g.recall_level == BC250_DPM_TOP_LEVEL);
+	(void)run_until_below(&g, L(11), 80000, 400);
+	(void)run_mc(&g, 1000, 80000, 25);
+	CHECK(run_mc(&g, 1000, 80000, 25) == BC250_DPM_TOP_LEVEL && g.recall_raises == 2 && g.ramp_holds == 0);
 
 	/* DpmResyncLevel: it forgets, writes the unknown-clock sentinel, and the floor transaction fails; the step runs on
 	 * the sentinel and confirms nothing. The recovery transaction confirms the floor, and the load gets the ramp. */
@@ -3917,14 +3926,14 @@ typedef char dpm_compute_set_ordered[(BC250_DPM_COMPUTE_DOWN_PERMILLE < BC250_DP
 				      BC250_DPM_COMPUTE_UP_PERMILLE >= BC250_DPM_TUNE_MIN_PERMILLE &&
 				      BC250_DPM_COMPUTE_DOWN_PERMILLE >= BC250_DPM_TUNE_MIN_PERMILLE) ? 1 : -1];
 
-/* One tick with a number of open compute contexts, everything else as run_mc. */
+/* One tick with or without compute work, everything else as run_mc. */
 static unsigned int run_compute(struct bc250_dpm_governor *g, unsigned int busy, int temp_mc, unsigned int dt,
-				unsigned int contexts)
+				unsigned int work)
 {
 	struct bc250_dpm_input in = tick(busy, 0, dt);
 	unsigned int level;
 	in.temperature_mc = temp_mc;
-	in.compute_contexts = contexts;
+	in.compute_work = work;
 	level = bc250_dpm_step(g, &in);
 	CHECK(level <= g->max_level && level <= g->thermal_cap);
 	CHECK(g->thermal_cap >= cap_bottom(g));
@@ -3945,7 +3954,7 @@ static void test_compute(void)
 	      c.target_permille == BC250_DPM_COMPUTE_TARGET_PERMILLE &&
 	      c.down_permille == BC250_DPM_COMPUTE_DOWN_PERMILLE);
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
-	CHECK(g.compute.on == 1 && g.compute_set == 0 && g.compute_contexts == 0u);
+	CHECK(g.compute.on == 1 && g.compute_set == 0 && g.compute_work == 0u);
 	for (i = BC250_DPM_FLOOR_LEVEL; i <= BC250_DPM_TOP_LEVEL; i++) {
 		struct bc250_dpm_tune t;
 		bc250_dpm_tune_default(&t);
@@ -3953,27 +3962,27 @@ static void test_compute(void)
 		CHECK(bc250_dpm_compute_check(&c, &t, i) == BC250_DPM_TUNE_OK);
 	}
 
-	/* Selection. 58 % at the lab floor is under the graphics raise threshold, so with no compute context
+	/* Selection. 58 % at the lab floor is under the graphics raise threshold, so with no compute work
 	 * the clock stays where it is - which is what the lab measured (BD-127). */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	for (i = 0; i < 200; i++) CHECK(run_compute(&g, 579, 60000, 25, 0) == L(0));
 	CHECK(g.raises == 0 && g.compute_set == 0 && g.compute_entries == 0u && g.compute_ticks == 0u);
 	CHECK(g.throttle == BC250_DPM_THROTTLE_NONE);
 
-	/* The same share with one compute context open: the compute set raises to 1950 MHz in one tick
+	/* The same share with compute work: the compute set raises to 1950 MHz in one tick
 	 * (1000 MHz x 579 / 300 = 1930 MHz -> 1950 MHz on the 50 MHz grid, L(19)). */
 	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
 	CHECK(run_compute(&g, 579, 60000, 25, 1) == L(19));
-	CHECK(g.compute_set == 1 && g.compute_entries == 1u && g.compute_ticks == 1u && g.compute_contexts == 1u);
+	CHECK(g.compute_set == 1 && g.compute_entries == 1u && g.compute_ticks == 1u && g.compute_work == 1u);
 	/* And it holds there at 380 permille (between compute down 200 and up 400). */
 	for (i = 0; i < 400; i++) CHECK(run_compute(&g, 380, 60000, 25, 1) == L(19));
 	CHECK(g.lowers == 0 && g.raises == 1 && g.compute_ticks == 401u);
-	/* Several contexts are one state, not a stronger one; and closing the last one gives the graphics
+	/* Every value but zero is one state, not a stronger one; and the end of the work gives the graphics
 	 * thresholds back without any step of its own. */
 	CHECK(run_compute(&g, 380, 60000, 25, 4) == L(19));
 	CHECK(g.compute_entries == 1u && g.compute_set == 1);
 	CHECK(run_compute(&g, 380, 60000, 25, 0) == L(19));
-	CHECK(g.compute_set == 0 && g.compute_contexts == 0u);
+	CHECK(g.compute_set == 0 && g.compute_work == 0u);
 	/* With the clock already near the top, the graphics thresholds take it back down: 38 % is under their
 	 * 650 permille, so the average falls and the level steps. */
 	for (i = 0; i < 40; i++) level = run_compute(&g, 380, 60000, 25, 0);
@@ -3988,13 +3997,12 @@ static void test_compute(void)
 	CHECK(g.compute_set == 0 && g.compute_ticks == 0u && g.raises == 0);
 	CHECK(bc250_dpm_compute_on(&g) == 0);
 
-	/* A quiet GPU with a compute context open still goes to the idle point: a model server that answers
-	 * nothing costs no power. The set lowers the raise threshold and nothing else. */
+	/* A quiet GPU with compute work reported still goes to the idle point. The set lowers the raise threshold and nothing else. */
 	idle_init(&g, BC250_DPM_TOP_LEVEL);
 	for (i = 1, level = L(0); i <= 400 && level != g.idle_level; i++)
 		level = run_compute(&g, 0, 60000, 25, 1);
 	CHECK(level == g.idle_level && g.idle == 1 && g.idle_entries == 1u);
-	CHECK(bc250_dpm_compute_on(&g) == 1);		/* the context is still open while the clock is at 500 MHz */
+	CHECK(bc250_dpm_compute_on(&g) == 1);		/* the work is still reported while the clock is at 500 MHz */
 	/* And the first real work leaves the point as it always did. */
 	CHECK(run_compute(&g, 900, 60000, 25, 1) > g.idle_level && g.idle == 0 && g.idle_fast_exits == 1u);
 
@@ -4015,7 +4023,7 @@ static void test_compute(void)
 	{
 		struct bc250_dpm_input in = tick(579, 60, 25);
 		in.temperature_valid = 0;
-		in.compute_contexts = 1;
+		in.compute_work = 1;
 		CHECK(bc250_dpm_step(&g, &in) == L(0));
 	}
 	/* The warm zone: at and above the warm threshold no raise happens, whichever set asked for it. */
@@ -4987,7 +4995,7 @@ static void test_sustain_no_oscillation(void)
 				mhz = bc250_dpm_level_mhz(g.level);
 				busy = demand >= mhz ? 1000u : demand * 1000u / mhz;
 				in = tick(busy, 60, 25);
-				in.compute_contexts = set;
+				in.compute_work = set;
 				level = bc250_dpm_step(&g, &in);
 				commit_ok(&g, level);
 				if (i >= 1000 && level != last) changes++;
@@ -5628,7 +5636,7 @@ static unsigned int replay(unsigned int setting, unsigned int *throttles, unsign
 			spread = replay_next(&seed, 5u) * 1000u;
 			in.ring_busy = load_goal > 60 || replay_next(&seed, 4u) == 0u;
 			in.sdma_permille = replay_next(&seed, 4u) == 0u ? replay_next(&seed, 11u) * 20u : 0u;
-			in.compute_contexts = replay_next(&seed, 2u);
+			in.compute_work = replay_next(&seed, 2u);
 			in.power_valid = replay_next(&seed, 8u) != 0u;
 			ready = replay_next(&seed, 12u) != 0u;
 			base = replay_next(&seed, 10u) == 0u ? BC250_JOINT_MIN_MHZ : 2800u + 100u * replay_next(&seed, 8u);

@@ -60,7 +60,7 @@ struct bc250_dpm_ss_input {
 	unsigned int    dt_ms;              /* elapsed ms since previous tick */
 	int             ring_busy;          /* 0/1 */
 	unsigned int    sdma_permille;      /* 0..1000 */
-	unsigned int    compute_contexts;   /* live compute contexts */
+	unsigned int    compute_work;   /* 0/1: compute work at this tick */
 	unsigned int    curve_serial;       /* V/F curve generation */
 };
 
@@ -91,7 +91,7 @@ struct bc250_dpm_ss {
 	int             compute_on;
 	unsigned int    compute_up, compute_target, compute_down;
 	int             compute_set;
-	unsigned int    compute_contexts;
+	unsigned int    compute_work;
 
 	/* Idle state configuration & counters. */
 	int             idle_on;

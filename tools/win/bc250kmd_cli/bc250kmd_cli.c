@@ -3466,8 +3466,8 @@ static void DpmPrintCompute(const BC250_ESCAPE_DPM *d)
 {
     if (!(d->Flags & BC250_DPM_FLAG_GOVERNING)) return;
     printf("compute: %s\n", (d->Flags & BC250_DPM_FLAG_COMPUTE)
-           ? "the compute threshold set governs now (a compute context is open)"
-           : "the graphics thresholds govern now (no open compute context, or DpmComputeProfile 0)");
+           ? "the compute threshold set governs now (a compute context has work)"
+           : "the graphics thresholds govern now (no recent compute work, or DpmComputeProfile 0)");
 }
 
 // ---- dpm tune / dpm floor: the governor's thresholds and a runtime floor (BC250_ESCAPE_RUN_DPM_TUNE, 0.7.185.1) ----

@@ -7106,9 +7106,9 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
         }
     }
     // BD-127: the compute statement of an accepted blob, counted after the last path that can still fail, so the
-    // count never carries a context that was never created. DestroyContext counts it out again; dxgkrnl destroys the
-    // contexts of a dying process, so a killed compute client needs no process tracking of ours. The count selects
-    // the DPM governor's compute threshold set and nothing else: it changes no submission and no allocation.
+    // count never carries a context that was never created. DestroyContext counts it out again, also for a dying
+    // process (dxgkrnl destroys its contexts). With the time of the last submission the count selects the DPM
+    // governor's compute threshold set (DpmComputeWorking) and nothing else: no submission or allocation changes.
     if (umd && umdView.compute)
     {
         object->ComputeContext = TRUE;
@@ -9692,7 +9692,12 @@ static NTSTATUS WddmSubmitUmd(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_WDDM*
 {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     LARGE_INTEGER start = KeQueryPerformanceCounter(NULL);
-    NTSTATUS status = WddmSubmitUmdImpl(Device, Wddm, Context, Submit, Node);
+    NTSTATUS status;
+#endif
+
+    if (Context->ComputeContext) DpmComputeWork(&Device->Dpm);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    status = WddmSubmitUmdImpl(Device, Wddm, Context, Submit, Node);
     if (Wddm != NULL)
     {
         InterlockedAdd64(&Wddm->UmdSubmitTicks, KeQueryPerformanceCounter(NULL).QuadPart - start.QuadPart);

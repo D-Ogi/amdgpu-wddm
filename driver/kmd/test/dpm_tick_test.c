@@ -16,6 +16,8 @@
  *   7. The fan gets the mean busy share of its whole second, not the share of one tick.
  *   8. The CPU limit of the joint power arm reaches the CPU surface in the tick that decides it, under both policies,
  *      and a governor that gave up takes it back.
+ *   9. Only a submission of a compute context selects the compute thresholds, for its window, and it does so before the
+ *      GPU gets the work. This one also takes WddmSubmitUmd out of wddm.c.
  * And in every tick of every case: no line and no store under a spin lock, and no spin lock left held.
  */
 #define WIN32_NO_STATUS
@@ -60,6 +62,19 @@ typedef struct _BC250_DEVICE {
         KEVENT Wake;
     } Cpu;
 } BC250_DEVICE;
+
+/* What WddmSubmitUmd needs of wddm.c. The real submission is replaced: it only says whether the mark was there first. */
+typedef struct { int Unused; } BC250_WDDM;
+typedef struct { BOOLEAN ComputeContext; } BC250_WDDM_OBJECT;
+typedef struct { int Unused; } DXGKARG_SUBMITCOMMANDVIRTUAL;
+static BOOLEAN marked_first;
+static NTSTATUS WddmSubmitUmdImpl(BC250_DEVICE* Device, BC250_WDDM* Wddm, const BC250_WDDM_OBJECT* Context,
+                                  const DXGKARG_SUBMITCOMMANDVIRTUAL* Submit, UINT Node)
+{
+    (void)Wddm; (void)Context; (void)Submit; (void)Node;
+    marked_first = Device->Dpm.ComputeWorkAt == (LONG64)MockNow();
+    return STATUS_SUCCESS;
+}
 
 static unsigned checks, failures;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
@@ -494,6 +509,77 @@ static void TestJointArm(BOOLEAN StateSpace)
     CHECK(device.Cpu.JointWantMHz == 0);
 }
 
+/* Rule 9, for one policy: the compute thresholds follow the work of a compute context and not its life. The share of
+ * 550 permille is under the raise threshold of graphics and over the one of compute, so the clock shows the set. */
+static BOOLEAN Submit(BOOLEAN Compute)
+{
+    const BC250_WDDM_OBJECT context = { Compute };
+    const DXGKARG_SUBMITCOMMANDVIRTUAL submit = { 0 };
+
+    CHECK(WddmSubmitUmd(&device, NULL, &context, &submit, 0) == STATUS_SUCCESS);
+    return marked_first;
+}
+
+static void TestComputeWork(BOOLEAN StateSpace)
+{
+    BC250_DPM_STATE* s = &device.Dpm;
+    const unsigned window = BC250_DPM_COMPUTE_WORK_MS / BC250_DPM_TICK_MS;
+    unsigned i;
+
+    Start();
+    s->SsOn = StateSpace;
+    Busy(550);
+    Ticks(200);
+    CHECK(s->Gov.level == BC250_DPM_FLOOR_LEVEL && !s->Gov.compute_set);
+    /* An open context without a submission changes nothing, and the submissions of a game beside it do not either. */
+    DpmComputeContextAdd(&device, 1);
+    for (i = 0; i < 200; i++) {
+        CHECK(!Submit(FALSE));
+        Tick();
+        CHECK(s->Gov.level == BC250_DPM_FLOOR_LEVEL && !s->Gov.compute_set);
+    }
+    /* Its first submission does, in the next tick. */
+    CHECK(Submit(TRUE));
+    Tick();
+    CHECK(s->Gov.compute_set && s->Gov.level > BC250_DPM_FLOOR_LEVEL);
+    /* A client that needs most of the window for its next work keeps the set. */
+    for (i = 0; i < 10 * window; i++) {
+        if (i % (window - 1) == 0) CHECK(Submit(TRUE));
+        Tick();
+        CHECK(s->Gov.compute_set);
+    }
+    /* The last submission counts for the whole window and not for one tick more. */
+    CHECK(Submit(TRUE));
+    for (i = 0; i < window; i++) {
+        Tick();
+        CHECK(s->Gov.compute_set);
+    }
+    Tick();
+    CHECK(!s->Gov.compute_set);
+    CHECK(Saw("compute set off, contexts 1"));
+    CHECK(s->Snap.ComputeContexts == 1);
+    Ticks(800);
+    CHECK(s->Gov.level == BC250_DPM_FLOOR_LEVEL);
+    /* A submission that arrives after the tick read its time is new work, not work of an unknown age. */
+    s->ComputeWorkAt = (LONG64)m.Now + 10000ll * (BC250_DPM_TICK_MS + 1);
+    Tick();
+    CHECK(s->Gov.compute_set);
+    /* The last context closes: its work is gone with it, also for a context that opens at once and does nothing. */
+    CHECK(Submit(TRUE));
+    DpmComputeContextAdd(&device, -1);
+    Tick();
+    CHECK(!s->Gov.compute_set);
+    CHECK(Submit(TRUE));
+    DpmComputeContextAdd(&device, 1);
+    DpmComputeContextAdd(&device, -1);
+    DpmComputeContextAdd(&device, 1);
+    Tick();
+    CHECK(!s->Gov.compute_set);
+    /* One count too many is said and clamped. */
+    DpmComputeContextAdd(&device, -2);
+    CHECK(Saw("went under zero (delta -2)") && s->ComputeContexts == 0);
+}
+
 int main(void)
 {
     TestPaused();
@@ -506,6 +592,8 @@ int main(void)
     TestFanWindow();
     TestJointArm(FALSE);
     TestJointArm(TRUE);
+    TestComputeWork(FALSE);
+    TestComputeWork(TRUE);
     CHECK(!spin_bad);
     CHECK(!text_lost);
     printf("dpm_tick_test: %u checks, %u failures\n", checks, failures);

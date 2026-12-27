@@ -444,8 +444,8 @@ static void ss_derive(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *i
 /* The compute threshold set of this tick: it replaces the three load thresholds and nothing else. */
 static void ss_compute_set(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
 {
-	k->compute = s->compute_on && in->compute_contexts != 0u;
-	s->compute_contexts = in->compute_contexts;
+	k->compute = s->compute_on && in->compute_work != 0u;
+	s->compute_work = in->compute_work;
 	if (k->compute && !s->compute_set)
 		s->compute_entries++;
 	s->compute_set = k->compute;

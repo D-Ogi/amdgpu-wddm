@@ -16,7 +16,7 @@
  *                             and what the caller must persist before and after
  *   bc250_dpm_step()          one governor tick: GPU busy share and temperature in, a level out
  *   bc250_dpm_tune_check()    the thresholds and floor an administrator may set at run time (0.7.185)
- *   bc250_dpm_compute_check() the compute threshold set, in force while a compute context is open (BD-127)
+ *   bc250_dpm_compute_check() the compute threshold set, in force while a compute context has work (BD-127)
  *   bc250_dpm_session_step()  the "running above the floor" marker that turns a crash at a high
  *                             clock into a fixed-lab next start
  * The idle state (0.7.207) is part of bc250_dpm_step(); bc250_dpm_idle_config() turns it on. So is the soft thermal
@@ -407,9 +407,10 @@ enum bc250_dpm_tune_error bc250_dpm_tune_check(const struct bc250_dpm_tune *t, u
 
 /* ---- the compute threshold set (BD-127) ------------------------------------------------------ */
 
-/* A second set of the three load thresholds, in force while the GPU has at least one open compute context.
- * The KMD counts those contexts (a BC2C blob with BC250_UMD_C_COMPUTE, driver/kmd/wddm.c) and reports the
- * count in every tick; nothing else selects the set.
+/* A second set of the three load thresholds, in force while the GPU has compute work: a compute context is open and
+ * one submitted something in the last BC250_DPM_COMPUTE_WORK_MS. The KMD counts those contexts (a BC2C blob with
+ * BC250_UMD_C_COMPUTE, driver/kmd/wddm.c), marks the time of their submissions and reports the count in every tick;
+ * nothing else selects the set.
  *
  * Why a second set at all. The graphics thresholds raise at 900 permille, which a frame-bound renderer
  * reaches whenever the clock is its limit. A compute client does not: it hands the GPU one dispatch, waits
@@ -459,11 +460,11 @@ struct bc250_dpm_input {
 	 * paging queue, and without this field an eviction or an upload with the GFX ring empty would run at the
 	 * idle point and nothing would end the state. The load governor keeps its GFX-only accounting. */
 	unsigned int	sdma_permille;
-	/* Open compute contexts at this tick (BD-127), as the KMD's interlocked per-adapter count reads. Above
-	 * zero, and with the compute set on for this start, the three load thresholds of this tick are the
-	 * compute set's. Zero is "no compute client has a context open now", which is also what a caller that
-	 * knows nothing of this field leaves behind, so the graphics thresholds are the unchanged default. */
-	unsigned int	compute_contexts;
+	/* Compute work at this tick (BD-127): not zero while a compute context is open and one submitted something in
+	 * the last BC250_DPM_COMPUTE_WORK_MS. Then, and with the compute set on for this start, the three load
+	 * thresholds of this tick are the compute set's. Zero is also what a caller that knows nothing of this field
+	 * leaves behind, so the graphics thresholds are the unchanged default. */
+	unsigned int	compute_work;
 	/* The serial of the active voltage curve at this tick (BD-228), read with the curve under its lock. A recalled
 	 * level counts only under the serial it was confirmed with. 0 for a caller that has no curve. */
 	unsigned int	curve_serial;
@@ -490,9 +491,9 @@ struct bc250_dpm_governor {
 	unsigned int	raises, lowers, thermal_events;
 	struct bc250_dpm_tune tune;		/* the thresholds and floor in force; bc250_dpm_set_tune changes them */
 	/* The compute threshold set (BD-127). compute is the setting of this start, compute_set says whether the
-	 * last tick governed with it, and compute_contexts is the count that tick reported. */
+	 * last tick governed with it, and compute_work is what that tick reported. */
 	struct bc250_dpm_compute compute;
-	unsigned int	compute_contexts;
+	unsigned int	compute_work;
 	int		compute_set;
 	unsigned int	compute_entries;	/* ticks at which the set took over from the graphics one */
 	unsigned int	compute_ticks;		/* ticks governed with the compute set */
@@ -605,8 +606,8 @@ enum bc250_dpm_tune_error bc250_dpm_set_tune(struct bc250_dpm_governor *g, const
  * registry values. */
 enum bc250_dpm_tune_error bc250_dpm_set_compute(struct bc250_dpm_governor *g,
 						const struct bc250_dpm_compute *c);
-/* 1 while the compute set governs: it is on for this start and the last tick reported an open compute
- * context. It is the condition bc250_dpm_step itself applies, for a caller that has no tick of its own;
+/* 1 while the compute set governs: it is on for this start and the last tick reported compute work.
+ * It is the condition bc250_dpm_step itself applies, for a caller that has no tick of its own;
  * the KMD reads g->compute_set, which that step wrote, for its log line and the escape's flag. */
 int bc250_dpm_compute_on(const struct bc250_dpm_governor *g);
 /* One tick. Returns the level to apply; the caller applies it and reports with bc250_dpm_commit()

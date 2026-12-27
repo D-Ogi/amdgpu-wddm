@@ -20,7 +20,7 @@
  * BD-281 rules on, up to the high-clock zone's level). The thresholds and a runtime floor can change at run
  * time (struct bc250_dpm_tune, 0.7.185); the runtime floor lifts only what the load asks for, below
  * every limit. Since BD-127 the three load thresholds have a second set, the compute set, in force while a
- * compute context is open: a compute client waits on the CPU between dispatches, so its busy share measures
+ * compute context has work: a compute client waits on the CPU between dispatches, so its busy share measures
  * the split and not the headroom, and the graphics thresholds held the lab floor through a whole LLM run that
  * ran 31 % faster at 2000 MHz. Kto wysoko lata, ten nisko upada - who flies high falls low; here it is the clock, on purpose.
  */
@@ -333,7 +333,7 @@ enum bc250_dpm_tune_error bc250_dpm_set_compute(struct bc250_dpm_governor *g,
 
 int bc250_dpm_compute_on(const struct bc250_dpm_governor *g)
 {
-	return g->compute.on && g->compute_contexts != 0u;
+	return g->compute.on && g->compute_work != 0u;
 }
 
 void bc250_dpm_init(struct bc250_dpm_governor *g, unsigned int max_level)
@@ -1022,8 +1022,8 @@ static void gov_derive(struct bc250_dpm_governor *g, const struct bc250_dpm_inpu
 	 * alone (the runtime floor and the zone's lead), so the copy is made before the selection without
 	 * changing either one. */
 	k->compute_tune = g->tune;
-	k->compute = g->compute.on && in->compute_contexts != 0u;
-	k->compute_was = g->compute_set;	/* BD-228: a change of the threshold set ends the recall */
+	k->compute = g->compute.on && in->compute_work != 0u;
+	k->compute_was = g->compute_set;	/* BD-228: a change of the threshold set limits the recall */
 	/* bc250_dpm_set_tune admits no floor above the ceiling; a caller that wrote g->tune itself gets it clamped. */
 	k->floor = k->t->floor_level < g->max_level ? k->t->floor_level : g->max_level;
 	/* The reading the soft rules are judged on (0.7.213): this tick's, or its straight-line extrapolation over
@@ -1040,7 +1040,7 @@ static void gov_derive(struct bc250_dpm_governor *g, const struct bc250_dpm_inpu
 static void gov_compute_set(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
 			    struct gov_tick *k)
 {
-	g->compute_contexts = in->compute_contexts;
+	g->compute_work = in->compute_work;
 	if (k->compute) {
 		k->compute_tune.up_permille = g->compute.up_permille;
 		k->compute_tune.target_permille = g->compute.target_permille;
@@ -1094,22 +1094,23 @@ static void gov_timers(struct bc250_dpm_governor *g, struct gov_tick *k)
 /* BD-228, the recall. Only bc250_dpm_recall_confirm sets a level; here the governor ages it and ends it. Each of
  * these ends it: another curve serial (the voltage the level ran with is not the one a return would get), a
  * running level above the confirmed one (the caller wrote g->level without a transaction, as a readback or the
- * unknown-clock sentinel does), a change of the threshold set (a compute load is not the load that held the
- * level), and a tick whose dt_ms had to be clamped (the time that really passed is unknown, the rule of
- * zone_quiet_ms). While the clock runs at the confirmed level the window starts again. A thermal cap under it,
- * and the end of the window, put the running level in its place: a clock the cap took down follows the released
- * cap at the pace of the ramp as before, and only a drop of the load itself (a stall, a loading screen) comes
- * back at once. */
+ * unknown-clock sentinel does), and a tick whose dt_ms had to be clamped (the time that really passed is unknown,
+ * the rule of zone_quiet_ms). While the clock runs at the confirmed level the window starts again. A thermal cap
+ * under it, the end of the window, and a change of the threshold set put the running level in its place: a clock the
+ * cap took down follows the released cap at the pace of the ramp as before, and only a drop of the load itself (a
+ * stall, a loading screen) comes back at once. A change of the set is another load, so a higher level of the load
+ * before it is gone. The running level stays: a compute client that works now and then must not take the recall from
+ * a game that holds its clock. */
 static void gov_recall_age(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
 			   struct gov_tick *k)
 {
 	g->recall_used = 0;
 	g->ramp_fast_used = 0;	/* BD-329 */
 	if (g->recall_valid && (in->curve_serial != g->recall_serial || k->cur > g->recall_level ||
-				k->compute != k->compute_was || in->dt_ms > BC250_DPM_MAX_DT_MS))
+				in->dt_ms > BC250_DPM_MAX_DT_MS))
 		bc250_dpm_recall_forget(g);
 	if (g->recall_valid) {
-		if (g->thermal_cap < g->recall_level) g->recall_level = k->cur;
+		if (g->thermal_cap < g->recall_level || k->compute != k->compute_was) g->recall_level = k->cur;
 		if (k->cur == g->recall_level) g->recall_ms = 0;
 		else g->recall_ms = add_ms(g->recall_ms, k->dt);
 		if (g->recall_ms >= BC250_DPM_RAMP_RECALL_MS) {

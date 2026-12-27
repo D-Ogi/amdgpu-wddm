@@ -107,7 +107,7 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_DPM_SUSTAIN_MS		250u
 #define BC250_DPM_SUSTAIN_MIN_MS	100u	/* four governor ticks: a shorter window is one tick's noise */
 #define BC250_DPM_SUSTAIN_MAX_MS	5000u
-/* The compute threshold set (BD-127): the three load thresholds in force while a compute context is open.
+/* The compute threshold set (BD-127): the three load thresholds in force while a compute context has work.
  * Measured on unit A: a 1.7B model generating through HIP held 57.9 % GPU busy at 1000 MHz and gained 31 %
  * of its tokens a second at a 2000 MHz floor, so the clock was the limit and the graphics thresholds above
  * never asked for it. 400/300/200 answer 58 % at 1000 MHz with about 1930 MHz, which the grid and the
@@ -116,6 +116,11 @@ static inline int bc250_board_supported(unsigned int provider_id)
 #define BC250_DPM_COMPUTE_TARGET_PERMILLE	300u
 #define BC250_DPM_COMPUTE_DOWN_PERMILLE		200u
 #define BC250_DPM_COMPUTE_PROFILE		1u	/* DpmComputeProfile absent: the set is on */
+/* The set is in force for this long after the last submission of a compute context. It must be longer than the pause
+ * of a client that prepares its next work on the CPU, or the thresholds change between two dispatches. It must be
+ * short against the life of a process that only keeps its context open. The value is chosen and not measured
+ * (docs/design/dpm.md has what a longer pause costs). */
+#define BC250_DPM_COMPUTE_WORK_MS		1000u
 #define BC250_DPM_RAMP_KNEE_MC		70000
 #define BC250_DPM_RAMP_MIN_MS		500u
 #define BC250_DPM_RAMP_MAX_MS		2000u

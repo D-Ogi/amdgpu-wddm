@@ -238,8 +238,8 @@ it with the plug ready, and set `EnableSmuMetrics` 0 if the SMU stops answering.
   cover it, and `run_dpm.ps1 -NoSustain` and `-NoSustainGuard` are the negative controls.
 - These four numbers are the defaults of every start. "Runtime tuning" below changes them, and adds a floor, until the
   next start.
-- The three load thresholds have a second set, the compute set (400 / 300 / 200 permille), in force while the GPU has
-  an open compute context. "The compute threshold set" below says why a compute client's busy share cannot be read
+- The three load thresholds have a second set, the compute set (400 / 300 / 200 permille), in force while a compute
+  context submits work. "The compute threshold set" below says why a compute client's busy share cannot be read
   like a renderer's, and what the set leaves alone (every thermal rule, the ceiling, the floor, the idle state).
 - Each transition is RequestGfxclk + ForceGfxVid in the safe order (voltage first when raising, clock first when
   lowering), with readbacks. Every 1000 ms the SMU's clock and VID are read back and a mismatch resyncs.
@@ -662,16 +662,17 @@ back to it at once within 10 s (`BC250_DPM_RAMP_RECALL_MS`):
 - Within the window, a raise goes to the lower of the recalled level and the level that the load asks for. A raise
   above the recalled level keeps the ramp.
 - These end the recall: another curve serial (SET, CANCEL, RESET and the end of a trial each move it), a running
-  level above the recalled one, a change of the compute threshold set, a tick that the governor clamps to
-  `BC250_DPM_MAX_DT_MS`, `DpmResyncLevel`, `DpmPause`, and a release or a step up of the CPU cap by the joint
-  power arm (`bc250_joint_relaxed`).
+  level above the recalled one, a tick that the governor clamps to `BC250_DPM_MAX_DT_MS`, `DpmResyncLevel`,
+  `DpmPause`, and a release or a step up of the CPU cap by the joint power arm (`bc250_joint_relaxed`).
 - When the joint arm gives the CPU more room in the tick of a recalled raise, `bc250_dpm_recall_revoke` takes the
   target back to the level that the ramp alone gave, before the transaction.
 - A level that the KMD writes without a transaction (a readback, the unknown-clock sentinel) confirms nothing.
 - When an escape changes the curve after a tick read the serial, a recalled raise of that tick does not go to the
   hardware. The next tick sees the new serial and ends the recall.
-- A thermal cap below the recalled level, and the end of the window, put the running level in its place. A clock
-  that the cap took down follows the released cap at the pace of the ramp, as before.
+- A thermal cap below the recalled level, the end of the window, and a change of the compute threshold set put the
+  running level in its place. A clock that the cap took down follows the released cap at the pace of the ramp, as
+  before. A change of the set is another load, so a higher level of the load before it does not count. The running
+  level does. A compute client that works now and then thus leaves the recall to a game that holds its clock.
 - The warm zone, the hot rule, the thermal cap and the ceiling come before the recall. The recall widens none of
   them.
 
@@ -804,8 +805,8 @@ On the burst plant of `dpm_test.c`, the tester.35 rules stop the lab runner in 1
 
 ### The compute threshold set (BD-127)
 
-The three load thresholds have a second set, the compute set, in force while the GPU has at least one open compute
-context. It is on by default (`DpmComputeProfile` absent or 1).
+The three load thresholds have a second set, the compute set. It is in force while a compute context is open and one
+submitted work in the last second (`BC250_DPM_COMPUTE_WORK_MS`). It is on by default (`DpmComputeProfile` absent or 1).
 
 **Why.** The graphics thresholds raise at 900 permille. A frame-bound renderer reaches that share whenever the clock
 is its limit, so the share is a good measure of the headroom there. A compute client does not work that way: it hands
@@ -839,13 +840,13 @@ constant compute demand from 300 to 2400 MHz and asserts no oscillation, exactly
 rule keeps its own numbers and still wins: the hot cap, the warm zone, the soft zone with its lead, the hot step, the
 sub-floor, the 87 C and 90 C limits, a tick with no reading. So do the ceiling (`DpmMaxMHz`), `SetStablePowerState`, a
 runtime floor from `dpm floor`, and the idle state: a quiet GPU still goes to 500 MHz after its hold window although a
-compute process keeps a context open, so a model server with nothing to answer costs no power.
+compute process keeps a context open, so a model server with nothing to answer costs no power. A change of the set
+limits the recall of the ramp to the running level (the rules above).
 
-**What it governs is the adapter, not the compute work.** The count is per adapter and per open context, so while any
-compute context lives the set governs every kind of work in that start, the desktop and a game included. The driver
-cannot do better here without a second measurement: GFX1013 has one ring and both kinds of work share it (fact M50),
-so there is no per-client busy share to govern from. The cost is power, never heat (every thermal rule above still
-bounds the clock), and it falls between the two sets' thresholds. A constant demand, measured on the policy itself
+**What it governs is the adapter, not the compute work.** GFX1013 has one ring and both kinds of work share it (fact
+M50), so there is no per-client busy share to govern from. While compute contexts submit, the set governs every kind
+of work, the desktop and a game included. The cost is power, never heat (every thermal rule above still bounds the
+clock), and it falls between the two sets' thresholds. A constant demand, measured on the policy itself
 (`scratch/bd127/review-fix/settle.c`, 2000 ticks of 25 ms at 60 C, the demand stated as the clock that would run it
 at a full busy share):
 
@@ -856,12 +857,14 @@ at a full busy share):
 | 500 MHz-equivalent | 1000 MHz | 1700 MHz |
 | 600 to 800 MHz-equivalent | 1000 MHz | 2000 MHz |
 
-So a resident model server with a loaded context and nothing to answer costs nothing, because the idle state still
-takes a quiet GPU to 500 MHz. The same server beside light graphics work in the 400 to 800 MHz-equivalent band holds
-the clock near the ceiling, where the graphics thresholds would have held the lab floor. An operator who does not
-want that closes the compute client or writes `DpmComputeProfile` 0. A later change can select the set from recent
-compute submissions instead of an open context, which would narrow the band to the work that needs it. That change
-is outside this one.
+**An open context is not work.** A resident model server with nothing to answer keeps its context open. Before the
+second condition, that server changed the thresholds of every game beside it, in the 400 to 800 MHz-equivalent band.
+Now `wddm.c` marks the time of each submission of a compute context, and the governor thread compares it with the time
+of the tick. The window of one second is chosen and not measured. It is meant to be longer than the pause in which a
+client prepares its next dispatch. A client with longer pauses starts each burst with the graphics thresholds: its
+first submission selects the set in the next tick. The time is
+that of the submission, not of its end. One long job can thus outlive the window, but its busy share is then full and
+the graphics thresholds hold the clock too.
 
 **How the driver knows.** GFX1013 publishes no compute ring (fact M50), so a compute context asks for
 `AMDGPU_HW_IP_GFX` on node 0 like a graphics one and the node says nothing. The runtime states it instead: BC2C flag
@@ -869,13 +872,14 @@ is outside this one.
 wire size stays 80 bytes. `compute/hip/bc250hsa` sets it on every context it creates. `wddm.c` raises an interlocked
 per-adapter count in `DxgkDdiCreateContext`, after the blob is accepted and after the last path that can still fail,
 and lowers it in `DxgkDdiDestroyContext`. Dxgkrnl destroys the contexts of a dying process, so a killed compute client
-needs no process tracking and no escape. The governor thread reads the count once per tick. A version 2 blob's flags
-word is recorded but never acted on, so no older producer can turn the set on, and an older driver ignores both the
-version and the flag.
+needs no process tracking and no escape. The governor thread reads the count and the time of the last submission once
+per tick. A version 2 blob's flags word is recorded but never acted on, so no older producer can turn the set on, and
+an older driver ignores both the version and the flag.
 
 **Telemetry.** One line per change of the set:
 `dpm: compute set on, contexts 1, up 400 target 300 down 200 permille`. A change is an event, but a client that opens
-and closes a context per operation makes it a cadence of up to 40 a second, so the line goes through the rate limit
+and closes a context per operation makes it a cadence of up to 40 a second. A client that works now and then makes two
+changes a burst. The line thus goes through the rate limit
 of `log_rate.h`: the first eight changes of a start in full, then at most two a minute, each of those standing for
 the changes it accounts for (`dpm: compute set on, contexts 1: 37 changes in 61000 ms, 36 of 45 silent`).
 Two lines of the 5 s telemetry block, the stop
@@ -888,9 +892,11 @@ and no ABI size changes, so `BC250_KMD_VERSION` stays `0x000700D8`. The count an
 log and not in the escape, because `BC250_ESCAPE_DPM` has no reserved field. `bc250kmd_cli dpm` prints a `compute:` line
 for a start that governs the clock.
 
-**Tests.** `dpm_test.c` `test_compute`: the defaults and their legality at every ceiling, the measured 58 % case with
-and without an open context, the hold at 47 % at 2000 MHz, several contexts as one state, the graphics thresholds back
-when the last context closes, `DpmComputeProfile` 0, the idle point with a context open and the exit from it, the hot
+**Tests.** `dpm_tick_test.c` `TestComputeWork` checks the two conditions on the real tick, for both policies: an open
+context without work, a game beside it, the first submission, a client with long pauses, the exact end of the window,
+and the last context that closes. It runs `WddmSubmitUmd` too, which decides what counts as work. `dpm_test.c` `test_compute`: the defaults and their legality at every ceiling, the measured 58 %
+case with and without compute work, the hold at 47 % at 2000 MHz, one state for every value but zero, the graphics
+thresholds back at the end of the work, `DpmComputeProfile` 0, the idle point during compute work and the exit from it, the hot
 cap and its steps to 800 MHz, the critical rule, a blind tick, the warm zone, the soft zone, the ceiling,
 `SetStablePowerState`, a runtime floor, every refusal (ranges, the order, invariant 1) with the three defaults kept,
 a refused threshold beside an explicit `DpmComputeProfile` 0 and beside an explicit 1, and the
@@ -1012,7 +1018,7 @@ keeps its busy gate for the same message.
 | `DpmThermalRateFromMc` | the lowest raw reading at which the rate rule acts. Absent = 80000, range 70000 to 86000 |
 | `DpmThermalHighZoneMc` | the high-clock zone (BD-281): the lead reading from which it lowers a cap above `DpmThermalHighZoneMHz`. Absent = 80000, 0 turns the zone off, else 70000 to 86000. A value that the governor refuses keeps the zone on with the default |
 | `DpmThermalHighZoneMHz` | the clock above which the high-clock zone acts. Absent = 2000, a 100 MHz grid clock from 1000 to 2300. With `DpmMaxMHz` 2000 or less the zone does not cap the default ceiling. Overclock tiers above 2000 MHz still step back toward 2000 MHz above `DpmThermalHighZoneMc` |
-| `DpmComputeProfile` | the compute threshold set (BD-127). Absent or any other value runs it, which is the default. 0 leaves the graphics thresholds in force at every tick. This switch always takes effect. A refused threshold value beside it does not hold the set on. The set is selected only while a compute context is open |
+| `DpmComputeProfile` | the compute threshold set (BD-127). Absent or any other value runs it, which is the default. 0 leaves the graphics thresholds in force at every tick. This switch always takes effect. A refused threshold value beside it does not hold the set on. The set is selected only while a compute context submits work |
 | `DpmComputeUpPermille` | the compute set's raise threshold. Absent = 400 (`BC250_DPM_COMPUTE_UP_PERMILLE`) |
 | `DpmComputeTargetPermille` | the share a compute raise aims at. Absent = 300 (`BC250_DPM_COMPUTE_TARGET_PERMILLE`) |
 | `DpmComputeDownPermille` | the compute set's lowering threshold. Absent = 200 (`BC250_DPM_COMPUTE_DOWN_PERMILLE`). The three go through the same checks as the graphics thresholds. A refused set is logged and the start keeps the three defaults. `DpmComputeProfile` is not refused with them |

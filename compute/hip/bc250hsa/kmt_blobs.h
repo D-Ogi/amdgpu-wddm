@@ -48,9 +48,9 @@
 /* bc250_umd_context_private::flags. BC250_UMD_C_COMPUTE (BD-127): the work of
  * this context is compute. gfx1013 publishes no compute ring (fact M50), so a
  * compute context asks for GFX on node 0 like a graphics one and the kernel
- * driver has no other way to tell them apart. While one is open the kernel
- * driver's clock governor uses its compute threshold set, which raises from a
- * lower busy share: a compute client waits on the CPU between dispatches, so
+ * driver has no other way to tell them apart. While one has recent work, the
+ * kernel driver's clock governor uses its compute threshold set, which raises
+ * from a lower busy share (an open context without work does not select it): a compute client waits on the CPU between dispatches, so
  * its busy share measures that split and not the headroom. This library sets
  * the flag on every context it creates. */
 #define BC250HSA_CTX_COMPUTE 0x4u

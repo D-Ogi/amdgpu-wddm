@@ -17,7 +17,12 @@
 #  -Mutation one-policy        the classic policy decides also in a start with the state-space one.
 #  -Mutation joint-unsaid      the CPU limit of the joint arm does not reach the CPU surface under the state-space policy.
 #  -Mutation joint-stays       a governor that gave up leaves the CPU limit behind.
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-tick",[ValidateSet('','paused-reads','marker-ignored','curve-held-back','down-raises','mismatch-ignored','giveup-late','giveup-confirmed','refused-pending','fan-one-tick','gave-up-governs','line-under-lock','lock-left-held','one-policy','joint-unsaid','joint-stays')][string]$Mutation='')
+#  -Mutation compute-open      an open compute context counts as compute work.
+#  -Mutation compute-forever   the last submission of a compute context counts for the rest of the start.
+#  -Mutation compute-late      a submission later than the time of the tick counts as no work.
+#  -Mutation compute-any       a submission of a graphics context counts as compute work (wddm.c).
+#  -Mutation compute-outlives  the work of the last context stays after it closed.
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-tick",[ValidateSet('','paused-reads','marker-ignored','curve-held-back','down-raises','mismatch-ignored','giveup-late','giveup-confirmed','refused-pending','fan-one-tick','gave-up-governs','line-under-lock','lock-left-held','one-policy','joint-unsaid','joint-stays','compute-open','compute-forever','compute-late','compute-any','compute-outlives')][string]$Mutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -37,7 +42,7 @@ $types+=[regex]::Match((Get-Content "$repo\driver\kmd\hwmon.h" -Raw),'(?m)^#defi
 if(-not $types[1]){throw 'hwmon.h has no BC250_HWMON_PERIOD_MS'}
 [IO.File]::WriteAllText((Join-Path $Out 'dpm-tick-types.inc'),($types -join "`n")+"`n")
 
-# DpmTick and its whole closure inside dpm.c, in the order the file has them.
+# DpmTick and its whole closure inside dpm.c, in the order the file has them, and the count of the compute contexts.
 $names=@(
  'static const char* const g_Throttle[','static const char* const g_JointReason[',
  'static BOOLEAN ThermalEqual(','static BOOLEAN ZoneEqual(','static BOOLEAN ThresholdsEqual(','static BOOLEAN TuneEqual(',
@@ -51,13 +56,15 @@ $names=@(
  'static void DpmLogCurveLine(','static BOOLEAN DpmApplyEx(','static BOOLEAN DpmApply(','static void DpmCurveApplied(',
  'static void DpmGiveUp(','static void DpmInstallCurve(','static void DpmDecideFixed(','static void DpmHoldFloor(','static void DpmRefuseStart(','static void DpmResyncLevel(','static void DpmJointPublishWant(','static void DpmJointTick(',
  'static void DpmJointEnd(','static ULONG DpmAccountBusy(','static ULONG DpmCurveWindow(','typedef struct _DPM_POWER {',
- 'static void DpmFillInput(','static void DpmSsFillInput(','static void DpmSsMirror(','static void DpmSsJoint(',
+ 'static BOOLEAN DpmComputeWorking(','static void DpmFillInput(','static void DpmSsFillInput(','static void DpmSsMirror(','static void DpmSsJoint(',
  'static ULONG DpmSsStep(','static ULONG DpmClassicStep(','static void DpmLogComputeSet(','static ULONG DpmSessionMark(',
  'static const char* DpmLoadReason(','static void DpmApplyTarget(','static void DpmGovernTick(','static void DpmVerifyClock(','static void DpmHwmonTick(',
- 'static void DpmLogBlock(','static void DpmTick(')
+ 'static void DpmLogBlock(','static void DpmTick(','void DpmComputeContextAdd(')
 $parts=@([regex]::Matches($dpm,'(?m)^#define DPM_SETTING_(MODE|PENDING|CONFIRMED|SESSION|LAST_REASON|CLOSED) .*$').Value)
 if($parts.Count -ne 6){throw "dpm.c: $($parts.Count) setting names, 6 expected"}
 $parts+=foreach($n in $names){Get-Part $dpm $n 'dpm.c'}
+# The one place that says which submissions are compute work.
+$parts+=Get-Part ((Get-Content "$repo\driver\kmd\wddm.c" -Raw).Replace("`r`n","`n")) 'static NTSTATUS WddmSubmitUmd(' 'wddm.c'
 $code=($parts -join "`n")+"`n"
 
 # Each control: the live text, how often the copy has it, and what replaces it.
@@ -76,6 +83,11 @@ $control=@{
     'one-policy'       =@('    target = S->SsOn ? DpmSsStep(Device, S, T, &in, &power) : DpmClassicStep(S, T, &in);',1,"    target = DpmClassicStep(S, T, &in);`n    if (target > BC250_DPM_OC_TOP_LEVEL) target = DpmSsStep(Device, S, T, &in, &power);")
     'joint-unsaid'     =@("    DpmJointPublishWant(Device, want, want != before ? TRUE : FALSE);`n    if (want != before)`n        GuardLog(`"dpm: ss joint",1,"    DpmJointPublishWant(Device, before, FALSE);`n    if (want != before)`n        GuardLog(`"dpm: ss joint")
     'joint-stays'      =@('        DpmJointEnd(Device, S, "the governor stopped governing");',1,'        if (S->Decision.mode != BC250_DPM_MODE_DPM) DpmJointEnd(Device, S, "the governor stopped governing");')
+    'compute-open'     =@('    In->compute_work = DpmComputeWorking(S, T->Last);',1,'    In->compute_work = (unsigned int)InterlockedCompareExchange(&S->ComputeContexts, 0, 0);')
+    'compute-forever'  =@('    return contexts > 0 && age <= 10000ll * BC250_DPM_COMPUTE_WORK_MS;',1,'    return contexts > 0 && age <= (LONG64)Now - 1;')
+    'compute-late'     =@('    return contexts > 0 && age <= 10000ll * BC250_DPM_COMPUTE_WORK_MS;',1,'    return contexts > 0 && (ULONGLONG)age <= 10000ull * BC250_DPM_COMPUTE_WORK_MS;')
+    'compute-any'      =@('    if (Context->ComputeContext) DpmComputeWork(&Device->Dpm);',1,'    DpmComputeWork(&Device->Dpm);')
+    'compute-outlives' =@('    if (now <= 0) InterlockedExchange64(&s->ComputeWorkAt, 0);',1,'')
     'fan-one-tick'     =@('    load.BusyPermille = T->FanBusyMs != 0 ? (ULONG)(T->FanBusyWeighted / T->FanBusyMs) : T->Permille;',1,'    load.BusyPermille = T->Permille;')
 }
 if($Mutation){

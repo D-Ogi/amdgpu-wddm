@@ -195,9 +195,9 @@ struct bc250_umd_alloc_private {
                                                   * publishes no compute ring (fact M50), so every compute
                                                   * context asks for AMDGPU_HW_IP_GFX on node 0 and the kernel
                                                   * driver cannot tell the two apart by node or IP type.
-                                                  * The kernel driver counts the live contexts that carry this
-                                                  * flag and, while the count is above zero, the DPM governor
-                                                  * uses its compute threshold set (docs/design/dpm.md, BD-127):
+                                                  * While a context with this flag has recent work, the DPM
+                                                  * governor uses its compute threshold set
+                                                  * (docs/design/dpm.md). An open context without work does not:
                                                   * compute fills the GPU in bursts between CPU work, so a
                                                   * graphics busy share never reaches the raise threshold while
                                                   * the clock is still the limit. It is a statement of intent

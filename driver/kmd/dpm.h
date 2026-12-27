@@ -96,8 +96,11 @@ typedef struct _BC250_DPM_STATE {
     // BD-127: live contexts of this adapter whose BC2C blob carried BC250_UMD_C_COMPUTE. wddm.c raises it in
     // DxgkDdiCreateContext after the blob is accepted and lowers it in DxgkDdiDestroyContext, interlocked and
     // at any IRQL; dxgkrnl destroys the contexts of a dying process, so no process tracking is needed. The
-    // governor thread reads it once per tick and selects the compute threshold set while it is above zero.
+    // governor thread reads it once per tick. Above zero, and with recent work, it selects the compute threshold set.
     volatile LONG ComputeContexts;
+    // The interrupt time of the last submission of such a context, 0 before the first one (DpmComputeWork). An open
+    // context is not work: a process that only keeps one open must not change the clock policy of a game beside it.
+    volatile LONG64 ComputeWorkAt;
     // Fed by gfx.c at submit and at fence arrival, interlocked only (DpmBusyBegin/DpmBusyEnd). Both in
     // KeQueryInterruptTime units. BusySince is 0 while the ring is idle.
     volatile LONG64 BusySince;
@@ -148,6 +151,11 @@ typedef struct _BC250_DPM_STATE {
 FORCEINLINE void DpmBusyBegin(_Inout_ BC250_DPM_STATE* S)
 {
     (void)InterlockedCompareExchange64(&S->BusySince, (LONG64)KeQueryInterruptTime(), 0);
+}
+// A submission of a compute context (wddm.c, before the job goes to a ring). Any IRQL.
+FORCEINLINE void DpmComputeWork(_Inout_ BC250_DPM_STATE* S)
+{
+    InterlockedExchange64(&S->ComputeWorkAt, (LONG64)KeQueryInterruptTime());
 }
 // Fence arrival (gfx.c GfxFenceArrivedAccess, after its CAS cleared the last outstanding sequence).
 // A race with a new submit costs at most one tick of accuracy: the governor's sampler heals both ways.

@@ -1344,6 +1344,11 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dpm-tick-one-policy';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','one-policy');Fails=$true}
   @{n='dpm-tick-joint-unsaid';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','joint-unsaid');Fails=$true}
   @{n='dpm-tick-joint-stays';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','joint-stays');Fails=$true}
+  @{n='dpm-tick-compute-open';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','compute-open');Fails=$true}
+  @{n='dpm-tick-compute-forever';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','compute-forever');Fails=$true}
+  @{n='dpm-tick-compute-late';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','compute-late');Fails=$true}
+  @{n='dpm-tick-compute-any';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','compute-any');Fails=$true}
+  @{n='dpm-tick-compute-outlives';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','compute-outlives');Fails=$true}
 @{n='start-health-no-output-releases-requests';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-NoOutputReleasesRequests');Fails=$true}
   @{n='gfx-pipeline';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly')}
   @{n='vmid-pool';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace)}

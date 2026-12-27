@@ -349,7 +349,7 @@ static void test_layer3_coupled_allocator_idle_compute(void)
 	in.busy_permille = 550u;
 	in.tctl_mc = 60000;
 	in.tgfx_mc = 60000;
-	in.compute_contexts = 1u;
+	in.compute_work = 1u;
 	for (i = 0; i < 80u; i++) {
 		bc250_dpm_ss_step(&s, &in, &out);
 		bc250_dpm_ss_set_level(&s, out.target_gpu_level);
@@ -458,7 +458,7 @@ static void test_fuzz_100k_invariants(void)
 		in.dt_ms = (r3 >> 8) % 1200u;
 		in.ring_busy = (r3 >> 20) & 1;
 		in.sdma_permille = (r3 >> 21) % 1001u;
-		in.compute_contexts = (r3 >> 28) & 3u;
+		in.compute_work = (r3 >> 28) & 3u;
 
 		bc250_dpm_ss_step(&s, &in, &out);
 		bc250_dpm_ss_set_level(&s, out.target_gpu_level);
@@ -967,7 +967,7 @@ static unsigned int replay(unsigned int setting, unsigned int *throttles, unsign
 			if (replay_next(&seed, 10u) == 0u) in.cpu_base_mhz = BC250_JOINT_MIN_MHZ;
 			in.power_valid = replay_next(&seed, 8u) != 0u;
 			in.tgfx_valid = replay_next(&seed, 8u) != 0u;
-			in.compute_contexts = replay_next(&seed, 2u);
+			in.compute_work = replay_next(&seed, 2u);
 			in.ring_busy = load_goal > 30 || replay_next(&seed, 4u) == 0u;
 			in.sdma_permille = replay_next(&seed, 4u) == 0u ? replay_next(&seed, 11u) * 20u : 0u;
 			if (setting == REPLAY_MIXED) {

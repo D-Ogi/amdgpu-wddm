@@ -665,7 +665,7 @@ typedef struct _BC250_ESCAPE_CU_MODE {
 // 65536 (BD-127), in every ABI: no field moves, so BC250_KMD_VERSION stays and no tool has to change its size.
 // The count of open compute contexts and the set's three thresholds are in the driver log's telemetry block, not in
 // the escape: BC250_ESCAPE_DPM has no reserved field and RUN_DPM's three sizes may not change.
-#define BC250_DPM_FLAG_COMPUTE 65536u        // the compute threshold set governs this tick (a compute context is open)
+#define BC250_DPM_FLAG_COMPUTE 65536u        // the compute threshold set governs this tick (a compute context has work)
 #define BC250_DPM_FLAG_POWER_CAP 131072u     // opt-in software socket-power ceiling is actively clamping the GPU clock
 typedef struct _BC250_ESCAPE_DPM {
     unsigned long Magic, Command, Status, Version;

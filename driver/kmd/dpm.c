@@ -60,11 +60,12 @@
 //                   Both BD-281 rules need the soft zone: DpmThermalZone 0 turns them off too. A refused value keeps
 //                   its rule on with the default, because these are safety rules.
 //   DpmComputeProfile  the compute threshold set (BD-127): absent or 1 runs it, which is the default, and 0 leaves the
-//                   graphics thresholds in force at every tick. While the GPU has at least one open compute context
-//                   (a BC2C blob with BC250_UMD_C_COMPUTE, counted in wddm.c) the governor's three load thresholds
-//                   are the compute set's. A compute client waits on the CPU between dispatches, so its busy share
-//                   measures that split and not the headroom: the measured LLM run held 57.9 % at 1000 MHz, never
-//                   reached the 900 permille raise threshold, and ran 31 % faster at 2000 MHz.
+//                   graphics thresholds in force at every tick. While a compute context (a BC2C blob with
+//                   BC250_UMD_C_COMPUTE, counted in wddm.c) submits work, and for BC250_DPM_COMPUTE_WORK_MS after its
+//                   last submission, the governor's three load thresholds are the compute set's. A compute client
+//                   waits on the CPU between dispatches, so its busy share measures that split and not the headroom:
+//                   the measured LLM run held 57.9 % at 1000 MHz, never reached the 900 permille raise threshold, and
+//                   ran 31 % faster at 2000 MHz.
 //   DpmComputeUpPermille, DpmComputeTargetPermille, DpmComputeDownPermille  the set's three thresholds. Absent =
 //                   400 / 300 / 200 (BC250_DPM_COMPUTE_*_PERMILLE). They go through the same checks as the graphics
 //                   thresholds (bc250_dpm_compute_check: ranges, the order, both invariants over the clock table);
@@ -1212,6 +1213,18 @@ typedef struct _DPM_POWER {
     BOOLEAN Fresh;                          // the table is young enough to decide with
 } DPM_POWER;
 
+// Compute work at this tick: a compute context is open, and the last submission of one is at most
+// BC250_DPM_COMPUTE_WORK_MS old. That time is read after the time of the tick, so it can be the later one: the
+// difference is signed, and new work is below the limit. Without any submission the time is 0, which is too old for
+// every client, because none runs in the first second after the boot.
+static BOOLEAN DpmComputeWorking(BC250_DPM_STATE* S, ULONGLONG Now)
+{
+    const LONG contexts = InterlockedCompareExchange(&S->ComputeContexts, 0, 0);
+    const LONG64 age = (LONG64)Now - InterlockedCompareExchange64(&S->ComputeWorkAt, 0, 0);
+
+    return contexts > 0 && age <= 10000ll * BC250_DPM_COMPUTE_WORK_MS;
+}
+
 // The governor's input for this tick. The busy shares and the temperature come from the steps above; the ring,
 // the paging node and the compute contexts say what the idle policy and the threshold set may do.
 // In->curve_serial is the caller's: DpmGovernTick knows the curve that this tick governs with.
@@ -1237,10 +1250,10 @@ static void DpmFillInput(BC250_DEVICE* Device, BC250_DPM_STATE* S, const DPM_TIC
     // share, so an eviction or an upload with the GFX ring empty neither enters the state nor runs at the
     // idle point; the load governor keeps the GFX-only share in In->busy_permille.
     In->sdma_permille = T->SdmaPermille;
-    // BD-127: the live compute contexts of this adapter. Above zero the policy governs with the compute
+    // BD-127: whether a compute context of this adapter has work. If one has, the policy governs with the compute
     // threshold set, because a compute client's busy share measures its wait on the CPU and not the
-    // headroom. One interlocked read; wddm.c keeps the count.
-    In->compute_contexts = (unsigned int)InterlockedCompareExchange(&S->ComputeContexts, 0, 0);
+    // headroom. wddm.c keeps the count and marks the time of each submission.
+    In->compute_work = DpmComputeWorking(S, T->Last);
     RtlZeroMemory(Power, sizeof(*Power));
     Power->Fresh = SmuMetricsFillEx(Device, &Power->Metrics, &Power->CpuC0Permille, &Power->CpuC0Valid);
     In->power_valid = Power->Fresh ? 1 : 0;
@@ -1275,7 +1288,7 @@ static void DpmSsFillInput(BC250_DEVICE* Device, const BC250_DPM_STATE* S, const
     SsIn->dt_ms = In->dt_ms;
     SsIn->ring_busy = In->ring_busy;
     SsIn->sdma_permille = In->sdma_permille;
-    SsIn->compute_contexts = In->compute_contexts;
+    SsIn->compute_work = In->compute_work;
     SsIn->curve_serial = In->curve_serial;
 }
 
@@ -1475,7 +1488,7 @@ static void DpmGovernTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T,
     S->Gov.stable = InterlockedCompareExchange(&S->Stable, 0, 0) != 0;
     DpmTakeTune(S);
     target = S->SsOn ? DpmSsStep(Device, S, T, &in, &power) : DpmClassicStep(S, T, &in);
-    DpmLogComputeSet(S, T, (ULONG)in.compute_contexts);
+    DpmLogComputeSet(S, T, (ULONG)InterlockedCompareExchange(&S->ComputeContexts, 0, 0));
     // The joint power arm reads this tick's governor and decides the CPU limit; it never changes target.
     // BD-228: a release or a step up of its CPU cap ends the recall, because the CPU may now take more of the
     // package power than it had while the GPU held the recalled level. A raise this tick's step already chose
@@ -1747,6 +1760,7 @@ static void DpmConfigureCompute(BC250_DPM_STATE* S, BOOLEAN Dpm)
 
     bc250_dpm_compute_default(&compute);
     InterlockedExchange(&S->ComputeContexts, 0);     // a new start counts the contexts of this start alone
+    InterlockedExchange64(&S->ComputeWorkAt, 0);
     onPresent = QueryPresent(DPM_SETTING_COMPUTE, &on);
     upPresent = QueryPresent(DPM_SETTING_COMPUTE_UP, &up);
     targetPresent = QueryPresent(DPM_SETTING_COMPUTE_TARGET, &target);
@@ -1767,8 +1781,8 @@ static void DpmConfigureCompute(BC250_DPM_STATE* S, BOOLEAN Dpm)
              (ULONG)S->Gov.compute.up_permille, (ULONG)S->Gov.compute.target_permille,
              (ULONG)S->Gov.compute.down_permille,
              error == BC250_DPM_TUNE_OK ? "" : " (the refused values were not taken)");
-    GuardLog("dpm: compute set: in force while a compute context is open%s",
-             Dpm ? "" : " (this start does not govern the clock)");
+    GuardLog("dpm: compute set: in force for %lu ms after a submission of a compute context%s",
+             (ULONG)BC250_DPM_COMPUTE_WORK_MS, Dpm ? "" : " (this start does not govern the clock)");
 }
 
 // The soft thermal zone's one switch (0.7.213, BD-087). DpmThermalZone 0 runs the 0.7.212 thermal rules for this whole
@@ -2477,8 +2491,9 @@ void DpmSetStable(BC250_DEVICE* Device, BOOLEAN Enabled)
 // BD-127: one more, or one fewer, live compute context (wddm.c, after the BC2C blob was accepted and in
 // DxgkDdiDestroyContext). Interlocked and nothing else: any IRQL, no lock, no registry, no SMU message. The
 // governor thread reads the count at its next tick and the policy selects the compute threshold set while it
-// is above zero. A count that would go under zero is clamped and logged: it means a context was counted out
-// twice, which is a driver bug and not a reason to turn a clock policy on for the rest of the boot.
+// is above zero and one of the contexts has recent work. A count that would go under zero is clamped and logged: it
+// means a context was counted out twice, which is a driver bug and not a reason to turn a clock policy on for the
+// rest of the boot.
 void DpmComputeContextAdd(BC250_DEVICE* Device, LONG Delta)
 {
     BC250_DPM_STATE* s;
@@ -2491,6 +2506,8 @@ void DpmComputeContextAdd(BC250_DEVICE* Device, LONG Delta)
         InterlockedExchange(&s->ComputeContexts, 0);
         GuardLog("dpm: compute context count went under zero (delta %ld): clamped to 0", Delta);
     }
+    // The work of the last context goes with it: the next context to open has none yet.
+    if (now <= 0) InterlockedExchange64(&s->ComputeWorkAt, 0);
 }
 
 // Clears this start's pending mark. PASSIVE_LEVEL. Pending goes first, Confirmed second: a crash in

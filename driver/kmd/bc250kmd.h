@@ -734,7 +734,7 @@ void DpmSetStable(BC250_DEVICE* Device, BOOLEAN Enabled);
 // BD-127: one more, or one fewer, live compute context of this adapter (a BC2C blob with
 // BC250_UMD_C_COMPUTE; wddm.c CreateContext and DestroyContext). Interlocked, any IRQL, no lock: the
 // governor thread reads the count at its next tick and selects the compute threshold set while it is above
-// zero. Delta is +1 or -1 and the count never goes under zero.
+// zero and one of the contexts has recent work (DpmComputeWork). Delta is +1 or -1 and the count never goes under zero.
 void DpmComputeContextAdd(BC250_DEVICE* Device, LONG Delta);
 NTSTATUS DpmConfirm(BC250_DEVICE* Device, _In_z_ const char* Why);
 // BD-343: the curve half of a confirmation by the rule without output; clears only a curve a display start confirmed.
