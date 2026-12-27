@@ -2611,8 +2611,8 @@ static int bc250_gfx_emit_vm_flush_ring(struct amdgpu_ring *ring, u32 vmid, u64 
 		return BC250_EINVAL;    /* the hub's init() has not run, so its offsets are 0 */
 
 	/* The four register offsets are the hub fields gfxhub_v2_0_init() computed with
-	 * SOC15_REG_OFFSET over AMD's headers, the same ones bc250_gmc_set_vmid_pd(),
-	 * bc250_gmc_get_vmid_pd() and bc250_sdma_emit_vm_flush() use. Nothing here knows an address.
+	 * SOC15_REG_OFFSET over AMD's headers, the same ones bc250_gmc_set_vmid_pd()
+	 * and bc250_sdma_emit_vm_flush() use. Nothing here knows an address.
 	 * The arithmetic is in u64 so that an overflow becomes a refusal and not a wrapped offset. */
 	lo = (u64)hub->ctx0_ptb_addr_lo32 + (u64)hub->ctx_addr_distance * vmid;
 	hi = (u64)hub->ctx0_ptb_addr_hi32 + (u64)hub->ctx_addr_distance * vmid;

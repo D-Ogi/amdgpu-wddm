@@ -23,6 +23,14 @@ if($IgnoreComputeRing){
     $pool=$pool.Replace($live,'           (((ObservedCompute & 0u) == 0u) || Table->LiveSeqCompute[Vmid] == 0 ||')
 }
 [IO.File]::WriteAllText((Join-Path $Out 'vmid_pool.h'),$pool)
+# The model below gets its pool as an argument. The driver must give the constant: a set that a start makes smaller
+# from what it finds in the registers loses VMIDs with each restart of the device.
+$gfx=Get-Content "$repo\driver\kmd\gfx.c" -Raw
+$callers=[regex]::Matches($gfx,'\bBc250Vmid(Admit|FlushMask)\(\s*&\w+->Vmid,\s*([^,]+),')
+if($callers.Count -ne 3 -or @($callers | Where-Object {$_.Groups[2].Value -cne 'BC250_VMID_CANDIDATES'}).Count){
+    Write-Host 'FAIL gfx.c: the VMID pool is not the constant BC250_VMID_CANDIDATES in its three callers'
+    exit 1
+}
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
 $sdk=Join-Path $Root 'toolchain\nuget\microsoft.windows.sdk.cpp\c';$libs=Join-Path $Root 'toolchain\nuget\microsoft.windows.sdk.cpp.x64\c'

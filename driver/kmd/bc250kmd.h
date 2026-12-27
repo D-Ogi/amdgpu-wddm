@@ -1636,8 +1636,6 @@ void GfxPagingLogCounts(_In_ const BC250_DEVICE* Device, _Out_ ULONG* Submits, _
 // the pool's state for the wddm summary. Both <= DISPATCH_LEVEL.
 typedef struct _BC250_GFX_VMID_COUNTERS {
     BOOLEAN Gate;               // EnableVmidPool
-    USHORT Members;             // the pool, a VMID bit mask
-    USHORT Excluded;            // found programmed at bring-up
     ULONG Claims, Reuses, Busy, RuleRefusals, Flushes, FlushVmids;
     BOOLEAN RingFlushGate;      // EnableRingVmFlush, absent = on, 0 = off (the ring VM flush, bc250_gfx.h)
     ULONG RingFlushes;          // jobs whose root write and invalidation were packets, not MMIO
