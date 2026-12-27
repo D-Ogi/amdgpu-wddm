@@ -1587,31 +1587,26 @@ Check ((Get-WinIds $wRpOld.findings) -join ',' -eq 'windows.below-supported,wind
 # Negative control: 26300 is a build a tester had (BD-125), not an Insider build, and no line is added for it.
 $w26300 = Get-WindowsSupportFindings -Build 26300 -Caption 'Microsoft Windows 11 Pro'
 Check ((Get-WinIds $w26300.findings) -join ',' -eq 'windows.ok') "build 26300 adds no line ($((Get-WinIds $w26300.findings) -join ','))"
-# The LTSC editions: not tested, and that is all.
-foreach ($ed in 'EnterpriseS', 'IoTEnterpriseS') {
-    $w = Get-WindowsSupportFindings -Build 26100 -Caption 'Microsoft Windows 11 Enterprise LTSC' -EditionId $ed
-    Check ((Get-WinIds $w.findings) -join ',' -eq 'windows.ok,windows.ltsc') "$ed adds one line ($((Get-WinIds $w.findings) -join ','))"
-    Check ((Get-WinSeverity $w.findings 'windows.ltsc') -eq 'warn') "$ed refuses nothing"
-    Check ([string](@($w.findings | Where-Object { $_.id -eq 'windows.ltsc' })[0].detail) -match $ed) "the $ed line names the edition"
+# An edition adds no line of its own: the build decides, and the one line that is there names the edition.
+foreach ($caption in 'Microsoft Windows 11 Enterprise LTSC', 'Microsoft Windows 11 IoT Enterprise LTSC', 'Microsoft Windows 11 Pro') {
+    $w = Get-WindowsSupportFindings -Build 26100 -Caption $caption
+    Check ((Get-WinIds $w.findings) -join ',' -eq 'windows.ok') "$caption adds no line ($((Get-WinIds $w.findings) -join ','))"
+    Check ([string]$w.findings[0].detail -match [regex]::Escape($caption)) "the line names $caption"
 }
-# Negative controls: the ordinary editions add no line of their own.
-foreach ($ed in 'Professional', 'Enterprise', 'Core', 'IoTEnterprise') {
-    $w = Get-WindowsSupportFindings -Build 26100 -Caption 'Microsoft Windows 11' -EditionId $ed
-    Check ((Get-WinIds $w.findings) -join ',' -eq 'windows.ok') "edition $ed adds no line ($((Get-WinIds $w.findings) -join ','))"
-}
+Check ($installText -notmatch 'windows\.ltsc') 'the preflight has no line for an edition'
 # A refused Windows gets the refusal alone: nothing is going to be installed there.
-$wOld = Get-WindowsSupportFindings -Build 19045 -Caption 'Microsoft Windows 10 Enterprise LTSC' -EditionId 'EnterpriseS' -SelfHostBranch 'Beta'
+$wOld = Get-WindowsSupportFindings -Build 19045 -Caption 'Microsoft Windows 10 Enterprise LTSC' -SelfHostBranch 'Beta'
 Check ((Get-WinIds $wOld.findings) -join ',' -eq 'windows.too-old') "an old Windows is refused once ($((Get-WinIds $wOld.findings) -join ','))"
 # Both lines at once, on one PC: the Install button is not held back by either.
-$wBoth = Get-WindowsSupportFindings -Build 22621 -Caption 'Microsoft Windows 11 Enterprise LTSC' -EditionId 'EnterpriseS' -SelfHostBranch 'Beta'
-Check ((Get-WinIds $wBoth.findings) -join ',' -eq 'windows.below-supported,windows.insider,windows.ltsc') "three lines together ($((Get-WinIds $wBoth.findings) -join ','))"
-Check (@(@($wBoth.findings) | Where-Object { $_.severity -eq 'fail' }).Count -eq 0) 'none of the three lines refuses the install'
+$wBoth = Get-WindowsSupportFindings -Build 22621 -Caption 'Microsoft Windows 11 Enterprise LTSC' -SelfHostBranch 'Beta'
+Check ((Get-WinIds $wBoth.findings) -join ',' -eq 'windows.below-supported,windows.insider') "both lines together ($((Get-WinIds $wBoth.findings) -join ','))"
+Check (@(@($wBoth.findings) | Where-Object { $_.severity -eq 'fail' }).Count -eq 0) 'neither of the two lines refuses the install'
 # The running PC reads the same way (this PC is a supported or a newer Windows).
 $wHere = Get-WindowsSupportState
 Check ($wHere -and $wHere.build -gt 0) "the running PC reads its own standing: $($wHere.standing), build $($wHere.build)"
 Check (@(@($wHere.findings) | Where-Object { $_.severity -eq 'fail' }).Count -eq 0) 'this PC is not refused by the policy'
-# install.ps1's side: the ids, and no refusal for the three information lines.
-foreach ($id in 'windows.below-supported', 'windows.insider', 'windows.ltsc') {
+# install.ps1's side: the ids, and no refusal for the two information lines.
+foreach ($id in 'windows.below-supported', 'windows.insider') {
     Check ($installText -match "Add-Check '[^']+' 'warn' \`$f\.detail '$([regex]::Escape($id))'") "the preflight states $id as a line that needs attention"
     Check ($installText -notmatch "'fail'[^\r\n]*'$([regex]::Escape($id))'") "the preflight does not refuse $id"
 }

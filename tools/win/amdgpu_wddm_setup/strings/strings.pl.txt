@@ -77,7 +77,6 @@ check.windows.not-x64|rev|1c9550cb|Ten system Windows nie jest 64-bitowy. Sterow
 check.windows.too-old|rev|b44ce700|Ta wersja systemu Windows jest za stara. Sterownik wymaga systemu Windows 11.
 check.windows.below-supported|rev|71688b75|Ta wersja systemu Windows jest starsza niż te, na których sterownik jest testowany: Windows 11 23H2, 24H2 i 25H2. Zaktualizuj system Windows. Instalacja jest kontynuowana.
 check.windows.insider|rev|2b892990|Ta wersja Insider systemu Windows nie jest obsługiwana. Sterownik jest testowany na Windows 11 23H2, 24H2 i 25H2. Instalacja jest kontynuowana.
-check.windows.ltsc|rev|346c19f0|Ta edycja systemu Windows (LTSC) nie jest testowana z tym sterownikiem. Instalacja jest kontynuowana.
 check.gpu.ok|rev|f61b25ac|Znaleziono układ graficzny ASRock BC-250.
 check.gpu.missing|rev|7ac6bcb8|Nie znaleziono układu graficznego ASRock BC-250. Ten sterownik działa tylko na BC-250.
 check.gpu.several|rev|57bff6a6|Znaleziono więcej niż jeden układ graficzny BC-250. Obsługiwany jest tylko jeden.

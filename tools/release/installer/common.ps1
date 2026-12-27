@@ -2353,8 +2353,8 @@ function Get-VulkanLoaderVerdict {
 
 # ---- which Windows this driver is made for ---------------------------------------------------------------------
 # The support policy is n-2, without Canary builds. Supported are Windows 11 23H2 (22631), 24H2 (26100), 25H2 (26200) and the general builds
-# after them. A Windows 11 older than 22631 is a line that says so and advises an update, never a refusal. An Insider build and an LTSC edition are lines of the same kind. The one
-# refusal is Windows 10 and older (below build 22000), and 32-bit Windows.
+# after them. A Windows 11 older than 22631 is a line that says so and advises an update, never a refusal. An Insider build is a line of the same kind. An LTSC
+# edition gets no line: it changes the servicing and the inbox apps, which this driver does not use, and its build is one of the builds above. The one refusal is Windows 10 and older (below build 22000), and 32-bit Windows.
 $script:WindowsSupportedBuilds = @(22631, 26100, 26200)       # 23H2, 24H2, 25H2
 $script:WindowsSupportedNames = '23H2, 24H2, 25H2'
 $script:WindowsMinimumBuild = 22000                            # below this: Windows 10 or older, refused
@@ -2364,7 +2364,6 @@ $script:WindowsInsiderBuild = 27000                            # at or above: a 
 # driver is tested on, so it gets no Insider line: only a build outside $script:WindowsSupportedBuilds does.
 $script:WindowsSelfHostKey = 'HKLM:\SOFTWARE\Microsoft\WindowsSelfHost\Applicability'
 $script:WindowsCurrentVersionKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-$script:WindowsLtscEditions = @('EnterpriseS', 'IoTEnterpriseS')
 
 # Pure: what this engine says about a Windows. The readings come from Get-WindowsSupportState on a real PC and
 # from the tests on every other. Returns { x64, build, standing, findings }, where findings is the list the
@@ -2372,7 +2371,7 @@ $script:WindowsLtscEditions = @('EnterpriseS', 'IoTEnterpriseS')
 #   standing: 'not-x64' | 'too-old' | 'below-supported' | 'supported'
 function Get-WindowsSupportFindings {
     param([Parameter(Mandatory)][int]$Build, [string]$Caption = 'Windows', [bool]$Is64Bit = $true,
-          [string]$EditionId = '', [string]$SelfHostBranch = '', [string]$DisplayVersion = '')
+          [string]$SelfHostBranch = '', [string]$DisplayVersion = '')
     $what = "$Caption build $Build"
     if ($DisplayVersion) { $what = "$Caption $DisplayVersion (build $Build)" }
     $findings = @()
@@ -2391,8 +2390,8 @@ function Get-WindowsSupportFindings {
     } else {
         $findings += [pscustomobject]@{ id = 'windows.ok'; severity = 'ok'; detail = $what }
     }
-    # Beyond the version itself: the channel and the edition. Both are information, whatever the version said, and
-    # neither is asked of the user. A refused Windows gets no second line: nothing is going to be installed there.
+    # Beyond the version itself: the channel. It is information, whatever the version said, and the user is asked
+    # nothing. A refused Windows gets no second line: nothing is going to be installed there.
     if ($standing -ne 'not-x64' -and $standing -ne 'too-old') {
         # The channel alone is not the whole signal: a PC enrolled in the Insider programme (Release Preview above
         # all) can still run one of the supported general builds, and that build is what this driver is tested on.
@@ -2404,16 +2403,12 @@ function Get-WindowsSupportFindings {
             $findings += [pscustomobject]@{ id = 'windows.insider'; severity = 'warn'
                 detail = "${which}: an Insider build of Windows is not supported (Windows 11 $($script:WindowsSupportedNames)). The installation continues." }
         }
-        if (@($script:WindowsLtscEditions) -contains $EditionId) {
-            $findings += [pscustomobject]@{ id = 'windows.ltsc'; severity = 'warn'
-                detail = "edition ${EditionId}: this driver is not tested on the LTSC editions of Windows. The installation continues." }
-        }
     }
     return [pscustomobject]@{ x64 = $Is64Bit; build = $Build; standing = $standing; findings = $findings }
 }
 
-# The same for the running PC. The channel comes from the key Windows Update writes for an Insider PC, the edition
-# from CurrentVersion. A value that is not there reads as empty, which is the ordinary case.
+# The same for the running PC. The channel comes from the key Windows Update writes for an Insider PC, the version
+# name from CurrentVersion. A value that is not there reads as empty, which is the ordinary case.
 function Get-WindowsSupportState {
     param($Os)
     if (-not $Os) { $Os = Get-CimInstance Win32_OperatingSystem }
@@ -2423,7 +2418,7 @@ function Get-WindowsSupportState {
     if ($sh) { foreach ($n in 'BranchName', 'Ring', 'ContentType') { if (-not $branch -and $sh.$n) { $branch = [string]$sh.$n } } }
     return Get-WindowsSupportFindings -Build ([int]$Os.BuildNumber) -Caption ([string]$Os.Caption) `
         -Is64Bit ([bool][Environment]::Is64BitOperatingSystem) `
-        -EditionId $(if ($cv) { [string]$cv.EditionID } else { '' }) -SelfHostBranch $branch `
+        -SelfHostBranch $branch `
         -DisplayVersion $(if ($cv -and $cv.DisplayVersion) { [string]$cv.DisplayVersion } else { '' })
 }
 # The UserModeDriverName slots of the GPU's software key: D3D9, D3D10, D3D11, D3D12. The D3D9 slot holds '<>', the

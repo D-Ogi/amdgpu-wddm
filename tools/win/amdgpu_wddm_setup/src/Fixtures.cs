@@ -51,8 +51,8 @@ namespace AmdgpuWddmSetup
                 ",\"mutated\":" + (mutated ? "true" : "false") + ",\"nothing_changed\":" + (mutated ? "false" : "true") + ",\"message_id\":\"" + message + "\"" + extra + "}";
         }
 
-        // windowsChecks: the lines the Windows support policy can add. "ok" is the ordinary PC. "not-tested" is a Windows 11 older than 22631, an Insider
-        // build and an LTSC edition at once, so one screen covers all three information lines.
+        // windowsChecks: the lines the Windows support policy can add. "ok" is the ordinary PC. "not-tested" is a Windows 11 older than 22631 and
+        // an Insider build at once, so one screen covers both information lines.
         // sac: the Smart App Control line (install.ps1): "off" is the ordinary PC; "on" and "evaluation" are
         // information, and the plan screen states that the install turns it off; "unknown" adds the note and its help
         // card to the plan screen.
@@ -71,7 +71,6 @@ namespace AmdgpuWddmSetup
             {
                 list.Add(Check("windows.below-supported", "warn"));
                 list.Add(Check("windows.insider", "warn"));
-                list.Add(Check("windows.ltsc", "warn"));
             }
             list.AddRange(new[]
             {
@@ -169,8 +168,8 @@ namespace AmdgpuWddmSetup
                 new Fixture { Name = "plan-install", RunKind = "plan", Screen = Screen.Plan, PlanEvents = planInstall, PlanResult = planned },
                 new Fixture { Name = "plan-upgrade", RunKind = "plan", Screen = Screen.Plan, PlanEvents = planUpgrade, PlanResult = planned },
                 new Fixture { Name = "plan-already", RunKind = "plan", Screen = Screen.Plan, PlanEvents = PlanEvents("already", Version, "", "download", false), PlanResult = planned },
-                // A Windows the driver is not tested on: older than 23H2, an Insider build and an LTSC edition. The
-                // three lines are information and the Install button stays on.
+                // A Windows the driver is not tested on: older than 23H2 and an Insider build. Both lines
+                // are information and the Install button stays on.
                 new Fixture { Name = "plan-windows-not-tested", RunKind = "plan", Screen = Screen.Plan,
                     PlanEvents = PlanEvents("install", null, "", "download", false, "not-tested"), PlanResult = planned },
                 // Smart App Control on: the plan states that the install turns it off, with no question and no

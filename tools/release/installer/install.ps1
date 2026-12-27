@@ -244,7 +244,6 @@ function Invoke-Preflight {
             'windows.too-old' { Add-Check 'Windows' 'fail' $f.detail 'windows.too-old' }
             'windows.below-supported' { Add-Check 'Windows' 'warn' $f.detail 'windows.below-supported' }
             'windows.insider' { Add-Check 'Windows channel' 'warn' $f.detail 'windows.insider' }
-            'windows.ltsc' { Add-Check 'Windows edition' 'warn' $f.detail 'windows.ltsc' }
             # An id this list does not know keeps its own severity: a finding that refuses the install must never
             # read as a passed check because the list above was not extended with it.
             default {

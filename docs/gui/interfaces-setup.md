@@ -68,9 +68,10 @@ the driver installation completes. A dry run prints the step and runs nothing.
 Insider build adds `windows.insider`. The channel comes from
 `HKLM\SOFTWARE\Microsoft\WindowsSelfHost\Applicability`. A PC in the Insider programme gets that line on a build
 outside the three tested ones. Any build at or above 27000 gets it as well. A PC enrolled on one of the three
-tested builds, as Release Preview can be, runs the version this driver is tested on and reads no such line. An LTSC edition, by `EditionID` `EnterpriseS` or `IoTEnterpriseS`, adds
-`windows.ltsc`. All three are `warn`: information on the plan screen, no question and no checkbox. A refused
-Windows gets its refusal alone.
+tested builds, as Release Preview can be, runs the version this driver is tested on and reads no such line. Both lines are `warn`: information on the plan
+screen, no question and no checkbox. A refused Windows gets its refusal alone. An LTSC edition gets no line of its
+own. It changes the servicing and the inbox apps of Windows, and this driver uses neither. The line `windows.ok`
+names the edition. The release tests run on other editions of the same builds.
 
 **Smart App Control.** While Smart App Control is on, Windows blocks the test-signed setup exe before its window
 opens, about 30 to 60 seconds after the start, with only "Okay" and "Get apps from the Store". Windows also refuses

@@ -76,7 +76,6 @@ check.windows.not-x64|mt|1c9550cb|Este Windows no es de 64 bits. El controlador 
 check.windows.too-old|mt|b44ce700|Esta versión de Windows es demasiado antigua. El controlador necesita Windows 11.
 check.windows.below-supported|mt|71688b75|Esta versión de Windows es anterior a las versiones con las que se prueba el controlador: Windows 11 23H2, 24H2 y 25H2. Actualice Windows. La instalación continúa.
 check.windows.insider|mt|2b892990|Esta es una versión Insider de Windows, que no es compatible. El controlador se prueba en Windows 11 23H2, 24H2 y 25H2. La instalación continúa.
-check.windows.ltsc|mt|346c19f0|Esta edición de Windows (LTSC) no se probó con este controlador. La instalación continúa.
 check.gpu.ok|mt|f61b25ac|Se encontró el chip gráfico de la ASRock BC-250.
 check.gpu.missing|mt|7ac6bcb8|No se encontró ningún chip gráfico de ASRock BC-250. Este controlador funciona solo en la BC-250.
 check.gpu.several|mt|57bff6a6|Se encontró más de un chip gráfico BC-250. Solo se admite uno.
