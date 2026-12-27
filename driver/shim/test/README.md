@@ -102,8 +102,17 @@ bring them into the same host program:
 | `-VirtualPteRoute` | `driver/kmd/test/generate_virtual_pte_route_test.py` | `GfxPagingBuildVirtualPtes()` and the native page-table copy route of `wddm.c` |
 
 Each generator reads the functions and the types out of the tree and splices them between a prefix of
-WDK models and host mocks and a suffix of cases, so the suite runs the production text, not a copy of
-it. The eight mutation switches of `-KmdRouting` (`-OmitLogicalCommit`, `-OmitApertureCommit`,
+WDK models and host mocks and a suffix of cases, so the suite compiles the production text, not a copy
+of it. One function is the exception: `-KmdRouting` takes the retained view of the page-table walk with
+`VidMmTranslate` renamed to `VidMmTranslateRetained` throughout it, because the host program also holds
+a model of that walk, so that one function and the calls inside it are a changed copy.
+
+A generator takes ranges of text, so it also brings in the neighbours of the functions a case calls.
+Eight of the extracted functions have no caller in the suite at all. `clang-cl -Wunused-function` over
+the generated file names them. Compiling a function is not covering it: only a case that calls it
+states a rule about it.
+
+The eight mutation switches of `-KmdRouting` (`-OmitLogicalCommit`, `-OmitApertureCommit`,
 `-OmitNativeWritePermission`, `-RepeatMdlSourcePage`, `-BreakCycleRestore`, `-ForceGraphReplan`,
 `-ForceForwardAlias`, `-SingleCaptureReservation`) are negative controls: each breaks one rule in the
 extracted text, so the run must end with a `FAIL` line and exit 1. A mutation whose anchor is no longer

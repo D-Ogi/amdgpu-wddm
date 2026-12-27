@@ -148,12 +148,28 @@ else:
  body=''.join(guarded(c) for c in cases)
 if template.count('\tcase_mapped_copy();\n')!=1:raise SystemExit('main() must call case_mapped_copy once')
 template=template.replace('\tcase_mapped_copy();\n','\tcase_mapped_copy();\n'+body)
-template=template.replace('\tcase_transfer_three_pages();', '\tfor (i=1;i<argc;i++) if (strcmp(argv[i], "--queued-pte-ordering")==0) { case_queued_pte_ordering(); printf("queued PTE ordering: %u checks, %u failures\\n",g_checks,g_failures); return g_failures ? 1 : 0; }\n\tcase_transfer_three_pages();')
-template=template.replace('\tcase_transfer_three_pages();', '\tfor (i=1;i<argc;i++) if (strcmp(argv[i], "--pte-observations")==0) { case_pte_observations(); printf("PTE observations: %u checks, %u failures\\n",g_checks,g_failures); return g_failures ? 1 : 0; }\n\tcase_transfer_three_pages();')
-template=template.replace('\tcase_transfer_three_pages();', '\tfor (i=1;i<argc;i++) if (strcmp(argv[i], "--virtual-alias-ordering")==0) { case_virtual_alias_ordering(0);case_virtual_alias_ordering(1);case_virtual_alias_ordering(2); printf("virtual alias ordering: %u checks, %u failures\\n",g_checks,g_failures); return g_failures ? 1 : 0; }\n\tcase_transfer_three_pages();')
-template=template.replace('\tcase_transfer_three_pages();', '\tfor (i=1;i<argc;i++) if (strcmp(argv[i], "--graph-shadow-publication")==0) { case_graph_shadow_publication(); printf("graph shadow publication: %u checks, %u failures\\n",g_checks,g_failures); return g_failures ? 1 : 0; }\n\tcase_transfer_three_pages();')
-template=template.replace('\tcase_transfer_three_pages();', '\tfor (i=1;i<argc;i++) if (strcmp(argv[i], "--retained-graph-capture")==0) { case_retained_graph_capture(0);case_retained_graph_capture(1);case_retained_graph_capture(2);case_retained_graph_capture(3);case_context_capture_admission();case_monotone_alias_direction();case_unequal_virtual_alias(0,1);case_unequal_virtual_alias(1,1);case_unequal_virtual_alias(0,2);case_unequal_virtual_alias(1,2);case_unequal_virtual_alias(2,2);case_unequal_virtual_alias(3,2);case_unequal_virtual_alias(4,2); printf("retained graph packets: %u checks, %u failures\\n",g_checks,g_failures); return g_failures ? 1 : 0; }\n\tcase_transfer_three_pages();')
-template=template.replace('\tcase_transfer_three_pages();', '\tfor (i=1;i<argc;i++) if (strcmp(argv[i], "--unequal-virtual-alias")==0) { case_unequal_virtual_alias(0,2);case_unequal_virtual_alias(1,2);case_unequal_virtual_alias(2,2);case_unequal_virtual_alias(3,2);case_unequal_virtual_alias(4,2); printf("unequal virtual alias: %u checks, %u failures\\n",g_checks,g_failures); return g_failures ? 1 : 0; }\n\tcase_transfer_three_pages();')
+# Opt-in selectors: one switch runs one part of the set alone and the program ends with that part's own
+# count. They are a debugging aid, not a gate row. Two of them are named in the write-up of the
+# experiment this test came from (experiments/E27-m9-inference/README.md), so the names stay.
+selectors={
+ '--queued-pte-ordering':('queued PTE ordering',['case_queued_pte_ordering()']),
+ '--pte-observations':('PTE observations',['case_pte_observations()']),
+ '--virtual-alias-ordering':('virtual alias ordering',
+  ['case_virtual_alias_ordering(%u)'%k for k in range(3)]),
+ '--graph-shadow-publication':('graph shadow publication',['case_graph_shadow_publication()']),
+ '--retained-graph-capture':('retained graph packets',
+  ['case_retained_graph_capture(%u)'%k for k in range(4)]+
+  ['case_context_capture_admission()','case_monotone_alias_direction()',
+   'case_unequal_virtual_alias(0,1)','case_unequal_virtual_alias(1,1)']+
+  ['case_unequal_virtual_alias(%u,2)'%k for k in range(5)]),
+ '--unequal-virtual-alias':('unequal virtual alias',
+  ['case_unequal_virtual_alias(%u,2)'%k for k in range(5)]),
+}
+template=fill(template,'\tcase_transfer_three_pages();',''.join(
+ '\tfor (i=1;i<argc;i++) if (strcmp(argv[i], "%s")==0) { %s printf("%s: %%u checks, %%u failures\\n",'
+ 'g_checks,g_failures); return g_failures ? 1 : 0; }\n'
+ %(switch,''.join(call+';' for call in calls),label)
+ for switch,(label,calls) in selectors.items())+'\tcase_transfer_three_pages();')
 
 # The negative controls. Each switch breaks one rule that the cases state, in the extracted text only and
 # never in the tree, and the run must then fail. An anchor that is not in the route is an error of its own:

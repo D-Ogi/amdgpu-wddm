@@ -83,6 +83,13 @@ static void case_kmd_routes(void)
  check(PagingResolve(&st,0,64,&out) && out==(translated|PAGING_SYSTEM_ADDRESS),"actual resolver preserves system physical address and offset");
  check(PagingEmit(&st,buf,256,out,0x100000200ull,64,&written)==0 && written==83,"system to local builds mapped transfer");
  check(buf[8+3]==97 && buf[33+3]==(u32)(gfx.PagingWindow.mc+0x123) && buf[33+5]==0x200,"actual route marker includes prior command offset and uses source window");
+ /* The entries of a mapped transfer go to the slots the window reserved for them, and the entry of a
+  * mapped page carries that page. The window holds one slot a side, so the unused side stays empty. */
+ check(PagingEmit(&st,buf,256,out,0x100000200ull,64,&written)==0 &&
+       (((u64)buf[2]<<32)|buf[1])==gfx.PagingWindow.table && buf[3]==3 &&
+       ((((u64)buf[5]<<32)|buf[4])&AMDGPU_PTE_ADDR_MASK)==(translated&~4095ull) &&
+       (((u64)buf[7]<<32)|buf[6])==0,
+       "a mapped transfer writes its entries to the reserved slots of the window");
  check(PagingEmit(&st,buf,256,0x100000200ull,out,64,&written)==0 && buf[33+5]==(u32)(gfx.PagingWindow.mc+4096+0x123),"local to system uses destination window");
  check(PagingEmit(&st,buf,256,out,out,64,&written)==0 && buf[4]!=0 && buf[6]!=0,"system to system maps two separate slots");
  st.Fill=1;st.Pattern=0xABCD1234;out=(0x12345200ull|PAGING_SYSTEM_ADDRESS);
@@ -93,6 +100,19 @@ static void case_kmd_routes(void)
  isSystem=1;translated=0x1000000000000000ull;
  check(!PagingResolve(&st,0,64,&out),"unrepresentable system page rejected instead of truncation");
  translated=0x12345000;gfx.PagingWindowReady=0;check(!PagingResolve(&st,0,64,&out),"unavailable aperture rejected");
+ /* The reason of a refusal. The builder above the resolver reports it to the OS, so each refusal must
+  * name its own cause: a page the walk does not hold, a system page with no aperture to reach it
+  * through, and a local page outside the window of the board. */
+ st.Unsupported=BC250PagingSupported;translationOk=0;
+ check(!PagingResolve(&st,0,64,&out) && st.Unsupported==BC250PagingNoTranslation,
+       "a page without a translation is refused as one");
+ st.Unsupported=BC250PagingSupported;translationOk=1;
+ check(!PagingResolve(&st,0,64,&out) && st.Unsupported==BC250PagingSystemMemory,
+       "a system page without an aperture is refused as system memory");
+ st.Unsupported=BC250PagingSupported;gfx.PagingWindowReady=1;isSystem=0;translated=0x400000000ull;
+ check(!PagingResolve(&st,0,64,&out) && st.Unsupported==BC250PagingNoTranslation,
+       "a local page outside the VRAM window is refused as untranslated");
+ st.Unsupported=BC250PagingSupported;isSystem=1;translated=0x12345000;gfx.PagingWindowReady=0;
  {
   PAGING_U64 done=0,next;unsigned dw,totalDw=0,passes=0;int result;
   gfx.PagingWindowReady=1;fragmented=1;isSystem=1;st.CommandOffset=0;st.Fill=0;
@@ -127,6 +147,15 @@ static void case_kmd_flush(void)
  status=GfxPagingBuildFlush(&dev,0x7000ull,buf,0,sizeof(buf),&written,&unsupported);
  check(status==STATUS_SUCCESS && written==15 && unsupported==BC250PagingSupported,"actual KMD flush builds VMID1 packet");
  check(buf[12]==2 && buf[13]==2 && all_pattern(buf+15,17,0xCCCCCCCCu),"actual KMD flush targets app VMID not GART");
+ /* A flush ends the life of every cached translation of those VMIDs, so every consumer that compares
+  * generations must see a new one. */
+ {
+  LONG64 before=VidMmReadPteGen(&dev);
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildFlush(&dev,0x7000ull,buf,0,sizeof(buf),&written,&unsupported);
+  check(status==STATUS_SUCCESS && written==15 && VidMmReadPteGen(&dev)>before,
+        "an accepted flush raises the PTE generation of the adapter");
+ }
  for(offset=0;offset<=4096;offset+=4) {
   unsigned cap=PagingStreamCapacity(64,offset,65536,1024,ring.funcs->align_mask,bc250_sdma_fence_size(&ring,AMDGPU_FENCE_FLAG_INT));
   memset(buf,0xCC,sizeof(buf));
@@ -270,6 +299,61 @@ static void case_kmd_updates(void)
          "the update builder refuses a VRAM window one byte short of the batch");
    dev.VramLength=saved;
   }
+  /* The same two rules for a leaf table of 64 KiB pages, where one entry of the update is 16 hardware
+   * entries. The slice is counted in entries of the update, so the batch that fits in the budget holds
+   * 16 times fewer of them, and the range the builder claims for the table is the hardware entries. */
+  {
+   DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE large=update;
+   ULONGLONG saved=dev.VramLength;ULONG slots64;
+   g_VidMm.Pte.system_64k=1;large.Flags.Use64KBPages=1;large.PageTableLevel=0;
+   large.StartIndex=0;large.NumPageTableEntries=32;large.pPageTableEntries64KB=NULL;
+   slots64=VidMmPageTableEntrySlots(&dev,&large);
+   check(slots64==16,"a 64 KiB page table is 16 hardware entries an entry of the update");
+   /* One packet holds 480 hardware entries at most, which is 30 of the 32 entries of a full table. The
+    * largest rooms of the sweep have space for more than that. */
+   for(room=0;room<=4200;room+=4) {
+    unsigned budget=PagingStreamCapacity(room,0,BC250_GFX_PAGING_BUFFER_BYTES,ring.max_dw,
+                    ring.funcs->align_mask,bc250_sdma_fence_size(&ring,AMDGPU_FENCE_FLAG_INT));
+    unsigned expected;
+    budget&=~ring.funcs->align_mask;
+    expected=budget<14u+2u*slots64?0u:(budget-14u)/2u;
+    if(expected>480u)expected=480u;
+    expected/=slots64;
+    if(expected>large.NumPageTableEntries)expected=large.NumPageTableEntries;
+    memset(buf,0xCC,sizeof(buf));
+    rc=GfxPagingBuildUpdate(&dev,&large,buf,0,room,0,&written,&next,&unsupported);
+    check(rc==(expected==large.NumPageTableEntries?STATUS_SUCCESS
+                                                  :STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER) &&
+          next==expected &&
+          (expected?written==14u+2u*expected*slots64
+                   :(!written && all_pattern(buf,1056,0xCCCCCCCCu))),
+          "a 64 KiB update batch publishes exactly the entries that its aligned ring budget holds");
+   }
+   /* The range of the batch is 16 entries of eight bytes an entry of the update. A VRAM window that
+    * ends at the last hardware byte of the batch is enough, and one byte less is not. */
+   large.NumPageTableEntries=20;
+   dev.VramLength=0x1000+20*16*8;
+   memset(buf,0xCC,sizeof(buf));
+   rc=GfxPagingBuildUpdate(&dev,&large,buf,0,65536,0,&written,&next,&unsupported);
+   check(rc==STATUS_SUCCESS && next==20,
+         "the update builder accepts a VRAM window that ends at the last hardware byte of a 64 KiB batch");
+   dev.VramLength=0x1000+20*16*8-1;
+   memset(buf,0xCC,sizeof(buf));
+   rc=GfxPagingBuildUpdate(&dev,&large,buf,0,65536,0,&written,&next,&unsupported);
+   check(rc==STATUS_INVALID_PARAMETER && !written && !next && all_pattern(buf,1056,0xCCCCCCCCu),
+         "the update builder refuses a VRAM window one hardware byte short of a 64 KiB batch");
+   dev.VramLength=saved;g_VidMm.Pte.system_64k=0;
+  }
+ }
+ /* A published batch changes what the page tables say, so every consumer that compares generations
+  * must see a new one. */
+ {
+  LONG64 before=VidMmReadPteGen(&dev);
+  memset(buf,0xCC,sizeof(buf));
+  rc=GfxPagingBuildUpdate(&dev,&update,buf,0,65536,0,&written,&next,&unsupported);
+  check(rc==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && written && next==480 &&
+        VidMmReadPteGen(&dev)>before,
+        "an accepted PTE update raises the PTE generation of the adapter");
  }
  memset(buf,0xCC,sizeof(buf));
  check(GfxPagingBuildUpdate(&dev,&update,buf,4048,65536,0,&written,&next,&unsupported)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written && !next && all_pattern(buf,1056,0xCCCCCCCCu),"insufficient accumulated ring budget writes nothing");
@@ -348,7 +432,7 @@ static void case_cpu_updates(void)
  check(!cpu_map_live && !cpu_lock_depth && !flush_lock_depth && !flush_region_depth,"failure paths release maps and snapshot/builder locks");
 }
 
-// BD-021 observations must preserve OS segment/level identity without changing
+// Observations must preserve OS segment/level identity without changing
 // the encoding. Both normal GPU updates and borrowed CPU table initialization count.
 static void case_pte_observations(void)
 {
@@ -892,6 +976,11 @@ static void case_mdl_address(void)
  check(GfxPagingMdlAddress(&m.mdl,1,0,13,&address) && address==(m.pages[1]<<12),"partial MDL last page bounds account for initial byte offset");
  check(!GfxPagingMdlAddress(&m.mdl,1,0,14,&address) && !address,"partial MDL final byte overrun refuses");
  check(!GfxPagingMdlAddress(&m.mdl,1,13,1,&address),"MDL end is exclusive");
+ /* A byte offset that starts behind the last described byte, not at it. The byte count alone cannot
+  * refuse this one: the described part ends 4 bytes in front of the start, so the remaining length
+  * underflows and looks large. */
+ check(!GfxPagingMdlAddress(&m.mdl,1,17,1,&address) && !address,
+       "MDL start behind the described end refuses");
  m.pages[0]=1ull<<52;
  check(!GfxPagingMdlAddress(&m.mdl,0,13,1,&address) && !address,"MDL overflowing PFN refuses before address use");
  m.mdl.ByteOffset=4096;
@@ -2977,6 +3066,11 @@ static void case_native_paging_packets(void)
          "native IB/CSA aligned and span pays ring expansion");
    check(all_zero(dma+b.CsaOffset/4,16),"native CSA initialized independently of commands");
    check(all_pattern(dma+b.Bytes/4,1024-b.Bytes/4,0xCDCDCDCD),"native encoder preserves DMA tail");
+   /* A span that the ring expansion raises to its minimum ends with bytes the ring reads. They must be
+    * zero, not whatever the OS buffer held before this call. */
+   check(b.IbOffset+b.IbDwords*4u>=b.Bytes ||
+         all_zero(dma+(b.IbOffset+b.IbDwords*4u)/4,(b.Bytes-b.IbOffset-b.IbDwords*4u)/4),
+         "native padding up to the minimum span is zero");
    check(PagingPrivateNativeHeader(priv,sizeof(priv),offset,0x400000,b.Bytes,0x9000,
          b.IbOffset,b.IbDwords,b.CsaOffset) &&
          PagingPrivateVisitMixed(priv,sizeof(priv),0x400000+offset,b.Bytes,1,NULL,NULL),
@@ -3789,6 +3883,16 @@ static void case_aperture_rows(void)
        written && nextPage==4,
        "the aperture builder counts the partial last page of an MDL as one page");
  m.mdl.ByteCount=520*4096;op.MdlOffset=1;op.PageCount=12;
+ /* The host snoop of the entries a batch writes. A map that asks for no coherence clears the flag,
+  * because the caller owns those pages. An unmap writes the dummy page of the driver, which keeps the
+  * cached-page default of the board whatever the request says. */
+ memset(&op,0,sizeof(op));op.Unmap=1;op.DummyPhysical=0x98765000ull;op.FirstPage=13;op.PageCount=2;
+ memset(buf,0xCC,sizeof(buf));
+ check(GfxPagingBuildAperture(&d,&op,0,buf,0,sizeof(buf),&written,&nextPage)==STATUS_SUCCESS &&
+       nextPage==2 && (((u64)buf[5]<<32|buf[4])&AMDGPU_PTE_ADDR_MASK)==0x98765000ull &&
+       (buf[4]&(u32)AMDGPU_PTE_SNOOPED),
+       "an unmap keeps the cached-page default of the dummy page");
+ memset(&op,0,sizeof(op));op.Mdl=&m.mdl;op.FirstPage=13;op.PageCount=12;op.MdlOffset=1;
  /* The number of entries a batch holds, over the whole range of DMA room. */
  op.PageCount=519;
  for(room=0;room<=2300;room+=4) {
@@ -3848,6 +3952,87 @@ static void case_page_graph_rows(void)
                                  &written,&nextResume);
   check(status==STATUS_INVALID_PARAMETER && !written && !nextResume &&
         all_pattern(buf,1024,0xCCCCCCCCu),RouteRowName("the physical graph builder",rows[row]));
+ }
+ /* The accepted graph of this fixture: three source pages onto three other pages, so the plan is three
+  * actions and no cycle. */
+ {
+  __declspec(align(8)) static unsigned char cost_storage[4096];
+  PAGING_GRAPH_CAPTURE* c=NULL;SIZE_T needed;unsigned required=0,fresh,i;
+  RouteReady(&d,&gfx,&ring);
+  memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+  source.Mdl=&first.mdl;source.Length=3*4096;
+  destination.Mdl=&second.mdl;destination.Length=3*4096;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildPageGraph(&d,&source,&destination,3*4096,buf,0,sizeof(buf),1u<<20,0,
+                                 &written,&nextResume);
+  check(status==STATUS_SUCCESS && written && nextResume==3,
+        "the physical graph builder accepts three pages onto three other pages");
+  /* One action of a graph is one page between a system page and the staging page. Its cost in dwords
+   * is what the capture of a graph of the same shape publishes, on the same engine state. */
+  virtual_graph_map=1;virtual_graph_local_mask=0;
+  for(i=0;i<3;i++){virtual_graph_pages[i]=0x55550000ull+(ULONGLONG)i*4096;
+                   virtual_graph_pages[3+i]=0x55550000ull+(ULONGLONG)((i+1)%3)*4096;}
+  needed=GfxPagingCaptureStorageSize(16*4096,19*4096,12288);
+  check(needed>0 && needed<=sizeof(cost_storage) &&
+        GfxPagingCaptureVirtualGraphInPlace(&d,4096,16*4096,19*4096,12288,1u<<20,
+                                           cost_storage,needed,&c)==STATUS_SUCCESS &&
+        c && c->RequiredDwords,"a capture of the same shape publishes the cost of one action");
+  virtual_graph_map=0;
+  required=c?c->RequiredDwords:0;
+  /* A permutation can need a whole cycle in one submission: the driver never leaves half a cycle in a
+   * buffer that another job can see. A fresh buffer that holds fewer than three actions is therefore
+   * not a bad request but an operation this route cannot carry out. */
+  for(fresh=0;fresh<=4*3*required+64 && required;fresh+=4) {
+   unsigned maxBudget=PagingStreamCapacity(fresh,0,BC250_GFX_PAGING_BUFFER_BYTES,ring.max_dw,
+                      ring.funcs->align_mask,bc250_sdma_fence_size(&ring,AMDGPU_FENCE_FLAG_INT));
+   memset(buf,0xCC,sizeof(buf));
+   status=GfxPagingBuildPageGraph(&d,&source,&destination,3*4096,buf,0,sizeof(buf),fresh,0,
+                                  &written,&nextResume);
+   check(maxBudget/required>=3u
+          ? NT_SUCCESS(status)
+          : (status==STATUS_NOT_SUPPORTED && !written && !nextResume &&
+             all_pattern(buf,1024,0xCCCCCCCCu)),
+         "a physical graph starts only when a fresh buffer holds three actions of one cycle");
+  }
+ }
+ /* The disjointness classifier of two physical ranges. It reads each side through its own identity
+  * helper, and both helpers must name the same physical page for the same local MC address: a base
+  * that one of them leaves out moves one side away from the other and changes the verdict. */
+ {
+  BOOLEAN disjoint;
+  RouteReady(&d,&gfx,&ring);
+  memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+  source.Address=ROUTE_MC_BASE+0x10000;source.Length=3*4096;
+  destination.Address=ROUTE_MC_BASE+0x12000;destination.Length=3*4096;
+  disjoint=TRUE;
+  check(GfxPagingCheckDisjoint(&d,&source,&destination,3*4096,&disjoint)==STATUS_SUCCESS && !disjoint,
+        "two local ranges that share a page are not disjoint");
+  destination.Address=ROUTE_MC_BASE+0x20000;
+  disjoint=FALSE;
+  check(GfxPagingCheckDisjoint(&d,&source,&destination,3*4096,&disjoint)==STATUS_SUCCESS && disjoint,
+        "two local ranges that share no page are disjoint");
+  /* A caller that gets a refusal must not read an answer of an earlier call out of its variable. */
+  disjoint=TRUE;
+  check(GfxPagingCheckDisjoint(&d,&source,&destination,0,&disjoint)==STATUS_INVALID_PARAMETER &&
+        !disjoint,"a refused disjointness check clears the answer of the caller");
+  /* The live caller hands this check two MDL ranges. An endpoint that carries an MDL is read through
+   * the MDL, so the address field of such an endpoint says nothing. */
+  memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+  source.Mdl=&first.mdl;source.Length=3*4096;source.Address=ROUTE_MC_BASE+0x40000;
+  destination.Mdl=&second.mdl;destination.Length=3*4096;destination.Address=ROUTE_MC_BASE+0x40000;
+  disjoint=FALSE;
+  check(GfxPagingCheckDisjoint(&d,&source,&destination,3*4096,&disjoint)==STATUS_SUCCESS && disjoint,
+        "two MDL ranges on separate pages are disjoint whatever their address fields hold");
+  destination.Mdl=&first.mdl;
+  disjoint=TRUE;
+  check(GfxPagingCheckDisjoint(&d,&source,&destination,3*4096,&disjoint)==STATUS_SUCCESS && !disjoint,
+        "an MDL range against itself is not disjoint");
+  /* The check resolves both sides through the aperture of the route, so it answers only while that
+   * aperture is up. */
+  gfx.PagingWindowReady=0;disjoint=TRUE;
+  check(GfxPagingCheckDisjoint(&d,&source,&destination,3*4096,&disjoint)==STATUS_INVALID_PARAMETER &&
+        !disjoint,"the disjointness check refuses while the aperture of the route is down");
+  gfx.PagingWindowReady=1;
  }
  check(!flush_lock_depth && !flush_region_depth,"physical graph rows balance the lifetime lock");
 }
@@ -4091,6 +4276,36 @@ static void case_capture_rows(void)
  check(status!=STATUS_SUCCESS && !c,
        RouteRowName("the in-place capture","a graph page that is the staging page of the engine"));
 
+ /* One physical page has one access and cache domain. A capture that sees the same page once as
+  * system memory and once as local memory has no proven alias policy for it, so the operation is not
+  * supported. The page below lies inside modelled VRAM, so both views of it can resolve. */
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;RouteGraphPages();c=NULL;
+ virtual_graph_local_mask=1u<<3;
+ virtual_graph_pages[0]=ROUTE_PHYSICAL_BASE+0x10000;
+ virtual_graph_pages[3]=ROUTE_PHYSICAL_BASE+0x10000;
+ status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source,destination,bytes,1u<<20,
+                                            route_capture_storage,needed,&c);
+ virtual_graph_map=0;virtual_graph_local_mask=0;
+ check(status==STATUS_NOT_SUPPORTED && !c,
+       RouteRowName("the in-place capture","one page in both access domains"));
+
+ /* The two sides of a capture can need a different number of pages, because they start at different
+  * page offsets. The normalizer is given two lists of the same length, so the shorter side is padded,
+  * and the padding aliases the last real page of that side: the page its last slice reads. */
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;c=NULL;
+ for(row=0;row<3;row++)virtual_graph_pages[row]=0x55550000ull+(ULONGLONG)row*4096;
+ for(row=0;row<4;row++)virtual_graph_pages[3+row]=0x55560000ull+(ULONGLONG)row*4096;
+ needed=GfxPagingCaptureStorageSize(source,destination+64,bytes);
+ check(needed>0 && needed+8<=sizeof(route_capture_storage),
+       "the storage of the capture rows holds one capture of four pages");
+ status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source,destination+64,bytes,1u<<20,
+                                            route_capture_storage,needed,&c);
+ virtual_graph_map=0;
+ check(status==STATUS_SUCCESS && c && c->SourcePageCount==3 && c->DestinationPageCount==4 &&
+       c->PageCount==4 && c->SourceIndex[0]!=c->SourceIndex[2] &&
+       c->SourceIndex[3]==c->SourceIndex[2],
+       "the padding of the shorter side of a capture aliases the last real page of that side");
+
  /* A linear capture: the two sides have different page offsets, so the capture is a run of slices and
   * not a graph. The slice reader and the linear builder own their own refusals. */
  RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;c=NULL;
@@ -4188,6 +4403,39 @@ static void case_capture_rows(void)
         all_pattern(buf,1024,0xCCCCCCCCu),
         RouteRowName("the linear builder","a run that has no byte left"));
  }
+ /* A slice is never longer than the bytes the run still asks for. A run of 100 bytes has one slice of
+  * 100 bytes, although the page of each side holds much more room behind it. */
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;c=NULL;
+ virtual_graph_pages[0]=0x55550000ull;virtual_graph_pages[3]=0x55560000ull;
+ needed=GfxPagingCaptureStorageSize(source+64,destination,100);
+ status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source+64,destination,100,1u<<20,
+                                           route_capture_storage,needed,&c);
+ virtual_graph_map=0;
+ check(status==STATUS_SUCCESS && c && c->Linear && c->Owner.Bytes==100 && !c->Backward,
+       "a run of 100 bytes with different page offsets is one forward run of slices");
+ if(c) {
+  memset(&slice,0xCD,sizeof(slice));next=0xEE;
+  check(GfxPagingCapturedLinearSlice(c,0,&slice,&next) && slice.Bytes==100 && next==100,
+        "the only slice of a run of 100 bytes is 100 bytes long");
+ }
+ /* The same rule for a run that the capture walks backwards. There the reader steps the addresses back
+  * by the length of the slice, so it must clamp the length to the bytes that are left before it steps,
+  * not after. The offsets below make the first backward slice much longer than the whole run. */
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;c=NULL;
+ virtual_graph_pages[0]=0x55550000ull;virtual_graph_pages[3]=0x55560000ull;
+ needed=GfxPagingCaptureStorageSize(source+2048,destination+3000,100);
+ status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source+2048,destination+3000,100,1u<<20,
+                                           route_capture_storage,needed,&c);
+ virtual_graph_map=0;
+ check(status==STATUS_SUCCESS && c && c->Linear && c->Backward,
+       "a run of 100 bytes that ends at a higher page offset is one backward run of slices");
+ if(c) {
+  memset(&slice,0xCD,sizeof(slice));next=0xEE;
+  check(GfxPagingCapturedLinearSlice(c,0,&slice,&next) && slice.Bytes==100 && next==100 &&
+        slice.SourcePhysical==virtual_graph_pages[0]+2048 &&
+        slice.DestinationPhysical==virtual_graph_pages[3]+3000,
+        "a backward run of 100 bytes steps back by the bytes it moves");
+ }
  check(!flush_lock_depth && !flush_region_depth,"capture rows balance the lifetime lock");
 }
 /* The endpoint check of the route. Every builder of a physical operation asks it before the first
@@ -4226,6 +4474,7 @@ static void case_endpoint_rows(void)
   {"an aperture range that also carries an MDL",1,1,0,ROUTE_APERTURE_MC,0,4*4096,0,4096,0,0,0},
   {"the whole described part of an MDL",0,1,1,0,0,4*4096,0,4*4096,0,0,0},
   {"a first page at the end of the description of an MDL",0,1,0,0,0,4*4096,4,4096,0,0,0},
+  {"a first page behind the description of an MDL",0,1,0,0,13,4096,2,4096,0,0,0},
   {"the last page of an MDL",0,1,1,0,0,4*4096,3,4096,0,0,0},
   {"one byte more than the last page of an MDL",0,1,0,0,0,4*4096,3,4097,0,0,0},
   {"a first page below the byte offset of an MDL",0,1,0,0,2048,4*4096,0,2048,0,0,0},
