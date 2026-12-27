@@ -375,10 +375,13 @@ int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
     }
     /* Check consumer rptr ring space so we never overwrite unconsumed ring packets.
      * For VCN unified ring, get_rptr() reads BAR5 regUVD_RB_RPTR: never issue VCN MMIO while
-     * VCN is power-gated (begin_use() powers VCN up right after allocation). */
+     * VCN is power-gated or unstarted (begin_use() powers VCN up and resets RB_RPTR/WPTR right
+     * after allocation, avoiding premature MMIO and stale Stock AMD RPTR causing -ENOSPC). */
     if (ring->funcs && ring->funcs->get_rptr && ring_dw > 0ULL &&
         !(ring->funcs->type == AMDGPU_RING_TYPE_VCN_ENC && ring->adev &&
-          nagi_phx_from_adev(ring->adev) && !nagi_phx_from_adev(ring->adev)->vcn_powered_up)) {
+          nagi_phx_from_adev(ring->adev) &&
+          (!nagi_phx_from_adev(ring->adev)->vcn_powered_up ||
+           ring->adev->vcn.inst[ring->me].cur_state == AMD_PG_STATE_GATE))) {
         NagiPhxAdapter *a = ring->adev ? nagi_phx_from_adev(ring->adev) : NULL;
         uint64_t hw_rptr = ring->funcs->get_rptr(ring);
         uint64_t drained = (a && ring->idx < AMDGPU_MAX_RINGS)
@@ -423,12 +426,40 @@ int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
      * on the outer reservation so nested begin_use cannot mismatch end_use or corrupt wptr_old. */
     {
         bool was_outer = (ring->count_dw == 0);
+        bool is_vcn_enc = (ring->funcs && ring->funcs->type == AMDGPU_RING_TYPE_VCN_ENC && ring->adev != NULL);
+        bool was_vcn_gated = is_vcn_enc &&
+                             (ring->me < AMDGPU_MAX_VCN_INSTANCES) &&
+                             (ring->adev->vcn.inst[ring->me].cur_state == AMD_PG_STATE_GATE);
         if (was_outer) {
             ring->wptr_old = ring->wptr;
         }
         ring->count_dw = (int)ndw;
         if (was_outer && ring->funcs && ring->funcs->begin_use) {
             ring->funcs->begin_use(ring);
+            if (is_vcn_enc && ring->me < AMDGPU_MAX_VCN_INSTANCES) {
+                NagiPhxAdapter *a = nagi_phx_from_adev(ring->adev);
+                struct amdgpu_vcn_inst *vinst = &ring->adev->vcn.inst[ring->me];
+                bool trapped = a && __atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE);
+                if (!a || !a->vcn_powered_up || vinst->cur_state != AMD_PG_STATE_UNGATE ||
+                    a->pci_dev.vcn_dpm_err != 0 || trapped) {
+                    int err = (a && a->pci_dev.vcn_dpm_err != 0)
+                                  ? a->pci_dev.vcn_dpm_err
+                                  : (trapped ? nagi_phx_first_or_last_error(a) : NAGI_PHX_ERR_IO);
+                    ring->count_dw = 0;
+                    atomic_dec(&vinst->total_submission_cnt);
+                    return (err < 0) ? err : NAGI_PHX_ERR_IO;
+                }
+                if (was_vcn_gated) {
+                    /* vcn_v4_0_start() resets hardware RB_RPTR/WPTR and ring->wptr = 0; sync undo
+                     * and software drained/committed trackers before emitting packets. */
+                    ring->wptr_old = ring->wptr;
+                    if (ring->idx < AMDGPU_MAX_RINGS) {
+                        __atomic_store_n(&a->ring_committed_wptr[ring->idx], ring->wptr, __ATOMIC_RELEASE);
+                        __atomic_store_n(&a->ring_drained_wptr[ring->idx], ring->wptr, __ATOMIC_RELEASE);
+                        __atomic_store_n(&a->ring_fenced_wptr[ring->idx], ring->wptr, __ATOMIC_RELEASE);
+                    }
+                }
+            }
         }
     }
     return 0;
@@ -2384,16 +2415,19 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
         }
     }
 
-    /* Hot path: every ring emitter and commit helper takes ring->adev directly with zero
-     * thread-scope dependency, so serialize directly via nagi_phx_mutex_lock_for without
-     * entering the 64-slot thread scope table.
-     * Exact required order:
-     * 1. Snapshot prev_seq = ring->fence_drv.sync_seq (last_committed_seq).
-     * 2. Call amdgpu_ring_alloc(ring, ndw) FIRST (0-dword drift on alloc failure!).
-     * 3. ONLY AFTER alloc succeeds: emit PIPELINE_SYNC (when requested or VM flush)
-     *    -> VM flush (when vm_pd_addr != 0) -> MEM_SYNC (when requested or VM flush)
-     *    -> (non-native only HDP flush) -> (GFX-only CNTX_CNTL) -> 1..16 IBs.
-     * 4. Increment & emit new_seq = prev_seq + 1 -> commit (rolling back sync_seq + undo on pre-commit error). */
+    /* Hot path (GFX/Compute/SDMA): zero thread-scope dependency, serialized directly via
+     * nagi_phx_mutex_lock_for. VCN unified queue may wake/start VCN via begin_use() -> SMU/MMIO,
+     * so enter thread scope strictly for NAGI_PHX_QUEUE_VCN. */
+    bool vcn_scoped = (queue_type == NAGI_PHX_QUEUE_VCN);
+    if (vcn_scoped) {
+        if (!adapter->started || !adapter->vcn_hw_started) {
+            return NAGI_PHX_ERR_NOT_READY;
+        }
+        rc = nagi_phx_scope_enter(adapter);
+        if (rc != NAGI_PHX_OK) {
+            return rc;
+        }
+    }
     nagi_phx_mutex_lock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
     {
         uint32_t prev_seq = __atomic_load_n(&ring->fence_drv.sync_seq, __ATOMIC_ACQUIRE);
@@ -2432,6 +2466,9 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
         rc = amdgpu_ring_alloc(ring, ndw);
         if (rc != 0) {
             nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
+            if (vcn_scoped) {
+                nagi_phx_scope_leave(adapter);
+            }
             return (rc == -ENOSPC) ? NAGI_PHX_ERR_NOSPC : rc;
         }
 
@@ -2487,6 +2524,9 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
             __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
             amdgpu_ring_undo(ring);
             nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
+            if (vcn_scoped) {
+                nagi_phx_scope_leave(adapter);
+            }
             return nagi_phx_first_or_last_error(adapter);
         }
 
@@ -2501,6 +2541,9 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
             __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
             amdgpu_ring_undo(ring);
             nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
+            if (vcn_scoped) {
+                nagi_phx_scope_leave(adapter);
+            }
             return nagi_phx_first_or_last_error(adapter);
         }
 
@@ -2526,10 +2569,16 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
             }
             nagi_phx_sync_journal_quarantine(adapter);
             nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
+            if (vcn_scoped) {
+                nagi_phx_scope_leave(adapter);
+            }
             return nagi_phx_first_or_last_error(adapter);
         }
     }
     nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
+    if (vcn_scoped) {
+        nagi_phx_scope_leave(adapter);
+    }
     if (out_fence_seq) {
         *out_fence_seq = seq;
     }

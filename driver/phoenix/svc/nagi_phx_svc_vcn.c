@@ -341,6 +341,19 @@ void nagi_phx_quarantine_vcn_dma(NagiPhxAdapter *a)
     nagi_phx_sync_journal_quarantine(a);
 }
 
+void amdgpu_vcn_handle_gate_failure(struct amdgpu_device *adev, int inst, int err)
+{
+    NagiPhxAdapter *a = adev ? nagi_phx_from_adev(adev) : NULL;
+    char msg[96];
+    if (!a) {
+        return;
+    }
+    nagi_phx_quarantine_vcn_dma(a);
+    __atomic_store_n(&a->last_error, (err < 0) ? err : NAGI_PHX_ERR_IO, __ATOMIC_RELEASE);
+    (void)snprintf(msg, sizeof(msg), "vcn[%d]: idle gate failed rc=%d, quarantined", inst, err);
+    nagi_phx_log(a, 2u, msg);
+}
+
 /* ---- DRM/DMI/Sysfs/RAS/Out-of-Scope Compat Helpers for vcn_v4_0.c & amdgpu_vcn.c ---- */
 int drm_dev_enter(struct drm_device *dev, int *idx)
 {

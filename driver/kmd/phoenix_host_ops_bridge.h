@@ -564,7 +564,7 @@ Bc250PhxHostAllowBar5Offset(const NagiPhxInventory *Inv,
                     if (bv != 0u &&
                         ((uint64_t)bv * 4ULL) < Bar5Len &&
                         DwordOff >= bv &&
-                        (DwordOff - bv) < 0x800u)
+                        (DwordOff - bv) < 0x600u)
                     {
                         return 0;
                     }

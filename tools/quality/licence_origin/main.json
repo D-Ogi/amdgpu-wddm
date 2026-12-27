@@ -6484,6 +6484,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/phoenix/compat/fwd/drm/drm_drv.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/phoenix/compat/fwd/drm/drm_encoder.h": {
    "state": "tracked",
    "class": "ours",
@@ -6949,6 +6954,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/phoenix/patches/0008-vcn-v4-0-safe-stop-and-pg-verify.patch": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/patches/0009-amdgpu-vcn-llp64-and-safety.patch": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/phoenix/svc/nagi_phx_adapter.c": {
    "state": "tracked",
    "class": "ours",
@@ -7005,6 +7020,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/phoenix/svc/nagi_phx_svc_traps.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/svc/nagi_phx_svc_vcn.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

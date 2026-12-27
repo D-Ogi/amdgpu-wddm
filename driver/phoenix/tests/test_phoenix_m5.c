@@ -928,7 +928,7 @@ static bool m5_check_legion_bar5_allowlist(const NagiPhxInventory *inv, uint32_t
             } else if (row->hw_id == NAGI_PHX_HWID_VCN && !inv->enable_vcn) {
                 for (uint8_t s = 0u; s < row->base_count && s < NAGI_PHX_MAX_BASES; s++) {
                     if (row->bases[s] != 0u && dword_off >= row->bases[s] &&
-                        (dword_off - row->bases[s]) < 0x800u) {
+                        (dword_off - row->bases[s]) < 0x600u) {
                         return false;
                     }
                 }
@@ -6076,6 +6076,224 @@ static void test_m5_phoenix_vcn_v1a(void)
         nagi_phx_adapter_destroy(a);
         EXPECT(host_has_zero_leaks(h), "VCN_S0IX_S4_ZERO_LEAKS");
         free(h);
+    }
+
+    /* 7. [C1 + C2] start -> queue_submit_ibs_ex(QUEUE_VCN) -> stop -> second start -> stop.
+     * Proves saved_bo is cleared (zero UAF/double-free) and QUEUE_VCN enters thread scope cleanly. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxIbDesc vib;
+        uint32_t seq = 0u, comp = 0u, sub = 0u;
+
+        init_m5_host(h, &ops, 256u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_RESTART_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_RESTART_FIRST_START_OK");
+
+        /* [C2] Direct VCN queue submission with scope + valid IB + fence completion. */
+        memset(&vib, 0, sizeof(vib));
+        vib.gpu_mc_addr = inv.vram_start + 0x00800000ULL;
+        vib.length_dw = 16u;
+        EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 0u, 0ULL, &vib, 1u, 0u, &seq) == NAGI_PHX_OK &&
+               seq >= 1u && h->trap_calls == 0u &&
+               nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+               comp == sub && sub == seq,
+               "VCN_C2_QUEUE_SUBMIT_SCOPED_OK");
+
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_RESTART_FIRST_STOP_OK");
+        /* [C1] Second start + stop must reuse adapter cleanly with zero saved_bo UAF / double-free! */
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_C1_SECOND_START_OK");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_C1_SECOND_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_C1_C2_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 8. [H1] TDR: order_mode2_reset -> order_stop -> order_start with enable_vcn=true.
+     * Proves VCN is stopped & PowerDownVcn(0x06) sent strictly BEFORE GFX_DRIVER_RESET(0x11). */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        int idx_pd = -1, idx_m2 = -1;
+
+        init_m5_host(h, &ops, 257u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_H1_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "VCN_H1_FIRST_START_OK");
+
+        EXPECT(nagi_phx_order_mode2_reset(a) == NAGI_PHX_OK &&
+               h->vcn_powerdown_count == 1u &&
+               !h->vcn_saw_powerdown_before_stop &&
+               h->trap_calls == 0u,
+               "VCN_H1_MODE2_STOPS_VCN_CLEANLY");
+        for (uint32_t i = 0u; i < h->smu_msg_count; i++) {
+            if (h->smu_msgs[i] == PPSMC_MSG_POWER_DOWN_VCN && idx_pd < 0) idx_pd = (int)i;
+            if (h->smu_msgs[i] == PPSMC_MSG_GFX_DRIVER_RESET && idx_m2 < 0) idx_m2 = (int)i;
+        }
+        EXPECT(idx_pd >= 0 && idx_m2 > idx_pd, "VCN_H1_0x06_STRICTLY_BEFORE_MODE2_RESET");
+
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 1u, "VCN_H1_POST_MODE2_STOP_OK");
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_H1_SECOND_START_OK");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 2u, "VCN_H1_FINAL_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_H1_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 9. [H2] Stale Stock UVD_RB_RPTR=64 at boot + runtime begin_use() PowerUpVcn failure after idle gate. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxIbDesc vib;
+        uint32_t seq = 0u, db_before = 0u;
+
+        init_m5_host(h, &ops, 258u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        /* Simulate stale non-zero Stock AMD UVD_RB_RPTR left behind before vcn_v4_0_start(). */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_RB_RPTR] = 64u;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_H2_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u,
+               "VCN_H2_STALE_RPTR_64_NO_ENOSPC_START_OK");
+
+        /* Run deferred VCN idle_work so VCN transitions to AMD_PG_STATE_GATE + PowerDownVcn(0x06). */
+        m5_run_pending_works(h);
+        EXPECT(h->vcn_powerdown_count == 1u && !h->vcn_powered_in_mock, "VCN_H2_IDLE_WORK_GATED_VCN");
+
+        /* Now reject PowerUpVcn(0x07): queue_submit_ibs_ex MUST fail cleanly with ZERO doorbell writes! */
+        h->smu_reject_msg = PPSMC_MSG_POWER_UP_VCN;
+        db_before = h->vcn_doorbell32_writes;
+        memset(&vib, 0, sizeof(vib));
+        vib.gpu_mc_addr = inv.vram_start + 0x00800000ULL;
+        vib.length_dw = 16u;
+        EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 0u, 0ULL, &vib, 1u, 0u, &seq) != NAGI_PHX_OK &&
+               h->vcn_doorbell32_writes == db_before,
+               "VCN_H2_BEGIN_USE_FAIL_ABORTS_ZERO_DOORBELLS");
+
+        h->smu_reject_msg = 0u;
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "VCN_H2_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_H2_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 10. [H3] Stock AMD hot-swap DPG-idle (UVD_PG_MODE=1, UVD_STATUS=0, PGFSM tiles OFF):
+     * Must disarm DPG, verify PGFSM OFF without calling non-DPG stop, and start cleanly! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+
+        init_m5_host(h, &ops, 259u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_STATUS] = 0u;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x5u; /* UVD_PG_MODE (0x4) | UVD_POWER_STATUS (0x1) */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] = 0x2A2AAAAAu; /* All tiles OFF */
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_H3_DPG_IDLE_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               h->vcn_saw_hotswap_log &&
+               h->vcn_powerdown_count == 0u &&
+               (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & 0x4u) == 0u,
+               "VCN_H3_DPG_IDLE_CLEAN_BRINGUP_NO_FALSE_POISON");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 1u, "VCN_H3_DPG_IDLE_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_H3_DPG_IDLE_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 11. [H4] order_hibernate() with PGFSM stop timeout propagates non-OK, skips 0x06, quarantines! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+        uint32_t qbos = 0u;
+
+        init_m5_host(h, &ops, 260u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_H4_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "VCN_H4_START_OK");
+
+        h->vcn_pgfsm_stop_timeout = true;
+        EXPECT(nagi_phx_order_hibernate(a) != NAGI_PHX_OK &&
+               h->vcn_powerdown_count == 0u &&
+               nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.same_boot_rebind_forbidden &&
+               (j.unwind_failed_mask & (1u << NAGI_PHX_STEP_VCN)) != 0u &&
+               nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK &&
+               qbos >= 2u,
+               "VCN_H4_HIBERNATE_STOPFAIL_PROPAGATED_NO_0x06_QUARANTINED");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(h->alloc_count == h->free_count &&
+               h->fw_load_count == h->fw_release_count &&
+               h->dma_alloc_count > h->dma_free_count,
+               "VCN_H4_QUARANTINED_BOS_RETAINED");
+        free(h);
+    }
+
+    /* 12. [M2] Exercise all 4 fault knobs: missing_vcn_fw, psp_zero_vcn_tmr, vcn_ring_test_timeout, vcn_ib_test_timeout. */
+    {
+        for (int k = 0; k < 4; k++) {
+            M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+            NagiPhxHostOps ops;
+            NagiPhxInventory inv;
+            NagiPhxAdapter *a = NULL;
+            NagiPhxAcquireJournal j;
+            const char *lbl = (k == 0) ? "VCN_FAULT_MISSING_FW" :
+                              (k == 1) ? "VCN_FAULT_PSP_ZERO_TMR" :
+                              (k == 2) ? "VCN_FAULT_RING_TEST_TIMEOUT" :
+                                         "VCN_FAULT_IB_TEST_TIMEOUT";
+
+            init_m5_host(h, &ops, 261u + (uint32_t)k, 0u);
+            make_m5_inventory(&inv, 0u);
+            inv.enable_vcn = true;
+            if (k == 0) h->missing_vcn_fw = true;
+            if (k == 1) h->psp_zero_vcn_tmr = true;
+            if (k == 2) h->vcn_ring_test_timeout = true;
+            if (k == 3) h->vcn_ib_test_timeout = true;
+
+            EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, lbl);
+            h->self_adapter = a;
+            EXPECT(nagi_phx_order_start(a) != NAGI_PHX_OK &&
+                   nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+                   j.failed_step >= 0,
+                   lbl);
+            nagi_phx_adapter_destroy(a);
+            if (k < 3) {
+                EXPECT(host_has_zero_leaks(h), lbl);
+            } else {
+                /* IB timeout intentionally quarantines in-flight IB BO until GPU halt. */
+                EXPECT(h->alloc_count == h->free_count &&
+                       h->fw_load_count == h->fw_release_count &&
+                       h->dma_alloc_count > h->dma_free_count,
+                       lbl);
+            }
+            free(h);
+        }
     }
 }
 

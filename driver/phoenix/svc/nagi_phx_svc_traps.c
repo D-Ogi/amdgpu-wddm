@@ -1555,6 +1555,7 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "amdgpu_user_queue", 'E', "inventory", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_userq_process_fence_irq", 'D', "graphics_core", NAGI_PHX_IRQL_DISPATCH, false, false },
     { "amdgpu_userq_start_hang_detect_work", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, true  },
+    { "amdgpu_vcn_handle_gate_failure", 'D', "vcn_svc", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_vcnfw_log", 'E', "inventory", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_virt_alloc_mm_table", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, true  },
     { "amdgpu_virt_free_mm_table", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, true  },
