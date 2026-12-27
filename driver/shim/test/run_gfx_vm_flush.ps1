@@ -7,6 +7,11 @@
 #
 #   pwsh driver\shim\test\run_gfx_vm_flush.ps1
 #   pwsh driver\shim\test\run_gfx_vm_flush.ps1 -WrongAckMask      # the negative control: must fail
+#   pwsh driver\shim\test\run_gfx_vm_flush.ps1 -JobNullCode       # the negative control: must fail
+#
+# -JobNullCode is the control of the job entries' own guard. It compiles a copy in which a job
+# pointer of NULL is refused with BC250_ENOMEM instead of BC250_EINVAL, so the two checks of that
+# refusal must catch it.
 #
 # -WrongAckMask is that control. It compiles a copy of driver\shim\bc250_gfx.c whose acknowledge
 # wait masks every bit instead of the VMID's own, which is the mistake the design note names as a CP
@@ -23,7 +28,8 @@ param(
     [string]$Kits = "$Root\toolchain\nuget",
     [string]$KitVersion = '10.0.26100.0',
     [switch]$Verbose250,
-    [switch]$WrongAckMask
+    [switch]$WrongAckMask,
+    [switch]$JobNullCode
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,6 +66,11 @@ if ($WrongAckMask) {
     $live = 'bc250_gfx_vm_reg_wait(ring, (u32)ack, 1u << vmid, 1u << vmid);'
     if (-not $source.Contains($live)) { throw 'negative control: the acknowledge wait line moved' }
     $source = $source.Replace($live, 'bc250_gfx_vm_reg_wait(ring, (u32)ack, 1u << vmid, ~0u);')
+}
+if ($JobNullCode) {
+    $live = "`tif (job == NULL || job->vmid == 0 || job->vmid >= AMDGPU_NUM_VMID)`n`t`treturn BC250_EINVAL;"
+    if (-not $source.Contains($live)) { throw 'negative control: the job admission line moved' }
+    $source = $source.Replace($live, "`tif (job == NULL)`n`t`treturn BC250_ENOMEM;`n`tif (job->vmid == 0 || job->vmid >= AMDGPU_NUM_VMID)`n`t`treturn BC250_EINVAL;")
 }
 [IO.File]::WriteAllText($underTest, $source)
 

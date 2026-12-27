@@ -18,16 +18,18 @@ try {
     if ($LASTEXITCODE) { throw "vm_flush_elide_test failed ($LASTEXITCODE)" }
 
     # Source ordering checks on driver/kmd/gfx.c (guards against stale-TLB Dekker races):
-    # 1) SubmitIbsLocked and SubmitComputeIbsLocked load PagingSubmitInFlight before VidMmReadPteGen().
+    # 1) The emission step of each ring loads PagingSubmitInFlight before VidMmReadPteGen(). These
+    #    two steps hold the flush decision of a submission (GfxSubmitEmitFrame for node 0,
+    #    GfxComputeEmit for node 2), which SubmitIbsLocked and SubmitComputeIbsLocked call.
     # 2) GfxSubmitPagingAccess bumps VidMmPteGen() before GfxSdmaPublishLocked() (doorbell).
     # 3) GfxPagingFenceArrivedAccess and GfxPagingReopenAfterReset bump VidMmPteGen() before clearing PagingSubmitInFlight.
     $gfxPath = Join-Path $repo 'driver\kmd\gfx.c'
     $gfxText = Get-Content -Raw -Path $gfxPath
     $checks = @(
-        @{ Name = 'SubmitIbsLocked reader order';
-           Pattern = '(?s)static NTSTATUS SubmitIbsLocked\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->GfxFlushState' },
-        @{ Name = 'SubmitComputeIbsLocked reader order';
-           Pattern = '(?s)static NTSTATUS SubmitComputeIbsLocked\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->ComputeFlushState' },
+        @{ Name = 'GfxSubmitEmitFrame reader order';
+           Pattern = '(?s)static FORCEINLINE long GfxSubmitEmitFrame\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->GfxFlushState' },
+        @{ Name = 'GfxComputeEmit reader order';
+           Pattern = '(?s)static FORCEINLINE long GfxComputeEmit\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->ComputeFlushState' },
         @{ Name = 'GfxSubmitPagingAccess pre-doorbell bump';
            Pattern = '(?s)GfxSubmitPagingAccess\(.*?\(void\)VidMmBumpPteGen\(Device\);\s*GfxSdmaPublishLocked\(Device, ring\);' },
         @{ Name = 'GfxPagingFenceArrivedAccess pre-clear bump';

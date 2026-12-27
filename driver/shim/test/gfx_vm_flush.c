@@ -5,11 +5,11 @@
  *
  * Two questions, and the first one is the more important of the two:
  *
- *   1. With the gate off (bc250_gfx_submit_job_multi), is the frame the same 23 dwords as before this
+ *   1. With a job that asks for no flush, is the frame the same 23 dwords as before this
  *      change? The golden array below is written out dword for dword from the packet constants of
  *      driver/amdgpu-import/nvd.h. A dump of a 0x116 is read against that frame, so it may not
  *      move.
- *   2. With the gate on (bc250_gfx_submit_job_vm_multi_ex), are the 29 dwords in front of the frame what
+ *   2. With a job that asks for a flush, are the 29 dwords in front of the frame what
  *      gmc_v10_0_emit_flush_gpu_tlb() and gfx_v10_0_ring_emit_vm_flush() emit: the register pair
  *      of the context, the invalidate request of the hub, the acknowledge wait with one bit per
  *      VMID, and the engine the caller named? And is the frame behind them still the golden one?
@@ -115,7 +115,7 @@ void bc250_shim_log(int level, void *dev, const char *fmt, ...)
 /* ---------------------------------------------------------------------------------------------
  * The golden frame
  *
- * The 23 dwords bc250_gfx_submit_job_multi() writes for the inputs below, from the packet constants of
+ * The 23 dwords a job without a flush writes for the inputs below, from the packet constants of
  * driver/amdgpu-import/nvd.h and third_party/linux-amdgpu/navi10_enum.h:
  *
  *   PACKET3(op, n)  = 0xC0000000 | (n << 16) | (op << 8)
@@ -257,6 +257,27 @@ static void hub_init(void)
 	g_adev.mmhub.funcs->init(&g_adev);
 }
 
+/* One job description for the cases below, with the fixed IB address, fence address and
+ * sequence of this file. Each case varies the rest. */
+static const struct bc250_gfx_job *job_of(const struct bc250_gfx_ib *ibs, u32 num_ibs, u32 vmid,
+					  unsigned int fence_flags, unsigned int job_flags,
+					  int flush, u64 root_phys, u32 eng)
+{
+	static struct bc250_gfx_job job;
+
+	job.ibs = ibs;
+	job.num_ibs = num_ibs;
+	job.vmid = vmid;
+	job.fence_addr = TEST_FENCE_ADDR;
+	job.seq = TEST_SEQ;
+	job.fence_flags = fence_flags;
+	job.job_flags = job_flags;
+	job.flush = flush;
+	job.root_phys = root_phys;
+	job.eng = eng;
+	return &job;
+}
+
 /* ---------------------------------------------------------------------------------------------
  * The cases
  * ------------------------------------------------------------------------------------------- */
@@ -264,10 +285,10 @@ static void hub_init(void)
 /* Gate 0: the frame of 0.7.216.24, dword for dword. */
 static void case_gate0_frame(void)
 {
-	printf("\ngate 0: bc250_gfx_submit_job_multi writes the frame of 0.7.216.24\n");
+	printf("\ngate 0: a job without a flush writes the frame of 0.7.216.24\n");
 	ring_reset();
-	check(bc250_gfx_submit_job_multi(&g_ring, &g_one_ib, 1u, TEST_VMID,
-				   TEST_FENCE_ADDR, TEST_SEQ, AMDGPU_FENCE_FLAG_INT) == 0,
+	check(bc250_gfx_ring_job(&g_ring, job_of(&g_one_ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT,
+						 BC250_GFX_JOB_FLAGS_ALL, 0, 0, 0), NULL) == 0,
 	      "the job is accepted");
 	check(same_dwords(g_ring_memory, g_golden_frame, GOLDEN_FRAME_DWORDS, "gate 0 frame"),
 	      "every dword of the frame is the golden one");
@@ -282,12 +303,12 @@ static void case_gate1_frame(void)
 	struct expected_flush e;
 	u32 want[BC250_GFX_VM_FLUSH_DWORDS];
 
-	printf("\ngate 1: bc250_gfx_submit_job_vm_multi_ex puts the flush in front of the same frame\n");
+	printf("\ngate 1: a job with a flush puts it in front of the same frame\n");
 	check(BC250_GFX_VM_FLUSH_DWORDS == 29u, "the flush is 29 dwords");
 	ring_reset();
-	check(bc250_gfx_submit_job_vm_multi_ex(&g_ring, &g_one_ib, 1u, TEST_VMID,
-				      TEST_FENCE_ADDR, TEST_SEQ, AMDGPU_FENCE_FLAG_INT, TEST_ROOT,
-				      BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == 0,
+	check(bc250_gfx_ring_job(&g_ring, job_of(&g_one_ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT,
+						 BC250_GFX_JOB_FLAGS_ALL, 1, TEST_ROOT,
+						 BC250_INV_ENG_GFX_RING), NULL) == 0,
 	      "the job is accepted");
 	expected_flush_of(&e, TEST_VMID, TEST_ROOT, BC250_INV_ENG_GFX_RING);
 	expected_flush_dwords(&e, want);
@@ -398,9 +419,9 @@ static void case_refusals(void)
 	g_ring.funcs = &sdma_funcs;
 	check(bc250_gfx_emit_vm_flush(&g_ring, TEST_VMID, TEST_ROOT, BC250_INV_ENG_GFX_RING) ==
 	      BC250_EINVAL, "a ring that is not a gfx ring is refused");
-	check(bc250_gfx_submit_job_vm_multi_ex(&g_ring, &g_one_ib, 1u, TEST_VMID,
-				      TEST_FENCE_ADDR, TEST_SEQ, AMDGPU_FENCE_FLAG_INT, TEST_ROOT,
-				      BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == BC250_EINVAL,
+	check(bc250_gfx_ring_job(&g_ring, job_of(&g_one_ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT,
+						 BC250_GFX_JOB_FLAGS_ALL, 1, TEST_ROOT,
+						 BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL,
 	      "a job on a ring that is not a gfx ring is refused");
 	g_ring.funcs = &g_gfx_funcs;
 
@@ -414,16 +435,18 @@ static void case_refusals(void)
 	/* A bad flush descriptor must not leave half a frame behind either: the job reserves,
 	 * refuses inside the flush and undoes the reservation. */
 	ring_reset();
-	check(bc250_gfx_submit_job_vm_multi_ex(&g_ring, &g_one_ib, 1u, TEST_VMID,
-				      TEST_FENCE_ADDR, TEST_SEQ, AMDGPU_FENCE_FLAG_INT,
-				      TEST_ROOT | 0x800ULL, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == BC250_EINVAL,
+	check(bc250_gfx_ring_job(&g_ring, job_of(&g_one_ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT,
+						 BC250_GFX_JOB_FLAGS_ALL, 1, TEST_ROOT | 0x800ULL,
+						 BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL,
 	      "a job with a root that is not page aligned is refused");
 	check(g_ring.wptr == 0, "the refused job left the write pointer where it was");
 	ring_reset();
-	check(bc250_gfx_submit_job_vm_multi_ex(&g_ring, &g_one_ib, 1u, 0, TEST_FENCE_ADDR,
-				      TEST_SEQ, AMDGPU_FENCE_FLAG_INT, TEST_ROOT,
-				      BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == BC250_EINVAL,
-	      "a job at VMID 0 stays on bc250_gfx_submit_ib with either gate");
+	check(bc250_gfx_ring_job(&g_ring, job_of(&g_one_ib, 1u, 0, AMDGPU_FENCE_FLAG_INT,
+						 BC250_GFX_JOB_FLAGS_ALL, 1, TEST_ROOT,
+						 BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL,
+	      "a job at VMID 0 stays on bc250_gfx_submit_ib, with a flush or without");
+	check(bc250_gfx_ring_job(&g_ring, NULL, NULL) == BC250_EINVAL,
+	      "a gfx job with no job description is refused");
 	check(tail_untouched(0) && g_ring.wptr == 0, "it wrote nothing");
 }
 
@@ -450,9 +473,8 @@ static void case_compute_job(void)
 
 	ring_reset();
 	g_ring.funcs = &compute_funcs;
-	check(bc250_gfx_submit_job_compute_multi(&g_ring, &g_one_ib, 1u, TEST_VMID,
-					   TEST_FENCE_ADDR, TEST_SEQ, 0, 1, TEST_ROOT,
-					   BC250_INV_ENG_COMPUTE_RING) == 0,
+	check(bc250_gfx_compute_ring_job(&g_ring, job_of(&g_one_ib, 1u, TEST_VMID, 0, 0, 1, TEST_ROOT,
+							 BC250_INV_ENG_COMPUTE_RING), NULL) == 0,
 	      "the compute job with a flush is accepted");
 	expected_flush_of(&e, TEST_VMID, TEST_ROOT, BC250_INV_ENG_COMPUTE_RING);
 	expected_flush_dwords(&e, want);
@@ -467,22 +489,24 @@ static void case_compute_job(void)
 
 	ring_reset();
 	g_ring.funcs = &compute_funcs;
-	check(bc250_gfx_submit_job_compute_multi(&g_ring, &g_one_ib, 1u, TEST_VMID,
-					   TEST_FENCE_ADDR, TEST_SEQ, 0, 0, 0, 0) == 0,
+	check(bc250_gfx_compute_ring_job(&g_ring, job_of(&g_one_ib, 1u, TEST_VMID, 0, 0, 0, 0, 0),
+					 NULL) == 0,
 	      "the compute job without a flush is accepted");
 	check(same_dwords(g_ring_memory, ib_and_fence, tail, "compute frame, no flush"),
 	      "without a flush the IB is the first dword");
 
 	ring_reset();
 	g_ring.funcs = &compute_funcs;
-	check(bc250_gfx_submit_job_compute_multi(&g_ring, &g_one_ib, 1u, 0,
-					   TEST_FENCE_ADDR, TEST_SEQ, 0, 1, TEST_ROOT,
-					   BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL,
+	check(bc250_gfx_compute_ring_job(&g_ring, job_of(&g_one_ib, 1u, 0, 0, 0, 1, TEST_ROOT,
+							 BC250_INV_ENG_COMPUTE_RING), NULL) == BC250_EINVAL,
 	      "a compute job at VMID 0 is refused");
-	check(bc250_gfx_submit_job_compute_multi(&g_ring, &g_one_ib, 1u, TEST_VMID,
-					   TEST_FENCE_ADDR, TEST_SEQ, 0, 1, TEST_ROOT | 0x800ULL,
-					   BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL,
+	check(bc250_gfx_compute_ring_job(&g_ring, job_of(&g_one_ib, 1u, TEST_VMID, 0, 0, 1,
+							 TEST_ROOT | 0x800ULL,
+							 BC250_INV_ENG_COMPUTE_RING), NULL) == BC250_EINVAL,
 	      "a compute job with a root that is not page aligned is refused");
+	/* On a compute ring, so the refusal comes from the job and not from the type of the ring. */
+	check(bc250_gfx_compute_ring_job(&g_ring, NULL, NULL) == BC250_EINVAL,
+	      "a compute job with no job description is refused");
 	check(bc250_gfx_emit_ib_compute(&g_ring, TEST_IB_ADDR | 2u, 3u, TEST_VMID) == BC250_EINVAL &&
 	      bc250_gfx_emit_ib_compute(&g_ring, TEST_IB_ADDR, 0x100000u, TEST_VMID) == BC250_EINVAL &&
 	      bc250_gfx_emit_ib_compute(&g_ring, TEST_IB_ADDR, 3u, AMDGPU_NUM_VMID) == BC250_EINVAL,
@@ -492,9 +516,8 @@ static void case_compute_job(void)
 	check(tail_untouched(0) && g_ring.wptr == 0, "none of those refusals wrote a dword");
 
 	g_ring.funcs = &g_gfx_funcs;
-	check(bc250_gfx_submit_job_compute_multi(&g_ring, &g_one_ib, 1u, TEST_VMID,
-					   TEST_FENCE_ADDR, TEST_SEQ, 0, 1, TEST_ROOT,
-					   BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL &&
+	check(bc250_gfx_compute_ring_job(&g_ring, job_of(&g_one_ib, 1u, TEST_VMID, 0, 0, 1, TEST_ROOT,
+							 BC250_INV_ENG_COMPUTE_RING), NULL) == BC250_EINVAL &&
 	      bc250_gfx_emit_vm_flush_compute(&g_ring, TEST_VMID, TEST_ROOT,
 					      BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL &&
 	      bc250_gfx_emit_ib_compute(&g_ring, TEST_IB_ADDR, 3u, TEST_VMID) == BC250_EINVAL,
@@ -527,9 +550,9 @@ static void case_multi_ib(void)
 	 * 16 consecutive INDIRECT_BUFFER packets, FRAME_CONTROL(1), fence, SWITCH_BUFFER -
 	 * all inside a single 256-dword aligned slot. */
 	ring_reset();
-	check(bc250_gfx_submit_job_vm_multi_ex(&g_ring, ibs, BC250_GFX_MAX_SUBMIT_IBS, TEST_VMID,
-					    TEST_FENCE_ADDR, TEST_SEQ, AMDGPU_FENCE_FLAG_INT,
-					    TEST_ROOT, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == 0,
+	check(bc250_gfx_ring_job(&g_ring, job_of(ibs, BC250_GFX_MAX_SUBMIT_IBS, TEST_VMID,
+						 AMDGPU_FENCE_FLAG_INT, BC250_GFX_JOB_FLAGS_ALL, 1,
+						 TEST_ROOT, BC250_INV_ENG_GFX_RING), NULL) == 0,
 	      "GFX 16-IB VM job is accepted");
 	check(g_ring.wptr == RESERVATION_DWORDS && tail_untouched(RESERVATION_DWORDS),
 	      "GFX 16-IB VM job fits inside one 256-dword aligned reservation");
@@ -559,9 +582,9 @@ static void case_multi_ib(void)
 	compute_funcs.type = AMDGPU_RING_TYPE_COMPUTE;
 	ring_reset();
 	g_ring.funcs = &compute_funcs;
-	check(bc250_gfx_submit_job_compute_multi(&g_ring, ibs, BC250_GFX_MAX_SUBMIT_IBS, TEST_VMID,
-						 TEST_FENCE_ADDR, TEST_SEQ, AMDGPU_FENCE_FLAG_INT,
-						 1, TEST_ROOT, BC250_INV_ENG_COMPUTE_RING) == 0,
+	check(bc250_gfx_compute_ring_job(&g_ring, job_of(ibs, BC250_GFX_MAX_SUBMIT_IBS, TEST_VMID,
+							 AMDGPU_FENCE_FLAG_INT, 0, 1, TEST_ROOT,
+							 BC250_INV_ENG_COMPUTE_RING), NULL) == 0,
 	      "compute 16-IB VM job is accepted");
 	check(g_ring.wptr == RESERVATION_DWORDS && tail_untouched(RESERVATION_DWORDS),
 	      "compute 16-IB VM job fits inside one 256-dword aligned reservation");
@@ -586,33 +609,33 @@ static void case_multi_ib(void)
 
 	/* Multi-IB refusals must touch nothing on either ring. */
 	ring_reset();
-	check(bc250_gfx_submit_job_vm_multi_ex(&g_ring, NULL, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
-					    TEST_ROOT, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == BC250_EINVAL &&
-	      bc250_gfx_submit_job_vm_multi_ex(&g_ring, ibs, 0u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
-					    TEST_ROOT, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == BC250_EINVAL &&
-	      bc250_gfx_submit_job_vm_multi_ex(&g_ring, ibs, BC250_GFX_MAX_SUBMIT_IBS + 1u, TEST_VMID,
-					    TEST_FENCE_ADDR, TEST_SEQ, 0, TEST_ROOT,
-					    BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == BC250_EINVAL,
+	check(bc250_gfx_ring_job(&g_ring, job_of(NULL, 1u, TEST_VMID, 0, BC250_GFX_JOB_FLAGS_ALL, 1,
+						 TEST_ROOT, BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL &&
+	      bc250_gfx_ring_job(&g_ring, job_of(ibs, 0u, TEST_VMID, 0, BC250_GFX_JOB_FLAGS_ALL, 1,
+						 TEST_ROOT, BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL &&
+	      bc250_gfx_ring_job(&g_ring, job_of(ibs, BC250_GFX_MAX_SUBMIT_IBS + 1u, TEST_VMID, 0,
+						 BC250_GFX_JOB_FLAGS_ALL, 1, TEST_ROOT,
+						 BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL,
 	      "GFX multi-IB refuses NULL, 0, and >16 counts");
 	ibs[2].length_dw = 0u;
-	check(bc250_gfx_submit_job_vm_multi_ex(&g_ring, ibs, 4u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
-					    TEST_ROOT, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == BC250_EINVAL,
+	check(bc250_gfx_ring_job(&g_ring, job_of(ibs, 4u, TEST_VMID, 0, BC250_GFX_JOB_FLAGS_ALL, 1,
+						 TEST_ROOT, BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL,
 	      "GFX multi-IB refuses a zero-length interior IB");
 	ibs[2].length_dw = TEST_IB_LENGTH_DW;
 	ibs[3].gpu_addr |= 2u;
-	check(bc250_gfx_submit_job_vm_multi_ex(&g_ring, ibs, 4u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
-					    TEST_ROOT, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL) == BC250_EINVAL,
+	check(bc250_gfx_ring_job(&g_ring, job_of(ibs, 4u, TEST_VMID, 0, BC250_GFX_JOB_FLAGS_ALL, 1,
+						 TEST_ROOT, BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL,
 	      "GFX multi-IB refuses an unaligned interior IB");
 	check(tail_untouched(0) && g_ring.wptr == 0, "GFX multi-IB refusals wrote nothing");
 
 	g_ring.funcs = &compute_funcs;
-	check(bc250_gfx_submit_job_compute_multi(&g_ring, ibs, 4u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-						 0, 1, TEST_ROOT, BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL &&
-	      bc250_gfx_submit_job_compute_multi(&g_ring, ibs, 0u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-						 0, 1, TEST_ROOT, BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL &&
-	      bc250_gfx_submit_job_compute_multi(&g_ring, ibs, BC250_GFX_MAX_SUBMIT_IBS + 1u, TEST_VMID,
-						 TEST_FENCE_ADDR, TEST_SEQ, 0, 1, TEST_ROOT,
-						 BC250_INV_ENG_COMPUTE_RING) == BC250_EINVAL,
+	check(bc250_gfx_compute_ring_job(&g_ring, job_of(ibs, 4u, TEST_VMID, 0, 0, 1, TEST_ROOT,
+							 BC250_INV_ENG_COMPUTE_RING), NULL) == BC250_EINVAL &&
+	      bc250_gfx_compute_ring_job(&g_ring, job_of(ibs, 0u, TEST_VMID, 0, 0, 1, TEST_ROOT,
+							 BC250_INV_ENG_COMPUTE_RING), NULL) == BC250_EINVAL &&
+	      bc250_gfx_compute_ring_job(&g_ring, job_of(ibs, BC250_GFX_MAX_SUBMIT_IBS + 1u, TEST_VMID,
+							 0, 0, 1, TEST_ROOT,
+							 BC250_INV_ENG_COMPUTE_RING), NULL) == BC250_EINVAL,
 	      "compute multi-IB refuses bad interior IB, 0, and >16 counts");
 	check(tail_untouched(0) && g_ring.wptr == 0, "compute multi-IB refusals wrote nothing");
 	g_ring.funcs = &g_gfx_funcs;
@@ -624,7 +647,7 @@ static void case_prepare_direct_doorbell(void)
 	struct amdgpu_ring_funcs compute_funcs = g_gfx_funcs;
 	u64 wptr = 0, wb_slot = 0;
 
-	printf("\n== Direct-doorbell prepare helpers (Perf Wave 3B: zero backend doorbell calls) ==\n");
+	printf("\n== A job that answers with a write pointer (Perf Wave 3B: zero backend doorbell calls) ==\n");
 	ib.gpu_addr = TEST_IB_ADDR;
 	ib.length_dw = TEST_IB_LENGTH_DW;
 
@@ -632,24 +655,24 @@ static void case_prepare_direct_doorbell(void)
 	ring_reset();
 	g_ring.use_doorbell = true;
 	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
-	check(bc250_gfx_prepare_job_vm_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-					     AMDGPU_FENCE_FLAG_INT, TEST_ROOT, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL,
-					     &wptr) == 0,
-	      "GFX prepare_job_vm_multi_ex succeeds");
-	check(g_doorbells == 0, "GFX prepare_job_vm_multi_ex makes zero shim doorbell calls");
+	check(bc250_gfx_ring_job(&g_ring, job_of(&ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT,
+						 BC250_GFX_JOB_FLAGS_ALL, 1, TEST_ROOT,
+						 BC250_INV_ENG_GFX_RING), &wptr) == 0,
+	      "the GFX job with a flush and a write pointer succeeds");
+	check(g_doorbells == 0, "it makes zero shim doorbell calls");
 	check(wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS && g_ring.wptr == RESERVATION_DWORDS,
-	      "GFX prepare_job_vm_multi_ex returns and writes aligned wptr");
+	      "it returns and writes an aligned write pointer");
 
 	/* GFX elided-flush prepare: zero shim doorbell calls. */
 	ring_reset();
 	wb_slot = 0;
 	g_ring.use_doorbell = true;
 	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
-	check(bc250_gfx_prepare_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-					  AMDGPU_FENCE_FLAG_INT, BC250_GFX_JOB_FLAGS_ALL, &wptr) == 0,
-	      "GFX prepare_job_multi_ex succeeds");
+	check(bc250_gfx_ring_job(&g_ring, job_of(&ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT,
+						 BC250_GFX_JOB_FLAGS_ALL, 0, 0, 0), &wptr) == 0,
+	      "the GFX job without a flush and with a write pointer succeeds");
 	check(g_doorbells == 0 && wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS,
-	      "GFX prepare_job_multi_ex updates wptr with zero shim doorbell calls");
+	      "it updates the write pointer with zero shim doorbell calls");
 
 	/* Compute prepare: zero shim doorbell calls. */
 	compute_funcs.type = AMDGPU_RING_TYPE_COMPUTE;
@@ -658,12 +681,12 @@ static void case_prepare_direct_doorbell(void)
 	g_ring.use_doorbell = true;
 	g_ring.funcs = &compute_funcs;
 	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
-	check(bc250_gfx_prepare_job_compute_multi(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-						  AMDGPU_FENCE_FLAG_INT, 1, TEST_ROOT,
-						  BC250_INV_ENG_COMPUTE_RING, &wptr) == 0,
-	      "compute prepare_job_compute_multi succeeds");
+	check(bc250_gfx_compute_ring_job(&g_ring, job_of(&ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT, 0, 1,
+							 TEST_ROOT, BC250_INV_ENG_COMPUTE_RING),
+					 &wptr) == 0,
+	      "the compute job with a write pointer succeeds");
 	check(g_doorbells == 0 && wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS,
-	      "compute prepare_job_compute_multi updates wptr with zero shim doorbell calls");
+	      "it updates the write pointer with zero shim doorbell calls");
 
 	/* Lab mem-wait prepare: zero shim doorbell calls. */
 	ring_reset();
@@ -675,17 +698,17 @@ static void case_prepare_direct_doorbell(void)
 	check(g_doorbells == 0 && wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS,
 	      "prepare_mem_wait updates wptr with zero shim doorbell calls");
 
-	/* Refusals: NULL wptr_out and !use_doorbell undo ring and write zero doorbells. */
+	/* A ring with no doorbell cannot answer with a write pointer: the job undoes its
+	 * reservation and writes no doorbell. A job with no write pointer commits instead, which
+	 * the cases above cover. */
 	ring_reset();
-	check(bc250_gfx_prepare_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0, BC250_GFX_JOB_FLAGS_ALL, NULL) == BC250_EINVAL &&
-	      bc250_gfx_prepare_job_vm_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0,
-					     TEST_ROOT, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL, NULL) == BC250_EINVAL &&
-	      bc250_gfx_prepare_mem_wait(&g_ring, TEST_FENCE_ADDR, 1u, 1u, NULL) == BC250_EINVAL,
-	      "prepare helpers refuse NULL wptr_out");
+	check(bc250_gfx_prepare_mem_wait(&g_ring, TEST_FENCE_ADDR, 1u, 1u, NULL) == BC250_EINVAL,
+	      "the mem wait still refuses NULL wptr_out");
 	g_ring.use_doorbell = false;
-	check(bc250_gfx_prepare_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0, BC250_GFX_JOB_FLAGS_ALL, &wptr) == BC250_EINVAL,
-	      "prepare_job_multi_ex refuses ring without doorbell");
-	check(g_ring.wptr == 0 && g_doorbells == 0, "failed prepare undoes wptr with zero shim doorbell calls");
+	check(bc250_gfx_ring_job(&g_ring, job_of(&ib, 1u, TEST_VMID, 0, BC250_GFX_JOB_FLAGS_ALL, 0, 0, 0),
+				 &wptr) == BC250_EINVAL,
+	      "a job asked for a write pointer on a ring without a doorbell is refused");
+	check(g_ring.wptr == 0 && g_doorbells == 0, "it undoes the write pointer and writes no doorbell");
 	g_ring.use_doorbell = true;
 	g_ring.wptr_cpu_addr = NULL;
 	g_ring.funcs = &g_gfx_funcs;
@@ -703,9 +726,9 @@ static void case_wave7_job_flags(void)
 
 	/* 1. No VM flush, same context (job_flags == 0): omits 2-dword PFP_SYNC_ME, emits 0x80000000. */
 	ring_reset();
-	check(bc250_gfx_submit_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-					    AMDGPU_FENCE_FLAG_INT, 0u) == 0,
-	      "submit_job_multi_ex(flags=0) succeeds");
+	check(bc250_gfx_ring_job(&g_ring, job_of(&ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT, 0u, 0, 0, 0),
+				 NULL) == 0,
+	      "the job with no frame flags succeeds");
 	check(g_ring.ring[0] == PACKET3(PACKET3_CONTEXT_CONTROL, 1) &&
 	      g_ring.ring[1] == 0x80000000u && g_ring.ring[2] == 0u,
 	      "job_flags=0 starts with CONTEXT_CONTROL(0x80000000, 0) without PFP_SYNC_ME");
@@ -714,9 +737,9 @@ static void case_wave7_job_flags(void)
 
 	/* 2. No VM flush, context switch (BC250_GFX_JOB_CTX_SWITCH only): omits PFP_SYNC_ME, emits 0x81018003. */
 	ring_reset();
-	check(bc250_gfx_submit_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-					    AMDGPU_FENCE_FLAG_INT, BC250_GFX_JOB_CTX_SWITCH) == 0,
-	      "submit_job_multi_ex(CTX_SWITCH) succeeds");
+	check(bc250_gfx_ring_job(&g_ring, job_of(&ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT,
+						 BC250_GFX_JOB_CTX_SWITCH, 0, 0, 0), NULL) == 0,
+	      "the job with CTX_SWITCH succeeds");
 	check(g_ring.ring[0] == PACKET3(PACKET3_CONTEXT_CONTROL, 1) &&
 	      g_ring.ring[1] == 0x81018003u && g_ring.ring[2] == 0u,
 	      "CTX_SWITCH emits full reload 0x81018003 without PFP_SYNC_ME");
@@ -725,20 +748,19 @@ static void case_wave7_job_flags(void)
 	ring_reset();
 	g_ring.use_doorbell = true;
 	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
-	check(bc250_gfx_prepare_job_vm_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-						AMDGPU_FENCE_FLAG_INT, TEST_ROOT, BC250_INV_ENG_GFX_RING,
-						0u, &wptr) == 0,
-	      "prepare_job_vm_multi_ex(flags=0) succeeds");
+	check(bc250_gfx_ring_job(&g_ring, job_of(&ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT, 0u, 1,
+						 TEST_ROOT, BC250_INV_ENG_GFX_RING), &wptr) == 0,
+	      "the job with a flush and no frame flags succeeds");
 	check(g_ring.ring[BC250_GFX_VM_FLUSH_DWORDS] == PACKET3(PACKET3_PFP_SYNC_ME, 0) &&
 	      g_ring.ring[BC250_GFX_VM_FLUSH_DWORDS + 2] == PACKET3(PACKET3_CONTEXT_CONTROL, 1) &&
 	      g_ring.ring[BC250_GFX_VM_FLUSH_DWORDS + 3] == 0x80000000u,
-	      "vm!=NULL forces PFP_SYNC_ME and preserves 0x80000000 when CTX_SWITCH is clear");
+	      "a flush forces PFP_SYNC_ME and preserves 0x80000000 when CTX_SWITCH is clear");
 	g_ring.wptr_cpu_addr = NULL;
 
 	/* 4. Unknown job_flags bits are refused cleanly. */
 	ring_reset();
-	check(bc250_gfx_submit_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
-					    AMDGPU_FENCE_FLAG_INT, 0x8000u) == BC250_EINVAL &&
+	check(bc250_gfx_ring_job(&g_ring, job_of(&ib, 1u, TEST_VMID, AMDGPU_FENCE_FLAG_INT, 0x8000u, 0,
+						 0, 0), NULL) == BC250_EINVAL &&
 	      g_ring.wptr == 0,
 	      "unknown job_flags bit returns BC250_EINVAL with zero ring writes");
 }
