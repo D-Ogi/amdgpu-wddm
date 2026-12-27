@@ -1400,10 +1400,15 @@ namespace AmdgpuWddmControl
 
         // The plan of one action. ceiling: enable-dpm and set-clocks; mode: set-clocks; backups: undo, game-undo,
         // game-redo; more: cu-mode (Cu), reset-defaults (Games), game-* (Image, Value, Gfx), graphics-defaults (Gfx).
+        // The whole plan is for one board, ActionPlan.Board.
         public static ActionPlan Plan(string action, RecoverySnapshot s, uint? mode = null, uint? ceiling = null, IEnumerable<BackupRecord> backups = null, bool operatorAccepted = false,
             PlanArgs more = null)
         {
-            more = more ?? new PlanArgs();
+            return BoardCapabilities.Decide(() => PlanForBoard(action, s, mode, ceiling, backups, operatorAccepted, more ?? new PlanArgs()));
+        }
+
+        static ActionPlan PlanForBoard(string action, RecoverySnapshot s, uint? mode, uint? ceiling, IEnumerable<BackupRecord> backups, bool operatorAccepted, PlanArgs more)
+        {
             var p = new ActionPlan { Action = action, Board = OcUnlock.Board };
             uint permission = BoardCapabilities.ActionPermission(action ?? "");
             if (permission != 0 && !BoardCapabilities.Current.Allows(permission))

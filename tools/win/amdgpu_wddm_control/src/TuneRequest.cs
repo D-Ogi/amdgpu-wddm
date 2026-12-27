@@ -185,10 +185,11 @@ namespace AmdgpuWddmControl
         {
             if (mask == 0) throw new ArgumentOutOfRangeException(nameof(mask), mask, "a processor has at least one core");
             Mask = mask;
+            Details = ", cores " + CpuTuning.CoresFor(mask);
         }
 
         public uint Mask { get; }
-        public override string Details { get { return ", cores " + CpuTuning.CoresFor(Mask); } }
+        public override string Details { get; }
         public override Kmd.CpuRequest Request(ulong generation) { var r = base.Request(generation); r.CoreMask = Mask; return r; }
         public override string Wrong(CpuState after) { return after.CoreMaskStored == Mask ? null : "the core count was not written"; }
     }

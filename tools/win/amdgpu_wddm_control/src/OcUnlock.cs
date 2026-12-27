@@ -122,12 +122,14 @@ namespace AmdgpuWddmControl
                 .Select(w => w.Name + "=" + w.Number.ToString(CultureInfo.InvariantCulture)).ToList();
         }
 
-        // What the person agreed to: the card, and everything that the plan does on it. The window sends it to the helper
-        // (--shown), which plans again from its own reading. A reading before a trial changes nothing, so it does not
-        // count. Null: an action without a cooler.
+        // What the person agreed to: the card, and for an action with a cooler everything that the plan does on it. The
+        // window sends it to the helper (--shown), which plans again from its own reading: numbers chosen for one card are
+        // not for another one. A reading before a trial changes nothing, so it does not count. Null: an action that needs no
+        // control of the card.
         public static string Shown(ActionPlan p)
         {
-            if (p.Action != Action && p.Action != CpuSpeed.Action) return null;
+            if (BoardCapabilities.ActionPermission(p.Action) == 0) return null;
+            if (p.Action != Action && p.Action != CpuSpeed.Action) return p.Board.ToString("X8", CultureInfo.InvariantCulture);
             var writes = p.Writes.Select(w => w.Name + (w.Delete ? "-" : "=" + w.Number.ToString(CultureInfo.InvariantCulture)));
             // Nothing but a processor trial follows a reading here. Another request would stop the plan at this cast.
             var requests = p.TuneSteps.Concat(new[] { p.Tune }).Where(t => t != null && !(t is CpuReadback)).Cast<CpuTrial>()

@@ -930,7 +930,7 @@ namespace AmdgpuWddmControl
             if ((o.More.Tdr != null) != (o.Action == "tdr-delay")) return null;
             // The cooling type belongs to the overclock unlock, and to a processor speed whose profile is not stored yet.
             if ((o.More.OcTier != null) != (o.Action == OcUnlock.Action) && !speed) return null;
-            if (o.Shown != null && o.Action != OcUnlock.Action && !speed) return null;
+            if (o.Shown != null && BoardCapabilities.ActionPermission(o.Action) == 0) return null;
             // The recording time belongs to game-log-on only; game-log-off takes none.
             if ((o.More.Minutes != null) != (o.Action == "game-log-on")) return null;
             if (o.SnapshotFile != null && !o.DryRun) return null;     // a recorded snapshot never drives real writes
