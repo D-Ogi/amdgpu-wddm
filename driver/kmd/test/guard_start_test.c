@@ -16,6 +16,7 @@ typedef void* PVOID;
 typedef ULONG* PULONG;
 typedef const wchar_t* PCWSTR;
 typedef wchar_t WCHAR;
+typedef size_t SIZE_T;
 typedef struct { unsigned short Length, MaximumLength; WCHAR* Buffer; } UNICODE_STRING;
 typedef int KMUTEX;
 typedef int BC250_STAGE;
@@ -124,10 +125,11 @@ static NTSTATUS RtlStringCchPrintfW(WCHAR* dst, size_t cch, PCWSTR fmt, ...)
 }
 static NTSTATUS RtlStringCchCatW(WCHAR* dst, size_t cch, PCWSTR src)
 {
-    size_t a = wcslen(dst), b = wcslen(src);
-    if (a + b + 1u > cch) return STATUS_ACCESS_DENIED;
-    memcpy(dst + a, src, (b + 1u) * sizeof(WCHAR));
-    return STATUS_SUCCESS;
+    /* As ntstrsafe.h: a string that does not fit is cut, and the part of it stays in the destination. */
+    size_t a = wcslen(dst), b = wcslen(src), fits = a + b + 1u > cch ? cch - 1u - a : b;
+    memcpy(dst + a, src, fits * sizeof(WCHAR));
+    dst[a + fits] = L'\0';
+    return fits == b ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
 }
 static NTSTATUS OpenParameters(HANDLE* key) { opens++; *key = (HANDLE)1; return openStatus; }
 static NTSTATUS ReadDword(HANDLE key, PCWSTR name, ULONG* value)
@@ -466,11 +468,29 @@ int main(void)
         g_MockIrql = PASSIVE_LEVEL;
         CHECK(RealGuardLastStage() == StageStartEnter && g_StageLockDuringWrite == before);
 
-        /* History tail shift keeps the buffer bounded and null-terminated across >80 transitions. */
-        for (i = 0; i < 90; i++) {
-            RealGuardStage((i & 1u) ? StageStartDone : StageStopDone);
+        /* The history is the newest stages, whole numbers only, as many as fit: the longest end of the full list
+         * that the buffer holds. Numbers of one, two and three digits. */
+        {
+            static WCHAR all[8192];
+            unsigned seed = 7u, bad = 0;
+            wcscpy_s(all, RTL_NUMBER_OF(all), g_History);
+            for (i = 0; i < 2000; i++) {
+                WCHAR item[16];
+                const WCHAR* expected;
+                int stage;
+                seed = seed * 1103515245u + 12345u;
+                stage = (int)((seed >> 16) % 120u) + 1;
+                if (stage == g_LastStage) continue;
+                RealGuardStage(stage);
+                (void)RtlStringCchPrintfW(item, RTL_NUMBER_OF(item), L"%u ", (unsigned)stage);
+                wcscat_s(all, RTL_NUMBER_OF(all), item);
+                expected = all;
+                while (wcslen(expected) >= RTL_NUMBER_OF(g_History)) expected = wcschr(expected, L' ') + 1;
+                if (wcscmp(g_LastWrittenHistory, expected) != 0 && bad++ == 0)
+                    printf("stage %u, number %d: \"%ls\"\n", i, stage, g_LastWrittenHistory);
+            }
+            CHECK(bad == 0);
         }
-        CHECK(wcslen(g_History) < RTL_NUMBER_OF(g_History));
         CHECK(g_StageLockDepth == 0 && g_LockErrors == 0);
 
         /* OpenParameters failure still releases g_GuardStageLock cleanly. */

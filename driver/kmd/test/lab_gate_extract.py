@@ -20,7 +20,7 @@ for name, dest in [('lab_gate.c', 'lab_gate_actual.c'), ('lab_gate.h', 'lab_gate
     hashes[name] = hashlib.sha256(raw).hexdigest()
 (a.out / 'bc250kmd.h').write_text('/* Host types are supplied by lab_gate_test.c. */\n', encoding='utf-8')
 display = (kmd / 'display.c').read_text(encoding='utf-8')
-match = re.search(r'(?m)^static BOOLEAN WaveCallerIsAdmin\(void\)\s*\{[^{}]*\}', display)
+match = re.search(r'(?m)^static BOOLEAN CallerIsAdmin\(void\)\s*\{[^{}]*\}', display)
 if match is None:
     raise SystemExit('effective-token predicate shape changed')
 template = (here / 'lab_gate_test.c').read_text(encoding='utf-8')

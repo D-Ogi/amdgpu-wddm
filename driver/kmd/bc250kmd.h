@@ -1636,8 +1636,6 @@ void GfxPagingLogCounts(_In_ const BC250_DEVICE* Device, _Out_ ULONG* Submits, _
 // the pool's state for the wddm summary. Both <= DISPATCH_LEVEL.
 typedef struct _BC250_GFX_VMID_COUNTERS {
     BOOLEAN Gate;               // EnableVmidPool
-    USHORT Members;             // the pool, a VMID bit mask
-    USHORT Excluded;            // found programmed at bring-up
     ULONG Claims, Reuses, Busy, RuleRefusals, Flushes, FlushVmids;
     BOOLEAN RingFlushGate;      // EnableRingVmFlush, absent = on, 0 = off (the ring VM flush, bc250_gfx.h)
     ULONG RingFlushes;          // jobs whose root write and invalidation were packets, not MMIO
@@ -1961,6 +1959,8 @@ void WddmGpuFenceCompute(_Inout_ BC250_DEVICE* Device);  // node 2's WddmGpuFenc
 // vidmm.c checks both against bc250_pte.h, which wddm.c does not include.
 #define BC250_VIDMM_HUGE_PAGE_BYTES (2ull*1024*1024)
 #define BC250_VIDMM_GIANT_PAGE_BYTES (1024ull*1024*1024)
+// The most VRAM that the page table segment takes (WddmMemoryLayout). The share is 1/32 of the usable VRAM below that.
+#define BC250_TABLE_BUDGET_CAP (64ull*1024*1024)
 // Device->LargePageLayout: what the physical address of the VRAM segment base is aligned to. The alignment decides
 // which large pages a start can map: an aligned segment offset is an aligned physical address only for a page size
 // that divides the alignment of the base.

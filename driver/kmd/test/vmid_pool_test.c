@@ -7,9 +7,11 @@
  * part is a 0x116 and no GPU reset. The model below runs the chooser and the bookkeeping exactly as gfx.c's
  * SubmitIbsLocked does (sweep, admit, claim, submitted) against an in-order fence, and checks that property after
  * every step: exhaustively over every interleaving of submits and retirements up to a depth, and over seeded
- * random runs with the sequence counter crossing its wrap. Then the parts one at a time: the bring-up read, reuse,
+ * random runs with the sequence counter crossing its wrap. Then the parts one at a time: the pool, reuse,
  * least recently used among retired VMIDs, BUSY when none is free, the FLUSH_TLB fan-out, the history, and the
- * EnableVmidPool 0 decision against 0.7.213.1's predicate, case by case.
+ * EnableVmidPool 0 decision against 0.7.213.1's predicate, case by case. Last, the table and every answer against a
+ * second model that keeps no state, only the log of all events. Of the order numbers it compares who was used before
+ * whom, not their values, and the counter that hands them out is not compared.
  *
  * The model has two rings, as the driver with WDDM node 2 has: the gfx ring and the compute ring each retire in
  * order against a fence slot of their own, and both draw sequences from one counter. The property is checked for
@@ -318,28 +320,23 @@ static void TestRandom(void)
 
 /* ---- the parts ----------------------------------------------------------------------------------------------- */
 
-static void TestProbe(void)
+/* A start has the whole pool: fourteen roots run side by side at VMIDs 1 and 3..15, and only the fifteenth waits. */
+static void TestWholePool(void)
 {
-    unsigned long long value[BC250_VMID_COUNT];
-    unsigned excluded = 0xDEAD, members;
+    BC250_VMID_TABLE t;
+    BC250_VMID_DECISION d;
+    unsigned v, n = 0;
 
-    memset(value, 0, sizeof(value));
-    members = Bc250VmidPoolFromProbe(value, &excluded);
-    CHECK(members == BC250_VMID_CANDIDATES && members == 0xFFFAu && excluded == 0);
-    CHECK(Bc250VmidCount(members) == 14);
-    /* The GART aperture and SDMA paging always read non-zero once they run; neither is ever a member. */
-    value[0] = 0x123001ull; value[2] = 0x456001ull;
-    members = Bc250VmidPoolFromProbe(value, &excluded);
-    CHECK(members == 0xFFFAu && excluded == 0);
-    /* VMID 1 holding a root (an earlier start of this driver) stays in; 5 and 15 holding one stay out. */
-    value[1] = 0x789001ull; value[5] = 0xABC001ull; value[15] = 1ull;
-    members = Bc250VmidPoolFromProbe(value, &excluded);
-    CHECK((members & (1u << 1)) && !(members & (1u << 5)) && !(members & (1u << 15)));
-    CHECK(excluded == ((1u << 5) | (1u << 15)) && Bc250VmidCount(members) == 12);
-    /* Everything 3..15 in use: the pool is VMID 1 alone, which is the single-VMID driver. */
-    { unsigned v; for (v = 3; v < 16; v++) value[v] = 0x1000ull * v; }
-    members = Bc250VmidPoolFromProbe(value, &excluded);
-    CHECK(members == (1u << 1) && Bc250VmidCount(excluded) == 13);
+    memset(&t, 0, sizeof(t));
+    for (v = 0; v < BC250_VMID_COUNT; v++) {
+        if (v == BC250_VMID_GART || v == BC250_VMID_SDMA_PAGING) continue;
+        d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, 1, BC250_VMID_AUTO, 0x1000ull * (v + 1), n != 0, n, 0, 0);
+        CHECK(d.Verdict == BC250_VMID_ADMIT && d.Vmid == v && d.Claim == 1);
+        t.Root[v] = 0x1000ull * (v + 1); t.Order[v] = ++t.Clock; t.LiveSeq[v] = ++n;
+    }
+    CHECK(n == 14);
+    d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, 1, BC250_VMID_AUTO, 0xF0000ull, 1, 15, 0, 0);
+    CHECK(d.Verdict == BC250_VMID_REFUSE_BUSY);
 }
 
 static void TestChooser(void)
@@ -620,9 +617,396 @@ static void TestPendingSubmitAndClaimGen(void)
     CHECK(t.Root[3] == 0 && t.LiveSeq[3] == 0 && t.LiveSeqCompute[3] == 0 && t.ClaimGen[3] == 4);
 }
 
+/* ---- the log model ------------------------------------------------------------------------------------------- */
+
+/* The rules keep one number for each fact. This model keeps none: it writes down every event, and each answer is
+ * looked up in the log, from the newest event back. The two can agree only when each number means what its comment
+ * says. Jobs have 64-bit serials here; the rules get the low 32 bits, across the wrap. */
+#define LOG_EVENTS 400u
+#define LOG_ENDED 512u
+#define NO_SUCH_VMID 16u                    /* one past the last VMID; the functions that LogStep calls with it refuse it */
+enum { LogClaim, LogJob, LogBegin, LogEnd, LogSeen, LogForget, LogForgetRing, LogReset, LogKinds };
+
+typedef struct {
+    unsigned Kind, Vmid;
+    int Compute;                            /* LogJob, LogForgetRing: the ring */
+    int Whole;                              /* LogForgetRing: nothing else held the VMID, so its root went too */
+    unsigned long long Root, Serial;
+    unsigned long long Seen[2];             /* LogSeen, LogForgetRing: the last retired serial of each ring */
+    unsigned long Process;
+} LOG_EVENT;
+
+typedef struct {
+    struct { BC250_VMID_TABLE Table; unsigned long Guard[4]; } T;
+    BC250_VMID_HISTORY_RING History;
+    LOG_EVENT Event[LOG_EVENTS];
+    unsigned Count;
+    BC250_VMID_TENANT Ended[LOG_ENDED];     /* every tenancy that ended after a job, the oldest first */
+    unsigned EndedCount;
+    unsigned long long Serial;              /* the newest job of either ring */
+    unsigned long long Reached[2];
+} LOG;
+
+/* The start of the current engine instance: after the last reset before End. */
+static unsigned LogInstance(const LOG* l, unsigned End)
+{
+    while (End > 0 && l->Event[End - 1u].Kind != LogReset) End--;
+    return End;
+}
+
+/* The start of the current tenancy of Vmid, and the root it began with. */
+static unsigned LogTenancy(const LOG* l, unsigned Vmid, unsigned long long* Root)
+{
+    unsigned first = LogInstance(l, l->Count), i;
+    for (i = l->Count; i > first; i--) {
+        const LOG_EVENT* e = &l->Event[i - 1u];
+        if (e->Vmid != Vmid) continue;
+        if (e->Kind == LogClaim) { *Root = e->Root; return i; }
+        if (e->Kind == LogForget || (e->Kind == LogForgetRing && e->Whole)) break;
+    }
+    *Root = 0;
+    return i;
+}
+
+/* The first (Newest 0) or the newest job of the current tenancy, or NULL. */
+static const LOG_EVENT* LogTenantJob(const LOG* l, unsigned Vmid, int Newest)
+{
+    unsigned long long root;
+    const LOG_EVENT* found = NULL;
+    unsigned i;
+    for (i = LogTenancy(l, Vmid, &root); i < l->Count; i++)
+        if (l->Event[i].Kind == LogJob && l->Event[i].Vmid == Vmid && (Newest || !found)) found = &l->Event[i];
+    return found;
+}
+
+/* The serial of the ring's newest job at Vmid, or 0 when nobody owes it: none was sent, the ring was forgotten, or
+ * its fence was seen at the job or past it. */
+static unsigned long long LogLive(const LOG* l, unsigned Vmid, int Compute)
+{
+    unsigned long long seen = 0;
+    unsigned first = LogInstance(l, l->Count), i;
+    for (i = l->Count; i > first; i--) {
+        const LOG_EVENT* e = &l->Event[i - 1u];
+        if (e->Kind == LogSeen || (e->Kind == LogForgetRing && e->Vmid == Vmid))
+            if (e->Seen[Compute] > seen) seen = e->Seen[Compute];
+        if (e->Vmid != Vmid) continue;
+        if (e->Kind == LogForget) return 0;
+        if (e->Kind == LogForgetRing && (e->Whole || e->Compute == Compute)) return 0;
+        if (e->Kind == LogJob && e->Compute == Compute) return e->Serial <= seen ? 0 : e->Serial;
+    }
+    return 0;
+}
+
+static unsigned LogPending(const LOG* l, unsigned Vmid)
+{
+    unsigned n = 0, i;
+    for (i = LogInstance(l, l->Count); i < l->Count; i++) {
+        if (l->Event[i].Vmid != Vmid) continue;
+        if (l->Event[i].Kind == LogBegin) n++;
+        if (l->Event[i].Kind == LogEnd && n) n--;           /* an end without a begin changes nothing */
+    }
+    return n;
+}
+
+/* How often a translation of Vmid became worthless: each claim and each forget. */
+static unsigned LogGenerations(const LOG* l, unsigned Vmid)
+{
+    unsigned n = 0, i;
+    for (i = LogInstance(l, l->Count); i < l->Count; i++)
+        if (l->Event[i].Vmid == Vmid && (l->Event[i].Kind == LogClaim || l->Event[i].Kind == LogForget ||
+                                         l->Event[i].Kind == LogForgetRing)) n++;
+    return n;
+}
+
+/* When Vmid was last claimed or given a job; 0 = never. */
+static unsigned LogLastUse(const LOG* l, unsigned Vmid)
+{
+    unsigned first = LogInstance(l, l->Count), i;
+    for (i = l->Count; i > first; i--)
+        if (l->Event[i - 1u].Vmid == Vmid && (l->Event[i - 1u].Kind == LogClaim || l->Event[i - 1u].Kind == LogJob))
+            return i;
+    return 0;
+}
+
+static int LogRetired(const LOG* l, unsigned Vmid)
+{
+    return LogPending(l, Vmid) == 0 && LogLive(l, Vmid, 0) <= l->Reached[0] && LogLive(l, Vmid, 1) <= l->Reached[1];
+}
+
+static unsigned long long LogRoot(const LOG* l, unsigned Vmid)
+{
+    unsigned long long root;
+    (void)LogTenancy(l, Vmid, &root);
+    return root;
+}
+
+static unsigned LogChoose(const LOG* l, unsigned Members, unsigned long long Root, int* Claim)
+{
+    unsigned v, best = BC250_VMID_NONE;
+    *Claim = 0;
+    for (v = 1; v < 16u; v++)
+        if (v != 2u && (Members >> v & 1u) && Root != 0 && LogRoot(l, v) == Root) return v;
+    for (v = 1; v < 16u; v++)
+        if (v != 2u && (Members >> v & 1u) && LogRetired(l, v) &&
+            (best == BC250_VMID_NONE || LogLastUse(l, v) < LogLastUse(l, best))) best = v;
+    *Claim = best != BC250_VMID_NONE;
+    return best;
+}
+
+/* The admission of one job. Vmid and Claim say something only with ADMIT and RULE. */
+static BC250_VMID_DECISION LogAdmit(const LOG* l, unsigned Members, int Gate, unsigned Requested, unsigned long long Root,
+                                    int InFlight, unsigned LastVmid)
+{
+    BC250_VMID_DECISION d;
+    memset(&d, 0, sizeof(d));
+    d.Pool = Gate && Requested == BC250_VMID_AUTO;
+    d.Vmid = Requested == BC250_VMID_AUTO ? 1u : Requested;
+    d.Verdict = BC250_VMID_REFUSE_BUSY;
+    if (d.Pool) {
+        if (InFlight && LastVmid == 0) return d;
+        d.Vmid = LogChoose(l, Members, Root, &d.Claim);
+        if (d.Vmid == BC250_VMID_NONE) return d;
+    } else if (d.Vmid > 15u) {
+        d.Verdict = BC250_VMID_REFUSE_PARAM;
+        return d;
+    } else {                                /* one VMID: a second job only at VMID 1, behind VMID 1, with its root */
+        if (InFlight && !(d.Vmid == 1u && LastVmid == 1u && LogRoot(l, 1u) == Root)) return d;
+        d.Claim = d.Vmid != 0 && LogRoot(l, d.Vmid) != Root;
+    }
+    d.Verdict = d.Claim && !LogRetired(l, d.Vmid) ? BC250_VMID_REFUSE_RULE : BC250_VMID_ADMIT;
+    return d;
+}
+
+static BC250_VMID_TENANT LogTenant(const LOG* l, unsigned Vmid)
+{
+    const LOG_EVENT* first = LogTenantJob(l, Vmid, 0);
+    const LOG_EVENT* newest = LogTenantJob(l, Vmid, 1);
+    BC250_VMID_TENANT t;
+    t.Root = LogRoot(l, Vmid);
+    t.Vmid = Vmid;
+    t.Process = newest ? newest->Process : 0;
+    t.FirstSeq = first ? (unsigned long)first->Serial : 0;
+    t.LastSeq = newest ? (unsigned long)newest->Serial : 0;
+    return t;
+}
+
+static int SameTenant(const BC250_VMID_TENANT* a, const BC250_VMID_TENANT* b)
+{
+    return a->Root == b->Root && a->Vmid == b->Vmid && a->Process == b->Process && a->FirstSeq == b->FirstSeq &&
+           a->LastSeq == b->LastSeq;
+}
+
+/* The tenancy of Vmid ends with the event that is about to be written. */
+static void LogTenancyEnds(LOG* l, unsigned Vmid)
+{
+    if (LogRoot(l, Vmid) != 0 && LogTenantJob(l, Vmid, 0) && l->EndedCount < LOG_ENDED)
+        l->Ended[l->EndedCount++] = LogTenant(l, Vmid);
+}
+
+static LOG_EVENT* LogWrite(LOG* l, unsigned Kind, unsigned Vmid)
+{
+    LOG_EVENT* e = &l->Event[l->Count++];
+    e->Kind = Kind;
+    e->Vmid = Vmid;
+    e->Seen[0] = l->Reached[0];
+    e->Seen[1] = l->Reached[1];
+    return e;
+}
+
+/* The table, the whole history and every question, against the log. */
+static void LogCompare(const LOG* l)
+{
+    const BC250_VMID_TABLE* t = &l->T.Table;
+    const unsigned long long root = 0x1000ull * Rand(6);
+    const unsigned members = Rand(4) ? 0xFFFFu : 0xFu << Rand(13), asked = Rand(17);
+    const unsigned long seen = (unsigned long)l->Reached[0], seenCompute = (unsigned long)l->Reached[1];
+    const unsigned requested = Rand(2) ? BC250_VMID_AUTO : asked, last = Rand(3);
+    const int gate = (int)Rand(2), inFlight = (int)Rand(2);
+    BC250_VMID_DECISION decision, expected;
+    BC250_VMID_TENANT live, before, tenant;
+    int claim = 7, expectedClaim, haveLive = 7, haveBefore = 7, expectedBefore = 0;
+    unsigned v, w, holders = 0, used = 0, i;
+
+    for (v = 0; v < 16u; v++) {
+        tenant = LogTenant(l, v);
+        CHECK(t->Root[v] == tenant.Root && t->Process[v] == tenant.Process);
+        CHECK(t->FirstSeq[v] == tenant.FirstSeq && t->LastSeq[v] == tenant.LastSeq);
+        CHECK(t->LiveSeq[v] == (unsigned long)LogLive(l, v, 0) && t->LiveSeqCompute[v] == (unsigned long)LogLive(l, v, 1));
+        CHECK(t->PendingSubmit[v] == LogPending(l, v) && t->ClaimGen[v] == LogGenerations(l, v));
+        w = Rand(16);                       /* the order is a relation: who was used before whom */
+        CHECK((t->Order[v] < t->Order[w]) == (LogLastUse(l, v) < LogLastUse(l, w)));
+        CHECK(!Bc250VmidRetired(t, v, seen, seenCompute) == !LogRetired(l, v));
+        if (v == 0 || v == 2u) continue;
+        if (tenant.Root != 0) used |= 1u << v;
+        if (tenant.Root != 0 && tenant.Root == root) holders |= 1u << v;
+    }
+    CHECK(Bc250VmidChoose(t, members, root, seen, seenCompute, &claim) == LogChoose(l, members, root, &expectedClaim));
+    CHECK(claim == expectedClaim);
+    CHECK(!Bc250VmidMayProgram(t, asked, root, seen, seenCompute) ==
+          !(asked < 16u && (LogRoot(l, asked) == root || LogRetired(l, asked))));
+    decision = Bc250VmidAdmit(t, members, gate, requested, root, inFlight, last, seen, seenCompute);
+    expected = LogAdmit(l, members, gate, requested, root, inFlight, last);
+    CHECK(decision.Verdict == expected.Verdict && decision.Pool == expected.Pool);
+    if (expected.Verdict == BC250_VMID_ADMIT || expected.Verdict == BC250_VMID_REFUSE_RULE)
+        CHECK(decision.Vmid == expected.Vmid && decision.Claim == expected.Claim);
+    CHECK(Bc250VmidHolders(t, root) == holders);
+    w = used | (members & 0xFFFAu);
+    CHECK(Bc250VmidFlushMask(t, members, root) == (w ? w : 2u));
+
+    CHECK(l->History.Next == l->EndedCount);
+    for (i = 0; i < 16u && i < l->EndedCount; i++) {
+        w = l->EndedCount - 1u - i;
+        CHECK(SameTenant(&l->History.Entry[w % 16u], &l->Ended[w]));
+        if (!expectedBefore && l->Ended[w].Vmid == asked) { expectedBefore = 1; tenant = l->Ended[w]; }
+    }
+    Bc250VmidDescribe(t, &l->History, asked, &live, &haveLive, &before, &haveBefore);
+    CHECK(!haveBefore == !expectedBefore && (!expectedBefore || SameTenant(&before, &tenant)));
+    CHECK(!haveLive == !(asked < 16u && LogRoot(l, asked) != 0));
+    if (haveLive) { tenant = LogTenant(l, asked); CHECK(SameTenant(&live, &tenant)); }
+    for (i = 0; i < 4u; i++) CHECK(l->T.Guard[i] == 0xA5A5A5A5ul);
+}
+
+static void LogClaimAs(LOG* l, unsigned Vmid, unsigned long long Root)
+{
+    LogTenancyEnds(l, Vmid);
+    LogWrite(l, LogClaim, Vmid)->Root = Root;
+    Bc250VmidClaim(&l->T.Table, &l->History, Vmid, Root);
+}
+
+static void LogSubmit(LOG* l, unsigned Vmid, int Compute)
+{
+    LOG_EVENT* e = LogWrite(l, LogJob, Vmid);
+    if ((++l->Serial & 0xFFFFFFFFull) == 0) l->Serial++;    /* the driver never hands out the sequence 0 */
+    e->Serial = l->Serial;
+    e->Compute = Compute;
+    e->Process = Rand(4) ? 1u + Rand(1000) : 0u;            /* the diagnostic escape has no process */
+    if (Compute) Bc250VmidSubmittedCompute(&l->T.Table, Vmid, (unsigned long)l->Serial, e->Process);
+    else Bc250VmidSubmitted(&l->T.Table, Vmid, (unsigned long)l->Serial, e->Process);
+}
+
+/* The next job of one ring retires. */
+static void LogRetire(LOG* l, int Compute)
+{
+    unsigned i;
+    for (i = 0; i < l->Count; i++)
+        if (l->Event[i].Kind == LogJob && l->Event[i].Compute == Compute && l->Event[i].Serial > l->Reached[Compute]) {
+            l->Reached[Compute] = l->Event[i].Serial;
+            return;
+        }
+}
+
+static void LogForgetRingOf(LOG* l, unsigned Vmid, int Compute)
+{
+    const int whole = LogPending(l, Vmid) == 0 && LogLive(l, Vmid, !Compute) <= l->Reached[!Compute];
+    LOG_EVENT* e;
+    if (whole) LogTenancyEnds(l, Vmid);
+    e = LogWrite(l, LogForgetRing, Vmid);
+    e->Compute = Compute;
+    e->Whole = whole;
+    CHECK(Bc250VmidForgetRing(&l->T.Table, &l->History, Vmid, Compute ? 1 + (int)Rand(2) : 0, (unsigned long)l->Reached[0],
+                              (unsigned long)l->Reached[1]) == whole);
+}
+
+static void LogStep(LOG* l)
+{
+    BC250_VMID_TABLE* t = &l->T.Table;
+    const unsigned op = Rand(100);
+    unsigned v = Rand(16);
+    const unsigned long long root = Rand(8) ? 0x1000ull * (1u + Rand(5)) : 0ull;    /* the escape can name root 0 */
+    int claim;
+
+    if (op < 25) {                          /* a job where the chooser says, as both submit paths do it */
+        v = LogChoose(l, Rand(3) ? 0xFFFFu : 0xBu, root, &claim);
+        if (v == BC250_VMID_NONE) return;
+        if (claim) LogClaimAs(l, v, root);
+        if (l->Count < LOG_EVENTS && Rand(5)) LogSubmit(l, v, (int)Rand(2));
+    } else if (op < 32) {                   /* an explicit VMID: any that may be programmed */
+        if (v != 0 && v != 2u && LogRetired(l, v)) LogClaimAs(l, v, root);
+    } else if (op < 50) {
+        if (v == 0 || LogRoot(l, v) != 0) LogSubmit(l, v, (int)Rand(2));
+    } else if (op < 62) LogRetire(l, (int)Rand(2));
+    else if (op < 70) {
+        LogWrite(l, LogSeen, 0);
+        Bc250VmidSweep(t, (unsigned long)l->Reached[0], (unsigned long)l->Reached[1]);
+    } else if (op < 78) { LogWrite(l, LogBegin, v); Bc250VmidBeginSubmit(t, v); }
+    else if (op < 88) { LogWrite(l, LogEnd, v); Bc250VmidEndSubmit(t, v); }
+    else if (op < 91) { LogTenancyEnds(l, v); LogWrite(l, LogForget, v); Bc250VmidForget(t, &l->History, v); }
+    else if (op < 98) LogForgetRingOf(l, v, (int)Rand(2));
+    else if (op < 99) {
+        for (v = 0; v < 16u; v++) LogTenancyEnds(l, v);
+        LogWrite(l, LogReset, 0);
+        Bc250VmidResetAll(t, &l->History);
+    } else {                                /* no VMID at all: nothing may change */
+        LOG was = *l;
+        Bc250VmidBeginSubmit(t, NO_SUCH_VMID);
+        Bc250VmidEndSubmit(t, NO_SUCH_VMID);
+        Bc250VmidForget(t, &l->History, NO_SUCH_VMID);
+        CHECK(Bc250VmidForgetRing(t, &l->History, NO_SUCH_VMID, (int)Rand(2), 5, 5) == 0);
+        CHECK(memcmp(&was, l, sizeof(was)) == 0);
+    }
+}
+
+static void TestAgainstLog(void)
+{
+    static LOG l;
+    unsigned kinds[LogKinds] = { 0 }, run, i, kept = 0, whole = 0, ended = 0;
+
+    g_rng = 20261227ul;
+    for (run = 0; run < 120u && bad < 20; run++) {
+        memset(&l, 0, sizeof(l));
+        for (i = 0; i < 4u; i++) l.T.Guard[i] = 0xA5A5A5A5ul;
+        /* Every second run crosses the wrap of the 32-bit sequence. */
+        l.Serial = l.Reached[0] = l.Reached[1] = run & 1u ? 0xFFFFFFFFull - Rand(100) : 0;
+        for (i = 0; i < 700u && l.Count < LOG_EVENTS - 1u && bad < 20; i++) {
+            LogStep(&l);
+            LogCompare(&l);
+        }
+        for (i = 0; i < l.Count; i++) {
+            kinds[l.Event[i].Kind]++;
+            if (l.Event[i].Kind == LogForgetRing) { if (l.Event[i].Whole) whole++; else kept++; }
+        }
+        ended += l.EndedCount;
+    }
+    for (i = 0; i < LogKinds; i++) CHECK(kinds[i] > 50u);
+    CHECK(kept > 50u && whole > 50u && ended > 16u * run);
+    printf("log model: %u runs, %u claims, %u jobs, %u ended tenancies, %u rings forgotten alone, %u with the root\n", run,
+           kinds[LogClaim], kinds[LogJob], ended, kept, whole);
+}
+
+/* The refusals: what they leave in the decision, and the two explicit cases that only the rule check stops. */
+static void TestRefusals(void)
+{
+    BC250_VMID_TABLE t;
+    BC250_VMID_DECISION d;
+    unsigned gate;
+
+    memset(&t, 0, sizeof(t));
+    t.Root[1] = 0xA000;
+    for (gate = 0; gate < 2u; gate++) {
+        d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, (int)gate, BC250_VMID_COUNT, 0xA000, 0, 1, 0, 0);
+        CHECK(d.Verdict == BC250_VMID_REFUSE_PARAM && d.Claim == 0 && !d.Pool);
+        d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, (int)gate, 1, 0xB000, 1, 1, 0, 0);
+        CHECK(d.Verdict == BC250_VMID_REFUSE_BUSY && d.Claim == 0);
+    }
+    d = Bc250VmidAdmit(&t, 0, 1, BC250_VMID_AUTO, 0xB000, 0, 1, 0, 0);
+    CHECK(d.Verdict == BC250_VMID_REFUSE_BUSY && d.Claim == 0 && d.Pool);
+    /* VMID 1 with a compute job in flight, and nothing on the gfx ring. The old predicate knows only the gfx ring and
+     * admits another root, by number or as the one VMID of the closed pool. The rule refuses both. */
+    t.LiveSeqCompute[1] = 7;
+    d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, 1, 1, 0xB000, 0, 1, 0, 6);
+    CHECK(d.Verdict == BC250_VMID_REFUSE_RULE && d.Vmid == 1 && d.Claim == 1);
+    d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, 0, BC250_VMID_AUTO, 0xB000, 0, 1, 0, 6);
+    CHECK(d.Verdict == BC250_VMID_REFUSE_RULE && d.Vmid == 1 && d.Claim == 1);
+    d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, 1, 1, 0xB000, 0, 1, 0, 7);
+    CHECK(d.Verdict == BC250_VMID_ADMIT && d.Claim == 1);
+    /* VMID 0 has no root of ours: a job there is never a claim, whatever it names as its root. */
+    d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, 1, 0, 0xB000, 0, 1, 0, 6);
+    CHECK(d.Verdict == BC250_VMID_ADMIT && d.Vmid == 0 && d.Claim == 0);
+}
+
 int main(void)
 {
-    TestProbe();
+    TestWholePool();
     TestChooser();
     TestRule();
     TestGateClosedIdentity();
@@ -633,6 +1017,8 @@ int main(void)
     TestExhaustive();
     TestExhaustiveTwoRings();
     TestRandom();
+    TestAgainstLog();
+    TestRefusals();
     printf("vmid pool: %u checks, %u failed\n", checks, bad);
     return bad ? 1 : 0;
 }

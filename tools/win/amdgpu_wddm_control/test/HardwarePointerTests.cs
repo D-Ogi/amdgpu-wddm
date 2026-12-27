@@ -27,7 +27,7 @@ static partial class UnitTests
 
         // ---- the contract with the KMD and the state catalog ----------------------------------------------------
         var guard = File.ReadAllText(Path.Combine(root, @"driver\kmd\guard.c"));
-        Check(guard.Contains("ParameterDword(key, L\"" + name + "\""), "the KMD reads " + name + " from its Parameters key");
+        Check(guard.Contains("ParameterDword(DriverObject, L\"" + name + "\""), "the KMD reads " + name + " from its Parameters key");
         var shape = File.ReadAllText(Path.Combine(root, @"driver\kmd\dcn_cursor_shape.h"));
         Check(Regex.IsMatch(shape, @"#define BC250_CURSOR_SETTING_ON 0x" + HardwarePointerSetting.OnBit.ToString("X") + "u"), "bit 0 is the pointer, as in the KMD");
         var catalog = File.ReadAllText(Path.Combine(root, @"driver\state\catalog.json"));

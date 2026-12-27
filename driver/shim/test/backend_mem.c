@@ -342,6 +342,8 @@ void bc250_shim_mem_free(struct amdgpu_device *adev, struct bc250_mem *m)
 	memset(m, 0, sizeof(*m));
 }
 
+unsigned int backend_mem_held(void) { return g_alloc_count; }
+
 /* --- the doorbell and the CP stub -------------------------------------------------------------- */
 
 /* What a ring test's packet must be. gfx_v10_0_ring_test_ring() writes 0xCAFEDEAD to SCRATCH_REG0

@@ -5,8 +5,8 @@
 // BD-188: why the software half of a retained way down (wddm.c WddmSuspendRetained) found WDDM work outstanding.
 // The way down waits up to BC250_WDDM_SUSPEND_DRAIN_MS, in 1 ms steps, for that work to complete on its normal path
 // (the interrupt, the DPC and the OS report), and logs this mask when it still refuses. It makes up no completion.
-#define BC250_POWER_BUSY_GFX_HW        0x0001u /* node 0: a job on the ring (HwPending) */
-#define BC250_POWER_BUSY_GFX_DEFERRED  0x0002u /* node 0: a fence held for the report (DeferredValid) */
+#define BC250_POWER_BUSY_GFX_HW        0x0001u /* node 0: a job on its completion queue */
+#define BC250_POWER_BUSY_GFX_DEFERRED  0x0002u /* node 0: a fence held for the report (Gfx.DeferredValid) */
 #define BC250_POWER_BUSY_COMPUTE_HW    0x0004u /* node 2: a job on the ring */
 #define BC250_POWER_BUSY_COMPUTE_DEFER 0x0008u /* node 2: a fence held for the report */
 #define BC250_POWER_BUSY_PAGING_HW     0x0010u /* node 1: a paging packet on SDMA0 */

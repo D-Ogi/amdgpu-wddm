@@ -17,6 +17,7 @@
 #include "bc250_clock.h"
 #include "bc250_dpm.h"
 #include "bc250kmd_escape.h"
+#include "start_mark.h"
 
 typedef LONG NTSTATUS;
 typedef ULONG KIRQL;
@@ -30,7 +31,8 @@ typedef struct {
     ULONG TuneSerial;
     struct { ULONG mode, max_level; } Decision;
     BC250_DPM_SNAP Snap;
-    BOOLEAN Created, GaveUp, Pending, Confirmed;
+    BOOLEAN Created, GaveUp;
+    BC250_START_MARK Mark;
     ULONGLONG Generation;
     int SnapLock;
 } BC250_DPM_STATE;
@@ -68,8 +70,7 @@ static BOOLEAN StartHealthIsReady(const BC250_DEVICE *d, ULONGLONG *ready)
 static NTSTATUS DpmConfirm(BC250_DEVICE *d, const char *why)
 {
     CHECK(host.Readers == 1 && host.Spin == 0 && strcmp(why, "escape") == 0);
-    d->Dpm.Pending = FALSE;
-    d->Dpm.Confirmed = TRUE;
+    d->Dpm.Mark = BC250_START_MARK_CONFIRMED;
     return STATUS_SUCCESS;
 }
 
@@ -127,7 +128,7 @@ static void Prepare(void)
     for (i = 0; i < sizeof(device.Metrics) / sizeof(ULONG); i++) ((ULONG*)&device.Metrics)[i] = 0x20000 + i;
     device.Metrics.MetricsState = BC250_DPM_METRICS_OK;
     device.Dpm.Snap.Flags = BC250_DPM_FLAG_RUNNING | BC250_DPM_FLAG_GOVERNING | BC250_DPM_FLAG_PENDING;
-    device.Dpm.Pending = TRUE;
+    device.Dpm.Mark = BC250_START_MARK_PENDING;
     device.Dpm.Created = TRUE;
     device.Dpm.Decision.mode = BC250_DPM_MODE_DPM;
     device.Dpm.Decision.max_level = BC250_DPM_TOP_LEVEL;
@@ -246,7 +247,7 @@ static void TestConfirm(void)
         CheckState(StateRequest(v, BC250_DPM_OP_CONFIRM), stateSize[v], TRUE, SOFTWARE, refused, STATUS_DEVICE_NOT_READY, TRUE);
         device.Ready = GENERATION - 1;                          /* the start before this one was healthy */
         CheckState(StateRequest(v, BC250_DPM_OP_CONFIRM), stateSize[v], TRUE, SOFTWARE, refused, STATUS_DEVICE_NOT_READY, TRUE);
-        CHECK(device.Dpm.Pending && !device.Dpm.Confirmed);
+        CHECK(device.Dpm.Mark == BC250_START_MARK_PENDING);
         device.Ready = GENERATION;
         CheckState(StateRequest(v, BC250_DPM_OP_CONFIRM), stateSize[v], TRUE, SOFTWARE, BC250_ESCAPE_STATUS_DONE,
                    STATUS_SUCCESS, TRUE);

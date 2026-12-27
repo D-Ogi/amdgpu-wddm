@@ -6,9 +6,11 @@
  * boot guard, the governor's load steps, hysteresis and thermal clamps, and the session marker.
  * Host-side only. Build and run: driver/shim/test/run_dpm.ps1.
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "bc250_dpm.h"
+#include "replay.h"
 #include "smu_v11_8_ppsmc.h"
 #include "dpm_test_traces.h"
 
@@ -473,6 +475,8 @@ static void test_decide_closed_record(void)
 static struct bc250_dpm_input tick(unsigned int busy, int temp_c, unsigned int dt)
 {
 	struct bc250_dpm_input in;
+
+	memset(&in, 0, sizeof(in));	/* no socket power reading, unless the case has one */
 	in.busy_permille = busy;
 	in.temperature_mc = temp_c * 1000;
 	in.temperature_valid = 1;
@@ -5407,8 +5411,328 @@ static void test_rule_order(void)
 	CHECK(g.rate_cap_from > BC250_DPM_FLOOR_LEVEL && g.rate_cap_from <= g.max_level);
 	CHECK(g.thermal_cap >= cap_bottom(&g) && g.thermal_cap <= g.max_level);
 }
+
+/* ---- the limits of the settings ------------------------------------------------------------------ */
+
+/* A value exactly at a limit is accepted, and the next one outside is refused. `at` changes one field of a default tune.
+ * Another rule may refuse the accepted value (the order of the thresholds), so only the error of this field counts. */
+static void tune_limits(size_t at, unsigned int lowest, unsigned int highest, enum bc250_dpm_tune_error error)
+{
+	const unsigned int value[4] = { lowest, highest, highest + 1u, lowest - 1u };
+	unsigned int i;
+
+	for (i = 0; i < (lowest ? 4u : 3u); i++) {
+		struct bc250_dpm_tune t;
+
+		bc250_dpm_tune_default(&t);
+		if (error == BC250_DPM_TUNE_THERMAL) bc250_dpm_tune_zone_off(&t);	/* no deadband with the zone */
+		memcpy((unsigned char *)&t + at, &value[i], sizeof(value[i]));
+		CHECK((bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == error) == (i >= 2u));
+	}
+}
+
+static void test_setting_limits(void)
+{
+	struct bc250_dpm_governor g;
+	struct bc250_dpm_tune t;
+	struct bc250_dpm_request r;
+	struct bc250_dpm_decision d;
+	enum bc250_dpm_busy_source source;
+	unsigned int i;
+
+#define LIMITS(field, lowest, highest, error) tune_limits(offsetof(struct bc250_dpm_tune, field), lowest, highest, error)
+	LIMITS(up_permille, BC250_DPM_TUNE_MIN_PERMILLE, BC250_DPM_TUNE_MAX_PERMILLE, BC250_DPM_TUNE_RANGE);
+	LIMITS(target_permille, BC250_DPM_TUNE_MIN_PERMILLE, BC250_DPM_TUNE_MAX_PERMILLE, BC250_DPM_TUNE_RANGE);
+	LIMITS(down_permille, BC250_DPM_TUNE_MIN_PERMILLE, BC250_DPM_TUNE_MAX_PERMILLE, BC250_DPM_TUNE_RANGE);
+	LIMITS(down_hold_ms, BC250_DPM_TUNE_MIN_HOLD_MS, BC250_DPM_TUNE_MAX_HOLD_MS, BC250_DPM_TUNE_HOLD);
+	LIMITS(floor_level, BC250_DPM_FLOOR_LEVEL, BC250_DPM_TOP_LEVEL, BC250_DPM_TUNE_FLOOR);
+	LIMITS(hot_step_ms, BC250_DPM_TUNE_MIN_HOT_STEP_MS, BC250_DPM_TUNE_MAX_HOT_STEP_MS, BC250_DPM_TUNE_THERMAL);
+	LIMITS(soft_delta_mc, BC250_DPM_TUNE_MIN_SOFT_DELTA_MC, BC250_DPM_TUNE_MAX_SOFT_DELTA_MC, BC250_DPM_TUNE_THERMAL);
+	LIMITS(soft_step_ms, BC250_DPM_TUNE_MIN_SOFT_STEP_MS, BC250_DPM_TUNE_MAX_SOFT_STEP_MS, BC250_DPM_TUNE_THERMAL);
+	LIMITS(zone_step_ms, BC250_DPM_TUNE_MIN_ZONE_STEP_MS, BC250_DPM_TUNE_MAX_ZONE_STEP_MS, BC250_DPM_TUNE_ZONE);
+	LIMITS(zone_lead_ms, 0u, BC250_DPM_TUNE_MAX_ZONE_LEAD_MS, BC250_DPM_TUNE_ZONE);
+	LIMITS(power_cap_w, BC250_DPM_POWER_CAP_MIN_W, BC250_DPM_POWER_CAP_MAX_W, BC250_DPM_TUNE_POWER_CAP);
+#undef LIMITS
+	/* The zone's delta, with the widest soft release above it: the deadband of 500 is met exactly at the top. */
+	bc250_dpm_tune_default(&t);
+	t.soft_delta_mc = BC250_DPM_TUNE_MAX_SOFT_DELTA_MC;
+	t.zone_delta_mc = BC250_DPM_TUNE_MIN_ZONE_DELTA_MC;
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_OK);
+	t.zone_delta_mc = BC250_DPM_TUNE_MAX_ZONE_DELTA_MC;
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_OK);
+	/* A step down that lands exactly at the raise threshold is refused by no rule: 21 x 800 = 20 x 840. */
+	bc250_dpm_tune_default(&t);
+	t.up_permille = 840u;
+	t.target_permille = 820u;
+	t.down_permille = 799u;
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) != BC250_DPM_TUNE_LOWERING);
+	t.down_permille = 800u;
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_LOWERING);
+	/* The default writes each field: a tune on the stack has no value of its own. */
+	memset(&t, 0xA5, sizeof(t));
+	bc250_dpm_tune_default(&t);
+	CHECK(bc250_dpm_tune_check(&t, BC250_DPM_TOP_LEVEL) == BC250_DPM_TUNE_OK && t.zone_step_ms == BC250_DPM_ZONE_STEP_MS);
+
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(bc250_dpm_idle_config(&g, 500u, BC250_DPM_IDLE_MIN_HOLD_MS, BC250_DPM_IDLE_MAX_BUSY_PERMILLE) == BC250_DPM_IDLE_OK);
+	CHECK(bc250_dpm_idle_config(&g, 500u, BC250_DPM_IDLE_MAX_HOLD_MS, 0u) == BC250_DPM_IDLE_OK);
+	CHECK(bc250_dpm_idle_config(&g, 500u, BC250_DPM_IDLE_MIN_HOLD_MS - 1u, 0u) == BC250_DPM_IDLE_HOLD);
+	CHECK(bc250_dpm_idle_config(&g, 500u, BC250_DPM_IDLE_MAX_HOLD_MS + 1u, 0u) == BC250_DPM_IDLE_HOLD);
+	CHECK(bc250_dpm_idle_config(&g, 500u, 1000u, BC250_DPM_IDLE_MAX_BUSY_PERMILLE + 1u) == BC250_DPM_IDLE_BUSY);
+
+	CHECK(bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MIN_MS) && g.sustain_hold_ms == BC250_DPM_SUSTAIN_MIN_MS);
+	CHECK(!bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MIN_MS - 1u) && g.sustain_hold_ms == 0u);
+	CHECK(bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MAX_MS) && g.sustain_hold_ms == BC250_DPM_SUSTAIN_MAX_MS);
+	CHECK(!bc250_dpm_sustain_config(&g, BC250_DPM_SUSTAIN_MAX_MS + 1u) && g.sustain_hold_ms == 0u);
+
+	for (i = 0; i < 2u; i++) {
+		static const unsigned int rate[2] = { BC250_DPM_RATE_MIN_MC_PER_S, BC250_DPM_RATE_MAX_MC_PER_S };
+		static const unsigned int from[2] = { BC250_DPM_RATE_MIN_FROM_MC, BC250_DPM_RATE_MAX_FROM_MC };
+		static const unsigned int high[2] = { BC250_DPM_HIGH_ZONE_MIN_MC, BC250_DPM_HIGH_ZONE_MAX_MC };
+		const unsigned int out = i ? 1u : 0u - 1u;
+
+		CHECK(bc250_dpm_burst_config(&g, rate[i], from[i], high[i], BC250_CLOCK_FLOOR_MHZ) == BC250_DPM_BURST_OK);
+		CHECK(g.rate_mc_per_s == rate[i] && g.rate_from_mc == from[i] && g.high_mc == high[i] &&
+		      g.high_level == BC250_DPM_FLOOR_LEVEL);
+		CHECK(bc250_dpm_burst_config(&g, rate[i] + out, from[i], high[i], 2000u) == BC250_DPM_BURST_RATE);
+		CHECK(bc250_dpm_burst_config(&g, rate[i], from[i] + out, high[i], 2000u) == BC250_DPM_BURST_FROM);
+		CHECK(bc250_dpm_burst_config(&g, rate[i], from[i], high[i] + out, 2000u) == BC250_DPM_BURST_HIGH);
+	}
+
+	/* The busy share: never above the whole, and rounded to the nearest permille (one sample of 16 is 62.5). */
+	CHECK(bc250_dpm_busy_permille(0u, 0u, 1001u, &source) == 1000u && source == BC250_DPM_BUSY_SUBMIT);
+	CHECK(bc250_dpm_busy_permille(16u, 1u, 0u, &source) == 63u && source == BC250_DPM_BUSY_GRBM);
+
+	/* A refused start holds the floor, whatever the memory of the decision held before. */
+	memset(&r, 0, sizeof(r));
+	memset(&d, 0xA5, sizeof(d));
+	bc250_dpm_decide(&r, &d);
+	CHECK(d.reason == BC250_DPM_REASON_NO_SMU && d.mode == BC250_DPM_MODE_FIXED && d.max_mhz == BC250_CLOCK_FLOOR_MHZ &&
+	      d.max_level == BC250_DPM_FLOOR_LEVEL);
+}
+
+/* The three timers of the power ceiling (over it, far over it, under it) count time without a break. One tick before
+ * the end something interrupts, and the whole time must pass again. The same ceiling set again is no interruption. */
+static void test_power_timers(void)
+{
+	enum { BAND, OVER, SHARP, UNDER, NO_READING, ZERO, LATE, OTHER_CEILING, OFF_AND_ON, SAME_CEILING, BREAKS };
+	static const unsigned int mw[4] = { 98000u, 105000u, 116000u, 90000u };
+	static const unsigned int need[4] = { 0u, BC250_DPM_POWER_CAP_STEP_MS / 25u, BC250_DPM_POWER_CAP_SHARP_STEP_MS / 25u,
+					      BC250_DPM_POWER_CAP_RELEASE_MS / 25u };
+	unsigned int run, stop, i;
+
+	for (run = OVER; run <= UNDER; run++)
+		for (stop = BAND; stop < BREAKS; stop++) {
+			struct bc250_dpm_governor g;
+			struct bc250_dpm_tune t;
+			struct bc250_dpm_input in = tick(1000, 65, 25), other;
+
+			if (stop == run) continue;
+			bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+			bc250_dpm_tune_default(&t);
+			t.power_cap_w = 100u;
+			CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
+			g.level = g.power_cap_level = L(5);
+			in.socket_power_mw = mw[run];
+			in.power_valid = 1;
+			for (i = 1; i < need[run]; i++) (void)bc250_dpm_step(&g, &in);
+			CHECK(g.power_cap_level == L(5) && g.power_steps + g.power_releases == 0u);
+
+			other = in;
+			if (stop <= UNDER) other.socket_power_mw = mw[stop];
+			if (stop == NO_READING) other.power_valid = 0;
+			if (stop == ZERO) other.socket_power_mw = 0u;
+			if (stop == LATE) other.dt_ms = BC250_DPM_MAX_DT_MS + 1u;
+			if (stop < OTHER_CEILING) {
+				(void)bc250_dpm_step(&g, &other);
+			} else {
+				if (stop == OFF_AND_ON) {
+					t.power_cap_w = 0u;
+					CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
+					CHECK(g.power_cap_level == g.max_level && !g.power_active);	/* at once */
+					g.power_cap_level = L(5);
+				}
+				t.power_cap_w = stop == OTHER_CEILING ? 95u : 100u;
+				t.down_hold_ms += 250u;
+				CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
+			}
+			CHECK(g.power_cap_level == L(5) && g.power_steps + g.power_releases == 0u);
+			for (i = 1; i <= need[run]; i++) {
+				(void)bc250_dpm_step(&g, &in);
+				if (g.power_steps + g.power_releases != 0u) break;
+			}
+			CHECK(i == (stop == SAME_CEILING ? 1u : need[run]));
+			CHECK(g.power_cap_level == (run == OVER ? L(4) : run == SHARP ? L(3) : L(6)));
+		}
+}
+
+/* ---- the replay --------------------------------------------------------------------------------- */
+
+enum { REPLAY_DEFAULT, REPLAY_OLD_THERMAL, REPLAY_COMPUTE, REPLAY_POWER, REPLAY_TUNED, REPLAY_REFUSED, REPLAY_STABLE,
+       REPLAY_MIXED, REPLAY_COUNT };
+
+/* A start as the KMD configures it, then the difference of the setting. */
+static void replay_start(struct bc250_dpm_governor *g, unsigned int setting)
+{
+	struct bc250_dpm_tune t;
+	struct bc250_dpm_compute c;
+
+	if (setting == REPLAY_OLD_THERMAL) {
+		init_old(g, (unsigned int)bc250_dpm_level_of(1500));
+		t = g->tune;
+		t.soft_delta_mc = 4000u;		/* the soft release alone, without the zone */
+		CHECK(bc250_dpm_set_tune(g, &t) == BC250_DPM_TUNE_OK);
+		return;
+	}
+	burst_init(g, setting == REPLAY_TUNED ? BC250_DPM_OC_TOP_LEVEL : BC250_DPM_TOP_LEVEL);
+	CHECK(bc250_dpm_idle_config(g, BC250_DPM_IDLE_MHZ, BC250_DPM_IDLE_HOLD_MS, BC250_DPM_IDLE_BUSY_PERMILLE) ==
+	      BC250_DPM_IDLE_OK);
+	CHECK(bc250_dpm_sustain_config(g, BC250_DPM_SUSTAIN_MS));
+	bc250_dpm_compute_default(&c);
+	c.on = setting == REPLAY_COMPUTE || setting == REPLAY_MIXED;
+	CHECK(bc250_dpm_set_compute(g, &c) == BC250_DPM_TUNE_OK);
+	t = g->tune;
+	if (setting == REPLAY_POWER) t.power_cap_w = 100u;
+	if (setting == REPLAY_TUNED) {
+		t.up_permille = 850u; t.target_permille = 750u; t.down_permille = 600u; t.down_hold_ms = 750u;
+		t.floor_level = 14u; t.hot_step_ms = 500u; t.zone_step_ms = 1500u; t.zone_lead_ms = 8000u;
+	}
+	CHECK(bc250_dpm_set_tune(g, &t) == BC250_DPM_TUNE_OK);
+}
+
+static unsigned int replay(unsigned int setting, unsigned int *throttles, unsigned int *joints)
+{
+	static const int warm[8] = { 62000, 72000, 78000, 80500, 83000, 85000, 87500, 90500 };
+	static const int climb[8] = { 5, 10, 25, 40, 50, 75, 100, 200 };	/* mC in one tick */
+	struct bc250_dpm_governor g;
+	struct bc250_dpm_session session;
+	struct bc250_dpm_input in;
+	struct bc250_joint joint;
+	struct bc250_joint_input ji;
+	unsigned int seed = 1977u + setting, hash = 2166136261u, i, left = 0, dt = 25u, target, before, cap, serial = 0, base = 3500u;
+	int die = 60000, die_goal = 60000, die_step = 250, load = 0, load_goal = 0, watt = 60, watt_goal = 60, down = 0, ready = 1;
+	unsigned int spread = 0;
+
+	replay_start(&g, setting);
+	memset(&session, 0, sizeof(session));
+	memset(&in, 0, sizeof(in));
+	bc250_joint_init(&joint);
+	for (i = 0; i < 100000u; i++) {
+		if (left == 0u) {
+			left = 40u + replay_next(&seed, 500u);
+			dt = replay_next(&seed, 3u) == 0u ? 50u : 25u;
+			die_goal = warm[replay_next(&seed, 8u)] + (int)replay_next(&seed, 5u) * 250;
+			die_step = climb[replay_next(&seed, 8u)];
+			load_goal = replay_next(&seed, 3u) == 0u ? (int)replay_next(&seed, 7u) * 10 : (int)replay_next(&seed, 21u) * 50;
+			watt_goal = 70 + (int)replay_next(&seed, 13u) * 5;	/* around the ceiling of 100 W and its sharp 115 W */
+			spread = replay_next(&seed, 5u) * 1000u;
+			in.ring_busy = load_goal > 60 || replay_next(&seed, 4u) == 0u;
+			in.sdma_permille = replay_next(&seed, 4u) == 0u ? replay_next(&seed, 11u) * 20u : 0u;
+			in.compute_contexts = replay_next(&seed, 2u);
+			in.power_valid = replay_next(&seed, 8u) != 0u;
+			ready = replay_next(&seed, 12u) != 0u;
+			base = replay_next(&seed, 10u) == 0u ? BC250_JOINT_MIN_MHZ : 2800u + 100u * replay_next(&seed, 8u);
+			down = replay_next(&seed, 40u) == 0u;		/* a power transition of the system */
+			if (replay_next(&seed, 6u) == 0u) serial++;	/* a new voltage curve */
+			if (replay_next(&seed, 30u) == 0u) bc250_dpm_recall_forget(&g);
+			if (setting == REPLAY_STABLE || setting == REPLAY_MIXED) g.stable = replay_next(&seed, 5u) == 0u;
+			if (setting == REPLAY_MIXED) {
+				struct bc250_dpm_tune t = g.tune;
+
+				t.power_cap_w = replay_next(&seed, 3u) == 0u ? 60u + 5u * replay_next(&seed, 19u) : 0u;
+				t.zone_lead_ms = 5000u * replay_next(&seed, 3u);
+				t.floor_level = replay_next(&seed, 5u) == 0u ? 12u + replay_next(&seed, 9u) : BC250_DPM_FLOOR_LEVEL;
+				CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
+			}
+		}
+		left--;
+		die = replay_walk(die, die_goal, die_step);
+		load = replay_walk(load, load_goal, 50);
+		watt = replay_walk(watt, watt_goal, 5);
+		in.dt_ms = replay_next(&seed, 200u) != 0u ? dt : 500u;		/* now and then a late one */
+		in.busy_permille = (unsigned int)load;
+		in.temperature_mc = die;
+		in.temperature_valid = replay_next(&seed, 400u) != 0u;
+		in.curve_serial = serial;
+		in.socket_power_mw = (unsigned int)watt * 1000u;
+		in.socket_power_avg_mw = (unsigned int)watt * 1000u - 2000u + spread;
+
+		/* The order of a tick in the KMD (DpmGovernTick). */
+		target = bc250_dpm_step(&g, &in);
+		hash = replay_mix(hash, g.throttle * 256u + g.want);
+		hash = replay_mix(hash, g.thermal_cap * 256u + g.power_cap_level);
+		hash = replay_mix(hash, (unsigned int)(g.hot + 2 * g.zone + 4 * g.idle + 8 * g.recall_used + 16 * g.sustain_used +
+						       32 * g.ramp_fast_used + 64 * g.compute_set + 128 * g.zone_lead_ok));
+		hash = replay_mix(hash, (unsigned int)g.zone_lead_mc);
+		hash = replay_mix(hash, (unsigned int)g.rate_last_mc_per_s);
+		*throttles |= 1u << g.throttle;
+		bc250_joint_read(&g, &in, &ji);
+		ji.cpu_ready = ready;
+		ji.base_mhz = base;
+		cap = joint.cap_mhz;
+		hash = replay_mix(hash, bc250_joint_step(&joint, &ji) * 16u + joint.reason);
+		*joints |= 1u << joint.reason;
+		if (bc250_joint_relaxed(cap, joint.cap_mhz)) target = bc250_dpm_recall_revoke(&g, target);
+		target = bc250_dpm_system_down_target(target, down);
+		switch (bc250_dpm_session_step(&session, target, in.dt_ms)) {
+		case BC250_DPM_SESSION_SET: session.marked = 1; hash = replay_mix(hash, 1u); break;
+		case BC250_DPM_SESSION_CLEAR: session.marked = 0; session.floor_ms = 0; hash = replay_mix(hash, 2u); break;
+		default: break;
+		}
+		hash = replay_mix(hash, target);
+		if (target == g.level) continue;
+		before = g.level;
+		if (replay_next(&seed, 50u) != 0u) {
+			bc250_dpm_commit(&g, target);
+			if (g.level != before) bc250_dpm_recall_confirm(&g, g.level, serial);
+		} else if (setting == REPLAY_REFUSED && replay_next(&seed, 8u) == 0u) {
+			if (g.idle) bc250_dpm_idle_refused(&g);		/* the SMU refused the point for good */
+			else if (target < BC250_DPM_FLOOR_LEVEL) bc250_dpm_subfloor_refused(&g);
+		}
+	}
+	/* What the status page shows of the whole run. */
+	hash = replay_mix(hash, g.raises); hash = replay_mix(hash, g.lowers); hash = replay_mix(hash, g.thermal_events);
+	hash = replay_mix(hash, g.soft_releases); hash = replay_mix(hash, g.compute_entries); hash = replay_mix(hash, g.compute_ticks);
+	hash = replay_mix(hash, g.floor_ticks); hash = replay_mix(hash, g.warm_holds); hash = replay_mix(hash, g.ramp_holds);
+	hash = replay_mix(hash, g.recall_raises); hash = replay_mix(hash, g.recall_revokes); hash = replay_mix(hash, g.idle_entries);
+	hash = replay_mix(hash, g.idle_exits); hash = replay_mix(hash, g.idle_refusals); hash = replay_mix(hash, g.idle_total_ms);
+	hash = replay_mix(hash, g.idle_fast_exits); hash = replay_mix(hash, g.idle_slow_exits); hash = replay_mix(hash, g.zone_steps);
+	hash = replay_mix(hash, g.zone_ticks); hash = replay_mix(hash, g.zone_lead_gaps); hash = replay_mix(hash, g.zone_idle_holds);
+	hash = replay_mix(hash, g.rate_steps); hash = replay_mix(hash, g.rate_levels); hash = replay_mix(hash, g.high_steps);
+	hash = replay_mix(hash, g.high_holds); hash = replay_mix(hash, g.sustain_raises); hash = replay_mix(hash, g.sustain_refusals);
+	hash = replay_mix(hash, g.ramp_fast_raises); hash = replay_mix(hash, g.power_steps); hash = replay_mix(hash, g.power_releases);
+	hash = replay_mix(hash, joint.engages); hash = replay_mix(hash, joint.steps_down);
+	hash = replay_mix(hash, joint.steps_up); hash = replay_mix(hash, joint.releases);
+	return hash;
+}
+
+static void test_replay(void)
+{
+	static const struct { const char *name; unsigned int want; } run[REPLAY_COUNT] = {
+		{ "default", 0x83EC86CAu }, { "old thermal", 0x1B5991FBu }, { "compute", 0xB1F9E65Fu }, { "power limit", 0x9CD2227Eu },
+		{ "tuned", 0x0AF840A0u }, { "refused", 0xFC905A51u }, { "stable", 0xF2FD6065u }, { "mixed", 0x27334FF6u },
+	};
+	unsigned int i, throttles = 0, joints = 0;
+
+	for (i = 0; i < REPLAY_COUNT; i++) {
+		unsigned int got = replay(i, &throttles, &joints);
+
+		if (got != run[i].want) printf("replay \"%s\": 0x%08X, expected 0x%08X\n", run[i].name, got, run[i].want);
+		CHECK(got == run[i].want);
+	}
+	/* The replay is worth something only when it reaches the rules. The KMD alone sets the other two throttle reasons
+	 * (SMU and FIXED) and the state OFF of the joint arm. */
+	CHECK(throttles == (((1u << BC250_DPM_THROTTLE_COUNT) - 1u) & ~(1u << BC250_DPM_THROTTLE_SMU) &
+			    ~(1u << BC250_DPM_THROTTLE_FIXED)));
+	CHECK(joints == (((1u << BC250_JOINT_REASON_COUNT) - 1u) & ~(1u << BC250_JOINT_OFF)));
+	if (failures) printf("replay reached throttles 0x%X, joint states 0x%X\n", throttles, joints);
+}
+
 int main(void)
 {
+	test_setting_limits();
+	test_power_timers();
+	test_replay();
 	test_rule_order();
 	test_table();
 	test_allowlist();

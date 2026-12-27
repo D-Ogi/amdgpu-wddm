@@ -380,11 +380,14 @@ static void TestReadBackMismatch(void)
  * start finds the fixed clock on the disk with the record of who wrote it. */
 static void TestGiveUp(void)
 {
+    const ULONG marks = BC250_DPM_FLAG_PENDING | BC250_DPM_FLAG_CONFIRMED;
     unsigned fails = 0, asked = 0, i;
 
     Start();
+    device.Dpm.Mark = BC250_START_MARK_CONFIRMED;       /* a healthy start confirmed the request earlier */
     Busy(1000);
     Ticks(20);                          /* the session marker is durable, so a raise is admitted */
+    CHECK((device.Dpm.Snap.Flags & marks) == BC250_DPM_FLAG_CONFIRMED);
     m.SetFails = 1;
     Busy(0);                            /* the governor now wants to come down, and every transition fails */
     for (i = 0; i < 400 && !device.Dpm.GaveUp; i++) {
@@ -407,6 +410,26 @@ static void TestGiveUp(void)
         asked += m.SetPoints;
     }
     CHECK(asked == 0);                  /* a governor that gave up asks for nothing more */
+    CHECK((device.Dpm.Snap.Flags & marks) == 0);    /* the fallback deleted the confirmation, so no reply names it */
+}
+
+/* A start that cannot read its settings: the floor, and no mark of the request in the reply. The mark of the curve
+ * stays, because a healthy start must remove it from the disk: this curve did not run. */
+static void TestRefusedStart(void)
+{
+    BC250_DPM_STATE* s = &device.Dpm;
+
+    Start();
+    s->Mark = s->CurveMark = BC250_START_MARK_PENDING;
+    s->Gov.level = BC250_DPM_TOP_LEVEL;
+    s->SsOn = s->JointOn = s->WideUv = TRUE;
+    device.Smu.WideUv = device.Smu.PassiveClock = 1;
+    DpmRefuseStart(&device, s);
+    CHECK(s->Decision.mode == BC250_DPM_MODE_FIXED && s->Decision.reason == BC250_DPM_REASON_REGISTRY);
+    CHECK(s->Gov.level == BC250_DPM_FLOOR_LEVEL && s->Snap.Mode == BC250_DPM_MODE_FIXED);
+    CHECK(!s->SsOn && !s->JointOn && !s->WideUv && device.Smu.WideUv == 0 && device.Smu.PassiveClock == 0);
+    CHECK(s->Mark == BC250_START_MARK_NONE && s->CurveMark == BC250_START_MARK_PENDING);
+    CHECK((s->Snap.Flags & (BC250_DPM_FLAG_PENDING | BC250_DPM_FLAG_CONFIRMED)) == 0);
 }
 
 /* Rule 7: the fan control reads the mean busy share of its whole second, not the share of the last tick. */
@@ -479,6 +502,7 @@ int main(void)
     TestSystemDown();
     TestReadBackMismatch();
     TestGiveUp();
+    TestRefusedStart();
     TestFanWindow();
     TestJointArm(FALSE);
     TestJointArm(TRUE);

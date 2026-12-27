@@ -191,7 +191,7 @@ static const DWORD one=1,two=2;
 static void Update(const void *first,unsigned int first_bytes)
 {
     unsigned root;
-    Reset();CHECK(DriverStateCommitTransfer((HANDLE)1,first,first_bytes)==0);root=FindKey(1,L"StateV2");
+    Reset();CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",first,first_bytes)==0);root=FindKey(1,L"StateV2");
     CHECK(Put(HANDLE_OF(FindKey(Generation(OLD_ID),L"Data")),L"CpuTune",REG_DWORD,&one,4)==0);
     CHECK(Put(HANDLE_OF(root),L"Frozen",REG_DWORD,&one,4)==0);
     CHECK(Put(HANDLE_OF(root),L"FrozenBy",REG_SZ,NEW_ID,sizeof(NEW_ID))==0);update=memory;
@@ -214,18 +214,18 @@ static int Same_below(const HIVE *want,unsigned top)
 static unsigned Interrupted(const void *buffer,unsigned int bytes)
 {
     unsigned steps,i,written,root,moved=0;
-    From(&update);CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);steps=call;NoLeaks();updated=memory;
+    From(&update);CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);steps=call;NoLeaks();updated=memory;
     root=FindKey(1,L"StateV2");
     CHECK(Holds(root,L"Active",REG_SZ,NEW_ID,sizeof(NEW_ID)) && !memcmp(memory.values,durable.values,sizeof(memory.values)));
     CHECK(Stored(root,L"Frozen") && !*(DWORD*)Stored(root,L"Frozen")->data);
     for(i=1;i<=steps;i++) for(written=0;written<2;written++) {
-        From(&update);fail_at=i;CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==STATUS_UNSUCCESSFUL);NoLeaks();
+        From(&update);fail_at=i;CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==STATUS_UNSUCCESSFUL);NoLeaks();
         if(written)durable=memory;
         Crash();CHECK(Same_below(&update,Generation(OLD_ID)));
         if(Holds(root,L"Active",REG_SZ,NEW_ID,sizeof(NEW_ID))) {moved++;CHECK(Same_below(&updated,Generation(NEW_ID)));}
         else CHECK(Holds(root,L"Active",REG_SZ,OLD_ID,sizeof(OLD_ID)) && Holds(root,L"Frozen",REG_DWORD,&one,4) &&
                    Holds(root,L"FrozenBy",REG_SZ,NEW_ID,sizeof(NEW_ID)));
-        CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();
+        CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);NoLeaks();
         CHECK(Same_below(&updated,root) && !memcmp(memory.values,durable.values,sizeof(memory.values)));
     }
     CHECK(moved && moved<2*steps);return steps;
@@ -236,7 +236,7 @@ static void Refused(const HIVE *start,unsigned key,PCWSTR name,ULONG type,const 
 {
     static HIVE before;NTSTATUS got;
     From(start);CHECK((size?Put(HANDLE_OF(key),name,type,data,size):Remove(HANDLE_OF(key),name))==0);before=memory;
-    got=DriverStateCommitTransfer((HANDLE)1,buffer,bytes);NoLeaks();CHECK(got==want);
+    got=DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes);NoLeaks();CHECK(got==want);
     if(got!=want)printf("  %ls type %lu, %lu bytes: 0x%08lx, not 0x%08lx\n",name,type,size,(ULONG)got,(ULONG)want);
     CHECK(before.values_count==memory.values_count && !memcmp(before.values,memory.values,sizeof(memory.values)));
 }
@@ -279,19 +279,19 @@ static void Refusals(const void *buffer,unsigned int bytes)
     for(i=0;i<2;i++) {
         PCWSTR now=i?NEW_ID:OTHER_ID;
         From(&update);active_before_activate=now;thaw_before_activate=i;
-        CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==STATUS_REVISION_MISMATCH);NoLeaks();
+        CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==STATUS_REVISION_MISMATCH);NoLeaks();
         CHECK(!active_before_activate && !thaw_before_activate && Holds(root,L"Active",REG_SZ,now,sizeof(NEW_ID)));
     }
     // A damaged document is an error, and nothing is opened for it.
-    From(&update);CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes-1)==STATUS_DEVICE_CONFIGURATION_ERROR && !call);
+    From(&update);CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes-1)==STATUS_DEVICE_CONFIGURATION_ERROR && !call);
     // The pointer goes back to the old generation between the two looks of the end of an accepted transaction.
     From(&updated);CHECK(Put(HANDLE_OF(root),L"Frozen",REG_DWORD,&one,4)==0);active_after_close=OLD_ID;
-    CHECK(DriverStateFinishAccepted((HANDLE)1,(const AMDGPU_TRANSFER_HEADER*)buffer)==STATUS_REVISION_MISMATCH);NoLeaks();
+    CHECK(DriverStateFinishAcceptedAt((HANDLE)1,L"StateV2",(const AMDGPU_TRANSFER_HEADER*)buffer)==STATUS_REVISION_MISMATCH);NoLeaks();
     CHECK(!active_after_close && Holds(root,L"Active",REG_SZ,OLD_ID,sizeof(OLD_ID)));
     // The end of an accepted transaction: each failure is reported, and only for the generation that is active.
-    From(&updated);CHECK(DriverStateFinishAccepted((HANDLE)1,buffer)==0);steps=call;
+    From(&updated);CHECK(DriverStateFinishAcceptedAt((HANDLE)1,L"StateV2",buffer)==0);steps=call;
     for(i=1,damaged=0;i<=steps;i++) {
-        NTSTATUS got;From(&updated);fail_at=i;got=DriverStateFinishAccepted((HANDLE)1,buffer);NoLeaks();
+        NTSTATUS got;From(&updated);fail_at=i;got=DriverStateFinishAcceptedAt((HANDLE)1,L"StateV2",buffer);NoLeaks();
         if(got==STATUS_DEVICE_CONFIGURATION_ERROR)damaged++;else CHECK(got==STATUS_UNSUCCESSFUL);
     }
     CHECK(damaged==1);      // only a Ready mark that cannot be read counts as a damaged one
@@ -300,7 +300,7 @@ static void Refusals(const void *buffer,unsigned int bytes)
     for(i=0;i<2;i++)for(steps=0;;steps=call) {
         From(&updated);
         CHECK((i?Remove(HANDLE_OF(root),L"Active"):Put(HANDLE_OF(root),L"Active",REG_SZ,OTHER_ID,sizeof(OTHER_ID)))==0);
-        fail_at=steps;CHECK(DriverStateFinishAccepted((HANDLE)1,buffer)==STATUS_REVISION_MISMATCH);NoLeaks();
+        fail_at=steps;CHECK(DriverStateFinishAcceptedAt((HANDLE)1,L"StateV2",buffer)==STATUS_REVISION_MISMATCH);NoLeaks();
         if(steps) { CHECK(call==steps);break; }
     }
 }
@@ -355,45 +355,45 @@ int main(void)
     memcpy(h.catalog,AmdgpuStateCatalogId(),64);strcpy_s(h.source_version,32,"0.7.216.101");strcpy_s(h.destination_version,32,"0.7.216.102");
     CHECK(AmdgpuTransferCapture(&h,Empty,NULL,buffer,sizeof(buffer),&bytes)==0);
     memcpy(first,buffer,sizeof(first));first_bytes=bytes;
-    Reset();CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);steps=call;NoLeaks();Access(OLD_ID);
+    Reset();CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);steps=call;NoLeaks();Access(OLD_ID);
     // A root that somebody else made gets the security of the store.
     Reset();memory.keys_count=3;memory.keys[2].parent=1;wcscpy_s(memory.keys[2].name,128,L"StateV2");durable=memory;
-    CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();Access(OLD_ID);
+    CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);NoLeaks();Access(OLD_ID);
     root=FindKey(1,L"StateV2");gens=FindKey(root,L"Generations");
     gen=FindKey(gens,L"01000000000000000000000000000000");data=FindKey(gen,L"Data");
     CHECK(Holds(gen,L"DeviceHash",REG_SZ,hash,sizeof(hash)));
     value=FindValue(data,L"CpuTune");CHECK(value && memory.values[value].type==REG_DWORD && *(DWORD*)memory.values[value].data==0);
     // A replay after activation must preserve a later user change.
     *(DWORD*)memory.values[value].data=1;durable=memory;call=0;
-    CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0 && *(DWORD*)memory.values[value].data==1);NoLeaks();
+    CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0 && *(DWORD*)memory.values[value].data==1);NoLeaks();
     for(i=1;i<=steps;i++) {
-        Reset();fail_at=i;CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==STATUS_UNSUCCESSFUL);NoLeaks();
-        Crash();CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();
+        Reset();fail_at=i;CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==STATUS_UNSUCCESSFUL);NoLeaks();
+        Crash();CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);NoLeaks();
     }
     // Finishing a retained receipt does not need its old source generation and
     // cannot replay over edits made after the original activation.
-    CHECK(DriverStateFinishAccepted((HANDLE)1,(const AMDGPU_TRANSFER_HEADER*)buffer)==0);NoLeaks();
+    CHECK(DriverStateFinishAcceptedAt((HANDLE)1,L"StateV2",(const AMDGPU_TRANSFER_HEADER*)buffer)==0);NoLeaks();
     // CURRENT imports recheck the freeze at activation, after all data flushes.
-    Reset();CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);
+    Reset();CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);
     root=FindKey(1,L"StateV2");
     {WCHAR owner[]=L"02000000000000000000000000000000";
      CHECK(Put((HANDLE)(uintptr_t)root,L"Frozen",REG_DWORD,&one,4)==0);
      CHECK(Put((HANDLE)(uintptr_t)root,L"FrozenBy",REG_SZ,owner,sizeof(owner))==0);}
     h.origin=AMDGPU_TRANSFER_CURRENT;h.source_schema=2;h.source_generation[0]=1;h.transaction[0]=2;
     CHECK(AmdgpuTransferCapture(&h,Empty,NULL,buffer,sizeof(buffer),&bytes)==0);
-    thaw_before_activate=1;CHECK(!NT_SUCCESS(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)));NoLeaks();
+    thaw_before_activate=1;CHECK(!NT_SUCCESS(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)));NoLeaks();
     value=FindValue(root,L"Active");CHECK(((WCHAR*)memory.values[value].data)[1]==L'1');
     CHECK(Put((HANDLE)(uintptr_t)root,L"Frozen",REG_DWORD,&one,4)==0);
     // A failed pointer flush leaves complete Ready data; retry without a crash
     // completes durability and preserves subsequent edits instead of replaying.
     // The state stays frozen until the pointer is on the disk, also when the retry cannot write it either.
     for(i=0;i<2;i++) {
-        fail_active_flush=1;CHECK(!NT_SUCCESS(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)));NoLeaks();
+        fail_active_flush=1;CHECK(!NT_SUCCESS(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)));NoLeaks();
         CHECK(((WCHAR*)memory.values[value].data)[1]==L'2' && Holds(root,L"Frozen",REG_DWORD,&one,4));
     }
     gens=FindKey(root,L"Generations");gen=FindKey(gens,L"02000000000000000000000000000000");data=FindKey(gen,L"Data");
     {DWORD choice=1;CHECK(Put((HANDLE)(uintptr_t)data,L"CpuTune",REG_DWORD,&choice,4)==0);}
-    CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();
+    CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);NoLeaks();
     value=FindValue(data,L"CpuTune");CHECK(value && *(DWORD*)memory.values[value].data==1);
     CHECK(AmdgpuTransferCapture(&h,Guarded,NULL,buffer,sizeof(buffer),&bytes)==0);
     Update(first,first_bytes);update_steps=Interrupted(buffer,bytes);Refusals(buffer,bytes);Admission(buffer,bytes);Paths();
@@ -412,13 +412,13 @@ int main(void)
             old.origin=AMDGPU_TRANSFER_LEGACY;old.source_schema=1;memset(old.source_generation,0,16);
             memset(old.transaction,0,16);old.transaction[0]=1;
             CHECK(AmdgpuTransferCapture(&old,Empty,NULL,buffer,sizeof(buffer),&bytes)==0);
-            CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);
+            CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);
             root=FindKey(1,L"StateV2");
             CHECK(Put((HANDLE)(uintptr_t)root,L"Frozen",REG_DWORD,&one,4)==0);
             CHECK(Put((HANDLE)(uintptr_t)root,L"FrozenBy",REG_SZ,id,sizeof(id))==0);
         }
         CHECK(AmdgpuTransferCapture(&g,Guarded,NULL,buffer,sizeof(buffer),&bytes)==0);
-        CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();
+        CHECK(DriverStateCommitTransferAt((HANDLE)1,L"StateV2",buffer,bytes)==0);NoLeaks();
         root=FindKey(1,L"StateV2");gens=FindKey(root,L"Generations");gen=FindKey(gens,id);
         data=FindKey(gen,L"Data");CHECK(data!=0);
         CHECK(!FindValue(data,L"UnconfirmedStarts"));

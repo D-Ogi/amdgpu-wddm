@@ -22,11 +22,14 @@ def main():
     if template.count(marker) != 1:
         raise SystemExit("Test template must have one production-source marker")
     display = args.display.read_text(encoding="utf-8")
-    begin_display = "static BOOLEAN WaveCallerIsAdmin(void)"
+    admin = "static BOOLEAN CallerIsAdmin(void)"
+    begin_display = "static void WaveEscape("
     end_display = "NTSTATUS Bc250Escape("
-    if display.count(begin_display) != 1 or display.count(end_display) != 1:
+    if any(display.count(anchor) != 1 for anchor in (admin, begin_display, end_display)):
         raise SystemExit("Wave escape extraction anchors changed")
-    escape_body = display[display.index(begin_display):display.index(end_display)]
+    offset = display.index(admin)
+    escape_body = (display[offset:display.index("\n}\n", offset) + 3] +
+                   display[display.index(begin_display):display.index(end_display)])
     escape_marker = "/* ACTUAL_ESCAPE */"
     if template.count(escape_marker) != 1:
         raise SystemExit("Test template must have one escape-source marker")

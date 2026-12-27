@@ -190,8 +190,7 @@ static LONG InterlockedCompareExchange(volatile LONG* Target, LONG Exchange, LON
 static LONG InterlockedIncrement(volatile LONG* Target)
 { LONG next = ++(*Target); if (exchangeHook) exchangeHook(); return next; }
 static int AdapterOwnerIs(void* id);
-static void YieldProcessor(void) {}
-static void KeInitializeMutex(KMUTEX* Mutex, ULONG Level) { (void)Level; Mutex->Init = 1; Mutex->Held = 0; }
+static KMUTEX g_StartRecordLock = { 1, 0 };     // GuardInit creates it; the runner looks at that line
 static NTSTATUS KeWaitForSingleObject(KMUTEX* Mutex, int Reason, int Mode, BOOLEAN Alertable, PVOID Timeout)
 {
     (void)Reason; (void)Mode; (void)Alertable; (void)Timeout;

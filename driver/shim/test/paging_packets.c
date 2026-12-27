@@ -681,6 +681,373 @@ static void case_aperture_packets(void)
     memset(hub,0,sizeof(*hub));
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * The limits of every builder. One request holds the arguments of all of them, so that a case is a
+ * good request with one field changed: the last value that is good, and the first one that is not.
+ * ------------------------------------------------------------------------------------------- */
+enum builder { B_COPY, B_FILL, B_WRITE, B_UPDATE, B_APERTURE, B_MAPPED, B_STAGED, B_BYTES, B_ENTRIES, B_FLUSH, BUILDERS };
+static const char *const builder_name[BUILDERS] = {
+	"copy", "fill", "write_ptes", "update_ptes", "set_aperture", "mapped_transfer", "mapped_transfer with staging",
+	"copy_bytes", "copy_ptes", "invalidate"
+};
+
+struct request {
+	enum builder builder;
+	struct amdgpu_device *adev;
+	u32 *buffer;
+	unsigned int cap, count, bytes, fill, vmid_mask;
+	u64 table, scratch, src, dst, staging;
+	const u64 *ptes;
+	u32 sequence;
+	int no_written;
+};
+
+#define PTES_MAX	((SDMA_PKT_WRITE_UNTILED_DW_3_count_mask + 1u) / 2u)
+#define BIG_DWORDS	(4u * PTES_MAX + 256u)	/* a mapped transfer writes the longest list two times */
+#define TAIL_DWORDS	32u
+static u32 *g_big;
+static u64 *g_big_ptes;
+static unsigned int g_written;
+
+static int build(const struct request *q)
+{
+	unsigned int *w = q->no_written ? NULL : &g_written;
+	struct bc250_sdma_paging_mapping map;
+
+	g_written = 0x7777u;
+	switch (q->builder) {
+	case B_COPY:
+		return bc250_sdma_paging_copy(q->adev, q->buffer, q->cap, q->src, q->dst, q->bytes, w);
+	case B_FILL:
+		return bc250_sdma_paging_fill(q->adev, q->buffer, q->cap, q->dst, 0x5A5A5A5Au, q->bytes, w);
+	case B_WRITE:
+		return bc250_sdma_paging_write_ptes(q->adev, q->buffer, q->cap, q->table, q->ptes, q->count, w);
+	case B_UPDATE:
+		return bc250_sdma_paging_update_ptes(q->adev, q->buffer, q->cap, q->table, q->ptes, q->count,
+		                                     q->scratch, q->sequence, w);
+	case B_APERTURE:
+		return bc250_sdma_paging_set_aperture(q->adev, q->buffer, q->cap, q->table, q->ptes, q->count,
+		                                      q->scratch, q->sequence, w);
+	case B_MAPPED:
+	case B_STAGED:
+		memset(&map, 0, sizeof(map));
+		map.table_mc = q->table; map.ptes = q->ptes; map.page_count = q->count;
+		map.scratch_mc = q->scratch; map.first_sequence = q->sequence;
+		map.src_mc = q->src; map.dst_mc = q->dst; map.bytes = q->bytes; map.fill = q->fill;
+		map.staging_mc = q->builder == B_STAGED ? q->staging : 0;
+		return bc250_sdma_paging_mapped_transfer(q->adev, q->buffer, q->cap, &map, w);
+	case B_BYTES:
+		return bc250_sdma_paging_copy_bytes(q->adev, q->buffer, q->cap, q->src, q->dst, q->bytes,
+		                                    q->staging, q->scratch, q->sequence, w);
+	case B_ENTRIES:
+		return bc250_sdma_paging_copy_ptes(q->adev, q->buffer, q->cap, q->src, q->dst, q->count,
+		                                   q->staging, q->scratch, q->sequence, w);
+	default:
+		return bc250_sdma_paging_invalidate_vmid_mask(q->adev, q->buffer, q->cap, q->vmid_mask, w);
+	}
+}
+
+static struct request good(enum builder builder)
+{
+	struct request q;
+
+	memset(&q, 0, sizeof(q));
+	q.builder = builder; q.adev = &g_adev; q.buffer = g_big; q.cap = BIG_DWORDS;
+	q.count = 2; q.bytes = 4096; q.vmid_mask = 1; q.ptes = g_big_ptes; q.sequence = 100;
+	q.src = 0x300000000ull; q.dst = 0x310000000ull; q.staging = 0x400000000ull;
+	q.scratch = 0x500000000ull; q.table = 0x600000000ull;
+	return q;
+}
+
+static void good_and_bad(const struct request *q, int is_good, const char *what)
+{
+	char text[160];
+	int r;
+
+	snprintf(text, sizeof(text), "%s: %s %s", builder_name[q->builder], what, is_good ? "is good" : "is refused, nothing written");
+	if (!is_good && q->buffer != NULL)
+		memset(q->buffer, 0xCC, TEST_BUF_DWORDS * sizeof(u32));
+	r = build(q);
+	if (is_good) {
+		check(r == BC250_SDMA_PAGING_OK && g_written != 0 && g_written <= q->cap, text);
+		return;
+	}
+	check(r == BC250_SDMA_PAGING_EINVAL && all_pattern(g_big, TEST_BUF_DWORDS, 0xCCCCCCCCu) &&
+	      (q->no_written || q->builder <= B_FILL || g_written == 0), text);
+}
+
+/* CHANGED(good request, the one changed field, verdict): what is printed is the changed field itself. */
+#define CHANGED(builder, change, is_good) \
+	do { struct request q = good(builder); change; good_and_bad(&q, is_good, #change); } while (0)
+
+static void limits_common(enum builder b)
+{
+	CHANGED(b, (void)q, 1);
+	CHANGED(b, q.adev = NULL, 0);
+	CHANGED(b, q.buffer = NULL, 0);
+	CHANGED(b, q.no_written = 1, 0);
+}
+
+static void limits_table(enum builder b)
+{
+	const u64 end = b == B_APERTURE ? 0x1000000000000ull : 0;	/* 0: the end of the 64-bit space */
+
+	CHANGED(b, q.ptes = NULL, 0);
+	CHANGED(b, q.count = 0, 0);
+	CHANGED(b, q.count = 1, 1);
+	CHANGED(b, q.count = PTES_MAX, 1);
+	CHANGED(b, q.count = PTES_MAX + 1u, 0);
+	CHANGED(b, q.table += 1, 0);
+	CHANGED(b, q.table += 2, 0);
+	CHANGED(b, q.table += 4, 0);
+	CHANGED(b, q.table += 8, 1);
+	CHANGED(b, q.table = end - 2 * 8, 1);
+	CHANGED(b, q.table = end - 1 * 8, 0);
+	CHANGED(b, q.table = end - 512 * 8; q.count = 512, 1);
+	CHANGED(b, q.table = end - 511 * 8; q.count = 512, 0);
+}
+
+static void limits_marker(enum builder b, u32 phases)
+{
+	CHANGED(b, q.scratch += 1, 0);
+	CHANGED(b, q.scratch += 2, 0);
+	CHANGED(b, q.scratch += 4, 1);
+	CHANGED(b, q.sequence = 0, 0);
+	CHANGED(b, q.sequence = 1, 1);
+	/* The last marker value is good, and the values never wrap to the 0 that the slot starts with. */
+	CHANGED(b, q.sequence = ~0u - (phases - 1u), 1);
+	if (phases > 1)
+		CHANGED(b, q.sequence = ~0u - (phases - 2u), 0);
+	if (b == B_APERTURE)
+		CHANGED(b, q.scratch = 0x1000000000000ull - 4, 1);
+	else
+		CHANGED(b, q.scratch = ~(u64)0 - 3, 1);
+	if (b == B_UPDATE || b == B_APERTURE)
+		CHANGED(b, q.scratch = 0, 0);
+}
+
+static void limits_ranges(enum builder b)
+{
+	CHANGED(b, q.src = ~(u64)0 - 4095, 1);
+	CHANGED(b, q.dst = ~(u64)0 - 4095, 1);
+	CHANGED(b, q.src = ~(u64)0 - 4095 + 8; q.count = 512, 0);
+	CHANGED(b, q.dst = ~(u64)0 - 4095 + 8; q.count = 512, 0);
+	if (b == B_ENTRIES)
+		return;
+	CHANGED(b, q.src = ~(u64)0 - 4094, 0);
+	CHANGED(b, q.dst = ~(u64)0 - 4094, 0);
+	CHANGED(b, q.bytes = 0, 0);
+	CHANGED(b, q.bytes = 1, 1);
+}
+
+/* The staging page against each range that it must not touch: the neighbours are good, one shared unit is not. */
+static void limits_staging(enum builder b)
+{
+	const unsigned int unit = b == B_ENTRIES ? 8 : 1;
+
+	CHANGED(b, q.staging += 1, 0);
+	CHANGED(b, q.staging += 2048, 0);
+	CHANGED(b, q.staging += 4096, 1);
+	CHANGED(b, q.staging = ~(u64)0 - 4095, 1);
+	CHANGED(b, q.count = 512; q.src = q.staging + 4096, 1);
+	CHANGED(b, q.count = 512; q.src = q.staging + 4096 - unit, 0);
+	CHANGED(b, q.count = 512; q.src = q.staging - 4096, 1);
+	CHANGED(b, q.count = 512; q.src = q.staging - 4096 + unit, 0);
+	CHANGED(b, q.count = 512; q.dst = q.staging + 4096, 1);
+	CHANGED(b, q.count = 512; q.dst = q.staging + 4096 - unit, 0);
+	CHANGED(b, q.count = 512; q.dst = q.staging - 4096, 1);
+	CHANGED(b, q.count = 512; q.dst = q.staging - 4096 + unit, 0);
+	CHANGED(b, q.scratch = q.staging + 4096, 1);
+	CHANGED(b, q.scratch = q.staging + 4092, 0);
+	CHANGED(b, q.scratch = q.staging - 4, 1);
+	CHANGED(b, q.scratch = q.staging, 0);
+}
+
+static void limits_marker_and_data(enum builder b)
+{
+	const unsigned int unit = b == B_ENTRIES ? 8 : 1;
+
+	CHANGED(b, q.count = 512; q.src = q.scratch + 8, 1);
+	CHANGED(b, q.count = 512; q.src = q.scratch, 0);
+	CHANGED(b, q.count = 512; q.src = q.scratch - 4096, 1);
+	CHANGED(b, q.count = 512; q.src = q.scratch - 4096 + unit, 0);
+	CHANGED(b, q.count = 512; q.dst = q.scratch + 8, 1);
+	CHANGED(b, q.count = 512; q.dst = q.scratch, 0);
+	CHANGED(b, q.count = 512; q.dst = q.scratch - 4096, 1);
+	CHANGED(b, q.count = 512; q.dst = q.scratch - 4096 + unit, 0);
+	if (b == B_ENTRIES)
+		return;
+	CHANGED(b, q.src = q.scratch + 4, 1);
+	CHANGED(b, q.src = q.scratch + 3, 0);
+	CHANGED(b, q.dst = q.scratch + 4, 1);
+	CHANGED(b, q.dst = q.scratch + 3, 0);
+}
+
+static void limits_hub(enum builder b)
+{
+	static const struct amdgpu_vmhub_funcs funcs = { NULL, test_invalidate_req }, no_encoder = { NULL, NULL };
+	struct amdgpu_vmhub *hub = &g_adev.vmhub[AMDGPU_GFXHUB(0)];
+
+	CHANGED(b, hub->vm_inv_eng0_req = SDMA_PKT_SRBM_WRITE_ADDR_addr_mask, 1);
+	CHANGED(b, hub->vm_inv_eng0_req = SDMA_PKT_SRBM_WRITE_ADDR_addr_mask + 1u, 0);
+	hub->vm_inv_eng0_req = TEST_REQ_ID;
+	CHANGED(b, hub->vm_inv_eng0_ack = 0x3FFFFFFFu, 1);	/* the packet holds a byte address: ack times 4 */
+	CHANGED(b, hub->vm_inv_eng0_ack = 0x40000000u, 0);
+	hub->vm_inv_eng0_ack = TEST_ACK_ID;
+	CHANGED(b, hub->vmhub_funcs = NULL, 0);
+	CHANGED(b, hub->vmhub_funcs = &no_encoder, 0);
+	hub->vmhub_funcs = &funcs;
+}
+
+/* The dwords that each builder writes, counted here from the packets of the header: copy 7, fill 5, a list
+ * of page entries 4 + 2 for each, fence 4, memory poll 6, register write 3. */
+static u64 dwords_of(const struct request *q)
+{
+	const u64 packets = ((u64)q->bytes + 0x3FFFFFu) / 0x400000u, list = 4 + 2 * (u64)q->count;
+	const unsigned int barrier = 4 + 6, flush = 3 + 6 + 6;
+
+	switch (q->builder) {
+	case B_COPY: return 7 * packets;
+	case B_FILL: return 5 * packets;
+	case B_WRITE: return list;
+	case B_UPDATE: return list + barrier;
+	case B_APERTURE: return list + barrier + flush;
+	case B_MAPPED: return 2 * list + 3 * barrier + 2 * flush + (q->fill ? 5 : 7);
+	case B_STAGED: return 2 * list + 4 * barrier + 2 * flush + 2 * 7;
+	case B_BYTES:
+	case B_ENTRIES: return 2 * (7 + barrier);
+	default: return flush;
+	}
+}
+
+/* The room that a builder asks for is the room that it uses: all of it in one step, and one dword less is
+ * refused before the first write. */
+static void reservation(struct request q)
+{
+	const unsigned int need = (unsigned int)((dwords_of(&q) + 15u) & ~15ull);
+	char text[160];
+	int r;
+
+	snprintf(text, sizeof(text), "%s: count %u, bytes 0x%X, fill %u writes inside its reservation", builder_name[q.builder], q.count,
+	         q.bytes, q.fill);
+	memset(g_big, 0xCC, (need + TAIL_DWORDS) * sizeof(u32));
+	q.cap = need;
+	r = build(&q);
+	check(r == BC250_SDMA_PAGING_OK && g_written == dwords_of(&q) &&
+	      all_pattern(g_big + g_written, need + TAIL_DWORDS - g_written, 0xCCCCCCCCu), text);
+
+	snprintf(text, sizeof(text), "%s: count %u, bytes 0x%X, fill %u with one dword less writes nothing", builder_name[q.builder], q.count,
+	         q.bytes, q.fill);
+	memset(g_big, 0xCC, (need + TAIL_DWORDS) * sizeof(u32));
+	q.cap = need - 1u;
+	r = build(&q);
+	check(r == BC250_SDMA_PAGING_INSUFFICIENT && g_written == need &&
+	      all_pattern(g_big, need + TAIL_DWORDS, 0xCCCCCCCCu), text);
+}
+
+static void case_reservations(void)
+{
+	static const unsigned int sizes[] = {
+		1, 3, 4096, 0x3FFFFF, 0x400000, 0x400001, 0x800000, 0x800001, 0x7FFFFFFF, 0xFFC00000, 0xFFC00001, 0xFFFFFFFF
+	};
+	struct request q;
+	unsigned int i, b;
+
+	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		q = good(B_COPY); q.bytes = sizes[i]; reservation(q);
+		q = good(B_FILL); q.bytes = sizes[i]; reservation(q);
+	}
+	for (i = 1; i <= 600; i++)
+		for (b = B_WRITE; b <= B_STAGED; b++) {
+			q = good((enum builder)b); q.count = i; reservation(q);
+			if (b == B_MAPPED) { q.fill = 1; reservation(q); }
+		}
+	for (i = 1; i <= 512; i++) {
+		q = good(B_BYTES); q.bytes = i * 8 - 7; reservation(q);
+		q = good(B_ENTRIES); q.count = i; reservation(q);
+	}
+	reservation(good(B_FLUSH));
+}
+
+static void case_limits(void)
+{
+	unsigned int b, i;
+
+	for (b = 0; b < BUILDERS; b++)
+		limits_common((enum builder)b);
+	for (b = B_WRITE; b <= B_STAGED; b++)
+		limits_table((enum builder)b);
+	limits_marker(B_UPDATE, 1); limits_marker(B_APERTURE, 1); limits_marker(B_MAPPED, 3); limits_marker(B_STAGED, 4);
+	limits_marker(B_BYTES, 2); limits_marker(B_ENTRIES, 2);
+	limits_ranges(B_MAPPED); limits_ranges(B_STAGED); limits_ranges(B_BYTES); limits_ranges(B_ENTRIES);
+	limits_staging(B_STAGED); limits_staging(B_BYTES); limits_staging(B_ENTRIES);
+	limits_marker_and_data(B_BYTES); limits_marker_and_data(B_ENTRIES);
+	limits_hub(B_APERTURE); limits_hub(B_MAPPED); limits_hub(B_STAGED); limits_hub(B_FLUSH);
+
+	CHANGED(B_COPY, q.bytes = 0, 0);
+	CHANGED(B_FILL, q.bytes = 0, 0);
+	/* The aperture is the one builder that checks its marker against its own list. */
+	CHANGED(B_APERTURE, q.scratch = q.table + 2 * 8, 1);
+	CHANGED(B_APERTURE, q.scratch = q.table + 2 * 8 - 4, 0);
+	CHANGED(B_APERTURE, q.scratch = q.table, 0);
+	CHANGED(B_APERTURE, q.scratch = q.table - 4, 1);
+	CHANGED(B_APERTURE, q.scratch = 0x1000000000000ull, 0);
+	/* The staging page against the page table that the same transaction writes. */
+	CHANGED(B_STAGED, q.table = q.staging + 4096, 1);
+	CHANGED(B_STAGED, q.table = q.staging + 4096 - 8, 0);
+	CHANGED(B_STAGED, q.table = q.staging - 2 * 8, 1);
+	CHANGED(B_STAGED, q.table = q.staging - 1 * 8, 0);
+	/* One packet moves the whole range: 4 MiB directly, one page through staging. */
+	CHANGED(B_MAPPED, q.bytes = 0x400000, 1);
+	CHANGED(B_MAPPED, q.bytes = 0x400001, 0);
+	CHANGED(B_STAGED, q.bytes = 4097, 0);
+	CHANGED(B_BYTES, q.bytes = 4097, 0);
+	/* A fill moves dwords and needs no staging. */
+	CHANGED(B_MAPPED, q.fill = 1, 1);
+	CHANGED(B_MAPPED, q.fill = 2, 0);
+	CHANGED(B_MAPPED, q.fill = 1; q.dst += 1, 0);
+	CHANGED(B_MAPPED, q.fill = 1; q.dst += 2, 0);
+	CHANGED(B_MAPPED, q.fill = 1; q.dst += 4, 1);
+	CHANGED(B_MAPPED, q.fill = 1; q.bytes = 1, 0);
+	CHANGED(B_MAPPED, q.fill = 1; q.bytes = 2, 0);
+	CHANGED(B_MAPPED, q.fill = 1; q.bytes = 4, 1);
+	CHANGED(B_STAGED, q.fill = 1, 0);
+	CHANGED(B_ENTRIES, q.count = 0, 0);
+	CHANGED(B_ENTRIES, q.count = 512, 1);
+	CHANGED(B_ENTRIES, q.count = 513, 0);
+	for (i = 1; i < 8; i++) {
+		CHANGED(B_ENTRIES, q.src += i, 0);
+		CHANGED(B_ENTRIES, q.dst += i, 0);
+	}
+	CHANGED(B_FLUSH, q.vmid_mask = 0, 0);
+	CHANGED(B_FLUSH, q.vmid_mask = 0xFFFF, 1);
+	CHANGED(B_FLUSH, q.vmid_mask = 0x10000, 0);
+}
+
+static void case_every_builder(void)
+{
+	static const struct amdgpu_vmhub_funcs funcs = { NULL, test_invalidate_req };
+	struct amdgpu_vmhub *hub = &g_adev.vmhub[AMDGPU_GFXHUB(0)];
+	unsigned int i;
+
+	g_big = malloc(BIG_DWORDS * sizeof(*g_big));
+	g_big_ptes = malloc((PTES_MAX + 1u) * sizeof(*g_big_ptes));
+	if (g_big == NULL || g_big_ptes == NULL) {
+		check(0, "the test has memory for the longest transaction");
+		free(g_big); free(g_big_ptes);
+		return;
+	}
+	for (i = 0; i <= PTES_MAX; i++)
+		g_big_ptes[i] = ((u64)i << 12) | 0x73u;
+	hub->vmhub_funcs = &funcs; hub->vm_inv_eng0_req = TEST_REQ_ID; hub->vm_inv_eng0_ack = TEST_ACK_ID;
+	test_expected_vmid = TEST_ANY_VMID; test_seen_count = 0;
+	case_limits();
+	case_reservations();
+	test_expected_vmid = 0;
+	memset(hub, 0, sizeof(*hub));
+	free(g_big); free(g_big_ptes);
+}
+
 int main(int argc, char **argv)
 {
 	int i;
@@ -705,6 +1072,7 @@ int main(int argc, char **argv)
 	case_mapped_staging();
 	case_gart_invalidate();
 	case_mapped_copy();
+	case_every_builder();
 
 	printf("\n== verdict ==\n");
 	printf("  %u checks, %u failures\n", g_checks, g_failures);

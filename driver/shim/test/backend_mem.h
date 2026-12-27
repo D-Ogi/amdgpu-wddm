@@ -14,6 +14,9 @@ void backend_mem_set_bases(u64 vram_base, u64 gtt_base);
 /* Free every allocation and rewind both arenas. */
 void backend_mem_reset(void);
 
+/* How many allocations are held at this moment, for a check that a release gives back what a setup took. */
+unsigned int backend_mem_held(void);
+
 /* Tell the CP stub which rings exist, so that a doorbell can be resolved to a ring buffer. Call
  * after bc250_gfx_setup()/bc250_sdma_setup() and before the bring-up. */
 void backend_ring_register(struct amdgpu_ring *ring);

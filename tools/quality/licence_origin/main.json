@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5832,
+  "ours": 5840,
   "mixed": 79,
   "foreign": 120
  },
@@ -4062,11 +4062,6 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "driver/kmd/table_budget.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
   "driver/kmd/test/access_record_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -4797,6 +4792,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/gfx_execute_rules_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/gfx_gather_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5268,6 +5268,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/private_data_random_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/ps5_bridge_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5638,6 +5643,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_gfx_execute_rules.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_gfx_pipeline.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -5938,6 +5948,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_private_data_random.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_ps5_bridge.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -6184,11 +6199,6 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/submit_watchdog_test.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/kmd/test/table_budget_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22480,11 +22490,6 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "tools/quality/table_budget.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
   "tools/quality/test-quality-env.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -30263,6 +30268,41 @@
    "reason": "no sign of content of another author"
   },
   "tools/wininstall/unattend.template.xml": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/start_mark.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/log_keep_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_log_keep.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/paging_submit_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_paging_submit.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/shim/test/replay.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/test_host_suite_coverage.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

@@ -56,7 +56,7 @@ Details: [DDI coverage](docs/status/README.md), [HLK certification](docs/testing
 
 ### Lenovo Legion Go (AMD Phoenix RDNA 3 APU, lab build)
 
-Our Lenovo Legion Go (AMD Phoenix RDNA 3 APU) lab build drives the internal 1600x2560 eDP panel at 143 Hz with zero TDRs. Across 18 workloads over 3 APIs against stock AMD `32.0.23044.19`, average FPS geomean is **102.5%** (**106.9%** on 12 CPU-limited, **94.2%** on 6 GPU-limited). Steady-state 1% Low consistency is still being measured with longer captures on both drivers and is not yet reported as a final metric. Full medians, software revisions, and test caveats live in [BENCHMARKS.md](BENCHMARKS.md).
+See the [Legion Go benchmark charts](BENCHMARKS.md) for a comparison of Nagi and the stock AMD driver. The results include Direct3D 11, Direct3D 12 and Vulkan tests, the individual runs and the test conditions.
 
 ## For developers
 

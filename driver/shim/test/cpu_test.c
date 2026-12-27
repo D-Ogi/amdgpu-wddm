@@ -182,6 +182,8 @@ static void test_arguments(void)
 	CHECK(bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_READ_CPU_MV, 0));
 	CHECK(!bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_READ_CPU_MV, 1));
 	CHECK(bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_READ_CAP_C, 0));
+	CHECK(bc250_cpu_argument_allowed(BC250_CPU_QUEUE_GFX, BC250_CPU_MSG_GET_ENABLED_FEATURES, 0));
+	CHECK(!bc250_cpu_argument_allowed(BC250_CPU_QUEUE_GFX, BC250_CPU_MSG_GET_ENABLED_FEATURES, 1));
 	/* Per-core and per-P-state indices stop at the eighth. */
 	for (p = 0; p < 16u; p++) {
 		CHECK(bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_READ_CORE_MHZ, p) ==
@@ -381,6 +383,20 @@ static void test_plan(void)
 	CHECK(p.step[1].message == BC250_CPU_MSG_SET_MAX_MHZ && p.step[1].parameter == BC250_CPU_MAX_MHZ);
 	/* The step that lowers the voltage is the one the hot gate admits; the raise is not (0.7.211). */
 	CHECK(p.step[0].cools == 1u && p.step[1].cools == 0u);
+
+	/* The first undervolt of a start is measured against the firmware's own curve: one step is deeper, so the hot
+	 * gate admits it, and zero is not. */
+	{
+		struct bc250_cpu_settings none = set(3400u, 0, 95u);
+
+		none.uv_given = 0;
+		to = set(0, 1u, 0);
+		CHECK(bc250_cpu_plan_ex(&none, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
+		CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[0].cools == 1u);
+		to.uv_given = 1; to.uv_steps = 0u;
+		CHECK(bc250_cpu_plan_ex(&none, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
+		CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[0].cools == 0u);
+	}
 
 	/* A shallower undervolt with the clock unchanged: the clock step is absent and the undervolt is the only
 	 * step, so the order rule has nothing to decide. */
@@ -936,6 +952,8 @@ static void test_sample(void)
 	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_VOLTAGE);
 	s = sample_ok(); s.voltage_mv = BC250_CPU_PLAUSIBLE_MIN_MV - 1u;
 	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_VOLTAGE);
+	s = sample_ok(); s.voltage_mv = BC250_CPU_PLAUSIBLE_MIN_MV;
+	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_NONE);
 	/* A voltage of 0 is "the firmware did not answer", not "0 mV". */
 	s = sample_ok(); s.voltage_mv = 0;
 	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_NONE);
@@ -949,6 +967,22 @@ static void test_sample(void)
 	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_STRETCH);
 	s = sample_ok(); s.core_mhz[3] = s.target_mhz - BC250_CPU_STRETCH_MHZ + 1u;
 	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_NONE);
+	/* Only the cores of the sample are judged, and never more than the array holds. */
+	s = sample_ok(); s.cores = 3u; s.core_mhz[3] = 1200u;
+	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_NONE);
+	s = sample_ok(); s.cores = 4u; s.core_mhz[3] = 1200u;
+	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_STRETCH);
+	{
+		/* The word behind the last core reads as a slow clock, so a loop that goes too far is seen. */
+		struct { struct bc250_cpu_sample s; unsigned int behind[64]; } wide;
+		unsigned int i;
+
+		memset(&wide, 0, sizeof(wide));
+		wide.s = sample_ok();
+		for (i = 0; i < 64u; i++) wide.behind[i] = 1200u;
+		wide.s.cores = 64u;
+		CHECK(bc250_cpu_check_sample(&wide.s) == BC250_CPU_FAIL_NONE);
+	}
 	/* A core that did not answer reads 0 and is not evidence either way. */
 	s = sample_ok(); s.core_mhz[3] = 0;
 	CHECK(bc250_cpu_check_sample(&s) == BC250_CPU_FAIL_NONE);

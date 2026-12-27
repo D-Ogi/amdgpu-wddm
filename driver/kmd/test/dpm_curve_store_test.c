@@ -19,6 +19,7 @@
 #include "bc250_clock.h"
 #include "bc250_dpm.h"
 #include "bc250kmd_escape.h"
+#include "start_mark.h"
 
 typedef LONG NTSTATUS;
 typedef ULONG KIRQL;
@@ -42,7 +43,8 @@ typedef struct {
     struct { ULONG mode, reason, encoded; } Decision;
     struct { ULONG level; } Gov;
     BC250_DPM_SNAP Snap;
-    BOOLEAN Pending, Confirmed, CurvePending, CurveConfirmed, WideUv, Created, GaveUp;
+    BC250_START_MARK Mark, CurveMark;
+    BOOLEAN WideUv, Created, GaveUp;
     ULONG CurveTrialMs;
     ULONGLONG Generation;
     int TickLock;
@@ -173,7 +175,7 @@ static void Prepare(const struct bc250_clock_curve *old, BOOLEAN stored)
         CHECK(NT_SUCCESS(Keep()));
         Start();
     }
-    CHECK(Runs(old) && STATE->CurvePending == stored);
+    CHECK(Runs(old) && STATE->CurveMark == (stored ? BC250_START_MARK_PENDING : BC250_START_MARK_NONE));
 }
 
 static void Break(const struct fault_kind *kind, ULONG write)
@@ -308,7 +310,7 @@ int main(void)
             memset(&fault, 0, sizeof(fault));
             DpmConfirm(&device, "test");
             Start();
-            CHECK(Runs(&line) && !STATE->CurvePending);
+            CHECK(Runs(&line) && STATE->CurveMark == BC250_START_MARK_NONE);
         }
     TestAPauseDuringTheStore(&curve[0], &curve[1], writes);
     TestTheResetOfAnotherAdapter(&curve[0], &line);

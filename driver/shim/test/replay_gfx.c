@@ -2320,6 +2320,7 @@ static unsigned int check_job_submit(struct amdgpu_device *adev, int verbose)
 {
 	struct amdgpu_ring *ring = &adev->gfx.gfx_ring[0];
 	struct bc250_gfx_ib ib;
+	struct bc250_gfx_job job;
 	u64 ib_addr, fence_addr, at;
 	u32 length_dw = 0;
 	u32 dw;
@@ -2333,18 +2334,28 @@ static unsigned int check_job_submit(struct amdgpu_device *adev, int verbose)
 	ib.gpu_addr = ib_addr;
 	ib.length_dw = length_dw;
 	fence_addr = bc250_gfx_fence_addr(adev, STAGE_C_FENCE_SLOT);
+	job.ibs = &ib;
+	job.num_ibs = 1u;
+	job.vmid = 0;
+	job.fence_addr = fence_addr;
+	job.seq = STAGE_C_SEQ_BASE + 2u;
+	job.fence_flags = AMDGPU_FENCE_FLAG_INT;
+	job.job_flags = BC250_GFX_JOB_FLAGS_ALL;
+	job.flush = 0;
+	job.root_phys = 0;
+	job.eng = 0;
 	at = ring->wptr;
-	r = bc250_gfx_submit_job_multi(ring, &ib, 1u, 0, fence_addr, STAGE_C_SEQ_BASE + 2u,
-				 AMDGPU_FENCE_FLAG_INT);
+	r = bc250_gfx_ring_job(ring, &job, NULL);
 	if (r == 0 || ring->wptr != at) {
 		printf("    job vmid 0: accepted or moved the ring (%d)   <-- wrong\n", r);
 		return 1;
 	}
+	job.vmid = 1;
+	job.seq = STAGE_C_SEQ_BASE + 3u;
 	at = ring->wptr;
-	r = bc250_gfx_submit_job_multi(ring, &ib, 1u, 1, fence_addr, STAGE_C_SEQ_BASE + 3u,
-				 AMDGPU_FENCE_FLAG_INT);
+	r = bc250_gfx_ring_job(ring, &job, NULL);
 	if (r != 0) {
-		printf("    job vmid 1: bc250_gfx_submit_job_multi returned %d   <-- wrong\n", r);
+		printf("    job vmid 1: bc250_gfx_ring_job returned %d   <-- wrong\n", r);
 		return 1;
 	}
 	dw = ring->ring[(size_t)(at & ring->buf_mask)];

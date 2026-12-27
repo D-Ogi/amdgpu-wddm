@@ -261,10 +261,6 @@ NTSTATUS DriverStateCommitTransferAt(HANDLE shared,PCWSTR rootSubpath,const void
     if(!NT_SUCCESS(transaction.error)) return transaction.error;
     return result==AMDGPU_STATE_OK || result==STATE_ALREADY_APPLIED?STATUS_SUCCESS:STATUS_DEVICE_CONFIGURATION_ERROR;
 }
-NTSTATUS DriverStateCommitTransfer(HANDLE shared,const void *buffer,ULONG bytes)
-{
-    return DriverStateCommitTransferAt(shared,L"StateV2",buffer,bytes);
-}
 NTSTATUS DriverStateFinishAcceptedAt(HANDLE shared,PCWSTR rootSubpath,const AMDGPU_TRANSFER_HEADER *receipt)
 {
     STATE_TRANSACTION t;BOOLEAN same=FALSE,already=FALSE;NTSTATUS status;
@@ -279,8 +275,4 @@ NTSTATUS DriverStateFinishAcceptedAt(HANDLE shared,PCWSTR rootSubpath,const AMDG
     if(NT_SUCCESS(status) && !already)status=STATUS_REVISION_MISMATCH;
     (void)Store(&t,AMDGPU_TRANSFER_RELEASE,receipt,NULL,NULL,NULL);
     return NT_SUCCESS(status) && !NT_SUCCESS(t.error)?t.error:status;
-}
-NTSTATUS DriverStateFinishAccepted(HANDLE shared,const AMDGPU_TRANSFER_HEADER *receipt)
-{
-    return DriverStateFinishAcceptedAt(shared,L"StateV2",receipt);
 }

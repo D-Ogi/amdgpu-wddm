@@ -196,7 +196,7 @@ typedef struct _BC250_GFX {
     // page no consumer of this field can still be running.
     struct amdgpu_device* SubmitAdev;
     // Perf Wave 3B: lock-free GFX & Compute submission off GartLock, matching PagingDevicePtr. Published in GfxExecute
-    // once stage 8 succeeds with FencePage allocated and VmidProbe complete; cleared in TearDown after GfxAccessClose.
+    // once stage 8 succeeds with FencePage allocated; cleared in TearDown after GfxAccessClose.
     // Lock order: GfxPagingLock -> GartLock -> GfxRingLock -> ComputeRingLock -> VmidLock.
     // GfxAccessAcquire holders (fast-path GFX/Compute submits, paging submit, DPCs) never take GartLock/GfxPagingLock.
     struct amdgpu_device* SubmitDevicePtr;
@@ -220,9 +220,6 @@ typedef struct _BC250_GFX {
     volatile LONG RingVmFlushesElided; // jobs whose ring VM flush was safely elided (unchanged VMID/root/PteGen)
     BC250_VM_FLUSH_RING_STATE GfxFlushState;     // under GfxRingLock: last flushed (root, ClaimGen, PteGen) per VMID on GFX ring
     BC250_VM_FLUSH_RING_STATE ComputeFlushState; // under ComputeRingLock: last flushed (root, ClaimGen, PteGen) per VMID on compute ring
-    BOOLEAN VmidProbed;             // the bring-up read ran; once per device start, a teardown does not clear it
-    USHORT VmidMembers;             // the pool: VMIDs 1 and 3..15 less what the bring-up read found programmed
-    USHORT VmidExcluded;            // the VMIDs that read found programmed by something else
     KSPIN_LOCK VmidLock;
     BC250_VMID_TABLE Vmid;
     BC250_VMID_HISTORY_RING VmidHistory;    // tenancies that ended, for fault attribution; survives a teardown
@@ -660,7 +657,6 @@ static BOOLEAN HaltEngines(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX* Gfx,
 // PnP retirement of fully initialized engines: invalidate this owner's GTT
 // while RLC, its VRAM CSB and PSP firmware remain owned. No backing is freed.
 // Diagnostic Fini and pre-CP unwind keep their existing sequence.
-static void GfxVmidProbe(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev);
 static BOOLEAN GfxFenceArrivedAccess(_Inout_ BC250_DEVICE* Device, ULONG Seq);
 static BOOLEAN GfxComputeFenceArrivedAccess(_Inout_ BC250_DEVICE* Device, ULONG Seq);
 
@@ -745,24 +741,58 @@ static void GfxRlcCheckpoint(const char* Phase)
     GuardLogKeep();
 }
 
-static void GfxExecute(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* Data, ULONG CpStep)
-{
-    BC250_GFX* gfx;
-    struct amdgpu_device* adev = NULL;
-    void* previousBackend = NULL;
-    BOOLEAN gartEnabled = FALSE, plan = (Data->Op == BC250_GFX_OP_PLAN);
-    NTSTATUS status = STATUS_SUCCESS;
-    LARGE_INTEGER frequency, start;
-    ULONG stage, first;
-    long result = 0;
-    BOOLEAN persistKiq = CpStep == BC250_CP_KIQ_INIT &&
-                         KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled();
-    BOOLEAN persistRlc = !CpStep && Data->Op == BC250_GFX_OP_RUN &&
-                         Device->FullWddm && !Device->Started &&
-                         Data->LastStage == BC250_GFX_STAGE_CP-1 &&
-                         KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled();
-    BOOLEAN persistStartup = persistKiq || persistRlc;
+// ---- one BC250_ESCAPE_RUN_GFX call, step by step ---------------------------------------------------------------------
+//
+// GfxExecute() at the end of this block is the list of these steps, in the order the escape's contract fixes:
+//
+//   the cleared reply -> GfxPagingLock, then GartLock -> the admission rules -> the GART device ->
+//   the sequence (SequenceBegin, GpuMemBeginSequence) -> the rules of the operation itself -> the stages of a PLAN
+//   or a RUN with the vsync re-arm, the submit device and the paging node published, or the halt of a FINI ->
+//   what the sequence recorded -> GfxAccessOpen -> the summary line -> GartLock and GfxPagingLock released
+//
+// The admission rules read state and nothing else, so they are a decision over values: GFX_EXECUTE_RULES holds
+// every value they read, and driver/kmd/test/gfx_execute_rules_test.c enumerates their whole input space.
 
+// Every value the admission rules read. GfxPresent FALSE stands for Device->Gfx == NULL, and then no field of the
+// engine object is meaningful: GfxExecuteAdmitCall refuses on it before any later rule reads one.
+typedef struct _GFX_EXECUTE_RULES {
+    ULONG Op;                   // BC250_GFX_OP_*
+    ULONG LastStage;
+    ULONG CpStep;               // internal to the unpublished startup; an escape never supplies one
+    ULONG StagesDone;
+    ULONG CpStepDone;
+    BOOLEAN GfxPresent;         // Device->Gfx
+    BOOLEAN GpuMemPresent;      // Device->GpuMem
+    BOOLEAN PowerSuspended;
+    BOOLEAN TlbBootstrap;       // Device->GfxTlbBootstrap
+    BOOLEAN SetUp;
+    BOOLEAN Failed;
+    BOOLEAN GartEnabled;        // GartDevice()'s answer: the one value the state alone cannot give
+    BOOLEAN PspLoaded;          // PspIsLoaded(), a read of psp->Loaded
+    BOOLEAN IhActive;           // IhIsActive(), a read of ih->SetUp or ih->Enabled
+} GFX_EXECUTE_RULES;
+
+// One call of the GFX escape, as its steps see it. GfxExecuteBegin fixes every field but Gfx, Adev and Result.
+typedef struct _GFX_EXECUTE {
+    BC250_DEVICE* Device;
+    BC250_ESCAPE_GFX* Data;
+    BC250_GFX* Gfx;                     // Device->Gfx, read once the locks are held; NULL is a refusal
+    struct amdgpu_device* Adev;         // GartDevice()'s, NULL until it has answered
+    ULONG CpStep;
+    BOOLEAN Plan;
+    // The two persisted startups of the unpublished device. Both take GartLock in its unsafe form, which keeps
+    // PASSIVE_LEVEL and special APC delivery, so that their checkpoints can write their files.
+    BOOLEAN Kiq;                        // the KIQ CP step: GfxStartupCheckpoint
+    BOOLEAN Rlc;                        // the RLC boundary of the first full-WDDM RUN: GfxRlcCheckpoint
+    BOOLEAN Unsafe;                     // either of the two
+    LARGE_INTEGER Frequency;
+    long Result;                        // the operation's first failing return code, 0 if none
+} GFX_EXECUTE;
+
+// The out fields only. A refused call and a STATE write no more than a few of them again, so without this the caller
+// would find the numbers of the call before it.
+static void GfxExecuteClearReply(_Inout_ BC250_ESCAPE_GFX* Data)
+{
     Data->Version = BC250_KMD_VERSION;
     Data->Result = 0;
     Data->FailedStage = 0;
@@ -776,194 +806,343 @@ static void GfxExecute(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* D
     RtlZeroMemory(Data->Stages, sizeof(Data->Stages));
     RtlZeroMemory(Data->Doorbells, sizeof(Data->Doorbells));
     RtlZeroMemory(Data->Writes, sizeof(Data->Writes));
-    KeQueryPerformanceCounter(&frequency);
+}
 
-    if (persistKiq) GfxStartupCheckpoint("acquire-paging-lock");
-    if (persistRlc) GfxRlcCheckpoint("acquire-paging-lock");
+// The context and the cleared reply, before any lock is held.
+static void GfxExecuteBegin(_Out_ GFX_EXECUTE* E, _Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* Data,
+                            ULONG CpStep)
+{
+    RtlZeroMemory(E, sizeof(*E));
+    E->Device = Device;
+    E->Data = Data;
+    E->CpStep = CpStep;
+    E->Plan = (Data->Op == BC250_GFX_OP_PLAN);
+    E->Kiq = CpStep == BC250_CP_KIQ_INIT &&
+             KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled();
+    E->Rlc = !CpStep && Data->Op == BC250_GFX_OP_RUN &&
+             Device->FullWddm && !Device->Started &&
+             Data->LastStage == BC250_GFX_STAGE_CP-1 &&
+             KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled();
+    E->Unsafe = E->Kiq || E->Rlc;
+    GfxExecuteClearReply(Data);
+    KeQueryPerformanceCounter(&E->Frequency);
+}
+
+// Both forms of the persisted startup write the same phase names, each on its own channel. They never both apply:
+// the KIQ step has a CP step and the RLC boundary has none.
+static void GfxExecuteCheckpoint(_In_ const GFX_EXECUTE* E, _In_ const char* Phase)
+{
+    if (E->Kiq) GfxStartupCheckpoint(Phase);
+    if (E->Rlc) GfxRlcCheckpoint(Phase);
+}
+
+// GfxPagingLock first, GartLock second, held for the whole call. GfxExecuteLockLeave below releases them in the
+// opposite order and reads the same E->Unsafe, so the two forms of the fast mutex stay paired.
+static void GfxExecuteLockEnter(_In_ const GFX_EXECUTE* E)
+{
+    GfxExecuteCheckpoint(E, "acquire-paging-lock");
     KeEnterCriticalRegion();
-    ExAcquirePushLockExclusive(&Device->GfxPagingLock);
-    if (persistStartup) {
-        if (persistKiq) GfxStartupCheckpoint("acquire-gart-lock");
-        if (persistRlc) GfxRlcCheckpoint("acquire-gart-lock");
-        // ExAcquireFastMutexUnsafe is permitted inside KeEnterCriticalRegion.
-        // It preserves PASSIVE_LEVEL and special APC delivery for Zw file I/O.
-        // The same mutex and lock order remain held throughout the sequence.
-        ExAcquireFastMutexUnsafe(&Device->GartLock);
-        if (persistKiq) GfxStartupCheckpoint("locks-acquired");
-        if (persistRlc) GfxRlcCheckpoint("locks-acquired");
-    } else ExAcquireFastMutex(&Device->GartLock);
-    gfx = (BC250_GFX*)Device->Gfx;
-    if (Data->Op > BC250_GFX_OP_STATE) status = STATUS_INVALID_PARAMETER;
-    else if (gfx == NULL || Device->GpuMem == NULL) status = STATUS_DEVICE_NOT_READY;
-    else if (gfx->PowerSuspended && Data->Op != BC250_GFX_OP_STATE) status = STATUS_INVALID_DEVICE_STATE;
-    else if (Data->Op <= BC250_GFX_OP_RUN && (Data->LastStage == 0 || Data->LastStage > BC250_GFX_STAGE_COUNT)) status = STATUS_INVALID_PARAMETER;
-    // CpStep is internal to unpublished StartDevice, never supplied by an escape.
-    if (NT_SUCCESS(status) && !CpStep && Data->Op == BC250_GFX_OP_RUN &&
-        gfx->CpStepDone != 0 && gfx->CpStepDone < BC250_CP_COMPUTE_TEST)
-        status = STATUS_INVALID_DEVICE_STATE;
-    if (NT_SUCCESS(status) && CpStep &&
-        (Device->GfxTlbBootstrap || Data->Op != BC250_GFX_OP_RUN || Data->LastStage != BC250_GFX_STAGE_CP ||
-         CpStep > BC250_CP_COMPUTE_TEST || CpStep != gfx->CpStepDone + 1 ||
-         gfx->StagesDone != (ULONG)(CpStep == BC250_CP_KIQ_INIT ? BC250_GFX_STAGE_CP - 1 : BC250_GFX_STAGE_CP)))
-        status = STATUS_INVALID_DEVICE_STATE;
-    if (NT_SUCCESS(status)) status = GartDevice(Device, &adev, &gartEnabled);
-    if (NT_SUCCESS(status) && Data->Op != BC250_GFX_OP_STATE)
-    {
-        previousBackend = adev->backend;
-        adev->backend = &gfx->Sequence;
-        SequenceBegin(&gfx->Sequence, Device, plan, Data->Writes, BC250_GFX_MAX_WRITES);
-        GpuMemBeginSequence(Device, Data->Doorbells, BC250_GFX_MAX_DOORBELLS);
+    ExAcquirePushLockExclusive(&E->Device->GfxPagingLock);
+    if (!E->Unsafe) { ExAcquireFastMutex(&E->Device->GartLock); return; }
+    GfxExecuteCheckpoint(E, "acquire-gart-lock");
+    // ExAcquireFastMutexUnsafe is permitted inside KeEnterCriticalRegion.
+    // It preserves PASSIVE_LEVEL and special APC delivery for Zw file I/O.
+    // The same mutex and lock order remain held throughout the sequence.
+    ExAcquireFastMutexUnsafe(&E->Device->GartLock);
+    GfxExecuteCheckpoint(E, "locks-acquired");
+}
 
-        switch (Data->Op)
-        {
-        case BC250_GFX_OP_PLAN:
-        case BC250_GFX_OP_RUN:
-            // A plan is about hardware this driver instance has not touched; a run needs what amdgpu had at this point.
-            // Interrupt sources only behind an enabled IH ring (amdgpu's order: navi10_ih_irq_init at 0.25 s, the sources at 1.56 s).
-            if (plan ? (gfx->StagesDone != 0 || gfx->SetUp) : (!gartEnabled || !PspIsLoaded(Device) || gfx->Failed || (!CpStep && Data->LastStage <= gfx->StagesDone) ||
-                                                              (Data->LastStage >= BC250_GFX_STAGE_INTERRUPTS && !IhIsActive(Device))))
-            {
-                status = STATUS_INVALID_DEVICE_STATE;
-                break;
-            }
-            if (!plan) gfx->PagingCpuBootstrap = FALSE;
-            result = SetUp(gfx, adev);
-            if (result != 0) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
-            // OS submission needs its completion page before adapter admission.
-            // The diagnostic IB page is unrelated: OS jobs carry their own IB.
-            if (!plan && gfx->SubmitGate && !gfx->FencePage) {
-                result=bc250_gfx_fence_page_alloc(adev);
-                if (result!=0) { status=STATUS_INSUFFICIENT_RESOURCES; break; }
-                gfx->FencePage=TRUE;
-            }
-            first = CpStep ? BC250_GFX_STAGE_CP : (plan ? 1 : gfx->StagesDone + 1);
-            for (stage = first; stage <= Data->LastStage; stage++)
-            {
-                BC250_ESCAPE_GFX_STAGE* got = &Data->Stages[Data->StageCount++];
-
-                got->Stage = stage;
-                got->FirstWrite = gfx->Sequence.WriteCount;
-                start = KeQueryPerformanceCounter(NULL);
-                if (!plan) gfx->StagesDone = stage;         // from its first write on, the stage has touched the hardware
-                gfx->Sequence.TraceBootstrapTlb = persistRlc;
-                got->Result = CpStep ? bc250_gfx_cp_resume_step_traced(adev, CpStep,
-                    persistKiq ? GfxStartupCheckpoint : NULL) : RunEngineStage(Device,adev,stage,
-                        persistRlc ? GfxRlcCheckpoint : NULL);
-                gfx->Sequence.TraceBootstrapTlb = FALSE;
-                if (CpStep && got->Result == 0 && NT_SUCCESS(gfx->Sequence.Fault)) gfx->CpStepDone = CpStep;
-                got->Microseconds = Microseconds(start, frequency);
-                if (CpStep) GuardLog("gfx: CP step %lu: rc %d, %u writes, %u us", CpStep,
-                                    got->Result, gfx->Sequence.WriteCount, got->Microseconds);
-                else GuardLog("gfx: stage %u (%s)%s: rc %d, %u writes so far, %u us", stage, g_Stages[stage].Name, plan ? " planned" : "",
-                              got->Result, gfx->Sequence.WriteCount, got->Microseconds);
-                if (got->Result != 0 || !NT_SUCCESS(gfx->Sequence.Fault))
-                {
-                    result = got->Result;
-                    Data->FailedStage = stage;
-                    if (!plan) { gfx->Failed = TRUE; GrbmSelectDefault(Device); }
-                    break;
-                }
-            }
-            if (plan)
-            {
-                TearDown(gfx, adev);
-                // The GPU never heard of this memory: no register or doorbell write was executed, and a PLAN's pages
-                // are not entered into the GART table (gpumem.c).
-                GpuMemRelease(Device, &gfx->Sequence, TRUE);
-            }
-            else
-            {
-            // ControlInterrupt often arms VUPDATE_NO_LOCK during StartDevice, before this bring-up's IH
-            // ring exists, so the enable bit is set and nothing is delivered (the picture run's 0 acks).
-            // Writing it again once stage 8 has enabled the sources is idempotent if the bit survived.
-            // Independent of the paging-node capture below: a run opens both gates.
-            if (Device->VidPnFlipEnabled && Device->DcnVsyncArmed &&
-                gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS && !gfx->Failed)
-            {
-                (void)DcnVsyncEnable(Device, TRUE);
-                GuardLog("gfx: hardware vsync re-armed after the interrupt sources");
-            }
-            // ADR 0008 stage D: the first RUN to reach stage 8 with the
-            // gate open captures what GfxSubmitPaging needs at DISPATCH_LEVEL - a live ring pointer and the
-            // engine state - the same place as ih.c's DpcAdev. Once, not
-            // on every call: PagingReady stays set until the next TearDown, which clears it first of everything
-            // (matching SubmitAdev's own comment above).
-            if (gfx->SubmitGate && gfx->FencePage &&
-                InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL) == NULL &&
-                gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS && !gfx->Failed && NT_SUCCESS(gfx->Sequence.Fault))
-            {
-                if (gfx->VmidPoolGate) GfxVmidProbe(gfx, adev);
-                InterlockedExchangePointer((PVOID*)&gfx->SubmitDevicePtr, adev);
-            }
-            if (gfx->PagingGate && gfx->PagingCopyStaging.size>=PAGE_SIZE && !gfx->PagingReady && gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS &&
-                     !gfx->Failed && NT_SUCCESS(gfx->Sequence.Fault))
-            {
-                gfx->PagingRing = &adev->sdma.instance[0].ring;
-                gfx->PagingDevicePtr = adev;
-                gfx->PagingWindowReady = adev->gart.bo != NULL &&
-                    PagingWindowInit(adev->gmc.gart_start, adev->gmc.gart_size,
-                                     adev->gart.bo->gpu_addr, adev->gart.table_size, &gfx->PagingWindow);
-                gfx->PagingReady = TRUE;
-                GuardLog("gfx: paging node ready, SDMA0 doorbell 0x%X, per-buffer private commands",
-                         gfx->PagingRing->doorbell_index);
-            }
-            }
-            break;
-
-        case BC250_GFX_OP_FINI:
-            if (gfx->StagesDone == 0 && !gfx->SetUp) { status = STATUS_INVALID_DEVICE_STATE; break; }
-            // Review 13 + Perf Wave 3B: report arrived GFX and Compute fences while GfxAccess is still open,
-            // then close GfxAccess BEFORE checking in-flight work so no fast-path GFX or Compute submit can
-            // slip in between the idle check and Fini()/HaltEngines(). Reopen on BUSY refusal.
-            WddmGpuFence(Device);           // a fence that has arrived is reported as one, not by the watchdog later
-            WddmGpuFenceCompute(Device);
-            GfxAccessClose(Device);
-            {
-                ULONG submitSeq = (ULONG)InterlockedCompareExchange(&gfx->SubmitSeq, 0, 0);
-                ULONG computeSeq = (ULONG)InterlockedCompareExchange(&gfx->ComputeSeq, 0, 0);
-                if (InterlockedCompareExchange(&gfx->SubmitInFlight, 0, 0) != 0 &&
-                    InterlockedCompareExchange(&gfx->SubmitFailed, 0, 0) == 0 &&
-                    !GfxFenceArrivedAccess(Device, submitSeq))
-                {
-                    GuardLog("gfx: fini refused, submission %lu is still on the ring", submitSeq);
-                    GfxAccessOpen(Device);
-                    status = STATUS_DEVICE_BUSY;
-                    break;
-                }
-                if (InterlockedCompareExchange(&gfx->ComputeInFlight, 0, 0) != 0 &&
-                    InterlockedCompareExchange(&gfx->ComputeFailed, 0, 0) == 0 &&
-                    !GfxComputeFenceArrivedAccess(Device, computeSeq))
-                {
-                    GuardLog("gfx: fini refused, compute submission %lu is still on the ring", computeSeq);
-                    GfxAccessOpen(Device);
-                    status = STATUS_DEVICE_BUSY;
-                    break;
-                }
-            }
-            if (!Fini(Device, gfx, adev, &result)) status = STATUS_IO_DEVICE_ERROR;
-            break;
-        }
-        if (NT_SUCCESS(status)) status = gfx->Sequence.Fault;
-        Data->FaultOffset = gfx->Sequence.FaultOffset;
-        Data->WriteCount = gfx->Sequence.WriteCount;
-        Data->DoorbellCount = GpuMemEndSequence(Device, &Data->VramBytes, &Data->GttBytes);
-        gfx->Sequence.Writes = NULL;            // the caller's buffer goes away with this call
-        gfx->Sequence.MaxWrites = 0;
-        adev->backend = previousBackend;
-    }
-    if (Data->Op == BC250_GFX_OP_RUN && NT_SUCCESS(status) && gfx != NULL && !gfx->Failed &&
-        gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS) GfxAccessOpen(Device);
-    if (gfx != NULL) Data->StagesDone = gfx->StagesDone;
-    GuardLog("gfx: op %u to stage %u -> 0x%08X, result %d, %u writes, %u doorbells", Data->Op, Data->LastStage, status, result,
-             Data->WriteCount, Data->DoorbellCount);
-    if (persistStartup) ExReleaseFastMutexUnsafe(&Device->GartLock);
-    else ExReleaseFastMutex(&Device->GartLock);
-    ExReleasePushLockExclusive(&Device->GfxPagingLock);
+static void GfxExecuteLockLeave(_In_ const GFX_EXECUTE* E)
+{
+    if (E->Unsafe) ExReleaseFastMutexUnsafe(&E->Device->GartLock);
+    else ExReleaseFastMutex(&E->Device->GartLock);
+    ExReleasePushLockExclusive(&E->Device->GfxPagingLock);
     KeLeaveCriticalRegion();
+}
 
-    Data->Result = result;
+// Everything the rules read, taken once. GartEnabled stays FALSE here, because GartDevice() answers it only after
+// the rules that do not need it have passed. PspIsLoaded and IhIsActive are field reads with no side effect, so the
+// view may hold them for every operation, the ones whose rules never look at them included.
+static void GfxExecuteRules(_In_ const GFX_EXECUTE* E, _Out_ GFX_EXECUTE_RULES* R)
+{
+    const BC250_GFX* gfx = E->Gfx;
+
+    RtlZeroMemory(R, sizeof(*R));
+    R->Op = E->Data->Op;
+    R->LastStage = E->Data->LastStage;
+    R->CpStep = E->CpStep;
+    R->GfxPresent = gfx != NULL;
+    R->GpuMemPresent = E->Device->GpuMem != NULL;
+    R->TlbBootstrap = E->Device->GfxTlbBootstrap;
+    R->PspLoaded = PspIsLoaded(E->Device);
+    R->IhActive = IhIsActive(E->Device);
+    if (gfx == NULL) return;
+    R->StagesDone = gfx->StagesDone;
+    R->CpStepDone = gfx->CpStepDone;
+    R->PowerSuspended = gfx->PowerSuspended;
+    R->SetUp = gfx->SetUp;
+    R->Failed = gfx->Failed;
+}
+
+// Which call the device admits at all. STATUS_INVALID_PARAMETER says the request itself is malformed,
+// STATUS_INVALID_DEVICE_STATE that the device is not where the operation needs it, and STATUS_DEVICE_NOT_READY
+// that there is no engine object to ask. The rules are in the order of the refusals the escape's contract names.
+static NTSTATUS GfxExecuteAdmitCall(_In_ const GFX_EXECUTE_RULES* R)
+{
+    if (R->Op > BC250_GFX_OP_STATE) return STATUS_INVALID_PARAMETER;
+    if (!R->GfxPresent || !R->GpuMemPresent) return STATUS_DEVICE_NOT_READY;
+    if (R->PowerSuspended && R->Op != BC250_GFX_OP_STATE) return STATUS_INVALID_DEVICE_STATE;
+    if (R->Op <= BC250_GFX_OP_RUN && (R->LastStage == 0 || R->LastStage > BC250_GFX_STAGE_COUNT))
+        return STATUS_INVALID_PARAMETER;
+    // A startup that stopped between two CP steps owns stage 6: a whole RUN would run a step of it again.
+    if (!R->CpStep && R->Op == BC250_GFX_OP_RUN &&
+        R->CpStepDone != 0 && R->CpStepDone < BC250_CP_COMPUTE_TEST)
+        return STATUS_INVALID_DEVICE_STATE;
+    // A CP step is one step of stage 6, in order, for the unpublished startup, and never inside the TLB bootstrap.
+    if (R->CpStep &&
+        (R->TlbBootstrap || R->Op != BC250_GFX_OP_RUN || R->LastStage != BC250_GFX_STAGE_CP ||
+         R->CpStep > BC250_CP_COMPUTE_TEST || R->CpStep != R->CpStepDone + 1 ||
+         R->StagesDone != (ULONG)(R->CpStep == BC250_CP_KIQ_INIT ? BC250_GFX_STAGE_CP - 1 : BC250_GFX_STAGE_CP)))
+        return STATUS_INVALID_DEVICE_STATE;
+    return STATUS_SUCCESS;
+}
+
+// What the operation itself needs of the device. A plan is about hardware this driver instance has not touched; a
+// run needs what amdgpu had at this point, and interrupt sources only behind an enabled IH ring (amdgpu's order:
+// navi10_ih_irq_init at 0.25 s, the sources at 1.56 s); a FINI needs something to give back.
+static NTSTATUS GfxExecuteAdmitWork(_In_ const GFX_EXECUTE_RULES* R)
+{
+    if (R->Op == BC250_GFX_OP_PLAN)
+        return (R->StagesDone != 0 || R->SetUp) ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
+    if (R->Op == BC250_GFX_OP_RUN)
+        return (!R->GartEnabled || !R->PspLoaded || R->Failed ||
+                (!R->CpStep && R->LastStage <= R->StagesDone) ||
+                (R->LastStage >= BC250_GFX_STAGE_INTERRUPTS && !R->IhActive))
+               ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
+    if (R->Op == BC250_GFX_OP_FINI)
+        return (R->StagesDone == 0 && !R->SetUp) ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
+    return STATUS_SUCCESS;              // STATE never reaches the work phase
+}
+
+// The engine object, the rules that read state only, and then the GART device, which every operation needs and
+// which may still set the GART up on its first call.
+static NTSTATUS GfxExecuteAdmitted(_Inout_ GFX_EXECUTE* E, _Out_ GFX_EXECUTE_RULES* Rules)
+{
+    BOOLEAN gartEnabled = FALSE;
+    NTSTATUS status;
+
+    E->Gfx = (BC250_GFX*)E->Device->Gfx;
+    GfxExecuteRules(E, Rules);
+    status = GfxExecuteAdmitCall(Rules);
+    if (!NT_SUCCESS(status)) return status;
+    status = GartDevice(E->Device, &E->Adev, &gartEnabled);
+    Rules->GartEnabled = gartEnabled;
+    return status;
+}
+
+// One stage of the bring-up, or one CP step of stage 6. A run counts the stage as done before its first write,
+// because from there on this driver instance has touched the hardware. Answers whether a next stage may follow.
+static BOOLEAN GfxExecuteStage(_Inout_ GFX_EXECUTE* E, ULONG Stage)
+{
+    BC250_GFX* gfx = E->Gfx;
+    BC250_ESCAPE_GFX_STAGE* got = &E->Data->Stages[E->Data->StageCount++];
+    LARGE_INTEGER start;
+
+    got->Stage = Stage;
+    got->FirstWrite = gfx->Sequence.WriteCount;
+    start = KeQueryPerformanceCounter(NULL);
+    if (!E->Plan) gfx->StagesDone = Stage;
+    gfx->Sequence.TraceBootstrapTlb = E->Rlc;
+    got->Result = E->CpStep ? bc250_gfx_cp_resume_step_traced(E->Adev, E->CpStep,
+        E->Kiq ? GfxStartupCheckpoint : NULL) : RunEngineStage(E->Device, E->Adev, Stage,
+            E->Rlc ? GfxRlcCheckpoint : NULL);
+    gfx->Sequence.TraceBootstrapTlb = FALSE;
+    if (E->CpStep && got->Result == 0 && NT_SUCCESS(gfx->Sequence.Fault)) gfx->CpStepDone = E->CpStep;
+    got->Microseconds = Microseconds(start, E->Frequency);
+    if (E->CpStep) GuardLog("gfx: CP step %lu: rc %d, %u writes, %u us", E->CpStep,
+                            got->Result, gfx->Sequence.WriteCount, got->Microseconds);
+    else GuardLog("gfx: stage %u (%s)%s: rc %d, %u writes so far, %u us", Stage, g_Stages[Stage].Name,
+                  E->Plan ? " planned" : "", got->Result, gfx->Sequence.WriteCount, got->Microseconds);
+    if (got->Result == 0 && NT_SUCCESS(gfx->Sequence.Fault)) return TRUE;
+    E->Result = got->Result;
+    E->Data->FailedStage = Stage;
+    if (!E->Plan) { gfx->Failed = TRUE; GrbmSelectDefault(E->Device); }
+    return FALSE;
+}
+
+// ControlInterrupt often arms VUPDATE_NO_LOCK during StartDevice, before this bring-up's IH
+// ring exists, so the enable bit is set and nothing is delivered (the picture run's 0 acks).
+// Writing it again once stage 8 has enabled the sources is idempotent if the bit survived.
+// Independent of the two publications below: a run opens all the gates it can.
+static void GfxExecuteRearmVsync(_Inout_ GFX_EXECUTE* E)
+{
+    if (!E->Device->VidPnFlipEnabled || !E->Device->DcnVsyncArmed ||
+        E->Gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS || E->Gfx->Failed) return;
+    (void)DcnVsyncEnable(E->Device, TRUE);
+    GuardLog("gfx: hardware vsync re-armed after the interrupt sources");
+}
+
+// ADR 0008 stage C and D: the first RUN to reach stage 8 with the gate open captures what the fast-path submitters
+// and GfxSubmitPaging need at DISPATCH_LEVEL - a live device, a live ring pointer and the engine state - the same
+// place as ih.c's DpcAdev. Once, not on every call: SubmitDevicePtr and PagingReady stay set until the next
+// TearDown, which clears them first of everything (matching SubmitAdev's own comment above).
+static void GfxExecutePublishSubmit(_Inout_ GFX_EXECUTE* E)
+{
+    BC250_GFX* gfx = E->Gfx;
+
+    if (!gfx->SubmitGate || !gfx->FencePage ||
+        InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL) != NULL ||
+        gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS || gfx->Failed || !NT_SUCCESS(gfx->Sequence.Fault)) return;
+    InterlockedExchangePointer((PVOID*)&gfx->SubmitDevicePtr, E->Adev);
+}
+
+static void GfxExecutePublishPaging(_Inout_ GFX_EXECUTE* E)
+{
+    BC250_GFX* gfx = E->Gfx;
+    struct amdgpu_device* adev = E->Adev;
+
+    if (!gfx->PagingGate || gfx->PagingCopyStaging.size < PAGE_SIZE || gfx->PagingReady ||
+        gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS || gfx->Failed || !NT_SUCCESS(gfx->Sequence.Fault)) return;
+    gfx->PagingRing = &adev->sdma.instance[0].ring;
+    gfx->PagingDevicePtr = adev;
+    gfx->PagingWindowReady = adev->gart.bo != NULL &&
+        PagingWindowInit(adev->gmc.gart_start, adev->gmc.gart_size,
+                         adev->gart.bo->gpu_addr, adev->gart.table_size, &gfx->PagingWindow);
+    gfx->PagingReady = TRUE;
+    GuardLog("gfx: paging node ready, SDMA0 doorbell 0x%X, per-buffer private commands",
+             gfx->PagingRing->doorbell_index);
+}
+
+// A plan or a run: the memory, the completion page of OS submission, the stages, and then either the plan's
+// complete unwind or the publications a successful run opens.
+static NTSTATUS GfxExecuteBringUp(_Inout_ GFX_EXECUTE* E)
+{
+    BC250_GFX* gfx = E->Gfx;
+    ULONG stage, first;
+
+    if (!E->Plan) gfx->PagingCpuBootstrap = FALSE;
+    E->Result = SetUp(gfx, E->Adev);
+    if (E->Result != 0) return STATUS_INSUFFICIENT_RESOURCES;
+    // OS submission needs its completion page before adapter admission.
+    // The diagnostic IB page is unrelated: OS jobs carry their own IB.
+    if (!E->Plan && gfx->SubmitGate && !gfx->FencePage) {
+        E->Result = bc250_gfx_fence_page_alloc(E->Adev);
+        if (E->Result != 0) return STATUS_INSUFFICIENT_RESOURCES;
+        gfx->FencePage = TRUE;
+    }
+    first = E->CpStep ? BC250_GFX_STAGE_CP : (E->Plan ? 1 : gfx->StagesDone + 1);
+    for (stage = first; stage <= E->Data->LastStage; stage++)
+        if (!GfxExecuteStage(E, stage)) break;
+    if (E->Plan)
+    {
+        TearDown(gfx, E->Adev);
+        // The GPU never heard of this memory: no register or doorbell write was executed, and a PLAN's pages
+        // are not entered into the GART table (gpumem.c).
+        GpuMemRelease(E->Device, &gfx->Sequence, TRUE);
+        return STATUS_SUCCESS;
+    }
+    GfxExecuteRearmVsync(E);
+    GfxExecutePublishSubmit(E);
+    GfxExecutePublishPaging(E);
+    return STATUS_SUCCESS;
+}
+
+// Nothing of node 0 and nothing of node 2 is still on a ring. The caller closed GfxAccess first, so no fast-path
+// GFX or Compute submit can slip in between this check and the halt. A refusal names the submission that holds the
+// halt back; the two sequence numbers are read before the first fence question, which may itself report a fence.
+static BOOLEAN GfxExecuteRingsIdle(_Inout_ GFX_EXECUTE* E)
+{
+    BC250_GFX* gfx = E->Gfx;
+    ULONG submitSeq = (ULONG)InterlockedCompareExchange(&gfx->SubmitSeq, 0, 0);
+    ULONG computeSeq = (ULONG)InterlockedCompareExchange(&gfx->ComputeSeq, 0, 0);
+
+    if (InterlockedCompareExchange(&gfx->SubmitInFlight, 0, 0) != 0 &&
+        InterlockedCompareExchange(&gfx->SubmitFailed, 0, 0) == 0 &&
+        !GfxFenceArrivedAccess(E->Device, submitSeq))
+    {
+        GuardLog("gfx: fini refused, submission %lu is still on the ring", submitSeq);
+        return FALSE;
+    }
+    if (InterlockedCompareExchange(&gfx->ComputeInFlight, 0, 0) != 0 &&
+        InterlockedCompareExchange(&gfx->ComputeFailed, 0, 0) == 0 &&
+        !GfxComputeFenceArrivedAccess(E->Device, computeSeq))
+    {
+        GuardLog("gfx: fini refused, compute submission %lu is still on the ring", computeSeq);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// amdgpu's hw_fini order. Review 13 + Perf Wave 3B: report arrived GFX and Compute fences while GfxAccess is still
+// open, then close GfxAccess BEFORE the idle check, and reopen it on a BUSY refusal.
+static NTSTATUS GfxExecuteFini(_Inout_ GFX_EXECUTE* E)
+{
+    WddmGpuFence(E->Device);            // a fence that has arrived is reported as one, not by the watchdog later
+    WddmGpuFenceCompute(E->Device);
+    GfxAccessClose(E->Device);
+    if (!GfxExecuteRingsIdle(E))
+    {
+        GfxAccessOpen(E->Device);
+        return STATUS_DEVICE_BUSY;
+    }
+    if (!Fini(E->Device, E->Gfx, E->Adev, &E->Result)) return STATUS_IO_DEVICE_ERROR;
+    return STATUS_SUCCESS;
+}
+
+// What the sequence recorded, and the caller's write buffer given back. A refused register access outranks a
+// success: an operation can return 0 with the sequence's own table having refused a write.
+static NTSTATUS GfxExecuteSequenceReport(_Inout_ GFX_EXECUTE* E, NTSTATUS Status)
+{
+    BC250_ESCAPE_GFX* data = E->Data;
+    BC250_GFX* gfx = E->Gfx;
+
+    if (NT_SUCCESS(Status)) Status = gfx->Sequence.Fault;
+    data->FaultOffset = gfx->Sequence.FaultOffset;
+    data->WriteCount = gfx->Sequence.WriteCount;
+    data->DoorbellCount = GpuMemEndSequence(E->Device, &data->VramBytes, &data->GttBytes);
+    gfx->Sequence.Writes = NULL;            // the caller's buffer goes away with this call
+    gfx->Sequence.MaxWrites = 0;
+    return Status;
+}
+
+// The work of one operation, inside the sequence that records its register writes and its doorbells. The shim's
+// backend pointer is taken for this call only and is given back on every path out.
+static NTSTATUS GfxExecuteOperation(_Inout_ GFX_EXECUTE* E, _In_ const GFX_EXECUTE_RULES* Rules)
+{
+    void* previousBackend = E->Adev->backend;
+    NTSTATUS status;
+
+    E->Adev->backend = &E->Gfx->Sequence;
+    SequenceBegin(&E->Gfx->Sequence, E->Device, E->Plan, E->Data->Writes, BC250_GFX_MAX_WRITES);
+    GpuMemBeginSequence(E->Device, E->Data->Doorbells, BC250_GFX_MAX_DOORBELLS);
+    status = GfxExecuteAdmitWork(Rules);
+    if (NT_SUCCESS(status))
+        status = Rules->Op == BC250_GFX_OP_FINI ? GfxExecuteFini(E) : GfxExecuteBringUp(E);
+    status = GfxExecuteSequenceReport(E, status);
+    E->Adev->backend = previousBackend;
+    return status;
+}
+
+static void GfxExecute(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* Data, ULONG CpStep)
+{
+    GFX_EXECUTE e;
+    GFX_EXECUTE_RULES rules;
+    NTSTATUS status;
+
+    GfxExecuteBegin(&e, Device, Data, CpStep);
+    GfxExecuteLockEnter(&e);
+    status = GfxExecuteAdmitted(&e, &rules);
+    if (NT_SUCCESS(status) && Data->Op != BC250_GFX_OP_STATE) status = GfxExecuteOperation(&e, &rules);
+    if (Data->Op == BC250_GFX_OP_RUN && NT_SUCCESS(status) && e.Gfx != NULL && !e.Gfx->Failed &&
+        e.Gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS) GfxAccessOpen(Device);
+    if (e.Gfx != NULL) Data->StagesDone = e.Gfx->StagesDone;
+    GuardLog("gfx: op %u to stage %u -> 0x%08X, result %d, %u writes, %u doorbells", Data->Op, Data->LastStage,
+             status, e.Result, Data->WriteCount, Data->DoorbellCount);
+    GfxExecuteLockLeave(&e);
+
+    Data->Result = e.Result;
     Data->NtStatus = (unsigned long)status;
-    Data->Status = (NT_SUCCESS(status) && result == 0) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
+    Data->Status = (NT_SUCCESS(status) && e.Result == 0) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
 }
 
 // Diagnostic commands and device startup share the same implementation.
@@ -1256,8 +1435,16 @@ typedef struct _GFX_KILL_CONTEXT {
     ULONG Seq;
     ULONG Vmid;
     ULONG Slot;                         // the fence slot of the ring being recovered: node 0's or node 2's
-    ULONGLONG Deadline;
+    ULONGLONG Start;                    // GfxKillNow at the start of the budget
 } GFX_KILL_CONTEXT;
+
+// 100 ns units. Not KeQueryInterruptTime: that value moves only at a clock tick, by default 15.6 ms apart, so a budget
+// of 10 ms would end at the first tick, after 0 to 15.6 ms.
+static ULONGLONG GfxKillNow(void)
+{
+    ULONG64 qpc;
+    return KeQueryInterruptTimePrecise(&qpc);
+}
 
 static int GfxKillRetired(void* Context)
 {
@@ -1265,11 +1452,12 @@ static int GfxKillRetired(void* Context)
     return bc250_fence_reached((ULONG)bc250_gfx_fence_read(c->Adev, c->Slot), c->Seq);
 }
 
-// KeQueryInterruptTime is 100 ns units. KeStallExecutionProcessor, not KeDelayExecutionThread: the kill must be
-// re-issued in a tight loop and the total is bounded to 10 ms, which a stall at APC_LEVEL (GartLock) may hold.
+// amdgpu's own 10 ms budget (amdgpu_ring_soft_recovery: ktime_add_us(.., 10000)). KeStallExecutionProcessor, not
+// KeDelayExecutionThread: the kill must be re-issued in a tight loop and the total is bounded to 10 ms, which a stall
+// at APC_LEVEL (GartLock) may hold.
 static int GfxKillExpired(void* Context)
 {
-    return KeQueryInterruptTime() >= ((GFX_KILL_CONTEXT*)Context)->Deadline;
+    return GfxKillNow() - ((GFX_KILL_CONTEXT*)Context)->Start >= (ULONGLONG)BC250_SOFT_RECOVER_US * 10ull;
 }
 
 // The fence page is memory, not a register: GfxKillRetired reads it whatever the backend. The kill is a register
@@ -1308,7 +1496,6 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     NTSTATUS status, fault;
     ULONG faultOffset;
     ULONG wedgedGrbmStatus = 0;
-    ULONGLONG start;
     unsigned kills = 0;
     int refused = 0;
     ULONG verdict;
@@ -1361,9 +1548,7 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     kill.Seq = ringSeq;
     kill.Vmid = Vmid;
     kill.Slot = Compute ? BC250_COMPUTE_FENCE_SLOT : BC250_SUBMIT_FENCE_SLOT;
-    // amdgpu's own 10 ms budget (amdgpu_ring_soft_recovery: ktime_add_us(.., 10000)).
-    start = KeQueryInterruptTime();
-    kill.Deadline = start + (ULONGLONG)BC250_SOFT_RECOVER_US * 10ull;
+    kill.Start = GfxKillNow();
     previousBackend = adev->backend;
     adev->backend = &gfx->Sequence;
     SequenceBegin(&gfx->Sequence, Device, FALSE, NULL, 0);
@@ -1391,7 +1576,7 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     faultOffset = gfx->Sequence.FaultOffset;
     adev->backend = previousBackend;
     *Kills = kills;
-    *Micros = (ULONG)((KeQueryInterruptTime() - start) / 10ull);
+    *Micros = (ULONG)((GfxKillNow() - kill.Start) / 10ull);
 
     // Do not reopen or signal here. ResetEngine still has to commit its WDDM queue
     // and scheduler boundary under the same lock as the private timeout latch.
@@ -2127,63 +2312,421 @@ BOOLEAN GfxReopenAfterAbort(_Inout_ BC250_DEVICE* Device)
     return idle;
 }
 
-// The bring-up read's reader. The gfx table holds the page-table base pairs of VMIDs 1..15 and the GART table the
-// pair of VMID 0, which gart.c programs; both lists are generated from the register headers, and the offsets come
-// from the shim's hub table (bc250_gmc_get_vmid_pd), so nothing here names an address.
-static NTSTATUS GfxVmidProbeRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
+// ---- one submission, step by step (node 0 below, node 2 further down) ----------------------
+//
+// Both rings run the same list of steps: admission, the IB conversion, the fence page, the VMID
+// under VmidLock, the root (by MMIO or on the ring), the sequence, the emission with the doorbell,
+// and the commit. The steps a ring does not share with the other one say which ring they belong to.
+// FORCEINLINE marks the steps that the compiler kept as calls in each job. Without it a job took more
+// time than in the two long functions that these steps come from.
+
+// One submission, as the steps pass it along. Ibs is the caller's descriptors in the shim's form;
+// the rest is what each step needs from the ones before it. It is not cleared first: each field gets
+// its value before the first step that reads it, and a clear of the whole costs time in every job.
+typedef struct _GFX_SUBMIT {
+    struct amdgpu_device* Adev;
+    struct amdgpu_ring* Ring;
+    const struct bc250_gfx_ib* Ibs;     // NumIbs entries
+    ULONG NumIbs;
+    ULONG Vmid;                         // the VMID the IB packets carry, after the decision
+    ULONGLONG RootPhysical;
+    const BC250_GFX_SUBMIT_IDENTITY* Identity;
+    BOOLEAN DirectDoorbell;             // the caller rings the doorbell: no GartLock, no sequence
+    u64 FenceAddress;
+    ULONG Seq;
+    ULONGLONG ClaimGen;                 // of the VMID, for the elide decision (vm_flush_elide.h)
+    int Claim;                          // the VMID is given this root
+    ULONGLONG FirstGpuAddress;          // the first IB, for the log lines and the journal
+    ULONG FirstSizeBytes;
+} GFX_SUBMIT;
+
+// What the VMID decision of one submission left behind: the decision, the claim generation of the
+// VMID it names, the two fence slots it read, and the tenant of a rule refusal for its log line. The
+// Rule fields have a value only after a refusal (GfxVmidRuleTenant); GfxVmidRefusal reads them then.
+typedef struct _GFX_SUBMIT_VMID {
+    BC250_VMID_DECISION Decision;
+    ULONGLONG ClaimGen;
+    ULONG Observed;
+    ULONG ObservedCompute;
+    ULONGLONG RuleRoot;
+    ULONG RuleLive;
+    ULONG RuleLiveCompute;
+    ULONG RulePending;
+} GFX_SUBMIT_VMID;
+
+// The caller's IB descriptors in the shim's form. The shim refuses the same things, but a size in
+// bytes is this file's unit, so the division is checked here: an odd length would otherwise become
+// a shorter IB rather than an error.
+static NTSTATUS GfxSubmitIbsConvert(_In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
+                                    _Out_writes_(NumIbs) struct bc250_gfx_ib* Out)
 {
-    if (NT_SUCCESS(MmioGfxRead(Device, Offset, Value))) return STATUS_SUCCESS;
-    return MmioGartRead(Device, Offset, Value);
+    ULONG i;
+
+    C_ASSERT(BC250_GFX_SUBMIT_MAX_IBS == BC250_GFX_MAX_SUBMIT_IBS);
+    for (i = 0; i < NumIbs; i++)
+    {
+        if (Ibs[i].SizeBytes == 0 || (Ibs[i].SizeBytes & 3u) != 0 || (Ibs[i].GpuAddress & 3ull) != 0)
+            return STATUS_INVALID_PARAMETER;
+        Out[i].gpu_addr = Ibs[i].GpuAddress;
+        Out[i].length_dw = Ibs[i].SizeBytes / 4u;
+    }
+    return STATUS_SUCCESS;
 }
 
-// Once per device start and before this driver writes the page-table base of any VMID in the pool: the first
-// SubmitIbsLocked with the pool open is that point, because nothing else in this driver programs VMIDs 1 or 3..15
-// (VMID 0 is the GART aperture, programmed by bc250_gmc_gart_enable; VMID 2 is node 1's, programmed per paging
-// buffer). Reads only. A VMID in 3..15 that reads non-zero was programmed by something that is not this instance
-// of the driver (firmware, or an earlier start in the same boot), and it stays out of the pool. VMID 1 stays in:
-// it is the single-VMID driver's own and every earlier start of ours wrote it. A pair that cannot be read is
-// treated as programmed. The caller holds GartLock and the gfx sequence is Adev->backend with no fault recorded;
-// a refused read would record one, so each is undone here - a read changes nothing on the hardware.
-static void GfxVmidProbe(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
+// The fence page, allocated by the first submission that needs it.
+static NTSTATUS GfxSubmitFencePage(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
 {
-    BC250_SEQUENCE* sequence = (BC250_SEQUENCE*)Adev->backend;
-    NTSTATUS (*read)(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
-    unsigned long long value[BC250_VMID_COUNT];
-    unsigned excluded = 0, members, set = 0, unread = 0, v;
+    if (!Gfx->FencePage)
+    {
+        if (bc250_gfx_fence_page_alloc(Adev) != 0) return STATUS_INSUFFICIENT_RESOURCES;
+        Gfx->FencePage = TRUE;
+    }
+    return STATUS_SUCCESS;
+}
+
+// The tenant a rule refusal names, read under VmidLock for the one line it logs.
+static void GfxVmidRuleTenant(_In_ const BC250_GFX* Gfx, _Inout_ GFX_SUBMIT_VMID* V)
+{
+    V->RuleRoot = 0;
+    V->RuleLive = V->RuleLiveCompute = V->RulePending = 0;
+    if (V->Decision.Verdict != BC250_VMID_REFUSE_RULE || V->Decision.Vmid >= BC250_VMID_COUNT) return;
+    V->RuleRoot = Gfx->Vmid.Root[V->Decision.Vmid];
+    V->RuleLive = (ULONG)Gfx->Vmid.LiveSeq[V->Decision.Vmid];
+    V->RuleLiveCompute = (ULONG)Gfx->Vmid.LiveSeqCompute[V->Decision.Vmid];
+    V->RulePending = (ULONG)Gfx->Vmid.PendingSubmit[V->Decision.Vmid];
+}
+
+// What a refused VMID decision answers, with its counter and the one line a rule refusal logs. Tag
+// names the ring in that line. STATUS_SUCCESS means the job has its VMID.
+static NTSTATUS GfxVmidRefusal(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT_VMID* V,
+                               ULONGLONG RootPhysical, _In_z_ const char* Tag)
+{
+    if (V->Decision.Verdict == BC250_VMID_REFUSE_PARAM) return STATUS_INVALID_PARAMETER;
+    if (V->Decision.Verdict == BC250_VMID_REFUSE_BUSY)
+    {
+        if (V->Decision.Pool) InterlockedIncrement(&Gfx->VmidBusy);
+        return STATUS_DEVICE_BUSY;
+    }
+    if (V->Decision.Verdict == BC250_VMID_REFUSE_RULE)
+    {
+        InterlockedIncrement(&Gfx->VmidRuleRefusals);
+        if (InterlockedExchange(&Gfx->VmidRuleLogged, 1) == 0)
+            GuardLog("gfx: %.5sVMID %lu 0x%llX->0x%llX REFUSED: live %lu/%lu/%lu f %lu/%lu",
+                     Tag, (ULONG)V->Decision.Vmid, V->RuleRoot, RootPhysical, V->RuleLive,
+                     V->RuleLiveCompute, V->RulePending, V->Observed, V->ObservedCompute);
+        return STATUS_DEVICE_BUSY;
+    }
+    return STATUS_SUCCESS;
+}
+
+// A VMID given this root, or one that held it already: the two counters of the pool. A decision the
+// caller made itself (an explicit VMID from the escape) counts in neither.
+static void GfxVmidClaimCount(_Inout_ BC250_GFX* Gfx, _In_ const BC250_VMID_DECISION* Decision)
+{
+    if (!Decision->Pool) return;
+    if (Decision->Claim) InterlockedIncrement(&Gfx->VmidClaims);
+    else InterlockedIncrement(&Gfx->VmidReuses);
+}
+
+// The root is already where the job needs it, or the flush goes on the ring in front of the job:
+// nothing to write here, one line to say so, and the two counters of the pool.
+static void GfxSubmitRootOnRing(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S,
+                                _In_ const BC250_VMID_DECISION* Decision, _In_z_ const char* Tag)
+{
+    if (Gfx->HotSubmitLog)
+        GuardLog("gfx: %sVMID %lu root 0x%llX flush on the ring", Tag, S->Vmid, S->RootPhysical);
+    else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
+    GfxVmidClaimCount(Gfx, Decision);
+}
+
+// The sequence of the next job of either ring. 0 means "nothing in flight" to GfxFenceArrived.
+static ULONG GfxSubmitSequence(_Inout_ BC250_GFX* Gfx)
+{
+    ULONG seq = (ULONG)InterlockedIncrement(&Gfx->FenceSeq);
+
+    if (seq == 0) seq = (ULONG)InterlockedIncrement(&Gfx->FenceSeq);
+    return seq;
+}
+
+// The pin of a VMID (Bc250VmidBeginSubmit), released on every path out of a submission that took it.
+static void GfxVmidUnpin(_Inout_ BC250_GFX* Gfx, ULONG Vmid)
+{
     KIRQL irql;
 
-    if (Gfx->VmidProbed || sequence == NULL || !NT_SUCCESS(sequence->Fault)) return;
-    Gfx->VmidProbed = TRUE;
-    read = sequence->Read;
-    sequence->Read = GfxVmidProbeRead;
-    for (v = 0; v < BC250_VMID_COUNT; v++)
-    {
-        u64 pair = 0;
-        if (bc250_gmc_get_vmid_pd(Adev, v, &pair) != 0 || !NT_SUCCESS(sequence->Fault))
-        {
-            pair = 0;
-            unread |= 1u << v;
-            sequence->Fault = STATUS_SUCCESS;
-            sequence->FaultOffset = 0;
-        }
-        value[v] = pair;
-        if (pair != 0) set |= 1u << v;
-    }
-    sequence->Read = read;
-    members = (Bc250VmidPoolFromProbe(value, &excluded) & ~unread) | (1u << BC250_VMID_LEGACY);
-    excluded |= unread & BC250_VMID_CANDIDATES & ~(1u << BC250_VMID_LEGACY);
     KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-    Gfx->VmidMembers = (USHORT)members;
-    Gfx->VmidExcluded = (USHORT)excluded;
+    Bc250VmidEndSubmit(&Gfx->Vmid, Vmid);
     KeReleaseSpinLock(&Gfx->VmidLock, irql);
-    GuardLog("gfx: VMID bring-up read: non-zero 0x%04lX unread 0x%04lX, pool 0x%04lX (%lu VMIDs), excluded 0x%04lX",
-             (ULONG)set, (ULONG)unread, (ULONG)members, (ULONG)Bc250VmidCount(members), (ULONG)excluded);
-    for (v = 0; v < BC250_VMID_COUNT; v++)
-        if (value[v] != 0)
-            GuardLog("gfx: VMID %lu base 0x%llX at bring-up: %s", (ULONG)v, value[v],
-                     v == BC250_VMID_GART ? "GART aperture, reserved" :
-                     v == BC250_VMID_SDMA_PAGING ? "SDMA paging, reserved" :
-                     v == BC250_VMID_LEGACY ? "VMID 1, kept" : "excluded from the pool");
+}
+
+// One job for the shim, out of the submission and the three things the ring decides per job.
+static FORCEINLINE void GfxSubmitJobOf(_Out_ struct bc250_gfx_job* Job, _In_ const GFX_SUBMIT* S,
+                                       unsigned int JobFlags, int Flush, ULONG Eng)
+{
+    Job->ibs = S->Ibs;
+    Job->num_ibs = S->NumIbs;
+    Job->vmid = S->Vmid;
+    Job->fence_addr = S->FenceAddress;
+    Job->seq = S->Seq;
+    Job->fence_flags = AMDGPU_FENCE_FLAG_INT;
+    Job->job_flags = JobFlags;
+    Job->flush = Flush;
+    Job->root_phys = S->RootPhysical;
+    Job->eng = Eng;
+}
+
+// What one committed job leaves behind, in this order: the journal record is the evidence that the
+// job reached the ring, and the busy share of the governor starts when it is there (dpm.h).
+static void GfxSubmitJournal(_Inout_ BC250_DEVICE* Device, _In_ const GFX_SUBMIT* S)
+{
+    if (S->Identity != NULL)
+        PagingJournalGfxSubmit(Device, S->Seq, S->Identity->Fence, S->FirstGpuAddress, S->RootPhysical,
+                               S->Identity->Context, S->Identity->Node, S->Identity->ProcessId,
+                               S->Identity->ContextFlags, S->Vmid);
+    DpmBusyBegin(&Device->Dpm);     // committed: the ring is busy from here (dpm.h)
+}
+
+// ---- node 0: the graphics ring ---------------------------------------------------------------
+
+// The gates and the parameters of a graphics submission, before anything is read or written.
+static NTSTATUS GfxSubmitAdmit(_In_ const BC250_GFX* Gfx, ULONG Vmid,
+                               _In_opt_ const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
+                               BOOLEAN DirectDoorbell)
+{
+    // VMID2 belongs to SDMA paging; graphics and IB_AT must not change its root.
+    if (Vmid == BC250_SDMA_PAGING_VMID) return STATUS_ACCESS_DENIED;
+    if (Gfx->SubmitFailed) return STATUS_DEVICE_HARDWARE_ERROR;
+    if (!Gfx->SubmitGate) return STATUS_ACCESS_DENIED;
+    if (Gfx->PowerSuspended || Gfx->Failed || !Gfx->SetUp || Gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS)
+        return STATUS_INVALID_DEVICE_STATE;
+    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS ||
+        (Vmid != BC250_VMID_AUTO && Vmid >= BC250_VMID_COUNT))
+        return STATUS_INVALID_PARAMETER;
+    if (Vmid == 0 && NumIbs != 1) return STATUS_INVALID_PARAMETER;
+    if (DirectDoorbell && (!Gfx->RingVmFlushGate || Vmid == 0 || !Gfx->FencePage))
+        return STATUS_INVALID_DEVICE_STATE;
+    return STATUS_SUCCESS;
+}
+
+// The VMID of a graphics job. One read of each ring's fence slot answers "has the last job of VMID v
+// retired" for every v, because each ring's fence is in order (vmid_pool.h). Sweep, admit, pin
+// (PendingSubmit) and the ring-flush claim run atomically under VmidLock, so concurrent GFX and
+// Compute submissions cannot race to evict the same VMID.
+static FORCEINLINE void GfxVmidTake(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev, ULONG Vmid,
+                                    ULONGLONG RootPhysical, BOOLEAN InFlight, _Out_ GFX_SUBMIT_VMID* V)
+{
+    KIRQL irql;
+
+    V->ClaimGen = 0;
+    V->Observed = (ULONG)bc250_gfx_fence_read(Adev, BC250_SUBMIT_FENCE_SLOT);
+    V->ObservedCompute = (ULONG)bc250_gfx_fence_read(Adev, BC250_COMPUTE_FENCE_SLOT);
+    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
+    Bc250VmidSweep(&Gfx->Vmid, V->Observed, V->ObservedCompute);
+    V->Decision = Bc250VmidAdmit(&Gfx->Vmid, BC250_VMID_CANDIDATES, Gfx->VmidPoolGate, Vmid, RootPhysical,
+                                 InFlight, Gfx->SubmitVmid, V->Observed, V->ObservedCompute);
+    if (V->Decision.Verdict == BC250_VMID_ADMIT)
+    {
+        Bc250VmidBeginSubmit(&Gfx->Vmid, V->Decision.Vmid);
+        if (V->Decision.Vmid != 0 && Gfx->RingVmFlushGate)
+        {
+            if (V->Decision.Claim)
+                Bc250VmidClaim(&Gfx->Vmid, &Gfx->VmidHistory, V->Decision.Vmid, RootPhysical);
+            V->ClaimGen = Gfx->Vmid.ClaimGen[V->Decision.Vmid];
+        }
+    }
+    else GfxVmidRuleTenant(Gfx, V);
+    KeReleaseSpinLock(&Gfx->VmidLock, irql);
+}
+
+// The root of a pool VMID written by MMIO, with EnableRingVmFlush 0: the rollback of 0.7.216.24.
+// VMID 0 is the GART aperture, whose root bc250_gmc_gart_enable() programmed and which
+// bc250_gmc_set_vmid_pd() refuses to touch; a caller submitting at VMID 0 is submitting out of the
+// driver's own GTT pages, so it does not come here. The VMID is pinned: a refusal releases it.
+static NTSTATUS GfxSubmitRootMmio(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S,
+                                  _In_ const BC250_VMID_DECISION* Decision)
+{
+    long result;
+
+    ProgressEnterInput(ProgressSiteVmFlush, (LONG)S->Vmid);
+    result = bc250_gmc_set_vmid_pd(S->Adev, S->Vmid, S->RootPhysical, 0);
+    ProgressExit(ProgressSiteVmFlush, (LONG)result);
+    if (Gfx->HotSubmitLog || result != 0 || !NT_SUCCESS(Gfx->Sequence.Fault))
+        GuardLog("gfx: VMID %lu root 0x%llX flush -> %d", S->Vmid, S->RootPhysical, result);
+    else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
+    if (result != 0 || !NT_SUCCESS(Gfx->Sequence.Fault))
+    {
+        GfxVmidUnpin(Gfx, S->Vmid);
+        return NT_SUCCESS(Gfx->Sequence.Fault) ? STATUS_DEVICE_HARDWARE_ERROR : Gfx->Sequence.Fault;
+    }
+    if (Decision->Claim)
+    {
+        KIRQL irql;
+
+        KeAcquireSpinLock(&Gfx->VmidLock, &irql);
+        Bc250VmidClaim(&Gfx->Vmid, &Gfx->VmidHistory, S->Vmid, S->RootPhysical);
+        KeReleaseSpinLock(&Gfx->VmidLock, irql);
+    }
+    GfxVmidClaimCount(Gfx, Decision);
+    return STATUS_SUCCESS;
+}
+
+// The sequence of this job, published so that every reader that sees it sees its device too.
+static void GfxSubmitPublish(_Inout_ BC250_GFX* Gfx, _Inout_ GFX_SUBMIT* S, _Out_ ULONG* PreviousSeq,
+                             _Out_ LONG* PreviousPending)
+{
+    S->Seq = GfxSubmitSequence(Gfx);
+    // Set Adev before InterlockedExchange on SubmitSeq/SubmitInFlight so any reader seeing non-zero Seq sees Adev.
+    *PreviousSeq = (ULONG)InterlockedCompareExchange(&Gfx->SubmitSeq, 0, 0);
+    *PreviousPending = InterlockedCompareExchange(&Gfx->SubmitInFlight, 0, 0);
+    Gfx->SubmitAdev = S->Adev;
+    InterlockedExchange(&Gfx->SubmitSeq, (LONG)S->Seq);
+    InterlockedExchange(&Gfx->SubmitInFlight, (LONG)S->Seq);
+}
+
+// The two lines of one graphics job frame, when HotSubmitLog is on; what they would have said is
+// counted when it is off. The frame of the MMIO rollback is the frame of a job with both flags.
+static FORCEINLINE void GfxSubmitLogFrame(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S,
+                                          BOOLEAN EmitPfpSync, BOOLEAN NeedCtxSwitch)
+{
+    if (!Gfx->HotSubmitLog)
+    {
+        InterlockedExchangeAdd(&Gfx->HotSubmitLinesSkipped, (S->Identity != NULL) ? 2 : 1);
+        return;
+    }
+    GuardLog("gfx: job frame %sC0012800 %08X 00000000  C0009000 00000000  IB*%lu  C0009000 10000000  fence  C0008B00 00000000",
+             EmitPfpSync ? "C0004200 00000000  " : "",
+             NeedCtxSwitch ? BC250_JOB_CONTEXT_CONTROL : BC250_JOB_CONTEXT_CONTROL_SAME,
+             S->NumIbs);
+    if (S->Identity != NULL)
+        GuardLog("gfx: seq %lu vm %lu f %lu ib 0x%llX x%lu n%lu ctx 0x%llX pid %lu fl 0x%lX",
+                 S->Seq, S->Vmid, S->Identity->Fence, S->FirstGpuAddress, S->FirstSizeBytes / 4,
+                 S->NumIbs, S->Identity->Context, S->Identity->ProcessId, S->Identity->ContextFlags);
+}
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+// Lab rows Q3 and Q6 (queue-reset.md): the job waits first on a gfx fence slot that holds 0 and
+// that nothing writes, so the engine stays at that wait until a reset.
+static void GfxSubmitLabHang(_Inout_ BC250_DEVICE* Device, _In_ const GFX_SUBMIT* S)
+{
+    u64 hangAddr = bc250_gfx_fence_addr(S->Adev, BC250_GFX_LAB_HANG_SLOT);
+    u64 hangWptr = 0;
+    int hang = -1;
+
+    if (hangAddr != 0 && bc250_gfx_fence_write(S->Adev, BC250_GFX_LAB_HANG_SLOT, 0) == 0)
+    {
+        if (S->DirectDoorbell)
+        {
+            hang = bc250_gfx_prepare_mem_wait(S->Ring, hangAddr, BC250_GFX_LAB_HANG_VALUE, 0xFFFFFFFFu,
+                                              &hangWptr);
+            if (hang == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, S->Ring->doorbell_index, hangWptr); }
+        }
+        else hang = bc250_gfx_submit_mem_wait(S->Ring, hangAddr, BC250_GFX_LAB_HANG_VALUE, 0xFFFFFFFFu);
+    }
+    GuardLog("gfx: lab gfx hang: seq %lu waits on gfx fence slot %u for 0x%X, which nothing writes (rows Q3, Q6), "
+             "result %d", S->Seq, BC250_GFX_LAB_HANG_SLOT, BC250_GFX_LAB_HANG_VALUE, hang);
+}
+#endif
+
+// The frame of a graphics job with the ring VM flush, and the doorbell behind it. Whether this job
+// needs the flush and the context control at all is the decision of vm_flush_elide.h, out of the
+// state this ring recorded for the VMID; what it decides is recorded again when the job is on the
+// ring, and dropped when it is not.
+static FORCEINLINE long GfxSubmitEmitFrame(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX* Gfx,
+                                           _In_ const GFX_SUBMIT* S)
+{
+    const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+    const LONG64 pteGenBefore = VidMmReadPteGen(Device);
+    const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
+                                                 S->Claim ? TRUE : FALSE, pagingBefore,
+                                                 S->Vmid, S->RootPhysical, S->ClaimGen, pteGenBefore);
+    const ULONGLONG submitCtx = S->Identity != NULL ? S->Identity->ContextSerial : 0ull;
+    const BOOLEAN needCtxSwitch = Bc250RingCtxSwitchNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
+                                                           S->Claim ? TRUE : FALSE, submitCtx,
+                                                           S->Vmid, S->RootPhysical, S->ClaimGen);
+    const BOOLEAN emitPfpSync = needFlush || needCtxSwitch;
+    struct bc250_gfx_job job;
+    u64 wptr = 0;
+    long result;
+
+    GfxSubmitJobOf(&job, S, (emitPfpSync ? BC250_GFX_JOB_PFP_SYNC : 0u) |
+                            (needCtxSwitch ? BC250_GFX_JOB_CTX_SWITCH : 0u),
+                   needFlush ? 1 : 0, BC250_INV_ENG_GFX_RING);
+    GfxSubmitLogFrame(Gfx, S, emitPfpSync, needCtxSwitch);
+    result = bc250_gfx_ring_job(S->Ring, &job, S->DirectDoorbell ? &wptr : NULL);
+    if (result == 0 && S->DirectDoorbell) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, S->Ring->doorbell_index, wptr); }
+    if (result != 0 || (!S->DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)))
+    {
+        Bc250VmFlushClearVmid(&Gfx->GfxFlushState, S->Vmid);
+        Bc250RingCtxClear(&Gfx->GfxFlushState);
+        return result;
+    }
+    if (needFlush)
+    {
+        const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+
+        Bc250VmFlushRecord(&Gfx->GfxFlushState, pagingBefore, pagingAfter,
+                           S->Vmid, S->RootPhysical, S->ClaimGen, pteGenBefore, VidMmReadPteGen(Device));
+        Bc250RingCtxRecord(&Gfx->GfxFlushState, submitCtx, S->Vmid, S->RootPhysical, S->ClaimGen);
+        InterlockedIncrement(&Gfx->RingVmFlushes);
+        if (!S->Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
+    }
+    else
+    {
+        Bc250RingCtxRecord(&Gfx->GfxFlushState, submitCtx, S->Vmid, S->RootPhysical, S->ClaimGen);
+        InterlockedIncrement(&Gfx->RingVmFlushesElided);
+    }
+    return result;
+}
+
+// The job on the graphics ring. VMID 0 is the diagnostic escape running the driver's own GTT buffer:
+// one IB and no frame. With EnableRingVmFlush 0 the root went in by MMIO above, so the frame carries
+// the whole context control and the PFP sync that belongs to a flush, and nothing is elided.
+static FORCEINLINE long GfxSubmitEmit(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S)
+{
+    struct bc250_gfx_job job;
+    long result;
+
+    if (S->Vmid == 0)
+    {
+        result = bc250_gfx_submit_ib(S->Ring, S->FirstGpuAddress, S->FirstSizeBytes / 4, S->Vmid,
+                                     S->FenceAddress, S->Seq, AMDGPU_FENCE_FLAG_INT);
+        Bc250RingCtxClear(&Gfx->GfxFlushState);
+        return result;
+    }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (S->Identity != NULL && GuardLabTakeEngineHang(0)) GfxSubmitLabHang(Device, S);
+#endif
+    if (Gfx->RingVmFlushGate) return GfxSubmitEmitFrame(Device, Gfx, S);
+    GfxSubmitJobOf(&job, S, BC250_GFX_JOB_FLAGS_ALL, 0, BC250_INV_ENG_GFX_RING);
+    GfxSubmitLogFrame(Gfx, S, TRUE, TRUE);
+    result = bc250_gfx_ring_job(S->Ring, &job, NULL);
+    Bc250RingCtxClear(&Gfx->GfxFlushState);
+    return result;
+}
+
+// The job did not reach the ring: the sequence goes back to what it was, the VMID pin goes, and one
+// line says what was refused.
+static NTSTATUS GfxSubmitRefused(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S, ULONG PreviousSeq,
+                                 LONG PreviousPending, long Result)
+{
+    (void)InterlockedCompareExchange(&Gfx->SubmitInFlight, PreviousPending, (LONG)S->Seq);
+    InterlockedExchange(&Gfx->SubmitSeq, (LONG)PreviousSeq);
+    GfxVmidUnpin(Gfx, S->Vmid);
+    GuardLog("gfx: IB 0x%llX x%lu dwords (%lu ibs) at VMID %lu refused, result %d",
+             S->FirstGpuAddress, S->FirstSizeBytes / 4, S->NumIbs, S->Vmid, Result);
+    if (!S->DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)) return Gfx->Sequence.Fault;
+    return Result == BC250_EBUSY ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
+}
+
+// The job is on the ring: the VMID holds it, and the pin goes.
+static FORCEINLINE void GfxSubmitVmidDone(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S)
+{
+    KIRQL irql;
+
+    Gfx->SubmitVmid = S->Vmid;
+    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
+    Bc250VmidSubmitted(&Gfx->Vmid, S->Vmid, S->Seq, S->Identity != NULL ? S->Identity->ProcessId : 0);
+    Bc250VmidEndSubmit(&Gfx->Vmid, S->Vmid);
+    KeReleaseSpinLock(&Gfx->VmidLock, irql);
 }
 
 // With GfxRingLock held (plus either GfxAccessAcquire when DirectDoorbell is TRUE, or GartLock with the gfx sequence
@@ -2200,310 +2743,78 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
                                 _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, BOOLEAN DirectDoorbell,
                                 _Out_ ULONG* Seq, _Out_opt_ ULONG* VmidUsed)
 {
-    struct amdgpu_ring* ring = &Adev->gfx.gfx_ring[0];      // BC250_FENCE_RING_GFX; the only ring that takes an IB here
     struct bc250_gfx_ib shimIbs[BC250_GFX_SUBMIT_MAX_IBS];
-    ULONG seq, previousSeq, observed, observedCompute, i;
-    ULONGLONG firstGpuAddress, claimGen = 0, ruleRoot = 0;
-    ULONG firstSizeBytes, ruleLive = 0, ruleLiveCompute = 0, rulePending = 0;
+    GFX_SUBMIT s;
+    GFX_SUBMIT_VMID v;
+    NTSTATUS status;
+    ULONG previousSeq;
     LONG previousPending;
     BOOLEAN inFlight;
-    BC250_VMID_DECISION decision;
-    KIRQL irql;
-    u64 address, wptr = 0;
     long result;
 
-    C_ASSERT(BC250_GFX_SUBMIT_MAX_IBS == BC250_GFX_MAX_SUBMIT_IBS);
     *Seq = 0;
     if (VmidUsed != NULL) *VmidUsed = 0;
-    // VMID2 belongs to SDMA paging; graphics and IB_AT must not change its root.
-    if (Vmid == BC250_SDMA_PAGING_VMID) return STATUS_ACCESS_DENIED;
-    if (Gfx->SubmitFailed) return STATUS_DEVICE_HARDWARE_ERROR;
-    if (!Gfx->SubmitGate) return STATUS_ACCESS_DENIED;
-    if (Gfx->PowerSuspended || Gfx->Failed || !Gfx->SetUp || Gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS)
-        return STATUS_INVALID_DEVICE_STATE;
-    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS ||
-        (Vmid != BC250_VMID_AUTO && Vmid >= BC250_VMID_COUNT))
-        return STATUS_INVALID_PARAMETER;
-    if (Vmid == 0 && NumIbs != 1) return STATUS_INVALID_PARAMETER;
-    if (DirectDoorbell && (!Gfx->RingVmFlushGate || Vmid == 0 || !Gfx->FencePage ||
-                           (Gfx->VmidPoolGate && !Gfx->VmidProbed)))
-        return STATUS_INVALID_DEVICE_STATE;
-    // The shim refuses the same things, but a size in bytes is this file's unit, so the division is checked here:
-    // an odd length would otherwise become a shorter IB rather than an error.
-    for (i = 0; i < NumIbs; i++)
-    {
-        if (Ibs[i].SizeBytes == 0 || (Ibs[i].SizeBytes & 3u) != 0 || (Ibs[i].GpuAddress & 3ull) != 0)
-            return STATUS_INVALID_PARAMETER;
-        shimIbs[i].gpu_addr = Ibs[i].GpuAddress;
-        shimIbs[i].length_dw = Ibs[i].SizeBytes / 4u;
-    }
-    firstGpuAddress = Ibs[0].GpuAddress;
-    firstSizeBytes = Ibs[0].SizeBytes;
+    status = GfxSubmitAdmit(Gfx, Vmid, Ibs, NumIbs, DirectDoorbell);
+    if (!NT_SUCCESS(status)) return status;
+    status = GfxSubmitIbsConvert(Ibs, NumIbs, shimIbs);
+    if (!NT_SUCCESS(status)) return status;
+    s.Adev = Adev;
+    s.Ring = &Adev->gfx.gfx_ring[0];    // BC250_FENCE_RING_GFX; the only ring that takes an IB here
+    s.Ibs = shimIbs;
+    s.NumIbs = NumIbs;
+    s.RootPhysical = RootPhysical;
+    s.Identity = Identity;
+    s.DirectDoorbell = DirectDoorbell;
+    s.FirstGpuAddress = Ibs[0].GpuAddress;
+    s.FirstSizeBytes = Ibs[0].SizeBytes;
 
     // Whether a job is still running. GfxFenceArrivedAccess avoids nested GfxAccessAcquire on the fast path.
     inFlight = InterlockedCompareExchange(&Gfx->SubmitInFlight, 0, 0) != 0 &&
                !GfxFenceArrivedAccess(Device, (ULONG)InterlockedCompareExchange(&Gfx->SubmitSeq, 0, 0));
     // GFX10 writeback is a 32-bit dword pointer; use a full aligned slot for
     // either frame. Do this before root writes or sequence publication.
-    if (!bc250_ring_has_space(ring, ring->funcs->align_mask + 1u)) return STATUS_DEVICE_BUSY;
+    if (!bc250_ring_has_space(s.Ring, s.Ring->funcs->align_mask + 1u)) return STATUS_DEVICE_BUSY;
     if (!DirectDoorbell)
     {
-        // Before the first write of a pool VMID's root, and before the fence page: the reads go first in the sequence.
-        if (Vmid == BC250_VMID_AUTO && Gfx->VmidPoolGate) GfxVmidProbe(Gfx, Adev);
-        if (!Gfx->FencePage)
-        {
-            result = bc250_gfx_fence_page_alloc(Adev);
-            if (result != 0) return STATUS_INSUFFICIENT_RESOURCES;
-            Gfx->FencePage = TRUE;
-        }
+        status = GfxSubmitFencePage(Gfx, Adev);
+        if (!NT_SUCCESS(status)) return status;
     }
-    ring->track_rptr = true;
-    address = bc250_gfx_fence_addr(Adev, BC250_SUBMIT_FENCE_SLOT);
-    if (address == 0) return STATUS_INSUFFICIENT_RESOURCES;
+    s.Ring->track_rptr = true;
+    s.FenceAddress = bc250_gfx_fence_addr(Adev, BC250_SUBMIT_FENCE_SLOT);
+    if (s.FenceAddress == 0) return STATUS_INSUFFICIENT_RESOURCES;
 
-    // The VMID. One read of each ring's fence slot answers "has the last job of VMID v retired" for every v, because
-    // each ring's fence is in order (vmid_pool.h). Sweep, admit, pin (PendingSubmit), and ring-flush claim run
-    // atomically under VmidLock so concurrent GFX and Compute submissions cannot race to evict the same VMID.
-    observed = (ULONG)bc250_gfx_fence_read(Adev, BC250_SUBMIT_FENCE_SLOT);
-    observedCompute = (ULONG)bc250_gfx_fence_read(Adev, BC250_COMPUTE_FENCE_SLOT);
-    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-    Bc250VmidSweep(&Gfx->Vmid, observed, observedCompute);
-    decision = Bc250VmidAdmit(&Gfx->Vmid, Gfx->VmidMembers, Gfx->VmidPoolGate, Vmid, RootPhysical, inFlight,
-                              Gfx->SubmitVmid, observed, observedCompute);
-    if (decision.Verdict == BC250_VMID_ADMIT)
-    {
-        Vmid = decision.Vmid;
-        Bc250VmidBeginSubmit(&Gfx->Vmid, Vmid);
-        if (Vmid != 0 && Gfx->RingVmFlushGate)
-        {
-            if (decision.Claim) Bc250VmidClaim(&Gfx->Vmid, &Gfx->VmidHistory, Vmid, RootPhysical);
-            claimGen = Gfx->Vmid.ClaimGen[Vmid];
-        }
-    }
-    else if (decision.Verdict == BC250_VMID_REFUSE_RULE && decision.Vmid < BC250_VMID_COUNT)
-    {
-        ruleRoot = Gfx->Vmid.Root[decision.Vmid];
-        ruleLive = (ULONG)Gfx->Vmid.LiveSeq[decision.Vmid];
-        ruleLiveCompute = (ULONG)Gfx->Vmid.LiveSeqCompute[decision.Vmid];
-        rulePending = (ULONG)Gfx->Vmid.PendingSubmit[decision.Vmid];
-    }
-    KeReleaseSpinLock(&Gfx->VmidLock, irql);
+    GfxVmidTake(Gfx, Adev, Vmid, RootPhysical, inFlight, &v);
+    status = GfxVmidRefusal(Gfx, &v, RootPhysical, "");
+    if (!NT_SUCCESS(status)) return status;
+    s.Vmid = v.Decision.Vmid;
+    s.ClaimGen = v.ClaimGen;
+    s.Claim = v.Decision.Claim;
 
-    if (decision.Verdict == BC250_VMID_REFUSE_PARAM) return STATUS_INVALID_PARAMETER;
-    if (decision.Verdict == BC250_VMID_REFUSE_BUSY)
+    if (s.Vmid != 0)
     {
-        if (decision.Pool) InterlockedIncrement(&Gfx->VmidBusy);
-        return STATUS_DEVICE_BUSY;
-    }
-    if (decision.Verdict == BC250_VMID_REFUSE_RULE)
-    {
-        InterlockedIncrement(&Gfx->VmidRuleRefusals);
-        if (InterlockedExchange(&Gfx->VmidRuleLogged, 1) == 0)
-            GuardLog("gfx: VMID %lu 0x%llX->0x%llX REFUSED: live %lu/%lu/%lu f %lu/%lu",
-                     (ULONG)decision.Vmid, ruleRoot, RootPhysical, ruleLive, ruleLiveCompute, rulePending,
-                     observed, observedCompute);
-        return STATUS_DEVICE_BUSY;
+        if (!Gfx->RingVmFlushGate)
+        {
+            status = GfxSubmitRootMmio(Gfx, &s, &v.Decision);
+            if (!NT_SUCCESS(status)) return status;
+        }
+        else GfxSubmitRootOnRing(Gfx, &s, &v.Decision, "");
     }
 
-    // VMID 0 is the GART aperture, whose root bc250_gmc_gart_enable() programmed and which bc250_gmc_set_vmid_pd()
-    // refuses to touch; a caller submitting at VMID 0 is submitting out of the driver's own GTT pages.
-    if (Vmid != 0 && !Gfx->RingVmFlushGate)
-    {
-        ProgressEnterInput(ProgressSiteVmFlush, (LONG)Vmid);
-        result = bc250_gmc_set_vmid_pd(Adev, Vmid, RootPhysical, 0);
-        ProgressExit(ProgressSiteVmFlush, (LONG)result);
-        if (Gfx->HotSubmitLog || result != 0 || !NT_SUCCESS(Gfx->Sequence.Fault))
-            GuardLog("gfx: VMID %lu root 0x%llX flush -> %d", Vmid, RootPhysical, result);
-        else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
-        if (result != 0 || !NT_SUCCESS(Gfx->Sequence.Fault))
-        {
-            KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-            Bc250VmidEndSubmit(&Gfx->Vmid, Vmid);
-            KeReleaseSpinLock(&Gfx->VmidLock, irql);
-            return NT_SUCCESS(Gfx->Sequence.Fault) ? STATUS_DEVICE_HARDWARE_ERROR : Gfx->Sequence.Fault;
-        }
-        if (decision.Claim)
-        {
-            KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-            Bc250VmidClaim(&Gfx->Vmid, &Gfx->VmidHistory, Vmid, RootPhysical);
-            KeReleaseSpinLock(&Gfx->VmidLock, irql);
-            if (decision.Pool) InterlockedIncrement(&Gfx->VmidClaims);
-        }
-        else if (decision.Pool) InterlockedIncrement(&Gfx->VmidReuses);
-    }
-    else if (Vmid != 0)
-    {
-        if (Gfx->HotSubmitLog) GuardLog("gfx: VMID %lu root 0x%llX flush on the ring", Vmid, RootPhysical);
-        else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
-        if (decision.Claim)
-        {
-            if (decision.Pool) InterlockedIncrement(&Gfx->VmidClaims);
-        }
-        else if (decision.Pool) InterlockedIncrement(&Gfx->VmidReuses);
-    }
-
-    seq = (ULONG)InterlockedIncrement(&Gfx->FenceSeq);
-    if (seq == 0) seq = (ULONG)InterlockedIncrement(&Gfx->FenceSeq);  // 0 means "nothing in flight" to GfxFenceArrived
-    // Set Adev before InterlockedExchange on SubmitSeq/SubmitInFlight so any reader seeing non-zero Seq sees Adev.
-    previousSeq = (ULONG)InterlockedCompareExchange(&Gfx->SubmitSeq, 0, 0);
-    previousPending = InterlockedCompareExchange(&Gfx->SubmitInFlight, 0, 0);
-    Gfx->SubmitAdev = Adev;
-    InterlockedExchange(&Gfx->SubmitSeq, (LONG)seq);
-    InterlockedExchange(&Gfx->SubmitInFlight, (LONG)seq);
-
-    if (Vmid == 0)
-    {
-        result = bc250_gfx_submit_ib(ring, firstGpuAddress, firstSizeBytes / 4, Vmid, address, seq, AMDGPU_FENCE_FLAG_INT);
-        Bc250RingCtxClear(&Gfx->GfxFlushState);
-    }
-    else
-    {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        if (Identity != NULL && GuardLabTakeEngineHang(0))
-        {
-            u64 hangAddr = bc250_gfx_fence_addr(Adev, BC250_GFX_LAB_HANG_SLOT);
-            u64 hangWptr = 0;
-            int hang = -1;
-            if (hangAddr != 0 && bc250_gfx_fence_write(Adev, BC250_GFX_LAB_HANG_SLOT, 0) == 0)
-            {
-                if (DirectDoorbell)
-                {
-                    hang = bc250_gfx_prepare_mem_wait(ring, hangAddr, BC250_GFX_LAB_HANG_VALUE, 0xFFFFFFFFu, &hangWptr);
-                    if (hang == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, hangWptr); }
-                }
-                else hang = bc250_gfx_submit_mem_wait(ring, hangAddr, BC250_GFX_LAB_HANG_VALUE, 0xFFFFFFFFu);
-            }
-            GuardLog("gfx: lab gfx hang: seq %lu waits on gfx fence slot %u for 0x%X, which nothing writes (rows Q3, Q6), "
-                     "result %d", seq, BC250_GFX_LAB_HANG_SLOT, BC250_GFX_LAB_HANG_VALUE, hang);
-        }
-#endif
-        if (Gfx->RingVmFlushGate)
-        {
-            const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
-            const LONG64 pteGenBefore = VidMmReadPteGen(Device);
-            const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
-                                                         decision.Claim ? TRUE : FALSE, pagingBefore,
-                                                         Vmid, RootPhysical, claimGen, pteGenBefore);
-            const ULONGLONG submitCtx = Identity != NULL ? Identity->ContextSerial : 0ull;
-            const BOOLEAN needCtxSwitch = Bc250RingCtxSwitchNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
-                                                                   decision.Claim ? TRUE : FALSE, submitCtx,
-                                                                   Vmid, RootPhysical, claimGen);
-            const BOOLEAN emitPfpSync = needFlush || needCtxSwitch;
-            const unsigned int jobFlags = (emitPfpSync ? BC250_GFX_JOB_PFP_SYNC : 0u) |
-                                          (needCtxSwitch ? BC250_GFX_JOB_CTX_SWITCH : 0u);
-            if (Gfx->HotSubmitLog)
-            {
-                GuardLog("gfx: job frame %sC0012800 %08X 00000000  C0009000 00000000  IB*%lu  C0009000 10000000  fence  C0008B00 00000000",
-                         emitPfpSync ? "C0004200 00000000  " : "",
-                         needCtxSwitch ? BC250_JOB_CONTEXT_CONTROL : BC250_JOB_CONTEXT_CONTROL_SAME,
-                         NumIbs);
-                if (Identity != NULL)
-                    GuardLog("gfx: seq %lu vm %lu f %lu ib 0x%llX x%lu n%lu ctx 0x%llX pid %lu fl 0x%lX",
-                             seq, Vmid, Identity->Fence, firstGpuAddress, firstSizeBytes / 4, NumIbs, Identity->Context,
-                             Identity->ProcessId, Identity->ContextFlags);
-            }
-            else InterlockedExchangeAdd(&Gfx->HotSubmitLinesSkipped, (Identity != NULL) ? 2 : 1);
-            if (needFlush)
-            {
-                if (DirectDoorbell)
-                {
-                    result = bc250_gfx_prepare_job_vm_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                               AMDGPU_FENCE_FLAG_INT, RootPhysical,
-                                                               BC250_INV_ENG_GFX_RING, jobFlags, &wptr);
-                    if (result == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
-                }
-                else
-                {
-                    result = bc250_gfx_submit_job_vm_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                              AMDGPU_FENCE_FLAG_INT, RootPhysical,
-                                                              BC250_INV_ENG_GFX_RING, jobFlags);
-                }
-                if (result == 0 && (DirectDoorbell || NT_SUCCESS(Gfx->Sequence.Fault)))
-                {
-                    const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
-                    Bc250VmFlushRecord(&Gfx->GfxFlushState, pagingBefore, pagingAfter,
-                                       Vmid, RootPhysical, claimGen, pteGenBefore, VidMmReadPteGen(Device));
-                    Bc250RingCtxRecord(&Gfx->GfxFlushState, submitCtx, Vmid, RootPhysical, claimGen);
-                    InterlockedIncrement(&Gfx->RingVmFlushes);
-                    if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
-                }
-                else
-                {
-                    Bc250VmFlushClearVmid(&Gfx->GfxFlushState, Vmid);
-                    Bc250RingCtxClear(&Gfx->GfxFlushState);
-                }
-            }
-            else
-            {
-                if (DirectDoorbell)
-                {
-                    result = bc250_gfx_prepare_job_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                            AMDGPU_FENCE_FLAG_INT, jobFlags, &wptr);
-                    if (result == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
-                }
-                else
-                {
-                    result = bc250_gfx_submit_job_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                           AMDGPU_FENCE_FLAG_INT, jobFlags);
-                }
-                if (result == 0 && (DirectDoorbell || NT_SUCCESS(Gfx->Sequence.Fault)))
-                {
-                    Bc250RingCtxRecord(&Gfx->GfxFlushState, submitCtx, Vmid, RootPhysical, claimGen);
-                    InterlockedIncrement(&Gfx->RingVmFlushesElided);
-                }
-                else
-                {
-                    Bc250VmFlushClearVmid(&Gfx->GfxFlushState, Vmid);
-                    Bc250RingCtxClear(&Gfx->GfxFlushState);
-                }
-            }
-        }
-        else
-        {
-            if (Gfx->HotSubmitLog)
-            {
-                GuardLog("gfx: job frame C0004200 00000000  C0012800 81018003 00000000  C0009000 00000000  IB*%lu  C0009000 10000000  fence  C0008B00 00000000",
-                         NumIbs);
-                if (Identity != NULL)
-                    GuardLog("gfx: seq %lu vm %lu f %lu ib 0x%llX x%lu n%lu ctx 0x%llX pid %lu fl 0x%lX",
-                             seq, Vmid, Identity->Fence, firstGpuAddress, firstSizeBytes / 4, NumIbs, Identity->Context,
-                             Identity->ProcessId, Identity->ContextFlags);
-            }
-            else InterlockedExchangeAdd(&Gfx->HotSubmitLinesSkipped, (Identity != NULL) ? 2 : 1);
-            result = bc250_gfx_submit_job_multi(ring, shimIbs, NumIbs, Vmid, address, seq, AMDGPU_FENCE_FLAG_INT);
-            Bc250RingCtxClear(&Gfx->GfxFlushState);
-        }
-    }
+    GfxSubmitPublish(Gfx, &s, &previousSeq, &previousPending);
+    result = GfxSubmitEmit(Device, Gfx, &s);
     if (result != 0 || (!DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)))
-    {
-        (void)InterlockedCompareExchange(&Gfx->SubmitInFlight, previousPending, (LONG)seq);
-        InterlockedExchange(&Gfx->SubmitSeq, (LONG)previousSeq);
-        KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-        Bc250VmidEndSubmit(&Gfx->Vmid, Vmid);
-        KeReleaseSpinLock(&Gfx->VmidLock, irql);
-        GuardLog("gfx: IB 0x%llX x%lu dwords (%lu ibs) at VMID %lu refused, result %d",
-                 firstGpuAddress, firstSizeBytes / 4, NumIbs, Vmid, result);
-        if (!DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)) return Gfx->Sequence.Fault;
-        return result == BC250_EBUSY ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
-    }
+        return GfxSubmitRefused(Gfx, &s, previousSeq, previousPending, result);
 
-    Gfx->SubmitVmid = Vmid;
-    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-    Bc250VmidSubmitted(&Gfx->Vmid, Vmid, seq, Identity != NULL ? Identity->ProcessId : 0);
-    Bc250VmidEndSubmit(&Gfx->Vmid, Vmid);
-    KeReleaseSpinLock(&Gfx->VmidLock, irql);
-    if (VmidUsed != NULL) *VmidUsed = Vmid;
-    if (Identity != NULL)
-        PagingJournalGfxSubmit(Device, seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context,
-                               Identity->Node, Identity->ProcessId, Identity->ContextFlags, Vmid);
-    DpmBusyBegin(&Device->Dpm);     // committed: the ring is busy from here (dpm.h)
+    GfxSubmitVmidDone(Gfx, &s);
+    if (VmidUsed != NULL) *VmidUsed = s.Vmid;
+    GfxSubmitJournal(Device, &s);
     if (Bc250LogFirst(InterlockedIncrement(&Gfx->PipelineSamples), 16)) {
         ULONG after = (ULONG)bc250_gfx_fence_read(Adev, BC250_SUBMIT_FENCE_SLOT);
         GuardLog("gfx: pipeline queued seq%lu prior%lu observed_after_doorbell%lu overlap%u vmid%lu",
-                 seq, previousSeq, after,
-                 previousSeq != 0 && !bc250_fence_reached(after, previousSeq), Vmid);
+                 s.Seq, previousSeq, after,
+                 previousSeq != 0 && !bc250_fence_reached(after, previousSeq), s.Vmid);
     }
-    *Seq = seq;
+    *Seq = s.Seq;
     return STATUS_SUCCESS;
 }
 
@@ -2532,8 +2843,7 @@ NTSTATUS GfxSubmitIbs(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPh
         {
             struct amdgpu_device* submitAdev =
                 (struct amdgpu_device*)InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL);
-            if (Device->GpuMem != NULL && gfx->RingVmFlushGate && submitAdev != NULL &&
-                gfx->FencePage && (!gfx->VmidPoolGate || gfx->VmidProbed))
+            if (Device->GpuMem != NULL && gfx->RingVmFlushGate && submitAdev != NULL && gfx->FencePage)
             {
                 ExAcquireFastMutex(&gfx->GfxRingLock);
                 status = SubmitIbsLocked(Device, gfx, submitAdev, Vmid, RootPhysical, Ibs, NumIbs, Identity,
@@ -2697,6 +3007,135 @@ BOOLEAN GfxComputeReopenAfterAbort(_Inout_ BC250_DEVICE* Device)
     return idle;
 }
 
+// ---- node 2: the compute ring ----------------------------------------------------------------
+
+// The gates and the parameters of a compute submission. ComputeGate holds SubmitGate, the VMID pool
+// and the ring VM flush, so this ring has no gate of its own for those three.
+static NTSTATUS GfxComputeAdmit(_In_ const BC250_GFX* Gfx, _In_ const struct amdgpu_device* Adev,
+                                _In_opt_ const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
+                                BOOLEAN DirectDoorbell)
+{
+    if (Gfx->ComputeFailed) return STATUS_DEVICE_HARDWARE_ERROR;
+    if (!Gfx->ComputeGate) return STATUS_ACCESS_DENIED;
+    if (Gfx->PowerSuspended || Gfx->Failed || !Gfx->SetUp || Gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS)
+        return STATUS_INVALID_DEVICE_STATE;
+    if (Adev->gfx.num_compute_rings <= BC250_COMPUTE_RING_INDEX) return STATUS_INVALID_DEVICE_STATE;
+    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
+    if (DirectDoorbell && !Gfx->FencePage) return STATUS_INVALID_DEVICE_STATE;
+    return STATUS_SUCCESS;
+}
+
+// The VMID of a compute job: GfxVmidTake with the three differences of node 2. The request is always
+// AUTO with the pool open, the job never runs at VMID 0, and what holds it off is a VMID 0 job of the
+// gfx ring, tracked race-free in Vmid.LiveSeq[0]/PendingSubmit[0] and read here under the lock.
+static FORCEINLINE void GfxComputeVmidTake(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev,
+                                           ULONGLONG RootPhysical, _Out_ GFX_SUBMIT_VMID* V)
+{
+    BOOLEAN vmid0InFlight;
+    KIRQL irql;
+
+    V->ClaimGen = 0;
+    V->Observed = (ULONG)bc250_gfx_fence_read(Adev, BC250_SUBMIT_FENCE_SLOT);
+    V->ObservedCompute = (ULONG)bc250_gfx_fence_read(Adev, BC250_COMPUTE_FENCE_SLOT);
+    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
+    Bc250VmidSweep(&Gfx->Vmid, V->Observed, V->ObservedCompute);
+    vmid0InFlight = (BOOLEAN)!Bc250VmidRetired(&Gfx->Vmid, 0, V->Observed, V->ObservedCompute);
+    V->Decision = Bc250VmidAdmit(&Gfx->Vmid, BC250_VMID_CANDIDATES, TRUE, BC250_VMID_AUTO, RootPhysical,
+                                 vmid0InFlight, 0, V->Observed, V->ObservedCompute);
+    if (V->Decision.Verdict == BC250_VMID_ADMIT && V->Decision.Vmid != 0 &&
+        V->Decision.Vmid < BC250_VMID_COUNT)
+    {
+        Bc250VmidBeginSubmit(&Gfx->Vmid, V->Decision.Vmid);
+        if (V->Decision.Claim)
+            Bc250VmidClaim(&Gfx->Vmid, &Gfx->VmidHistory, V->Decision.Vmid, RootPhysical);
+        V->ClaimGen = Gfx->Vmid.ClaimGen[V->Decision.Vmid];
+    }
+    else GfxVmidRuleTenant(Gfx, V);
+    KeReleaseSpinLock(&Gfx->VmidLock, irql);
+}
+
+// The sequence of this compute job, the GfxSubmitPublish rule on node 2's own fields.
+static FORCEINLINE void GfxComputePublish(_Inout_ BC250_GFX* Gfx, _Inout_ GFX_SUBMIT* S, _Out_ ULONG* PreviousSeq,
+                                          _Out_ LONG* PreviousPending)
+{
+    S->Seq = GfxSubmitSequence(Gfx);
+    *PreviousSeq = (ULONG)InterlockedCompareExchange(&Gfx->ComputeSeq, 0, 0);
+    *PreviousPending = InterlockedCompareExchange(&Gfx->ComputeInFlight, 0, 0);
+    Gfx->ComputeAdev = S->Adev;
+    InterlockedExchange(&Gfx->ComputeSeq, (LONG)S->Seq);
+    InterlockedExchange(&Gfx->ComputeInFlight, (LONG)S->Seq);
+}
+
+// The one line of a compute job, when HotSubmitLog is on; what it would have said is counted when it
+// is off.
+static void GfxComputeLogJob(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S)
+{
+    if (Gfx->HotSubmitLog && S->Identity != NULL)
+        GuardLog("gfx: compute job seq %lu vmid %lu fence %lu ib 0x%llX x%lu (%lu) ctx 0x%llX pid %lu",
+                 S->Seq, S->Vmid, S->Identity->Fence, S->FirstGpuAddress, S->FirstSizeBytes / 4,
+                 S->NumIbs, S->Identity->Context, S->Identity->ProcessId);
+    else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
+}
+
+// The job on the compute ring and the doorbell behind it. The flush of this job is the decision of
+// vm_flush_elide.h out of node 2's own state; there is no context control to elide on this ring.
+static FORCEINLINE long GfxComputeEmit(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S)
+{
+    const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+    const LONG64 pteGenBefore = VidMmReadPteGen(Device);
+    const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->ComputeFlushState, Gfx->RingVmFlushElideGate,
+                                                 S->Claim ? TRUE : FALSE, pagingBefore,
+                                                 S->Vmid, S->RootPhysical, S->ClaimGen, pteGenBefore);
+    struct bc250_gfx_job job;
+    u64 wptr = 0;
+    long result;
+
+    GfxSubmitJobOf(&job, S, 0u, needFlush ? 1 : 0, BC250_INV_ENG_COMPUTE_RING);
+    result = bc250_gfx_compute_ring_job(S->Ring, &job, S->DirectDoorbell ? &wptr : NULL);
+    if (result == 0 && S->DirectDoorbell) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, S->Ring->doorbell_index, wptr); }
+    if (result != 0 || (!S->DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)))
+    {
+        Bc250VmFlushClearVmid(&Gfx->ComputeFlushState, S->Vmid);
+        return result;
+    }
+    if (needFlush)
+    {
+        const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
+
+        Bc250VmFlushRecord(&Gfx->ComputeFlushState, pagingBefore, pagingAfter,
+                           S->Vmid, S->RootPhysical, S->ClaimGen, pteGenBefore, VidMmReadPteGen(Device));
+        InterlockedIncrement(&Gfx->RingVmFlushes);
+        if (!S->Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
+    }
+    else InterlockedIncrement(&Gfx->RingVmFlushesElided);
+    return result;
+}
+
+// The compute job did not reach the ring: the GfxSubmitRefused rule on node 2's own fields.
+static NTSTATUS GfxComputeRefused(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S, ULONG PreviousSeq,
+                                  LONG PreviousPending, long Result)
+{
+    (void)InterlockedCompareExchange(&Gfx->ComputeInFlight, PreviousPending, (LONG)S->Seq);
+    InterlockedExchange(&Gfx->ComputeSeq, (LONG)PreviousSeq);
+    GfxVmidUnpin(Gfx, S->Vmid);
+    GuardLog("gfx: compute IB 0x%llX x%lu dwords (%lu ibs) at VMID %lu refused, result %d",
+             S->FirstGpuAddress, S->FirstSizeBytes / 4, S->NumIbs, S->Vmid, Result);
+    if (!S->DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)) return Gfx->Sequence.Fault;
+    return Result == BC250_EBUSY ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
+}
+
+// The compute job is on the ring: the VMID holds it on this ring, and the pin goes. Node 2 has no
+// SubmitVmid of its own: the single-VMID predicate of node 0 is what that field answers.
+static FORCEINLINE void GfxComputeVmidDone(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S)
+{
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
+    Bc250VmidSubmittedCompute(&Gfx->Vmid, S->Vmid, S->Seq, S->Identity != NULL ? S->Identity->ProcessId : 0);
+    Bc250VmidEndSubmit(&Gfx->Vmid, S->Vmid);
+    KeReleaseSpinLock(&Gfx->VmidLock, irql);
+}
+
 // SubmitIbsLocked for node 2, under ComputeRingLock (with GfxAccessAcquire on the fast path, or GartLock fallback).
 // Always the VMID pool (ComputeGate holds VmidPoolGate) and always the flush on the ring (it holds RingVmFlushGate).
 static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX* Gfx,
@@ -2705,169 +3144,62 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
                                        _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, BOOLEAN DirectDoorbell,
                                        _Out_ ULONG* Seq, _Out_opt_ ULONG* VmidUsed)
 {
-    struct amdgpu_ring* ring;
     struct bc250_gfx_ib shimIbs[BC250_GFX_SUBMIT_MAX_IBS];
-    ULONG seq, previousSeq, observed, observedCompute, vmid = 0, i;
-    ULONGLONG firstGpuAddress, claimGen = 0, ruleRoot = 0;
-    ULONG firstSizeBytes, ruleLive = 0, ruleLiveCompute = 0, rulePending = 0;
+    GFX_SUBMIT s;
+    GFX_SUBMIT_VMID v;
+    NTSTATUS status;
+    ULONG previousSeq;
     LONG previousPending;
-    BOOLEAN vmid0InFlight;
-    BC250_VMID_DECISION decision;
-    KIRQL irql;
-    u64 address, wptr = 0;
     long result;
 
     *Seq = 0;
     if (VmidUsed != NULL) *VmidUsed = 0;
-    if (Gfx->ComputeFailed) return STATUS_DEVICE_HARDWARE_ERROR;
-    if (!Gfx->ComputeGate) return STATUS_ACCESS_DENIED;
-    if (Gfx->PowerSuspended || Gfx->Failed || !Gfx->SetUp || Gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS)
-        return STATUS_INVALID_DEVICE_STATE;
-    if (Adev->gfx.num_compute_rings <= BC250_COMPUTE_RING_INDEX) return STATUS_INVALID_DEVICE_STATE;
-    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
-    if (DirectDoorbell && (!Gfx->FencePage || !Gfx->VmidProbed)) return STATUS_INVALID_DEVICE_STATE;
-    for (i = 0; i < NumIbs; i++)
-    {
-        if (Ibs[i].SizeBytes == 0 || (Ibs[i].SizeBytes & 3u) != 0 || (Ibs[i].GpuAddress & 3ull) != 0)
-            return STATUS_INVALID_PARAMETER;
-        shimIbs[i].gpu_addr = Ibs[i].GpuAddress;
-        shimIbs[i].length_dw = Ibs[i].SizeBytes / 4u;
-    }
-    firstGpuAddress = Ibs[0].GpuAddress;
-    firstSizeBytes = Ibs[0].SizeBytes;
-    ring = &Adev->gfx.compute_ring[BC250_COMPUTE_RING_INDEX];
+    status = GfxComputeAdmit(Gfx, Adev, Ibs, NumIbs, DirectDoorbell);
+    if (!NT_SUCCESS(status)) return status;
+    status = GfxSubmitIbsConvert(Ibs, NumIbs, shimIbs);
+    if (!NT_SUCCESS(status)) return status;
+    s.Adev = Adev;
+    s.Ring = &Adev->gfx.compute_ring[BC250_COMPUTE_RING_INDEX];
+    s.Ibs = shimIbs;
+    s.NumIbs = NumIbs;
+    s.RootPhysical = RootPhysical;
+    s.Identity = Identity;
+    s.DirectDoorbell = DirectDoorbell;
+    s.FirstGpuAddress = Ibs[0].GpuAddress;
+    s.FirstSizeBytes = Ibs[0].SizeBytes;
 
     (void)GfxComputeFenceArrivedAccess(Device, (ULONG)InterlockedCompareExchange(&Gfx->ComputeSeq, 0, 0));
-    if (!bc250_ring_has_space(ring, ring->funcs->align_mask + 1u)) return STATUS_DEVICE_BUSY;
+    if (!bc250_ring_has_space(s.Ring, s.Ring->funcs->align_mask + 1u)) return STATUS_DEVICE_BUSY;
     if (!DirectDoorbell)
     {
-        GfxVmidProbe(Gfx, Adev);
-        if (!Gfx->FencePage)
-        {
-            result = bc250_gfx_fence_page_alloc(Adev);
-            if (result != 0) return STATUS_INSUFFICIENT_RESOURCES;
-            Gfx->FencePage = TRUE;
-        }
+        status = GfxSubmitFencePage(Gfx, Adev);
+        if (!NT_SUCCESS(status)) return status;
     }
-    ring->track_rptr = true;
-    address = bc250_gfx_fence_addr(Adev, BC250_COMPUTE_FENCE_SLOT);
-    if (address == 0) return STATUS_INSUFFICIENT_RESOURCES;
+    s.Ring->track_rptr = true;
+    s.FenceAddress = bc250_gfx_fence_addr(Adev, BC250_COMPUTE_FENCE_SLOT);
+    if (s.FenceAddress == 0) return STATUS_INSUFFICIENT_RESOURCES;
 
-    observed = (ULONG)bc250_gfx_fence_read(Adev, BC250_SUBMIT_FENCE_SLOT);
-    observedCompute = (ULONG)bc250_gfx_fence_read(Adev, BC250_COMPUTE_FENCE_SLOT);
-    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-    Bc250VmidSweep(&Gfx->Vmid, observed, observedCompute);
-    // VMID 0 diagnostics on GFX ring hold compute jobs off too; tracked race-free in Vmid.LiveSeq[0]/PendingSubmit[0].
-    vmid0InFlight = !Bc250VmidRetired(&Gfx->Vmid, 0, observed, observedCompute);
-    decision = Bc250VmidAdmit(&Gfx->Vmid, Gfx->VmidMembers, TRUE, BC250_VMID_AUTO, RootPhysical, vmid0InFlight,
-                              0, observed, observedCompute);
-    if (decision.Verdict == BC250_VMID_ADMIT && decision.Vmid != 0 && decision.Vmid < BC250_VMID_COUNT)
-    {
-        vmid = decision.Vmid;
-        Bc250VmidBeginSubmit(&Gfx->Vmid, vmid);
-        if (decision.Claim) Bc250VmidClaim(&Gfx->Vmid, &Gfx->VmidHistory, vmid, RootPhysical);
-        claimGen = Gfx->Vmid.ClaimGen[vmid];
-    }
-    else if (decision.Verdict == BC250_VMID_REFUSE_RULE && decision.Vmid < BC250_VMID_COUNT)
-    {
-        ruleRoot = Gfx->Vmid.Root[decision.Vmid];
-        ruleLive = (ULONG)Gfx->Vmid.LiveSeq[decision.Vmid];
-        ruleLiveCompute = (ULONG)Gfx->Vmid.LiveSeqCompute[decision.Vmid];
-        rulePending = (ULONG)Gfx->Vmid.PendingSubmit[decision.Vmid];
-    }
-    KeReleaseSpinLock(&Gfx->VmidLock, irql);
+    GfxComputeVmidTake(Gfx, Adev, RootPhysical, &v);
+    status = GfxVmidRefusal(Gfx, &v, RootPhysical, "comp ");
+    if (!NT_SUCCESS(status)) return status;
+    s.Vmid = v.Decision.Vmid;
+    s.ClaimGen = v.ClaimGen;
+    s.Claim = v.Decision.Claim;
+    if (s.Vmid == 0 || s.Vmid >= BC250_VMID_COUNT) return STATUS_INVALID_PARAMETER;   // the chooser never gives VMID 0
+    GfxSubmitRootOnRing(Gfx, &s, &v.Decision, "compute ");
 
-    if (decision.Verdict == BC250_VMID_REFUSE_PARAM) return STATUS_INVALID_PARAMETER;
-    if (decision.Verdict == BC250_VMID_REFUSE_BUSY)
-    {
-        InterlockedIncrement(&Gfx->VmidBusy);
-        return STATUS_DEVICE_BUSY;
-    }
-    if (decision.Verdict == BC250_VMID_REFUSE_RULE)
-    {
-        InterlockedIncrement(&Gfx->VmidRuleRefusals);
-        if (InterlockedExchange(&Gfx->VmidRuleLogged, 1) == 0)
-            GuardLog("gfx: comp VMID %lu 0x%llX->0x%llX REFUSED: live %lu/%lu/%lu f %lu/%lu",
-                     (ULONG)decision.Vmid, ruleRoot, RootPhysical, ruleLive, ruleLiveCompute, rulePending,
-                     observed, observedCompute);
-        return STATUS_DEVICE_BUSY;
-    }
-    if (vmid == 0 || vmid >= BC250_VMID_COUNT) return STATUS_INVALID_PARAMETER;   // the chooser never gives VMID 0
-    if (Gfx->HotSubmitLog) GuardLog("gfx: compute VMID %lu root 0x%llX flush on the ring", vmid, RootPhysical);
-    else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
-    if (decision.Claim) InterlockedIncrement(&Gfx->VmidClaims);
-    else InterlockedIncrement(&Gfx->VmidReuses);
+    GfxComputePublish(Gfx, &s, &previousSeq, &previousPending);
+    GfxComputeLogJob(Gfx, &s);
+    result = GfxComputeEmit(Device, Gfx, &s);
+    if (result != 0 || (!DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)))
+        return GfxComputeRefused(Gfx, &s, previousSeq, previousPending, result);
 
-    seq = (ULONG)InterlockedIncrement(&Gfx->FenceSeq);
-    if (seq == 0) seq = (ULONG)InterlockedIncrement(&Gfx->FenceSeq);
-    previousSeq = (ULONG)InterlockedCompareExchange(&Gfx->ComputeSeq, 0, 0);
-    previousPending = InterlockedCompareExchange(&Gfx->ComputeInFlight, 0, 0);
-    Gfx->ComputeAdev = Adev;
-    InterlockedExchange(&Gfx->ComputeSeq, (LONG)seq);
-    InterlockedExchange(&Gfx->ComputeInFlight, (LONG)seq);
-
-    if (Gfx->HotSubmitLog && Identity != NULL)
-        GuardLog("gfx: compute job seq %lu vmid %lu fence %lu ib 0x%llX x%lu (%lu) ctx 0x%llX pid %lu", seq, vmid,
-                 Identity->Fence, firstGpuAddress, firstSizeBytes / 4, NumIbs, Identity->Context, Identity->ProcessId);
-    else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
-    {
-        const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
-        const LONG64 pteGenBefore = VidMmReadPteGen(Device);
-        const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->ComputeFlushState, Gfx->RingVmFlushElideGate,
-                                                     decision.Claim ? TRUE : FALSE, pagingBefore,
-                                                     vmid, RootPhysical, claimGen, pteGenBefore);
-        if (DirectDoorbell)
-        {
-            result = bc250_gfx_prepare_job_compute_multi(ring, shimIbs, NumIbs, vmid, address, seq,
-                                                         AMDGPU_FENCE_FLAG_INT, needFlush ? 1 : 0, RootPhysical,
-                                                         BC250_INV_ENG_COMPUTE_RING, &wptr);
-            if (result == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
-        }
-        else
-        {
-            result = bc250_gfx_submit_job_compute_multi(ring, shimIbs, NumIbs, vmid, address, seq,
-                                                        AMDGPU_FENCE_FLAG_INT, needFlush ? 1 : 0, RootPhysical,
-                                                        BC250_INV_ENG_COMPUTE_RING);
-        }
-        if (result != 0 || (!DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)))
-        {
-            Bc250VmFlushClearVmid(&Gfx->ComputeFlushState, vmid);
-            (void)InterlockedCompareExchange(&Gfx->ComputeInFlight, previousPending, (LONG)seq);
-            InterlockedExchange(&Gfx->ComputeSeq, (LONG)previousSeq);
-            KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-            Bc250VmidEndSubmit(&Gfx->Vmid, vmid);
-            KeReleaseSpinLock(&Gfx->VmidLock, irql);
-            GuardLog("gfx: compute IB 0x%llX x%lu dwords (%lu ibs) at VMID %lu refused, result %d",
-                     firstGpuAddress, firstSizeBytes / 4, NumIbs, vmid, result);
-            if (!DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)) return Gfx->Sequence.Fault;
-            return result == BC250_EBUSY ? STATUS_DEVICE_BUSY : STATUS_INVALID_PARAMETER;
-        }
-        if (needFlush)
-        {
-            const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
-            Bc250VmFlushRecord(&Gfx->ComputeFlushState, pagingBefore, pagingAfter,
-                               vmid, RootPhysical, claimGen, pteGenBefore, VidMmReadPteGen(Device));
-            InterlockedIncrement(&Gfx->RingVmFlushes);
-            if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
-        }
-        else
-        {
-            InterlockedIncrement(&Gfx->RingVmFlushesElided);
-        }
-    }
-
-    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-    Bc250VmidSubmittedCompute(&Gfx->Vmid, vmid, seq, Identity != NULL ? Identity->ProcessId : 0);
-    Bc250VmidEndSubmit(&Gfx->Vmid, vmid);
-    KeReleaseSpinLock(&Gfx->VmidLock, irql);
-    if (VmidUsed != NULL) *VmidUsed = vmid;
-    if (Identity != NULL)
-        PagingJournalGfxSubmit(Device, seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context,
-                               Identity->Node, Identity->ProcessId, Identity->ContextFlags, vmid);
-    DpmBusyBegin(&Device->Dpm);
+    GfxComputeVmidDone(Gfx, &s);
+    if (VmidUsed != NULL) *VmidUsed = s.Vmid;
+    GfxSubmitJournal(Device, &s);
     if (Bc250LogFirst(InterlockedIncrement(&Gfx->ComputeSubmits), 4))
-        GuardLog("gfx: compute queued seq%lu prior%lu vmid%lu claim%d", seq, previousSeq, vmid, decision.Claim);
-    *Seq = seq;
+        GuardLog("gfx: compute queued seq%lu prior%lu vmid%lu claim%d", s.Seq, previousSeq, s.Vmid, s.Claim);
+    *Seq = s.Seq;
     return STATUS_SUCCESS;
 }
 
@@ -2893,7 +3225,7 @@ NTSTATUS GfxSubmitComputeIbs(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysica
     {
         struct amdgpu_device* submitAdev =
             (struct amdgpu_device*)InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL);
-        if (Device->GpuMem != NULL && submitAdev != NULL && gfx->FencePage && gfx->VmidProbed)
+        if (Device->GpuMem != NULL && submitAdev != NULL && gfx->FencePage)
         {
             ExAcquireFastMutex(&gfx->ComputeRingLock);
             status = SubmitComputeIbsLocked(Device, gfx, submitAdev, RootPhysical, Ibs, NumIbs, Identity,
@@ -2964,8 +3296,6 @@ void GfxVmidCounters(_In_ const BC250_DEVICE* Device, _Out_ BC250_GFX_VMID_COUNT
     RtlZeroMemory(Counters, sizeof(*Counters));
     if (gfx == NULL) return;
     Counters->Gate = gfx->VmidPoolGate;
-    Counters->Members = gfx->VmidMembers;
-    Counters->Excluded = gfx->VmidExcluded;
     Counters->Claims = (ULONG)InterlockedCompareExchange(&gfx->VmidClaims, 0, 0);
     Counters->Reuses = (ULONG)InterlockedCompareExchange(&gfx->VmidReuses, 0, 0);
     Counters->Busy = (ULONG)InterlockedCompareExchange(&gfx->VmidBusy, 0, 0);
@@ -5153,7 +5483,7 @@ NTSTATUS GfxPagingBuildFlush(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
     if (pool) {
         // The submit path changes the table under VmidLock; this path holds GfxPagingLock only.
         KeAcquireSpinLock(&gfx->VmidLock, &irql);
-        mask = Bc250VmidFlushMask(&gfx->Vmid, gfx->VmidMembers, Root);
+        mask = Bc250VmidFlushMask(&gfx->Vmid, BC250_VMID_CANDIDATES, Root);
         KeReleaseSpinLock(&gfx->VmidLock, irql);
     } else mask = 1u << BC250_VMID_LEGACY;
     if (mask != 0) {
@@ -5382,10 +5712,12 @@ static NTSTATUS GfxSubmitPagingAccess(_Inout_ BC250_DEVICE* Device, const void* 
             result = -1;
 #endif
         else result = bc250_sdma_emit_fence(ring, fenceAddr, seq, AMDGPU_FENCE_FLAG_INT);
+        // Only a reservation is undone. After a refused one, wptr_old is still the start of an earlier submission, which
+        // the engine has already run, and the node opens again after an adapter reset with the pointer as it stands.
+        if (result != 0) amdgpu_ring_undo(ring);
     }
     if (result != 0)
     {
-        amdgpu_ring_undo(ring);
         KeReleaseSpinLock(&gfx->Sdma0RingLock, irql);
         InterlockedExchange(&gfx->PagingSubmitInFlight, 0);
         GfxLogBoundary(&boundary, seq);
@@ -5759,8 +6091,7 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     gfx->HotSubmitLog = (GuardReadSetting(L"HotSubmitLog", 0) == 1);
     gfx->HotSubmitLinesSkipped = 0;
     //   EnableVmidPool  REG_DWORD  0 = every WDDM job at VMID 1, as 0.7.213.1. Absent or any other value = a VMID per
-    //                              page-table root from a pool (vmid_pool.h). Until the bring-up read at the first
-    //                              pool submit, the pool is VMID 1 alone.
+    //                              page-table root from a pool (vmid_pool.h).
     gfx->VmidPoolGate = (GuardReadSetting(L"EnableVmidPool", 1) != 0);
     //   EnableRingVmFlush  REG_DWORD  Absent or any value but 0 = the root write and the invalidation of a job are
     //                                 packets in front of its frame. 0 = the MMIO flush of 0.7.216.24 ahead of the
@@ -5786,7 +6117,6 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
         gfx->ComputeGate = setting && rests;
         gfx->ComputeOffBySetting = !setting && rests;
     }
-    gfx->VmidMembers = (USHORT)(1u << BC250_VMID_LEGACY);
     ExInitializeFastMutex(&gfx->GfxRingLock);
     ExInitializeFastMutex(&gfx->ComputeRingLock);
     KeInitializeSpinLock(&gfx->VmidLock);

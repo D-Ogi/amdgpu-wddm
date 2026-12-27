@@ -329,6 +329,12 @@
     "dev-swap": {
       "timeout": 600
     },
+    "spi-writer": {
+      "timeout": 1200
+    },
+    "tool-python-suites": {
+      "timeout": 600
+    },
     "kmdread": {
       "timeout": 600
     },
@@ -954,11 +960,6 @@
         "kmd-compile"
       ],
       "timeout": 600
-    },
-    "host-suite-coverage": {
-      "inputs": [
-        "host"
-      ]
     },
     "link-atom": {
       "inputs": [
@@ -1760,6 +1761,11 @@
         "host"
       ]
     },
+    "hang-recovery-tick-clock": {
+      "inputs": [
+        "host"
+      ]
+    },
     "hang-recovery-count-refused": {
       "inputs": [
         "host"
@@ -1970,6 +1976,18 @@
         "clang-host"
       ]
     },
+    "gfx-pipeline-shared-refusal": {
+      "inputs": [
+        "host",
+        "clang-host"
+      ]
+    },
+    "gfx-pipeline-compute-watchdog": {
+      "inputs": [
+        "host",
+        "clang-host"
+      ]
+    },
     "firmware-metadata-no-runtime": {
       "inputs": [
         "host",
@@ -1997,6 +2015,36 @@
       ]
     },
     "paging-stream": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-undo-refused": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-keep-refused": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-keep-claim": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-no-fence-room": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-no-own-pad": {
       "inputs": [
         "host"
       ]

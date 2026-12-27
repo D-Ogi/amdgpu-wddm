@@ -10,8 +10,15 @@ def function(s,sig):
 s=(source/'driver/kmd/wddm.c').read_text()
 assert 'if (WddmSubmitHeldHardware(device,context,' in s, 'BGP1 must use tested bounded admission'
 assert s.count('WddmSubmitHeldHardware(device, context,')==1, 'stage C must use the held submission'
-a=s.index('static void WddmGfxHeadLocked(')
+a=s.index('static void WddmRingTimerArmLocked(')
 b=s.index('// ---- ADR 0008 stage D:',a)
+# The two IB nodes share one channel, so the region starts at its timer helper. The ring selectors sit above the
+# region (next to the software-fence path that also reads them), so they are taken by name.
+selectors=''.join(function(s,sig) for sig in (
+    'static const BC250_WDDM_RING* WddmRingRead(',
+    'static BC250_WDDM_RING* WddmRing(',
+    'static BC250_GFX_COMPLETION_QUEUE* WddmRingQueue(',
+    'static BOOLEAN WddmRingPendingLocked('))
 # KMD196: the held submission's bucket count sizes a BC250_WDDM field, so it goes ahead of the harness's struct;
 # WddmStopping (above the region) and gfx.c's GfxRetireSignal are production code the region calls.
 # BD-114: BC250_WDDM_HOLD_DEADLINE_MS joins it. The held submission's bound stayed at 500 ms when the submit
@@ -24,7 +31,8 @@ for name in ('BC250_WDDM_HOLD_BUCKETS','BC250_WDDM_HOLD_DEADLINE_MS'):
     defines.append(found[0])
 Path(sys.argv[1]).with_name('gfx_pipeline_defines.inc').write_text('\n'.join(defines)+'\n')
 gfx=(source/'driver/kmd/gfx.c').read_text()
-Path(sys.argv[1]).write_text(function(s,'static BOOLEAN WddmStopping(')+function(gfx,'void GfxRetireSignal(')+s[a:b])
+Path(sys.argv[1]).write_text(function(s,'static BOOLEAN WddmStopping(')+function(gfx,'void GfxRetireSignal(')
+                             +selectors+s[a:b])
 
 # Compile the actual node-1 diagnostic, too. Its fence-arrival hook is supplied
 # by the harness; the timer policy and admission decisions come from wddm.c.

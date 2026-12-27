@@ -2611,8 +2611,8 @@ static int bc250_gfx_emit_vm_flush_ring(struct amdgpu_ring *ring, u32 vmid, u64 
 		return BC250_EINVAL;    /* the hub's init() has not run, so its offsets are 0 */
 
 	/* The four register offsets are the hub fields gfxhub_v2_0_init() computed with
-	 * SOC15_REG_OFFSET over AMD's headers, the same ones bc250_gmc_set_vmid_pd(),
-	 * bc250_gmc_get_vmid_pd() and bc250_sdma_emit_vm_flush() use. Nothing here knows an address.
+	 * SOC15_REG_OFFSET over AMD's headers, the same ones bc250_gmc_set_vmid_pd()
+	 * and bc250_sdma_emit_vm_flush() use. Nothing here knows an address.
 	 * The arithmetic is in u64 so that an overflow becomes a refusal and not a wrapped offset. */
 	lo = (u64)hub->ctx0_ptb_addr_lo32 + (u64)hub->ctx_addr_distance * vmid;
 	hi = (u64)hub->ctx0_ptb_addr_hi32 + (u64)hub->ctx_addr_distance * vmid;
@@ -2683,110 +2683,96 @@ int bc250_gfx_emit_ib_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length
 	return 0;
 }
 
+/* The admission of one job, on either ring. Every refusal happens before a single dword is written,
+ * so a refused job leaves the ring exactly as it was, as bc250_gfx_emit_ib() and
+ * bc250_gfx_emit_fence() do. A job without a VMID has no page tables of its own; the escapes that
+ * run the driver's own buffers at VMID 0 stay on bc250_gfx_submit_ib(), and so does the ring test. */
+static int bc250_gfx_job_admitted(const struct amdgpu_ring *ring, enum amdgpu_ring_type type,
+				  const struct bc250_gfx_job *job)
+{
+	u32 i;
+
+	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL || ring->ring == NULL)
+		return BC250_EINVAL;
+	if (ring->funcs->type != type)
+		return BC250_EINVAL;
+	if (job == NULL || job->vmid == 0 || job->vmid >= AMDGPU_NUM_VMID)
+		return BC250_EINVAL;
+	if (job->ibs == NULL || job->num_ibs == 0 || job->num_ibs > BC250_GFX_MAX_SUBMIT_IBS)
+		return BC250_EINVAL;
+	for (i = 0; i < job->num_ibs; i++) {
+		if ((job->ibs[i].gpu_addr & 0x3u) != 0 || job->ibs[i].length_dw == 0 ||
+		    !bc250_ib_length_fits(job->ibs[i].length_dw))
+			return BC250_EINVAL;
+	}
+	return 0;
+}
+
+/* The end of a job: the caller takes the write pointer and rings the doorbell itself, or the ring
+ * is committed here. */
+static int bc250_gfx_job_end(struct amdgpu_ring *ring, u64 *wptr_out)
+{
+	if (wptr_out != NULL)
+		return bc250_ring_commit_prepare(ring, wptr_out);
+	amdgpu_ring_commit(ring);
+	return 0;
+}
+
 /* A job on a compute ring: amdgpu_ib_schedule's order for a compute ring. The VM flush (when
  * asked for), one or more IBs (1..BC250_GFX_MAX_SUBMIT_IBS), the fence. A compute ring has no PFP,
  * no CONTEXT_CONTROL, no FRAME_CONTROL and no SWITCH_BUFFER: gfx_v10_0_ring_funcs_compute names
- * none of those emitters. */
-static int bc250_gfx_submit_job_compute_common(struct amdgpu_ring *ring,
-					       const struct bc250_gfx_ib *ibs, u32 num_ibs,
-					       u32 vmid, u64 fence_addr, u64 seq,
-					       unsigned int flags, int flush, u64 root_phys,
-					       u32 eng, u64 *wptr_out)
+ * none of those emitters, so job->job_flags is not read here. */
+int bc250_gfx_compute_ring_job(struct amdgpu_ring *ring, const struct bc250_gfx_job *job,
+			       u64 *wptr_out)
 {
 	unsigned int ndw;
 	u32 i;
 	int r;
 
-	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL || ring->ring == NULL)
-		return BC250_EINVAL;
-	if (ring->funcs->type != AMDGPU_RING_TYPE_COMPUTE)
-		return BC250_EINVAL;
-	/* A job without a VMID has no page tables of its own; the escapes that run the driver's
-	 * own buffers at VMID 0 do not come here. */
-	if (vmid == 0 || vmid >= AMDGPU_NUM_VMID)
-		return BC250_EINVAL;
-	if (ibs == NULL || num_ibs == 0 || num_ibs > BC250_GFX_MAX_SUBMIT_IBS)
-		return BC250_EINVAL;
-	for (i = 0; i < num_ibs; i++) {
-		if ((ibs[i].gpu_addr & 0x3u) != 0 || ibs[i].length_dw == 0 ||
-		    !bc250_ib_length_fits(ibs[i].length_dw))
-			return BC250_EINVAL;
-	}
+	r = bc250_gfx_job_admitted(ring, AMDGPU_RING_TYPE_COMPUTE, job);
+	if (r)
+		return r;
 
-	ndw = num_ibs * BC250_GFX_COMPUTE_IB_DWORDS + bc250_gfx_fence_size(ring, flags);
-	if (flush)
+	ndw = job->num_ibs * BC250_GFX_COMPUTE_IB_DWORDS +
+	      bc250_gfx_fence_size(ring, job->fence_flags);
+	if (job->flush)
 		ndw += BC250_GFX_VM_FLUSH_DWORDS;
 
 	r = amdgpu_ring_alloc(ring, ndw);
 	if (r)
 		return r;
 
-	if (flush) {
-		r = bc250_gfx_emit_vm_flush_compute(ring, vmid, root_phys, eng);
-		if (r) {
-			amdgpu_ring_undo(ring);
-			return r;
-		}
+	if (job->flush) {
+		r = bc250_gfx_emit_vm_flush_compute(ring, job->vmid, job->root_phys, job->eng);
+		if (r)
+			goto undo;
 	}
-	for (i = 0; i < num_ibs; i++) {
-		r = bc250_gfx_emit_ib_compute(ring, ibs[i].gpu_addr, ibs[i].length_dw, vmid);
-		if (r) {
-			amdgpu_ring_undo(ring);
-			return r;
-		}
+	for (i = 0; i < job->num_ibs; i++) {
+		r = bc250_gfx_emit_ib_compute(ring, job->ibs[i].gpu_addr, job->ibs[i].length_dw,
+					      job->vmid);
+		if (r)
+			goto undo;
 	}
-	r = bc250_gfx_emit_fence(ring, fence_addr, seq, flags);
-	if (r) {
-		amdgpu_ring_undo(ring);
-		return r;
-	}
-	if (wptr_out != NULL) {
-		r = bc250_ring_commit_prepare(ring, wptr_out);
-		if (r) {
-			amdgpu_ring_undo(ring);
-			return r;
-		}
-		return 0;
-	}
-	amdgpu_ring_commit(ring);
+	r = bc250_gfx_emit_fence(ring, job->fence_addr, job->seq, job->fence_flags);
+	if (r)
+		goto undo;
+	r = bc250_gfx_job_end(ring, wptr_out);
+	if (r)
+		goto undo;
 	return 0;
+undo:
+	amdgpu_ring_undo(ring);
+	return r;
 }
 
-int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				       unsigned int flags, int flush, u64 root_phys, u32 eng)
-{
-	return bc250_gfx_submit_job_compute_common(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						   flush, root_phys, eng, NULL);
-}
-
-int bc250_gfx_prepare_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-					u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-					unsigned int flags, int flush, u64 root_phys, u32 eng,
-					u64 *wptr_out)
-{
-	if (wptr_out == NULL)
-		return BC250_EINVAL;
-	return bc250_gfx_submit_job_compute_common(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						   flush, root_phys, eng, wptr_out);
-}
-
-/* The job frame. `vm` NULL is the frame of 0.7.216.24 and earlier, dword for dword: the caller has
- * already pointed the VMID at its root and invalidated it by MMIO. `vm` non-NULL puts
- * bc250_gfx_emit_vm_flush() in front of the same frame, which is where upstream has it:
- * amdgpu_vm_flush() runs before amdgpu_ib_schedule(), and PFP_SYNC_ME below is the second half of
- * gfx_v10_0_ring_emit_vm_flush(). Multiple IBs (1..BC250_GFX_MAX_SUBMIT_IBS) are emitted in order
- * between FRAME_CONTROL(0) and FRAME_CONTROL(1), matching upstream amdgpu_ib_schedule(). */
-struct bc250_gfx_job_vm {
-	u64 root_phys;
-	u32 eng;
-};
-
-static int bc250_gfx_submit_job_frame_multi(struct amdgpu_ring *ring,
-					    const struct bc250_gfx_ib *ibs, u32 num_ibs, u32 vmid,
-					    u64 fence_addr, u64 seq, unsigned int flags,
-					    const struct bc250_gfx_job_vm *vm,
-					    unsigned int job_flags, u64 *wptr_out)
+/* The job frame of the gfx ring. A job without a flush is the frame of 0.7.216.24 and earlier,
+ * dword for dword: the caller has already pointed the VMID at its root and invalidated it by MMIO.
+ * A job with a flush puts bc250_gfx_emit_vm_flush() in front of the same frame, which is where
+ * upstream has it: amdgpu_vm_flush() runs before amdgpu_ib_schedule(), and PFP_SYNC_ME below is the
+ * second half of gfx_v10_0_ring_emit_vm_flush(). Multiple IBs (1..BC250_GFX_MAX_SUBMIT_IBS) are
+ * emitted in order between FRAME_CONTROL(0) and FRAME_CONTROL(1), matching upstream
+ * amdgpu_ib_schedule(). */
+int bc250_gfx_ring_job(struct amdgpu_ring *ring, const struct bc250_gfx_job *job, u64 *wptr_out)
 {
 	unsigned int ib_dw, ndw;
 	bool emit_pfp_sync;
@@ -2794,50 +2780,39 @@ static int bc250_gfx_submit_job_frame_multi(struct amdgpu_ring *ring,
 	u32 i;
 	int r;
 
-	if (ring == NULL || ring->adev == NULL || ring->funcs == NULL || ring->ring == NULL)
+	r = bc250_gfx_job_admitted(ring, AMDGPU_RING_TYPE_GFX, job);
+	if (r)
+		return r;
+	if ((job->job_flags & ~BC250_GFX_JOB_FLAGS_ALL) != 0u)
 		return BC250_EINVAL;
-	/* The ring test stays on bc250_gfx_submit_ib. A job without a VMID has no
-	 * page tables for the external context load to be about. */
-	if (vmid == 0 || vmid >= AMDGPU_NUM_VMID)
-		return BC250_EINVAL;
-	if (ibs == NULL || num_ibs == 0 || num_ibs > BC250_GFX_MAX_SUBMIT_IBS)
-		return BC250_EINVAL;
-	if ((job_flags & ~BC250_GFX_JOB_FLAGS_ALL) != 0u)
-		return BC250_EINVAL;
-	for (i = 0; i < num_ibs; i++) {
-		if ((ibs[i].gpu_addr & 0x3u) != 0 || ibs[i].length_dw == 0 ||
-		    !bc250_ib_length_fits(ibs[i].length_dw))
-			return BC250_EINVAL;
-	}
 
 	ib_dw = bc250_gfx_ib_size(ring);
 	if (ib_dw == 0)
 		return BC250_EINVAL;
-	emit_pfp_sync = (vm != NULL) || ((job_flags & BC250_GFX_JOB_PFP_SYNC) != 0u);
-	cntxcntl = ((job_flags & BC250_GFX_JOB_CTX_SWITCH) != 0u)
+	emit_pfp_sync = job->flush != 0 || ((job->job_flags & BC250_GFX_JOB_PFP_SYNC) != 0u);
+	cntxcntl = ((job->job_flags & BC250_GFX_JOB_CTX_SWITCH) != 0u)
 		       ? BC250_JOB_CONTEXT_CONTROL
 		       : BC250_JOB_CONTEXT_CONTROL_SAME;
-	ndw = (BC250_JOB_FRAME_DWORDS - ib_dw) + num_ibs * ib_dw +
-	      bc250_gfx_fence_size(ring, flags);
+	ndw = (BC250_JOB_FRAME_DWORDS - ib_dw) + job->num_ibs * ib_dw +
+	      bc250_gfx_fence_size(ring, job->fence_flags);
 	if (!emit_pfp_sync)
 		ndw -= 2u;
-	if (vm != NULL)
+	if (job->flush)
 		ndw += BC250_GFX_VM_FLUSH_DWORDS;
 
 	r = amdgpu_ring_alloc(ring, ndw);
 	if (r)
 		return r;
 
-	if (vm != NULL) {
-		r = bc250_gfx_emit_vm_flush(ring, vmid, vm->root_phys, vm->eng);
-		if (r) {
-			amdgpu_ring_undo(ring);
-			return r;
-		}
+	if (job->flush) {
+		r = bc250_gfx_emit_vm_flush(ring, job->vmid, job->root_phys, job->eng);
+		if (r)
+			goto undo;
 	}
 
-	/* gfx_v10_0_ring_emit_vm_flush's PFP half: emitted whenever a VM flush ran (in-ring `vm`
-	 * or legacy MMIO via BC250_GFX_JOB_PFP_SYNC), omitted when the ring VM flush was elided. */
+	/* gfx_v10_0_ring_emit_vm_flush's PFP half: emitted whenever a VM flush ran (on the ring
+	 * here, or by MMIO ahead of the call through BC250_GFX_JOB_PFP_SYNC), omitted when the ring
+	 * VM flush was elided. */
 	if (emit_pfp_sync) {
 		amdgpu_ring_write(ring, PACKET3(PACKET3_PFP_SYNC_ME, 0));
 		amdgpu_ring_write(ring, 0);
@@ -2853,91 +2828,31 @@ static int bc250_gfx_submit_job_frame_multi(struct amdgpu_ring *ring,
 	amdgpu_ring_write(ring, PACKET3(PACKET3_FRAME_CONTROL, 0));
 	amdgpu_ring_write(ring, FRAME_CMD(0));
 
-	for (i = 0; i < num_ibs; i++) {
-		r = bc250_gfx_emit_ib(ring, ibs[i].gpu_addr, ibs[i].length_dw, vmid);
-		if (r) {
-			amdgpu_ring_undo(ring);
-			return r;
-		}
+	for (i = 0; i < job->num_ibs; i++) {
+		r = bc250_gfx_emit_ib(ring, job->ibs[i].gpu_addr, job->ibs[i].length_dw, job->vmid);
+		if (r)
+			goto undo;
 	}
 
 	amdgpu_ring_write(ring, PACKET3(PACKET3_FRAME_CONTROL, 0));
 	amdgpu_ring_write(ring, FRAME_CMD(1));
 
-	r = bc250_gfx_emit_fence(ring, fence_addr, seq, flags);
-	if (r) {
-		amdgpu_ring_undo(ring);
-		return r;
-	}
+	r = bc250_gfx_emit_fence(ring, job->fence_addr, job->seq, job->fence_flags);
+	if (r)
+		goto undo;
 
 	/* After the fence, so it cannot be why this fence fails to arrive.
 	 * gfx_v10_0_ring_emit_sb. */
 	amdgpu_ring_write(ring, PACKET3(PACKET3_SWITCH_BUFFER, 0));
 	amdgpu_ring_write(ring, 0);
 
-	if (wptr_out != NULL) {
-		r = bc250_ring_commit_prepare(ring, wptr_out);
-		if (r) {
-			amdgpu_ring_undo(ring);
-			return r;
-		}
-		return 0;
-	}
-	amdgpu_ring_commit(ring);
+	r = bc250_gfx_job_end(ring, wptr_out);
+	if (r)
+		goto undo;
 	return 0;
-}
-
-int bc250_gfx_submit_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				  unsigned int flags, unsigned int job_flags)
-{
-	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						NULL, job_flags, NULL);
-}
-
-int bc250_gfx_prepare_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				   u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				   unsigned int flags, unsigned int job_flags, u64 *wptr_out)
-{
-	if (wptr_out == NULL)
-		return BC250_EINVAL;
-	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						NULL, job_flags, wptr_out);
-}
-
-int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-			       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags)
-{
-	return bc250_gfx_submit_job_multi_ex(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-					     BC250_GFX_JOB_FLAGS_ALL);
-}
-
-int bc250_gfx_submit_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				     u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				     unsigned int flags, u64 root_phys, u32 eng,
-				     unsigned int job_flags)
-{
-	struct bc250_gfx_job_vm vm;
-
-	vm.root_phys = root_phys;
-	vm.eng = eng;
-	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						&vm, job_flags, NULL);
-}
-
-int bc250_gfx_prepare_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				      u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				      unsigned int flags, u64 root_phys, u32 eng,
-				      unsigned int job_flags, u64 *wptr_out)
-{
-	struct bc250_gfx_job_vm vm;
-
-	if (wptr_out == NULL)
-		return BC250_EINVAL;
-	vm.root_phys = root_phys;
-	vm.eng = eng;
-	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						&vm, job_flags, wptr_out);
+undo:
+	amdgpu_ring_undo(ring);
+	return r;
 }
 
 /* COMPUTE_PGM_LO is addr >> 8 and COMPUTE_PGM_HI is bits 47:40. A SET_SH_REG count is the

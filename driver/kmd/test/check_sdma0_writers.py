@@ -58,7 +58,8 @@ BOUNDARY = {'Bc250Escape', 'GpuStartupInitialize', 'GfxPowerRetainedLocked', 'Gf
             'WddmAdapterQueueResets'}
 EDGES = {
     ('Bc250Escape', 'GfxEscape'), ('Bc250Escape', 'GfxFenceEscape'), ('Bc250Escape', 'SdmaCopyEscape'),
-    ('GfxEscape', 'GfxExecute'), ('GfxExecute', 'RunEngineStage'), ('GfxExecute', 'g_Stages'),
+    ('GfxEscape', 'GfxExecute'), ('GfxExecute', 'GfxExecuteOperation'), ('GfxExecuteOperation', 'GfxExecuteBringUp'),
+    ('GfxExecuteBringUp', 'GfxExecuteStage'), ('GfxExecuteStage', 'RunEngineStage'), ('GfxExecuteStage', 'g_Stages'),
     ('GfxInitializeHardware', 'GfxExecute'), ('GfxInitializeHardware', 'SdmaIbStartupControl'),
     ('GfxPowerRetainedLocked', 'RunEngineStage'), ('GfxSubmitPaging', 'GfxSubmitPagingAccess'),
     ('GpuStartupInitialize', 'GfxInitializeHardware'), ('RunEngineStage', 'g_Stages'),

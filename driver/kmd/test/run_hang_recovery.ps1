@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\hang-recovery",[switch]$IgnoreFenceGuard,[switch]$IgnoreVmidGuard,[switch]$SharedLastCompleted,[switch]$GartBackend,[switch]$CountRefusedKills,[switch]$NoBackendSwitch)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\hang-recovery",[switch]$IgnoreFenceGuard,[switch]$IgnoreVmidGuard,[switch]$SharedLastCompleted,[switch]$GartBackend,[switch]$CountRefusedKills,[switch]$NoBackendSwitch,[switch]$TickClock)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -17,6 +17,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 # -CountRefusedKills puts back 0.7.216.16's count: every kill the loop issued, whether or not it reached the register.
 # Each must fail by a check, not by a build error, or the control proves nothing.
 # -NoBackendSwitch removes the backend switch from the copy of gfx.c that the source check below reads.
+# -TickClock measures the 10 ms budget of the kill with KeQueryInterruptTime, which moves only at a clock tick.
 $gfx=Get-Content "$repo\driver\kmd\gfx.c" -Raw
 if($NoBackendSwitch){
     $live='    adev->backend = &gfx->Sequence;'
@@ -39,7 +40,7 @@ $at=$gfx.IndexOf('static ULONG GfxSoftRecoverRing(')
 if($at -lt 0){throw 'source check: GfxSoftRecoverRing is not in gfx.c'}
 $end=$gfx.IndexOf("`n}",$at)
 $body=$gfx.Substring($at,$end-$at)
-$steps=@('ExAcquireFastMutex(&Device->GartLock);','adev->backend = &gfx->Sequence;','SequenceBegin(&gfx->Sequence, Device, FALSE, NULL, 0);','Bc250HangKillLoop(','adev->backend = previousBackend;','ExReleaseFastMutex(&Device->GartLock);')
+$steps=@('ExAcquireFastMutex(&Device->GartLock);','kill.Start = GfxKillNow();','adev->backend = &gfx->Sequence;','SequenceBegin(&gfx->Sequence, Device, FALSE, NULL, 0);','Bc250HangKillLoop(&g_GfxKillOps, &kill,','adev->backend = previousBackend;','ExReleaseFastMutex(&Device->GartLock);')
 $pos=0
 foreach($s in $steps){
     $i=$body.IndexOf($s,$pos)
@@ -64,6 +65,18 @@ if($CountRefusedKills){
     $header=$header.Replace($live,'        (void)ops->Kill(context);')
 }
 [IO.File]::WriteAllText((Join-Path $Out 'hang_recovery.h'),$header)
+# The callbacks of the kill loop and their budget come out of gfx.c, for the test of the clock.
+$from=$gfx.IndexOf('typedef struct _GFX_KILL_CONTEXT {');$last='static const BC250_HANG_KILL_OPS g_GfxKillOps = '
+$to=$gfx.IndexOf(';',[Math]::Max(0,$gfx.IndexOf($last)))+1
+$budget=[regex]::Match($gfx,'(?m)^#define BC250_SOFT_RECOVER_US .*$').Value
+if($from -lt 0 -or $to -le $from -or !$budget){throw 'the callbacks of the kill loop moved in gfx.c'}
+$kill=$budget+"`n"+$gfx.Substring($from,$to-$from)+"`n"
+if($TickClock){
+    $live='return KeQueryInterruptTimePrecise(&qpc);'
+    if(!$kill.Contains($live)){throw 'negative control: the clock of the kill budget moved'}
+    $kill=$kill.Replace($live,'(void)qpc; return KeQueryInterruptTime();').Replace('ULONG64 qpc;','ULONG64 qpc = 0;')
+}
+[IO.File]::WriteAllText((Join-Path $Out 'gfx_kill_actual.inc'),$kill)
 $test=Get-Content "$PSScriptRoot\hang_recovery_test.c" -Raw
 if($SharedLastCompleted){
     $live='    known = Bc250HangNodeLastCompleted(f->LastReportedFence, f->LastReportedValid, MODEL_NODES, node, &lastCompleted); /* READ SITE */'

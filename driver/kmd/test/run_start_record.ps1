@@ -85,6 +85,7 @@ void GuardRecordAddDevice(PVOID Pdo, PCWSTR Step, NTSTATUS Status){(void)Pdo;(vo
 void GuardAddRecordView(PVOID Pdo, BC250_ADD_RECORD_VIEW* View){(void)Pdo;memset(View,0,sizeof(*View));}
 '@
 } else {
+    if (!$source.Contains('KeInitializeMutex(&g_StartRecordLock, 0);')) { throw 'guard.c: g_StartRecordLock is not initialized' }
     $code=$source.Substring($first,$last-$first)
     if ($GateOnKeepLog) {
         $code=$code.Replace('    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !DriverStateReady()) {',
@@ -112,8 +113,8 @@ void GuardAddRecordView(PVOID Pdo, BC250_ADD_RECORD_VIEW* View){(void)Pdo;memset
         $code = Set-ExactMutation $code '    if (NT_SUCCESS(Status)) GuardReleaseStartRecord(PhysicalDeviceObject);' '' 1 'KeepStartAtAdd'
     }
     if ($NoRecordLock) {
-        $code = Set-ExactMutation $code '    StartRecordLockAcquire();' '' 1 'NoRecordLock acquire'
-        $code = Set-ExactMutation $code 'StartRecordLockRelease();' '' 3 'NoRecordLock release'
+        $code = Set-ExactMutation $code '    KeWaitForSingleObject(&g_StartRecordLock, Executive, KernelMode, FALSE, NULL);' '' 1 'NoRecordLock acquire'
+        $code = Set-ExactMutation $code 'KeReleaseMutex(&g_StartRecordLock, FALSE);' '' 3 'NoRecordLock release'
     }
     if ($MirrorIgnorePdo) {
         $code = Set-ExactMutation $code '            if (pdo != PhysicalDeviceObject) continue;' '            if (pdo == NULL) continue;' 1 'MirrorIgnorePdo'

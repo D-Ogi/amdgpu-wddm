@@ -376,19 +376,31 @@ def start_health_gate(body):
     return {"READ": {NO_SYNC}, "CONFIRM": {NO_SYNC, HARDWARE}}
 
 
-def cpu_gate(body):
+# What CpuRequest does before it touches the CPU, in this order. Everything but READ needs an administrator.
+CPU_REQUEST_ORDER = (
+    r"^    write = in\.Op != BC250_CPU_OP_READ \? TRUE : FALSE;$",
+    r"^    if \(!CpuRequestAdmitted\(&in, EscapeFlags\)\) return;$",
+    r"^    if \(write && !Admin\) \{\n        Data->Status = BC250_ESCAPE_STATUS_NOT_ADMIN;\n"
+    r"        Data->NtStatus = \(ULONG\)STATUS_ACCESS_DENIED;\n        return;\n    \}$",
+    r"^    if \(!ExAcquireRundownProtection\(")
+
+
+def cpu_gate(body, request):
     """RUN_CPU: READ software only, KEEP software (with the old word for one release), every mailbox operation
-    HardwareAccess alone."""
-    if not re.search(r"write\s*=\s*op\s*!=\s*BC250_CPU_OP_READ\s*;", body) or \
-       not re.search(r"keep\s*=\s*op\s*==\s*BC250_CPU_OP_KEEP\s*;", body):
+    HardwareAccess alone. The rule is CpuRequestAdmitted, and the request must ask it for each command."""
+    if request is None or len(re.findall(r"\bEscapeFlags\b", request)) != 1:
+        return None
+    found = [[m.start() for m in re.finditer(step, request, re.M)] for step in CPU_REQUEST_ORDER]
+    if any(len(places) != 1 for places in found) or found != sorted(found):
         return None
     if not re.search(r"expectedRead\.NoAdapterSynchronization\s*=\s*1\s*;", body) or \
        not re.search(r"expectedWrite\.HardwareAccess\s*=\s*1\s*;", body):
         return None
-    if not re.search(r"\(!write\s*&&\s*EscapeFlags\s*!=\s*expectedRead\.Value\)\s*\|\|\s*"
-                     r"\(write\s*&&\s*!keep\s*&&\s*EscapeFlags\s*!=\s*expectedWrite\.Value\)\s*\|\|\s*"
-                     r"\(keep\s*&&\s*EscapeFlags\s*!=\s*expectedRead\.Value\s*&&\s*"
-                     r"EscapeFlags\s*!=\s*expectedWrite\.Value\)\)\s*return\s*;", body):
+    if not re.search(r"if \(In->Op == BC250_CPU_OP_READ\) return EscapeFlags == expectedRead\.Value \? TRUE : FALSE;\s*"
+                     r"if \(In->Op == BC250_CPU_OP_KEEP\)\s*"
+                     r"return \(EscapeFlags == expectedRead\.Value \|\| EscapeFlags == expectedWrite\.Value\) "
+                     r"\? TRUE : FALSE;\s*"
+                     r"return EscapeFlags == expectedWrite\.Value \? TRUE : FALSE;\s*$", body):
         return None
     if len(re.findall(r"\bEscapeFlags\b", body)) != 4:
         return None
@@ -407,7 +419,8 @@ def driver_flag_contract(start_health_source, cpu_source, hwmon_source, dpm_sour
                                    lambda body: one_flag_word_gate(body, ("READ",))),
         "BC250_ESCAPE_RUN_DPM_CURVE": (dpm_source, "DpmCurveRequest",
                                        lambda body: one_flag_word_gate(body, curve_ops)),
-        "BC250_ESCAPE_RUN_CPU": (cpu_source, "CpuRequest", cpu_gate),
+        "BC250_ESCAPE_RUN_CPU": (cpu_source, "CpuRequestAdmitted",
+                                 lambda body: cpu_gate(body, function_body(cpu_source, "CpuRequest"))),
         "BC250_ESCAPE_RUN_FAN": (fan_source, "FanRequest", lambda body: one_flag_word_gate(body, FAN_OPS)),
     }
     contract = {}
@@ -552,6 +565,8 @@ class FlagContractTest(unittest.TestCase):
     def test_negative_controls(self):
         health, cpu, hwmon, dpm = self.sources()
         display, cli = read(DISPLAY), read(CLI)
+        asks = "    if (!CpuRequestAdmitted(&in, EscapeFlags)) return;\n"
+        done = "    ExReleaseRundownProtection(&Device->StartHealth.Readers);\n}\n"
         gate_mutations = [
             # CONFIRM back to HardwareAccess only, as it was up to 0.7.212: a logon task would again suspend the
             # GPU scheduler every 5.5 s for two minutes.
@@ -565,11 +580,20 @@ class FlagContractTest(unittest.TestCase):
             (health.replace("EscapeFlags!=expectedFlags.Value &&",
                             "!(EscapeFlags&expectedFlags.Value) &&", 1), cpu, hwmon, dpm),
             # KEEP back to HardwareAccess only: seven flushed registry writes with the scheduler suspended.
-            (health, cpu.replace("(write && !keep && EscapeFlags != expectedWrite.Value) ||",
-                                 "(write && EscapeFlags != expectedWrite.Value) ||", 1), hwmon, dpm),
+            (health, cpu.replace("(EscapeFlags == expectedRead.Value || EscapeFlags == expectedWrite.Value)",
+                                 "(EscapeFlags == expectedWrite.Value)", 1), hwmon, dpm),
             # A mailbox operation admitted without HardwareAccess.
-            (health, cpu.replace("const BOOLEAN keep = op == BC250_CPU_OP_KEEP;",
-                                 "const BOOLEAN keep = op != BC250_CPU_OP_READ;", 1), hwmon, dpm),
+            (health, cpu.replace("if (In->Op == BC250_CPU_OP_KEEP)\n        return (",
+                                 "if (In->Op >= BC250_CPU_OP_KEEP)\n        return (", 1), hwmon, dpm),
+            # The rule is there and the request does not ask it.
+            (health, cpu.replace(asks, "", 1), hwmon, dpm),
+            # The request asks it after the work.
+            (health, cpu.replace(asks, "", 1).replace(done, asks + done, 1), hwmon, dpm),
+            # An operation that writes counts as a read: no administrator and no lock.
+            (health, cpu.replace("write = in.Op != BC250_CPU_OP_READ ?", "write = in.Op == BC250_CPU_OP_SET ?", 1),
+             hwmon, dpm),
+            # The administrator is not asked for.
+            (health, cpu.replace("    if (write && !Admin) {", "    if (write && !Admin && in.Given) {", 1), hwmon, dpm),
             # The hardware monitor's snapshot admitted with HardwareAccess, which idles the GPU per sample.
             (health, cpu, hwmon.replace("expectedFlags.NoAdapterSynchronization = 1;",
                                         "expectedFlags.HardwareAccess = 1;", 1), dpm),

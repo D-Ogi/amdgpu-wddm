@@ -37,6 +37,12 @@ static KMUTEX g_GuardStageLock;         // PASSIVE_LEVEL: serializes g_History, 
 static KMUTEX g_GuardBudgetLock;
 static ULONG g_StartConfirmEpoch = 1;
 static HANDLE g_KeepRoot;
+// The kept log file of the open episode (the g_Keep* values below). A stop opens its episode while the connector
+// worker can still write into the file of the start. Lock order: g_KeepLock -> StateLock -> g_LogLock.
+static KMUTEX g_KeepLock;
+// PASSIVE_LEVEL serialization for registry StartRecord writes across co-resident adapters.
+// Lock order: g_StartRecordLock -> StateLock -> g_LogLock. GuardLog always runs outside this lock.
+static KMUTEX g_StartRecordLock;
 
 // ---- the log ring --------------------------------------------------------------------------------------------
 //
@@ -155,6 +161,8 @@ NTSTATUS GuardInit(_In_ PDRIVER_OBJECT DriverObject)
     KeInitializeSpinLock(&g_LogLock);
     KeInitializeMutex(&g_GuardStageLock, 0);
     KeInitializeMutex(&g_GuardBudgetLock, 0);
+    KeInitializeMutex(&g_KeepLock, 0);
+    KeInitializeMutex(&g_StartRecordLock, 0);
     g_History[0] = L'\0';
     InterlockedExchange(&g_LastStage, (LONG)StageNone);
     g_StartConfirmEpoch = 1;
@@ -177,10 +185,23 @@ void GuardCleanup(void)
     DriverStateClose();
 }
 
+// One more stage at the end of the history. A full history loses its oldest stages: the end of the trail is what
+// matters after a hang. Only whole numbers go, because a part of a number reads as another stage.
+static void StageHistoryAdd(BC250_STAGE Stage)
+{
+    WCHAR item[16];
+    SIZE_T used = wcslen(g_History), drop = 0;
+
+    if (!NT_SUCCESS(RtlStringCchPrintfW(item, RTL_NUMBER_OF(item), L"%u ", (ULONG)Stage))) return;
+    while (used - drop + wcslen(item) >= RTL_NUMBER_OF(g_History))
+        while (g_History[drop++] != L' ') {}
+    RtlMoveMemory(g_History, g_History + drop, (used - drop + 1) * sizeof(WCHAR));
+    (void)RtlStringCchCatW(g_History, RTL_NUMBER_OF(g_History), item);
+}
+
 void GuardStage(BC250_STAGE Stage)
 {
     HANDLE key;
-    WCHAR item[16];
     UNICODE_STRING name;
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || !DriverStateReady()) return;
@@ -190,14 +211,7 @@ void GuardStage(BC250_STAGE Stage)
         return;
     }
     InterlockedExchange(&g_LastStage, (LONG)Stage);
-
-    // Keep the tail if the history is full: the end of the trail is what matters after a hang.
-    if (NT_SUCCESS(RtlStringCchPrintfW(item, RTL_NUMBER_OF(item), L"%u ", (ULONG)Stage)) &&
-        !NT_SUCCESS(RtlStringCchCatW(g_History, RTL_NUMBER_OF(g_History), item)))
-    {
-        RtlMoveMemory(g_History, g_History + 64, sizeof(g_History) - 64 * sizeof(WCHAR));
-        RtlStringCchCatW(g_History, RTL_NUMBER_OF(g_History), item);
-    }
+    StageHistoryAdd(Stage);
 
     if (NT_SUCCESS(OpenParameters(&key))) {
         WriteDword(key, L"LastStage", (ULONG)Stage);
@@ -235,24 +249,51 @@ ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default)
     return 0;
 }
 
-// A REG_DWORD of the driver's Parameters key, read only. Absent is STATUS_OBJECT_NAME_NOT_FOUND, another type
-// STATUS_OBJECT_TYPE_MISMATCH; *Value is 0 then.
-static NTSTATUS ParameterDword(HANDLE Key, PCWSTR Name, _Out_ ULONG* Value)
+// A REG_DWORD of the driver's Parameters key, read only and only in DriverEntry. Absent is
+// STATUS_OBJECT_NAME_NOT_FOUND, another type STATUS_OBJECT_TYPE_MISMATCH; *Value is 0 then.
+static NTSTATUS ParameterDword(_In_ PDRIVER_OBJECT DriverObject, _In_z_ PCWSTR Name, _Out_ ULONG* Value)
 {
-    union { KEY_VALUE_PARTIAL_INFORMATION Info; UCHAR Bytes[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)]; } buffer;
-    PKEY_VALUE_PARTIAL_INFORMATION info = &buffer.Info;     // the union aligns the bytes as the structure
-    UNICODE_STRING name;
-    ULONG length = 0;
+    HANDLE key;
     NTSTATUS status;
 
     *Value = 0;
-    RtlInitUnicodeString(&name, Name);
-    status = ZwQueryValueKey(Key, &name, KeyValuePartialInformation, info, sizeof(buffer), &length);
+    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
     if (!NT_SUCCESS(status)) return status;
-    if (info->Type != REG_DWORD || info->DataLength != sizeof(ULONG)) return STATUS_OBJECT_TYPE_MISMATCH;
-    RtlCopyMemory(Value, info->Data, sizeof(ULONG));
-    return STATUS_SUCCESS;
+    status = ReadDword(key, Name, Value);
+    ZwClose(key);
+    return status;
 }
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+// The same for a value that a fresh service can have only in the child DefaultsV2. A value in Parameters, even zero,
+// takes precedence. Source names the key that gave the answer.
+static NTSTATUS ParameterOrDefaultDword(_In_ PDRIVER_OBJECT DriverObject, _In_z_ PCWSTR Name, _Out_ ULONG* Value,
+                                        _Out_ const char** Source)
+{
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attributes;
+    HANDLE key, defaults;
+    NTSTATUS status;
+
+    *Value = 0;
+    *Source = "Parameters";
+    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
+    if (!NT_SUCCESS(status)) return status;
+    status = ReadDword(key, Name, Value);
+    if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
+        *Source = "DefaultsV2";
+        RtlInitUnicodeString(&name, L"DefaultsV2");
+        InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
+        status = ZwOpenKey(&defaults, KEY_QUERY_VALUE, &attributes);
+        if (NT_SUCCESS(status)) {
+            status = ReadDword(defaults, Name, Value);
+            ZwClose(defaults);
+        }
+    }
+    ZwClose(key);
+    return status;
+}
+#endif
 
 // The hardware pointer switch, both flavours: EnableHardwarePointer (REG_DWORD under Parameters, read only in
 // DriverEntry), the BC250_CURSOR_SETTING_* bits of dcn_cursor_shape.h. Absent, unreadable or of another type is 1,
@@ -263,15 +304,9 @@ static ULONG g_HardwarePointer = 1;
 
 void GuardReadHardwarePointer(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"EnableHardwarePointer", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(status)) {
-        status = ParameterDword(key, L"EnableHardwarePointer", &value);
-        ZwClose(key);
-    }
     g_HardwarePointer = NT_SUCCESS(status) ? value : 1;
     GuardLog("cursor: setting EnableHardwarePointer %lu (Parameters, read only, 0x%08X)", g_HardwarePointer, status);
 }
@@ -294,30 +329,15 @@ static int g_DesktopKillSwitch;
 
 void GuardReadDesktopKillSwitch(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
     int read;
-
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(status)) {
-        status = ParameterDword(key, L"DwmForceCpu", &value);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
-            UNICODE_STRING name;
-            OBJECT_ATTRIBUTES attributes;
-            HANDLE defaults;
-
-            RtlInitUnicodeString(&name, L"DefaultsV2");
-            InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
-            if (NT_SUCCESS(ZwOpenKey(&defaults, KEY_QUERY_VALUE, &attributes))) {
-                status = ParameterDword(defaults, L"DwmForceCpu", &value);
-                ZwClose(defaults);
-            }
-        }
+    const char* source;
+    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"DwmForceCpu", &value, &source);
+#else
+    NTSTATUS status = ParameterDword(DriverObject, L"DwmForceCpu", &value);
 #endif
-        ZwClose(key);
-    }
+
     if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
     else if (status == STATUS_OBJECT_NAME_NOT_FOUND) read = BC250_KILL_SWITCH_READ_ABSENT;
     else if (status == STATUS_OBJECT_TYPE_MISMATCH) read = BC250_KILL_SWITCH_READ_OTHER_TYPE;
@@ -345,16 +365,10 @@ static int g_DesktopDxvk = 1;
 
 void GuardReadDesktopDxvk(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
     int read;
+    NTSTATUS status = ParameterDword(DriverObject, L"DwmUseDxvk", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(status)) {
-        status = ParameterDword(key, L"DwmUseDxvk", &value);
-        ZwClose(key);
-    }
     if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
     else if (status == STATUS_OBJECT_NAME_NOT_FOUND) read = BC250_KILL_SWITCH_READ_ABSENT;
     else if (status == STATUS_OBJECT_TYPE_MISMATCH) read = BC250_KILL_SWITCH_READ_OTHER_TYPE;
@@ -386,15 +400,9 @@ static BOOLEAN g_LargePagesSmallCarveoutPresent;
 
 void GuardReadLargePagesSmallCarveout(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"LargePagesSmallCarveout", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(status)) {
-        status = ParameterDword(key, L"LargePagesSmallCarveout", &value);
-        ZwClose(key);
-    }
     g_LargePagesSmallCarveoutPresent = NT_SUCCESS(status) ? TRUE : FALSE;
     g_LargePagesSmallCarveout = (NT_SUCCESS(status) && value == 1) ? 1 : 0;
     GuardLog("wddm: setting LargePagesSmallCarveout %lu (Parameters, read only, value %lu, 0x%08X)",
@@ -423,19 +431,10 @@ static ULONG g_SystemSizes64K;
 
 void GuardReadSystemPages64K(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS openStatus, pagesStatus, sizesStatus;
-    ULONG pagesValue = 0, sizesValue = 0;
+    ULONG pagesValue, sizesValue;
+    NTSTATUS pagesStatus = ParameterDword(DriverObject, L"SystemPages64K", &pagesValue);
+    NTSTATUS sizesStatus = ParameterDword(DriverObject, L"SystemSizes64K", &sizesValue);
 
-    openStatus = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(openStatus)) {
-        pagesStatus = ParameterDword(key, L"SystemPages64K", &pagesValue);
-        sizesStatus = ParameterDword(key, L"SystemSizes64K", &sizesValue);
-        ZwClose(key);
-    } else {
-        pagesStatus = openStatus;
-        sizesStatus = openStatus;
-    }
     g_SystemPages64K = (NT_SUCCESS(pagesStatus) && pagesValue == 1) ? 1 : 0;
     g_SystemSizes64K = (g_SystemPages64K && NT_SUCCESS(sizesStatus) && sizesValue == 1) ? 1 : 0;
     GuardLog("wddm: setting SystemPages64K %lu (Parameters, read only, value %lu, 0x%08X)",
@@ -462,15 +461,9 @@ static ULONG g_DpmGovernorMode;
 
 void GuardReadDpmGovernorMode(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"DpmGovernorMode", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(status)) {
-        status = ParameterDword(key, L"DpmGovernorMode", &value);
-        ZwClose(key);
-    }
     g_DpmGovernorMode = (NT_SUCCESS(status) && value == 1) ? 1 : 0;
     GuardLog("dpm: setting DpmGovernorMode %lu (Parameters, read only, value %lu, 0x%08X)",
              g_DpmGovernorMode, value, status);
@@ -488,15 +481,9 @@ static ULONG g_LabPhoenixVcn;
 
 void GuardLabReadPhoenixVcn(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"EnableVcn", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(status)) {
-        status = ParameterDword(key, L"EnableVcn", &value);
-        ZwClose(key);
-    }
     g_LabPhoenixVcn = (NT_SUCCESS(status) && value == 1) ? 1 : 0;
     GuardLog("phx: setting EnableVcn %lu (Parameters, read only, value %lu, 0x%08X)",
              g_LabPhoenixVcn, value, status);
@@ -562,8 +549,8 @@ void GuardLabReadPagingRingStart(_In_ PDRIVER_OBJECT DriverObject)
     }
     g_LabSeedRead = LabQueryQword(key, L"PagingRingStartBytes", &g_LabSeed);
     nonce = LabQueryQword(key, L"PagingRingStartNonce", &g_LabNonce);
-    mode = ParameterDword(key, L"PagingBoundaryMode", &value);
     ZwClose(key);
+    mode = ParameterDword(DriverObject, L"PagingBoundaryMode", &value);
     if (mode == STATUS_OBJECT_NAME_NOT_FOUND)
         GuardLog("lab: paging boundary mode %lu: PagingBoundaryMode absent, the default (pad)", g_LabBoundaryMode);
     else {
@@ -592,17 +579,9 @@ static BOOLEAN g_LabGdiEngineOnly = FALSE;
 
 void GuardLabReadGdiHwAccel(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabGdiHwAccel", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (!NT_SUCCESS(status)) {
-        GuardLog("lab: GDI selector: Parameters key not opened for reading (0x%08X), not used", status);
-        return;
-    }
-    status = ParameterDword(key, L"LabGdiHwAccel", &value);
-    ZwClose(key);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
         GuardLog("lab: GDI selector absent, the gate is EnableGdiHwAccel (the default)");
         return;
@@ -624,17 +603,9 @@ static BOOLEAN g_LabScaledPlaneSet = FALSE;
 
 void GuardLabReadScaledPlane(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabScaledPlane", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (!NT_SUCCESS(status)) {
-        GuardLog("lab: scaled plane selector: Parameters key not opened for reading (0x%08X), default", status);
-        return;
-    }
-    status = ParameterDword(key, L"LabScaledPlane", &value);
-    ZwClose(key);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
         GuardLog("lab: scaled plane selector absent (release default)");
         return;
@@ -658,17 +629,9 @@ static volatile LONG g_LabPowerDownFault = 0;
 
 void GuardLabReadPowerDownFault(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabPowerDownFault", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (!NT_SUCCESS(status)) {
-        GuardLog("lab: power fault selector: Parameters key not opened for reading (0x%08X), no fault", status);
-        return;
-    }
-    status = ParameterDword(key, L"LabPowerDownFault", &value);
-    ZwClose(key);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) return;     // the default: no line, every start would log it
     g_LabPowerDownFault = (NT_SUCCESS(status) && value >= 1 && value <= 5) ? (LONG)value : 0;
     GuardLog("lab: power fault selector read (read only; value %lu, 0x%08X): %s", value, status,
@@ -694,17 +657,9 @@ static ULONG g_LabQueueReset = 0;
 
 void GuardLabReadQueueReset(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabQueueReset", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (!NT_SUCCESS(status)) {
-        GuardLog("lab: queue reset selector: Parameters key not opened for reading (0x%08X), 0", status);
-        return;
-    }
-    status = ParameterDword(key, L"LabQueueReset", &value);
-    ZwClose(key);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
         GuardLog("lab: queue reset selector absent, 0 (the default)");
         return;
@@ -728,10 +683,11 @@ void GuardLabReadQueueReset(_In_ PDRIVER_OBJECT DriverObject)
 static volatile LONG g_LabHangArmed[2] = { 0, 0 };
 static LONGLONG g_LabHangAt[2] = { 0, 0 };       // interrupt time, 100 ns units
 
-static void LabReadHang(HANDLE Key, ULONG Node, PCWSTR Name)
+static void LabReadHang(_In_ PDRIVER_OBJECT DriverObject, ULONG Node, PCWSTR Name)
 {
-    ULONG value = 0;
-    NTSTATUS status = ParameterDword(Key, Name, &value);
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, Name, &value);
+
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) return;     // the default: no line
     if (NT_SUCCESS(status) && value >= 5 && value <= 600) {
         g_LabHangAt[Node] = (LONGLONG)KeQueryInterruptTime() + (LONGLONG)value * 10000000LL;
@@ -743,17 +699,8 @@ static void LabReadHang(HANDLE Key, ULONG Node, PCWSTR Name)
 
 void GuardLabReadEngineHang(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (!NT_SUCCESS(status)) {
-        GuardLog("lab: hang selectors: Parameters key not opened for reading (0x%08X), no hang", status);
-        return;
-    }
-    LabReadHang(key, 0, L"LabGfxHang");
-    LabReadHang(key, 1, L"LabPagingHang");
-    ZwClose(key);
+    LabReadHang(DriverObject, 0, L"LabGfxHang");
+    LabReadHang(DriverObject, 1, L"LabPagingHang");
 }
 
 BOOLEAN GuardLabTakeEngineHang(ULONG Node)
@@ -774,17 +721,9 @@ static volatile LONG g_LabCpuFault = 0;
 
 void GuardLabReadCpuRevertFault(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabCpuRevertFault", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (!NT_SUCCESS(status)) {
-        GuardLog("lab: CPU revert fault selector: Parameters key not opened for reading (0x%08X), no fault", status);
-        return;
-    }
-    status = ParameterDword(key, L"LabCpuRevertFault", &value);
-    ZwClose(key);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) return;     // the default: no line, every start would log it
     g_LabCpuFault = NT_SUCCESS(status)
         ? (LONG)(value & (BC250_CPU_LAB_FAULT_STOP_REVERT | BC250_CPU_LAB_FAULT_LEFTOVER |
@@ -864,17 +803,9 @@ static BOOLEAN g_LabCpuVisibleOnDemand = TRUE;
 
 void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabCpuVisibleOnDemand", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (!NT_SUCCESS(status)) {
-        GuardLog("lab: cpu view on demand selector: Parameters key not opened for reading (0x%08X), on", status);
-        return;
-    }
-    status = ParameterDword(key, L"LabCpuVisibleOnDemand", &value);
-    ZwClose(key);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) return;     // the default: no line, every start would log it
     g_LabCpuVisibleOnDemand = !(NT_SUCCESS(status) && value == 0);
     GuardLog("lab: cpu view on demand selector read (read only; value %lu, 0x%08X): %s", value, status,
@@ -891,14 +822,9 @@ static ULONG g_LabAllocLogMiB;
 
 void GuardLabReadAllocLog(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    ULONG value = 0;
+    ULONG value;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabAllocLogMiB", &value);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (!NT_SUCCESS(status)) return;
-    status = ParameterDword(key, L"LabAllocLogMiB", &value);
-    ZwClose(key);
     if (status == STATUS_OBJECT_NAME_NOT_FOUND) return;     // the default: no line, every start would log it
     g_LabAllocLogMiB = NT_SUCCESS(status) && value >= 1 && value <= 4096 ? value : 0;
     GuardLog("lab: allocation log selector read (read only; value %lu, 0x%08X): %s %lu MiB", value, status,
@@ -915,31 +841,10 @@ ULONG GuardLabAllocLogMiB(void)
 // A DWORD of 1 enables a log of the accesses in each PnP entry. Any other result disables recording.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    const char* source = "Parameters";
-    ULONG value = 0;
+    const char* source;
+    ULONG value;
+    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"LabAccessRecord", &value, &source);
 
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(status)) {
-        status = ParameterDword(key, L"LabAccessRecord", &value);
-        // A fresh service can have only the DefaultsV2 child. A value in Parameters, even zero, takes precedence.
-        if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
-            UNICODE_STRING name;
-            OBJECT_ATTRIBUTES attributes;
-            HANDLE defaults;
-
-            source = "DefaultsV2";
-            RtlInitUnicodeString(&name, L"DefaultsV2");
-            InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
-            status = ZwOpenKey(&defaults, KEY_QUERY_VALUE, &attributes);
-            if (NT_SUCCESS(status)) {
-                status = ParameterDword(defaults, L"LabAccessRecord", &value);
-                ZwClose(defaults);
-            }
-        }
-        ZwClose(key);
-    }
     AccessRecordEnable(NT_SUCCESS(status) ? value : 0);
     if (status != STATUS_OBJECT_NAME_NOT_FOUND)
         GuardLog("lab: access record selector from %s (read only, value %lu, 0x%08X)", source, value, status);
@@ -955,31 +860,10 @@ static BOOLEAN g_LabPhoenixWddm = FALSE;
 
 void GuardLabReadPhoenixWddm(_In_ PDRIVER_OBJECT DriverObject)
 {
-    HANDLE key;
-    NTSTATUS status;
-    const char* source = "Parameters";
-    ULONG value = 0;
+    const char* source;
+    ULONG value;
+    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"LabPhoenixWddm", &value, &source);
 
-    g_LabPhoenixWddm = FALSE;
-    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
-    if (NT_SUCCESS(status)) {
-        status = ParameterDword(key, L"LabPhoenixWddm", &value);
-        if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
-            UNICODE_STRING name;
-            OBJECT_ATTRIBUTES attributes;
-            HANDLE defaults;
-
-            source = "DefaultsV2";
-            RtlInitUnicodeString(&name, L"DefaultsV2");
-            InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
-            status = ZwOpenKey(&defaults, KEY_QUERY_VALUE, &attributes);
-            if (NT_SUCCESS(status)) {
-                status = ParameterDword(defaults, L"LabPhoenixWddm", &value);
-                ZwClose(defaults);
-            }
-        }
-        ZwClose(key);
-    }
     g_LabPhoenixWddm = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
     if (status != STATUS_OBJECT_NAME_NOT_FOUND)
         GuardLog("lab: phoenix wddm selector from %s (read only, value %lu, 0x%08X): %s",
@@ -1432,15 +1316,18 @@ static void KeepStatus(NTSTATUS Status)
 }
 
 // A new episode: one device start, or one device stop. The next GuardLogKeep opens a file of its own for it; every
-// keep after that appends to the same file. PASSIVE_LEVEL, and it touches nothing but these statics, so it is safe
-// to call on a path that then never keeps anything (KeepLog closed, which is the release default).
+// keep after that appends to the same file. It waits for a keep that is running, and it opens no file itself, so a path
+// that then never keeps anything can call it (KeepLog closed, which is the release default).
 void GuardLogKeepEpisode(_In_z_ PCWSTR Label)
 {
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    KeWaitForSingleObject(&g_KeepLock, Executive, KernelMode, FALSE, NULL);
     g_KeepPath[0] = 0;
     g_KeepBytes = 0;
     g_KeepFrom = 0;
     g_KeepAppends = 0;
     g_KeepLabel = Label;
+    KeReleaseMutex(&g_KeepLock, FALSE);
 }
 
 // Keep at most BC250_KEEP_FILES of our ring files, the newest ones (driver/kmd/guard_keep_prune.h). Two passes over
@@ -1513,26 +1400,20 @@ static void KeepPrune(HANDLE Directory)
     ExFreePoolWithTag(table, BC250_TAG);
 }
 
-static void KeepRing(void)
+// The file of the episode, new or continued. Caller holds g_KeepLock.
+static NTSTATUS KeepOpenEpisode(_Out_ HANDLE* File)
 {
-    IO_STATUS_BLOCK io;
     HANDLE directory = NULL;
-    HANDLE file = NULL;
-    LARGE_INTEGER now, offset;
+    LARGE_INTEGER now;
     TIME_FIELDS t;
-    BC250_LOG_LINE* page = NULL;
-    char* text = NULL;
-    char* cursor;
-    size_t left;
-    ULONG from, next = 0, returned, total, lost, above, i, rounds;
-    BOOLEAN created = FALSE;
+    const BOOLEAN created = g_KeepPath[0] == 0;
     NTSTATUS status;
 
+    *File = NULL;
     // The directory first. The handle stays open while a new file is made, because the prune enumerates through it.
     status = KeepOpenDirectory(&directory);
-    if (!NT_SUCCESS(status)) { KeepStatus(status); return; }
-
-    if (g_KeepPath[0] == 0)
+    if (!NT_SUCCESS(status)) return status;
+    if (created)
     {
         KeQuerySystemTime(&now);
         RtlTimeToTimeFields(&now, &t);
@@ -1540,86 +1421,114 @@ static void KeepRing(void)
                                      L"ring-%04d%02d%02d-%02d%02d%02d-%03d-%ws.log",
                                      t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second, t.Milliseconds,
                                      g_KeepLabel);
-        if (!NT_SUCCESS(status))
-        {
-            g_KeepPath[0] = 0;
-            ZwClose(directory);
-            KeepStatus(status);
-            return;
-        }
         // Before the new file, so that the file this episode is about to write is never a candidate for the prune.
-        KeepPrune(directory);
-        created = TRUE;
+        if (NT_SUCCESS(status)) KeepPrune(directory);
     }
-    status = KeepOpenFile(directory, g_KeepPath, created ? FILE_OVERWRITE_IF : FILE_OPEN, &file);
+    if (NT_SUCCESS(status))
+        status = KeepOpenFile(directory, g_KeepPath, created ? FILE_OVERWRITE_IF : FILE_OPEN, File);
     ZwClose(directory);
     if (!NT_SUCCESS(status))
     {
         // The file of this episode is gone (deleted by hand, another volume): the next keep starts a new one rather
         // than failing for the rest of the episode.
         g_KeepPath[0] = 0;
-        KeepStatus(status);
-        return;
+        return status;
     }
     if (created) { g_KeepBytes = 0; g_KeepFrom = 0; }
-    from = g_KeepFrom;
-    g_KeepAppends++;
+    return STATUS_SUCCESS;
+}
 
-    page = (BC250_LOG_LINE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, BC250_LOG_MAX_LINES * sizeof(BC250_LOG_LINE), BC250_TAG);
-    text = (char*)ExAllocatePool2(POOL_FLAG_PAGED, BC250_LOG_MAX_LINES * BC250_LOG_KEEP_LINE, BC250_TAG);
-    if (page != NULL && text != NULL)
-    {
-        GuardLogStats(&total, &lost, &above);
-        cursor = text;
-        left = BC250_LOG_MAX_LINES * BC250_LOG_KEEP_LINE;
-        if (created)
-            RtlStringCchPrintfExA(cursor, left, &cursor, &left, 0,
-                                  "bc250kmd 0x%08X log snapshot, %ws: %lu lines, %lu lost to the wrap, %lu dropped "
-                                  "above DISPATCH_LEVEL\r\n", BC250_KMD_VERSION, g_KeepLabel, total, lost, above);
-        else
-            RtlStringCchPrintfExA(cursor, left, &cursor, &left, 0,
-                                  "-- keep %lu from sequence %lu: %lu lines, %lu lost to the wrap, %lu dropped "
-                                  "above DISPATCH_LEVEL\r\n", g_KeepAppends, from, total, lost, above);
-        offset.QuadPart = g_KeepBytes;
-        status = ZwWriteFile(file, NULL, NULL, NULL, &io, text, (ULONG)(cursor - text), &offset, NULL);
-        if (NT_SUCCESS(status)) g_KeepBytes += (LONGLONG)io.Information;
+// Caller holds g_KeepLock.
+static NTSTATUS KeepAppend(_In_ HANDLE File, _In_reads_bytes_(Bytes) char* Text, ULONG Bytes)
+{
+    IO_STATUS_BLOCK io;
+    LARGE_INTEGER offset;
+    NTSTATUS status;
 
-        // A page of the ring at a time, the way the escape reads it. The round count is a bound, not a need: the
-        // ring holds RING_LINES and nothing logs during a stop, but a loop over a live structure gets a limit.
-        for (rounds = 0; NT_SUCCESS(status) && rounds < BC250_LOG_RING_LINES / BC250_LOG_MAX_LINES + 2; rounds++)
-        {
-            returned = GuardLogRead(from, page, BC250_LOG_MAX_LINES, &next);
-            if (returned == 0) break;
-            cursor = text;
-            left = BC250_LOG_MAX_LINES * BC250_LOG_KEEP_LINE;
-            for (i = 0; i < returned; i++)
-            {
-                page[i].Text[BC250_LOG_TEXT - 1] = 0;
-                RtlStringCchPrintfExA(cursor, left, &cursor, &left, 0, "%6lu %6lu.%03lu %s\r\n", page[i].Sequence,
-                                      page[i].Milliseconds / 1000, page[i].Milliseconds % 1000, page[i].Text);
-            }
-            // The one write whose failure matters: a full volume leaves a file that exists and is short, which
-            // is the most misleading thing this function could produce.
-            offset.QuadPart = g_KeepBytes;
-            status = ZwWriteFile(file, NULL, NULL, NULL, &io, text, (ULONG)(cursor - text), &offset, NULL);
-            if (!NT_SUCCESS(status)) break;
-            g_KeepBytes += (LONGLONG)io.Information;
-            g_KeepFrom = next;
-            if (next <= from) break;
-            from = next;
-        }
-        // KeepStatus is the only voice this function has, so a file that is short or not on the disk must not
-        // be reported as kept.
-        if (NT_SUCCESS(status)) status = ZwFlushBuffersFile(file, &io);
-    }
+    offset.QuadPart = g_KeepBytes;
+    status = ZwWriteFile(File, NULL, NULL, NULL, &io, Text, Bytes, &offset, NULL);
+    if (NT_SUCCESS(status)) g_KeepBytes += (LONGLONG)io.Information;
+    return status;
+}
+
+#define BC250_KEEP_TEXT_BYTES (BC250_LOG_MAX_LINES * BC250_LOG_KEEP_LINE)
+
+static NTSTATUS KeepHeader(_In_ HANDLE File, _Pre_writable_byte_size_(BC250_KEEP_TEXT_BYTES) char* Text)
+{
+    char* cursor = Text;
+    size_t left = BC250_KEEP_TEXT_BYTES;
+    ULONG total, lost, above;
+
+    GuardLogStats(&total, &lost, &above);
+    if (g_KeepBytes == 0)       // also after a first keep that could not write
+        RtlStringCchPrintfExA(cursor, left, &cursor, &left, 0,
+                              "bc250kmd 0x%08X log snapshot, %ws: %lu lines, %lu lost to the wrap, %lu dropped "
+                              "above DISPATCH_LEVEL\r\n", BC250_KMD_VERSION, g_KeepLabel, total, lost, above);
     else
+        RtlStringCchPrintfExA(cursor, left, &cursor, &left, 0,
+                              "-- keep %lu from sequence %lu: %lu lines, %lu lost to the wrap, %lu dropped "
+                              "above DISPATCH_LEVEL\r\n", g_KeepAppends, g_KeepFrom, total, lost, above);
+    return KeepAppend(File, Text, (ULONG)(cursor - Text));
+}
+
+// A page of the ring at a time, the way the escape reads it. The round count is a bound, not a need: the ring holds
+// RING_LINES and nothing logs during a stop, but a loop over a live structure gets a limit.
+static NTSTATUS KeepLines(_In_ HANDLE File, _Pre_writable_size_(BC250_LOG_MAX_LINES) BC250_LOG_LINE* Page,
+    _Pre_writable_byte_size_(BC250_KEEP_TEXT_BYTES) char* Text)
+{
+    ULONG rounds, from, next = 0, returned, i;
+    NTSTATUS status;
+
+    for (rounds = 0; rounds < BC250_LOG_RING_LINES / BC250_LOG_MAX_LINES + 2; rounds++)
     {
-        status = STATUS_INSUFFICIENT_RESOURCES;
+        char* cursor = Text;
+        size_t left = BC250_KEEP_TEXT_BYTES;
+
+        from = g_KeepFrom;
+        returned = GuardLogRead(from, Page, BC250_LOG_MAX_LINES, &next);
+        if (returned == 0) break;
+        for (i = 0; i < returned; i++)
+        {
+            Page[i].Text[BC250_LOG_TEXT - 1] = 0;
+            RtlStringCchPrintfExA(cursor, left, &cursor, &left, 0, "%6lu %6lu.%03lu %s\r\n", Page[i].Sequence,
+                                  Page[i].Milliseconds / 1000, Page[i].Milliseconds % 1000, Page[i].Text);
+        }
+        // The one write whose failure matters: a full volume leaves a file that exists and is short, which is the
+        // most misleading thing this function could produce.
+        status = KeepAppend(File, Text, (ULONG)(cursor - Text));
+        if (!NT_SUCCESS(status)) return status;
+        g_KeepFrom = next;
+        if (next <= from) break;
     }
-    if (text != NULL) ExFreePoolWithTag(text, BC250_TAG);
-    if (page != NULL) ExFreePoolWithTag(page, BC250_TAG);
-    ZwClose(file);
+    return STATUS_SUCCESS;
+}
+
+static void KeepRing(void)
+{
+    IO_STATUS_BLOCK io;
+    HANDLE file;
+    BC250_LOG_LINE* page;
+    char* text;
+    NTSTATUS status;
+
+    KeWaitForSingleObject(&g_KeepLock, Executive, KernelMode, FALSE, NULL);
+    status = KeepOpenEpisode(&file);
+    if (NT_SUCCESS(status))
+    {
+        g_KeepAppends++;
+        page = (BC250_LOG_LINE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, BC250_LOG_MAX_LINES * sizeof(BC250_LOG_LINE), BC250_TAG);
+        text = (char*)ExAllocatePool2(POOL_FLAG_PAGED, BC250_KEEP_TEXT_BYTES, BC250_TAG);
+        status = page != NULL && text != NULL ? KeepHeader(file, text) : STATUS_INSUFFICIENT_RESOURCES;
+        if (NT_SUCCESS(status)) status = KeepLines(file, page, text);
+        // KeepStatus is the only voice this function has, so a file that is short or not on the disk must not be
+        // reported as kept.
+        if (NT_SUCCESS(status)) status = ZwFlushBuffersFile(file, &io);
+        if (text != NULL) ExFreePoolWithTag(text, BC250_TAG);
+        if (page != NULL) ExFreePoolWithTag(page, BC250_TAG);
+        ZwClose(file);
+    }
     KeepStatus(status);
+    KeReleaseMutex(&g_KeepLock, FALSE);
 }
 
 void GuardLogKeep(void)
@@ -2027,27 +1936,6 @@ static BC250_START_RECORD_SLOT g_StartMirror[BC250_START_RECORD_SLOTS];
 static KSPIN_LOCK g_StartMirrorLock;    // zero-initialized BSS spinlock is free on Windows
 static ULONG g_StartMirrorNext;
 
-// PASSIVE_LEVEL serialization for registry StartRecord writes across co-resident adapters.
-// Lock order: g_StartRecordLock -> StateLock -> g_LogLock. GuardLog always runs outside this lock.
-static KMUTEX g_StartRecordLock;
-static volatile LONG g_StartRecordLockState;
-
-static void StartRecordLockAcquire(void)
-{
-    if (InterlockedCompareExchange(&g_StartRecordLockState, 1, 0) == 0) {
-        KeInitializeMutex(&g_StartRecordLock, 0);
-        InterlockedExchange(&g_StartRecordLockState, 2);
-    } else {
-        while (InterlockedCompareExchange(&g_StartRecordLockState, 2, 2) != 2) YieldProcessor();
-    }
-    (void)KeWaitForSingleObject(&g_StartRecordLock, Executive, KernelMode, FALSE, NULL);
-}
-
-static void StartRecordLockRelease(void)
-{
-    (void)KeReleaseMutex(&g_StartRecordLock, FALSE);
-}
-
 static BC250_START_RECORD_SLOT* StartMirrorFindOrClaimLocked(_In_ PVOID Pdo)
 {
     ULONG i;
@@ -2296,10 +2184,10 @@ static void StartRecordWrite(_In_ const BC250_DEVICE* Device, _In_z_ PCWSTR Resu
         GuardLog("start record %ws: not written, IRQL or no Parameters path", Result);
         return;
     }
-    StartRecordLockAcquire();
+    KeWaitForSingleObject(&g_StartRecordLock, Executive, KernelMode, FALSE, NULL);
     status = OpenParameters(&parameters);
     if (!NT_SUCCESS(status)) {
-        StartRecordLockRelease();
+        KeReleaseMutex(&g_StartRecordLock, FALSE);
         GuardLog("start record %ws: not written, Parameters open 0x%08X", Result, status);
         return;
     }
@@ -2311,7 +2199,7 @@ static void StartRecordWrite(_In_ const BC250_DEVICE* Device, _In_z_ PCWSTR Resu
     status = ZwCreateKey(&key, KEY_READ | KEY_WRITE, &attributes, 0, NULL, REG_OPTION_NON_VOLATILE, NULL);
     ZwClose(parameters);
     if (!NT_SUCCESS(status)) {
-        StartRecordLockRelease();
+        KeReleaseMutex(&g_StartRecordLock, FALSE);
         GuardLog("start record %ws: not written, subkey create 0x%08X", Result, status);
         return;
     }
@@ -2346,7 +2234,7 @@ static void StartRecordWrite(_In_ const BC250_DEVICE* Device, _In_z_ PCWSTR Resu
     if (NT_SUCCESS(status)) status = WriteStringOrClear(key, L"Result", Result);
     if (NT_SUCCESS(status)) status = ZwFlushKey(key);   // on the disk before the start returns Code 43 to dxgkrnl
     ZwClose(key);
-    StartRecordLockRelease();
+    KeReleaseMutex(&g_StartRecordLock, FALSE);
     GuardLog("start record %ws %ws %ws 0x%08X, %u lines, write 0x%08X", Result, step, sub, Reason, lines, status);
     if (!NT_SUCCESS(logStatus)) GuardLog("start record %ws: log lines not kept, 0x%08X", Result, logStatus);
 }

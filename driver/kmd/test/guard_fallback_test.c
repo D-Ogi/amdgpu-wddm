@@ -21,6 +21,7 @@
 #include "bc250_dpm.h"
 #include "bc250kmd_escape.h"
 #include "dpm_curve_mark.h"
+#include "start_mark.h"
 
 typedef LONG NTSTATUS;
 typedef ULONG KIRQL;
@@ -50,7 +51,8 @@ typedef struct {
     struct bc250_dpm_governor Gov;
     struct bc250_dpm_session Session;
     struct { ULONG Flags; } Snap;
-    BOOLEAN Pending, Confirmed, CurvePending, CurveConfirmed, WideUv, SsOn, GaveUp;
+    BC250_START_MARK Mark, CurveMark;
+    BOOLEAN WideUv, SsOn, GaveUp;
     ULONG ErrorsInRow;
     volatile LONG PowerCapActiveW;
     int Ss, TickLock;
@@ -60,7 +62,8 @@ typedef struct {
     struct bc250_cu_mode_hw Hw;
     struct bc250_cu_decision Decision;
     struct bc250_cu_info Info;
-    BOOLEAN Installed, Pending, Confirmed, Valid;
+    BC250_START_MARK Mark;
+    BOOLEAN Installed, Valid;
     ULONG Applied, Reason;
     KSPIN_LOCK SnapLock;
 } BC250_CU_MODE_STATE;
@@ -222,8 +225,7 @@ static void Running(BC250_DEVICE *device, int run)
         device->CuMode.Decision.mode = BC250_CU_MODE_FULL;
         device->CuMode.Decision.encoded = cu;
         device->CuMode.Installed = TRUE;
-        device->CuMode.Confirmed = run == CU_CONFIRMED;
-        device->CuMode.Pending = run == CU_UNCONFIRMED;
+        device->CuMode.Mark = run == CU_CONFIRMED ? BC250_START_MARK_CONFIRMED : BC250_START_MARK_PENDING;
         device->CuMode.Hw.ran = 1;                      /* the hook ran, and 40 did not hold */
         device->CuMode.Hw.have_stock = 1;
         device->CuMode.Hw.applied = BC250_CU_MODE_STOCK;
@@ -234,8 +236,7 @@ static void Running(BC250_DEVICE *device, int run)
     }
     device->Dpm.Decision.mode = BC250_DPM_MODE_DPM;
     device->Dpm.Decision.encoded = dpm;
-    device->Dpm.Pending = run == DPM_UNCONFIRMED;
-    device->Dpm.Confirmed = run != DPM_UNCONFIRMED;
+    device->Dpm.Mark = run == DPM_UNCONFIRMED ? BC250_START_MARK_PENDING : BC250_START_MARK_CONFIRMED;
     device->Dpm.Gov.level = BC250_DPM_FLOOR_LEVEL + (run == DPM_CONFIRMED_AT_FLOOR ? 0 : 1);
     device->Dpm.Session.marked = run != DPM_CONFIRMED_AT_FLOOR;
     bc250_dpm_curve_init(&device->Dpm.Curve, NULL);

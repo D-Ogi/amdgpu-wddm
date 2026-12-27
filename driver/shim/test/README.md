@@ -88,6 +88,12 @@ too small for the operation answers `BC250_SDMA_PAGING_INSUFFICIENT` - nothing w
 count the operation needs reported back - the shape `DxgkDdiBuildPagingBuffer` needs for
 `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`. What pushes the built packets onto the live SDMA0 ring
 (`GfxSubmitPaging()`, DISPATCH_LEVEL, `driver/kmd/gfx.c`) is kernel-mode code with no host harness.
+
+`case_every_builder()` checks each builder of the file at its limits: the last good value and the first
+bad one of each argument, and each overlap of two ranges. It also counts the dwords of each transaction
+from the packets of the header. The builder must fit in the room that it asks for, and it must write
+nothing when the room is one dword too small.
+
 Links against `bc250_sdma_paging.c`, `bc250_sdma_copy.c`, `bc250_sdma.c`, `bc250_ring.c` and
 `bc250_nbio.c` - the same files `driver/kmd/build.ps1` compiles into the miniport for this - with its
 own plain shim backend, the same reason `sdma_faults.c` and `sdma_copy_packets.c` bring their own.

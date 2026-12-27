@@ -16,9 +16,16 @@ function ExtractBlock([string]$src,[string]$start,[string]$end,[string]$label){
     return $src.Substring($a,$b-$a)
 }
 
-$inc = (ExtractBlock $text 'static BOOLEAN WddmHasPendingReportLocked(' 'static void WddmRecordCompletionLocked(' 'WddmHasPendingReportLocked') + "`r`n" +
+$retry = [regex]::Matches($text, '(?m)^#define BC250_WDDM_REPORT_RETRY_MAX [^\r\n]+')
+if ($retry.Count -ne 1) { throw "BC250_WDDM_REPORT_RETRY_MAX: $($retry.Count) definitions in wddm.c, 1 expected" }
+$inc = $retry[0].Value + "`r`n" +
+       (ExtractBlock $text 'static BOOLEAN WddmReport(' '// The pairing counters, under Lock.' 'WddmReport') + "`r`n" +
+       (ExtractBlock $text 'static void WddmPairingReport(' '// The one place that calls DxgkCbNotifyDpc' 'WddmPairingReport') + "`r`n" +
+       (ExtractBlock $text 'static void WddmNotifyDpcNow(' '// Caller holds Lock. TRUE when any node has a pending' 'WddmNotifyDpcNow') + "`r`n" +
+       (ExtractBlock $text 'static BOOLEAN WddmHasPendingReportLocked(' 'static void WddmRecordCompletionLocked(' 'WddmHasPendingReportLocked') + "`r`n" +
        (ExtractBlock $text 'void WddmGpuFencesFromDpc(' '#if defined(AMDGPU_WDDM_LAB_FLAVOUR)' 'WddmGpuFencesFromDpc') + "`r`n" +
        (ExtractBlock $text 'static BOOLEAN WddmPublishReports(' 'static void WddmReportDpcRoutine(' 'WddmPublishReports') + "`r`n" +
+       (ExtractBlock $text 'static void WddmReportDpcRoutine(' '// Sample one stable programming generation' 'WddmReportDpcRoutine') + "`r`n" +
        (ExtractBlock $text 'void WddmDpc(' '// ---- the memory segment' 'WddmDpc')
 
 [IO.File]::WriteAllText("$Out\dpc_report_coalesce_actual.inc",$inc)

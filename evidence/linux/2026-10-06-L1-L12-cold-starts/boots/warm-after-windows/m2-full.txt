@@ -65,7 +65,7 @@
 0000:03:00.0
 == nvme
 nvme0
-03:00.0 Non-Volatile memory controller [0108]: Sandisk Corp WD Blue SN570 NVMe SSD 2TB [15b7:5025] (rev 01)
+03:00.0 Non-Volatile memory controller [0108]: [NVMe drive model and capacity redacted] [15b7:5025] (rev 01)
 == current_link_speed
 5.0 GT/s PCIe
 == current_link_width

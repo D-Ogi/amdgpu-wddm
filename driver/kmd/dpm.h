@@ -10,6 +10,7 @@
 // BC250_DPM_IDLE_LOG_MAX_MS and Bc250DpmTelemetryDue live there, so the host test can drive the whole rule.
 #include "dpm_log_cadence.h"
 #include "dpm_sustain_log.h"        // BD-336: the sustained raise's word and lines
+#include "start_mark.h"
 
 #define BC250_DPM_TICK_MS 25u               // the governor's period; the timer resolution may stretch it
 #define BC250_DPM_VERIFY_MS 1000u           // SMU readback of clock and VID
@@ -83,7 +84,7 @@ typedef struct _BC250_DPM_STATE {
     KEVENT StopEvent;
     PKTHREAD Thread;
     BOOLEAN Created;                        // the thread exists
-    BOOLEAN Pending, Confirmed;             // the guard's marks of this start
+    BC250_START_MARK Mark;                  // of this start's request
     volatile LONG Paused;                   // a power transition: no SMU traffic
     // BD-275: a system power transition has started and the system is not back in S0. The governor holds the floor,
     // so nothing marks the session. DpmSystemPower sets it at \Callback\PowerState and DpmPause for a system action;
@@ -127,7 +128,7 @@ typedef struct _BC250_DPM_STATE {
     // until a KEEP: a killed tool, a hung tool and a bugcheck all end at the stored curve.
     struct bc250_dpm_curve_state Curve;     // under SnapLock
     ULONG CurveTrialMs;                     // DpmCurveTrialMs of this start, the window a SET gets by default
-    BOOLEAN CurvePending, CurveConfirmed;    // the guard's marks of this start's stored curve
+    BC250_START_MARK CurveMark;             // of this start's stored curve
     BOOLEAN WideUv;                         // DpmWideUv 1: opt-in wide GPU undervolt (700..1000 mV) active this start
     volatile LONG PowerCapActiveW;          // configured software power ceiling in W (interlocked for BoardProviderCaps)
     // The joint power arm (0.7.216.7, C62): enabled in governing starts unless DpmJointGovernor is 0, and the policy's
