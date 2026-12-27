@@ -337,7 +337,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250Escape",
-       "source": "driver/kmd/display.c:704",
+       "source": "driver/kmd/display.c:688",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -764,7 +764,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250SystemDisplayEnable",
-       "source": "driver/kmd/display.c:2706",
+       "source": "driver/kmd/display.c:2690",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -779,7 +779,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250SystemDisplayWrite",
-       "source": "driver/kmd/display.c:2769",
+       "source": "driver/kmd/display.c:2753",
        "done": true,
        "reason": "does work",
        "applicability": {
