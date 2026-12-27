@@ -2391,6 +2391,18 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
             const BOOLEAN emitPfpSync = needFlush || needCtxSwitch;
             const unsigned int jobFlags = (emitPfpSync ? BC250_GFX_JOB_PFP_SYNC : 0u) |
                                           (needCtxSwitch ? BC250_GFX_JOB_CTX_SWITCH : 0u);
+            struct bc250_gfx_job job;
+
+            job.ibs = shimIbs;
+            job.num_ibs = NumIbs;
+            job.vmid = Vmid;
+            job.fence_addr = address;
+            job.seq = seq;
+            job.fence_flags = AMDGPU_FENCE_FLAG_INT;
+            job.job_flags = jobFlags;
+            job.flush = needFlush ? 1 : 0;
+            job.root_phys = RootPhysical;
+            job.eng = BC250_INV_ENG_GFX_RING;
             if (Gfx->HotSubmitLog)
             {
                 GuardLog("gfx: job frame %sC0012800 %08X 00000000  C0009000 00000000  IB*%lu  C0009000 10000000  fence  C0008B00 00000000",
@@ -2403,21 +2415,10 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
                              Identity->ProcessId, Identity->ContextFlags);
             }
             else InterlockedExchangeAdd(&Gfx->HotSubmitLinesSkipped, (Identity != NULL) ? 2 : 1);
+            result = bc250_gfx_ring_job(ring, &job, DirectDoorbell ? &wptr : NULL);
+            if (result == 0 && DirectDoorbell) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
             if (needFlush)
             {
-                if (DirectDoorbell)
-                {
-                    result = bc250_gfx_prepare_job_vm_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                               AMDGPU_FENCE_FLAG_INT, RootPhysical,
-                                                               BC250_INV_ENG_GFX_RING, jobFlags, &wptr);
-                    if (result == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
-                }
-                else
-                {
-                    result = bc250_gfx_submit_job_vm_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                              AMDGPU_FENCE_FLAG_INT, RootPhysical,
-                                                              BC250_INV_ENG_GFX_RING, jobFlags);
-                }
                 if (result == 0 && (DirectDoorbell || NT_SUCCESS(Gfx->Sequence.Fault)))
                 {
                     const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
@@ -2435,17 +2436,6 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
             }
             else
             {
-                if (DirectDoorbell)
-                {
-                    result = bc250_gfx_prepare_job_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                            AMDGPU_FENCE_FLAG_INT, jobFlags, &wptr);
-                    if (result == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
-                }
-                else
-                {
-                    result = bc250_gfx_submit_job_multi_ex(ring, shimIbs, NumIbs, Vmid, address, seq,
-                                                           AMDGPU_FENCE_FLAG_INT, jobFlags);
-                }
                 if (result == 0 && (DirectDoorbell || NT_SUCCESS(Gfx->Sequence.Fault)))
                 {
                     Bc250RingCtxRecord(&Gfx->GfxFlushState, submitCtx, Vmid, RootPhysical, claimGen);
@@ -2460,6 +2450,20 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
         }
         else
         {
+            // The MMIO rollback of 0.7.216.24: the root reached the register above, so the frame carries the whole
+            // context control and the PFP sync that belongs to a flush, and nothing is elided.
+            struct bc250_gfx_job job;
+
+            job.ibs = shimIbs;
+            job.num_ibs = NumIbs;
+            job.vmid = Vmid;
+            job.fence_addr = address;
+            job.seq = seq;
+            job.fence_flags = AMDGPU_FENCE_FLAG_INT;
+            job.job_flags = BC250_GFX_JOB_FLAGS_ALL;
+            job.flush = 0;
+            job.root_phys = 0;
+            job.eng = 0;
             if (Gfx->HotSubmitLog)
             {
                 GuardLog("gfx: job frame C0004200 00000000  C0012800 81018003 00000000  C0009000 00000000  IB*%lu  C0009000 10000000  fence  C0008B00 00000000",
@@ -2470,7 +2474,7 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
                              Identity->ProcessId, Identity->ContextFlags);
             }
             else InterlockedExchangeAdd(&Gfx->HotSubmitLinesSkipped, (Identity != NULL) ? 2 : 1);
-            result = bc250_gfx_submit_job_multi(ring, shimIbs, NumIbs, Vmid, address, seq, AMDGPU_FENCE_FLAG_INT);
+            result = bc250_gfx_ring_job(ring, &job, NULL);
             Bc250RingCtxClear(&Gfx->GfxFlushState);
         }
     }
@@ -2816,19 +2820,20 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
         const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->ComputeFlushState, Gfx->RingVmFlushElideGate,
                                                      decision.Claim ? TRUE : FALSE, pagingBefore,
                                                      vmid, RootPhysical, claimGen, pteGenBefore);
-        if (DirectDoorbell)
-        {
-            result = bc250_gfx_prepare_job_compute_multi(ring, shimIbs, NumIbs, vmid, address, seq,
-                                                         AMDGPU_FENCE_FLAG_INT, needFlush ? 1 : 0, RootPhysical,
-                                                         BC250_INV_ENG_COMPUTE_RING, &wptr);
-            if (result == 0) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
-        }
-        else
-        {
-            result = bc250_gfx_submit_job_compute_multi(ring, shimIbs, NumIbs, vmid, address, seq,
-                                                        AMDGPU_FENCE_FLAG_INT, needFlush ? 1 : 0, RootPhysical,
-                                                        BC250_INV_ENG_COMPUTE_RING);
-        }
+        struct bc250_gfx_job job;
+
+        job.ibs = shimIbs;
+        job.num_ibs = NumIbs;
+        job.vmid = vmid;
+        job.fence_addr = address;
+        job.seq = seq;
+        job.fence_flags = AMDGPU_FENCE_FLAG_INT;
+        job.job_flags = 0u;             // a compute ring has no CONTEXT_CONTROL and no PFP sync
+        job.flush = needFlush ? 1 : 0;
+        job.root_phys = RootPhysical;
+        job.eng = BC250_INV_ENG_COMPUTE_RING;
+        result = bc250_gfx_compute_ring_job(ring, &job, DirectDoorbell ? &wptr : NULL);
+        if (result == 0 && DirectDoorbell) { KeMemoryBarrier(); GpuMemDoorbellWrite(Device, ring->doorbell_index, wptr); }
         if (result != 0 || (!DirectDoorbell && !NT_SUCCESS(Gfx->Sequence.Fault)))
         {
             Bc250VmFlushClearVmid(&Gfx->ComputeFlushState, vmid);

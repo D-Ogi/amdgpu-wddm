@@ -251,7 +251,8 @@ struct bc250_gfx_ib {
 };
 
 /* Optional per-job GFX ring frame flags (Linux gfx_v10_0_ring_emit_cntxcntl /
- * gfx_v10_0_ring_emit_vm_flush). Legacy wrappers pass both flags for full backward compatibility. */
+ * gfx_v10_0_ring_emit_vm_flush). A caller that wants the frame of 0.7.216.24, dword for dword, asks
+ * for both. */
 #define BC250_GFX_JOB_PFP_SYNC    (1u << 0)
 #define BC250_GFX_JOB_CTX_SWITCH  (1u << 1)
 #define BC250_GFX_JOB_FLAGS_ALL   (BC250_GFX_JOB_PFP_SYNC | BC250_GFX_JOB_CTX_SWITCH)
@@ -260,19 +261,43 @@ struct bc250_gfx_ib {
 #define BC250_JOB_CONTEXT_CONTROL      0x81018003u
 #define BC250_JOB_CONTEXT_CONTROL_SAME 0x80000000u
 
-/* A real job, not the ring test, with 1..BC250_GFX_MAX_SUBMIT_IBS IBs. amdgpu_ib_schedule's order for a gfx job whose
- * ib_flags do not ask for a memory sync: optional PFP_SYNC_ME (when vm != NULL or
- * BC250_GFX_JOB_PFP_SYNC is set), CONTEXT_CONTROL (full reload on BC250_GFX_JOB_CTX_SWITCH,
+/* One job on a ring, as bc250_gfx_ring_job() and bc250_gfx_compute_ring_job() below take it.
+ *
+ *   ibs, num_ibs   1..BC250_GFX_MAX_SUBMIT_IBS indirect buffers, emitted in order.
+ *   vmid           the VMID the IB packets carry; 0 is refused on both rings.
+ *   fence_addr,
+ *   seq, fence_flags   the RELEASE_MEM fence behind the IBs; AMDGPU_FENCE_FLAG_INT asks for the
+ *                  end-of-pipe interrupt.
+ *   job_flags      the gfx ring frame (BC250_GFX_JOB_*). A compute ring has no PFP and no
+ *                  CONTEXT_CONTROL, so bc250_gfx_compute_ring_job() does not read this field.
+ *   flush          emit the VM flush in front of the frame. root_phys and eng are read only then.
+ */
+struct bc250_gfx_job {
+	const struct bc250_gfx_ib *ibs;
+	u32 num_ibs;
+	u32 vmid;
+	u64 fence_addr;
+	u64 seq;
+	unsigned int fence_flags;
+	unsigned int job_flags;
+	int flush;
+	u64 root_phys;
+	u32 eng;
+};
+
+/* A real job on the gfx ring, not the ring test. amdgpu_ib_schedule's order for a gfx job whose
+ * ib_flags do not ask for a memory sync: the optional VM flush, optional PFP_SYNC_ME (when flush is
+ * set or BC250_GFX_JOB_PFP_SYNC is), CONTEXT_CONTROL (full reload on BC250_GFX_JOB_CTX_SWITCH,
  * 0x80000000 load_enable-only on consecutive same-context jobs), FRAME_CONTROL start (non-TMZ),
- * the IB(s), FRAME_CONTROL end, the same RELEASE_MEM fence, SWITCH_BUFFER. VMID 0 stays on submit_ib. */
-int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-			       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags);
-int bc250_gfx_submit_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				  unsigned int flags, unsigned int job_flags);
-int bc250_gfx_prepare_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				   u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				   unsigned int flags, unsigned int job_flags, u64 *wptr_out);
+ * the IB(s), FRAME_CONTROL end, the same RELEASE_MEM fence, SWITCH_BUFFER. VMID 0 stays on submit_ib.
+ *
+ * wptr_out NULL commits the ring, which rings the doorbell. Non-NULL leaves the ring uncommitted and
+ * returns the write pointer the caller must publish itself (Perf Wave 3B).
+ *
+ * Returns 0, or BC250_EINVAL with nothing written: no job, a ring that is not a gfx ring, vmid 0 or
+ * 16 and over, no IB or more than BC250_GFX_MAX_SUBMIT_IBS, an IB that is not dword aligned or whose
+ * length is 0 or beyond the packet's field, or a job_flags bit that is not BC250_GFX_JOB_FLAGS_ALL. */
+int bc250_gfx_ring_job(struct amdgpu_ring *ring, const struct bc250_gfx_job *job, u64 *wptr_out);
 
 /* ---------------------------------------------------------------------------------------------
  * The VM flush on the ring
@@ -299,16 +324,8 @@ int bc250_gfx_prepare_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_
  * not run, or a register offset outside the packet's 18-bit field. */
 int bc250_gfx_emit_vm_flush(struct amdgpu_ring *ring, u32 vmid, u64 root_phys, u32 eng);
 
-/* bc250_gfx_submit_job_multi_ex() with the flush above in front of the frame. The frame itself, from
- * PFP_SYNC_ME to SWITCH_BUFFER, is the same dwords as bc250_gfx_submit_job_multi_ex() writes. */
-int bc250_gfx_submit_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				     u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				     unsigned int flags, u64 root_phys, u32 eng,
-				     unsigned int job_flags);
-int bc250_gfx_prepare_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				      u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				      unsigned int flags, u64 root_phys, u32 eng,
-				      unsigned int job_flags, u64 *wptr_out);
+/* A job whose flush field is set puts this flush in front of the frame. The frame itself, from
+ * PFP_SYNC_ME to SWITCH_BUFFER, is the same dwords either way. */
 
 /* ---------------------------------------------------------------------------------------------
  * A job on a compute (MEC) ring, at a VMID with page tables of its own (WDDM node 2)
@@ -328,15 +345,13 @@ int bc250_gfx_emit_vm_flush_compute(struct amdgpu_ring *ring, u32 vmid, u64 root
  * refusals of bc250_gfx_emit_ib(), with "not a compute ring" in place of "not a gfx ring". */
 int bc250_gfx_emit_ib_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid);
 
-/* alloc + [flush] + IB(s) + fence + commit on a compute ring. `flush` 0 leaves the VMID's root and
- * TLB as they are (root_phys and eng are then not read). VMID 0 is refused. */
-int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				       unsigned int flags, int flush, u64 root_phys, u32 eng);
-int bc250_gfx_prepare_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-					u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-					unsigned int flags, int flush, u64 root_phys, u32 eng,
-					u64 *wptr_out);
+/* alloc + [flush] + IB(s) + fence + commit on a compute ring, with the job and the write pointer of
+ * bc250_gfx_ring_job(). A compute ring has no PFP, no CONTEXT_CONTROL, no FRAME_CONTROL and no
+ * SWITCH_BUFFER: gfx_v10_0_ring_funcs_compute names none of those emitters, so the job's job_flags
+ * field is not read here. flush 0 leaves the VMID's root and TLB as they are (root_phys and eng are
+ * then not read). VMID 0 is refused. */
+int bc250_gfx_compute_ring_job(struct amdgpu_ring *ring, const struct bc250_gfx_job *job,
+			       u64 *wptr_out);
 
 /* The first SET_SH_REG of COMPUTE_PGM_LO in a PM4 dword stream. *hi_written is 0 when the
  * packet stored only LO, which leaves COMPUTE_PGM_HI at whatever the preamble wrote.
