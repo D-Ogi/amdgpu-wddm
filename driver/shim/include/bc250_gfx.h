@@ -302,7 +302,7 @@ int bc250_gfx_ring_job(struct amdgpu_ring *ring, const struct bc250_gfx_job *job
 /* ---------------------------------------------------------------------------------------------
  * The VM flush on the ring
  *
- * bc250_gfx_submit_job_multi() above expects the caller to have pointed the VMID at the page-directory
+ * A job without a flush expects the caller to have pointed the VMID at the page-directory
  * root and invalidated it by MMIO before the call (bc250_gmc_set_vmid_pd()). The two calls here do
  * the same two steps in the command stream, where the CP runs them in ring order behind the
  * previous job, which is what gmc_v10_0_emit_flush_gpu_tlb() and gfx_v10_0_ring_emit_vm_flush() do
