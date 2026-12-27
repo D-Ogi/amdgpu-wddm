@@ -7,7 +7,7 @@
 # oem<n>.inf, and its provider. There are four answers:
 #   ours     the INF name and the provider are ours
 #   none     the reading worked: the card uses a driver of Windows, or no driver
-#   foreign  the reading worked: the card uses a package of another program
+#   foreign  the reading worked: the card uses a package that is not in the list below
 #   unknown  a reading failed, or its parts contradict each other. This is never 'none': the caller changes nothing.
 #
 # Windows PowerShell 5.1, ASCII. common.ps1 dot-sources this file. No function here changes the computer.
@@ -50,7 +50,7 @@ function Get-DriverOwnerDecision($Reading) {
     }
     elseif (-not $original -or -not $provider) { $detail = "the origin of the driver package $published is not complete (INF name '$original', provider '$provider')" }
     elseif (Test-OurDriverInf $original $provider) { $state = 'ours'; $detail = "the graphics card uses our driver package $published ($original)" }
-    else { $state = 'foreign'; $detail = "the graphics card uses the driver package of another program ($original from '$provider', $published)" }
+    else { $state = 'foreign'; $detail = "the graphics card uses a driver package that is not ours ($original from '$provider', $published)" }
     return [pscustomobject]@{ state = $state; detail = $detail; published = $published; original = $original; provider = $provider; service = $service }
 }
 

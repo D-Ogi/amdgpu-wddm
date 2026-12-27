@@ -280,7 +280,7 @@ foreach ($c in @(
 }
 Check ((Get-LegacyRollbackOwnerRefusal $null $captured) -match 'no graphics card') 'no card: refusal'
 $strict = & { Set-StrictMode -Version 2.0; Get-LegacyRollbackOwnerRefusal $otherOwner $fresh }
-Check ($strict -match 'another program') 'a state without a rollback: refusal, no error'
+Check ($strict -match 'not ours') 'a state without a rollback: refusal, no error'
 $strict = & { Set-StrictMode -Version 2.0; try { Test-RemovedPackage $null } catch { 'threw' } }
 Check ($strict -is [bool] -and -not $strict) 'no card is not a package that the removal takes, and no error'
 $early = $src.IndexOf('Get-LegacyRollbackOwnerRefusal $script:DriverOwner $early'); $late = $src.IndexOf('Get-LegacyRollbackOwnerRefusal (Read-DeviceDriverOwner')
@@ -384,7 +384,7 @@ $ends = @('ours', 'foreign', 'vendor', 'sameInf', 'noCard', 'handheld' | Where-O
 Check (-not $ends.Count) "the dry runs that go on end with 0 $($ends -join ', ')"
 Check ($text.sameInf -match 'would: pnputil /delete-driver oem11\.inf' -and $text.sameInf -notmatch 'would: pnputil /delete-driver oem1[23]\.inf') 'only our own package leaves the driver store'
 Check ($code.noService -eq 6 -and $text.noService -match 'synthetic service error' -and $text.noService -notmatch 'would:') 'a service that could not be read stops the removal before its first step'
-Check ($text.foreign -match "driver package of another program \(ps5gpu\.inf from 'Other Program'") 'the uninstaller says whose driver stays'
+Check ($text.foreign -match "driver package that is not ours \(ps5gpu\.inf from 'Other Program'") 'the uninstaller says whose driver stays'
 Check ($text.foreign -match 'would: remove [^\r\n]*\\Release') 'our own release record goes also then'
 Check ($text.foreign -match ('would: remove ' + [regex]::Escape((Join-Path $work 'root')))) 'our program files go also then'
 Check ($text.foreign -notmatch '\[LEFT\] (driver service|policy keys)') 'what stays for the other program is not a leftover'
