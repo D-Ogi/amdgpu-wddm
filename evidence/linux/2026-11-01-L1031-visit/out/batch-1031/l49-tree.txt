@@ -14,7 +14,7 @@
            +-14.3  Advanced Micro Devices, Inc. [AMD] FCH LPC Bridge [1022:780e]
            +-14.4-[02]--
            +-14.5  Advanced Micro Devices, Inc. [AMD] FCH USB OHCI Controller [1022:7809]
-           +-15.0-[03]----00.0  Sandisk Corp WD Blue SN570 NVMe SSD 2TB [15b7:5025]
+           +-15.0-[03]----00.0  [NVMe drive model and capacity redacted] [15b7:5025]
            +-15.1-[04]----00.0  Realtek Semiconductor Co., Ltd. RTL8111/8168/8211/8411 PCI Express Gigabit Ethernet Controller [10ec:8168]
            +-18.0  Advanced Micro Devices, Inc. [AMD] Ariel Device 24: Function 0 [1022:13f0]
            +-18.1  Advanced Micro Devices, Inc. [AMD] Ariel Device 24: Function 1 [1022:13f1]

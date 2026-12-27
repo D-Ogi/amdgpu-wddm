@@ -38,7 +38,7 @@ tmpfs                     3.7G    306.2M      3.4G   8% /
 01:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Cyan Skillfish [BC-250] [1002:13fe]
 01:00.1 Audio device [0403]: Advanced Micro Devices, Inc. [AMD/ATI] Device [1002:13ff]
 01:00.2 Encryption controller [1080]: Advanced Micro Devices, Inc. [AMD] Device [1022:143e]
-03:00.0 Non-Volatile memory controller [0108]: Sandisk Corp WD Blue SN570 NVMe SSD 2TB [15b7:5025] (rev 01)
+03:00.0 Non-Volatile memory controller [0108]: [NVMe drive model and capacity redacted] [15b7:5025] (rev 01)
 04:00.0 Ethernet controller [0200]: Realtek Semiconductor Co., Ltd. RTL8111/8168/8211/8411 PCI Express Gigabit Ethernet Controller [10ec:8168] (rev 15)
 == GPU function
 01:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Cyan Skillfish [BC-250] (prog-if 00 [VGA controller])
