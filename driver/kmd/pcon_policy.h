@@ -171,6 +171,50 @@ static inline unsigned long Bc250PconEffectiveMaxPixelClockKhz(const BC250_SINK*
     return bestKhz;
 }
 
+// The PCON converts only timings that the sink permits in 4:2:0.
+// Check YCC color and depth separately from the RGB path.
+static inline unsigned Bc250Pcon420Conversion(const BC250_SINK* Sink,
+    const BC250_TARGET_TIMING* Timing, unsigned WireBpc, int Hdr10)
+{
+    if (!Sink->ExtCaps.PconYCbCr444To420Conv ||
+        !Bc250EdidTimingAllowsYCbCr420(&Sink->Info, Timing))
+        return BC250_PCON_COLOR_CONV_NONE;
+    if (WireBpc == 10u && !(Sink->Info.HfYCbCr420Dc & BC250_EDID_HF_DC_420_10BPC))
+        return BC250_PCON_COLOR_CONV_NONE;
+    if (!Hdr10)
+        return Sink->ExtCaps.PconRgbToYCbCrBt709 ? BC250_PCON_COLOR_CONV_BT709_420 : BC250_PCON_COLOR_CONV_NONE;
+    if (!Sink->ExtCaps.PconRgbToYCbCrBt2020 ||
+        !(Sink->Info.ColorimetryFlags & BC250_EDID_COLOR_BT2020_YCC))
+        return BC250_PCON_COLOR_CONV_NONE;
+    return BC250_PCON_COLOR_CONV_BT2020_420;
+}
+
+// Try TMDS first for each color format. Keep the original RGB budget
+// until a route succeeds. Conversion halves only the HDMI payload.
+static inline int Bc250PconTryTransport(unsigned MaxFrl, unsigned Conversion, BC250_PCON_PLAN* Out)
+{
+    unsigned long tmds = Out->TmdsClockKhz;
+    uint64_t kbps = Out->RequiredKbps;
+    if (Conversion != BC250_PCON_COLOR_CONV_NONE) {
+        tmds = (tmds + 1ul) / 2ul;
+        kbps = (kbps + 1ull) / 2ull;
+    }
+    if (tmds <= Out->MaxTmdsKhz) {
+        Out->Mode = BC250_PCON_MODE_TMDS;
+        Out->TmdsFallbackAllowed = 1u;
+    } else {
+        unsigned minFrl = Bc250PconMinFrlForKbps(kbps);
+        if (!minFrl || minFrl > MaxFrl) return 0;
+        Out->Mode = BC250_PCON_MODE_FRL;
+        Out->MinFrlGbps = minFrl;
+        Out->MaxFrlGbps = MaxFrl;
+    }
+    Out->TmdsClockKhz = tmds;
+    Out->RequiredKbps = kbps;
+    Out->ColorConv = Conversion;
+    return 1;
+}
+
 // Plans whether Timing at WireBpc (8 or 10) over an admitted PCON uses TMDS, uncompressed FRL,
 // or PCON-side RGB->YCbCr 4:2:0 conversion. Returns 1 when a valid plan exists, 0 when refused.
 // For non-PCON sinks, returns 1 with Out->Mode = BC250_PCON_MODE_NONE.
@@ -178,9 +222,9 @@ static inline int Bc250PconPlanModeWithCaps(const BC250_SINK* Sink, const unsign
     const BC250_TARGET_TIMING* Timing,
     unsigned WireBpc, int Hdr10, unsigned FrlCeilingGbps, int FrlBlocked, BC250_PCON_PLAN* Out)
 {
-    unsigned long maxTmds, tmdsRgb, dpLinkKhz;
-    uint64_t reqRgbKbps;
-    unsigned maxFrl, minFrl;
+    unsigned long dpLinkKhz;
+    unsigned maxFrl, conv;
+    int rgbOk;
     if (!Out) return 0;
     Out->Mode = BC250_PCON_MODE_NONE;
     Out->ColorConv = BC250_PCON_COLOR_CONV_NONE;
@@ -199,86 +243,19 @@ static inline int Bc250PconPlanModeWithCaps(const BC250_SINK* Sink, const unsign
     if (!dpLinkKhz || Timing->PixelClockKhz > dpLinkKhz) return 0;
     if (WireBpc == 10u && !Bc250PconSupports10Bpc(Sink)) return 0;
 
-    maxTmds = Bc250PconMaxTmdsKhz(Sink);
-    tmdsRgb = (WireBpc == 10u) ? ((Timing->PixelClockKhz * 5ul + 3ul) / 4ul) : Timing->PixelClockKhz;
-    reqRgbKbps = (uint64_t)Timing->PixelClockKhz * (uint64_t)WireBpc * 3ull;
-    Out->TmdsClockKhz = tmdsRgb;
-    Out->MaxTmdsKhz = maxTmds;
-    Out->RequiredKbps = reqRgbKbps;
+    Out->TmdsClockKhz = WireBpc == 10u ? (Timing->PixelClockKhz * 5ul + 3ul) / 4ul : Timing->PixelClockKhz;
+    Out->MaxTmdsKhz = Bc250PconMaxTmdsKhz(Sink);
+    Out->RequiredKbps = (uint64_t)Timing->PixelClockKhz * (uint64_t)WireBpc * 3ull;
     Out->SourceCtl = Sink->ExtCaps.PconSourceCtlMode ? 1u : 0u;
 
-    // RGB 4:4:4 requires sink DC_30bit at 10 bpc and BT2020_RGB for HDR10.
-    // A BT2020_YCC-only or 4:2:0-only 10-bit sink must skip Steps 1-2 and try Step 3 (PCON 4:2:0).
-    {
-        const int rgbOk = (WireBpc == 8u || Sink->Info.HdmiDc30bit) &&
-            (!Hdr10 || (Sink->Info.ColorimetryFlags & BC250_EDID_COLOR_BT2020_RGB) != 0);
+    // Prefer RGB even when 4:2:0 could use a lower link rate.
+    maxFrl = Bc250PconMaxFrlGbps(Sink, FrlCeilingGbps, FrlBlocked);
+    rgbOk = (WireBpc == 8u || Sink->Info.HdmiDc30bit) &&
+        (!Hdr10 || (Sink->Info.ColorimetryFlags & BC250_EDID_COLOR_BT2020_RGB) != 0);
+    if (rgbOk && Bc250PconTryTransport(maxFrl, BC250_PCON_COLOR_CONV_NONE, Out)) return 1;
 
-        // Step 1: RGB 4:4:4 fits within HDMI TMDS ceiling -> stay in TMDS, no FRL needed.
-        if (rgbOk && tmdsRgb <= maxTmds) {
-            Out->Mode = BC250_PCON_MODE_TMDS;
-            Out->TmdsFallbackAllowed = 1u;
-            return 1;
-        }
-
-        // Step 2: Try uncompressed RGB 4:4:4 over HDMI 2.1 FRL.
-        maxFrl = Bc250PconMaxFrlGbps(Sink, FrlCeilingGbps, FrlBlocked);
-        if (rgbOk && maxFrl > 0u) {
-            minFrl = Bc250PconMinFrlForKbps(reqRgbKbps);
-            if (minFrl > 0u && minFrl <= maxFrl) {
-                Out->Mode = BC250_PCON_MODE_FRL;
-                Out->MinFrlGbps = minFrl;
-                Out->MaxFrlGbps = maxFrl;
-                Out->TmdsFallbackAllowed = 0u;
-                return 1;
-            }
-        }
-    }
-
-    // Step 3: Try PCON-side RGB->YCbCr 4:2:0 conversion (GPU still outputs RGB 4:4:4 on DP).
-    // Strictly requires EDID 4:2:0 VIC authorization, PCON 444->420 capability, matching colorimetry
-    // conversion matrix, and (for 10 bpc) sink HF-VSDB 10-bit 4:2:0 deep-color support.
-    if (Sink->ExtCaps.PconYCbCr444To420Conv &&
-        Bc250EdidTimingAllowsYCbCr420(&Sink->Info, Timing))
-    {
-        unsigned conv = BC250_PCON_COLOR_CONV_NONE;
-        if (Hdr10) {
-            if (Sink->ExtCaps.PconRgbToYCbCrBt2020 &&
-                (Sink->Info.ColorimetryFlags & BC250_EDID_COLOR_BT2020_YCC))
-                conv = BC250_PCON_COLOR_CONV_BT2020_420;
-        } else {
-            if (Sink->ExtCaps.PconRgbToYCbCrBt709)
-                conv = BC250_PCON_COLOR_CONV_BT709_420;
-        }
-        if (conv != BC250_PCON_COLOR_CONV_NONE &&
-            (WireBpc == 8u || (Sink->Info.HfYCbCr420Dc & BC250_EDID_HF_DC_420_10BPC)))
-        {
-            unsigned long tmds420 = (tmdsRgb + 1ul) / 2ul;
-            uint64_t req420Kbps = (reqRgbKbps + 1ull) / 2ull;
-            if (tmds420 <= maxTmds) {
-                Out->TmdsClockKhz = tmds420;
-                Out->RequiredKbps = req420Kbps;
-                Out->ColorConv = conv;
-                Out->Mode = BC250_PCON_MODE_TMDS;
-                Out->TmdsFallbackAllowed = 1u;
-                return 1;
-            }
-            if (maxFrl > 0u) {
-                minFrl = Bc250PconMinFrlForKbps(req420Kbps);
-                if (minFrl > 0u && minFrl <= maxFrl) {
-                    Out->TmdsClockKhz = tmds420;
-                    Out->RequiredKbps = req420Kbps;
-                    Out->ColorConv = conv;
-                    Out->Mode = BC250_PCON_MODE_FRL;
-                    Out->MinFrlGbps = minFrl;
-                    Out->MaxFrlGbps = maxFrl;
-                    Out->TmdsFallbackAllowed = 0u;
-                    return 1;
-                }
-            }
-        }
-    }
-
-    return 0;
+    conv = Bc250Pcon420Conversion(Sink, Timing, WireBpc, Hdr10);
+    return conv != BC250_PCON_COLOR_CONV_NONE && Bc250PconTryTransport(maxFrl, conv, Out);
 }
 
 // The uncompressed connector path trains from the base receiver caps.

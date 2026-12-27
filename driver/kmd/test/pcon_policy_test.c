@@ -175,13 +175,33 @@ int main(void)
     CHECK(Bc250EdidTimingAllowsYCbCr420(&sink.Info, &t4k60));
     CHECK(!Bc250EdidTimingAllowsYCbCr420(&sink.Info, &t1080));
 
+    // Reuse a single plan as the FRL ceiling and the downstream TMDS
+    // limit change. RGB has priority over a permitted 4:2:0 conversion.
+    CHECK(Bc250PconPlanMode(&sink, &t4k60, 10u, 1, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_PCON_MODE_FRL && plan.ColorConv == BC250_PCON_COLOR_CONV_NONE);
+    CHECK(plan.MinFrlGbps == 24u && plan.MaxFrlGbps == 40u && !plan.TmdsFallbackAllowed);
+    CHECK(plan.TmdsClockKhz == 742500ul && plan.RequiredKbps == 17820000ull);
+
+    sink.DownstreamKhz = 300000ul;
+    CHECK(Bc250PconPlanMode(&sink, &t4k60, 10u, 1, 18u, 0, &plan));
+    CHECK(plan.Mode == BC250_PCON_MODE_FRL && plan.ColorConv == BC250_PCON_COLOR_CONV_BT2020_420);
+    CHECK(plan.MinFrlGbps == 18u && plan.MaxFrlGbps == 18u && !plan.TmdsFallbackAllowed);
+    CHECK(plan.TmdsClockKhz == 371250ul && plan.RequiredKbps == 8910000ull);
+    sink.DownstreamKhz = 600000ul;
+
     // 4K@60 10 bpc HDR10 with FrlBlocked=1: TMDS RGB 742.5 > 600, halved 4:2:0 TMDS = 371.25 <= 600 -> TMDS + BT2020_420!
     CHECK(Bc250PconPlanMode(&sink, &t4k60, 10u, 1, 0u, 1, &plan));
     CHECK(plan.Mode == BC250_PCON_MODE_TMDS && plan.ColorConv == BC250_PCON_COLOR_CONV_BT2020_420);
 
+    CHECK(plan.TmdsFallbackAllowed && !plan.MinFrlGbps && !plan.MaxFrlGbps);
+    CHECK(plan.TmdsClockKhz == 371250ul && plan.RequiredKbps == 8910000ull);
+
     // Without 10-bit 4:2:0 deep color in HF-VSDB, 10-bit 4:2:0 MUST be refused.
     sink.Info.HfYCbCr420Dc = 0u;
     CHECK(!Bc250PconPlanMode(&sink, &t4k60, 10u, 1, 0u, 1, &plan));
+    CHECK(plan.Mode == BC250_PCON_MODE_NONE && plan.ColorConv == BC250_PCON_COLOR_CONV_NONE);
+    CHECK(!plan.TmdsFallbackAllowed && !plan.MinFrlGbps && !plan.MaxFrlGbps);
+    CHECK(plan.SourceCtl && plan.TmdsClockKhz == 742500ul && plan.RequiredKbps == 17820000ull);
     sink.Info.HfYCbCr420Dc = BC250_EDID_HF_DC_420_10BPC;
 
     // Without BT2020 conversion matrix in 0x083[7], HDR10 4:2:0 refused while SDR 4:2:0 (BT709) still works.

@@ -278,6 +278,63 @@ static inline int Bc250DscRouteValid(const BC250_SINK *Sink, const unsigned char
            !Sink->DownstreamKhz && !Sink->ExtCaps.PconMaxFrlGbps;
 }
 
+// A CEC probe can fill ExtDpcd after the feature decode. Keep the
+// base budget until feature discovery accepts the advertised extension.
+static inline const unsigned char* Bc250DscLinkCaps(const BC250_SINK* Sink)
+{
+    const unsigned char* caps;
+    int valid;
+    if (!Sink || Sink->Kind != BC250_SINK_DP) return NULL;
+    valid = Bc250DpExtCapsValid(Sink->Dpcd, Sink->ExtDpcd);
+    if (Sink->ExtCaps.ExtCapsRead && !valid) return NULL;
+    if (valid && !Bc250DpExtCapsPresent(Sink->Dpcd)) return NULL;
+    caps = Sink->ExtCaps.ExtCapsRead ? Sink->ExtDpcd : Sink->Dpcd;
+    if (!Bc250DpMaxPixelClockBpc(caps, 8u)) return NULL;
+    if (!Bc250DscRateValid(caps[1]) || !Bc250DscLanesValid(caps[2] & 0x1Fu)) return NULL;
+    return caps;
+}
+
+static inline uint64_t Bc250DscRgbKbps(const BC250_TARGET_TIMING* Timing, unsigned WireBpc)
+{
+    return (uint64_t)Timing->PixelClockKhz * (uint64_t)WireBpc * 3ull;
+}
+
+// Only for an admitted PCON route. Prefer decompression in the converter
+// when FRL can carry RGB. Otherwise the HDMI sink must decode the stream.
+static inline int Bc250DscPlanPcon(const BC250_DCN_CAPS* Caps, const BC250_SINK* Sink,
+    const BC250_TARGET_TIMING* Timing, unsigned WireBpc, unsigned Rate, unsigned Lanes,
+    unsigned MaxFrl, BC250_DSC_PLAN* Out)
+{
+    BC250_DP_DSC_CAPS hdmiDec;
+    unsigned minFrl;
+    if (!MaxFrl) return 0;
+    minFrl = Bc250PconMinFrlForKbps(Bc250DscRgbKbps(Timing, WireBpc));
+    if (Sink->DscCaps.DecompressionSupported && minFrl && minFrl <= MaxFrl &&
+        (WireBpc == 8u || (WireBpc == 10u && Bc250PconSupports10Bpc(Sink) && Sink->Info.HdmiDc30bit))) {
+        if (Bc250DscSolveTarget(Caps, &Sink->DscCaps, Timing, WireBpc, Rate, Lanes,
+            0ull, BC250_DSC_PLAN_PCON_DECOMPRESS, BC250_DP_DSC_RX_DECOMPRESS, minFrl, Out))
+            return 1;
+    }
+
+    if (!Sink->DscCaps.PassthroughSupported || !Sink->Info.HfDsc1p2 || !Sink->Info.HfDscMaxFrlGbps)
+        return 0;
+    if ((unsigned)Sink->Info.HfDscMaxFrlGbps < MaxFrl)
+        MaxFrl = (unsigned)Sink->Info.HfDscMaxFrlGbps;
+    if (!Bc250DpDscCapsFromHfScds(&Sink->Info, Sink->DscBranchRead ? Sink->DscBranchDpcd : NULL, &hdmiDec))
+        return 0;
+    if (!Bc250DscSolveTarget(Caps, &hdmiDec, Timing, WireBpc, Rate, Lanes,
+        Bc250PconFrlEffectiveKbps(MaxFrl), BC250_DSC_PLAN_PCON_PASSTHROUGH,
+        BC250_DP_DSC_RX_PASSTHROUGH, MaxFrl, Out))
+        return 0;
+    minFrl = Bc250PconMinFrlForKbps(Out->CompressedKbps);
+    if (!minFrl || minFrl > MaxFrl) {
+        memset(Out, 0, sizeof(*Out));
+        return 0;
+    }
+    Out->PconMinFrlGbps = minFrl;
+    return 1;
+}
+
 // Plans whether Timing at WireBpc over Sink needs DSC 1.2a.
 // Returns 1 with Out->Mode == BC250_DSC_PLAN_NONE when the mode fits uncompressed.
 // Returns 1 with Out->Mode != BC250_DSC_PLAN_NONE when DSC is admitted (DscCount > 0), required, and valid.
@@ -286,107 +343,53 @@ static inline int Bc250DscPlanMode(const BC250_DCN_CAPS *Caps, const BC250_SINK 
     const BC250_TARGET_TIMING *Timing, unsigned WireBpc, int Hdr10,
     unsigned RateLimit, unsigned PconFrlCeilingGbps, int PconFrlBlocked, BC250_DSC_PLAN *Out)
 {
-    uint32_t maxRate, maxLanes, effRate;
-    uint64_t reqUncompKbps, rawDpKbps;
-    const unsigned char *effCaps;
-    int isPcon, validPcon, present, valid;
+    const unsigned char* effCaps;
+    unsigned rate, lanes;
+    uint64_t rawDpKbps;
+    int isPcon, validRoute, rawFits;
     BC250_PCON_PLAN pconUncomp;
 
     if (!Out) return 0;
     memset(Out, 0, sizeof(*Out));
-    if (!Sink || Sink->Kind != BC250_SINK_DP || !Bc250DscTimingValid(Timing)) return 0;
+    if (!Bc250DscTimingValid(Timing)) return 0;
     if (WireBpc != 8u && WireBpc != 10u && WireBpc != 12u) return 0;
-    if (RateLimit > 0u && !Bc250DscRateValid(RateLimit)) return 0;
-
-    // CEC can fill ExtDpcd after the feature decode. Keep the base raw
-    // budget in that case. Only the feature decode can select a new budget.
-    present = Bc250DpExtCapsPresent(Sink->Dpcd);
-    valid = Bc250DpExtCapsValid(Sink->Dpcd, Sink->ExtDpcd);
-    if ((Sink->ExtCaps.ExtCapsRead && !valid) || (valid && !present)) return 0;
-    effCaps = Sink->ExtCaps.ExtCapsRead ? Sink->ExtDpcd : Sink->Dpcd;
-    if (!Bc250DpMaxPixelClockBpc(effCaps, 8u)) return 0;
-    maxRate = (uint32_t)effCaps[1];
-    maxLanes = (uint32_t)(effCaps[2] & 0x1Fu);
-    if (!Bc250DscRateValid(maxRate) || !Bc250DscLanesValid(maxLanes)) return 0;
-    effRate = (RateLimit > 0u && RateLimit < maxRate) ? RateLimit : maxRate;
-
-    reqUncompKbps = (uint64_t)Timing->PixelClockKhz * (uint64_t)WireBpc * 3ull;
-    rawDpKbps = (uint64_t)effRate * 27000ull * 8ull * (uint64_t)maxLanes;
-
+    if (RateLimit && !Bc250DscRateValid(RateLimit)) return 0;
+    effCaps = Bc250DscLinkCaps(Sink);
+    if (!effCaps) return 0;
+    rate = effCaps[1];
+    if (RateLimit && RateLimit < rate) rate = RateLimit;
+    lanes = effCaps[2] & 0x1Fu;
+    rawDpKbps = (uint64_t)rate * 27000ull * 8ull * lanes;
     isPcon = Bc250PconCapable(Sink);
-    if (!isPcon) {
-        // A DP budget that fits needs no DSC. The receiver can still be a branch.
-        if (reqUncompKbps <= rawDpKbps) {
-            Out->Mode = BC250_DSC_PLAN_NONE;
-            Out->RxMode = BC250_DP_DSC_RX_DISABLE;
-            Out->LinkRateCode = effRate;
-            Out->Lanes = maxLanes;
-            return 1;
-        }
-        // Hard silicon gate: DscCount == 0 (DCN 2.01 / BC-250) always fails closed here.
-        if (!Bc250DcnCapsDsc(Caps)) return 0;
-        if (!Caps->SupportsDpFec || !Sink->ExtCaps.FecCapable) return 0;
-        if (!Sink->DscCaps.Valid || !Sink->DscCaps.DecompressionSupported) return 0;
-        if (!Bc250DscRouteValid(Sink, effCaps, isPcon)) return 0;
-        return Bc250DscSolveTarget(Caps, &Sink->DscCaps, Timing, WireBpc, effRate, maxLanes,
-            0ull, BC250_DSC_PLAN_DP_SST, BC250_DP_DSC_RX_DECOMPRESS, 0u, Out);
-    }
+    validRoute = Bc250DscRouteValid(Sink, effCaps, isPcon);
 
-    // PCON path: uncompressed (TMDS / uncompressed FRL / PCON 4:2:0) always wins first.
-    validPcon = Bc250DscRouteValid(Sink, effCaps, isPcon);
-    if (WireBpc <= 10u && (effCaps == Sink->Dpcd || validPcon) &&
-        Bc250PconPlanModeWithCaps(Sink, effCaps, Timing, WireBpc, Hdr10,
-            PconFrlCeilingGbps, PconFrlBlocked, &pconUncomp) &&
-        reqUncompKbps <= rawDpKbps) {
+    // A branch can still carry uncompressed DP. An extended PCON
+    // budget needs positive route identification even for raw RGB.
+    rawFits = Bc250DscRgbKbps(Timing, WireBpc) <= rawDpKbps;
+    if (rawFits && isPcon) {
+        rawFits = (effCaps == Sink->Dpcd || validRoute) &&
+            Bc250PconPlanModeWithCaps(Sink, effCaps, Timing, WireBpc, Hdr10,
+                PconFrlCeilingGbps, PconFrlBlocked, &pconUncomp);
+    }
+    if (rawFits) {
         Out->Mode = BC250_DSC_PLAN_NONE;
         Out->RxMode = BC250_DP_DSC_RX_DISABLE;
-        Out->LinkRateCode = effRate;
-        Out->Lanes = maxLanes;
+        Out->LinkRateCode = rate;
+        Out->Lanes = lanes;
         return 1;
     }
 
-    // PCON DSC requires both PCON and hardware DSC engines (always refused when DscCount == 0).
-    // Both PCON DSC paths emit RGB 4:4:4, so HDR10 requires sink BT2020_RGB colorimetry.
-    if (!Bc250DcnCapsPconDsc(Caps) || !validPcon) return 0;
-    if (!Caps->SupportsDpFec || !Sink->ExtCaps.FecCapable) return 0;
-    if (!Sink->DscCaps.Valid) return 0;
+    if (!validRoute || !Bc250DcnCapsDsc(Caps)) return 0;
+    if (!Caps->SupportsDpFec || !Sink->ExtCaps.FecCapable || !Sink->DscCaps.Valid) return 0;
+    if (!isPcon) {
+        if (!Sink->DscCaps.DecompressionSupported) return 0;
+        return Bc250DscSolveTarget(Caps, &Sink->DscCaps, Timing, WireBpc, rate, lanes,
+            0ull, BC250_DSC_PLAN_DP_SST, BC250_DP_DSC_RX_DECOMPRESS, 0u, Out);
+    }
+
+    // Both compressed PCON paths carry RGB 4:4:4.
+    if (!Bc250DcnCapsPconDsc(Caps)) return 0;
     if (Hdr10 && !(Sink->Info.ColorimetryFlags & BC250_EDID_COLOR_BT2020_RGB)) return 0;
-
-    // Path A: PCON Decompressor (DP link compressed -> PCON decompresses to uncompressed HDMI FRL).
-    {
-        unsigned maxFrl = Bc250PconMaxFrlGbps(Sink, PconFrlCeilingGbps, PconFrlBlocked);
-        unsigned minFrlUncomp = Bc250PconMinFrlForKbps(reqUncompKbps);
-        if (Sink->DscCaps.DecompressionSupported && maxFrl > 0u &&
-            minFrlUncomp > 0u && minFrlUncomp <= maxFrl &&
-            (WireBpc == 8u || (WireBpc == 10u && Bc250PconSupports10Bpc(Sink) && Sink->Info.HdmiDc30bit))) {
-            if (Bc250DscSolveTarget(Caps, &Sink->DscCaps, Timing, WireBpc, effRate, maxLanes,
-                    0ull, BC250_DSC_PLAN_PCON_DECOMPRESS, BC250_DP_DSC_RX_DECOMPRESS, minFrlUncomp, Out)) {
-                return 1;
-            }
-        }
-    }
-
-    // Path B: PCON DSC Pass-Through (GPU compresses for downstream HDMI 2.1 DSC sink).
-    if (Sink->DscCaps.PassthroughSupported && Sink->Info.HfDsc1p2 && Sink->Info.HfDscMaxFrlGbps > 0ul) {
-        BC250_DP_DSC_CAPS hdmiDec;
-        unsigned maxDscFrl = Bc250PconMaxFrlGbps(Sink, PconFrlCeilingGbps, PconFrlBlocked);
-        if ((unsigned)Sink->Info.HfDscMaxFrlGbps < maxDscFrl)
-            maxDscFrl = (unsigned)Sink->Info.HfDscMaxFrlGbps;
-        if (maxDscFrl > 0u &&
-            Bc250DpDscCapsFromHfScds(&Sink->Info, Sink->DscBranchRead ? Sink->DscBranchDpcd : NULL, &hdmiDec)) {
-            uint64_t frlCapKbps = Bc250PconFrlEffectiveKbps(maxDscFrl);
-            if (Bc250DscSolveTarget(Caps, &hdmiDec, Timing, WireBpc, effRate, maxLanes,
-                    frlCapKbps, BC250_DSC_PLAN_PCON_PASSTHROUGH, BC250_DP_DSC_RX_PASSTHROUGH,
-                    maxDscFrl, Out)) {
-                unsigned minFrlComp = Bc250PconMinFrlForKbps(Out->CompressedKbps);
-                if (minFrlComp > 0u && minFrlComp <= maxDscFrl) {
-                    Out->PconMinFrlGbps = minFrlComp;
-                    return 1;
-                }
-                memset(Out, 0, sizeof(*Out));
-            }
-        }
-    }
-
-    return 0;
+    return Bc250DscPlanPcon(Caps, Sink, Timing, WireBpc, rate, lanes,
+        Bc250PconMaxFrlGbps(Sink, PconFrlCeilingGbps, PconFrlBlocked), Out);
 }
