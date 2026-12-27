@@ -174,42 +174,43 @@ static void case_kmd_flush(void)
  check(GfxPagingBuildFlush(&dev,0x7000ull,buf,0,128,&written,&unsupported)==STATUS_DEVICE_NOT_READY && !written,"missing engine refuses flush");
  check(GfxPagingBuildFlush(&dev,0x7000ull,buf,1,128,&written,&unsupported)==STATUS_INVALID_PARAMETER,"unaligned DMA offset rejected");
  dev.Gfx=&gfx;gfx.PagingReady=1;
- /* KMD214, EnableVmidPool 1: the fan-out. Pool {1,3,4}; VMID 3 holds the root, VMID 5 (IB_AT, outside the pool)
-  * holds it too, VMID 6 holds another root. Expected: every holder of any root and every member, ascending.
+ /* EnableVmidPool 1: the fan-out. GfxPagingBuildFlush gives Bc250VmidFlushMask the constant
+  * BC250_VMID_CANDIDATES as the member set, so the mask is every candidate VMID and the holders of the root are
+  * already inside it. The cases below state that, and that the mask does not depend on the table: they set the
+  * table to two different states and expect the same packet. A member set smaller than the candidates, an empty
+  * one, and the fallback to VMID 1 belong to Bc250VmidFlushMask alone, and driver/kmd/test/vmid_pool_test.c
+  * calls it directly with each of them.
   * The fan-out is one bitmask packet: the request value is composed from each VMID of the mask in turn and the
   * acknowledge waits for all of them. */
  {
-  u32 big[128];unsigned k;
-  static const unsigned expect[]={1,3,4,5,6};
-  const u32 members=(1u<<1)|(1u<<3)|(1u<<4),holders=members|(1u<<5)|(1u<<6);
+  u32 big[128];unsigned k,v,bits=0;
+  const u32 candidates=BC250_VMID_CANDIDATES;
+  for(v=0;v<BC250_VMID_COUNT;v++)if(candidates&(1u<<v))bits++;
   memset(&gfx.Vmid,0,sizeof(gfx.Vmid));
-  gfx.VmidPoolGate=1;gfx.VmidMembers=members;
+  gfx.VmidPoolGate=1;
+  /* VMID 3 holds the root, VMID 5 (IB_AT) holds it too, VMID 6 holds another root. */
   gfx.Vmid.Root[3]=0x7000ull;gfx.Vmid.Root[5]=0x7000ull;gfx.Vmid.Root[6]=0x9000ull;
   test_expected_vmid=TEST_ANY_VMID;test_seen_count=0;memset(big,0xCC,sizeof(big));
   status=GfxPagingBuildFlush(&dev,0x7000ull,big,0,sizeof(big),&written,&unsupported);
-  check(status==STATUS_SUCCESS && written==15 && test_seen_count==5,"pool: one FLUSH_TLB packet invalidates five VMIDs");
-  for(k=0;k<5 && k<test_seen_count;k++)
-   check(test_seen_vmids[k]==expect[k],"pool: the request value is composed from each VMID of the mask, ascending");
-  check(big[12]==holders && big[13]==holders,"pool: the packet acknowledges exactly every VMID of the fan-out");
+  check(status==STATUS_SUCCESS && written==15 && test_seen_count==bits,"pool: one FLUSH_TLB packet invalidates every candidate VMID");
+  for(k=0,v=0;v<BC250_VMID_COUNT;v++)
+   if(candidates&(1u<<v)){check(k<test_seen_count && test_seen_vmids[k]==v,"pool: the request value is composed from each VMID of the mask, ascending");k++;}
+  check(big[12]==candidates && big[13]==candidates,"pool: the packet acknowledges exactly every VMID of the fan-out");
   check(all_pattern(big+15,128-15,0xCCCCCCCCu),"pool: nothing written past the fan-out");
-  check(gfx.VmidFlushes==1 && gfx.VmidFlushVmids==5,"pool: the counters count the flush and its VMIDs");
-  /* The recycle race the superset closes: the root is on no VMID when built (VMID 3 recycled to 0x9000), and the
-   * buffer must still cover every VMID it could be claimed on before SDMA runs it: all members. */
-  gfx.Vmid.Root[3]=0x9000ull;gfx.Vmid.Root[5]=0;test_seen_count=0;memset(big,0xCC,sizeof(big));
+  check(gfx.VmidFlushes==1 && gfx.VmidFlushVmids==(long)bits,"pool: the counters count the flush and its VMIDs");
+  /* The recycle race the superset closes: the root is on no VMID when the buffer is built, and the buffer must
+   * still cover every VMID it could be claimed on before SDMA runs it. */
+  memset(&gfx.Vmid,0,sizeof(gfx.Vmid));test_seen_count=0;memset(big,0xCC,sizeof(big));
   status=GfxPagingBuildFlush(&dev,0x7000ull,big,0,sizeof(big),&written,&unsupported);
-  check(status==STATUS_SUCCESS && written==15 && test_seen_count==4 && test_seen_vmids[0]==1 && test_seen_vmids[1]==3 &&
-        test_seen_vmids[2]==4 && test_seen_vmids[3]==6,"pool: a root held by no VMID still flushes every member and every holder");
-  check(big[12]==(members|(1u<<6)) && big[13]==(members|(1u<<6)),"pool: the recycled holder leaves the mask, the members stay");
+  check(status==STATUS_SUCCESS && written==15 && test_seen_count==bits && big[12]==candidates && big[13]==candidates,
+        "pool: a root held by no VMID still flushes every candidate");
+  check(gfx.VmidFlushes==2 && gfx.VmidFlushVmids==(long)(2u*bits),"pool: each accepted fan-out adds its own VMIDs");
   /* All or nothing: room for 15 of the 16 dwords the aligned packet reserves. */
   test_seen_count=0;memset(big,0xCC,sizeof(big));
   status=GfxPagingBuildFlush(&dev,0x7000ull,big,0,60,&written,&unsupported);
   check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && written==0 && all_pattern(big,128,0xCCCCCCCCu),"pool: a fan-out that does not fit publishes nothing");
-  check(gfx.VmidFlushes==2 && gfx.VmidFlushVmids==9,"pool: an INSUFFICIENT build is not counted");
-  /* Nothing held and no member (cannot happen: VMID 1 is always a member) still flushes VMID 1. */
-  memset(&gfx.Vmid,0,sizeof(gfx.Vmid));gfx.VmidMembers=0;test_seen_count=0;
-  status=GfxPagingBuildFlush(&dev,0,big,0,sizeof(big),&written,&unsupported);
-  check(status==STATUS_SUCCESS && written==15 && test_seen_count==1 && test_seen_vmids[0]==1,"pool: an empty set falls back to VMID 1");
-  gfx.VmidPoolGate=0;gfx.VmidMembers=0;test_expected_vmid=1;
+  check(gfx.VmidFlushes==2 && gfx.VmidFlushVmids==(long)(2u*bits),"pool: an INSUFFICIENT build is not counted");
+  gfx.VmidPoolGate=0;test_expected_vmid=1;
  }
  check(!flush_lock_depth && !flush_region_depth,"all flush exits balance lifetime lock/region");
  test_expected_vmid=0;memset(hub,0,sizeof(*hub));

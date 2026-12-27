@@ -41,6 +41,20 @@ def fill(text,marker,content):
  return text.replace(marker,content)
 
 
+FIELD=re.compile(r'([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*[;,]')
+
+
+def same_fields(model,first,last,actual,where):
+ """Every field a model of the harness declares must be declared in the production structure as well. A WDK
+ structure stays a model, because the KMD build checks those against the real headers; a structure of ours that
+ the harness cannot compile whole still states only what the tree states."""
+ body=between(model,first,last,where)
+ body=body[body.index('{')+1:body.rindex('}')]
+ for name in FIELD.findall(body):
+  if not re.search(r'\b'+re.escape(name)+r'\s*(?:\[[^\]]*\])?\s*[;,]',actual):
+   raise SystemExit('%s of %s declares %s, which the production structure does not'%(first,where,name))
+
+
 root=Path(sys.argv[1]);out=Path(sys.argv[2]);here=Path(__file__).resolve().parent
 s=(root/'driver/kmd/gfx.c').read_text()
 a=s.index('BOOLEAN GfxPagingMdlAddress(')
@@ -100,13 +114,16 @@ header=(root/'driver/kmd/bc250kmd.h').read_text()
 state='\n'.join([
  defines(header,['BC250_VIDMM_HUGE_PAGE_BYTES','BC250_VIDMM_GIANT_PAGE_BYTES','BC250_VIDMM_PAGE_64K_BYTES',
                  'BC250_VIDMM_PAGE_64K_SLOTS','BC250_LARGE_PAGE_LAYOUT_NONE','BC250_LARGE_PAGE_LAYOUT_GIANT',
-                 'BC250_LARGE_PAGE_LAYOUT_HUGE'],'bc250kmd.h'),
+                 'BC250_LARGE_PAGE_LAYOUT_HUGE','BC250_TABLE_BUDGET_CAP'],'bc250kmd.h'),
  between(vm,'#define BC250_VIDMM_LEVELS 4u','} BC250_VIDMM;','vidmm.c'),
 ])
 generation='\n'.join([function(header,'static FORCEINLINE LONG64 VidMmBumpPteGen(','bc250kmd.h'),
                       function(header,'static FORCEINLINE LONG64 VidMmReadPteGen(','bc250kmd.h')])
 template=(root/'driver/shim/test/paging_packets.c').read_text()
-prefix=fill((here/'paging_route_test_prefix.c').read_text(),'/* VIDMM_STATE */',state)
+prefix=(here/'paging_route_test_prefix.c').read_text()
+same_fields(prefix,'/* GFX_MODEL_BEGIN */','/* GFX_MODEL_END */',
+            between(s,'typedef struct _BC250_GFX {','} BC250_GFX;','gfx.c'),'the harness')
+prefix=fill(prefix,'/* VIDMM_STATE */',state)
 prefix=fill(prefix,'/* PTE_GENERATION */',generation)
 prefix=fill(prefix,'/* WDDM_XFER_KINDS */',xfer)
 suffix=(here/'paging_route_test_suffix.c').read_text()
@@ -149,7 +166,7 @@ else:
 if template.count('\tcase_mapped_copy();\n')!=1:raise SystemExit('main() must call case_mapped_copy once')
 template=template.replace('\tcase_mapped_copy();\n','\tcase_mapped_copy();\n'+body)
 # Opt-in selectors: one switch runs one part of the set alone and the program ends with that part's own
-# count. They are a debugging aid, not a gate row. Two of them are named in the write-up of the
+# count. They are a debugging aid, not a gate row. Three of them are named in the write-up of the
 # experiment this test came from (experiments/E27-m9-inference/README.md), so the names stay.
 selectors={
  '--queued-pte-ordering':('queued PTE ordering',['case_queued_pte_ordering()']),

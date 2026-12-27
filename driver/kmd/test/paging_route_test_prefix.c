@@ -62,9 +62,13 @@ typedef struct {struct {long long QuadPart;} VramPhysical;ULONGLONG VramMcBase,V
  ULONGLONG DisplayReservationEnd,VramTopReserved,WddmApertureRequest;
  unsigned char LargePageLayout;BOOLEAN DmaRemappingActive,SystemPages64K,SystemSizes64K,LargePages;
  volatile LONG ApertureOffered;} BC250_DEVICE;
+/* The part of gfx.c BC250_GFX that the extracted builders read, the VMID pool of GfxPagingBuildFlush included.
+ * The generator holds each name below against the production structure, so this model cannot grow a field that
+ * the driver does not have. */
+/* GFX_MODEL_BEGIN */
 typedef struct {BOOLEAN PagingWindowReady;PAGING_WINDOW PagingWindow;struct amdgpu_device*PagingDevicePtr;BOOLEAN PagingReady;struct amdgpu_ring*PagingRing;BOOLEAN PagingCpuBootstrap;struct bc250_mem PagingCopyStaging;
- /* KMD214: what GfxPagingBuildFlush reads of the VMID pool (gfx.c BC250_GFX) */
- BOOLEAN VmidPoolGate;unsigned VmidMembers;int VmidLock;BC250_VMID_TABLE Vmid;long VmidFlushes,VmidFlushVmids;} BC250_GFX;
+ BOOLEAN VmidPoolGate;int VmidLock;BC250_VMID_TABLE Vmid;long VmidFlushes,VmidFlushVmids;} BC250_GFX;
+/* GFX_MODEL_END */
 static ULONGLONG translated;static int isSystem,translationOk=1,fragmented;
 /* Off by default. On, the access domain follows bit 16 of the virtual address, so two 64 KiB aligned
  * addresses can lie in different domains. A page table of this driver is local, so a builder that reads
@@ -318,7 +322,6 @@ typedef struct {
 BOOLEAN VramFramebufferOffset(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG* Offset);
 BOOLEAN VramFramebufferExtent(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG* Offset, _Out_ ULONGLONG* Bytes);
 #include "bc250_dma.h"
-#include "table_budget.h"
 #include "umd_caps.h"
 #include "object_index.h"
 static long TestExchange(volatile long*p,long v){long o=*p;*p=v;return o;}
