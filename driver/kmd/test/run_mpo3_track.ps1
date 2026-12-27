@@ -19,7 +19,8 @@ param(
     [ValidateSet('', 'all', 'immediate-pending', 'kept-retires-pending', 'report-before-shown', 'legacy-keeps-mode',
                  'report-inactive', 'count-without-current', 'count-one', 'layer', 'clip-unchecked',
                  'origin-unchecked', 'rotation', 'post-unchecked', 'flags-mirror-only', 'scaled-keeps-geometry',
-                 'scaled-skips-all')][string]$Mutation = ''
+                 'scaled-skips-all', 'shown-stays-pending', 'hdr10-everywhere',
+                 'hdr10-nowhere')][string]$Mutation = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +37,8 @@ $mutations = [ordered]@{
         why = 'a kept request retires a pending flip before the plane reads its surface' }
     'report-before-shown' = @{ find = 'if (T->PendingValid && T->PendingAddress == Shown) {'; with = 'if (T->PendingValid && ((void)Shown, 1)) {'
         why = 'a report names a PresentId whose surface is not shown' }
+    'shown-stays-pending' = @{ find = 'T->CurrentId = T->PendingId;'; with = 'T->CurrentId = T->PendingId; T->PendingValid = 1u;'
+        why = 'a flip that was shown stays pending, and holds back the next kept request' }
     'legacy-keeps-mode' = @{ find = 'T->Active = 0u;'; with = 'T->Active = 1u;'
         why = 'a legacy flip leaves the MPO3 report on' }
     'report-inactive' = @{ find = 'if (!T->Active) return 0u;'; with = 'if (((void)T, 0)) return 0u;'
@@ -59,6 +62,10 @@ $mutations = [ordered]@{
     'rotation' = @{ find = 'if (P->Rotation != BC250_MPO3_ROTATION_IDENTITY) return BC250_MPO3_ROTATION;'
         with = 'if (P->Rotation > BC250_MPO3_ROTATION_IDENTITY) return BC250_MPO3_ROTATION;'
         why = 'Check approves a rotation value 0, which is not D3DDDI_ROTATION_IDENTITY' }
+    'hdr10-everywhere' = @{ find = '!(P->AllowHdr10 && P->ColorSpace'; with = '!(((void)P->AllowHdr10, 1) && P->ColorSpace'
+        why = 'Check approves HDR10 on a wire that is not HDR10' }
+    'hdr10-nowhere' = @{ find = '!(P->AllowHdr10 && P->ColorSpace == BC250_MPO3_COLOR_HDR10))'; with = '((void)P->AllowHdr10, 1))'
+        why = 'Check refuses HDR10 on an HDR10 wire' }
     'post-unchecked' = @{ find = 'if (P->PostPresent &&'; with = 'if (0 && P->PostPresent &&'
         why = 'Check approves a post-composition transform' }
     'flags-mirror-only' = @{ find = 'if (P->Flags != 0u) return BC250_MPO3_FLAGS;'; with = 'if (P->Flags & 3u) return BC250_MPO3_FLAGS;'

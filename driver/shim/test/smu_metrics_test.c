@@ -247,6 +247,13 @@ static void messages(void)
 	/* No address, or one that is not page-aligned: nothing at all. */
 	CHECK(!bc250_smu_metrics_message_allowed(BC250_SMU_METRICS_MSG_TRANSFER, BC250_SMU_METRICS_TABLE_ID, 0));
 	CHECK(!bc250_smu_metrics_message_allowed(BC250_SMU_METRICS_MSG_ADDR_HIGH, 0xF5u, mc + 8u));
+	/* One low bit is enough, also when the argument names the same wrong address. */
+	for (m = 0; m < 12u; m++) {
+		const unsigned long long off = mc | (1ull << m);
+
+		CHECK(!bc250_smu_metrics_message_allowed(BC250_SMU_METRICS_MSG_ADDR_LOW, (unsigned int)off, off));
+		CHECK(!bc250_smu_metrics_message_allowed(BC250_SMU_METRICS_MSG_TRANSFER, BC250_SMU_METRICS_TABLE_ID, off));
+	}
 	/* Every other message of queue 0, TransferTableDram2Smu (0x7) first: the only writer of SMU tables. */
 	for (m = 0; m < 0x100u; m++)
 		if (m < 0x4u || m > 0x6u)
@@ -256,6 +263,7 @@ static void messages(void)
 static void page(void)
 {
 	const unsigned long long base = 0xF400000000ull, len = 0x200000000ull, end = base + len;
+	unsigned int bit;
 
 	CHECK(bc250_smu_metrics_table_allowed(end - 0x14000u, base, len));
 	CHECK(bc250_smu_metrics_table_allowed(end - 0x200000u, base, len));            /* the lowest page of the window */
@@ -264,8 +272,14 @@ static void page(void)
 	CHECK(!bc250_smu_metrics_table_allowed(end, base, len));                       /* past the carve-out */
 	CHECK(!bc250_smu_metrics_table_allowed(end - 0x14000u + 0x800u, base, len));   /* not page-aligned */
 	CHECK(!bc250_smu_metrics_table_allowed(0, base, len));
+	CHECK(!bc250_smu_metrics_table_allowed(0, 0, 0x200000u));                      /* 0 is no page, also inside a window */
 	CHECK(!bc250_smu_metrics_table_allowed(0x14000u, 0, 0x100000u));               /* a carve-out under 2 MB */
 	CHECK(!bc250_smu_metrics_table_allowed(0xFFFFFFFFFFFFF000ull, 0xFFFFFFFFFFF00000ull, 0x200000u)); /* wraps */
+	CHECK(!bc250_smu_metrics_table_allowed(0x300000u, 0xFFFFFFFFFFC00000ull, 0x800000u)); /* wraps, end at 4 MB */
+	CHECK(bc250_smu_metrics_table_allowed(base, base, 0x200000u));                 /* a carve-out of exactly 2 MB */
+	CHECK(!bc250_smu_metrics_table_allowed(base - 0x1000u, base, 0x1FF000u));      /* one page less: under its base */
+	for (bit = 0; bit < 12u; bit++)
+		CHECK(!bc250_smu_metrics_table_allowed((end - 0x14000u) | (1ull << bit), base, len));
 }
 
 /* ---- the decode ---------------------------------------------------------------------------------------- */
@@ -951,6 +965,92 @@ static void c0_residency(void)
 	stock_copy(raw, &s);
 	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_OK);
 	CHECK(m.cpu_c0_valid == 0 && m.cpu_c0_permille == 0u);
+
+	/* One valid core is a mean. */
+	s.current.c0_residency[4] = 70u;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.cpu_c0_valid == 1 && m.cpu_c0_permille == 700u);
+
+	/* Four valid cores with 41 percent together: 102.5 permille, and the half goes up. */
+	for (i = 0; i < 4u; i++) s.current.c0_residency[i] = i == 0 ? 11u : 10u;
+	s.current.c0_residency[4] = 0xFFFFu;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.cpu_c0_permille == 103u);
+
+	/* The field after the last core is the GPU clock, and it can hold a number that is a valid percentage: the seventh
+	 * core of a part with eight cores, or 0 for a stopped clock. It is never a core of the mean. */
+	good_table(&s);
+	for (i = 0; i < 6u; i++) s.current.c0_residency[i] = 50u;
+	s.current.gfx_mhz = 1;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.clock_lost == 1 && m.gfx_mhz == 0 && m.cpu_c0_permille == 500u);
+	good_table8(&t8);
+	t8.current.gfx_mhz = 0;
+	eight_copy(raw, &t8);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), EIGHT, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.clock_lost == 0 && m.gfx_mhz == 0 && m.cpu_c0_permille == 400u);
+
+	/* Two residencies in the clock and the temperature refuse the table. One of them alone does not. */
+	good_table(&s);
+	s.current.gfx_cc = 100;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.gfx_cc == 100 && m.clock_lost == 0 && m.gfx_mhz == 1500);
+	s.current.gfx_mhz = 100;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_CORE_OVERFLOW);
+}
+
+/* What the reader keeps for a report: both spare fields, and counters that stop at their end. */
+static void report(void)
+{
+	struct bc250_smu_metrics_reader r;
+	struct table s;
+	struct table8 t8;
+	unsigned char raw[COPY], many[2u * COPY];
+
+	good_table8(&t8);
+	t8.current.spare = 0x1267u;
+	t8.average.spare = 0x6734u;
+	eight_copy(raw, &t8);
+	bc250_smu_metrics_reader_init(&r, 1, 1, 0, EIGHT);
+	CHECK(bc250_smu_metrics_record(&r, 1000, 0, raw, sizeof(raw)) == 0 && r.reads == 1);
+	CHECK(r.spare_bytes == 0x67341267u && r.marker_mask == 0x9u);
+	/* A copy that is one byte too short has neither. */
+	CHECK(bc250_smu_metrics_record(&r, 2000, 0, raw, sizeof(raw) - 1u) == 0 && r.reads == 1);
+	CHECK(r.spare_bytes == 0 && r.marker_mask == 0 && r.rejected_tables == 1);
+
+	good_table(&s);
+	s.current.spare = 0xABCDu;
+	s.average.spare = 0x4321u;
+	s.current.gfx_mhz = 90;         /* a residency in the clock field */
+	stock_copy(raw, &s);
+	bc250_smu_metrics_reader_init(&r, 1, 1, 0, STOCK);
+	r.clock_lost_tables = 0xFFFFFFFEu;
+	(void)bc250_smu_metrics_record(&r, 1000, 0, raw, sizeof(raw));
+	CHECK(r.spare_bytes == 0x4321ABCDu && r.clock_lost_tables == 0xFFFFFFFFu);
+	(void)bc250_smu_metrics_record(&r, 2000, 0, raw, sizeof(raw));
+	CHECK(r.reads == 2 && r.clock_lost_tables == 0xFFFFFFFFu);
+
+	s.current.socket_mw = 0;        /* a skipped sample, which does not stop the reader */
+	stock_copy(raw, &s);
+	r.rejected_tables = 0xFFFFFFFEu;
+	(void)bc250_smu_metrics_record(&r, 3000, 0, raw, sizeof(raw));
+	CHECK(r.rejected_tables == 0xFFFFFFFFu);
+	(void)bc250_smu_metrics_record(&r, 4000, 0, raw, sizeof(raw));
+	CHECK(r.reads == 2 && r.rejected_tables == 0xFFFFFFFFu);
+
+	/* The last good reading was at 2000. */
+	CHECK(bc250_smu_metrics_age_ms(&r, 2000u + 0xFFFFFFFFull) == 0xFFFFFFFFu);
+	CHECK(bc250_smu_metrics_age_ms(&r, 2000u + 0x100000000ull) == 0xFFFFFFFFu);
+
+	/* The marker is four bytes, also in a longer buffer that is full of it. */
+	memset(many, 0x67, sizeof(many));
+	CHECK(bc250_smu_metrics_marker(many, sizeof(many), STOCK) == 0xFu);
+	CHECK(bc250_smu_metrics_marker(many, sizeof(many), EIGHT) == 0xFu);
 }
 
 int main(void)
@@ -965,6 +1065,7 @@ int main(void)
 	detect();
 	latch();
 	reader();
+	report();
 	printf("SMU metrics policy: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }
