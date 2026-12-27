@@ -255,6 +255,21 @@ static void case_kmd_updates(void)
                   :(!written && all_pattern(buf,1056,0xCCCCCCCCu))),
          "an update batch publishes exactly the entries that its aligned ring budget holds");
   }
+  /* The length the builder claims for the table is the whole batch. A VRAM window that ends at the
+   * last byte of the batch is enough, and one byte less is not. */
+  {
+   ULONGLONG saved=dev.VramLength;
+   dev.VramLength=0x1000+480*8;
+   rc=GfxPagingBuildUpdate(&dev,&update,buf,0,65536,0,&written,&next,&unsupported);
+   check(rc==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && next==480,
+         "the update builder accepts a VRAM window that ends at the last byte of the batch");
+   dev.VramLength=0x1000+480*8-1;
+   memset(buf,0xCC,sizeof(buf));
+   rc=GfxPagingBuildUpdate(&dev,&update,buf,0,65536,0,&written,&next,&unsupported);
+   check(rc==STATUS_INVALID_PARAMETER && !written && !next && all_pattern(buf,1056,0xCCCCCCCCu),
+         "the update builder refuses a VRAM window one byte short of the batch");
+   dev.VramLength=saved;
+  }
  }
  memset(buf,0xCC,sizeof(buf));
  check(GfxPagingBuildUpdate(&dev,&update,buf,4048,65536,0,&written,&next,&unsupported)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written && !next && all_pattern(buf,1056,0xCCCCCCCCu),"insufficient accumulated ring budget writes nothing");
@@ -3127,6 +3142,13 @@ static const char* RouteRowName(const char* what,const char* row)
  return text;
 }
 
+static const char* RouteRowText(const char* what,const char* row)
+{
+ static char text[200];
+ if(sprintf_s(text,sizeof(text),"%s %s",what,row)<=0)return "a row name that is too long";
+ return text;
+}
+
 static void RouteReady(BC250_DEVICE* Device,BC250_GFX* Gfx,struct amdgpu_ring* Ring)
 {
  memset(Device,0,sizeof(*Device));memset(Gfx,0,sizeof(*Gfx));memset(Ring,0,sizeof(*Ring));
@@ -3755,6 +3777,18 @@ static void case_aperture_rows(void)
  check(GfxPagingBuildAperture(&d,&op,12,buf,0,sizeof(buf),&written,&nextPage)==STATUS_SUCCESS &&
        !written && nextPage==12 && all_pattern(buf,2048,0xCCCCCCCCu),
        "the aperture builder accepts a start page at the end of the operation and writes nothing");
+ memset(buf,0xCC,sizeof(buf));
+ check(GfxPagingBuildAperture(&d,&op,0,buf,BC250_GFX_PAGING_BUFFER_BYTES,sizeof(buf),
+       &written,&nextPage)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written && !nextPage &&
+       all_pattern(buf,2048,0xCCCCCCCCu),
+       "the aperture builder reports no room for a command offset at the end of the buffer");
+ /* A partial last page of an MDL is still one page of the description. */
+ m.mdl.ByteCount=3*4096+1;op.MdlOffset=0;op.PageCount=4;
+ memset(buf,0xCC,sizeof(buf));
+ check(GfxPagingBuildAperture(&d,&op,0,buf,0,sizeof(buf),&written,&nextPage)==STATUS_SUCCESS &&
+       written && nextPage==4,
+       "the aperture builder counts the partial last page of an MDL as one page");
+ m.mdl.ByteCount=520*4096;op.MdlOffset=1;op.PageCount=12;
  /* The number of entries a batch holds, over the whole range of DMA room. */
  op.PageCount=519;
  for(room=0;room<=2300;room+=4) {
@@ -3887,6 +3921,12 @@ static void case_capture_rows(void)
        "the capture size refuses more pages than one graph can hold");
  check(GfxPagingCaptureStorageSize(0,0,1)>sizeof(PAGING_GRAPH_CAPTURE),
        "the capture size of one byte holds the header and one page of arrays");
+ check(GfxPagingCaptureStorageSize(MAXULONGLONG-4096,0,4096)>0,
+       "the capture size accepts a source that ends at the top of the address space");
+ check(GfxPagingCaptureStorageSize(0,MAXULONGLONG-4096,4096)>0,
+       "the capture size accepts a destination that ends at the top of the address space");
+ check(GfxPagingCaptureStorageSize(0,0,(ULONGLONG)0x0aaaaaa9u*4096)>0,
+       "the capture size accepts the largest graph it can hold");
 
  for(row=0;row<RTL_NUMBER_OF(allocating);row++) {
   RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;RouteGraphPages();c=NULL;
@@ -4009,7 +4049,47 @@ static void case_capture_rows(void)
   virtual_graph_map=0;
   check(status==STATUS_SUCCESS && written && batch.Count,
         "the captured batch builder accepts the retained graph with both bases of VRAM unchanged");
+  /* A command offset at the end of the paging buffer is a buffer without room, not a bad argument. */
+  memset(buf,0xCC,sizeof(buf));virtual_graph_map=1;
+  status=GfxPagingEmitCapturedGraph(&d,c,0,0,buf,BC250_GFX_PAGING_BUFFER_BYTES,1u<<20,1u<<20,
+                                    &written,&batch,&nextBand,&nextAction);
+  virtual_graph_map=0;
+  check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written &&
+        all_pattern(buf,1024,0xCCCCCCCCu),
+        "the captured batch builder reports no room for a command offset at the end of the buffer");
+  /* One whole cycle must fit in a fresh buffer before the first batch starts. */
+  for(row=0;row<=64;row+=4) {
+   unsigned fresh=PagingStreamCapacity(row,0,BC250_GFX_PAGING_BUFFER_BYTES,ring.max_dw,
+                  ring.funcs->align_mask,bc250_sdma_fence_size(&ring,AMDGPU_FENCE_FLAG_INT));
+   int enough=c->MaxAtomicMoves<=fresh/c->RequiredDwords;
+   memset(buf,0xCC,sizeof(buf));virtual_graph_map=1;
+   status=GfxPagingEmitCapturedGraph(&d,c,0,0,buf,0,1u<<20,row,&written,&batch,
+                                     &nextBand,&nextAction);
+   virtual_graph_map=0;
+   check(enough?NT_SUCCESS(status)
+               :(status==STATUS_INVALID_PARAMETER && !written &&
+                 all_pattern(buf,1024,0xCCCCCCCCu)),
+         "the captured batch builder starts only when a fresh buffer holds one whole cycle");
+  }
  }
+
+ /* The staging page of the engine decides three ways in the capture: it is at or above the MC base of
+  * VRAM, its physical address does not overflow, and no page of the graph is the staging page. */
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;RouteGraphPages();c=NULL;
+ gfx.PagingCopyStaging.mc=ROUTE_MC_BASE;
+ status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source,destination,bytes,1u<<20,
+                                            route_capture_storage,needed,&c);
+ virtual_graph_map=0;
+ check(status==STATUS_SUCCESS && c && c->ScratchMc==ROUTE_MC_BASE,
+       "the in-place capture accepts a staging page at the MC base of VRAM");
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;RouteGraphPages();c=NULL;
+ virtual_graph_pages[1]=ROUTE_PHYSICAL_BASE+ROUTE_STAGING_OFFSET;
+ virtual_graph_pages[3]=ROUTE_PHYSICAL_BASE+ROUTE_STAGING_OFFSET;
+ status=GfxPagingCaptureVirtualGraphInPlace(&d,root,source,destination,bytes,1u<<20,
+                                            route_capture_storage,needed,&c);
+ virtual_graph_map=0;
+ check(status!=STATUS_SUCCESS && !c,
+       RouteRowName("the in-place capture","a graph page that is the staging page of the engine"));
 
  /* A linear capture: the two sides have different page offsets, so the capture is a run of slices and
   * not a graph. The slice reader and the linear builder own their own refusals. */
@@ -4040,7 +4120,26 @@ static void case_capture_rows(void)
   c->SourcePageCount=sourcePages;c->DestinationPageCount=0;
   check(!GfxPagingCapturedLinearSlice(c,0,&slice,&next) && !slice.Bytes,
         RouteRowName("the slice reader","a slice outside the destination pages of the capture"));
+  /* Each page of each side is inside the pages the capture holds. One page fewer on either side and
+   * the run has a slice that the reader must refuse. The direction of the run decides which one, so
+   * walk the whole run instead of naming a position. */
   c->DestinationPageCount=destinationPages;
+  {
+   ULONGLONG walk;int refused;
+   check(sourcePages>1 && destinationPages>1,"the linear rows hold more than one page a side");
+   for(walk=0,refused=0;walk<c->Owner.Bytes;walk+=slice.Bytes?slice.Bytes:4096)
+    if(!GfxPagingCapturedLinearSlice(c,walk,&slice,&next))refused=1;
+   check(!refused,"the slice reader accepts every slice of the run that the capture holds");
+   c->SourcePageCount=sourcePages-1;
+   for(walk=0,refused=0;walk<c->Owner.Bytes;walk+=slice.Bytes?slice.Bytes:4096)
+    if(!GfxPagingCapturedLinearSlice(c,walk,&slice,&next))refused=1;
+   check(refused,RouteRowName("the slice reader","a run with one source page fewer"));
+   c->SourcePageCount=sourcePages;c->DestinationPageCount=destinationPages-1;
+   for(walk=0,refused=0;walk<c->Owner.Bytes;walk+=slice.Bytes?slice.Bytes:4096)
+    if(!GfxPagingCapturedLinearSlice(c,walk,&slice,&next))refused=1;
+   check(refused,RouteRowName("the slice reader","a run with one destination page fewer"));
+   c->DestinationPageCount=destinationPages;
+  }
   for(row=0;row<4;row++) {
    PVOID buffer=buf;ULONG command=0;BC250_DEVICE* device=&d;
    switch(row) {
@@ -4076,6 +4175,12 @@ static void case_capture_rows(void)
   status=GfxPagingEmitCapturedLinear(&d,c,buf,0,1u<<20,&written,&slice,&next);
   check(status==STATUS_SUCCESS && written && slice.Bytes && next==slice.Bytes,
         "the linear builder accepts the retained run with both bases of VRAM unchanged");
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingEmitCapturedLinear(&d,c,buf,BC250_GFX_PAGING_BUFFER_BYTES,1u<<20,&written,
+                                     &slice,&next);
+  check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written &&
+        all_pattern(buf,1024,0xCCCCCCCCu),
+        "the linear builder reports no room for a command offset at the end of the buffer");
   c->Progress=c->Owner.Bytes;
   memset(buf,0xCC,sizeof(buf));memset(&slice,0xCD,sizeof(slice));
   check(GfxPagingEmitCapturedLinear(&d,c,buf,0,1u<<20,&written,&slice,&next)==
@@ -4084,4 +4189,64 @@ static void case_capture_rows(void)
         RouteRowName("the linear builder","a run that has no byte left"));
  }
  check(!flush_lock_depth && !flush_region_depth,"capture rows balance the lifetime lock");
+}
+/* The endpoint check of the route. Every builder of a physical operation asks it before the first
+ * batch can escape, so each boundary of each of its three kinds of endpoint needs one row. The table
+ * below is data only: a row names the kind, the geometry and the answer the check must give. */
+#define ROUTE_APERTURE_MC 0x300000000ull
+#define ROUTE_APERTURE_BYTES (512ull<<20)
+static void case_endpoint_rows(void)
+{
+ BC250_DEVICE d;
+ static struct {MDL mdl;PFN_NUMBER pages[8];} m;
+ BC250_PAGING_ENDPOINT e;unsigned row,i;
+ static const struct {
+  const char* name;
+  unsigned char aperture,mdl,expected;
+  ULONGLONG address,byteOffset,byteCount,firstPage,bytes,length,mcBase,vramLength;
+ } table[]={
+  {"the first byte of local VRAM",0,0,1,ROUTE_MC_BASE,0,0,0,1,0,0,0},
+  {"one byte below local VRAM",0,0,0,ROUTE_MC_BASE-1,0,0,0,1,0,0,0},
+  {"the last byte of local VRAM",0,0,1,ROUTE_MC_BASE+ROUTE_VRAM_BYTES-1,0,0,0,1,0,0,0},
+  {"the first byte above local VRAM",0,0,0,ROUTE_MC_BASE+ROUTE_VRAM_BYTES,0,0,0,1,0,0,0},
+  {"the whole of local VRAM",0,0,1,ROUTE_MC_BASE,0,0,0,ROUTE_VRAM_BYTES,0,0,0},
+  {"one byte more than local VRAM",0,0,0,ROUTE_MC_BASE,0,0,0,ROUTE_VRAM_BYTES+1,0,0,0},
+  {"a local range that ends one byte below the system marker",0,0,1,
+   PAGING_SYSTEM_ADDRESS-0x4000,0,0,0,0x4000,0,PAGING_SYSTEM_ADDRESS-0x4000,0x4001},
+  {"a local range that ends at the system marker",0,0,0,
+   PAGING_SYSTEM_ADDRESS-0x4000,0,0,0,0x4001,0,PAGING_SYSTEM_ADDRESS-0x4000,0x4001},
+  {"a byte count over the length of the endpoint",0,0,0,ROUTE_MC_BASE,0,0,0,4096,2048,0,0},
+  {"a zero byte count",0,0,0,ROUTE_MC_BASE,0,0,0,0,4096,0,0},
+  {"the first byte of the aperture",1,0,1,ROUTE_APERTURE_MC,0,0,0,1,0,0,0},
+  {"one byte below the aperture",1,0,0,ROUTE_APERTURE_MC-1,0,0,0,1,0,0,0},
+  {"the last byte of the aperture",1,0,1,ROUTE_APERTURE_MC+ROUTE_APERTURE_BYTES-1,0,0,0,1,0,0,0},
+  {"the first byte above the aperture",1,0,0,ROUTE_APERTURE_MC+ROUTE_APERTURE_BYTES,0,0,0,1,0,0,0},
+  {"the whole aperture",1,0,1,ROUTE_APERTURE_MC,0,0,0,ROUTE_APERTURE_BYTES,0,0,0},
+  {"one byte more than the aperture",1,0,0,ROUTE_APERTURE_MC,0,0,0,ROUTE_APERTURE_BYTES+1,0,0,0},
+  {"an aperture range that also carries an MDL",1,1,0,ROUTE_APERTURE_MC,0,4*4096,0,4096,0,0,0},
+  {"the whole described part of an MDL",0,1,1,0,0,4*4096,0,4*4096,0,0,0},
+  {"a first page at the end of the description of an MDL",0,1,0,0,0,4*4096,4,4096,0,0,0},
+  {"the last page of an MDL",0,1,1,0,0,4*4096,3,4096,0,0,0},
+  {"one byte more than the last page of an MDL",0,1,0,0,0,4*4096,3,4097,0,0,0},
+  {"a first page below the byte offset of an MDL",0,1,0,0,2048,4*4096,0,2048,0,0,0},
+  {"an MDL whose byte offset is a whole page",0,1,0,0,4096,4096,1,4096,0,0,0},
+  {"an MDL without one described byte",0,1,0,0,0,0,0,4096,0,0,0}};
+ for(i=0;i<8;i++)m.pages[i]=0x1200+i;
+ for(row=0;row<RTL_NUMBER_OF(table);row++) {
+  memset(&d,0,sizeof(d));
+  d.VramMcBase=table[row].mcBase?table[row].mcBase:ROUTE_MC_BASE;
+  d.VramLength=table[row].vramLength?table[row].vramLength:ROUTE_VRAM_BYTES;
+  d.WddmAperture.mc=ROUTE_APERTURE_MC;d.WddmAperture.bytes=ROUTE_APERTURE_BYTES;
+  m.mdl.ByteOffset=(ULONG)table[row].byteOffset;m.mdl.ByteCount=(ULONG)table[row].byteCount;
+  memset(&e,0,sizeof(e));
+  e.Address=table[row].address;e.Aperture=table[row].aperture;
+  e.Mdl=table[row].mdl?&m.mdl:NULL;e.FirstPage=(ULONG)table[row].firstPage;
+  e.Length=table[row].length?table[row].length:(table[row].bytes?table[row].bytes:4096);
+  check(GfxPagingEndpointValid(&d,&e,table[row].bytes)==(table[row].expected?TRUE:FALSE),
+        RouteRowText(table[row].expected?"the endpoint check accepts":"the endpoint check refuses",
+                     table[row].name));
+ }
+ memset(&d,0,sizeof(d));d.VramMcBase=ROUTE_MC_BASE;d.VramLength=ROUTE_VRAM_BYTES;
+ check(!GfxPagingEndpointValid(&d,NULL,4096),
+       RouteRowText("the endpoint check refuses","an endpoint that is not there"));
 }
