@@ -111,7 +111,7 @@ check.state.ok|mt|52525a38|Znaleziono wcześniejszą instalację Nagi.
 check.existing.no-state|mt|e5d5a964|Sterownik jest zainstalowany bez zapisów instalatora. Instalator przejmuje go i odbudowuje swoje zapisy.
 check.driver-owner.ok|mt|0bbc1011|Układ graficzny nie używa sterownika innego programu.
 check.driver-owner.foreign|mt|ff20dd9e|Układ graficzny używa sterownika, który nie jest oficjalnym wydaniem Nagi. Nieoficjalne kopie Nagi mogą zawierać wirusa. Instalator zastąpi ten sterownik sterownikiem z tego pakietu. Aby anulować, zamknij instalator.
-check.driver-owner.changed|mt|f7852897|Po rozpoczęciu tej instalacji inny program zainstalował własny sterownik układu graficznego. Instalator zatrzymał się, zanim go zastąpił. Aby go zastąpić, zamknij instalator i uruchom go jeszcze raz.
+check.driver-owner.changed|mt|61cbfe37|Układ graficzny używa sterownika innego programu. Instalator nie może potwierdzić, że ten sterownik był już na początku instalacji, więc zatrzymał się, zanim go zastąpił. Aby go zastąpić, zamknij instalator i uruchom go jeszcze raz.
 check.driver-owner.unknown|mt|77346040|Instalator nie mógł odczytać, czyjego sterownika używa teraz układ graficzny. Uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.
 check.driver-rank.ok|mt|e792821d|Windows może przełączyć układ graficzny na sterownik z tego pakietu.
 check.driver-rank.not-above|mt|39cb4710|Windows zostawiłby obecnie zainstalowany sterownik, bo ten pakiet nie ma nowszej wersji sterownika. Najpierw odinstaluj sterownik, uruchom komputer ponownie, a potem uruchom instalator jeszcze raz.

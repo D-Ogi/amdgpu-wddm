@@ -355,7 +355,7 @@ function Invoke-Preflight {
         # One literal id per outcome, as for the rank below.
         if ($ownerCheck -eq 'pass') { Add-Check 'driver in use' 'ok' $script:DriverOwner.detail 'driver-owner.ok' }
         elseif ($ownerCheck -eq 'foreign') { Add-Check 'driver in use' 'warn' "$($script:DriverOwner.detail). Setup replaces it with this package" 'driver-owner.foreign' }
-        elseif ($ownerCheck -eq 'changed') { Add-Check 'driver in use' 'fail' "$($script:DriverOwner.detail). It came after this installation was started. Start setup again to replace it" 'driver-owner.changed' }
+        elseif ($ownerCheck -eq 'changed') { Add-Check 'driver in use' 'fail' "$($script:DriverOwner.detail). Setup cannot confirm that it is the driver from the start of this installation. Start setup again to replace it" 'driver-owner.changed' }
         else { Add-Check 'driver in use' 'fail' $script:DriverOwner.detail 'driver-owner.unknown' }
     }
 
