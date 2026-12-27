@@ -9,7 +9,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $kmd = (Resolve-Path "$PSScriptRoot/..").Path
-$trace = (Resolve-Path "$kmd/../../tools/trace").Path
 $cc = (Resolve-Path "$Root/toolchain/llvm-23.1.4-win64/bin/clang-cl.exe").Path
 $mingw = (Resolve-Path "$Root/toolchain/llvm-mingw-20261020-ucrt-x86_64").Path
 $source = Get-Content -LiteralPath "$kmd/inventory_report.c" -Raw
@@ -64,6 +63,6 @@ foreach ($name in @($mutations.Keys) + 'clean') {
         "PASS caught $name"
     }
 }
-& python -I -B "$trace/test_inventory_report.py" "$Out/clean.bin"
+& python -I -B "$kmd/../../tools/trace/test_inventory_report.py" "$Out/clean.bin"
 if ($LASTEXITCODE) { throw 'Inventory reader test failed' }
 exit 0

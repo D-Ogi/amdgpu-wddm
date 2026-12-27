@@ -1626,7 +1626,13 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
  # Every runner is in this file, and every runner tests the tree it lives in: one that took its sources from
  # -Root\bc250-win tested the main checkout from any worktree, which is how three suites rotted unseen (BD-053).
  Check 'host-suite-coverage' {
-  $self=Get-Content -LiteralPath $PSCommandPath -Raw
+  # A script without its comments: a name in a comment runs nothing.
+  $code={param($path)
+   $tokens=$null; $text=Get-Content -LiteralPath $path -Raw
+   $null=[Management.Automation.Language.Parser]::ParseInput($text,[ref]$tokens,[ref]$null)
+   foreach($c in @($tokens | Where-Object Kind -eq Comment | Sort-Object { -$_.Extent.StartOffset })) { $text=$text.Remove($c.Extent.StartOffset,$c.Extent.Text.Length) }
+   $text}
+  $self=& $code $PSCommandPath
   $tree=(Resolve-Path -LiteralPath $repo).Path
   $runners=@(Get-ChildItem "$tree\driver\*\test\run*.ps1" | ForEach-Object { [IO.Path]::GetRelativePath($tree,$_.FullName) })
   $missing=@($runners | Where-Object { !$self.Contains($_) })
@@ -1637,7 +1643,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # by this file, by another tools\build script or by a release manifest, or it is in tools\quality\host-runner-allow.json
   # with an owner and a reason. An entry for a runner that is referenced, or that is gone, is stale and fails too.
   $builds=@(Get-ChildItem "$tree\tools\build\*.ps1")
-  $buildText=@{}; foreach($b in $builds){ $buildText[$b.Name]=Get-Content -LiteralPath $b.FullName -Raw }
+  $buildText=@{}; foreach($b in $builds){ $buildText[$b.Name]=& $code $b.FullName }
   $manifests=(@(Get-ChildItem "$tree\tools\release\*.json") | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
   $allow=@((Get-Content -LiteralPath "$tree\tools\quality\host-runner-allow.json" -Raw | ConvertFrom-Json).runners)
   $bad=@($allow | Where-Object { !$_.runner -or !$_.owner -or !$_.reason -or !(Test-Path -LiteralPath "$tree\tools\build\$($_.runner)") } | ForEach-Object { "$($_.runner)" })
@@ -1650,20 +1656,21 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
    if($used -and $listed){$stale+=$r.Name}
   }
   if($orphans){throw "tools\build runners that nothing runs (gate them, or list them in host-runner-allow.json with an owner): $($orphans -join ', ')"}
-  # The same rule for the Python tests: a row runs the directory and the pattern of each one, or names the file. The
-  # tests under experiments\ belong to the record of their experiment.
+  # The same rule for the unittest files: a row runs the directory and the pattern of each one, or this file or a runner
+  # names its path. The tests under experiments\ belong to the record of their experiment. A test script without
+  # unittest is outside this rule: the tool that it belongs to runs it, or its README says which inputs it needs.
   $reach=@([regex]::Matches($self,'discover -s "\$repo[\\/]([^"]+)"(?: -p [''"]([^''"]+)[''"])?') | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern=if($_.Groups[2].Success){$_.Groups[2].Value}else{'test*.py'}} })
   $list=[regex]::Match($self,'(?s)foreach\(\$suite in (.+?)\) \{').Groups[1].Value
   $reach+=@([regex]::Matches($list,"'([^']+)'") | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern='test*.py'} })
-  $runnerText=($runners | ForEach-Object { Get-Content -LiteralPath (Join-Path $tree $_) -Raw }) -join "`n"
+  $named=((@($self)+@($runners | ForEach-Object { & $code (Join-Path $tree $_) })) -join "`n").Replace('\','/')
   $tests=@(git -C $tree ls-files 'test_*.py' '**/test_*.py' | Where-Object { $_ -notmatch '^(evidence|experiments)/' -and (Get-Content -LiteralPath "$tree\$_" -Raw) -match '(?m)^\s*(import|from) unittest' })
   $unrun=@($tests | Where-Object {
    $dir=$_ -replace '/[^/]+$',''; $leaf=$_ -replace '^.*/',''
-   !@($reach | Where-Object { $_.Dir -eq $dir -and $leaf -like $_.Pattern }).Count -and !$self.Contains($_.Replace('/','\')) -and !$runnerText.Contains($leaf) })
+   !@($reach | Where-Object { $_.Dir -eq $dir -and $leaf -like $_.Pattern }).Count -and !$named.Contains($_) })
   if(!$tests){throw 'git lists no Python test: the rule for them cannot decide'}
   if($unrun){throw "Python tests that no row runs (tool-python-suites): $($unrun -join ', ')"}
   if($stale -or $bad){throw "host-runner-allow.json entries that are referenced, gone or without an owner and a reason: $(($stale+$bad) -join ', ')"}
-  "$($runners.Count) runners, all gated, all self-located; $(@($builds | Where-Object { $_.Name -like 'test-*.ps1' }).Count) tools\build runners, $($allow.Count) allowed unreferenced; $($tests.Count) Python test files, all run"
+  "$($runners.Count) runners, all gated, all self-located; $(@($builds | Where-Object { $_.Name -like 'test-*.ps1' }).Count) tools\build runners, $($allow.Count) allowed unreferenced; $($tests.Count) unittest files, all run"
  }
  foreach($suite in $suites) {
   $gateJobs+=@{name=$suite.n;runner=$suite.s;arguments=@($suite.a);fails=[bool]$suite.Fails;step=$suite.Step}
