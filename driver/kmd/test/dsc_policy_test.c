@@ -50,14 +50,17 @@ static void InitDp14DscSink(BC250_SINK *s, uint8_t RateCode, uint8_t Lanes, int 
 static void InitPconSink(BC250_SINK *s, uint8_t DpRate, unsigned FrlGbps, int PconDecomp, int PconPass, int HdmiDsc)
 {
     InitDp14DscSink(s, DpRate, 4u, 1);
-    s->Dpcd[5] = 0x09u;
+    s->Dpcd[5] = 0x15u; // Detailed downstream port information, TMDS class.
     s->DownstreamRead = 1u;
-    s->DownstreamType = BC250_DP_DOWNSTREAM_HDMI;
     s->DownstreamPort[0] = 0x03u; // HDMI PCON (never DP++ 0x05)
-    s->DownstreamPort[2] = 0x02u; // >= 10 bpc
-    s->DownstreamKhz = 600000ul;
-    s->ExtCaps.PconMaxFrlGbps = FrlGbps;
-    s->ExtCaps.PconSourceCtlMode = 1u;
+    s->DownstreamPort[1] = 240u;  // 600 MHz TMDS
+    s->DownstreamPort[2] = 0x3Au; // FRL 48 Gbps, source control, >= 10 bpc
+    s->DownstreamKhz = Bc250DpDownstreamLimit(s->Dpcd, s->DownstreamPort, &s->DownstreamType);
+    Bc250DpDecodeExtCaps(s->Dpcd, NULL, 0u, 0u, 0u, 0u, 1u,
+        (uint8_t)((PconDecomp ? 1u : 0u) | (PconPass ? 2u : 0u)), 1u, 1u,
+        s->DownstreamPort, s->DownstreamType, 0u, 0u, 0u, &s->ExtCaps);
+    CHECK(s->DownstreamType == BC250_DP_DOWNSTREAM_HDMI && s->DownstreamKhz == 600000ul);
+    CHECK(s->ExtCaps.PconMaxFrlGbps == FrlGbps && s->ExtCaps.PconSourceCtlMode);
     s->DscCaps.DecompressionSupported = PconDecomp ? 1u : 0u;
     s->DscCaps.PassthroughSupported = PconPass ? 1u : 0u;
     s->Info.Reason = BC250_EDID_OK;
@@ -83,6 +86,147 @@ static void InitPconSink(BC250_SINK *s, uint8_t DpRate, unsigned FrlGbps, int Pc
     }
 }
 
+// Every extended case here uses an FEC-capable DP decoder.
+static void DecodeExtension(BC250_SINK *s)
+{
+    Bc250DpDecodeExtCaps(s->Dpcd, s->ExtDpcd, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 1u,
+                         s->DownstreamRead ? s->DownstreamPort : NULL, s->DownstreamType,
+                         0u, 0u, 0u, &s->ExtCaps);
+    CHECK(s->ExtCaps.ExtCapsRead && s->ExtCaps.FecCapable);
+}
+
+static void CheckNoCompression(const BC250_DCN_CAPS *caps, const BC250_SINK *sink,
+                               const BC250_TARGET_TIMING *timing)
+{
+    BC250_DSC_PLAN plan, empty;
+    memset(&plan, 0xA5, sizeof(plan));
+    memset(&empty, 0, sizeof(empty));
+    CHECK(!Bc250DscPlanMode(caps, sink, timing, 10u, 0, 0u, 0u, 0, &plan));
+    CHECK(memcmp(&plan, &empty, sizeof(plan)) == 0);
+}
+
+static void CheckBranchRoutes(const BC250_DCN_CAPS *caps, const BC250_TARGET_TIMING *timing,
+                              const BC250_TARGET_TIMING *raw)
+{
+    BC250_DSC_PLAN plan;
+    BC250_SINK s, direct, pcon;
+    BC250_DCN_CAPS noPcon = *caps;
+    noPcon.Pcon = BC250_DCN_FEAT_NONE;
+    InitDp14DscSink(&direct, 30u, 4u, 1);
+    InitPconSink(&pcon, 30u, 48u, 1, 0, 0);
+    CHECK(Bc250DscPlanMode(caps, &direct, timing, 10u, 0, 0u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_DP_SST);
+    CHECK(Bc250DscPlanMode(caps, &pcon, timing, 10u, 0, 0u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_PCON_DECOMPRESS);
+
+    // A branch must never become a direct decoder when either FRL endpoint is missing.
+    s = pcon;
+    s.Info.HfMaxFrlGbps = 0ul;
+    CheckNoCompression(caps, &s, timing);
+    CheckNoCompression(&noPcon, &s, timing);
+    CHECK(Bc250DscPlanMode(&noPcon, &s, raw, 8u, 0, 0u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_NONE && plan.RxMode == BC250_DP_DSC_RX_DISABLE);
+    s = pcon;
+    s.ExtCaps.PconMaxFrlGbps = 0u;
+    CheckNoCompression(caps, &s, timing);
+    s = pcon;
+    s.DownstreamPort[0] = 5u; // DP++
+    CheckNoCompression(caps, &s, timing);
+    s = pcon;
+    s.DownstreamRead = 0u;
+    CheckNoCompression(caps, &s, timing);
+
+    // Conflicting raw and decoded information also disqualifies a PCON plan.
+    s = pcon;
+    s.Dpcd[5] = 0x05u; // No detailed port data.
+    CheckNoCompression(caps, &s, timing);
+    s = pcon;
+    s.DownstreamPort[2] = 0x36u; // 40 Gbps, cached value still 48.
+    CheckNoCompression(caps, &s, timing);
+    s = pcon;
+    s.Dpcd[14] = 0x80u;
+    memcpy(s.ExtDpcd, s.Dpcd, sizeof(s.ExtDpcd));
+    DecodeExtension(&s);
+    s.Dpcd[5] = 0u;
+    CheckNoCompression(caps, &s, timing);
+
+    // Each signal alone must prevent an ambiguous direct route.
+    s = direct;
+    s.DownstreamRead = 1u;
+    CheckNoCompression(caps, &s, timing);
+    s = direct;
+    s.DownstreamType = BC250_DP_DOWNSTREAM_DP;
+    CheckNoCompression(caps, &s, timing);
+    s = direct;
+    s.DownstreamKhz = 340000ul;
+    CheckNoCompression(caps, &s, timing);
+    s = direct;
+    s.ExtCaps.PconMaxFrlGbps = 48u;
+    CheckNoCompression(caps, &s, timing);
+    s = direct;
+    s.Dpcd[0] = 0x13u;
+    CheckNoCompression(caps, &s, timing);
+    s = direct;
+    s.Dpcd[14] = 0x80u;
+    CheckNoCompression(caps, &s, timing);
+    memcpy(s.ExtDpcd, s.Dpcd, sizeof(s.ExtDpcd));
+    DecodeExtension(&s);
+    s.ExtDpcd[0] = 0xFFu;
+    CheckNoCompression(caps, &s, timing);
+    s.ExtDpcd[0] = 0x14u;
+    s.ExtDpcd[14] = 0x87u;
+    CheckNoCompression(caps, &s, timing);
+    s.ExtDpcd[14] = 0x80u;
+    s.ExtDpcd[5] = 1u;
+    CheckNoCompression(caps, &s, timing);
+    s.ExtDpcd[5] = 0u;
+    s.Dpcd[5] = 1u;
+    CheckNoCompression(caps, &s, timing);
+    s = direct;
+    s.Dpcd[5] = 0x05u;
+    CheckNoCompression(caps, &s, timing);
+}
+
+static void CheckExtendedPcon(const BC250_DCN_CAPS *caps, const BC250_TARGET_TIMING *timing)
+{
+    BC250_TARGET_TIMING raw = { 594000ul, 3840ul, 560ul, 176ul, 88ul, 2160ul, 90ul, 8ul, 10ul, 0x1Eu };
+    BC250_SINK sink;
+    BC250_DSC_PLAN plan;
+    BC250_PCON_PLAN base;
+
+    // 594 MHz RGB10 is too large for HBR2 x4 (576 MHz) but fits HBR3 x4.
+    InitPconSink(&sink, 20u, 48u, 1, 0, 0);
+    sink.Dpcd[14] = 0x80u;
+    memcpy(sink.ExtDpcd, sink.Dpcd, sizeof(sink.ExtDpcd));
+    sink.ExtDpcd[1] = 30u;
+    // A later CEC probe can fill ExtDpcd after the feature decode used the base.
+    CHECK(!sink.ExtCaps.ExtCapsRead);
+    CheckNoCompression(&Bc250DcnCaps201, &sink, &raw);
+    CheckNoCompression(caps, &sink, timing);
+    DecodeExtension(&sink);
+    CHECK(sink.ExtCaps.PconMaxFrlGbps == 48u);
+    CHECK(!Bc250PconPlanMode(&sink, &raw, 10u, 0, 0u, 0, &base));
+    CHECK(Bc250DscPlanMode(caps, &sink, &raw, 10u, 0, 0u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_NONE && plan.LinkRateCode == 30u);
+    CHECK(Bc250DscPlanMode(caps, &sink, &raw, 10u, 0, 20u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_PCON_DECOMPRESS && plan.LinkRateCode == 20u);
+    CHECK(Bc250DscPlanMode(caps, &sink, timing, 10u, 0, 0u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_PCON_DECOMPRESS && plan.LinkRateCode == 30u);
+    CHECK(!Bc250DscPlanMode(caps, &sink, timing, 10u, 0, 0u, 0u, 1, &plan));
+    sink.ExtDpcd[5] = 0u;
+    CheckNoCompression(caps, &sink, timing);
+    CheckNoCompression(&Bc250DcnCaps201, &sink, &raw);
+    sink.ExtDpcd[5] = sink.Dpcd[5];
+    sink.Dpcd[14] = 0u;
+    CheckNoCompression(&Bc250DcnCaps201, &sink, &raw);
+    // Loss of an extension must not disable the lower, base-only raw mode.
+    memset(sink.ExtDpcd, 0, sizeof(sink.ExtDpcd));
+    sink.ExtCaps.ExtCapsRead = 0u;
+    sink.Dpcd[14] = 0x80u;
+    CHECK(Bc250DscPlanMode(&Bc250DcnCaps201, &sink, &raw, 8u, 0, 0u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_NONE && plan.LinkRateCode == 20u);
+}
+
 int main(void)
 {
     BC250_SINK sink;
@@ -97,6 +241,8 @@ int main(void)
     BC250_TARGET_TIMING t8k60  = { 2376000ul, 7680ul, 320ul, 96ul, 64ul, 4320ul, 124ul, 6ul, 10ul, 0x1Eu };
 
     zeroDscProven.DscCount = 0u;
+    CheckBranchRoutes(&dcn3Proven, &t4k120, &t4k60);
+    CheckExtendedPcon(&dcn3Proven, &t4k120);
 
     // 1. Direct DP SST HBR3 x4: 4K@60 8 bpc fits uncompressed -> PLAN_NONE even on DCN 2.01.
     InitDp14DscSink(&sink, 30u, 4u, 1);
@@ -148,8 +294,11 @@ int main(void)
     // ExtDpcd HBR3 overrides base DPCD HBR2 when extended receiver caps are valid.
     sink.Dpcd[1] = 20u; sink.Dpcd[14] = 0x80u;
     sink.ExtDpcd[0] = 0x14u; sink.ExtDpcd[1] = 30u; sink.ExtDpcd[2] = 0x84u;
+    CheckNoCompression(&dcn3Proven, &sink, &t4k144);
+    DecodeExtension(&sink);
     CHECK(Bc250DscPlanMode(&dcn3Proven, &sink, &t4k144, 10u, 1, 0u, 0u, 0, &plan) == 1 && plan.LinkRateCode == 30u);
     sink.Dpcd[1] = 30u; sink.Dpcd[14] = 0u; memset(sink.ExtDpcd, 0, sizeof(sink.ExtDpcd));
+    sink.ExtCaps.ExtCapsRead = 0u;
     // Single-engine total throughput enforcement: DscCount == 1 @ 1200 MP/s MUST reject 1276 MHz even with 4 slices;
     // 2 engines @ 1200 MP/s (2400 MP/s total) rejects 2500 MHz even with 8 slices.
     {

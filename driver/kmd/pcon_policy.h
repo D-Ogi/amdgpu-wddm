@@ -174,7 +174,8 @@ static inline unsigned long Bc250PconEffectiveMaxPixelClockKhz(const BC250_SINK*
 // Plans whether Timing at WireBpc (8 or 10) over an admitted PCON uses TMDS, uncompressed FRL,
 // or PCON-side RGB->YCbCr 4:2:0 conversion. Returns 1 when a valid plan exists, 0 when refused.
 // For non-PCON sinks, returns 1 with Out->Mode = BC250_PCON_MODE_NONE.
-static inline int Bc250PconPlanMode(const BC250_SINK* Sink, const BC250_TARGET_TIMING* Timing,
+static inline int Bc250PconPlanModeWithCaps(const BC250_SINK* Sink, const unsigned char DpCaps[16],
+    const BC250_TARGET_TIMING* Timing,
     unsigned WireBpc, int Hdr10, unsigned FrlCeilingGbps, int FrlBlocked, BC250_PCON_PLAN* Out)
 {
     unsigned long maxTmds, tmdsRgb, dpLinkKhz;
@@ -194,7 +195,7 @@ static inline int Bc250PconPlanMode(const BC250_SINK* Sink, const BC250_TARGET_T
     if (WireBpc != 8u && WireBpc != 10u) return 0;
     if (!Bc250PconCapable(Sink)) return 1;
 
-    dpLinkKhz = (unsigned long)Bc250DpMaxPixelClockBpc(Sink->Dpcd, WireBpc);
+    dpLinkKhz = (unsigned long)Bc250DpMaxPixelClockBpc(DpCaps, WireBpc);
     if (!dpLinkKhz || Timing->PixelClockKhz > dpLinkKhz) return 0;
     if (WireBpc == 10u && !Bc250PconSupports10Bpc(Sink)) return 0;
 
@@ -278,6 +279,14 @@ static inline int Bc250PconPlanMode(const BC250_SINK* Sink, const BC250_TARGET_T
     }
 
     return 0;
+}
+
+// The uncompressed connector path trains from the base receiver caps.
+static inline int Bc250PconPlanMode(const BC250_SINK* Sink, const BC250_TARGET_TIMING* Timing,
+    unsigned WireBpc, int Hdr10, unsigned FrlCeilingGbps, int FrlBlocked, BC250_PCON_PLAN* Out)
+{
+    return Bc250PconPlanModeWithCaps(Sink, Sink ? Sink->Dpcd : NULL, Timing, WireBpc, Hdr10,
+        FrlCeilingGbps, FrlBlocked, Out);
 }
 
 // Lifts Sink->MaxPixelClockKhz and rebuilds Sink->Targets using the PCON FRL + DP ceiling

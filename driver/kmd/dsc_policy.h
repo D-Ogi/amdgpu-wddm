@@ -256,6 +256,27 @@ static inline int Bc250DscSolveTarget(const BC250_DCN_CAPS *Caps, const BC250_DP
     return 1;
 }
 
+// A failed FRL test does not identify a direct receiver. Check the original
+// topology as well as the effective caps, which can come from DPCD 0x2200.
+// An extended PCON link budget also requires a consistent converter route.
+static inline int Bc250DscRouteValid(const BC250_SINK *Sink, const unsigned char *Effective, int IsPcon)
+{
+    unsigned baseType;
+    if (!Bc250DpRevAtLeast14(Sink->Dpcd, Sink->ExtDpcd)) return 0;
+    // Use the training parser to reject unknown revisions and invalid AUX intervals.
+    if (!Bc250DpMaxPixelClockBpc(Effective, 8u)) return 0;
+    if (Bc250DpExtCapsPresent(Sink->Dpcd) && Effective == Sink->Dpcd) return 0;
+    (void)Bc250DpDownstreamLimit(Sink->Dpcd, NULL, &baseType);
+    if (IsPcon) {
+        return baseType != BC250_DP_DOWNSTREAM_NONE &&
+               Bc250DpPconMaxFrlGbps(Effective, Sink->DownstreamPort, Sink->DownstreamType) ==
+                   Sink->ExtCaps.PconMaxFrlGbps;
+    }
+    return baseType == BC250_DP_DOWNSTREAM_NONE && !Bc250DpDownstreamPortReadable(Effective) &&
+           !Sink->DownstreamRead && Sink->DownstreamType == BC250_DP_DOWNSTREAM_NONE &&
+           !Sink->DownstreamKhz && !Sink->ExtCaps.PconMaxFrlGbps;
+}
+
 // Plans whether Timing at WireBpc over Sink needs DSC 1.2a.
 // Returns 1 with Out->Mode == BC250_DSC_PLAN_NONE when the mode fits uncompressed.
 // Returns 1 with Out->Mode != BC250_DSC_PLAN_NONE when DSC is admitted (DscCount > 0), required, and valid.
@@ -267,7 +288,7 @@ static inline int Bc250DscPlanMode(const BC250_DCN_CAPS *Caps, const BC250_SINK 
     uint32_t maxRate, maxLanes, effRate;
     uint64_t reqUncompKbps, rawDpKbps;
     const unsigned char *effCaps;
-    int isPcon;
+    int isPcon, validPcon;
     BC250_PCON_PLAN pconUncomp;
 
     if (!Out) return 0;
@@ -277,6 +298,9 @@ static inline int Bc250DscPlanMode(const BC250_DCN_CAPS *Caps, const BC250_SINK 
     if (RateLimit > 0u && !Bc250DscRateValid(RateLimit)) return 0;
 
     effCaps = Bc250DpExtCapsValid(Sink->Dpcd, Sink->ExtDpcd) ? Sink->ExtDpcd : Sink->Dpcd;
+    // CEC can refill the receiver bytes after the feature read failed.
+    // Do not mix that later budget with FEC or converter data from the base.
+    if (effCaps != Sink->Dpcd && (!Bc250DpExtCapsPresent(Sink->Dpcd) || !Sink->ExtCaps.ExtCapsRead)) return 0;
     maxRate = (uint32_t)effCaps[1];
     maxLanes = (uint32_t)(effCaps[2] & 0x1Fu);
     if (!Bc250DscRateValid(maxRate) || !Bc250DscLanesValid(maxLanes)) return 0;
@@ -287,7 +311,7 @@ static inline int Bc250DscPlanMode(const BC250_DCN_CAPS *Caps, const BC250_SINK 
 
     isPcon = Bc250PconCapable(Sink);
     if (!isPcon) {
-        // Direct DP SST: uncompressed always wins when it fits the DP link.
+        // A DP budget that fits needs no DSC. The receiver can still be a branch.
         if (reqUncompKbps <= rawDpKbps) {
             Out->Mode = BC250_DSC_PLAN_NONE;
             Out->RxMode = BC250_DP_DSC_RX_DISABLE;
@@ -299,13 +323,16 @@ static inline int Bc250DscPlanMode(const BC250_DCN_CAPS *Caps, const BC250_SINK 
         if (!Bc250DcnCapsDsc(Caps)) return 0;
         if (!Caps->SupportsDpFec || !Sink->ExtCaps.FecCapable) return 0;
         if (!Sink->DscCaps.Valid || !Sink->DscCaps.DecompressionSupported) return 0;
+        if (!Bc250DscRouteValid(Sink, effCaps, isPcon)) return 0;
         return Bc250DscSolveTarget(Caps, &Sink->DscCaps, Timing, WireBpc, effRate, maxLanes,
             0ull, BC250_DSC_PLAN_DP_SST, BC250_DP_DSC_RX_DECOMPRESS, 0u, Out);
     }
 
     // PCON path: uncompressed (TMDS / uncompressed FRL / PCON 4:2:0) always wins first.
-    if (WireBpc <= 10u &&
-        Bc250PconPlanMode(Sink, Timing, WireBpc, Hdr10, PconFrlCeilingGbps, PconFrlBlocked, &pconUncomp) &&
+    validPcon = Bc250DscRouteValid(Sink, effCaps, isPcon);
+    if (WireBpc <= 10u && (effCaps == Sink->Dpcd || validPcon) &&
+        Bc250PconPlanModeWithCaps(Sink, effCaps, Timing, WireBpc, Hdr10,
+            PconFrlCeilingGbps, PconFrlBlocked, &pconUncomp) &&
         reqUncompKbps <= rawDpKbps) {
         Out->Mode = BC250_DSC_PLAN_NONE;
         Out->RxMode = BC250_DP_DSC_RX_DISABLE;
@@ -316,7 +343,7 @@ static inline int Bc250DscPlanMode(const BC250_DCN_CAPS *Caps, const BC250_SINK 
 
     // PCON DSC requires both PCON and hardware DSC engines (always refused when DscCount == 0).
     // Both PCON DSC paths emit RGB 4:4:4, so HDR10 requires sink BT2020_RGB colorimetry.
-    if (!Bc250DcnCapsPconDsc(Caps)) return 0;
+    if (!Bc250DcnCapsPconDsc(Caps) || !validPcon) return 0;
     if (!Caps->SupportsDpFec || !Sink->ExtCaps.FecCapable) return 0;
     if (!Sink->DscCaps.Valid) return 0;
     if (Hdr10 && !(Sink->Info.ColorimetryFlags & BC250_EDID_COLOR_BT2020_RGB)) return 0;
