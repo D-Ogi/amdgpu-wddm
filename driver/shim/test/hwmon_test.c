@@ -307,9 +307,8 @@ static void identity(void)
 	CHECK(id.temperatures == 2u && id.voltages == 7u && id.source[0] == BC250_HWMON_SOURCE_APU);
 
 	/* A window that only ECHOES its own index latch: every read answers with the low byte of the register it
-	 * was asked for. The all-0x00 and all-0xFF pair below passes that, and so does the month/day range, so
-	 * three further rules refuse it. Checked one at a time, from the real fixture, so that each rule is the
-	 * reason for its own refusal and not a passenger. */
+	 * was asked for. That passes the month and day range, so three further rules refuse it. Checked one at a
+	 * time, from the real fixture, so that each rule is the reason for its own refusal and not a passenger. */
 	ec_unit_a(&ec);
 	ec_put8(&ec, BC250_HWMON_REG_VERSION_HI, 8);	/* the echo would answer 0x08 here and 0x09 below */
 	ec_put8(&ec, BC250_HWMON_REG_VERSION_LO, 9);

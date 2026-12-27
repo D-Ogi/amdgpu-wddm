@@ -64,6 +64,9 @@ u64 bc250_gart_pte(u64 addr, u64 flags)
 	return (addr & AMDGPU_PTE_ADDR_MASK) | flags;
 }
 
+/* The mask has no bit below the page size, so the mask check of an address in the walk is its alignment check too. */
+typedef char bc250_gart_mask_holds_whole_pages[(AMDGPU_PTE_ADDR_MASK & (AMDGPU_GPU_PAGE_SIZE - 1)) == 0 ? 1 : -1];
+
 /* ---------------------------------------------------------------------------------------------
  * The common walk
  *
@@ -88,24 +91,18 @@ static int bc250_gart_walk(struct amdgpu_device *adev, u64 gart_offset, unsigned
 
 	/* The range must lie inside the aperture the hub registers describe. gart_size comes from
 	 * bc250_gmc_setup(), which read it off the hardware, so this is checked against unit A and
-	 * not against a constant. */
+	 * not against a constant. pages has 32 bits, so the product cannot overflow. */
 	span = (u64)pages * AMDGPU_GPU_PAGE_SIZE;
-	if (span / AMDGPU_GPU_PAGE_SIZE != pages)
-		return BC250_EINVAL;                    /* pages * 4096 overflowed */
 	if (gart_offset > adev->gmc.gart_size || span > adev->gmc.gart_size - gart_offset)
 		return BC250_EINVAL;
 
 	/* Validate every address before writing any entry, so that a refused bind leaves the table
 	 * exactly as it was rather than half done. */
 	if (dma_addr != NULL) {
-		for (i = 0; i < pages; i++) {
-			if ((dma_addr[i] & (AMDGPU_GPU_PAGE_SIZE - 1)) != 0)
-				return BC250_EINVAL;    /* not page aligned */
+		for (i = 0; i < pages; i++)
 			if ((dma_addr[i] & ~AMDGPU_PTE_ADDR_MASK) != 0)
-				return BC250_EINVAL;    /* bits a PTE cannot carry */
-		}
-	} else if ((adev->dummy_page_addr & ~AMDGPU_PTE_ADDR_MASK) != 0 ||
-		   (adev->dummy_page_addr & (AMDGPU_GPU_PAGE_SIZE - 1)) != 0) {
+				return BC250_EINVAL;    /* bits a PTE cannot carry, or not page aligned */
+	} else if ((adev->dummy_page_addr & ~AMDGPU_PTE_ADDR_MASK) != 0) {
 		return BC250_EINVAL;
 	}
 

@@ -219,16 +219,6 @@ int bc250_hwmon_write8(const struct bc250_hwmon_io *io, unsigned int reg, unsign
 
 /* ---- identity ------------------------------------------------------------------------------- */
 
-static int plausible_byte_pair(unsigned int a, unsigned int b)
-{
-	/* A window nothing answers on reads 0xFF everywhere; one that is powered down reads 0x00. */
-	if (a == 0u && b == 0u)
-		return 0;
-	if (a == 0xFFu && b == 0xFFu)
-		return 0;
-	return 1;
-}
-
 static unsigned int present_mask(const struct bc250_hwmon_io *io, unsigned int first, int *bad)
 {
 	unsigned int mask = 0, i, value;
@@ -265,10 +255,9 @@ int bc250_hwmon_identify(const struct bc250_hwmon_io *io, unsigned int base,
 	    bc250_hwmon_read8(io, BC250_HWMON_REG_VERSION_LO, &lo) != 0)
 		return BC250_HWMON_REFUSED;
 	id->version = (hi << 8) | lo;
-	if (!plausible_byte_pair(hi, lo))
-		return BC250_HWMON_REFUSED;
 	/* The major version, not the whole value: unit A reads 1.0, a later EC build of the same firmware may
-	 * read 1.1, and a window that echoes its own index latch reads 8.9. */
+	 * read 1.1. A window that echoes its own index latch reads 8.9, one that nothing answers on reads 0xFF
+	 * everywhere, and one that is powered down reads 0x00. */
 	if (hi != BC250_HWMON_EC_MAJOR)
 		return BC250_HWMON_REFUSED;
 	if (bc250_hwmon_read8(io, BC250_HWMON_REG_BUILD_YEAR, &year) != 0 ||
@@ -346,80 +335,46 @@ int bc250_hwmon_identify(const struct bc250_hwmon_io *io, unsigned int base,
 static int read_checked(const struct bc250_hwmon_io *io, unsigned int reg, unsigned int *value,
 			struct bc250_hwmon_sample *out, int wide)
 {
-	unsigned int raw = 0;
-	int status;
-
 	out->reads++;
-	status = wide ? bc250_hwmon_read16(io, reg, &raw) : bc250_hwmon_read8(io, reg, &raw);
-	*value = raw;
-	return status;
+	return wide ? bc250_hwmon_read16(io, reg, value) : bc250_hwmon_read8(io, reg, value);
 }
 
 static int accept_rpm(const struct bc250_hwmon_io *io, unsigned int reg, unsigned int previous,
 		      struct bc250_hwmon_sample *out, unsigned int *rpm)
 {
-	unsigned int value = 0;
+	int refused = read_checked(io, reg, rpm, out, 1);
 
-	if (read_checked(io, reg, &value, out, 1) != 0) {
-		out->refusals++;
-		*rpm = 0;
-		return 0;
-	}
-	if (!bc250_hwmon_rpm_plausible(value, previous) && out->retries < BC250_HWMON_RETRY_MAX) {
+	if (!refused && !bc250_hwmon_rpm_plausible(*rpm, previous) && out->retries < BC250_HWMON_RETRY_MAX) {
 		out->retries++;
-		if (read_checked(io, reg, &value, out, 1) != 0) {
-			out->refusals++;
-			*rpm = 0;
-			return 0;
-		}
+		refused = read_checked(io, reg, rpm, out, 1);
 	}
-	if (!bc250_hwmon_rpm_plausible(value, previous)) {
+	if (refused || !bc250_hwmon_rpm_plausible(*rpm, previous)) {
 		out->refusals++;
-		*rpm = 0;
 		return 0;
 	}
-	*rpm = value;
 	return 1;
 }
 
-/* The raw word first, then the conversion. 0xFFFF and 0x0000 are the chip's "nothing on this
- * channel", and the conversion would hand both of them back as 0.0 C. So would every raw word from 1 to 127,
- * because the step is 0.5 C, so a converted 0 mC is refused as well whatever produced it: the whole purpose
- * of the rule is that a dead or a noisy window never looks like a cold board. */
+/* The chip's two words for "nothing on this channel", BC250_HWMON_MON_NONE and BC250_HWMON_MON_EMPTY, convert to
+ * 0.0 C. So does every raw word from 1 to 127, because the step is 0.5 C. A converted 0 mC is refused whatever
+ * produced it: a dead or a noisy window never looks like a cold board. */
 static int temperature_accepted(unsigned int raw, int *mc)
 {
-	*mc = 0;
-	if (raw == BC250_HWMON_MON_NONE || raw == BC250_HWMON_MON_EMPTY)
-		return 0;
-	if (bc250_hwmon_temperature_mc(raw, mc) != 0)
-		return 0;
-	if (*mc == 0) {
-		*mc = 0;
-		return 0;
-	}
-	return 1;
+	return bc250_hwmon_temperature_mc(raw, mc) == 0 && *mc != 0;
 }
 
 static int accept_temperature(const struct bc250_hwmon_io *io, unsigned int reg,
 			      struct bc250_hwmon_sample *out, int *mc)
 {
-	unsigned int value = 0;
+	unsigned int value;
+	int refused = read_checked(io, reg, &value, out, 1);
 
-	*mc = 0;
-	if (read_checked(io, reg, &value, out, 1) != 0) {
-		out->refusals++;
-		return 0;
-	}
-	if (!temperature_accepted(value, mc) && out->retries < BC250_HWMON_RETRY_MAX) {
+	if (!refused && !temperature_accepted(value, mc) && out->retries < BC250_HWMON_RETRY_MAX) {
 		out->retries++;
-		if (read_checked(io, reg, &value, out, 1) != 0) {
-			out->refusals++;
-			return 0;
-		}
+		refused = read_checked(io, reg, &value, out, 1);
 	}
-	if (!temperature_accepted(value, mc)) {
+	if (refused || !temperature_accepted(value, mc)) {
 		out->refusals++;
-		*mc = 0;
 		return 0;
 	}
 	return 1;

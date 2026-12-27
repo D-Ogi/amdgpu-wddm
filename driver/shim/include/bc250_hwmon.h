@@ -126,10 +126,11 @@
 #define BC250_HWMON_SOURCE_THERMISTOR14	0x08u	/* a board sensor, 59.5 C at E01 */
 #define BC250_HWMON_SOURCE_THERMISTOR15	0x09u	/* a board sensor, 59.5 C at E01 */
 
-/* What the identity insists on, beyond "the bytes are not all 0x00 or all 0xFF". A window that only echoes
- * its own index latch answers every read with the low byte of the register it was asked for, which passes
- * that pair: version 0x0809, a build date of 04/05/06, five present masks of 0xFF... and the reader would
- * then publish four temperature channels of 0.0 C from a window with no chip behind it.
+/* What the identity insists on. A window that nothing answers on reads 0xFF everywhere, and one that is
+ * powered down reads 0x00: the major version refuses both. The harder case is a window that only echoes its
+ * own index latch. It answers every read with the low byte of the register it was asked for: version 0x0809,
+ * a build date of 04/05/06, five present masks of 0xFF... and the reader would then publish four temperature
+ * channels of 0.0 C from a window with no chip behind it.
  *
  * So three independent rules, each one a value an echo cannot produce:
  *   - the firmware's major version is 1 (unit A reads 1.0; the echo reads 8.9),
@@ -144,14 +145,13 @@
 /* Plausibility bounds. A collision with another agent on this unarbitrated window returns a
  * plausible byte and no error, so every sample is checked. */
 #define BC250_HWMON_RPM_NONE		0xFFFFu	/* the chip's own "no reading" */
-/* A monitor channel with nothing on it reads 0xFFFF or 0x0000, as a tachometer reads RPM_NONE. Both
- * are refused before the conversion, because the conversion turns either of them into 0.0 C and a
- * dead window must never look like a cold board. A sensor genuinely at 0.0 C is refused with them.
- * That costs one reading on a board whose coldest sensor sits inside a closed case next to an APU,
- * and it buys the one thing the window cannot otherwise give us: a wrong reading that says so.
- * The conversion step is 0.5 C, so the raw words 1 to 127 also come out as 0 mC: refusing the two
- * words alone would let a quarter of a degree of noise print the same 0.0 C this rule exists to
- * prevent. A CONVERTED 0 mC is therefore refused as well, whatever raw word produced it. */
+/* A monitor channel with nothing on it reads 0xFFFF or 0x0000, as a tachometer reads RPM_NONE. The
+ * conversion turns both words into 0.0 C, and a dead window must never look like a cold board. Its
+ * step is 0.5 C, so the raw words 1 to 127 also come out as 0 mC: a quarter of a degree of noise
+ * would print the same 0.0 C. A CONVERTED 0 mC is therefore refused, whatever raw word produced it.
+ * A sensor genuinely at 0.0 C is refused with them. That costs one reading on a board whose coldest
+ * sensor sits inside a closed case next to an APU, and it buys the one thing the window cannot
+ * otherwise give us: a wrong reading that says so. */
 #define BC250_HWMON_MON_NONE		0xFFFFu
 #define BC250_HWMON_MON_EMPTY		0x0000u
 #define BC250_HWMON_RPM_MAX		6000u	/* the measured full-duty speed of this board is 3100 */
