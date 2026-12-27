@@ -67,13 +67,24 @@ The swap refuses, with one line, and writes nothing, when:
 - a file is of the wrong role (export set or OriginalFilename)
 - a file has no version resource: it is identified by its export only, and `plan` says so
 - the lab does not run the expected package (`--package`), or the service and the adapters do not agree about the active package
-- the HLK campaign guard service runs, or the guard has a trip. The lab script reads the guard files with shared access. It never calls `guard.ps1 -Action Status`.
+- an HLK job runs or can start. No file changes while one of these is true:
+  - the HLK campaign guard service is not stopped
+  - an HLK client service is not stopped and disabled (the guard's `config.json` names the services)
+  - the guard's `config.json` cannot be read, or it names no client service or no client directory
+  - a management action of `guard.ps1` runs. A swap keeps the mutex of these actions until it ends.
+- a process runs from a directory of the HLK client, or a process with a client name has no readable path. The directories are `%SystemDrive%\WTT`, `%ProgramFiles%\Windows Kits\10\Hardware Lab Kit\Client`, and the ones in the guard's `config.json`. The client names come from `config.json` only.
 - the record control fails (see above)
-- the lab state belongs to another package. `restore --drop-stale` deletes that state.
+- the lab state belongs to another package (see State)
+
+To take HLK out of service, stop the guard: it then disables the client. A trip of the guard is no condition, because the guard cannot start with a trip. `status` shows the trip, and tells if a swap can run now. The lab script reads the guard files with shared access. It never calls `guard.ps1 -Action Status`.
+
+Of the HLK conditions, restore refuses only the last one: a running process of the client. The guard refuses its actions `Clear` and `Remove` while a swap is active, so the state of the guard must not close the way back. If a restore finds a process of the client, stop the guard service. It then ends the client, and the restore can run.
 
 ## State
 
 The state is on the lab, in `C:\BC250\dev-swap\state`: `state.json` (package, roles, the SHA-256 of each original) and `orig\` with the original bytes. The first swap keeps the installed bytes of each role that it changes. A later swap keeps only the roles that are not in the state yet. Thus restore always puts back the bytes that were installed before the first swap. Restore works from a new host session and after a lab restart. It does not need a pins file on the host.
+
+After the installation of another driver, the state belongs to a package that is not active. That package keeps the swapped files, and the state has the only copy of its installed files. Thus restore refuses while the package is in the DriverStore. Make that package active and restore, or delete it from the DriverStore. After that, `restore --drop-stale` deletes the state.
 
 ## Tests
 

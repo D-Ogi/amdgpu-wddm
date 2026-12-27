@@ -346,15 +346,14 @@ def lab_refusals(facts: dict, args):
         raise Refusal(f'the active package is not known: {facts.get("package_problem")}')
     if args.package and facts['package'].lower() != args.package.lower():
         raise Refusal(f'the lab runs package {facts["package"]}, not the expected {args.package}')
-    guard = facts.get('guard') or {}
-    if guard.get('service') == 'Running':
-        raise Refusal('the HLK campaign guard service runs (an HLK campaign is armed)')
-    if guard.get('trip'):
-        raise Refusal(f'the HLK campaign guard has a trip ({guard["trip"]})')
+    if 'refusal' not in (facts.get('guard') or {}):
+        raise Refusal('the lab sent no state of the HLK campaign guard')
+    if facts['guard']['refusal']:
+        raise Refusal(facts['guard']['refusal'])
     state = facts.get('state') or {}
     if state.get('stale'):
         raise Refusal(f'the lab state belongs to package {state.get("package")}, the active package is '
-                      f'{facts["package"]} (restore --drop-stale deletes it)')
+                      f'{facts["package"]} (restore tells the way on)')
 
 
 def step_swap(args, table, lab, work: Path) -> int:
@@ -398,8 +397,15 @@ def step_status(args, table, lab) -> int:
         echo(done.lines)
         return verdict('status', done.verdict, done.reason)
     f = done.facts
+    guard = f.get('guard') or {}
     print(f'package {f.get("package") or "unknown: " + str(f.get("package_problem"))}; guard service '
-          f'{(f.get("guard") or {}).get("service") or "absent"}, trip {(f.get("guard") or {}).get("trip") or "none"}')
+          f'{guard.get("service") or "absent"}, trip {guard.get("trip") or "none"}, '
+          f'HLK client {guard.get("client") or "absent"}')
+    try:
+        lab_refusals(f, args)
+        print('a swap can run now')
+    except Refusal as e:
+        print(f'a swap refuses now: {e}')
     for line in role_lines(f, table):
         print(line)
     swapped = [k for k, v in (f.get('roles') or {}).items() if v.get('kept_sha256') and v['kept_sha256'] != v.get('sha256')]

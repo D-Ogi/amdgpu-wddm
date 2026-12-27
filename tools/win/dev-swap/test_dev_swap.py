@@ -10,11 +10,13 @@ version resource), so the catalog image digest of the lab script is compared wit
     python -B -m unittest discover -s tools/win/dev-swap -p "test_*.py"
 """
 import contextlib
+import ctypes
 import hashlib
 import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -87,14 +89,23 @@ class FakeLab:
     def __init__(self, root: Path):
         self.root = root
         self.calls = []
+        # A 64-bit process gets its ProgramFiles from this variable.
+        self.env = {'PROGRAMW6432': str(root / 'programs')}
+        self.wmi = True
 
     def run(self, args, timeout):
         self.calls.append(args[1])
         # A PSModulePath inherited from PowerShell 7 hides the 5.1 modules; the lab session has its own.
-        env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
-        done = subprocess.run(env=env, args=[str(PS51), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-                               str(dev_swap.LAB_SCRIPT), *args, '-FakeRoot', str(self.root)],
-                              capture_output=True, text=True, timeout=timeout)
+        env = {k: v for k, v in os.environ.items() if k.upper() not in ('PSMODULEPATH', *self.env)}
+        script, args = str(dev_swap.LAB_SCRIPT), [*args, '-FakeRoot', str(self.root)]
+        if not self.wmi:
+            # A function comes before the cmdlet of the same name: each query fails as with a broken WMI repository.
+            words = ' '.join(a if a.startswith('-') else f"'{a}'" for a in args)
+            script, args = str(self.root / 'no-wmi.ps1'), []
+            Path(script).write_text('function Get-CimInstance { throw "Invalid class (0x80041010)" }\n'
+                                    f"& '{dev_swap.LAB_SCRIPT}' {words}\nexit $LASTEXITCODE\n", encoding='utf-8')
+        done = subprocess.run(env={**env, **self.env}, args=[str(PS51), '-NoProfile', '-NonInteractive', '-ExecutionPolicy',
+                              'Bypass', '-File', script, *args], capture_output=True, text=True, timeout=timeout)
         return done.returncode, done.stdout, done.stderr
 
     def push(self, paths, remote_dir):
@@ -108,6 +119,7 @@ class DevSwapTests(unittest.TestCase):
     def setUp(self):
         self.root = scratch_root()
         self.addCleanup(shutil.rmtree, self.root, True)
+        self.mutex = f'Local\\dev-swap-test-{self.root.name}'
         self.table = dev_swap.role_table()
         self.by_key = {r.key: r for r in self.table}
         self.base = self.root / 'labbase'
@@ -134,19 +146,36 @@ class DevSwapTests(unittest.TestCase):
         (pkg / 'bc250kmd.sys').write_bytes(b'kmd')
         return pkg
 
-    def facts(self, package, guard='', held=(), trip=None):
+    def facts(self, package, guard='', held=(), trip=None, client=''):
         (self.root / 'facts.json').write_text(json.dumps({
             'repo': str(self.root / 'repo'),
             'imagePath': f'\\SystemRoot\\System32\\DriverStore\\FileRepository\\{package}\\bc250kmd.sys',
             'adapters': [{'service': 'bc250kmd', 'inf': 'oem7.inf'}],
             'infFiles': {'oem7.inf': {'packages': [package], 'active': package}},
-            'guard': guard, 'held': list(held)}), encoding='utf-8')
+            'guard': guard, 'client': client, 'mutex': self.mutex, 'held': list(held)}), encoding='utf-8')
         gdir = self.root / 'guard'
         gdir.mkdir(exist_ok=True)
         if trip:
             (gdir / 'trip.json').write_text(json.dumps({'reason': trip}), encoding='utf-8')
         elif (gdir / 'trip.json').exists():
             (gdir / 'trip.json').unlink()
+
+    # A live process from a directory that the configuration of the guard names, or from the directory of the installed
+    # client on a computer without the guard.
+    @contextlib.contextmanager
+    def client_job(self, installed=False):
+        client = self.root / ('programs/Windows Kits/10/Hardware Lab Kit/Client' if installed else 'client')
+        client.mkdir(parents=True, exist_ok=True)
+        if not installed:
+            (self.root / 'guard' / 'config.json').write_text(json.dumps({
+                'services': [{'name': 'HLKSvc'}], 'processRoots': [str(client).upper()]}), encoding='utf-8')
+        image = shutil.copyfile(Path(os.environ['SystemRoot']) / 'System32' / 'PING.EXE', client / 'te.exe')
+        job = subprocess.Popen([str(image), '-n', '90', '127.0.0.1'], stdout=subprocess.DEVNULL)
+        try:
+            yield job
+        finally:
+            job.kill()
+            job.wait()
 
     def paths(self, pkg=None):
         pkg = pkg or self.pkg
@@ -296,12 +325,152 @@ class DevSwapTests(unittest.TestCase):
 
     def test_refusals_of_the_lab_state(self):
         e = self.new('x64:dxvk', 'g')
-        self.facts(PACKAGE, guard='Running')
-        self.refused('swap', '--file', f'x64:dxvk={e}', says='guard service runs')
-        self.facts(PACKAGE, trip='cpu-temperature')
-        self.refused('swap', '--file', f'x64:dxvk={e}', says='guard has a trip (cpu-temperature)')
-        self.facts(PACKAGE)
         self.refused('swap', '--file', f'x64:dxvk={e}', '--package', OTHER, says=f'not the expected {OTHER}')
+
+    def test_a_swap_refuses_while_an_hlk_job_runs_or_can_start(self):
+        e = self.new('x64:dxvk', 'o')
+        off = dict(guard='Stopped', client='Stopped Disabled', trip='guard_stopped')
+        for change, says in (
+                (dict(guard='Running'), 'guard service is Running'),
+                (dict(guard='StartPending', trip=None), 'guard service is StartPending'),
+                (dict(client='Running Automatic'), 'client is Running Automatic'),
+                (dict(client='Running Disabled'), 'client is Running Disabled'),
+                (dict(client='Stopped Automatic'), 'client is Stopped Automatic'),
+                (dict(client='Stopped Manual', trip=None), 'client is Stopped Manual'),
+                (dict(guard='', client='Running Automatic', trip=None), 'client is Running Automatic'),
+                (dict(client='Stopped Automatic', trip='cpu-temperature'), 'client is Stopped Automatic')):
+            with self.subTest(change):
+                self.facts(PACKAGE, **{**off, **change})
+                self.refused('swap', '--file', f'x64:dxvk={e}', says=says)
+                code, text = self.main('status')
+                self.assertEqual(code, 0, text)
+                self.assertRegex(text, f'a swap refuses now: .*{re.escape(says)}')
+
+    def test_a_swap_refuses_while_a_process_of_the_hlk_client_runs(self):
+        e = self.new('x64:dxvk', 'p')
+        self.facts(PACKAGE, guard='Stopped', client='Stopped Disabled', trip='guard_stopped')
+        with self.client_job() as job:
+            self.refused('swap', '--file', f'x64:dxvk={e}', says=f'an HLK process runs: te {job.pid}')
+        code, text = self.main('swap', '--file', f'x64:dxvk={e}')
+        self.assertEqual(code, 0, text)
+
+    def test_a_restore_runs_in_each_state_of_the_guard_that_a_restart_can_leave(self):
+        off = dict(guard='Stopped', client='Stopped Disabled', trip='guard_stopped')
+        config = self.root / 'guard' / 'config.json'
+        for number, (change, text) in enumerate((
+                (dict(guard='Running'), None),
+                (dict(client='Stopped Automatic', trip=None), None),
+                (dict(guard='Running', client='Running Automatic', trip=None), None),
+                (dict(trip='cpu-temperature'), None),
+                ({}, '{ "services": ['),
+                ({}, '{"stopFile": "x"}'))):
+            with self.subTest(change, config=text):
+                config.unlink(missing_ok=True)
+                self.facts(PACKAGE, **off)
+                e = self.new('x64:dxvk', f'r{number}')
+                self.assertEqual(self.main('swap', '--file', f'x64:dxvk={e}')[0], 0, self.last)
+                self.facts(PACKAGE, **{**off, **change})
+                if text:
+                    config.write_text(text, encoding='utf-8')
+                self.assertEqual(self.main('restore')[0], 0, self.last)
+                self.assert_installed()
+
+    def test_a_restore_refuses_while_a_process_of_the_hlk_client_runs(self):
+        e = self.new('x64:dxvk', 'q')
+        self.facts(PACKAGE, guard='Stopped', client='Stopped Disabled', trip='guard_stopped')
+        self.assertEqual(self.main('swap', '--file', f'x64:dxvk={e}')[0], 0, self.last)
+        with self.client_job() as job:
+            code, text = self.main('restore')
+            self.assertEqual(code, 2, text)
+            self.assertIn(f'an HLK process runs: te {job.pid}', self.verdict(text))
+            self.assertIn('a stop of the HLK campaign guard service ends the client', self.verdict(text))
+        self.assertEqual(self.main('restore')[0], 0, self.last)
+        self.assert_installed()
+
+    def test_a_process_of_the_installed_client_counts_without_a_guard(self):
+        e = self.new('x64:dxvk', 'i')
+        with self.client_job(installed=True) as job:
+            self.refused('swap', '--file', f'x64:dxvk={e}', says=f'an HLK process runs: te {job.pid}')
+
+    def test_each_action_gives_its_answer_without_the_wmi_repository(self):
+        e = self.new('x64:dxvk', 'w')
+        self.lab.wmi = False
+        with self.client_job() as job:
+            self.refused('swap', '--file', f'x64:dxvk={e}', says=f'an HLK process runs: te {job.pid}')
+        code, text = self.main('status')
+        self.assertEqual(code, 0, text)
+        self.assertIn('a swap can run now', text)
+        self.assertEqual(self.main('swap', '--file', f'x64:dxvk={e}')[0], 0, self.last)
+        self.assertEqual(self.main('restore')[0], 0, self.last)
+        self.assert_installed()
+
+    def test_a_trip_file_that_another_program_holds_stops_no_action(self):
+        self.facts(PACKAGE, guard='Stopped', client='Stopped Disabled', trip='guard_stopped')
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                                       ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        # Read access, no sharing, an existing file.
+        held = kernel.CreateFileW(str(self.root / 'guard' / 'trip.json'), 0x80000000, 0, None, 3, 0, None)
+        self.assertNotEqual(held, ctypes.c_void_p(-1).value)
+        try:
+            code, text = self.main('status')
+            self.assertEqual(code, 0, text)
+            self.assertIn('trip unreadable', text)
+            e = self.new('x64:dxvk', 't')
+            self.assertEqual(self.main('swap', '--file', f'x64:dxvk={e}')[0], 0, self.last)
+            self.assertEqual(self.main('restore')[0], 0, self.last)
+        finally:
+            kernel.CloseHandle(held)
+        self.assert_installed()
+
+    def test_a_swap_refuses_a_guard_configuration_that_does_not_name_the_client(self):
+        e = self.new('x64:dxvk', 'c')
+        self.facts(PACKAGE, guard='Stopped', client='Stopped Disabled', trip='guard_stopped')
+        good = {'services': [{'name': 'HLKSvc'}], 'processRoots': [str(self.root / 'client')]}
+        for text, says in (
+                ('{ "services": [', 'the configuration of the HLK campaign guard cannot be read'),
+                ('{"stopFile": "x"}', 'names no client service or no client directory'),
+                (json.dumps({**good, 'services': []}), 'names no client service or no client directory'),
+                (json.dumps({**good, 'processRoots': None}), 'names no client service or no client directory'),
+                # csrss is a protected process: Windows gives no path of it, to an elevated caller also.
+                (json.dumps({**good, 'processNames': ['csrss.exe']}), 'an HLK process runs: csrss ')):
+            with self.subTest(text):
+                (self.root / 'guard' / 'config.json').write_text(text, encoding='utf-8')
+                self.refused('swap', '--file', f'x64:dxvk={e}', says=says)
+        (self.root / 'guard' / 'config.json').write_text(json.dumps(good), encoding='utf-8')
+        self.assertEqual(self.main('swap', '--file', f'x64:dxvk={e}')[0], 0, self.last)
+
+    def test_a_swap_refuses_while_the_guard_is_managed(self):
+        e = self.new('x64:dxvk', 'm')
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateMutexW.restype = ctypes.c_void_p
+        for f in (kernel.ReleaseMutex, kernel.CloseHandle):
+            f.argtypes = [ctypes.c_void_p]
+        mutex = kernel.CreateMutexW(None, True, self.mutex)
+        self.assertTrue(mutex)
+        try:
+            self.refused('swap', '--file', f'x64:dxvk={e}', says='a management action of the HLK campaign guard runs')
+        finally:
+            kernel.ReleaseMutex(mutex)
+            kernel.CloseHandle(mutex)
+        code, text = self.main('swap', '--file', f'x64:dxvk={e}')
+        self.assertEqual(code, 0, text)
+
+    def test_a_swap_runs_while_hlk_is_out_of_service_with_each_trip(self):
+        for guard, trip in (('Stopped', 'guard_stopped'), ('Stopped', 'cpu-temperature'), ('', 'unclean_guard_exit')):
+            with self.subTest(guard=guard, trip=trip):
+                self.facts(PACKAGE, guard=guard, client='Stopped Disabled', trip=trip)
+                e = self.new('x64:dxvk', f's-{trip}')
+                code, text = self.main('swap', '--file', f'x64:dxvk={e}')
+                self.assertEqual(code, 0, text)
+                code, text = self.main('status')
+                self.assertIn(f'guard service {guard or "absent"}, trip {trip}, HLK client Stopped Disabled', text)
+                self.assertIn('a swap can run now', text)
+                code, text = self.main('restore')
+                self.assertEqual(code, 0, text)
+                self.assert_installed()
 
     def test_the_positive_control_refuses_a_record_that_does_not_pin_the_installed_engine(self):
         p = self.paths()
@@ -346,13 +515,29 @@ class DevSwapTests(unittest.TestCase):
     def test_a_state_of_another_package_is_stale(self):
         e = self.new('x64:dxvk', 's')
         self.assertEqual(self.main('swap', '--file', f'x64:dxvk={e}')[0], 0, self.last)
+        old, before = self.pkg, self.installed
         self.pkg = self.make_package(OTHER, 'other')
         self.installed = {k: sha(p) for k, p in self.paths().items()}
         self.facts(OTHER)
         self.refused('swap', '--file', f'x64:dxvk={e}', says='the lab state belongs to package')
+        # The lab script refuses this without the host too, and names no way that the restore refuses.
+        _, out, _ = self.lab.run(['-Action', 'swap', '-RolesB64', dev_swap.roles_b64(self.table), '-Base', str(self.base)], 120)
+        self.assertRegex(out, r'RESULT REFUSED the state belongs to package .*\(restore tells the way on\)')
+        # The old package keeps the swapped file, and the state has the only copy of its installed bytes.
+        for argv in (['restore'], ['restore', '--drop-stale']):
+            code, text = self.main(*argv)
+            self.assertEqual(code, 2, text)
+            self.assertIn('which is still in the DriverStore; the active package is', text)
+        self.facts(PACKAGE)
+        self.assertEqual(self.main('restore')[0], 0, self.last)
+        self.assertEqual({k: sha(p) for k, p in self.paths(old).items()}, before)
+        # The way on without the old package.
+        self.assertEqual(self.main('swap', '--file', f'x64:dxvk={e}')[0], 0, self.last)
+        shutil.rmtree(old)
+        self.facts(OTHER)
         code, text = self.main('restore')
         self.assertEqual(code, 2, text)
-        self.assertIn('restore -DropStale deletes it', text)
+        self.assertIn('restore -DropStale deletes the state', text)
         code, text = self.main('restore', '--drop-stale')
         self.assertEqual(code, 0, text)
         self.assertIn(f'dropped the stale state of package {PACKAGE}', text)

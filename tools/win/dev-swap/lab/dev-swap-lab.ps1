@@ -15,14 +15,14 @@
 # The state lives on the lab, below -Base: state\state.json and state\orig\<key>. The first swap keeps the installed
 # bytes of every role that it changes; a later swap keeps only the roles that are new to the state; restore puts all
 # of them back and then deletes the state. A state of another package than the active one is stale: swap and
-# restore refuse it, and restore -DropStale deletes it.
+# restore refuse it. When that package is not in the DriverStore any more, restore -DropStale deletes the state.
 #
 # Output: free text lines, one 'DEVSWAP-JSON <json>' line with the facts the host reads, and a last line
 # 'RESULT PASS|FAIL|REFUSED <reason>'. Exit codes: 0 PASS, 1 FAIL, 2 REFUSED.
 #
 # -FakeRoot <dir> (host tests only): the registry and device facts come from <dir>\facts.json (the shape of
-# kit-direct-r6 lab\direct-where.ps1 -Facts plus 'guard' and 'held'), the guard files from <dir>\guard, and no
-# takeown or icacls runs. Everything else is the same code.
+# kit-direct-r6 lab\direct-where.ps1 -Facts plus 'guard', 'client', 'mutex' and 'held'), the guard files from
+# <dir>\guard, and no takeown or icacls runs. Everything else is the same code.
 param(
     [Parameter(Mandatory = $true)][ValidateSet('status', 'swap', 'restore')][string]$Action,
     [Parameter(Mandatory = $true)][string]$RolesB64,
@@ -167,23 +167,85 @@ function ActivePackage($f) {
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return @{ problem = "no directory for the package $fromService" } }
     return @{ name = $fromService; dir = $dir }
 }
-# The HLK campaign guard, read from its files with shared read, write and delete access. guard.ps1 -Action Status is
-# never called: it opens guard.jsonl with read sharing only, which blocks the guard's log writer and trips the guard.
+# HLK on this machine: 'refusal' is the reason why this action may not write now, empty when there is none.
+# A restore puts the installed bytes back, which is the state that a campaign needs. It refuses only while a process of
+# the client runs, because a job must not see the files change. The guard refuses its own Clear and Remove while a swap
+# is active, so each other condition here would close the way back.
+# A swap refuses while an HLK job runs or can start before the last write:
+#   - The campaign guard is absent or stopped. A running guard arms a campaign, and a starting one starts the client.
+#   - Each client service is absent, or stopped and disabled.
+#   - No process runs from a client directory. A process with a client name and no readable path counts as one.
+#   - The configuration of the guard, when there is one, can be read and names the services and the directories.
+#   - No management action of guard.ps1 runs. A swap then keeps the mutex of these actions until this process ends, so
+#     a Clear cannot start the client between this check and the last write.
+# A trip of the guard is no condition. The guard refuses to start with a trip, and the way to delete a trip starts the
+# client. The state that a trip leaves is in the conditions above. status shows the trip.
+# guard.ps1 -Action Status is never called: it opens guard.jsonl with read sharing only, which blocks the guard's log
+# writer and trips the guard.
 function GuardFacts {
-    $g = @{ service = ''; trip = '' }
-    if ($FakeRoot) { $g.service = [string]$script:fake.guard; $dir = Join-Path $FakeRoot 'guard' }
+    $g = @{ service = ''; client = ''; trip = ''; refusal = '' }
+    $dir = if ($FakeRoot) { Join-Path $FakeRoot 'guard' } else { Join-Path $env:ProgramFiles 'BC250-HLK-Guard' }
+    # The names of the HLK client, and the guard's own list of services, directories and processes when there is one.
+    $clients = @('HLKSvc'); $names = @(); $config = ''
+    $roots = @((Join-Path $env:SystemDrive 'WTT'), (Join-Path $env:ProgramFiles 'Windows Kits\10\Hardware Lab Kit\Client'))
+    $cp = Join-Path $dir 'config.json'
+    if ([IO.File]::Exists($cp)) {
+        try {
+            $c = [IO.File]::ReadAllText($cp) | ConvertFrom-Json
+            $s = @($c.services | Where-Object { $_.name } | ForEach-Object { [string]$_.name })
+            $r = @($c.processRoots | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            if (-not $s.Count -or -not $r.Count) { $config = 'names no client service or no client directory' }
+            $clients = @($clients + $s | Sort-Object -Unique); $roots = @($roots + $r | Sort-Object -Unique)
+            $names = @($c.processNames | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension([string]$_) })
+        } catch { $config = 'cannot be read' }
+    }
+    if ($FakeRoot) { $g.service = [string]$script:fake.guard; $g.client = [string]$script:fake.client }
     else {
         $s = Get-Service HlkCampaignGuard -ErrorAction SilentlyContinue
         if ($s) { $g.service = "$($s.Status)" }
-        $dir = Join-Path $env:ProgramFiles 'BC250-HLK-Guard'
+        $states = @(Get-Service $clients -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Status) $($_.StartType)" })
+        $g.client = @($states | Sort-Object -Unique) -join ', '
     }
     $tp = Join-Path $dir 'trip.json'
     if ([IO.File]::Exists($tp)) {
-        $fs = New-Object IO.FileStream($tp, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-        try { $t = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
-        $g.trip = if ($t -match '"reason"\s*:\s*"([^"]+)"') { $Matches[1] } elseif ($t.Trim() -and $t.Trim() -ne 'null') { 'unreadable' } else { '' }
+        # The trip is information only, and the guard writes this file. A file that cannot be opened stops no action.
+        try {
+            $fs = New-Object IO.FileStream($tp, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            try { $t = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+            $g.trip = if ($t -match '"reason"\s*:\s*"([^"]+)"') { $Matches[1] } elseif ($t.Trim() -and $t.Trim() -ne 'null') { 'unreadable' } else { '' }
+        } catch { $g.trip = 'unreadable' }
     }
+    $running = @(ClientProcesses $roots $names) -join ', '
+    $g.refusal = if ($running) { "an HLK process runs: $running (a stop of the HLK campaign guard service ends the client)" }
+        elseif ($Action -eq 'restore') { '' }
+        elseif ($config) { "the configuration of the HLK campaign guard $config" }
+        elseif ($g.service -notin '', 'Stopped') { "the HLK campaign guard service is $($g.service)" }
+        elseif ($g.client -notin '', 'Stopped Disabled') { "the HLK client is $($g.client), a job can run (it must be stopped and disabled)" }
+        elseif (-not (GuardManagementIsIdle)) { 'a management action of the HLK campaign guard runs' }
+        else { '' }
     return $g
+}
+function ClientProcesses([string[]]$roots, [string[]]$names) {
+    # One query for all processes. Get-Process opens each process for its path and takes some seconds, but it needs no WMI
+    # repository. It is the second source, because a broken repository must not close the way back.
+    $all = try { @(Get-CimInstance Win32_Process -Property ProcessId, Name, ExecutablePath -ErrorAction Stop |
+            ForEach-Object { @{ id = $_.ProcessId; name = [IO.Path]::GetFileNameWithoutExtension([string]$_.Name); image = $_.ExecutablePath } }) }
+        catch { @(Get-Process | ForEach-Object { @{ id = $_.Id; name = $_.ProcessName; image = $_.Path } }) }
+    foreach ($p in $all) {
+        if (-not $p.image) { if ($names -contains $p.name) { "$($p.name) $($p.id) (its path cannot be read)" } }
+        elseif (@($roots | Where-Object { $p.image.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }).Count) { "$($p.name) $($p.id)" }
+    }
+}
+# True when no Clear, Remove or Install of guard.ps1 runs. A swap keeps the mutex, status gives it back.
+function GuardManagementIsIdle {
+    $name = if ($FakeRoot) { [string]$script:fake.mutex } else { 'Global\HlkCampaignGuardManagement' }
+    # A mutex that cannot be opened, or that another live process holds, counts as taken.
+    try {
+        $script:management = New-Object Threading.Mutex($false, $name)
+        if (-not $script:management.WaitOne(0)) { return $false }
+    } catch { return $false }
+    if ($Action -eq 'status') { $script:management.ReleaseMutex() }
+    return $true
 }
 # The full paths (lower case) that a running process holds as a module, for the names of the role table.
 function HeldPaths([hashtable]$byName) {
@@ -276,7 +338,7 @@ $pkg = ActivePackage $facts
 $guard = GuardFacts
 $state = ReadState
 "package $(if ($pkg.name) { $pkg.name } else { "unknown: $($pkg.problem)" })"
-"guard service '$($guard.service)' trip '$($guard.trip)'"
+"guard service '$($guard.service)' trip '$($guard.trip)' HLK client '$($guard.client)'"
 
 # Every role of the table in the active package: exactly one file of that name, and for an image, of that machine.
 $files = @{}
@@ -325,15 +387,18 @@ if ($Action -eq 'status') {
 # ---- swap and restore refuse on these ----
 "DEVSWAP-JSON $($report | ConvertTo-Json -Depth 6 -Compress)"
 if (-not $pkg.name) { Result 'REFUSED' "the active package is not known: $($pkg.problem)" }
-if ($guard.service -eq 'Running') { Result 'REFUSED' 'the HLK campaign guard service runs (an HLK campaign is armed)' }
-if ($guard.trip) { Result 'REFUSED' "the HLK campaign guard has a trip ($($guard.trip))" }
+if ($guard.refusal) { Result 'REFUSED' $guard.refusal }
 foreach ($r in $roles) { if (-not $report.roles[$r.key].found) { Result 'REFUSED' "$($r.key) $($r.name): $($report.roles[$r.key].problem)" } }
 
 if ($Action -eq 'restore') {
     if (-not $state) { Result 'PASS' 'nothing is swapped, nothing to restore' }
     if ($state.package -ne $pkg.name) {
+        # The state holds the only copy of the installed bytes of that package.
+        if (Test-Path -LiteralPath (Join-Path $facts.repo $state.package)) {
+            Result 'REFUSED' "the state belongs to package $($state.package), which is still in the DriverStore; the active package is $($pkg.name). Make that package active and restore, or delete it from the DriverStore"
+        }
         if ($DropStale) { Remove-Item -LiteralPath $stateDir -Recurse -Force; Result 'PASS' "dropped the stale state of package $($state.package)" }
-        Result 'REFUSED' "the state belongs to package $($state.package), the active package is $($pkg.name) (restore -DropStale deletes it)"
+        Result 'REFUSED' "the state belongs to package $($state.package), which is not in the DriverStore; the active package is $($pkg.name) (restore -DropStale deletes the state)"
     }
     $keys = @($state.roles.Keys)
     foreach ($k in $keys) {
@@ -362,7 +427,7 @@ if ($Action -eq 'restore') {
 }
 
 # ---- swap ----
-if ($state -and $state.package -ne $pkg.name) { Result 'REFUSED' "the state belongs to package $($state.package), the active package is $($pkg.name) (restore -DropStale deletes it)" }
+if ($state -and $state.package -ne $pkg.name) { Result 'REFUSED' "the state belongs to package $($state.package), the active package is $($pkg.name) (restore tells the way on)" }
 if (-not $InDir -or -not (Test-Path -LiteralPath (Join-Path $InDir 'manifest.json'))) { Result 'REFUSED' 'no staged manifest.json in -InDir' }
 $man = Get-Content -LiteralPath (Join-Path $InDir 'manifest.json') -Raw | ConvertFrom-Json
 if ([string]$man.package -ne $pkg.name) { Result 'REFUSED' "the host planned for package $($man.package), the active package is $($pkg.name)" }
