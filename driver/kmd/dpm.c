@@ -473,9 +473,10 @@ static NTSTATUS DpmStoreCurve(BC250_DPM_STATE* S, const struct bc250_clock_curve
         KeAcquireSpinLock(&S->SnapLock, &irql);
         S->Curve.stored = next;
         KeReleaseSpinLock(&S->SnapLock, irql);
-        S->CurveConfirmed = left == StoreLeftNew && Curve != NULL;
+        S->CurveMark = left == StoreLeftNew && Curve != NULL ? BC250_START_MARK_CONFIRMED : BC250_START_MARK_NONE;
+    } else if (S->CurveMark == BC250_START_MARK_PENDING) {
+        S->CurveMark = BC250_START_MARK_NONE;
     }
-    S->CurvePending = FALSE;
     if (NT_SUCCESS(status))
         GuardLog("dpm: the curve is %s, mark 0x%04X, seal 0x%08X", Curve != NULL ? "on the disk" : "off the disk", mark,
                  seal);
@@ -598,6 +599,12 @@ typedef struct _DPM_TICK {
     ULONG BurstRateSteps, BurstHighSteps, BurstHighHolds;
 } DPM_TICK;
 
+static ULONG DpmMarkFlags(const BC250_DPM_STATE* S)
+{
+    return S->Mark == BC250_START_MARK_PENDING ? BC250_DPM_FLAG_PENDING :
+           S->Mark == BC250_START_MARK_CONFIRMED ? BC250_DPM_FLAG_CONFIRMED : 0;
+}
+
 static void DpmPublish(BC250_DEVICE* Device, BC250_DPM_STATE* S, const DPM_TICK* T, BOOLEAN Running)
 {
     BC250_DPM_SNAP snap;
@@ -609,8 +616,7 @@ static void DpmPublish(BC250_DEVICE* Device, BC250_DPM_STATE* S, const DPM_TICK*
     RtlZeroMemory(&snap, sizeof(snap));
     snap.Flags = (Running ? BC250_DPM_FLAG_RUNNING : 0) |
                  (Running && governing ? BC250_DPM_FLAG_GOVERNING : 0) |
-                 (S->Pending ? BC250_DPM_FLAG_PENDING : 0) |
-                 (S->Confirmed ? BC250_DPM_FLAG_CONFIRMED : 0) |
+                 DpmMarkFlags(S) |
                  (InterlockedCompareExchange(&S->Paused, 0, 0) ? BC250_DPM_FLAG_PAUSED : 0) |
                  (InterlockedCompareExchange(&S->Stable, 0, 0) ? BC250_DPM_FLAG_STABLE : 0) |
                  (S->Session.marked ? BC250_DPM_FLAG_SESSION : 0);
@@ -1043,7 +1049,7 @@ static void DpmGiveUp(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
     // DpmSessionEndClean), because the ones that PersistFallback leaves are for that next start.
     (void)StoreLogged(DPM_SETTING_PENDING, S->Decision.encoded);
     PersistFallback(BC250_DPM_REASON_SMU_ERROR);
-    S->Pending = FALSE;
+    S->Mark = BC250_START_MARK_NONE;
     S->Session.marked = 0;
     GuardLog("dpm: GAVE UP after %lu failed transitions in a row; DpmMode = 0 written, clock left at %lu MHz",
              (ULONG)BC250_DPM_ERROR_LIMIT, bc250_dpm_level_mhz(S->Gov.level));
@@ -1909,7 +1915,7 @@ static void DpmConfigureCurve(BC250_DEVICE* Device, BC250_DPM_STATE* S, BOOLEAN 
 
     bc250_clock_curve_default(&curve);
     DpmInstallCurve(S, NULL);
-    S->CurvePending = S->CurveConfirmed = FALSE;
+    S->CurveMark = BC250_START_MARK_NONE;
     widePresent = QueryPresent(DPM_SETTING_WIDE_UV, &wide);
     S->WideUv = (Dpm && widePresent && wide == 1u) ? TRUE : FALSE;
     InterlockedExchange(&Device->Smu.WideUv, S->WideUv ? 1 : 0);
@@ -1957,8 +1963,7 @@ static void DpmConfigureCurve(BC250_DEVICE* Device, BC250_DPM_STATE* S, BOOLEAN 
         StoreLogged(DPM_SETTING_CURVE_REASON, DPM_CURVE_REASON_REGISTRY);
         return;
     }
-    S->CurvePending = TRUE;
-    S->CurveConfirmed = FALSE;
+    S->CurveMark = BC250_START_MARK_PENDING;
     DpmInstallCurve(S, &curve);
     StoreLogged(DPM_SETTING_CURVE_REASON, DPM_CURVE_REASON_OK);
     DpmLogCurve("stored", &curve);
@@ -2107,9 +2112,8 @@ static void DpmPersistDecision(BC250_DPM_STATE* S, const struct bc250_dpm_reques
         if (!NT_SUCCESS(status)) {
             GuardLog("dpm: pending mark not durable 0x%08X, running fixed-lab", status);
             DpmDecideFixed(d, BC250_DPM_REASON_REGISTRY);
-        } else S->Pending = TRUE;
-    }
-    S->Confirmed = d->confirmed && d->mode == BC250_DPM_MODE_DPM;
+        } else S->Mark = BC250_START_MARK_PENDING;
+    } else if (d->confirmed && d->mode == BC250_DPM_MODE_DPM) S->Mark = BC250_START_MARK_CONFIRMED;
     if (R->smu_online) {
         (void)StoreLogged(DPM_SETTING_LAST_MODE, d->mode);
         (void)StoreLogged(DPM_SETTING_LAST_REASON, d->reason);
@@ -2127,11 +2131,13 @@ static void DpmHoldFloor(BC250_DEVICE* Device, BC250_DPM_STATE* S)
 }
 
 // The stored settings of this start cannot be read: the fixed floor, and no governor thread.
+// The pending mark of the request stays on the disk, so the next start falls back; no confirmation of this start may
+// remove it. The mark of the curve is different: the curve did not run, so a confirmation may remove it.
 static void DpmRefuseStart(BC250_DEVICE* Device, BC250_DPM_STATE* S)
 {
     DpmDecideFixed(&S->Decision, BC250_DPM_REASON_REGISTRY);
     S->Decision.confirmed = 0;
-    S->Confirmed = FALSE;
+    S->Mark = BC250_START_MARK_NONE;
     S->JointOn = FALSE;
     S->SsOn = FALSE;
     S->WideUv = FALSE;
@@ -2172,7 +2178,8 @@ void DpmStart(BC250_DEVICE* Device)
     RtlZeroMemory(&r, sizeof(r));
     RtlZeroMemory(d, sizeof(*d));
     RtlZeroMemory(&s->Session, sizeof(s->Session));
-    s->Pending = s->Confirmed = s->GaveUp = FALSE;
+    s->Mark = s->CurveMark = BC250_START_MARK_NONE;
+    s->GaveUp = FALSE;
     s->ErrorsInRow = 0;
     InterlockedExchange(&s->Paused, 0);
     InterlockedExchange(&s->SystemDown, 0);
@@ -2242,11 +2249,10 @@ void DpmStart(BC250_DEVICE* Device)
         DpmUnlock(s);
         return;
     }
-    GuardLog("dpm: DpmMode %lu%s DpmMaxMHz %lu%s -> %s, ceiling %lu MHz, reason %lu%s%s", r.mode,
+    GuardLog("dpm: DpmMode %lu%s DpmMaxMHz %lu%s -> %s, ceiling %lu MHz, reason %lu%s", r.mode,
              r.mode_present ? "" : " (absent)", r.max_mhz, r.max_present ? "" : " (absent)",
              d->mode == BC250_DPM_MODE_DPM ? "DPM" : (d->mode == BC250_DPM_MODE_PASSIVE ? "passive" : "fixed-lab"),
-             d->max_mhz, d->reason,
-             s->Pending ? ", pending" : "", s->Confirmed ? ", confirmed earlier" : "");
+             d->max_mhz, d->reason, Bc250StartMarkText(s->Mark));
     if (d->clamped)
         GuardLog("dpm: DpmMaxMHz %lu is above the ceiling of overclock tier %lu: %lu MHz runs", r.max_mhz, r.tier,
                  d->max_mhz);
@@ -2496,19 +2502,18 @@ NTSTATUS DpmConfirm(BC250_DEVICE* Device, _In_z_ const char* Why)
     NTSTATUS status = STATUS_SUCCESS;
     DpmLock(s);
     KeWaitForSingleObject(&s->TickLock, Executive, KernelMode, FALSE, NULL);
-    if (s->Decision.mode == BC250_DPM_MODE_DPM && s->Pending) {
+    if (s->Mark == BC250_START_MARK_PENDING) {
         status = GuardDeleteSetting(DPM_SETTING_PENDING);
         if (NT_SUCCESS(status)) {
-            s->Pending = FALSE;
             status = GuardStoreSetting(DPM_SETTING_CONFIRMED, s->Decision.encoded);
-            if (NT_SUCCESS(status)) s->Confirmed = TRUE;
+            s->Mark = NT_SUCCESS(status) ? BC250_START_MARK_CONFIRMED : BC250_START_MARK_NONE;
         }
         GuardLog("dpm: request 0x%08X confirmed by %s: 0x%08X", s->Decision.encoded, Why, status);
     }
     KeReleaseMutex(&s->TickLock, FALSE);
     // The stored curve of this start, the same two steps in the same order (0.7.210). Its own failure costs the
     // curve at the next start and never this confirmation, so the result is logged and not returned.
-    if (Bc250DpmCurveClearOnConfirm(s->CurvePending, 1, 0, 0u, 0u)) {
+    if (Bc250DpmCurveClearOnConfirm(s->CurveMark == BC250_START_MARK_PENDING, 1, 0, 0u, 0u)) {
         struct bc250_clock_curve stored;
         unsigned int sum, seal;
         KIRQL irql;
@@ -2520,9 +2525,8 @@ NTSTATUS DpmConfirm(BC250_DEVICE* Device, _In_z_ const char* Why)
         seal = DpmCurveSeal(&stored);
         curveStatus = GuardDeleteSetting(DPM_SETTING_CURVE_PENDING);
         if (NT_SUCCESS(curveStatus)) {
-            s->CurvePending = FALSE;
             curveStatus = GuardStoreSetting(DPM_SETTING_CURVE_CONFIRMED, seal);
-            if (NT_SUCCESS(curveStatus)) s->CurveConfirmed = TRUE;
+            s->CurveMark = NT_SUCCESS(curveStatus) ? BC250_START_MARK_CONFIRMED : BC250_START_MARK_NONE;
         }
         GuardLog("dpm: the stored curve (mark 0x%04X, seal 0x%08X) confirmed by %s: 0x%08X", sum, seal, Why,
                  curveStatus);
@@ -2541,7 +2545,7 @@ NTSTATUS DpmConfirmKnownCurve(BC250_DEVICE* Device, _In_z_ const char* Why)
     BC250_DPM_STATE* s = &Device->Dpm;
     NTSTATUS status = STATUS_SUCCESS;
     DpmLock(s);
-    if (s->CurvePending) {
+    if (s->CurveMark == BC250_START_MARK_PENDING) {
         struct bc250_clock_curve stored;
         unsigned int sum, seal, confirmed = 0;
         BOOLEAN present;
@@ -2555,8 +2559,7 @@ NTSTATUS DpmConfirmKnownCurve(BC250_DEVICE* Device, _In_z_ const char* Why)
         if (Bc250DpmCurveClearOnConfirm(1, 0, present, confirmed, seal)) {
             status = GuardDeleteSetting(DPM_SETTING_CURVE_PENDING);
             if (NT_SUCCESS(status)) {
-                s->CurvePending = FALSE;
-                s->CurveConfirmed = TRUE;
+                s->CurveMark = BC250_START_MARK_CONFIRMED;
                 GuardLog("dpm: curve mark 0x%04X cleared by %s, no-output rule: the same curve a display start "
                          "confirmed (0x%08X)", sum, Why, confirmed);
             } else {
@@ -2645,7 +2648,7 @@ static NTSTATUS DpmConfirmRequest(BC250_DEVICE* Device, ULONGLONG Expected)
     // The flags follow the confirmation at once, not at the next tick.
     KeAcquireSpinLock(&s->SnapLock, &irql);
     s->Snap.Flags &= ~(BC250_DPM_FLAG_PENDING | BC250_DPM_FLAG_CONFIRMED);
-    s->Snap.Flags |= (s->Pending ? BC250_DPM_FLAG_PENDING : 0) | (s->Confirmed ? BC250_DPM_FLAG_CONFIRMED : 0);
+    s->Snap.Flags |= DpmMarkFlags(s);
     KeReleaseSpinLock(&s->SnapLock, irql);
     return status;
 }
@@ -3155,8 +3158,8 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
         Data->Flags = (Device->FullWddm ? BC250_DPM_CURVE_FLAG_VALID : 0) |
                       (onTrial ? BC250_DPM_CURVE_FLAG_ON_TRIAL : 0) |
                       (bc250_clock_curve_is_default(&stored) ? 0 : BC250_DPM_CURVE_FLAG_STORED) |
-                      (s->CurvePending ? BC250_DPM_CURVE_FLAG_PENDING : 0) |
-                      (s->CurveConfirmed ? BC250_DPM_CURVE_FLAG_CONFIRMED : 0) |
+                      (s->CurveMark == BC250_START_MARK_PENDING ? BC250_DPM_CURVE_FLAG_PENDING : 0) |
+                      (s->CurveMark == BC250_START_MARK_CONFIRMED ? BC250_DPM_CURVE_FLAG_CONFIRMED : 0) |
                       (bc250_clock_curve_is_default(&active) ? BC250_DPM_CURVE_FLAG_DEFAULT : 0) |
                       ((snap.Flags & BC250_DPM_FLAG_GOVERNING) ? BC250_DPM_CURVE_FLAG_GOVERNING : 0) |
                       (applied == serial ? BC250_DPM_CURVE_FLAG_APPLIED : 0) |

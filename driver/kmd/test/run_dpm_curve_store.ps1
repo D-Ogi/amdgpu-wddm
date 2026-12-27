@@ -28,7 +28,7 @@ function Use-Mutation([string]$Text,[string]$Name,[string]$Live,[string]$Broken)
 }
 $store=Use-Mutation $store 'no-mark' 'NTSTATUS status = GuardStoreSetting(Pending, Mark);' 'NTSTATUS status = STATUS_SUCCESS; (void)Mark;'
 $store=Use-Mutation $store 'errors-ignored' 'i < Count && NT_SUCCESS(status); i++' 'i < Count; i++'
-$dpm=Use-Mutation $dpm 'mark-blessed' "    }`n    S->CurvePending = FALSE;`n" "    }`n"
+$dpm=Use-Mutation $dpm 'mark-blessed' '        S->CurveMark = left == StoreLeftNew && Curve != NULL ?' '        if (left == StoreLeftNew) S->CurveMark = Curve != NULL ?'
 $dpm=Use-Mutation $dpm 'keep-first' 'bc250_dpm_curve_kept(&S->Curve, NT_SUCCESS(status));' 'bc250_dpm_curve_kept(&S->Curve, 1);'
 $dpm=Use-Mutation $dpm 'drop-not-said' '        S->Curve.stored = next;' '        if (left == StoreLeftNew) S->Curve.stored = next;'
 $store=Use-Mutation $store 'old-not-said' 'DriverStateAbsent(Pending) ? StoreLeftOld : StoreLeftNothing' 'StoreLeftNothing'

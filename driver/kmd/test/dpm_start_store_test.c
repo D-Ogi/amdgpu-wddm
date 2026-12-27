@@ -15,6 +15,7 @@
 #include <string.h>
 #include "bc250_clock.h"
 #include "bc250_dpm.h"
+#include "start_mark.h"
 
 typedef LONG NTSTATUS;
 #define NT_SUCCESS(status) ((NTSTATUS)(status) >= 0)
@@ -22,7 +23,7 @@ typedef LONG NTSTATUS;
 
 typedef struct {
     struct bc250_dpm_decision Decision;
-    BOOLEAN Pending, Confirmed;
+    BC250_START_MARK Mark;
 } BC250_DPM_STATE;
 typedef struct {
     BC250_DPM_STATE Dpm;
@@ -164,7 +165,8 @@ static void TestWhatIsNotHistory(void)
     CHECK(BOOT() && Value(DPM_SETTING_LAST_REASON) == BC250_DPM_REASON_NONE);
     Raise();
     CHECK(BOOT() && Remembers() && Value(DPM_SETTING_SESSION) == END_MARKER_UNCLEAN);
-    CHECK(Value(DPM_SETTING_MODE) == BC250_DPM_MODE_DPM && Find(DPM_SETTING_CLOSED) < 0 && device.Dpm.Confirmed);
+    CHECK(Value(DPM_SETTING_MODE) == BC250_DPM_MODE_DPM && Find(DPM_SETTING_CLOSED) < 0 &&
+          device.Dpm.Mark == BC250_START_MARK_CONFIRMED);
     /* A marker of a driver from before this rule has no bit for the death. It reads as the first one. */
     Fresh();
     Set(DPM_SETTING_SESSION, bc250_dpm_encode(BC250_DPM_DEFAULT_MAX_MHZ));
@@ -189,7 +191,7 @@ static void TestWhatIsNotHistory(void)
     /* A ceiling that nobody confirmed. */
     Fresh();
     Set(DPM_SETTING_MAX, 1800);
-    CHECK(BOOT() && device.Dpm.Pending);
+    CHECK(BOOT() && device.Dpm.Mark == BC250_START_MARK_PENDING);
     Raise();
     CHECK(!BOOT() && Closed(BC250_DPM_REASON_UNCONFIRMED));
     /* A person asks for the fixed clock after the death, and later for DPM again: nothing is remembered. */
@@ -206,7 +208,8 @@ static void TestWhatIsNotHistory(void)
     Raise();
     Fault(1, 1, 0, 1);
     for (n = 0; n < 3; n++) {
-        CHECK(!BOOT() && device.Dpm.Decision.reason == BC250_DPM_REASON_REGISTRY && !device.Dpm.Pending);
+        CHECK(!BOOT() && device.Dpm.Decision.reason == BC250_DPM_REASON_REGISTRY &&
+              device.Dpm.Mark == BC250_START_MARK_NONE);
         CHECK(Find(DPM_SETTING_SESSION) >= 0 && device.Dpm.Decision.max_mhz == BC250_CLOCK_FLOOR_MHZ);
     }
 }

@@ -1279,6 +1279,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dpm-tick-down-raises';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','down-raises');Fails=$true}
   @{n='dpm-tick-mismatch-ignored';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','mismatch-ignored');Fails=$true}
   @{n='dpm-tick-giveup-late';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','giveup-late');Fails=$true}
+  @{n='dpm-tick-giveup-confirmed';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','giveup-confirmed');Fails=$true}
+  @{n='dpm-tick-refused-pending';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','refused-pending');Fails=$true}
   @{n='dpm-tick-fan-one-tick';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','fan-one-tick');Fails=$true}
   @{n='dpm-tick-gave-up-governs';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','gave-up-governs');Fails=$true}
   @{n='dpm-tick-line-under-lock';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','line-under-lock');Fails=$true}

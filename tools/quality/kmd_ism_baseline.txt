@@ -201,15 +201,12 @@ cluster LINK_MODE.VrrEligible _vcs_dpi_display_pipe_dest_params_st.synchronize_t
 cluster LINK_MODE.VrrEligible dc_crtc_timing.display_color_depth	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
 cluster LINK_MODE.VrrEligible dc_crtc_timing.pixel_encoding	the plan fills the imported AMD DC timing and DML records in one place (PlanWire), so their fields are written together
 cluster _BC250_CONNECTOR.HdrMetaHasData _BC250_CONNECTOR.HdrMetaPrimed	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
-cluster _BC250_CPU_STATE.Confirmed _BC250_CPU_STATE.Mark
 cluster _BC250_CPU_STATE.CoreConfirmed _BC250_CPU_STATE.CoreMark
 cluster _BC250_CPU_STATE.OnTrial _BC250_CPU_STATE.RevertOwed
 cluster _BC250_CPU_STATE.OnTrial _BC250_CPU_STATE.Start
 cluster _BC250_CPU_STATE.RevertOwed _BC250_CPU_STATE.Start
-cluster _BC250_CU_MODE_STATE.Confirmed _BC250_CU_MODE_STATE.Pending
-cluster _BC250_CU_MODE_STATE.Confirmed _BC250_CU_MODE_STATE.StockRecord
-cluster _BC250_CU_MODE_STATE.Pending _BC250_CU_MODE_STATE.StockRecord
-cluster _BC250_CU_MODE_STATE.Pending _BC250_CU_MODE_STATE.Valid
+cluster _BC250_CU_MODE_STATE.Mark _BC250_CU_MODE_STATE.StockRecord	the mark is about the request of the user, the record is about the source of the stock mask; each mark occurs with and without a record
+cluster _BC250_CU_MODE_STATE.Mark _BC250_CU_MODE_STATE.Valid	Valid says that the hardware step has published its result; the mark is written before that step, and a confirmation needs both
 cluster _BC250_DEVICE.GfxTlbBootstrap _BC250_GPUMEM.TlbDirty
 cluster _BC250_DEVICE.GpuStopUnconfirmed _BC250_DEVICE.IhQuiet
 cluster _BC250_DEVICE.IhQuiet _BC250_IH.Enabled
@@ -244,7 +241,6 @@ cluster _BC250_DEVICE.SourceVisible _vcs_dpi_display_pipe_dest_params_st.synchro
 cluster _BC250_DEVICE.SourceVisible dc_crtc_timing.display_color_depth
 cluster _BC250_DEVICE.SourceVisible dc_crtc_timing.pixel_encoding
 cluster _BC250_DPM_SNAP.ComputeOn _BC250_DPM_SNAP.ComputeSet
-cluster _BC250_DPM_STATE.CurveConfirmed _BC250_DPM_STATE.CurvePending
 cluster _BC250_FAN_OWNER.PendingRenew _BC250_FAN_OWNER.PendingSet
 cluster _BC250_GART.Enabled _BC250_GART.PowerSuspended
 cluster _BC250_GFX.Failed _BC250_GFX.FencePage
@@ -321,9 +317,7 @@ int-state _BC250_DEVICE.FramebufferCacheProtect
 int-state _BC250_DEVICE.RetainedPowerPhase
 int-state bc250_cu_decision.reason
 int-state bc250_dpm_decision.mode	the three values are BC250_DPM_MODE_FIXED, DPM and PASSIVE (bc250_board_envelope.h), and every writer uses those names; the field is plain C across the shim boundary
-int-state bc250_dpm_decision.reason
 int-state bc250_hwmon_identity.reason
-int-state bc250_joint.reason
 int-state bc250_smu_metrics_reader.state
 sticky BC250_HIP_JOURNAL_OWNER.Enabled
 sticky CONNECTOR_LINK.UsedHdr10	sticky by design (connector_link.c:124): the link keeps the HDR path for its whole life, so an 8 bpc mode after a 10 bpc one still runs the reset
@@ -335,10 +329,8 @@ sticky _BC250_DEVICE.GartStopPrepared
 sticky _BC250_DEVICE.GfxAccessClosed
 sticky _BC250_DEVICE.GfxStopPrepared
 sticky _BC250_DEVICE.StopDone
-sticky _BC250_DPM_STATE.Confirmed
 sticky _BC250_DPM_STATE.GaveUp
 sticky _BC250_FAN_OWNER.BlindDone
-sticky _BC250_FAN_OWNER.Stored
 sticky _BC250_GART.SnapshotValid
 sticky _BC250_GFX.VmidProbed
 sticky _BC250_HWMON_OWNER.LastValid

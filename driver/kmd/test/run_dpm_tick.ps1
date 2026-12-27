@@ -8,6 +8,8 @@
 #  -Mutation down-raises       the clock leaves the floor while the system goes down.
 #  -Mutation mismatch-ignored  a read-back that is not the committed point asks for no resync.
 #  -Mutation giveup-late       the governor gives up one failed transition late.
+#  -Mutation giveup-confirmed  a governor that gave up still reports the confirmation that its fallback deleted.
+#  -Mutation refused-pending   a start that refused its settings reports the pending mark of the request.
 #  -Mutation fan-one-tick      the fan gets the share of one tick instead of the whole second.
 #  -Mutation gave-up-governs   a governor that gave up still moves the clock.
 #  -Mutation line-under-lock   the tick writes a log line while it holds a spin lock.
@@ -15,7 +17,7 @@
 #  -Mutation one-policy        the classic policy decides also in a start with the state-space one.
 #  -Mutation joint-unsaid      the CPU limit of the joint arm does not reach the CPU surface under the state-space policy.
 #  -Mutation joint-stays       a governor that gave up leaves the CPU limit behind.
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-tick",[ValidateSet('','paused-reads','marker-ignored','curve-held-back','down-raises','mismatch-ignored','giveup-late','fan-one-tick','gave-up-governs','line-under-lock','lock-left-held','one-policy','joint-unsaid','joint-stays')][string]$Mutation='')
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-tick",[ValidateSet('','paused-reads','marker-ignored','curve-held-back','down-raises','mismatch-ignored','giveup-late','giveup-confirmed','refused-pending','fan-one-tick','gave-up-governs','line-under-lock','lock-left-held','one-policy','joint-unsaid','joint-stays')][string]$Mutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -43,11 +45,11 @@ $names=@(
  'static NTSTATUS StoreLogged(','static NTSTATUS DeleteLogged(',
  'static ULONG DpmLevelMvSerial(','static ULONG DpmLevelVid(','static void DpmLogCurve(','static void PersistFallback(',
  'static NTSTATUS DpmSessionIn(','static NTSTATUS DpmSessionOut(','static BOOLEAN Governing(','static const char* DpmModeName(',
- 'static ULONGLONG DpmBusyTotal(','typedef struct _DPM_TICK {','static void DpmPublish(',
+ 'static ULONGLONG DpmBusyTotal(','typedef struct _DPM_TICK {','static ULONG DpmMarkFlags(','static void DpmPublish(',
  'static void DpmLogLine(','static void DpmLogIdleLine(','static void DpmLogRecallLine(','static void DpmLogSustainLine(',
  'static void DpmLogComputeLine(','static const char* DpmJointReasonName(','static void DpmLogJointLine(',
  'static void DpmLogCurveLine(','static BOOLEAN DpmApplyEx(','static BOOLEAN DpmApply(','static void DpmCurveApplied(',
- 'static void DpmGiveUp(','static void DpmResyncLevel(','static void DpmJointPublishWant(','static void DpmJointTick(',
+ 'static void DpmGiveUp(','static void DpmInstallCurve(','static void DpmDecideFixed(','static void DpmHoldFloor(','static void DpmRefuseStart(','static void DpmResyncLevel(','static void DpmJointPublishWant(','static void DpmJointTick(',
  'static void DpmJointEnd(','static ULONG DpmAccountBusy(','static ULONG DpmCurveWindow(','typedef struct _DPM_POWER {',
  'static void DpmFillInput(','static void DpmSsFillInput(','static void DpmSsMirror(','static void DpmSsJoint(',
  'static ULONG DpmSsStep(','static ULONG DpmClassicStep(','static void DpmLogComputeSet(','static ULONG DpmSessionMark(',
@@ -66,6 +68,8 @@ $control=@{
     'down-raises'      =@('bc250_dpm_system_down_target(target, InterlockedCompareExchange(&S->SystemDown, 0, 0) != 0)',1,'bc250_dpm_system_down_target(target, 0)')
     'mismatch-ignored' =@("                 bc250_dpm_level_mhz(S->Gov.level), DpmLevelVid(S, S->Gov.level));`n        InterlockedExchange(&S->Resync, 1);",1,"                 bc250_dpm_level_mhz(S->Gov.level), DpmLevelVid(S, S->Gov.level));")
     'giveup-late'      =@('        if (S->ErrorsInRow >= BC250_DPM_ERROR_LIMIT) DpmGiveUp(Device, S, T);',1,'        if (S->ErrorsInRow > BC250_DPM_ERROR_LIMIT) DpmGiveUp(Device, S, T);')
+    'giveup-confirmed' =@("    S->Mark = BC250_START_MARK_NONE;`n    S->Session.marked = 0;",1,"    if (S->Mark == BC250_START_MARK_PENDING) S->Mark = BC250_START_MARK_NONE;`n    S->Session.marked = 0;")
+    'refused-pending'  =@("    S->Mark = BC250_START_MARK_NONE;`n    S->JointOn = FALSE;",1,'    S->JointOn = FALSE;')
     'gave-up-governs'  =@('    return S->Decision.mode == BC250_DPM_MODE_DPM && !S->GaveUp;',1,'    return S->Decision.mode == BC250_DPM_MODE_DPM;')
     'line-under-lock'  =@('    reverted = bc250_dpm_curve_tick(&S->Curve, DtMs) ? TRUE : FALSE;',1,'    reverted = bc250_dpm_curve_tick(&S->Curve, DtMs) ? TRUE : FALSE; GuardLog("dpm: one line too many");')
     'lock-left-held'   =@('    reverted = bc250_dpm_curve_tick(&S->Curve, DtMs) ? TRUE : FALSE;',1,'    reverted = bc250_dpm_curve_tick(&S->Curve, DtMs) ? TRUE : FALSE; KeAcquireSpinLock(&S->SnapLock, &irql);')
