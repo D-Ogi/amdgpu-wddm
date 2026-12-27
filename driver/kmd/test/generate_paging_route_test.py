@@ -71,14 +71,15 @@ def declared_fields(text,first,last,where):
 
  The comments go first, because a name in a comment declares nothing: one scan from the left with the line
  comment ahead of the block comment, so a '/*' inside a '//' comment opens nothing, which is the rule of C. The
- branch lines of the preprocessor go next, because they declare nothing either. What is left is cut at each ';'
- and then at each ',', and each declarator is a pointer to a function, an array, a bit field or a plain name,
- with a type in front of the first one and stars in front of the rest. Every other form raises FieldForm, so a
- declaration in a form that this reader was never taught stops the generator instead of yielding a name of its
- own invention."""
+ scan does not know a string or a character, where C sees no comment. The opening quote of one always survives the
+ scan, so a quote that is left raises FieldForm. The branch lines of the preprocessor go next, because they
+ declare nothing either. What is left is cut at each ';' and then at each ',', and each declarator is a pointer to
+ a function, an array, a bit field or a plain name, with a type in front of the first one and stars in front of
+ the rest. Another form raises FieldForm as well, so it stops the generator."""
  body=between(text,first,last,where)
  body=body[body.index('{')+1:body.rindex('}')]
  body=re.sub(r'//[^\n]*|/\*.*?\*/','',body,flags=re.S)
+ if '"' in body or "'" in body:raise FieldForm('%s: a string or a character outside a comment'%where)
  kept=[]
  for line in body.split('\n'):
   if BRANCH.match(line):continue
@@ -112,7 +113,7 @@ def field_difference(model,first,last,production,where):
 # Negative controls of the rule above: one added field each, in the forms that a harness model can take. The
 # rule must refuse every one of them, or the comment beside the model is not true. The first control is the
 # field that this suite once modelled and the driver never had. Each one goes in right behind the opening brace,
-# so a control whose form needs text in front of the field carries that text itself: the last one does.
+# so a control whose form needs text in front of the field carries that text itself: the last two do.
 FIELD_CONTROLS=[
  ('a field the driver does not declare','unsigned VmidMembers;'),
  ('a name that only a comment of the driver holds','unsigned GfxSubmitIbs;'),
@@ -123,6 +124,8 @@ FIELD_CONTROLS=[
  ('a line of the preprocessor','\n#define NO_SUCH_MACRO 1\n'),
  ('a field behind a line comment that opens a block comment',
   '\n// open /*\nunsigned NoSuchHidden;\n/* close */\n'),
+ ('a field between two strings that hold the two ends of a comment',
+  'ULONG VmidClaims[sizeof("/*")];unsigned NoSuchBetween;ULONG VmidReuses[sizeof("*/")];'),
 ]
 
 

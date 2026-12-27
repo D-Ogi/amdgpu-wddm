@@ -64,9 +64,9 @@ typedef struct {struct {long long QuadPart;} VramPhysical;ULONGLONG VramMcBase,V
  volatile LONG ApertureOffered;} BC250_DEVICE;
 /* The part of gfx.c BC250_GFX that the extracted builders read, the VMID pool of GfxPagingBuildFlush included.
  * The generator reads the field names of this model and of the production structure with one function, which
- * removes the comments of both as C does, and refuses a name that the production structure does not declare. A
- * declaration in a form that the function does not know stops the generator instead of yielding a name of its
- * own invention, and the generator holds that rule against eight planted fields on each run. */
+ * removes the comments of both and refuses a name that the production structure does not declare. A string, a
+ * character or a declaration in a form that the function does not know stops the generator. The generator holds
+ * that rule against nine planted fields on each run. */
 /* GFX_MODEL_BEGIN */
 typedef struct {BOOLEAN PagingWindowReady;PAGING_WINDOW PagingWindow;struct amdgpu_device*PagingDevicePtr;BOOLEAN PagingReady;struct amdgpu_ring*PagingRing;BOOLEAN PagingCpuBootstrap;struct bc250_mem PagingCopyStaging;
  BOOLEAN VmidPoolGate;int VmidLock;BC250_VMID_TABLE Vmid;long VmidFlushes,VmidFlushVmids;} BC250_GFX;
