@@ -598,6 +598,8 @@ static unsigned int test_decode(struct amdgpu_device *adev)
 	bad += check_field("pasid", e.pasid, f.pasid);
 	bad += check_field("node_id", e.node_id, f.node_id);
 	bad += check_field("src_data[0]", e.src_data[0], f.src_data[0]);
+	bad += check_field("src_data[1]", e.src_data[1], f.src_data[1]);
+	bad += check_field("src_data[2]", e.src_data[2], f.src_data[2]);
 	bad += check_field("src_data[3]", e.src_data[3], f.src_data[3]);
 	bad += check_field("rptr after one entry", rptr, 32);
 	printf("  all thirteen fields of one vector round-trip: %s\n", bad ? "NO" : "yes");
@@ -1770,6 +1772,245 @@ static unsigned int test_dispatch(struct amdgpu_device *adev, int quiet)
  * main
  * ------------------------------------------------------------------------------------------- */
 
+/* ---------------------------------------------------------------------------------------------
+ * What the traced start cannot show
+ *
+ * The trace is one start of one unit: its addresses are low, its registers begin with one set of
+ * values, and nothing is missing. This part gives the same functions the other inputs.
+ * ------------------------------------------------------------------------------------------- */
+
+static unsigned int g_delay_us;
+
+static void add_delay(unsigned int us)
+{
+	g_delay_us += us;
+}
+
+static unsigned int check_wrote(const char *what, u32 dword_index, u32 want)
+{
+	int found;
+	u32 got = shim_wrote(dword_index * 4u, &found);
+
+	if (found && got == want)
+		return 0;
+	printf("  %-22s wrote %08X, not %08X%s\n", what, got, want, found ? "" : " (never written)");
+	return 1;
+}
+
+static unsigned int check_true(const char *what, int ok)
+{
+	if (!ok)
+		printf("  %s: NO\n", what);
+	return ok ? 0u : 1u;
+}
+
+/* The routing helpers against a table of their own: every me, pipe and queue, bit 7 set as well. */
+static unsigned int check_routing(void)
+{
+	struct bc250_iv_entry e;
+	unsigned int bad = 0;
+	u32 id, me, pipe, queue, instance;
+
+	memset(&e, 0, sizeof(e));
+	e.client_id = SOC15_IH_CLIENTID_GRBM_CP;
+	e.src_id = GFX_10_1__SRCID__CP_EOP_INTERRUPT;
+	for (id = 0; id < 256u; id++) {
+		e.ring_id = id;
+		me = pipe = queue = 99;
+		bc250_ih_eop_ring_id(&e, &me, &pipe, &queue);
+		if (me != id / 4u % 4u || pipe != id % 4u || queue != id / 16u % 8u ||
+		    bc250_ih_is_gfx_eop(&e) != (id / 4u % 4u == 0u) ||
+		    bc250_ih_is_compute_eop(&e) != (id / 4u % 4u == 1u || id / 4u % 4u == 2u))
+			bad++;
+	}
+
+	/* The two SDMA clients: the client alone is not a trap, and neither is the source alone. */
+	memset(&e, 0, sizeof(e));
+	e.src_id = SDMA0_5_0__SRCID__SDMA_TRAP;
+	for (id = 0; id < 256u; id++) {
+		u32 want = id == SOC15_IH_CLIENTID_SDMA0 ? 0u : id == SOC15_IH_CLIENTID_SDMA1 ? 1u : 99u;
+
+		e.client_id = id;
+		instance = 99;
+		if (bc250_ih_is_sdma_trap(&e, &instance) != (want != 99u) || instance != want)
+			bad++;
+		e.src_id++;
+		if (bc250_ih_is_sdma_trap(&e, &instance))
+			bad++;
+		e.src_id--;
+	}
+	return check_true("every ring id and client is routed to its owner", bad == 0);
+}
+
+/* Addresses that use every register bit, and IH_RB_CNTL started from no bits and from all bits. */
+static unsigned int check_programming(struct amdgpu_device *adev)
+{
+	const u32 fields = IH_RB_CNTL__RB_ENABLE_MASK | IH_RB_CNTL__RB_SIZE_MASK |
+			   IH_RB_CNTL__WPTR_WRITEBACK_ENABLE_MASK | IH_RB_CNTL__RB_GPU_TS_ENABLE_MASK |
+			   IH_RB_CNTL__WPTR_OVERFLOW_ENABLE_MASK | IH_RB_CNTL__ENABLE_INTR_MASK |
+			   IH_RB_CNTL__MC_SNOOP_MASK | IH_RB_CNTL__RPTR_REARM_MASK |
+			   IH_RB_CNTL__MC_RO_MASK | IH_RB_CNTL__MC_VMID_MASK |
+			   IH_RB_CNTL__MC_SPACE_MASK | IH_RB_CNTL__WPTR_OVERFLOW_CLEAR_MASK;
+	static const u32 starts[2] = { 0u, 0xFFFFFFFFu };
+	struct amdgpu_ih_ring *ih = &adev->irq.ih;
+	const struct amdgpu_ih_regs *r = &ih->ih_regs;
+	const u64 ring_mc = ih->gpu_addr, slot_mc = ih->wptr_addr;
+	unsigned int bad = 0, i, n;
+	const struct bc250_reg_write *w;
+
+	ih->gpu_addr = 0x0000C3A596781200ULL;
+	ih->wptr_addr = 0x0000C3A596781340ULL;
+	for (i = 0; i < ARRAY_SIZE(starts); i++) {
+		backend_poke(r->ih_rb_cntl * 4u, starts[i]);
+		backend_reset_writes();
+		bad += check_true("a prepared ring is accepted", bc250_ih_hw_prepare(adev) == 0);
+		bad += check_wrote("IH_RB_BASE", r->ih_rb_base, 0xA5967812u);
+		bad += check_wrote("IH_RB_BASE_HI", r->ih_rb_base_hi, 0x000000C3u);
+		bad += check_wrote("IH_RB_WPTR_ADDR_LO", r->ih_rb_wptr_addr_lo, 0x96781340u);
+		bad += check_wrote("IH_RB_WPTR_ADDR_HI", r->ih_rb_wptr_addr_hi, 0x0000C3A5u);
+		/* 0xC03101A0 is unit A's traced value, which starts from a register that has none of
+		 * the bits outside the fields set. */
+		bad += check_wrote("IH_RB_CNTL", r->ih_rb_cntl,
+				   (starts[i] & ~fields) | (0xC03101A0u & fields));
+
+		/* The enable starts from a register that still holds the clear bit: down, up, down. */
+		backend_poke(r->ih_rb_cntl * 4u, 0xC03101A0u);
+		backend_reset_writes();
+		bad += check_true("a prepared ring is enabled", bc250_ih_hw_enable(adev) == 0);
+		w = backend_writes();
+		n = backend_write_count();
+		bad += check_true("the enable drives the clear bit down, up and down",
+				  n == 3u && (w[0].value >> 31) == 0u && (w[1].value >> 31) == 1u &&
+				  (w[2].value >> 31) == 0u);
+		bad += check_wrote("IH_RB_CNTL", r->ih_rb_cntl, 0x403301A1u);
+	}
+	ih->gpu_addr = ring_mc;
+	ih->wptr_addr = slot_mc;
+
+	/* Without a doorbell the read pointer goes through its register. */
+	ih->use_doorbell = false;
+	backend_reset_writes();
+	bad += check_true("a ring without a doorbell is accepted", bc250_ih_hw_prepare(adev) == 0);
+	bad += check_wrote("IH_DOORBELL_RPTR", r->ih_doorbell_rptr, 0u);
+	ih->use_doorbell = true;
+	return bad;
+}
+
+/* The write-back slot is older than the register, and the acknowledge keeps the other bits. */
+static unsigned int check_late_overflow(struct amdgpu_device *adev)
+{
+	struct amdgpu_ih_ring *ih = &adev->irq.ih;
+	const u32 full = IH_RB_WPTR__RB_OVERFLOW_MASK;
+	const struct bc250_reg_write *w;
+	unsigned int bad = 0;
+	bool overflowed = false;
+
+	*ih->wptr_cpu = 0x40u | full;
+	backend_poke(ih->ih_regs.ih_rb_wptr * 4u, 0x80u | full);
+	backend_poke(ih->ih_regs.ih_rb_cntl * 4u, 0x403301A1u);
+	backend_reset_writes();
+	bad += check_true("an overflow takes the pointer of the register",
+			  bc250_ih_get_wptr(adev, &overflowed) == 0x80u && overflowed && ih->rptr == 0xA0u);
+	w = backend_writes();
+	bad += check_true("the acknowledge changes the clear bit only",
+			  backend_write_count() == 2u && w[0].value == 0xC03301A1u &&
+			  w[1].value == 0x403301A1u);
+	*ih->wptr_cpu = 0;
+	return bad;
+}
+
+/* The stop, then what a ring with one missing part answers, then the release. */
+static unsigned int check_stop_and_refusals(struct amdgpu_device *adev)
+{
+	struct amdgpu_ih_ring *ih = &adev->irq.ih;
+	const struct amdgpu_ih_regs *r = &ih->ih_regs;
+	struct amdgpu_device part;
+	struct bc250_iv_entry e;
+	unsigned int bad = 0, i, held;
+	u32 rptr = 0;
+
+	backend_poke(r->ih_rb_cntl * 4u, 0x403301A1u);
+	backend_poke(r->ih_rb_rptr * 4u, 0x60u);
+	backend_poke(r->ih_rb_wptr * 4u, 0x80u);
+	ih->rptr = 0x60u;
+	ih->enabled = true;
+	g_delay_us = 0;
+	backend_set_delay_hook(add_delay);
+	backend_reset_writes();
+	bc250_ih_hw_fini(adev);
+	backend_set_delay_hook(NULL);
+	bad += check_wrote("IH_RB_CNTL", r->ih_rb_cntl, 0x403101A0u);
+	bad += check_wrote("IH_RB_RPTR", r->ih_rb_rptr, 0u);
+	bad += check_wrote("IH_RB_WPTR", r->ih_rb_wptr, 0u);
+	bad += check_true("the stop resets the ring and waits 1 ms",
+			  !ih->enabled && ih->rptr == 0u && g_delay_us == 1000u);
+
+	backend_reset_writes();
+	for (i = 0; i < 5u; i++) {
+		part = *adev;
+		if (i == 0) part.irq.ih.ring = NULL;
+		if (i == 1) part.irq.ih.ring_size = 0;
+		if (i == 2) part.irq.ih.wptr_cpu = NULL;
+		if (i == 3) part.irq.ih.ih_regs.ih_rb_cntl = 0;
+		if (i == 4) part.dummy_page_addr = 0;
+		if (bc250_ih_hw_prepare(&part) != BC250_EINVAL || bc250_ih_hw_enable(&part) != BC250_EINVAL ||
+		    bc250_ih_hw_init(&part) != BC250_EINVAL) {
+			printf("  a ring without part %u is accepted\n", i);
+			bad++;
+		}
+	}
+	part = *adev;
+	part.irq.ih.ring = NULL;
+	bc250_ih_hw_fini(&part);
+	bc250_ih_hw_fini(NULL);
+	bad += check_true("a refused ring writes no register", backend_write_count() == 0u);
+	bad += check_true("a decode refuses what is missing",
+			  bc250_ih_decode(NULL, &rptr, &e) == BC250_EINVAL &&
+			  bc250_ih_decode(adev, NULL, &e) == BC250_EINVAL &&
+			  bc250_ih_decode(adev, &rptr, NULL) == BC250_EINVAL &&
+			  bc250_ih_decode(&part, &rptr, &e) == BC250_EINVAL && rptr == 0u);
+	part.irq.ih.wptr_cpu = NULL;
+	bad += check_true("no write-back slot means no entry",
+			  bc250_ih_get_wptr(&part, NULL) == 0u && bc250_ih_get_wptr(NULL, NULL) == 0u);
+
+	held = backend_mem_held();
+	bc250_ih_teardown(adev);
+	memset(&part.irq.ih, 0, sizeof(part.irq.ih));
+	bad += check_true("the release frees both allocations and clears the ring",
+			  held == backend_mem_held() + 2u &&
+			  memcmp(&adev->irq.ih, &part.irq.ih, sizeof(part.irq.ih)) == 0);
+	bc250_ih_teardown(NULL);
+
+	/* A second setup over a dirty description must not keep any of it. */
+	memset(&adev->irq.ih, 0xCC, sizeof(adev->irq.ih));
+	bad += check_true("a setup over a dirty ring succeeds", bc250_ih_setup(adev, true) == 0);
+	bad += check_true("the setup describes its own two allocations",
+			  !ih->enabled && ih->rptr == 0u && ih->gpu_addr == ih->ring_mem.mc &&
+			  ih->ring == (u32 *)ih->ring_mem.cpu && ih->ring_size == BC250_IH_RING_SIZE &&
+			  ih->ptr_mask == BC250_IH_RING_SIZE - 1u && ih->wptr_addr == ih->wb_mem.mc &&
+			  ih->rptr_addr == ih->wptr_addr + 4u && (void *)ih->wptr_cpu == ih->wb_mem.cpu &&
+			  ih->rptr_cpu == ih->wptr_cpu + 1);
+	bc250_ih_teardown(adev);
+	return bad;
+}
+
+static unsigned int test_ring_edges(struct amdgpu_device *adev, const struct run_opts *opt)
+{
+	unsigned int bad;
+
+	printf("\n== the inputs that the traced start does not have ==\n");
+	if (prepare(adev, opt) != 0) {
+		printf("  the ring could not be set up\n");
+		return 1;
+	}
+	bad = check_routing();
+	bad += check_programming(adev);
+	bad += check_late_overflow(adev);
+	bad += check_stop_and_refusals(adev);
+	printf("  addresses, start values, routing, stop, refusals, release: %s\n", bad ? "NO" : "yes");
+	return bad;
+}
+
 int main(int argc, char **argv)
 {
 	static struct amdgpu_device adev;
@@ -1952,6 +2193,12 @@ int main(int argc, char **argv)
 		failures++;
 	bc250_ih_teardown(&adev);
 	g_extra_active = g_extra_count;
+
+	/* Last, because it changes the register values that every other run starts from. */
+	opt.declare = 1;
+	opt.selfclear = 0;
+	if (test_ring_edges(&adev, &opt) != 0)
+		failures++;
 
 	printf("\n");
 	if (failures == 0)
