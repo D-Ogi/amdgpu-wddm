@@ -11,8 +11,13 @@
 #  -Mutation new-not-said    the state drops the new curve when only the end of its store failed.
 #  -Mutation pause-ignored   a trial that a power transition ended during the store leaves an older curve in force.
 #  -Mutation any-adapter     the RESET of an adapter that is not the board deletes the board's curve.
+#  -Mutation keep-any-trial  a KEEP stores the trial that runs, whichever trial it names.
+#  -Mutation keep-own-trial  a KEEP is refused when it names the trial that runs, and stored when it names another.
+#  -Mutation keep-serial-0   the serial of the trial steps to 0 when it wraps, so a keep of a named trial is a keep of none.
+#  -Mutation published-generation  the reply names the generation of the last published snapshot,
+#                            which is the generation of the start before it while a start runs.
 #  -Source <file>            another dpm.c, to run the test against an earlier revision.
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-curve-store",[ValidateSet('','no-mark','errors-ignored','mark-blessed','keep-first','drop-not-said','old-not-said','new-not-said','pause-ignored','any-adapter')][string]$Mutation='',[string]$Source='')
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-curve-store",[ValidateSet('','no-mark','errors-ignored','mark-blessed','keep-first','drop-not-said','old-not-said','new-not-said','pause-ignored','any-adapter','keep-any-trial','keep-own-trial','keep-serial-0','published-generation')][string]$Mutation='',[string]$Source='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 if(!$Source){$Source="$repo\driver\kmd\dpm.c"}
@@ -34,8 +39,12 @@ $dpm=Use-Mutation $dpm 'drop-not-said' '        S->Curve.stored = next;' '      
 $store=Use-Mutation $store 'old-not-said' 'DriverStateAbsent(Pending) ? StoreLeftOld : StoreLeftNothing' 'StoreLeftNothing'
 $store=Use-Mutation $store 'new-not-said' 'if (NT_SUCCESS(status) || DriverStateAbsent(Pending))' 'if (NT_SUCCESS(status))'
 $dpm=Use-Mutation $dpm 'any-adapter' 'if (!Device->Smu.BoardAllowed) return STATUS_NOT_SUPPORTED;' ''
+$dpm=Use-Mutation $dpm 'published-generation' '        Data->Generation = generation;' '        Data->Generation = snap.Generation;'
 $shim=(Get-Content "$repo\driver\shim\bc250_dpm.c" -Raw).Replace("`r`n","`n")
 $shim=Use-Mutation $shim 'pause-ignored' "put the curve back that was stored then. */`n`tif (!s->trial) {" "*/`n`tif (!s->trial && on_disk) {"
+$shim=Use-Mutation $shim 'keep-any-trial' "`tif (asked != 0u && asked != s->serial) return BC250_DPM_CURVE_KEEP_OTHER;" "`t(void)asked;"
+$shim=Use-Mutation $shim 'keep-own-trial' "`tif (asked != 0u && asked != s->serial) return BC250_DPM_CURVE_KEEP_OTHER;" "`tif (asked != 0u && asked == s->serial) return BC250_DPM_CURVE_KEEP_OTHER;"
+$shim=Use-Mutation $shim 'keep-serial-0' "`treturn serial + 1u != 0u ? serial + 1u : 1u;" "`treturn serial + 1u;"
 [IO.File]::WriteAllText((Join-Path $Out 'marked_store.h'),$store)
 [IO.File]::WriteAllText((Join-Path $Out 'bc250_dpm.c'),$shim)
 

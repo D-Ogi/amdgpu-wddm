@@ -1297,6 +1297,10 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dpm-curve-store-new-not-said';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','new-not-said');Fails=$true}
   @{n='dpm-curve-store-pause-ignored';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','pause-ignored');Fails=$true}
   @{n='dpm-curve-store-any-adapter';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','any-adapter');Fails=$true}
+  @{n='dpm-curve-store-keep-any-trial';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','keep-any-trial');Fails=$true}
+  @{n='dpm-curve-store-keep-own-trial';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','keep-own-trial');Fails=$true}
+  @{n='dpm-curve-store-keep-serial-0';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','keep-serial-0');Fails=$true}
+  @{n='dpm-curve-store-published-generation';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','published-generation');Fails=$true}
   @{n='dpm-request';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace)}
   @{n='dpm-request-long-reply';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace,'-Mutation','long-reply');Fails=$true}
   @{n='dpm-request-long-read';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace,'-Mutation','long-read');Fails=$true}
@@ -1319,6 +1323,11 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='cpu-reply-outside-the-lock';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','reply-outside-the-lock');Fails=$true}
   @{n='cpu-search-outlives-its-trial';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','search-outlives-its-trial');Fails=$true}
   @{n='cpu-search-outside-the-lock';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','search-outside-the-lock');Fails=$true}
+  @{n='cpu-keep-any-trial';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','keep-any-trial');Fails=$true}
+  @{n='cpu-keep-own-trial';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','keep-own-trial');Fails=$true}
+  @{n='cpu-keep-step-unnamed';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','keep-step-unnamed');Fails=$true}
+  @{n='cpu-keep-step-outside-the-lock';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','keep-step-outside-the-lock');Fails=$true}
+  @{n='cpu-keep-serial-0';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','keep-serial-0');Fails=$true}
   @{n='dpm-start-store';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace)}
   @{n='dpm-start-store-marker-ignored';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','marker-ignored');Fails=$true}
   @{n='dpm-start-store-raise-forgets';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','raise-forgets');Fails=$true}

@@ -887,6 +887,13 @@ static NTSTATUS CpuRestoreTo(BC250_DEVICE* Device, const struct bc250_cpu_settin
     return CpuApply(Device, &back, Why, NULL, TRUE);
 }
 
+// The next serial of the trial. It steps over 0, because 0 is the serial of a start that has had no trial and the
+// answer a caller sends when it names no trial, so a wrap must not make a running trial look unnamed (CpuKeepLocked).
+static ULONG CpuNextSerial(ULONG Serial)
+{
+    return Serial + 1u != 0u ? Serial + 1u : 1u;
+}
+
 // A trial is over: taken back, kept, or refused at the stop. The guided search walks inside one trial, so it is over
 // too. A search step after this would judge settings that the chip no longer has, and would send the next undervolt
 // with no deadline over it. What the search found stays for the reply. Under Lock and SnapLock.
@@ -894,7 +901,7 @@ static void CpuTrialOver(BC250_CPU_STATE* S)
 {
     S->OnTrial = FALSE;
     S->TrialDeadline = 0;
-    S->TrialSerial++;
+    S->TrialSerial = CpuNextSerial(S->TrialSerial);
     S->Search.running = 0;
 }
 
@@ -1781,15 +1788,25 @@ void CpuLogSummary(BC250_DEVICE* Device)
 // The three requests that change what is stored, each with the surface lock held (CpuRequest).
 
 // KEEP. A disk that refuses the store changes nothing in this start: the trial goes on and ends at its deadline.
-static NTSTATUS CpuKeepLocked(BC250_CPU_STATE* s)
+//
+// Asked is the serial of the trial the caller shows a person, or 0 when it names none. The trial that a person sees
+// is the trial that the keep stores: a second writer, or a step of the guided search, can replace the settings in the
+// chip between the caller's read and this request, and the store would then put settings nobody confirmed on the
+// disk. The comparison is inside the same acquisition that reads OnTrial, so no change can cross between the two.
+static NTSTATUS CpuKeepLocked(BC250_CPU_STATE* s, ULONG Asked)
 {
     NTSTATUS status;
-    BOOLEAN onTrial;
+    BOOLEAN onTrial, other;
     KIRQL irql;
     KeAcquireSpinLock(&s->SnapLock, &irql);
     onTrial = s->OnTrial;
+    other = (Asked != 0u && Asked != s->TrialSerial) ? TRUE : FALSE;
     KeReleaseSpinLock(&s->SnapLock, irql);
     if (!onTrial) return STATUS_INVALID_DEVICE_STATE;
+    if (other) {
+        GuardLog("cpu: the KEEP is refused: it names trial %lu and another one runs", Asked);
+        return STATUS_RETRY;
+    }
     status = CpuStoreSettings(s, &s->Applied);
     CpuStoreLogged(CPU_SETTING_REASON, NT_SUCCESS(status) ? CPU_REASON_OK : CPU_REASON_REGISTRY);
     if (!NT_SUCCESS(status)) return status;
@@ -1904,6 +1921,7 @@ typedef struct _CPU_REQUEST_IN {
     ULONG Abi, Op, Given, Reserved0, Reserved1;
     ULONG TrialMs;                          // the trial window asked for; 0 takes the surface's own
     ULONG SearchSteps;                      // SEARCH_BEGIN: how many steps at most
+    ULONG Serial;                           // KEEP: the trial the caller shows; 0 names none
     ULONG CoreMask;                         // CORES
     ULONG Whea, Checksum;                   // SET and SEARCH_STEP: the caller's own counters over the sample
     BOOLEAN Loaded;                         // the caller was loading the part over the sample
@@ -1920,6 +1938,7 @@ static void CpuRequestIn(const BC250_ESCAPE_CPU* Data, CPU_REQUEST_IN* In)
     In->Reserved0 = Data->Reserved[0];
     In->Reserved1 = Data->Reserved[1];
     In->TrialMs = Data->TrialMs;
+    In->Serial = Data->Serial;
     In->CoreMask = Data->CoreMask;
     In->Whea = Data->WheaEvents;
     In->Checksum = Data->ChecksumErrors;
@@ -1971,7 +1990,7 @@ static void CpuTrialStart(BC250_CPU_STATE* S, ULONG Window)
     KeAcquireSpinLock(&S->SnapLock, &irql);
     S->OnTrial = TRUE;
     S->TrialDeadline = KeQueryInterruptTime() + 10000ull * Window;
-    S->TrialSerial++;
+    S->TrialSerial = CpuNextSerial(S->TrialSerial);
     KeReleaseSpinLock(&S->SnapLock, irql);
     KeSetEvent(&S->Wake, IO_NO_INCREMENT, FALSE);
 }
@@ -1979,17 +1998,29 @@ static void CpuTrialStart(BC250_CPU_STATE* S, ULONG Window)
 // One step of the guided search into the chip: what is applied, with this step's undervolt. A refused step takes
 // the trial back at once, as every other refused setter of this surface does. SEARCH_BEGIN sends the first step
 // and SEARCH_STEP every later one, by this one rule. Under Lock.
+//
+// A step that went through is a new trial: the chip holds settings that nobody has shown a person yet, so the serial
+// moves here too. Without it a search that walked from step 1 to step 2 kept the serial of step 1, and a KEEP that
+// named step 1 stored step 2 (the whole reason a KEEP carries a serial at all). SEARCH_BEGIN moves it twice, once
+// here and once in CpuTrialStart; nothing counts the serial, so two steps at one instant cost nothing.
 static NTSTATUS CpuSearchStepApply(BC250_DEVICE* Device, enum bc250_cpu_error* Error)
 {
     BC250_CPU_STATE* s = &Device->Cpu;
     struct bc250_cpu_settings to;
     NTSTATUS status;
+    KIRQL irql;
 
     to = s->Applied;
     to.uv_given = 1;
     to.uv_steps = s->Search.step;
     status = CpuApply(Device, &to, "search step", Error, FALSE);
-    if (!NT_SUCCESS(status)) CpuRevert(Device, "the search step did not go through");
+    if (!NT_SUCCESS(status)) {
+        CpuRevert(Device, "the search step did not go through");
+        return status;
+    }
+    KeAcquireSpinLock(&s->SnapLock, &irql);
+    s->TrialSerial = CpuNextSerial(s->TrialSerial);
+    KeReleaseSpinLock(&s->SnapLock, irql);
     return status;
 }
 
@@ -2135,7 +2166,7 @@ static NTSTATUS CpuOperationLocked(BC250_DEVICE* Device, const CPU_REQUEST_IN* I
     switch (In->Op) {
     case BC250_CPU_OP_READBACK: return CpuReadbackLocked(Device);
     case BC250_CPU_OP_SET: return CpuSetLocked(Device, In, Error);
-    case BC250_CPU_OP_KEEP: return CpuKeepLocked(&Device->Cpu);
+    case BC250_CPU_OP_KEEP: return CpuKeepLocked(&Device->Cpu, In->Serial);
     case BC250_CPU_OP_CANCEL: return CpuCancelLocked(Device);
     case BC250_CPU_OP_RESET: return CpuResetLocked(Device);
     case BC250_CPU_OP_CORES: return CpuCoresLocked(Device, In->CoreMask);

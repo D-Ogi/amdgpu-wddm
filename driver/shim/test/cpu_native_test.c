@@ -2134,6 +2134,85 @@ static void test_a_trial_ends_at_the_settings_before_it(void)
     printf("  %-31s cancel, chain, search, refused part, bad request\n", "trial_ends_at_what_was_before");
 }
 
+/* A KEEP names the trial that it keeps. A person sees one trial and presses keep; a second writer, or a step of the
+ * guided search, puts other settings in the chip before the request reaches the driver. Without the name in the
+ * request the keep stores settings that nobody confirmed. The name travels in Serial, which every other operation
+ * only answers, and is compared in the acquisition that reads whether a trial runs at all, so that no change can
+ * come between the comparison and the store. A caller that names no trial sends 0 and keeps the older behaviour. */
+static void test_a_keep_names_its_trial(void)
+{
+    const BC250_ESCAPE_CPU nothing = {0};
+    BC250_ESCAPE_CPU d, in;
+    ULONG mine, step;
+    unsigned int i;
+
+    Boot();
+    Chip(1200u, 3500u);
+    Load();
+
+    /* The trial that a caller read and showed, and the one that a second writer puts in its place. */
+    CpuEscape(&d, BC250_CPU_OP_SET, BC250_CPU_GIVEN_MAX, 3000u, 0u);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
+    mine = d.Serial;
+    CHECK(mine != 0);                                       /* a trial that runs always has a name */
+    CpuEscape(&d, BC250_CPU_OP_SET, BC250_CPU_GIVEN_MAX, 2900u, 0u);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.Serial != mine);
+    in = nothing;
+    in.Serial = mine;
+    Write(&d, BC250_CPU_OP_KEEP, &in);
+    CHECK(d.NtStatus == (ULONG)STATUS_RETRY && (d.Flags & BC250_CPU_FLAG_ON_TRIAL));
+    CHECK(Setting(L"CpuMaxMHz") == MAXULONG);               /* the store did not start */
+    CHECK(d.Serial != mine);                                /* the answer names the trial that runs now */
+
+    /* The same keep, by the name of the trial that runs, stores it. The keep ends that trial in the chip, so the
+     * serial moves on. Here the two surfaces differ: a kept curve stays active and holds its serial. */
+    in.Serial = d.Serial;
+    mine = d.Serial;
+    Write(&d, BC250_CPU_OP_KEEP, &in);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && Setting(L"CpuMaxMHz") == 2900u);
+    CHECK(d.Serial != mine && d.Serial != 0 && !(d.Flags & BC250_CPU_FLAG_ON_TRIAL));
+    /* A second keep of the same name: no trial runs, so the comparison of the serial never happens. */
+    Write(&d, BC250_CPU_OP_KEEP, &in);
+    CHECK(d.NtStatus == (ULONG)STATUS_INVALID_DEVICE_STATE);
+
+    /* A caller that names no trial keeps the behaviour that it had. */
+    CpuEscape(&d, BC250_CPU_OP_SET, BC250_CPU_GIVEN_MAX, 2800u, 0u);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
+    Write(&d, BC250_CPU_OP_KEEP, &nothing);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && Setting(L"CpuMaxMHz") == 2800u);
+
+    /* Each step of the guided search that the chip takes is a trial of its own, so a keep that names the step before
+     * it is refused: the settings in the chip are not the settings that the caller showed. */
+    native_firmware.cpu_mv = 1300u;
+    CpuEscape(&d, BC250_CPU_OP_SEARCH_BEGIN, 0u, 0u, 0u);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.SearchStep == 1u);
+    step = d.Serial;
+    native_firmware.cpu_mv = 1290u;
+    SearchStep(&d, 0);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.SearchStep == 2u);
+    CHECK(d.Serial != step);
+    in = nothing;
+    in.Serial = step;
+    Write(&d, BC250_CPU_OP_KEEP, &in);
+    CHECK(d.NtStatus == (ULONG)STATUS_RETRY && Setting(L"CpuMaxMHz") == 2800u);
+    in.Serial = d.Serial;
+    Write(&d, BC250_CPU_OP_KEEP, &in);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
+
+    /* The serial steps over 0 when it wraps: a trial named 0 would make every keep that names it behave like the
+     * keep of a tool that names no trial at all. */
+    for (i = 0; i < 4; i++) {
+        device.Cpu.TrialSerial = 0xFFFFFFFFul - i;
+        CpuEscape(&d, BC250_CPU_OP_SET, BC250_CPU_GIVEN_MAX, 3000u, 0u);
+        CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.Serial != 0 && device.Cpu.TrialSerial != 0);
+        CpuEscape(&d, BC250_CPU_OP_CANCEL, 0u, 0u, 0u);
+        CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.Serial != 0);
+    }
+    CpuStop(&device);
+    printf("  %-31s another trial, this trial, none, a search step, the serial after a keep\n",
+           "keep_names_its_trial");
+}
+
 int main(void)
 {
     test_ramp();
@@ -2175,6 +2254,7 @@ int main(void)
     test_a_write_waits_for_the_chip();
     test_a_trial_ends_at_the_settings_before_it();
     test_each_input_of_a_request_counts();
+    test_a_keep_names_its_trial();
     printf("cpu native (the boost probe's sweep, the default cap, the boot record): %ld checks, %ld failures\n",
            native_checks, native_failures);
     return native_failures != 0 ? 1 : 0;

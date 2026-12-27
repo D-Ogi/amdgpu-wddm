@@ -444,6 +444,13 @@ void bc250_dpm_idle_leave(struct bc250_dpm_governor *g)
 
 /* ---- the operator's V/F curve and its trial (0.7.210, docs/design/tuner.md, ADR 0020) ------------------- */
 
+/* The next serial of the trial. It steps over 0, because 0 is the serial of a start that has had no trial and the
+ * answer a caller sends when it names no trial, so a wrap must not make a running trial look unnamed. */
+static unsigned int curve_serial_next(unsigned int serial)
+{
+	return serial + 1u != 0u ? serial + 1u : 1u;
+}
+
 void bc250_dpm_curve_init(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *stored)
 {
 	memset(s, 0, sizeof(*s));
@@ -467,15 +474,19 @@ enum bc250_clock_curve_error bc250_dpm_curve_set_ex(struct bc250_dpm_curve_state
 	s->trial = 1;
 	s->trial_ms = trial_ms;
 	s->elapsed_ms = 0;
-	s->serial++;
+	s->serial = curve_serial_next(s->serial);
 	s->sets++;
 	s->apply = 1;
 	return BC250_CLOCK_CURVE_OK;
 }
 
-int bc250_dpm_curve_keep(struct bc250_dpm_curve_state *s)
+int bc250_dpm_curve_keep(struct bc250_dpm_curve_state *s, unsigned int asked)
 {
 	if (!s->trial) return 0;
+	/* The trial that the caller shows is the trial that it keeps. A second writer, or a step of a guided search,
+	 * can replace the candidate between the read that a person saw and this request; without this comparison the
+	 * caller stores settings that nobody confirmed. 0 names no trial and keeps the behaviour of an older tool. */
+	if (asked != 0u && asked != s->serial) return BC250_DPM_CURVE_KEEP_OTHER;
 	/* A curve is kept because it ran, not because it was asked for. Two states look like a running trial and
 	 * are not one: a KEEP in the same governor tick as the SET, where the level has not been re-applied yet,
 	 * and a SET whose apply the clock gate refused as too hot, where the resync drops the level to the floor.
@@ -492,7 +503,7 @@ void bc250_dpm_curve_kept(struct bc250_dpm_curve_state *s, int on_disk)
 	/* A power transition ended the trial while the disk was busy, and put the curve back that was stored then. */
 	if (!s->trial) {
 		s->active = s->stored;
-		s->serial++;
+		s->serial = curve_serial_next(s->serial);
 		s->apply = 1;
 	}
 	if (!on_disk) return;
@@ -509,7 +520,7 @@ static int curve_revert(struct bc250_dpm_curve_state *s)
 	s->active = s->stored;
 	s->trial = 0;
 	s->elapsed_ms = 0;
-	s->serial++;
+	s->serial = curve_serial_next(s->serial);
 	s->apply = 1;
 	return 1;
 }
@@ -532,7 +543,7 @@ int bc250_dpm_curve_reset(struct bc250_dpm_curve_state *s)
 	s->elapsed_ms = 0;
 	s->active = line;
 	if (changed) {
-		s->serial++;
+		s->serial = curve_serial_next(s->serial);
 		s->apply = 1;
 	}
 	return changed;

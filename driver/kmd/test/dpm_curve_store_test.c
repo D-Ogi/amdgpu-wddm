@@ -141,12 +141,15 @@ static void Try(const struct bc250_clock_curve *curve)
     STATE->Curve.elapsed_ms = BC250_DPM_CURVE_KEEP_MIN_MS;
 }
 
-static NTSTATUS Keep(void)
+/* A keep that names the trial it keeps, and the keep of a caller that names none (0, an older tool). */
+static NTSTATUS KeepAs(ULONG asked)
 {
     enum bc250_clock_curve_error error = BC250_CLOCK_CURVE_OK;
 
-    return DpmKeepCurveLocked(STATE, &error);
+    return DpmKeepCurveLocked(STATE, asked, &error);
 }
+
+static NTSTATUS Keep(void) { return KeepAs(0); }
 
 static ULONG Reason(void)
 {
@@ -205,6 +208,134 @@ static void TestAPauseDuringTheStore(const struct bc250_clock_curve *old, const 
             CHECK(!STATE->Curve.trial && Equal(&STATE->Curve.active, &STATE->Curve.stored));
             CHECK(STATE->Curve.apply && STATE->Curve.applied != STATE->Curve.serial);
         }
+}
+
+/* A KEEP names the trial that it keeps. A person sees one candidate and presses keep; a second writer puts a
+ * different candidate on trial before the request reaches the driver, and without the name in the request the keep
+ * would store settings that nobody confirmed. The name is compared where the keep happens, under the lock of the
+ * state, so no writer can come between the comparison and the store. */
+static void TestAKeepNamesItsTrial(const struct bc250_clock_curve *old, const struct bc250_clock_curve *new,
+                                   const struct bc250_clock_curve *line)
+{
+    BC250_ESCAPE_DPM_CURVE d;
+    D3DDDI_ESCAPEFLAGS flags;
+    ULONG mine;
+
+    /* The trial a person sees, and the one a second writer puts in its place. */
+    Prepare(line, FALSE);
+    Try(old);
+    mine = STATE->Curve.serial;
+    CHECK(mine != 0);                               /* a trial always has a name */
+    Try(new);
+    CHECK(STATE->Curve.serial != mine);
+    fault.Count = 0;
+    CHECK(KeepAs(mine) == STATUS_RETRY);
+    CHECK(fault.Count == 0);                        /* the store did not start: nothing reached the disk */
+    CHECK(STATE->Curve.trial && STATE->Curve.keeps == 0);
+    Start();
+    CHECK(Runs(line));                              /* and the next start runs what it ran before */
+
+    /* The same keep, by the name of the trial that runs now, stores it. */
+    Prepare(line, FALSE);
+    Try(old);
+    Try(new);
+    CHECK(NT_SUCCESS(KeepAs(STATE->Curve.serial)));
+    Start();
+    CHECK(Runs(new));
+
+    /* A caller that names no trial keeps the behaviour it had. */
+    Prepare(line, FALSE);
+    Try(new);
+    CHECK(NT_SUCCESS(KeepAs(0)));
+    Start();
+    CHECK(Runs(new));
+
+    /* Through the escape: the request carries the name in Serial, and the answer carries the name of the trial that
+     * runs, so that the caller can read again and show a person what it would keep now. */
+    Prepare(line, FALSE);
+    Try(old);
+    mine = STATE->Curve.serial;
+    Try(new);
+    fault.Count = 0;
+    /* A write operation of the escape needs a governing start of the board (DpmAdmitCurveLocked). */
+    device.Smu.BoardAllowed = TRUE;
+    STATE->Created = TRUE;
+    STATE->Decision.mode = BC250_DPM_MODE_DPM;
+    memset(&d, 0, sizeof(d));
+    flags.Value = 0;
+    flags.NoAdapterSynchronization = 1;
+    d.AbiVersion = BC250_DPM_CURVE_ABI;
+    d.Op = BC250_DPM_CURVE_OP_KEEP;
+    d.Serial = mine;
+    DpmCurveRequest(&device, &d, sizeof(d), TRUE, flags.Value);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_REFUSED && d.NtStatus == (ULONG)STATUS_RETRY);
+    CHECK(d.Serial == STATE->Curve.serial && d.Serial != mine && fault.Count == 0);
+    memset(&d, 0, sizeof(d));
+    d.AbiVersion = BC250_DPM_CURVE_ABI;
+    d.Op = BC250_DPM_CURVE_OP_KEEP;
+    d.Serial = STATE->Curve.serial;
+    DpmCurveRequest(&device, &d, sizeof(d), TRUE, flags.Value);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
+    Start();
+    CHECK(Runs(new));
+}
+
+/* The reply names the start that runs now. The gate compares the caller's expectation with the live generation,
+ * which a start writes before the governor publishes its first snapshot of that start. A reply built from the
+ * snapshot carried the generation of the start before it for as long as the rest of the start took, so a caller
+ * that was refused read its own generation back and could not tell that the device had started again. */
+static void TestTheReplyNamesTheStartThatRuns(const struct bc250_clock_curve *new,
+                                              const struct bc250_clock_curve *line)
+{
+    BC250_ESCAPE_DPM_CURVE d;
+    D3DDDI_ESCAPEFLAGS flags;
+    ULONG op;
+
+    flags.Value = 0;
+    flags.NoAdapterSynchronization = 1;
+    for (op = 0; op <= BC250_DPM_CURVE_OP_RESET; op++) {
+        Prepare(line, FALSE);
+        Try(new);
+        device.Smu.BoardAllowed = TRUE;
+        STATE->Created = TRUE;
+        STATE->Decision.mode = BC250_DPM_MODE_DPM;
+        /* A start has written its own generation and the governor has not published it yet. */
+        STATE->Generation = 5;
+        STATE->Snap.Generation = 4;
+        memset(&d, 0, sizeof(d));
+        d.AbiVersion = BC250_DPM_CURVE_ABI;
+        d.Op = op;
+        d.ExpectedGeneration = 4;                   /* what a caller read during the start before */
+        DpmCurveRequest(&device, &d, sizeof(d), TRUE, flags.Value);
+        CHECK(d.Generation == 5);                   /* the start that runs, so the caller sees that it changed */
+        if (op != BC250_DPM_CURVE_OP_READ)
+            CHECK(d.Status == BC250_ESCAPE_STATUS_REFUSED && d.NtStatus == (ULONG)STATUS_RETRY);
+        /* The same request with the generation of the start that runs is admitted, and the answer carries it. */
+        memset(&d, 0, sizeof(d));
+        d.AbiVersion = BC250_DPM_CURVE_ABI;
+        d.Op = op;
+        d.ExpectedGeneration = 5;
+        DpmCurveRequest(&device, &d, sizeof(d), TRUE, flags.Value);
+        CHECK(d.Generation == 5);
+        CHECK(d.NtStatus != (ULONG)STATUS_RETRY);
+    }
+    Start();
+}
+
+/* A serial is never 0 while a trial runs, also after it wraps: 0 is the answer of a caller that names no trial, so a
+ * trial with the name 0 would make every keep of an attentive caller behave like the keep of an older tool. */
+static void TestTheSerialNeverWraps(const struct bc250_clock_curve *new, const struct bc250_clock_curve *line)
+{
+    unsigned int step;
+
+    for (step = 0; step < 4; step++) {
+        Prepare(line, FALSE);
+        STATE->Curve.serial = 0xFFFFFFFFul - step;
+        Try(new);
+        CHECK(STATE->Curve.serial != 0);
+        CHECK(NT_SUCCESS(KeepAs(STATE->Curve.serial)));
+        CHECK(STATE->Curve.serial != 0);
+    }
 }
 
 /* The registry values belong to the board. The RESET of another adapter in the same machine leaves them alone. */
@@ -313,6 +444,9 @@ int main(void)
             CHECK(Runs(&line) && STATE->CurveMark == BC250_START_MARK_NONE);
         }
     TestAPauseDuringTheStore(&curve[0], &curve[1], writes);
+    TestAKeepNamesItsTrial(&curve[0], &curve[1], &line);
+    TestTheReplyNamesTheStartThatRuns(&curve[1], &line);
+    TestTheSerialNeverWraps(&curve[1], &line);
     TestTheResetOfAnotherAdapter(&curve[0], &line);
     printf("dpm curve store: %u cases, %u with a failure, %u checks, %u failures\n", cases, first, checks, failures);
     return failures != 0;

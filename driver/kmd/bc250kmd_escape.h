@@ -922,6 +922,12 @@ typedef struct _BC250_ESCAPE_HWMON {
 // window persists the candidate (11 named REG_DWORDs plus the boot guard's two marks) and clears the trial.
 // CANCEL reverts at once. RESET puts the table's own line back and deletes the stored values.
 //
+// A KEEP names the trial that it keeps: Serial, an output of every other operation, is also an input of KEEP, and
+// carries the serial of the READ whose curve the caller showed a person. A serial that is not 0 and not the serial
+// of the trial that runs now gives STATUS_RETRY and changes nothing, because a second writer replaced the candidate
+// between that read and this request. 0 names no trial and keeps the old behaviour, so an older tool still works.
+// No field moves, ABI 1 stays, and a driver before this one simply clears the word.
+//
 // A refused candidate leaves everything as it was and names the rule in Error (enum bc250_clock_curve_error,
 // driver/shim/include/bc250_clock.h) and the level in ErrorLevel: a value outside 820..1000 mV, more than
 // BC250_CURVE_UNDERVOLT_MV under the table's line, a voltage that falls as the clock rises, or a first point that
@@ -948,7 +954,8 @@ typedef struct _BC250_ESCAPE_DPM_CURVE {
     unsigned long NtStatus, AbiVersion, Op, Flags;
     unsigned long TrialMs;                  // in: SET (10000..180000, 0 = the driver's 25000); out: in force
     unsigned long TrialRemainingMs;         // out: 0 outside a trial
-    unsigned long Serial, Applied;          // out: changes of the active curve, and what the governor runs
+    unsigned long Serial, Applied;          // in: KEEP (the trial the caller shows, 0 names none); out: changes of
+                                            // the active curve, and what the governor runs
     unsigned long Error, ErrorLevel;        // out: why a candidate was refused, and at which table level
     unsigned long FirstMHz, StepMHz, Points;    // out: the grid the five vectors below describe
     unsigned long CandidateMv[BC250_DPM_CURVE_POINTS];  // in: SET; out: the candidate on trial, else zeros
@@ -961,7 +968,10 @@ typedef struct _BC250_ESCAPE_DPM_CURVE {
     long TemperatureMc;                         // out
     unsigned long CeilingMHz, Mode;             // out: this start's DpmMaxMHz and BC250_DPM_MODE_*
     unsigned long Sets, Keeps, Cancels, Reverts;    // out: the trial's own counters
-    unsigned long long Generation;          // out: start-health generation of the start this describes
+    // out: start-health generation of the start that runs now, which is the value that ExpectedGeneration is
+    // compared with. An earlier driver answered with the generation of the governor's last published snapshot,
+    // which is the generation of the start before it for as long as a start is still in progress.
+    unsigned long long Generation;
     unsigned long long ExpectedGeneration;  // in: SET, KEEP, CANCEL, RESET
     unsigned long Reserved[2];              // zero in, zero out
 } BC250_ESCAPE_DPM_CURVE; // 360 bytes on Windows, ABI 1
@@ -996,6 +1006,12 @@ typedef struct _BC250_ESCAPE_DPM_CURVE {
 //     from the caller, which is the only side that can count a machine check or know that it was loading the
 //     part. Without Loaded the driver does not judge clock stretching at all, because an idle core sits a
 //     gigahertz under any limit.
+//   - A KEEP names the trial that it keeps. Serial, an output of every other operation, is also an input of KEEP
+//     and carries the serial of the READ whose settings the caller showed a person. A serial that is not 0 and
+//     not the serial of the trial that runs now gives STATUS_RETRY and changes nothing; 0 names no trial and
+//     keeps the old behaviour. The serial moves for every SET, every applied step of the guided search, every
+//     KEEP, every CANCEL and every revert, so a search that walked to the next step is a trial of its own and a
+//     KEEP of the step before it is refused. No field moves and ABI 1 stays.
 // CpuTune 0 (the release default) refuses every write with STATUS_INVALID_DEVICE_STATE: the CPU surface is opt-in
 // per machine. Error is enum bc250_cpu_error; SearchFail is enum bc250_cpu_fail (driver/shim/include/bc250_cpu.h).
 #define BC250_CPU_ABI 1u
@@ -1055,7 +1071,9 @@ typedef struct _BC250_ESCAPE_DPM_CURVE {
 typedef struct _BC250_ESCAPE_CPU {
     unsigned long Magic, Command, Status, Version;
     unsigned long NtStatus, AbiVersion, Op, Flags;
-    unsigned long TrialMs, TrialRemainingMs, Serial, Error;
+    unsigned long TrialMs, TrialRemainingMs;
+    unsigned long Serial;                   // in: KEEP (the trial the caller shows, 0 names none); out: the trial
+    unsigned long Error;
     unsigned long Given;                    // in: SET, BC250_CPU_GIVEN_* bits
     unsigned long MaxMHz, UvSteps, TempC;   // in: SET
     unsigned long AppliedMaxMHz, AppliedUvSteps, AppliedTempC;      // out: what the driver last sent (cached)

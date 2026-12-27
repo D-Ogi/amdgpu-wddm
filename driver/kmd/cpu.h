@@ -87,7 +87,9 @@ typedef struct _BC250_CPU_STATE {
                                             // is refused and the worker retries it every BC250_CPU_REVERT_RETRY_MS
     struct bc250_cpu_settings TrialBefore;  // what a revert puts back
     ULONG TrialMs;                          // the window a SET gets by default (CpuTrialMs)
-    ULONG TrialSerial;                      // one more for every SET, KEEP, CANCEL and revert
+    ULONG TrialSerial;                      // names the trial in the chip: one more for every SET, applied search
+                                            // step, KEEP, CANCEL and revert. Never 0 again once a trial has run,
+                                            // because 0 is what a KEEP sends when it names no trial
     BOOLEAN OnTrial;
     BOOLEAN RevertOwed;                     // a revert was refused: the worker keeps trying (0.7.211)
     ULONGLONG TrialDeadline;                // KeQueryInterruptTime units, under SnapLock

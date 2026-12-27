@@ -84,6 +84,7 @@ shipped table.
 | Keep inside the window | The candidate becomes the stored curve, and the eleven values and the guard's marks reach the registry. |
 | Keep, and the registry refuses a write | The reply has the error, and `DpmCurveLastReason` is 4. The trial goes on, and the stored curve comes back at its end. The next start runs the curve of before when no value changed. When some of them changed, it runs the table's line. When only the end of the store failed, it runs the new curve. The readback names the one that is stored. |
 | Keep before the governor's tick | Refused with `UNTRIED`, because the candidate has run on nothing. The governor applies it within 25 ms. The application offers Keep only once the reply says it did. |
+| Keep that names another trial | Refused with `STATUS_RETRY`, and nothing is stored. A keep sends the serial of the reading whose curve it showed a person. A serial that is not 0 and not the serial of the trial that runs says that a second writer replaced the candidate. 0 names no trial and keeps the behaviour of an older tool. |
 | Cancel | The stored curve comes back at the next tick. |
 | The window ends | The same as a cancel, without anybody asking. |
 | A stop, or a power transition | The trial ends first, before the driver puts the floor back. |
@@ -383,6 +384,30 @@ is not something an unprivileged loop may do to a shared mailbox.
 
 Both refuse a request whose `ExpectedGeneration` is not this start's, so a tool cannot change a setting across a
 driver restart without noticing.
+
+### A keep names the trial that it keeps
+
+`Serial` names one trial. It is an output of every operation, and an input of `KEEP` alone. A keep carries the
+serial of the reading whose settings it showed a person. The driver compares it where the keep happens, inside the
+same acquisition of the lock that reads whether a trial runs at all, and answers `STATUS_RETRY` without storing
+anything when the serial names another trial. The reply then carries the serial of the trial that does run, so a
+tool reads again and shows a person the settings it would keep now.
+
+The serial moves for every set, every applied step of the guided search, every cancel and every revert. A kept
+processor trial moves it too, because the keep ends that trial in the chip. A kept curve trial holds its serial,
+because the kept curve stays active and nothing is on trial after it. In both cases a second keep of that serial is
+refused before the comparison, because no trial runs.
+It steps over 0 when it wraps. 0 is the start that has had no trial, and the answer of a caller that names no trial:
+an older tool sends 0 and keeps the behaviour it had. A step of the search is a trial of its own, so a keep of the
+step before it is refused. Without that rule the chip holds the step the search went on to, while the person agreed
+to the one before it.
+
+The application sends the serial of the reading the window drew, over `--trial` to its elevated helper. The helper
+plans from a reading of its own, so it refuses with a plain text when another trial runs by then, before any request
+goes out. `bc250kmd_cli` sends the serial of the read that it printed. No structure changed size and no field moved,
+so ABI 1 stays. The request structure of the control library keeps every released field at its offset as well, and
+takes the new word from the padding it already had. A driver before this one clears the word. A refusal names both
+numbers, the trial of the read and the trial that runs, and says which of the two gates of `STATUS_RETRY` it was.
 
 ## The command line
 

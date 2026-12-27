@@ -994,7 +994,7 @@ static void test_curve(void)
 	CHECK(bc250_dpm_curve_level_vid(&s, BC250_CURVE_FIRST_LEVEL) == bc250_clock_vid(BC250_CLOCK_FLOOR_MV));
 	/* Nothing on trial: a keep and a cancel both have nothing to do, and neither invents a change. 0 means
 	 * "no trial", which the caller shows differently from -1, "not applied yet" (0.7.211). */
-	CHECK(bc250_dpm_curve_keep(&s) == 0 && !bc250_dpm_curve_cancel(&s) && s.serial == 0);
+	CHECK(bc250_dpm_curve_keep(&s, 0) == 0 && !bc250_dpm_curve_cancel(&s) && s.serial == 0);
 	CHECK(!bc250_dpm_curve_reset(&s) && s.serial == 0);
 
 	/* A candidate: active at once, a window of its own, and one forced re-apply owed to the governor. */
@@ -1033,15 +1033,15 @@ static void test_curve(void)
 	 * an apply the clock gate refused, both answer -1 and store nothing. */
 	CHECK(bc250_dpm_curve_set_ex(&s, &c, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(s.trial_ms == BC250_DPM_CURVE_TRIAL_MIN_MS);      /* 0 is clamped up, not taken literally */
-	CHECK(bc250_dpm_curve_keep(&s) == -1 && s.trial && s.keeps == 0);   /* nothing applied, no time passed */
+	CHECK(bc250_dpm_curve_keep(&s, 0) == -1 && s.trial && s.keeps == 0);   /* nothing applied, no time passed */
 	CHECK(bc250_dpm_curve_take(&s));
-	CHECK(bc250_dpm_curve_keep(&s) == -1 && s.trial);        /* the apply has not gone through yet */
+	CHECK(bc250_dpm_curve_keep(&s, 0) == -1 && s.trial);        /* the apply has not gone through yet */
 	bc250_dpm_curve_applied(&s, s.serial);
-	CHECK(bc250_dpm_curve_keep(&s) == -1 && s.trial);        /* applied, but inside one governor tick */
+	CHECK(bc250_dpm_curve_keep(&s, 0) == -1 && s.trial);        /* applied, but inside one governor tick */
 	CHECK(!bc250_dpm_curve_tick(&s, BC250_DPM_CURVE_KEEP_MIN_MS));
 	/* The caller stores the candidate between the two halves. The window cannot run out under it, and a disk
 	 * that refuses gives the trial back: the deadline that passed meanwhile ends it at the next tick. */
-	CHECK(bc250_dpm_curve_keep(&s) == 1 && s.trial && s.keeps == 0);
+	CHECK(bc250_dpm_curve_keep(&s, 0) == 1 && s.trial && s.keeps == 0);
 	CHECK(!bc250_dpm_curve_tick(&s, 1000000u) && s.trial);
 	bc250_dpm_curve_kept(&s, 0);
 	CHECK(s.trial && s.keeps == 0 && bc250_clock_curve_is_default(&s.stored));
@@ -1049,10 +1049,17 @@ static void test_curve(void)
 	CHECK(bc250_dpm_curve_take(&s));
 	CHECK(bc250_dpm_curve_set_ex(&s, &c, 0u, 0, &level) == BC250_CLOCK_CURVE_OK && bc250_dpm_curve_take(&s));
 	bc250_dpm_curve_applied(&s, s.serial);
-	CHECK(!bc250_dpm_curve_tick(&s, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&s) == 1);
-	s.stored = s.candidate;
-	bc250_dpm_curve_kept(&s, 1);
-	CHECK(!s.trial && s.keeps == 1);
+	CHECK(!bc250_dpm_curve_tick(&s, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&s, 0) == 1);
+	{
+		/* A trial that a KEEP kept holds its serial, because the kept candidate stays active and nothing is on
+		 * trial after it. A second keep of that serial is refused because no trial runs, which the comparison of
+		 * the serial never sees. */
+		const unsigned int kept = s.serial;
+		s.stored = s.candidate;
+		bc250_dpm_curve_kept(&s, 1);
+		CHECK(!s.trial && s.keeps == 1 && s.serial == kept);
+		CHECK(bc250_dpm_curve_keep(&s, kept) == 0 && bc250_dpm_curve_keep(&s, kept + 1u) == 0);
+	}
 	CHECK(!bc250_dpm_curve_take(&s));               /* a keep changes no voltage: nothing to re-apply */
 	for (i = 0; i < BC250_CURVE_POINTS; i++) CHECK(s.stored.mv[i] == c.mv[i] && s.active.mv[i] == c.mv[i]);
 	CHECK(!bc250_clock_curve_is_default(&s.stored));
@@ -1063,7 +1070,7 @@ static void test_curve(void)
 		bc250_dpm_curve_init(&t, NULL);
 		CHECK(bc250_dpm_curve_set_ex(&t, &c, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
 		bc250_dpm_curve_applied(&t, t.serial);
-		CHECK(!bc250_dpm_curve_tick(&t, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&t) == 1);
+		CHECK(!bc250_dpm_curve_tick(&t, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&t, 0) == 1);
 		CHECK(bc250_dpm_curve_cancel(&t) && bc250_dpm_curve_take(&t) && bc250_clock_curve_is_default(&t.active));
 		t.stored = t.candidate;
 		bc250_dpm_curve_kept(&t, 1);
@@ -1077,7 +1084,7 @@ static void test_curve(void)
 		bc250_dpm_curve_init(&t, &c);
 		CHECK(bc250_dpm_curve_set_ex(&t, &line, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
 		bc250_dpm_curve_applied(&t, t.serial);
-		CHECK(!bc250_dpm_curve_tick(&t, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&t) == 1);
+		CHECK(!bc250_dpm_curve_tick(&t, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&t, 0) == 1);
 		CHECK(bc250_dpm_curve_cancel(&t) && bc250_dpm_curve_take(&t) && t.active.mv[0] == c.mv[0]);
 		bc250_clock_curve_default(&t.stored);
 		bc250_dpm_curve_kept(&t, 0);
@@ -1097,7 +1104,7 @@ static void test_curve(void)
 		CHECK(s.serial == serial + 2u && s.trial_ms == 30000u && bc250_dpm_curve_remaining_ms(&s) == 30000u);
 		/* The second candidate was never applied, so a KEEP here would store a curve the hardware never
 		 * carried: that is refused, and the cancel is the way out. */
-		CHECK(bc250_dpm_curve_keep(&s) == -1 && s.trial);
+		CHECK(bc250_dpm_curve_keep(&s, 0) == -1 && s.trial);
 		CHECK(bc250_dpm_curve_cancel(&s) && s.cancels == 1);
 		for (i = 0; i < BC250_CURVE_POINTS; i++) CHECK(s.active.mv[i] == c.mv[i]);
 		CHECK(bc250_dpm_curve_take(&s));
@@ -1111,7 +1118,7 @@ static void test_curve(void)
 		serial = s.serial;
 		CHECK(bc250_dpm_curve_take(&s));        /* the caller tried and the hardware refused */
 		CHECK(!bc250_dpm_curve_tick(&s, 5000u));
-		CHECK(bc250_dpm_curve_keep(&s) == -1 && s.trial && s.applied != serial);
+		CHECK(bc250_dpm_curve_keep(&s, 0) == -1 && s.trial && s.applied != serial);
 		CHECK(bc250_dpm_curve_cancel(&s));
 		CHECK(bc250_dpm_curve_take(&s));
 		bc250_dpm_curve_applied(&s, s.serial);
@@ -1142,6 +1149,56 @@ static void test_curve(void)
 	CHECK(!s.apply && !s.trial && s.serial == 0);
 	CHECK(bc250_dpm_curve_level_vid(&s, BC250_DPM_TOP_LEVEL) ==
 	      bc250_clock_vid(c.mv[BC250_CURVE_POINTS - 1]));
+
+	/* A KEEP names the trial that it keeps. A second writer replaces the candidate between the read that a
+	 * person saw and the request; the serial of that read is then not the serial of the trial that runs, and
+	 * the keep stores nothing. The curve of the first trial is the one the person agreed to, so storing the
+	 * second one would run voltages that nobody chose at every later start. */
+	{
+		struct bc250_clock_curve deeper = line;
+		unsigned int first;
+
+		bc250_dpm_curve_init(&s, NULL);
+		CHECK(bc250_dpm_curve_set_ex(&s, &c, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
+		first = s.serial;
+		CHECK(first != 0u);
+		bc250_dpm_curve_applied(&s, s.serial);
+		CHECK(!bc250_dpm_curve_tick(&s, BC250_DPM_CURVE_KEEP_MIN_MS));
+		/* The trial that the caller named is the one that runs: the keep stands. */
+		CHECK(bc250_dpm_curve_keep(&s, first) == 1 && s.keeps == 0);
+		s.keeping = 0;                  /* the caller did not go on to store it */
+		/* The second writer, and a window long enough that the new candidate is applied and tried as well. */
+		deeper.mv[BC250_CURVE_POINTS - 1] = BC250_CLOCK_CEILING_MV - 1u;
+		CHECK(bc250_dpm_curve_set_ex(&s, &deeper, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
+		CHECK(s.serial != first);
+		bc250_dpm_curve_applied(&s, s.serial);
+		CHECK(!bc250_dpm_curve_tick(&s, BC250_DPM_CURVE_KEEP_MIN_MS));
+		/* Every rule but the identity now admits the keep, which is why the identity has to be its own rule. */
+		CHECK(bc250_dpm_curve_keep(&s, first) == BC250_DPM_CURVE_KEEP_OTHER);
+		CHECK(!s.keeping && s.keeps == 0 && s.trial && bc250_clock_curve_is_default(&s.stored));
+		/* 0 names no trial: an older tool keeps the behaviour it had. */
+		CHECK(bc250_dpm_curve_keep(&s, 0) == 1);
+		s.keeping = 0;
+		CHECK(bc250_dpm_curve_keep(&s, s.serial) == 1);
+		s.keeping = 0;
+		/* The identity is judged before the other rules: a cancelled trial is still "nothing on trial". */
+		CHECK(bc250_dpm_curve_cancel(&s) && bc250_dpm_curve_keep(&s, first) == 0);
+	}
+
+	/* The serial never becomes 0 again while a trial runs. A start that wraps its counter would otherwise show
+	 * a running trial as one that no caller can name, and every KEEP would be taken as a keep of anything. */
+	{
+		unsigned int step;
+
+		bc250_dpm_curve_init(&s, NULL);
+		s.serial = 0xFFFFFFFFu;
+		for (step = 0; step < 4u; step++) {
+			CHECK(bc250_dpm_curve_set_ex(&s, &c, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
+			CHECK(s.trial && s.serial != 0u);
+			CHECK(bc250_dpm_curve_cancel(&s) && s.serial != 0u);
+			s.serial = 0xFFFFFFFFu - step;       /* the wrap from each of the last words of the range */
+		}
+	}
 }
 
 static void test_tune_check(void)
@@ -5149,7 +5206,7 @@ static void test_power_cap_and_wide_curve(void)
 	CHECK(bc250_dpm_curve_take(&cs) == 1);
 	bc250_dpm_curve_applied(&cs, cs.serial);
 	CHECK(bc250_dpm_curve_tick(&cs, 200u) == 0);
-	CHECK(bc250_dpm_curve_keep(&cs) == 1);
+	CHECK(bc250_dpm_curve_keep(&cs, 0) == 1);
 	cs.stored = cs.candidate;
 	bc250_dpm_curve_kept(&cs, 1);
 	CHECK(!cs.trial);

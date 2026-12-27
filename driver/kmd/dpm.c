@@ -2976,16 +2976,24 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
 // KEEP. The candidate is in force already, so only the disk needs it. The next start marks this curve pending again by
 // itself (DpmConfigureCurve), so a boot it does not survive still costs the curve and not the machine. A disk that
 // refuses the store does not end the trial: the window goes on, and the stored curve comes back at its end.
-static NTSTATUS DpmKeepCurveLocked(BC250_DPM_STATE* S, enum bc250_clock_curve_error* Error)
+//
+// Asked is the serial of the trial the caller shows a person, or 0 when it names none. The comparison is the shim's
+// and it runs inside the same acquisition as the keep itself: a second writer that replaces the candidate between the
+// caller's read and this request must not get its own curve stored under the first one's name.
+static NTSTATUS DpmKeepCurveLocked(BC250_DPM_STATE* S, ULONG Asked, enum bc250_clock_curve_error* Error)
 {
     struct bc250_clock_curve candidate;
     NTSTATUS status;
     KIRQL irql;
     int answer;
     KeAcquireSpinLock(&S->SnapLock, &irql);
-    answer = bc250_dpm_curve_keep(&S->Curve);
+    answer = bc250_dpm_curve_keep(&S->Curve, Asked);
     candidate = S->Curve.candidate;
     KeReleaseSpinLock(&S->SnapLock, irql);
+    if (answer == BC250_DPM_CURVE_KEEP_OTHER) {
+        GuardLog("dpm: the curve KEEP is refused: it names trial %lu and another one runs", Asked);
+        return STATUS_RETRY;
+    }
     // A candidate the governor has not carried yet is its own answer, and not "nothing was on trial": the caller shows
     // it and asks again a tick later (0.7.211).
     if (answer < 0) {
@@ -3056,11 +3064,15 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
     const BOOLEAN write = op != BC250_DPM_CURVE_OP_READ;
     const ULONGLONG expected = Data->ExpectedGeneration;
     const ULONG trialIn = Data->TrialMs;
+    // KEEP reads Serial as an input: the trial the caller shows. The reply clears the word below, so it is taken here,
+    // with every other input, before anything of this request is answered.
+    const ULONG serialIn = Data->Serial;
     struct bc250_clock_curve candidate, active, stored, defaults;
     enum bc250_clock_curve_error error = BC250_CLOCK_CURVE_OK;
     unsigned int errorLevel = 0, i;
     BC250_DPM_SNAP snap;
     ULONG trialMs = 0, remaining, serial, applied, sets, keeps, cancels, reverts, level;
+    ULONGLONG generation;
     BOOLEAN onTrial;
     KIRQL irql;
 
@@ -3105,7 +3117,7 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
                 GuardLog("dpm: the curve trial runs for %lu ms; the stored curve comes back by itself", asked);
             }
         } else if (op == BC250_DPM_CURVE_OP_KEEP) {
-            status = DpmKeepCurveLocked(s, &error);
+            status = DpmKeepCurveLocked(s, serialIn, &error);
         } else if (op == BC250_DPM_CURVE_OP_CANCEL) {
             BOOLEAN reverted;
             KeAcquireSpinLock(&s->SnapLock, &irql);
@@ -3124,6 +3136,13 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
     }
     // The reply: the three curves, the grid they live on, and where the governor is inside them.
     KeAcquireSpinLock(&s->SnapLock, &irql);
+    // The generation of the start that runs now, and not the one of the governor's last published snapshot. The
+    // gate above compares the caller's expectation with this same live value, and a start writes it before the
+    // governor publishes anything, so the snapshot still carries the generation of the start before it for as long
+    // as the rest of DpmStart takes. A reply built from the snapshot then refused a caller and told it that its own
+    // start still runs. The value only grows, so a refusal at the gate always leaves two numbers that differ, and a
+    // caller can say which gate refused it from the reply alone. The processor surface answers the same way.
+    generation = s->Generation;
     active = s->Curve.active;
     stored = s->Curve.stored;
     candidate = s->Curve.candidate;
@@ -3171,7 +3190,7 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
         Data->Keeps = keeps;
         Data->Cancels = cancels;
         Data->Reverts = reverts;
-        Data->Generation = snap.Generation;
+        Data->Generation = generation;
         Data->Flags = (Device->FullWddm ? BC250_DPM_CURVE_FLAG_VALID : 0) |
                       (onTrial ? BC250_DPM_CURVE_FLAG_ON_TRIAL : 0) |
                       (bc250_clock_curve_is_default(&stored) ? 0 : BC250_DPM_CURVE_FLAG_STORED) |

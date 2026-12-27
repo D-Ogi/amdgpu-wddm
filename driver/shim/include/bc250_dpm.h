@@ -799,13 +799,19 @@ int bc250_dpm_rate_mc_per_s(const struct bc250_dpm_governor *g, int *available);
  * applied the candidate's own serial (0.7.211). SET and KEEP inside one governor tick stored a curve that never
  * reached the hardware, and a SET whose apply the clock gate refused as too hot stored the candidate all the
  * same. Four governor ticks, which is the shortest window in which a level is re-applied and read back. */
+/* The serial names one trial. Every start of a trial, and every end that puts another curve in the hardware,
+ * moves it: a SET, a revert, a cancel and a reset. A trial that a KEEP kept holds its serial, because the kept
+ * candidate stays in the hardware and nothing is on trial after it. A second KEEP of that serial is refused
+ * before the comparison, because no trial runs. The serial never becomes 0 again, because 0 is the state of a
+ * start that has had no trial, and a caller sends 0 to say that it names no trial at all. So a KEEP can say
+ * which trial it means, and a second writer cannot make the driver store a candidate that nobody confirmed. */
 
 struct bc250_dpm_curve_state {
 	struct bc250_clock_curve stored, active, candidate;
 	int		trial;			/* a candidate is on trial */
 	int		keeping;		/* a KEEP is on its way to the disk: the window cannot end by itself */
 	unsigned int	trial_ms, elapsed_ms;	/* the window, and how much of it has passed */
-	unsigned int	serial;			/* one more for every SET: the caller's "apply" bookkeeping */
+	unsigned int	serial;			/* one more for every change of the trial; never 0 while one runs */
 	unsigned int	applied;		/* the serial the governor has applied */
 	unsigned int	sets, keeps, cancels, reverts;
 	int		apply;			/* the caller must re-apply the current level once */
@@ -822,8 +828,12 @@ enum bc250_clock_curve_error bc250_dpm_curve_set_ex(struct bc250_dpm_curve_state
 /* 1 when the candidate may be kept: the caller stores it, puts what the next start will find into s->stored and calls
  * bc250_dpm_curve_kept. The window does not end in between. 0 when no trial runs, and -1 when one runs but the governor
  * has not carried it for BC250_DPM_CURVE_KEEP_MIN_MS yet, which is a different answer for the caller to show
- * (BC250_CLOCK_CURVE_UNTRIED). */
-int bc250_dpm_curve_keep(struct bc250_dpm_curve_state *s);
+ * (BC250_CLOCK_CURVE_UNTRIED).
+ * asked is the serial of the trial that the caller shows a person, or 0 when it names none (an older tool). A serial
+ * that is not 0 and not the serial of the trial that runs now gives BC250_DPM_CURVE_KEEP_OTHER and changes nothing:
+ * another writer, or a step of a guided search, replaced the trial between the read and this request. */
+#define BC250_DPM_CURVE_KEEP_OTHER (-2)
+int bc250_dpm_curve_keep(struct bc250_dpm_curve_state *s, unsigned int asked);
 /* The end of a KEEP. on_disk: the trial is over and the stored curve is in force. Otherwise the trial goes on, and a
  * window that ran out during the store ends at the next tick. A trial that ended during the store stays ended, with the
  * stored curve of now in force. */

@@ -18,6 +18,11 @@
 #   pwsh driver\shim\test\run_cpu.ps1 -Source <a copy of cpu.c>   # an earlier revision of the binding
 #   pwsh driver\shim\test\run_cpu.ps1 -Mutation <name>             # a negative control: must fail
 #
+# The controls of the KEEP that names its trial: keep-any-trial (the name is not compared), keep-own-trial (the
+# comparison is inverted), keep-step-unnamed (a step of the guided search does not move the serial), and
+# keep-step-outside-the-lock (it moves it outside the lock that owns it). keep-serial-0 lets the serial wrap to 0,
+# which is the answer of a caller that names no trial at all.
+#
 # Host-side only: nothing here touches the lab machine, and no mailbox message is sent anywhere but in the model.
 # Everything is written under -Out, never into the repository and never onto drive C:.
 
@@ -28,7 +33,8 @@ param(
     [string]$Source = '',
     [ValidateSet('', 'store-unmarked', 'store-errors-ignored', 'keep-errors-ignored', 'mask-errors-ignored', 'mark-blessed',
         'drop-not-said', 'mask-end-not-said', 'mask-drop-unmarked', 'refused-mask-stays', 'reply-outside-the-lock',
-        'search-outlives-its-trial', 'search-outside-the-lock')]
+        'search-outlives-its-trial', 'search-outside-the-lock', 'keep-any-trial', 'keep-own-trial', 'keep-step-unnamed',
+        'keep-step-outside-the-lock', 'keep-serial-0')]
     [string]$Mutation = ''
 )
 
@@ -103,6 +109,12 @@ $mutations = @{
     'reply-outside-the-lock' = @('cpu', "        CpuReply(Device, &in, Data, status, error);`n        CpuUnlock(s);", "        CpuUnlock(s);`n        CpuReply(Device, &in, Data, status, error);")
     'search-outlives-its-trial' = @('cpu', '    S->Search.running = 0;', '')
     'search-outside-the-lock' = @('cpu', "    KeAcquireSpinLock(&s->SnapLock, &irql);`n    next = bc250_cpu_search_next(&s->Search, &sample);", "    next = bc250_cpu_search_next(&s->Search, &sample);`n    KeAcquireSpinLock(&s->SnapLock, &irql);")
+    # A KEEP that does not keep the trial it names, and a serial that does not name one trial.
+    'keep-any-trial'       = @('cpu', '    other = (Asked != 0u && Asked != s->TrialSerial) ? TRUE : FALSE;', '    other = FALSE; (void)Asked;')
+    'keep-own-trial'       = @('cpu', '    other = (Asked != 0u && Asked != s->TrialSerial) ? TRUE : FALSE;', '    other = (Asked != 0u && Asked == s->TrialSerial) ? TRUE : FALSE;')
+    'keep-step-unnamed'    = @('cpu', "    KeAcquireSpinLock(&s->SnapLock, &irql);`n    s->TrialSerial = CpuNextSerial(s->TrialSerial);`n    KeReleaseSpinLock(&s->SnapLock, irql);`n    return status;", "    (void)irql;`n    return status;")
+    'keep-step-outside-the-lock' = @('cpu', "    KeAcquireSpinLock(&s->SnapLock, &irql);`n    s->TrialSerial = CpuNextSerial(s->TrialSerial);`n    KeReleaseSpinLock(&s->SnapLock, irql);`n    return status;", "    s->TrialSerial = CpuNextSerial(s->TrialSerial);`n    KeAcquireSpinLock(&s->SnapLock, &irql);`n    KeReleaseSpinLock(&s->SnapLock, irql);`n    return status;")
+    'keep-serial-0'        = @('cpu', '    return Serial + 1u != 0u ? Serial + 1u : 1u;', '    return Serial + 1u;')
 }
 if ($Mutation) {
     $file, $live, $broken = $mutations[$Mutation]
