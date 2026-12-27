@@ -1062,6 +1062,123 @@ static void check_huge_only(void)
 	printf("  208 pages, 11 refusals, the unaligned sweep, and the plain-base and 1 GiB controls\n");
 }
 
+/* A bad layout must refuse every entry, so the entry of these checks names host memory, which is good by itself. An
+ * entry that names an unknown segment is refused anyway and would prove nothing about the layout. */
+static int layout_refused(const struct bc250_pte_context *ctx)
+{
+	u64 entry = 1;
+	int rc = bc250_pte_from_dxgk_level(ctx, 0u, BC250_DXGK_PTE_VALID | ((u64)SYS_SEGMENT << BC250_DXGK_PTE_SEGMENT_SHIFT),
+					   0x5000, &entry);
+
+	return rc == BC250_EINVAL && entry == 0;
+}
+
+/* All layouts of two local segments of 0 to 4 pages at the pages 0 to 5. The expected answer comes from one bit for
+ * each page, not from a comparison of bounds. */
+static void check_layout_grid(void)
+{
+	static const u32 segments[3] = { SYS_SEGMENT, VRAM_SEGMENT, 3u };
+	struct bc250_pte_context ctx = vm_ctx();
+	unsigned int vb, vs, tb, ts, k, page, cases = 0, wrong = 0;
+
+	ctx.table_segment = 3;
+	for (vb = 0; vb < 6u; vb++) for (vs = 0; vs < 5u; vs++) for (tb = 0; tb < 6u; tb++) for (ts = 0; ts < 5u; ts++) {
+		unsigned int vram_pages = ((1u << vs) - 1u) << vb, table_pages = ((1u << ts) - 1u) << tb;
+
+		ctx.vram_base = (u64)vb << 12; ctx.vram_size = (u64)vs << 12;
+		ctx.table_base = (u64)tb << 12; ctx.table_size = (u64)ts << 12;
+		for (k = 0; k < 3u; k++) for (page = 0; page < 6u; page++) {
+			unsigned int target = page + (k == 1u ? vb : k == 2u ? tb : 0u);
+			int good = (vram_pages & table_pages) == 0 &&
+				   (k == 0u || (((k == 1u ? vram_pages : table_pages) >> target) & 1u) != 0);
+			struct bc250_pte_fields f;
+			u64 entry = 1;
+			int rc = bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID |
+							   ((u64)segments[k] << BC250_DXGK_PTE_SEGMENT_SHIFT),
+							   (u64)page << 12, &entry);
+
+			bc250_pte_decode(entry, BC250_PTE_LEAF, &f);
+			cases++;
+			if (good ? (rc != 0 || !f.valid || f.system != (k == 0u) || f.address != (u64)target << 12) :
+				   (rc != BC250_EINVAL || entry != 0))
+				wrong++;
+		}
+	}
+	if (wrong != 0) {
+		printf("  FAIL %u of %u layouts of two local segments\n", wrong, cases);
+		g_failures++;
+	}
+	printf("  two local segments: %u cases of a small address space\n", cases);
+}
+
+/* The ends of what the address of an entry may be. */
+static void check_address_ends(void)
+{
+	static const struct { u32 bits; u32 remapped; u64 limit, address; int good; } dma[] = {
+		{ 0, 0, 0, 0x0000FFFFFFFFF000ull, 1 },		/* 0 means 48 bits */
+		{ 0, 0, 0, 0x0001000000000000ull, 0 },
+		{ 48, 0, 0, 0x0000FFFFFFFFF000ull, 1 },
+		{ 49, 0, 0, 0x1000, 0 },
+		{ 44, 0, 0, 0x00000FFFFFFFF000ull, 1 },
+		{ 44, 0, 0, 0x0000100000000000ull, 0 },
+		{ 44, 1, 0, 0x0000100000000000ull, 0 },		/* the width holds for a remapped address too */
+		{ 16, 0, 0, 0xF000, 1 },
+		{ 16, 0, 0, 0x10000, 0 },
+		{ 15, 0, 0, 0x1000, 0 },
+		{ 0, 0, 0x8000, 0x7000, 1 },			/* the end of host memory */
+		{ 0, 0, 0x8000, 0x8000, 0 },
+		{ 0, 1, 0x8000, 0x8000, 1 },			/* a remapped address is not a host address */
+	};
+	struct bc250_pte_context ctx;
+	struct bc250_pte_fields f;
+	const u64 mib2 = 2ull * 1024 * 1024;
+	const u64 huge = BC250_DXGK_PTE_VALID | BC250_DXGK_PTE_LARGEPAGE | ((u64)VRAM_SEGMENT << BC250_DXGK_PTE_SEGMENT_SHIFT);
+	u64 entry;
+	unsigned int i;
+
+	for (i = 0; i < sizeof(dma) / sizeof(dma[0]); i++) {
+		int rc;
+
+		ctx = vm_ctx();
+		ctx.dma_addr_bits = dma[i].bits; ctx.dma_remapped = dma[i].remapped; ctx.system_limit = dma[i].limit;
+		rc = bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID |
+					       ((u64)SYS_SEGMENT << BC250_DXGK_PTE_SEGMENT_SHIFT), dma[i].address, &entry);
+		bc250_pte_decode(entry, BC250_PTE_LEAF, &f);
+		if (dma[i].good ? (rc != 0 || !f.system || f.address != dma[i].address) : (rc != BC250_EINVAL || entry != 0)) {
+			printf("  FAIL host address row %u: rc %d, entry %016llX\n", i, rc, (unsigned long long)entry);
+			g_failures++;
+		}
+	}
+
+	/* A segment that holds exactly one 2 MiB page has that page and no second one. */
+	ctx = vm_ctx();
+	ctx.large_pages = 1;
+	ctx.vram_size = mib2;
+	if (bc250_pte_from_dxgk_level(&ctx, 1u, huge, 0, &entry) != 0)
+		fail("a 2 MiB page that fills its segment was refused");
+	bc250_pte_decode(entry, BC250_PTE_DIRECTORY, &f);
+	if (f.address != VRAM_BASE || bc250_pte_large_page_bytes(&ctx, 1u, &f) != mib2)
+		fail("a 2 MiB page that fills its segment was not read back");
+	f.address = VRAM_BASE + mib2;
+	if (bc250_pte_large_page_bytes(&ctx, 1u, &f) != 0) fail("a 2 MiB page behind the segment was read as a page");
+	f.address = VRAM_BASE - mib2;
+	if (bc250_pte_large_page_bytes(&ctx, 1u, &f) != 0) fail("a 2 MiB page in front of the segment was read as a page");
+	f.address = VRAM_BASE;
+	ctx.vram_size = mib2 / 2;
+	if (bc250_pte_large_page_bytes(&ctx, 1u, &f) != 0) fail("a 2 MiB page in a segment of 1 MiB was read as a page");
+	if (bc250_pte_from_dxgk_level(&ctx, 1u, huge, 0, &entry) == 0 || entry != 0)
+		fail("a 2 MiB page in a segment of 1 MiB was accepted");
+
+	/* Tables are not allocations: no large page in their segment. */
+	ctx = vm_ctx();
+	ctx.large_pages = 1;
+	ctx.table_segment = 3; ctx.table_base = VRAM_BASE + VRAM_SIZE; ctx.table_size = 2 * mib2;
+	if (bc250_pte_from_dxgk_level(&ctx, 1u, BC250_DXGK_PTE_VALID | BC250_DXGK_PTE_LARGEPAGE |
+				      (3ull << BC250_DXGK_PTE_SEGMENT_SHIFT), 0, &entry) == 0 || entry != 0)
+		fail("a large page in the segment of the page tables was accepted");
+	printf("  %u host addresses at the ends of their range, and a segment of one large page\n", i);
+}
+
 static void check_table_segment(void)
 {
 	struct bc250_pte_context ctx=vm_ctx();
@@ -1088,20 +1205,26 @@ static void check_table_segment(void)
 		fail("application local segment remains usable");
 	bc250_pte_decode(entry,BC250_PTE_LEAF,&decoded);
 	if(decoded.address!=VRAM_BASE+4096)fail("application segment retains its origin");
+	if(layout_refused(&ctx))fail("a good layout refuses a good entry");
 	ctx.table_segment=SYS_SEGMENT;
-	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("table/system ID collision refused");
+	if(!layout_refused(&ctx))fail("table/system ID collision refused");
 	ctx.table_segment=VRAM_SEGMENT;
-	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("table/application ID collision refused");
+	if(!layout_refused(&ctx))fail("table/application ID collision refused");
 	ctx.table_segment=32;
-	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("unrepresentable table ID refused");
+	if(!layout_refused(&ctx))fail("unrepresentable table ID refused");
+	ctx.system_segment=30;ctx.table_segment=31;	/* the entry of the check names segment 31 */
+	if(layout_refused(&ctx))fail("the last table ID is usable");
+	ctx.system_segment=SYS_SEGMENT;
 	ctx.table_segment=3;ctx.table_base=VRAM_BASE;
-	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("overlapping local segments refused");
+	if(!layout_refused(&ctx))fail("overlapping local segments refused");
 	ctx.table_base=VRAM_BASE+VRAM_SIZE;ctx.table_base++;
-	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("unaligned table base refused");
+	if(!layout_refused(&ctx))fail("unaligned table base refused");
 	ctx.table_base--;ctx.table_size--;
-	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("unaligned table extent refused");
+	if(!layout_refused(&ctx))fail("unaligned table extent refused");
 	ctx.table_size=8192;ctx.table_base=~0ull-4095;
-	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("table extent wrap refused");
+	if(!layout_refused(&ctx))fail("table extent wrap refused");
+	ctx.table_size=4096;
+	if(layout_refused(&ctx))fail("a table extent that ends with the address space is no wrap");
 	printf("  dedicated table segment:2048 address/unit/kind combinations plus boundary controls\n");
 }
 
@@ -1502,6 +1625,8 @@ int main(int argc, char **argv)
 	check_huge();
 	check_huge_only();
 	check_table_segment();
+	check_layout_grid();
+	check_address_ends();
 	check_page64();
 	check_huge_and_page64();
 	check_system_mtype_uc();
