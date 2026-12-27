@@ -232,6 +232,30 @@ static void case_kmd_updates(void)
  check(rc==STATUS_SUCCESS && next==512 && written==78 && buf[1]==0x1F00 && buf[3]==63,"second batch resumes table offset by480entries");
  for(i=0;i<32;i++)if(buf[4+2*i]!=(u32)encoded[480+i] || buf[5+2*i]!=(u32)(encoded[480+i]>>32))break;
  check(i==32,"second batch covers exactly remaining entries");
+ /* Every dword of the aligned ring budget that one more entry needs is used, over the whole range of
+  * DMA room. A changed constant, a dropped alignment of the budget or a changed cap gives another
+  * number of entries here. */
+ {
+  ULONG slots=VidMmPageTableEntrySlots(&dev,&update);
+  unsigned room;
+  check(slots==1,"a 4 KiB page table is one hardware entry an entry of the update");
+  for(room=0;room<=4200;room+=4) {
+   unsigned budget=PagingStreamCapacity(room,0,BC250_GFX_PAGING_BUFFER_BYTES,ring.max_dw,
+                   ring.funcs->align_mask,bc250_sdma_fence_size(&ring,AMDGPU_FENCE_FLAG_INT));
+   unsigned expected;
+   budget&=~ring.funcs->align_mask;
+   expected=budget<14u+2u*slots?0u:(budget-14u)/2u;
+   if(expected>480u)expected=480u;
+   expected/=slots;
+   if(expected>update.NumPageTableEntries)expected=update.NumPageTableEntries;
+   memset(buf,0xCC,sizeof(buf));
+   rc=GfxPagingBuildUpdate(&dev,&update,buf,0,room,0,&written,&next,&unsupported);
+   check(rc==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && next==expected &&
+         (expected?written==14u+2u*expected*slots
+                  :(!written && all_pattern(buf,1056,0xCCCCCCCCu))),
+         "an update batch publishes exactly the entries that its aligned ring budget holds");
+  }
+ }
  memset(buf,0xCC,sizeof(buf));
  check(GfxPagingBuildUpdate(&dev,&update,buf,4048,65536,0,&written,&next,&unsupported)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written && !next && all_pattern(buf,1056,0xCCCCCCCCu),"insufficient accumulated ring budget writes nothing");
  update.NumPageTableEntries=2;update.StartIndex=17;update.Flags.Repeat=1;
@@ -3639,6 +3663,115 @@ static void case_virtual_graph_rows(void)
  check(status==STATUS_SUCCESS && written && nextResume==3,
        "the virtual graph builder accepts a cycle of three pages beside the staging page");
  check(!flush_lock_depth && !flush_region_depth,"virtual graph rows balance the lifetime lock");
+}
+
+/* The aperture builder, and the rule that decides how many PTEs one batch holds. The oracle of the
+ * loop below states that rule from the budget of the ring, so a changed constant, a dropped alignment
+ * of the budget or a changed cap gives another number of entries. */
+static void case_aperture_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;struct amdgpu_bo bo;
+ static struct {MDL mdl;PFN_NUMBER pages[520];} m;
+ BC250_PAGING_APERTURE_OP op;
+ u32 buf[2048];ULONG written,nextPage;NTSTATUS status;unsigned row,i,room;
+ static const char* const rows[]={
+  "a device that is not there","an operation that is not there","a DMA buffer that is not there",
+  "a command offset that is not dword aligned","a command offset behind the paging buffer",
+  "a first page and a page count outside the advertised aperture",
+  "a start page behind the page count","a map without an MDL",
+  "an MDL whose byte offset is a whole page","an MDL without one described byte",
+  "an MDL offset at the end of the MDL","a page count that leaves the MDL",
+  "an unmap whose dummy page has bits outside the DMA address mask"};
+ static const char* const live[]={
+  "a GART table that is not there","a GART table at another address",
+  "an aperture at another MC address","an aperture of another size"};
+ memset(&bo,0,sizeof(bo));bo.gpu_addr=0x400000000ull;
+ for(row=0;row<RTL_NUMBER_OF(rows)+1;row++) {
+  BC250_PAGING_APERTURE_OP* argument;BC250_DEVICE* device;ULONG command=0,start=0;PVOID buffer=buf;
+  RouteReady(&d,&gfx,&ring);device=&d;argument=&op;
+  g_adev.gmc.gart_start=0x300000000ull;g_adev.gmc.gart_size=512ull<<20;
+  memset(&bo,0,sizeof(bo));bo.gpu_addr=0x400000000ull;
+  g_adev.gart.bo=&bo;g_adev.gart.table_size=1ull<<20;
+  check(PagingApertureInit(g_adev.gmc.gart_start,g_adev.gmc.gart_size,bo.gpu_addr,
+        g_adev.gart.table_size,PAGING_APERTURE_MIN_BYTES,&d.WddmAperture),"aperture row geometry");
+  m.mdl.ByteOffset=0;m.mdl.ByteCount=520*4096;
+  for(i=0;i<520;i++)m.pages[i]=0x12300+i*17;
+  memset(&op,0,sizeof(op));op.Mdl=&m.mdl;op.FirstPage=13;op.PageCount=12;op.MdlOffset=1;
+  switch(row) {
+   case 0:device=NULL;break;
+   case 1:argument=NULL;break;
+   case 2:buffer=NULL;break;
+   case 3:command=2;break;
+   case 4:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+   case 5:op.FirstPage=65536;break;
+   case 6:start=13;break;
+   case 7:op.Mdl=NULL;break;
+   case 8:m.mdl.ByteOffset=4096;break;
+   case 9:m.mdl.ByteCount=0;break;
+   case 10:op.MdlOffset=520;break;
+   case 11:op.PageCount=520;break;
+   case 12:op.Unmap=1;op.Mdl=NULL;op.DummyPhysical=1ull<<60;break;
+   default:d.Profile=NULL;break;
+  }
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildAperture(device,argument,start,buffer,command,sizeof(buf),&written,&nextPage);
+  check(status==(row==RTL_NUMBER_OF(rows)?STATUS_NOT_SUPPORTED:STATUS_INVALID_PARAMETER) &&
+        !written && nextPage==start && all_pattern(buf,2048,0xCCCCCCCCu),
+        RouteRowName("the aperture builder",
+                     row==RTL_NUMBER_OF(rows)?"a profile without the memory interface of this board"
+                                             :rows[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(route_engine_rows);row++) {
+  RouteReady(&d,&gfx,&ring);RouteEngineRow(&d,&gfx,row);
+  check(PagingApertureInit(g_adev.gmc.gart_start,g_adev.gmc.gart_size,bo.gpu_addr,
+        g_adev.gart.table_size,PAGING_APERTURE_MIN_BYTES,&d.WddmAperture),"aperture engine row geometry");
+  memset(&op,0,sizeof(op));op.Mdl=&m.mdl;op.FirstPage=13;op.PageCount=12;op.MdlOffset=1;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildAperture(&d,&op,0,buf,0,sizeof(buf),&written,&nextPage);
+  check(status==STATUS_DEVICE_NOT_READY && !written && !nextPage &&
+        all_pattern(buf,2048,0xCCCCCCCCu),RouteRowName("the aperture builder",route_engine_rows[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(live);row++) {
+  RouteReady(&d,&gfx,&ring);
+  check(PagingApertureInit(g_adev.gmc.gart_start,g_adev.gmc.gart_size,bo.gpu_addr,
+        g_adev.gart.table_size,PAGING_APERTURE_MIN_BYTES,&d.WddmAperture),"aperture live row geometry");
+  if(row==0)g_adev.gart.bo=NULL;
+  else if(row==1)d.WddmAperture.table+=8;
+  else if(row==2)d.WddmAperture.mc+=4096;
+  else d.WddmAperture.bytes+=4096;
+  memset(&op,0,sizeof(op));op.Mdl=&m.mdl;op.FirstPage=13;op.PageCount=12;op.MdlOffset=1;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildAperture(&d,&op,0,buf,0,sizeof(buf),&written,&nextPage);
+  g_adev.gart.bo=&bo;
+  check(status==STATUS_INVALID_PARAMETER && !written && !nextPage &&
+        all_pattern(buf,2048,0xCCCCCCCCu),RouteRowName("the aperture builder",live[row]));
+ }
+ /* A start page at the page count is a finished operation, not a refusal. */
+ RouteReady(&d,&gfx,&ring);
+ check(PagingApertureInit(g_adev.gmc.gart_start,g_adev.gmc.gart_size,bo.gpu_addr,
+       g_adev.gart.table_size,PAGING_APERTURE_MIN_BYTES,&d.WddmAperture),"aperture boundary geometry");
+ memset(&op,0,sizeof(op));op.Mdl=&m.mdl;op.FirstPage=13;op.PageCount=12;op.MdlOffset=1;
+ memset(buf,0xCC,sizeof(buf));
+ check(GfxPagingBuildAperture(&d,&op,12,buf,0,sizeof(buf),&written,&nextPage)==STATUS_SUCCESS &&
+       !written && nextPage==12 && all_pattern(buf,2048,0xCCCCCCCCu),
+       "the aperture builder accepts a start page at the end of the operation and writes nothing");
+ /* The number of entries a batch holds, over the whole range of DMA room. */
+ op.PageCount=519;
+ for(room=0;room<=2300;room+=4) {
+  unsigned budget=PagingStreamCapacity(room,0,BC250_GFX_PAGING_BUFFER_BYTES,ring.max_dw,
+                  ring.funcs->align_mask,bc250_sdma_fence_size(&ring,AMDGPU_FENCE_FLAG_INT));
+  unsigned expected;
+  budget&=~ring.funcs->align_mask;
+  expected=budget<32u?0u:(budget-29u)/2u;
+  if(expected>256u)expected=256u;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildAperture(&d,&op,0,buf,0,room,&written,&nextPage);
+  check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && nextPage==expected &&
+        (expected?written>0:(!written && all_pattern(buf,2048,0xCCCCCCCCu))),
+        "an aperture batch publishes exactly the entries that its aligned ring budget holds");
+ }
+ g_adev.gart.bo=NULL;
+ check(!flush_lock_depth && !flush_region_depth,"aperture rows balance the lifetime lock");
 }
 
 /* The graph builder of a physical operation. Its endpoints are MDLs or aperture ranges, never plain
