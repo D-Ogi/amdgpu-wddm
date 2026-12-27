@@ -225,6 +225,18 @@ Check 'dev-swap' { $env:BC250_TEST_TMP=(New-Item -ItemType Directory -Force "$Ou
  Check 'lab-runner' { & python -m unittest discover -s "$repo\tools\win\lab-runner" }
  # BD-376: the one definition of the lab temperature levels, and the gate against a level held by a tool itself.
  Check 'lab-thermal' { & python -B -m unittest discover -s "$repo\tools\win\lab-thermal" }
+ # The Python tests of the tools that have no row of their own, one directory after the other. host-suite-coverage fails
+ # for a test file that no row reaches: add its directory here.
+ Check 'tool-python-suites' {
+  $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\tool-python-suites").FullName; $env:TEMP=$env:BC250_TEST_OUT; $env:TMP=$env:TEMP
+  foreach($suite in 'compute\hip\tools','tools\fwinfo','tools\nagi-usb-creator\tests','tools\packagecheck','tools\runcompare','tools\spi-smu',
+      'tools\win\bc250mon','tools\win\d3d11bench','tools\win\d3d12caps','tools\win\d3d12queue','tools\win\perf-tensor') {
+   & python -B -m unittest discover -s "$repo\$suite"; if($LASTEXITCODE -ne 0){throw "$suite failed"}
+  }
+ }
+ # The writer of the board's SPI flash and its refusals, against a program that plays flashrom. No device is opened.
+ Check 'spi-writer' { $env:BC250_TEST_TMP=(New-Item -ItemType Directory -Force "$Out\spi-writer").FullName; & python -B -m unittest discover -s "$repo\tools\spiflash" }
+ Check 'umd-config' { & python -B -m unittest discover -s "$repo\tools\build" -p 'test_write_umd_config.py' }
  Check 'target-boot' { & python -m unittest discover -s "$repo\tools\win" -p "test_target*.py" }
  Check 'train-validate' { & python -m unittest discover -s "$repo\tools\win\train-validate" }
  Check 'gpu-timeline' { & python -m unittest discover -s "$repo\tools\win\gpu-timeline" -p 'test_*.py' }
@@ -1058,6 +1070,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dcn-flip-bridge-adopt';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','BridgeAdoptIgnored');Fails=$true}
   @{n='dcn-flip-cursor-plane';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','CursorPlaneLost');Fails=$true}
   @{n='dcn-flip-ip-row';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','IpRowIgnored');Fails=$true}
+  @{n='dcn-flip-retire-old-30ms';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','BridgeRetireOld30ms');Fails=$true}
+  @{n='dcn-flip-immediate-guard';s='driver\kmd\test\run_dcn_flip.ps1';a=@('-Root',$Workspace,'-Mutation','ImmediateGuardDropped');Fails=$true}
 @{n='dcn-plane-state';s='driver\kmd\test\run_dcn_plane_state.ps1';a=@('-Root',$Workspace)}
 @{n='dcn-plane-state-save-every-flip';s='driver\kmd\test\run_dcn_plane_state.ps1';a=@('-Root',$Workspace,'-Mutation','SaveEveryFlip');Fails=$true}
 @{n='dcn-plane-state-stamp';s='driver\kmd\test\run_dcn_plane_state.ps1';a=@('-Root',$Workspace,'-Mutation','StampIgnored');Fails=$true}
@@ -1090,6 +1104,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # the real decision functions, driven by one sequence of generated events, with the invariants checked after
   # every command. run_flip_state.ps1 above covers each edge once; this covers the orders between them.
   @{n='flip-state-properties';s='driver\kmd\test\run_flip_state_property.ps1';a=@('-Root',$Workspace)}
+  @{n='flip-state-properties-controls';s='driver\kmd\test\run_flip_state_property.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
   # BD-307: the PresentId of plane 0 for the MPO3 flip DDI and the plane rule of its Check, with 13 controls.
   @{n='mpo3-track';s='driver\kmd\test\run_mpo3_track.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   @{n='mpo3-track-controls';s='driver\kmd\test\run_mpo3_track.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-Mutation','all')}
@@ -1110,11 +1125,37 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='display-timing-old-describe-surface-only';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-OldDescribeSurfaceOnly');Fails=$true}
   @{n='display-timing-phase-hz';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-AssumePhaseHz');Fails=$true}
   @{n='display-timing-old-power-return';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-OldPowerReturn');Fails=$true}
+  @{n='display-timing-old-pixel-rate';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-OldPixelRateFixed');Fails=$true}
   @{n='display-timing-commit-health-power-off';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','HealthIgnoresPowerOff');Fails=$true}
   @{n='display-timing-commit-health-connector';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','HealthIgnoresConnector');Fails=$true}
   @{n='display-timing-commit-audio-failure';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','AudioOnFailure');Fails=$true}
   @{n='display-timing-path-any-target';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','PathAdmitsAnyTarget');Fails=$true}
   @{n='display-timing-path-owner-static';s='driver\kmd\test\run_display_timing.ps1';a=@('-Root',$Workspace,'-CommitMutation','OwnerAlwaysStatic');Fails=$true}
+  # The controls of the board memory rules (the rows board-memory-* and uma-* above). Each runner plants one error in a
+  # copy of the code and passes only when its test finds it.
+  @{n='board-identity-foreign';s='driver\kmd\test\run_board_identity.ps1';a=@('-Root',$Workspace,'-Mutation','foreign')}
+  @{n='board-identity-firmware';s='driver\kmd\test\run_board_identity.ps1';a=@('-Root',$Workspace,'-Mutation','firmware')}
+  @{n='board-identity-probe';s='driver\kmd\test\run_board_identity.ps1';a=@('-Root',$Workspace,'-Mutation','probe')}
+  @{n='board-memory-detect-legacy';s='driver\kmd\test\run_board_memory_detect.ps1';a=@('-Root',$Workspace,'-Mutation','legacy')}
+  @{n='board-memory-detect-rtc';s='driver\kmd\test\run_board_memory_detect.ps1';a=@('-Root',$Workspace,'-Mutation','rtc')}
+  @{n='board-memory-detect-checksum';s='driver\kmd\test\run_board_memory_detect.ps1';a=@('-Root',$Workspace,'-Mutation','checksum')}
+  @{n='board-memory-service-pending';s='driver\kmd\test\run_board_memory_service.ps1';a=@('-Root',$Workspace,'-Mutation','pending')}
+  @{n='board-memory-service-backup';s='driver\kmd\test\run_board_memory_service.ps1';a=@('-Root',$Workspace,'-Mutation','backup')}
+  @{n='board-memory-transport-write-range';s='driver\kmd\test\run_uma_transport.ps1';a=@('-Root',$Workspace,'-Mutation','write-range')}
+  @{n='board-memory-transport-mapping';s='driver\kmd\test\run_uma_transport.ps1';a=@('-Root',$Workspace,'-Mutation','mapping')}
+  @{n='uma-policy-checksum';s='driver\kmd\test\run_uma.ps1';a=@('-Root',$Workspace,'-Mutation','checksum')}
+  @{n='uma-policy-stale';s='driver\kmd\test\run_uma.ps1';a=@('-Root',$Workspace,'-Mutation','stale')}
+  @{n='uma-policy-noop';s='driver\kmd\test\run_uma.ps1';a=@('-Root',$Workspace,'-Mutation','noop')}
+  @{n='uma-policy-unchanged';s='driver\kmd\test\run_uma.ps1';a=@('-Root',$Workspace,'-Mutation','unchanged')}
+  @{n='uma-policy-marker';s='driver\kmd\test\run_uma.ps1';a=@('-Root',$Workspace,'-Mutation','marker')}
+  @{n='uma-probe-admin';s='driver\kmd\test\run_uma_probe.ps1';a=@('-Root',$Workspace,'-Mutation','admin')}
+  @{n='uma-probe-tail';s='driver\kmd\test\run_uma_probe.ps1';a=@('-Root',$Workspace,'-Mutation','tail')}
+  @{n='uma-probe-rtc';s='driver\kmd\test\run_uma_probe.ps1';a=@('-Root',$Workspace,'-Mutation','rtc')}
+  # The same for the adapter owner, the paging queue and the vertical sync vector.
+  @{n='adapter-owner-validate-rollback-control';s='driver\kmd\test\run_adapter_owner.ps1';a=@('-Root',$Workspace,'-Mutation','validate-rollback')}
+  @{n='paging-queue-late-slot-release';s='driver\kmd\test\run_paging_queue.ps1';a=@('-Root',$Workspace,'-Mutation','--late-slot-release','-ExpectFailure')}
+  @{n='paging-queue-drop-requeue';s='driver\kmd\test\run_paging_queue.ps1';a=@('-Root',$Workspace,'-Mutation','--drop-requeue','-ExpectFailure')}
+  @{n='vsync-vector-drop-dispatch';s='driver\kmd\test\run_vsync_vector.ps1';a=@('-Root',$Workspace,'-DropVectorDispatch','-ExpectFailure')}
   @{n='gart-retained';s='driver\kmd\test\run_gart_retained.ps1';a=@('-Root',$Workspace)}
   @{n='gfx-retained';s='driver\kmd\test\run_gfx_retained.ps1';a=@('-Root',$Workspace)}
   @{n='ih-retained';s='driver\kmd\test\run_ih_retained.ps1';a=@('-Root',$Workspace)}
@@ -1166,6 +1207,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='vram-geometry-huge-no-round';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace,'-LayoutMutation','huge-no-round');Fails=$true}
   @{n='vram-geometry-huge-both-levels';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace,'-LayoutMutation','huge-both-levels');Fails=$true}
   @{n='vram-geometry-gap-table-overlap';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace,'-LayoutMutation','gap-table-overlap');Fails=$true}
+  @{n='vram-geometry-caps-noop';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace,'-CapsMutation','noop');Fails=$true}
+  @{n='vram-geometry-caps-frozen';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace,'-CapsMutation','frozen');Fails=$true}
   # 64 KiB page tables of vidmm.c: 32 entries of 16 slots. The control is the encoder with one slot for each entry.
   @{n='vidmm-64k';s='driver\kmd\test\run_vidmm_64k.ps1';a=@('-Root',$Workspace)}
   @{n='vidmm-64k-one-slot';s='driver\kmd\test\run_vidmm_64k.ps1';a=@('-Root',$Workspace,'-Mutation','one-slot');Fails=$true}
@@ -1584,6 +1627,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='smu-native-clock-read-snapshot';s='driver\shim\test\run_smu_native.ps1';a=@('-Root',$Workspace,'-Mutation','clock-read-snapshot');Fails=$true}
   @{n='hwmon';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits)}
   @{n='hwmon-board-port';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','board-port');Fails=$true}
+  @{n='hwmon-board-admission';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','board-admission');Fails=$true}
   # The case fan's load feed-forward (rule 10 of driver\shim\include\bc250_fan.h): the first negative controls of
   # the fan suite, because this is the rule that writes 255 to the chip by itself. Each -Mutation changes one line
   # of a copy of the file under test and the suite must then fail by a check.
@@ -1617,11 +1661,19 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # nobody listed, and shrinks it. The seed is fixed in the runner, so a failure in this log is reproducible.
   @{n='record-properties-x64';s='driver\contract\test\run_record_properties.ps1';a=@('-Root',$Workspace,'-Arch','x64')}
   @{n='record-properties-x86';s='driver\contract\test\run_record_properties.ps1';a=@('-Root',$Workspace,'-Arch','x86')}
+  @{n='record-properties-controls';s='driver\contract\test\run_record_properties.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
  )
  # Every runner is in this file, and every runner tests the tree it lives in: one that took its sources from
- # -Root\bc250-win tested the main checkout from any worktree, which is how three suites rotted unseen (BD-053).
+ # -Root\bc250-win tested the main checkout from any worktree, which is how three suites rotted unseen.
+ # It declares no inputs, so the cache never answers for it: it reads the test files of the whole tree through git.
  Check 'host-suite-coverage' {
-  $self=Get-Content -LiteralPath $PSCommandPath -Raw
+  # A script without its comments: a name in a comment runs nothing.
+  $code={param($path)
+   $tokens=$null; $text=Get-Content -LiteralPath $path -Raw
+   $null=[Management.Automation.Language.Parser]::ParseInput($text,[ref]$tokens,[ref]$null)
+   foreach($c in @($tokens | Where-Object Kind -eq Comment | Sort-Object { -$_.Extent.StartOffset })) { $text=$text.Remove($c.Extent.StartOffset,$c.Extent.Text.Length) }
+   $text}
+  $self=& $code $PSCommandPath
   $tree=(Resolve-Path -LiteralPath $repo).Path
   $runners=@(Get-ChildItem "$tree\driver\*\test\run*.ps1" | ForEach-Object { [IO.Path]::GetRelativePath($tree,$_.FullName) })
   $missing=@($runners | Where-Object { !$self.Contains($_) })
@@ -1632,7 +1684,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # by this file, by another tools\build script or by a release manifest, or it is in tools\quality\host-runner-allow.json
   # with an owner and a reason. An entry for a runner that is referenced, or that is gone, is stale and fails too.
   $builds=@(Get-ChildItem "$tree\tools\build\*.ps1")
-  $buildText=@{}; foreach($b in $builds){ $buildText[$b.Name]=Get-Content -LiteralPath $b.FullName -Raw }
+  $buildText=@{}; foreach($b in $builds){ $buildText[$b.Name]=& $code $b.FullName }
   $manifests=(@(Get-ChildItem "$tree\tools\release\*.json") | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
   $allow=@((Get-Content -LiteralPath "$tree\tools\quality\host-runner-allow.json" -Raw | ConvertFrom-Json).runners)
   $bad=@($allow | Where-Object { !$_.runner -or !$_.owner -or !$_.reason -or !(Test-Path -LiteralPath "$tree\tools\build\$($_.runner)") } | ForEach-Object { "$($_.runner)" })
@@ -1645,8 +1697,27 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
    if($used -and $listed){$stale+=$r.Name}
   }
   if($orphans){throw "tools\build runners that nothing runs (gate them, or list them in host-runner-allow.json with an owner): $($orphans -join ', ')"}
+  # The same rule for the unittest files: a row runs the directory and the pattern of each one, or this file or a runner
+  # starts it by its path. The tests under experiments\ belong to the record of their experiment. A test script without
+  # unittest is outside this rule: the tool that it belongs to runs it, or its README says which inputs it needs.
+  # The rule reads two forms of the command: one directory with an optional quoted pattern, and the loop of
+  # tool-python-suites. Any other form fails, because the rule cannot tell which files it runs. The backslash before the
+  # blank keeps these expressions from finding themselves.
+  $single=[regex]::Matches($self,'-m unittest\ discover -s "\$repo[\\/]([^"$]+)"(?: -p ([''"])([^''"$]+)\2)?(?=\s*[;}])')
+  $loops=[regex]::Matches($self,'foreach\(\$suite in ([^)]+)\) \{\s*& python -B -m unittest\ discover -s "\$repo\\\$suite"; if\(\$LASTEXITCODE -ne 0\)\{throw')
+  $commands=[regex]::Matches($self,'unittest\ discover').Count
+  if($commands -ne $single.Count+$loops.Count){throw "$($commands-$single.Count-$loops.Count) commands that discover Python tests have a form that this rule does not read"}
+  $reach=@($single | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern=if($_.Groups[3].Success){$_.Groups[3].Value}else{'test*.py'}} })
+  $reach+=@($loops | ForEach-Object { [regex]::Matches($_.Groups[1].Value,"'([^']+)'") } | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern='test*.py'} })
+  $started=@([regex]::Matches(((@($self)+@($runners | ForEach-Object { & $code (Join-Path $tree $_) })) -join "`n").Replace('\','/'),'& \S*python\S*(?: -\w+)* "[^"\n]*?/((?:driver|tools|compute)/[^"\n]+\.py)"') | ForEach-Object { $_.Groups[1].Value })
+  $tests=@(git -C $tree ls-files 'test_*.py' '**/test_*.py' | Where-Object { $_ -notmatch '^(evidence|experiments)/' -and (Get-Content -LiteralPath "$tree\$_" -Raw) -match '(?m)^\s*(import|from) unittest' })
+  $unrun=@($tests | Where-Object {
+   $dir=$_ -replace '/[^/]+$',''; $leaf=$_ -replace '^.*/',''
+   !@($reach | Where-Object { $_.Dir -eq $dir -and $leaf -like $_.Pattern }).Count -and $started -cnotcontains $_ })
+  if(!$tests){throw 'git lists no Python test: the rule for them cannot decide'}
+  if($unrun){throw "Python tests that no row runs (tool-python-suites): $($unrun -join ', ')"}
   if($stale -or $bad){throw "host-runner-allow.json entries that are referenced, gone or without an owner and a reason: $(($stale+$bad) -join ', ')"}
-  "$($runners.Count) runners, all gated, all self-located; $(@($builds | Where-Object { $_.Name -like 'test-*.ps1' }).Count) tools\build runners, $($allow.Count) allowed unreferenced"
+  "$($runners.Count) runners, all gated, all self-located; $(@($builds | Where-Object { $_.Name -like 'test-*.ps1' }).Count) tools\build runners, $($allow.Count) allowed unreferenced; $($tests.Count) unittest files, all run"
  }
  foreach($suite in $suites) {
   $gateJobs+=@{name=$suite.n;runner=$suite.s;arguments=@($suite.a);fails=[bool]$suite.Fails;step=$suite.Step}

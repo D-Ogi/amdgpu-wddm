@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5849,
+  "ours": 5837,
   "mixed": 79,
   "foreign": 120
  },
@@ -30283,6 +30283,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/shim/test/replay.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/test_host_suite_coverage.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

@@ -329,6 +329,12 @@
     "dev-swap": {
       "timeout": 600
     },
+    "spi-writer": {
+      "timeout": 1200
+    },
+    "tool-python-suites": {
+      "timeout": 600
+    },
     "kmdread": {
       "timeout": 600
     },
@@ -954,11 +960,6 @@
         "kmd-compile"
       ],
       "timeout": 600
-    },
-    "host-suite-coverage": {
-      "inputs": [
-        "host"
-      ]
     },
     "link-atom": {
       "inputs": [

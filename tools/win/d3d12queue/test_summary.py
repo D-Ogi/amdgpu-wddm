@@ -1,6 +1,7 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -20,8 +21,7 @@ def ddi(edge, seq=1, tick=100, **fields):
 
 class SummaryTests(unittest.TestCase):
     def run_summary(self, events, trace=None):
-        # Explicit temp root remains on P: when run from this workspace.
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[4] / "scratch") as temp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("BC250_TEST_OUT") or None) as temp:
             runtime = Path(temp) / "runtime.err"
             runtime.write_text("\n".join(json.dumps(e) if isinstance(e, dict) else e for e in events), encoding="utf-8")
             other = None
