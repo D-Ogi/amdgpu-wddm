@@ -354,16 +354,27 @@ static void CheckAnswer(const BC250_ESCAPE_DPM_TUNE *r, ULONG version)
     CHECK(r->PowerCapMHz == HAS(4, snap->PowerCapMHz));
 }
 
-/* A request that the driver refuses before it looks at the governor: no lock, no change, and only zeros in the reply. */
+/* A request that the driver refuses before it looks at the governor: no lock, no change, and a reply that holds the
+ * words of the request and the verdict, and zeros in every other word. */
 static void CheckRefused(union request r, ULONG size, BOOLEAN admin, ULONG flags, ULONG status, NTSTATUS verdict)
 {
     const BC250_DEVICE before = device;
     const union request in = r;
+    union request want;
 
     Ask(&r, size, admin, flags);
-    CheckVerdict(&in, &r, status, verdict, 0);
+    memset(&want, 0, sizeof(want));
+#define WORD(f) want.Tune.f = in.Tune.f;
+    WORD(Magic) WORD(Command) WORD(AbiVersion) WORD(Op) WORD(ExpectedGeneration) WORD(Reserved[0]) WORD(Reserved[1])
+    WORD(Reserved2[0]) WORD(Reserved2[1]) WORD(Reserved3) WORD(Reserved4)
+#undef WORD
+    want.Tune.Status = status;
+    want.Tune.Version = BC250_KMD_VERSION;
+    want.Tune.NtStatus = (ULONG)verdict;
     CHECK(host.Taken == 0 && host.Lines == 0 && memcmp(&before, &device, sizeof(device)) == 0);
-    CHECK(r.Tune.Flags == 0 && r.Tune.UpPermille == 0 && r.Tune.FloorMHz == 0 && r.Tune.Serial == 0 && r.Tune.Generation == 0);
+    /* A pair of version and size that nobody has gets the first layout's part of the reply. */
+    if (in.Tune.AbiVersion < 1 || in.Tune.AbiVersion > 4 || tuneSize[in.Tune.AbiVersion] != size) size = tuneSize[1];
+    CHECK(memcmp(&r, &want, size) == 0);
 }
 
 /* One operation on a stored tune. The driver takes it, or it leaves everything as it was and says why. */

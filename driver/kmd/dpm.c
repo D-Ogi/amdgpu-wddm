@@ -2564,7 +2564,7 @@ static void DpmReply(BC250_DEVICE* Device, BC250_ESCAPE_DPM_V4* Reply)
 // refused before anything else, with the ABI 1 part of the reply, as in DpmTuneRequest.
 void DpmRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM* Data, ULONG Size, BOOLEAN Admin, ULONG EscapeFlags)
 {
-    const BOOLEAN known = DpmAbiSize(Data->AbiVersion) == Size;
+    const BOOLEAN known = Size != 0 && DpmAbiSize(Data->AbiVersion) == Size;     // 0 is the size of no ABI
     D3DDDI_ESCAPEFLAGS expectedFlags = {0};
     BC250_ESCAPE_DPM_V4 reply;
     BC250_ESCAPE_DPM* r = &reply.Ex.Dpm;
@@ -2650,9 +2650,11 @@ static enum bc250_dpm_tune_error TuneAsked(const BC250_ESCAPE_DPM_TUNE* In, cons
     case BC250_DPM_TUNE_OP_POWER_CAP:
         Asked->power_cap_w = In->PowerCapW;
         break;
-    default:        // RESET
+    case BC250_DPM_TUNE_OP_RESET:
         bc250_dpm_tune_default(Asked);
         break;
+    default:        // an operation of a later ABI: it never writes anything by accident
+        return BC250_DPM_TUNE_RANGE;
     }
     return bc250_dpm_tune_check(Asked, MaxLevel);
 }
@@ -2665,6 +2667,7 @@ static NTSTATUS DpmTuneWrite(BC250_DPM_STATE* S, const BC250_ESCAPE_DPM_TUNE* In
     ULONG serial;
     KIRQL irql;
 
+    C_ASSERT(RTL_NUMBER_OF(name) == BC250_DPM_TUNE_OP_POWER_CAP + 1);      // one name for each operation
     DpmLock(S);
     KeAcquireSpinLock(&S->SnapLock, &irql);
     old = S->Tune;
