@@ -175,6 +175,17 @@ static partial class UnitTests
         Check(BootOrder.PromoteNagiEfiFirst(noNagi).Select(e => e.Id).SequenceEqual(new[] { "{bootmgr}", usbId }),
             "boot-order: PromoteNagiEfiFirst without Nagi entry is no-op");
 
+        // A restore: the saved ids that still have an entry, then the entries that the saved order does not name.
+        Func<IList<string>, string[]> restored = previous => BootOrder.Restored(threeWay, previous).Select(e => e.Id).ToArray();
+        Check(restored(new[] { nagiId, "{bootmgr}" }).SequenceEqual(new[] { nagiId, "{bootmgr}", usbId, linuxId }),
+            "boot-order: Restored puts the saved order first and keeps the order of the others");
+        Check(restored(new[] { "{99999999-9999-9999-9999-999999999999}", linuxId.ToUpperInvariant(), linuxId, null }).SequenceEqual(new[] { linuxId, "{bootmgr}", usbId, nagiId }),
+            "boot-order: Restored leaves out an id without an entry and places an entry one time");
+        Check(restored(new[] { BootOrder.WindowsBootMgrGuid }).SequenceEqual(threeWay.Select(e => e.Id)),
+            "boot-order: Restored knows the Windows boot manager by its GUID");
+        Check(restored(null).SequenceEqual(threeWay.Select(e => e.Id)), "boot-order: Restored without a saved order is the live order");
+        Equal(0, BootOrder.Restored(null, new[] { nagiId }).Count, "boot-order: Restored without entries is empty");
+
         Check(BootOrder.SameOrderIds(new[] { "{bootmgr}", nagiId }, new[] { BootOrder.WindowsBootMgrGuid.ToUpperInvariant(), nagiId.ToUpperInvariant() }),
             "boot-order: SameOrderIds equates {bootmgr} and canonical GUID");
 

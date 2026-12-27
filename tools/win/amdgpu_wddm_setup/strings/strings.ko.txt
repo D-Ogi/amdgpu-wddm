@@ -146,6 +146,7 @@ plan.change.kernel-signers|mt|ad5b4221|Windows 테스트 모드는 꺼진 상태
 plan.change.bitlocker|mt|f43553fa|BitLocker 보호는 이 설치의 다시 시작 동안만 일시 중지되고 이후 자동으로 다시 켜지므로 Windows가 복구 키를 묻지 않습니다.
 plan.change.bitlocker.unknown|mt|67f2277e|이 PC의 BitLocker 상태를 읽을 수 없었습니다. 설치는 계속합니다. 다시 시작한 후 Windows가 요청할 경우를 대비해 복구 키를 준비해 두세요.
 plan.change.smartappcontrol|mt|90e7f550|스마트 앱 컨트롤이 꺼집니다. Windows에서 다시 켜려면 시스템을 초기화해야 합니다.
+anticheat.warning|mt|8dea8ffa|커널 안티치트를 사용하는 온라인 게임(예: Riot Vanguard)은 Nagi를 사용하는 PC에서 계정을 정지할 수 있습니다. 이 PC에서는 플레이하지 마세요.
 shortcuts.title|mt-safe|19544092|바로 가기와 Nagi
 shortcuts.start-menu|mt-safe|f7bdc16b|시작 메뉴
 shortcuts.desktop|mt-safe|b1e0eb2c|바탕 화면

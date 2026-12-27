@@ -267,7 +267,7 @@ namespace AmdgpuWddmControl
             plan.Changes.Add(Strings.T("usb.confirm.erase", disk.FormatLabel()));
             plan.Changes.Add(Strings.T("usb.confirm.stage"));
             plan.Notes.Add(Strings.T("usb.confirm.note"));
-            if (!ConfirmDialog.Ask(this, plan, null)) return;
+            if (!ConfirmDialog.Ask(this, plan, Hints.AntiCheat())) return;
 
             string tempOut = Path.Combine(Path.GetTempPath(), "nagi-usb-build-" + Guid.NewGuid().ToString("N") + ".json");
             var req = new NagiUsbCliRequest

@@ -27,6 +27,7 @@ static partial class UnitTests
         PageWidthRule(root);
         RebuiltPageFocus(root);
         RebuiltPagePlace(root);
+        AntiCheatWarning(root);
         Caches();
         SensorRows();
         GroupsAndOrigins();
@@ -519,6 +520,27 @@ static partial class UnitTests
         var bench = Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\MainForm.Bench.cs")), @"//[^\n]*", "");
         Check(bench.Contains("Mark(\"perf.benchmark.buttons\"") && bench.Contains("BringIntoView(\"perf.benchmark\", \"perf.benchmark.buttons\")"),
             "F7: Start brings the buttons of the card into reach, not the card alone");
+    }
+
+    // The warning about online games stands in warning colour on the card of Nagi EFI, and in the hints of each
+    // confirmation after which Nagi EFI starts before Windows. The hints of a confirmation cannot be switched off.
+    static void AntiCheatWarning(string root)
+    {
+        var hint = Hints.AntiCheat();
+        Equal(1, hint.Lines.Count, "anti-cheat: the hint has one line");
+        Equal(Strings.T("anticheat.warning"), hint.Lines[0], "anti-cheat: the hint is the warning");
+        Check(hint.NeedsConfirmation, "anti-cheat: the action with the hint needs a confirmation");
+
+        Func<string, string> code = name => Regex.Replace(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src", name)), @"//[^\n]*", "");
+        var stage = code("MainForm.EfiStage.cs");
+        Check(stage.Contains("card.Add(Ui.Label(Strings.T(\"anticheat.warning\"), null, Theme.Warn, card.Inner));"), "anti-cheat: the card of Nagi EFI has the warning");
+        Check(stage.Contains("ConfirmDialog.Ask(this, plan, draft[0].IsNagiEfi ? Hints.AntiCheat() : null)"), "anti-cheat: a new startup order with Nagi EFI first warns");
+        Check(stage.Contains("ConfirmDialog.Ask(this, plan, first == null || first.IsNagiEfi ? Hints.AntiCheat() : null)"), "anti-cheat: a restored startup order with Nagi EFI first warns, and an unknown one");
+        Check(stage.Contains("ConfirmDialog.Ask(this, plan, includeConsent ? Hints.AntiCheat() : null)"), "anti-cheat: an action with consent warns");
+        foreach (var verb in new[] { "enable-boot", "repair-boot" })
+            Check(Regex.IsMatch(stage, "RunEfiStageAction\\(\"" + verb + "\", \"[a-z.-]+\", true\\)"), "anti-cheat: " + verb + " is an action with consent");
+        Equal(3, Regex.Matches(stage, @"ConfirmDialog\.Ask\(").Count, "anti-cheat: each confirmation of this file is in the checks above");
+        Check(code("MainForm.NagiUsb.cs").Contains("ConfirmDialog.Ask(this, plan, Hints.AntiCheat())"), "anti-cheat: a new USB drive with Nagi EFI warns");
     }
 
     // F-CACHE: the D3D12 and D3D11 engine caches and the Mesa cache counted from their directories.

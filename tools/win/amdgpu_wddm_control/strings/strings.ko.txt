@@ -1557,6 +1557,7 @@ efi.bootorder.btn.apply|mt|b735551e|순서 적용
 efi.bootorder.btn.restore|mt|7da124c4|이전 순서 복원
 efi.bootorder.plan.apply|mt|aaba8752|"{0}" 항목이 첫 번째가 되도록 UEFI 시작 순서를 업데이트합니다. 항목은 삭제되지 않으며 이전 순서는 저장됩니다.
 efi.bootorder.plan.restore|mt|2427e486|저장된 이전 UEFI 시작 순서를 복원합니다. 항목은 삭제되지 않습니다.
+efi.bootorder.plan.restore-first|mt|2f0f6b75|저장된 이전 UEFI 시작 순서를 복원하여 "{0}" 항목을 첫 번째로 둡니다. 항목은 삭제되지 않습니다.
 efi.bootorder.working|mt|64b2df5f|UEFI 부팅 순서를 업데이트하는 중...
 efi.bootorder.done|mt|67d83553|UEFI 부팅 순서가 업데이트되었습니다.
 efi.bootorder.restored|mt|36e62a29|이전 UEFI 부팅 순서가 복원되었습니다.
@@ -1595,6 +1596,7 @@ usb.confirm.title|mt|16b23271|USB 삭제 및 생성 확인
 usb.confirm.erase|mt|30e220bd|{0}의 데이터를 삭제하고 부팅 가능한 Windows 11 USB로 포맷합니다.
 usb.confirm.stage|mt|c2576b8d|Windows 11, Nagi 부팅 단계, Secure Boot 정책 및 드라이버 패키지를 USB에 복사합니다.
 usb.confirm.note|mt|ad4f9871|이 USB 드라이브의 기존 파일은 모두 손실됩니다. 내장 드라이브는 변경되지 않습니다.
+anticheat.warning|mt|8dea8ffa|커널 안티치트를 사용하는 온라인 게임(예: Riot Vanguard)은 Nagi를 사용하는 PC에서 계정을 정지할 수 있습니다. 이 PC에서는 플레이하지 마세요.
 usb.building|mt|6c831843|Windows 11 설치 USB를 만드는 중... 몇 분 정도 걸릴 수 있습니다.
 usb.done|mt|f6978d80|Windows 11 설치 USB를 성공적으로 만들었습니다.
 usb.failed|mt|be6e1522|Windows 11 설치 USB를 만들지 못했습니다.

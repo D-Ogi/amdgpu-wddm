@@ -453,6 +453,8 @@ namespace AmdgpuWddmSetup
                     FormatUsbCopyMode(_usbPlan.ImageCopyMode)));
             }
 
+            card.Row(Icons.Warning, Theme.Warn, Strings.T("anticheat.warning"));
+
             FlatButton goBtn = null;
             var ack = Ui.Check(Strings.T("usb.confirm.ack", driveLabel), card.Inner);
             ack.Checked = _usbConfirmAck;

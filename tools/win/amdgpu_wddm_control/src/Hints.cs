@@ -42,6 +42,14 @@ namespace AmdgpuWddmControl
             return d;
         }
 
+        // For the confirmation of an action that puts Nagi EFI before Windows, or writes it to a USB drive.
+        public static HintDecision AntiCheat()
+        {
+            var d = new HintDecision();
+            d.Lines.Add(Strings.T("anticheat.warning"));
+            return d;
+        }
+
         // The recorded games running now, by full path. A process whose path cannot be read is not a hint either way.
         public static ActivityHints Read(IEnumerable<RecentLaunch> recorded)
         {

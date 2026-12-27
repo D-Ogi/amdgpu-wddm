@@ -147,6 +147,7 @@ plan.change.kernel-signers|mt|ad5b4221|O modo de teste do Windows continua desli
 plan.change.bitlocker|mt|f43553fa|A proteção do BitLocker é pausada durante as reinicializações desta instalação e volta a ligar sozinha, para que o Windows não peça a chave de recuperação.
 plan.change.bitlocker.unknown|mt|67f2277e|O Setup não conseguiu ler o estado do BitLocker deste PC. Ele continua mesmo assim: tenha sua chave de recuperação à mão caso o Windows a peça após uma reinicialização.
 plan.change.smartappcontrol|mt|90e7f550|O Controle Inteligente de Aplicativos será desligado. O Windows só pode ligá-lo de novo com uma redefinição do sistema.
+anticheat.warning|mt|8dea8ffa|Jogos online com um sistema antitrapaça de kernel (por exemplo, Riot Vanguard) podem banir sua conta em um PC com Nagi. Não jogue esses jogos neste PC.
 shortcuts.title|mt|19544092|Atalhos e Nagi
 shortcuts.start-menu|mt|f7bdc16b|No menu Iniciar
 shortcuts.desktop|mt|b1e0eb2c|Na área de trabalho

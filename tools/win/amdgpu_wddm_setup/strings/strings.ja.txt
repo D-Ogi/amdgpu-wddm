@@ -146,6 +146,7 @@ plan.change.kernel-signers|mt|ad5b4221|Windows のテスト モードはオフ�
 plan.change.bitlocker|mt|f43553fa|BitLocker の保護はこのインストールの再起動の間だけ一時停止し、その後は自動的に再開するので、Windows が回復キーを求めることはありません。
 plan.change.bitlocker.unknown|mt|67f2277e|この PC の BitLocker の状態を読み取れませんでした。処理は続行します。再起動後に Windows が求めた場合に備えて、回復キーを用意しておいてください。
 plan.change.smartappcontrol|mt|90e7f550|スマート アプリ コントロールをオフにします。Windows でこれを再びオンにするには、システムのリセットが必要です。
+anticheat.warning|mt|8dea8ffa|カーネル型のアンチチートを使うオンラインゲーム (Riot Vanguard など) は、Nagi を使う PC でアカウントを停止することがあります。この PC ではプレイしないでください。
 shortcuts.title|mt-safe|19544092|ショートカットと Nagi
 shortcuts.start-menu|mt-safe|f7bdc16b|スタート メニュー
 shortcuts.desktop|mt-safe|b1e0eb2c|デスクトップ

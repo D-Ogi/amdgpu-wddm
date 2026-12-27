@@ -146,6 +146,11 @@ static partial class UnitTests
             loading.Contains("Task.Run(() => Native.RelaunchElevated(argv, owner))"),
             "static check: the file, the prompt and the unpacking run off the user-interface thread");
 
+        // ---- the warning about online games (static checks of the sources) -----------------------------------------
+        foreach (var page in new[] { "steps:SetupForm.cs", "card:SetupForm.NagiUsb.cs" })
+            Check(File.ReadAllText(Path.Combine(dir, page.Split(':')[1])).Contains("            " + page.Split(':')[0] + ".Row(Icons.Warning, Theme.Warn, Strings.T(\"anticheat.warning\"));"),
+                "static check: the anti-cheat warning stands in " + page.Split(':')[1] + " before the change starts");
+
         // ---- the handover argument ----------------------------------------------------------------------------
         var name = SetupArgs.HandoverPrefix + "0123456789abcdef0123456789abcdef";
         var a = SetupArgs.Parse(new[] { "--loading-handover", name });

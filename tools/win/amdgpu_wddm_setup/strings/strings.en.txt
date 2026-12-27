@@ -148,6 +148,7 @@ plan.change.kernel-signers|src|-|Windows test mode stays off: the signed Code In
 plan.change.bitlocker|src|-|BitLocker protection is paused for the restarts of this installation and turns itself on again, so Windows does not ask for the recovery key.
 plan.change.bitlocker.unknown|src|-|Setup could not read the BitLocker state of this PC. It goes on anyway: keep your recovery key at hand in case Windows asks for it after a restart.
 plan.change.smartappcontrol|src|-|Smart App Control will be turned off. Windows can turn it back on only by a reset of the system.
+anticheat.warning|src|-|Online games with a kernel anti-cheat (for example Riot Vanguard) can ban your account on a PC with Nagi. Do not play them on this PC.
 shortcuts.title|src|-|Shortcuts and Nagi
 shortcuts.start-menu|src|-|In the Start menu
 shortcuts.desktop|src|-|On the desktop

@@ -1073,6 +1073,7 @@ namespace AmdgpuWddmSetup
                     default: steps.Row(Icons.Shield, Theme.Warn, Strings.T(id)); break;
                 }
             }
+            steps.Row(Icons.Warning, Theme.Warn, Strings.T("anticheat.warning"));
             var fw = d != null ? d.FirmwareSource : null;
             if (fw == "download" || fw == "folder" || fw == "package-folder") steps.Row(Icons.Download, Theme.Teal, Strings.T("plan.firmware." + fw));
 

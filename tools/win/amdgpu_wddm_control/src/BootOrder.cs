@@ -248,6 +248,22 @@ namespace AmdgpuWddmControl
             return true;
         }
 
+        // The order after a restore: the saved ids that still have an entry, then the entries that the saved order does
+        // not name. The window asks for the first entry before the change and shows the order after it.
+        public static List<BootOrderEntry> Restored(IList<BootOrderEntry> entries, IList<string> previous)
+        {
+            var live = (entries ?? new BootOrderEntry[0]).Where(e => e != null).ToList();
+            var order = new List<BootOrderEntry>();
+            var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in previous ?? new string[0])
+            {
+                var match = live.FirstOrDefault(e => string.Equals(CanonicalKey(e.Id), CanonicalKey(id), StringComparison.OrdinalIgnoreCase));
+                if (match != null && placed.Add(CanonicalKey(match.Id))) order.Add(match);
+            }
+            order.AddRange(live.Where(e => placed.Add(CanonicalKey(e.Id))));
+            return order;
+        }
+
         public static bool SameOrderIds(IList<string> a, IList<string> b)
         {
             if (a == null && b == null) return true;

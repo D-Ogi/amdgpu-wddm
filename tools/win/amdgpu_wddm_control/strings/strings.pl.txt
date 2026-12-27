@@ -1559,6 +1559,7 @@ efi.bootorder.btn.apply|mt|b735551e|Zastosuj kolejność
 efi.bootorder.btn.restore|mt|7da124c4|Przywróć poprzednią kolejność
 efi.bootorder.plan.apply|mt|aaba8752|Zaktualizuj kolejność rozruchu UEFI tak, aby wpis "{0}" był pierwszy. Żadne wpisy nie są usuwane, a poprzednia kolejność zostaje zapisana.
 efi.bootorder.plan.restore|mt|2427e486|Przywróć zapisaną poprzednią kolejność rozruchu UEFI. Żadne wpisy nie są usuwane.
+efi.bootorder.plan.restore-first|mt|2f0f6b75|Przywróć zapisaną poprzednią kolejność rozruchu UEFI, w której wpis "{0}" jest pierwszy. Żadne wpisy nie są usuwane.
 efi.bootorder.working|mt|64b2df5f|Aktualizowanie kolejności rozruchu UEFI...
 efi.bootorder.done|mt|67d83553|Zaktualizowano kolejność rozruchu UEFI.
 efi.bootorder.restored|mt|36e62a29|Przywrócono poprzednią kolejność rozruchu UEFI.
@@ -1597,6 +1598,7 @@ usb.confirm.title|mt|16b23271|Potwierdź wyczyszczenie i utworzenie USB
 usb.confirm.erase|mt|30e220bd|Wyczyść i sformatuj {0} jako rozruchowy nośnik USB Windows 11.
 usb.confirm.stage|mt|c2576b8d|Skopiuj Windows 11, etap rozruchu Nagi, politykę Secure Boot i pakiet sterownika na nośnik USB.
 usb.confirm.note|mt|ad4f9871|Wszystkie pliki znajdujące się obecnie na tym dysku USB zostaną utracone. Dyski wewnętrzne nie zostaną zmienione.
+anticheat.warning|mt|8dea8ffa|Gry online z ochroną przed oszustami działającą w jądrze systemu (na przykład Riot Vanguard) mogą zablokować Twoje konto na komputerze z Nagi. Nie uruchamiaj ich na tym komputerze.
 usb.building|mt|6c831843|Tworzenie instalatora USB Windows 11... Może to potrwać kilka minut.
 usb.done|mt|f6978d80|Instalator USB Windows 11 został pomyślnie utworzony.
 usb.failed|mt|be6e1522|Nie udało się utworzyć instalatora USB Windows 11.

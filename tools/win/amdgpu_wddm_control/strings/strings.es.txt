@@ -1574,6 +1574,7 @@ efi.bootorder.btn.apply|mt|b735551e|Aplicar orden
 efi.bootorder.btn.restore|mt|7da124c4|Restaurar orden anterior
 efi.bootorder.plan.apply|mt|aaba8752|Actualizar el orden de inicio UEFI para que "{0}" quede primero. No se elimina ninguna entrada y se guarda el orden anterior.
 efi.bootorder.plan.restore|mt|2427e486|Restaurar el orden de inicio UEFI anterior guardado. No se elimina ninguna entrada.
+efi.bootorder.plan.restore-first|mt|2f0f6b75|Restaurar el orden de inicio UEFI anterior guardado, para que "{0}" quede primero. No se elimina ninguna entrada.
 efi.bootorder.working|mt|64b2df5f|Actualizando el orden de arranque UEFI...
 efi.bootorder.done|mt|67d83553|Orden de arranque UEFI actualizado.
 efi.bootorder.restored|mt|36e62a29|Orden de arranque UEFI anterior restaurado.
@@ -1612,6 +1613,7 @@ usb.confirm.title|mt|16b23271|Confirmar borrado y creación del USB
 usb.confirm.erase|mt|30e220bd|Borrar y formatear {0} como una unidad USB de arranque de Windows 11.
 usb.confirm.stage|mt|c2576b8d|Copiar Windows 11, la etapa de inicio Nagi, la política Secure Boot y el paquete de controlador en la unidad USB.
 usb.confirm.note|mt|ad4f9871|Todos los archivos actuales en esta unidad USB se perderán. Las unidades internas no se modifican.
+anticheat.warning|mt|8dea8ffa|Los juegos en línea con un sistema antitrampas de kernel (por ejemplo, Riot Vanguard) pueden bloquear tu cuenta en un PC con Nagi. No juegues a ellos en este PC.
 usb.building|mt|6c831843|Creando USB de instalación de Windows 11... Esto puede tardar varios minutos.
 usb.done|mt|f6978d80|USB de instalación de Windows 11 creado correctamente.
 usb.failed|mt|be6e1522|No se pudo crear el USB de instalación de Windows 11.

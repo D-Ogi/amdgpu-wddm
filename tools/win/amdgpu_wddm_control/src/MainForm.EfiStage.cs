@@ -53,6 +53,7 @@ namespace AmdgpuWddmControl
             var card = new CardPanel(Strings.T("efi.title"), width);
             Mark("driver.efi-stage", card);
             card.Add(Ui.Dim(Strings.T("efi.intro"), card.Inner));
+            card.Add(Ui.Label(Strings.T("anticheat.warning"), null, Theme.Warn, card.Inner));
             if (_efiReadFailed)
                 card.Add(Ui.Label(Strings.T("efi.read-failed"), Theme.Bold, Theme.Warn, card.Inner));
             else if (_efiReading && _efiStage == null)
@@ -386,7 +387,7 @@ namespace AmdgpuWddmControl
             var plan = new PlainDialog { Title = Strings.T("efi.bootorder.title") };
             plan.Changes.Add(Strings.T("efi.bootorder.plan.apply", firstLabel));
             plan.Notes.Add(Strings.T("efi.plan.restart"));
-            if (!ConfirmDialog.Ask(this, plan, null)) return;
+            if (!ConfirmDialog.Ask(this, plan, draft[0].IsNagiEfi ? Hints.AntiCheat() : null)) return;
 
             string orderCsv = BootOrder.FormatOrderCsv(validatedIds);
             var snapshotDraft = draft.ToList();
@@ -424,10 +425,14 @@ namespace AmdgpuWddmControl
         void RestoreBootOrder()
         {
             if (EfiFixture || _efiChanging || _efiReading) return;
+            var saved = _efiStage != null ? _efiStage.BootOrder : null;
+            var first = saved != null ? BootOrder.Restored(saved.Entries, saved.PreviousOrder).FirstOrDefault() : null;
             var plan = new PlainDialog { Title = Strings.T("efi.bootorder.title") };
-            plan.Changes.Add(Strings.T("efi.bootorder.plan.restore"));
+            plan.Changes.Add(first == null ? Strings.T("efi.bootorder.plan.restore")
+                : Strings.T("efi.bootorder.plan.restore-first", BootOrder.EntryDisplayName(first, 1)));
             plan.Notes.Add(Strings.T("efi.plan.restart"));
-            if (!ConfirmDialog.Ask(this, plan, null)) return;
+            // Without administrator rights the entries are not known: the saved order can put Nagi EFI first.
+            if (!ConfirmDialog.Ask(this, plan, first == null || first.IsNagiEfi ? Hints.AntiCheat() : null)) return;
 
             _efiChanging = true;
             Result(Strings.T("efi.bootorder.working"), true);
@@ -443,24 +448,8 @@ namespace AmdgpuWddmControl
                     _bootOrderSelected = 0;
                     if (_efiStage != null && _efiStage.BootOrder != null && _efiStage.BootOrder.PreviousOrder != null && _efiStage.BootOrder.Entries != null)
                     {
-                        var byKey = new Dictionary<string, BootOrderEntry>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var e in _efiStage.BootOrder.Entries)
-                            if (e != null && !byKey.ContainsKey(BootOrder.CanonicalKey(e.Id)))
-                                byKey[BootOrder.CanonicalKey(e.Id)] = e;
                         var prevLive = _efiStage.BootOrder.Entries.Select(e => e.Id).ToList();
-                        var restored = new List<BootOrderEntry>();
-                        var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var id in _efiStage.BootOrder.PreviousOrder)
-                        {
-                            string key = BootOrder.CanonicalKey(id);
-                            BootOrderEntry match;
-                            if (byKey.TryGetValue(key, out match) && placed.Add(key)) restored.Add(match);
-                        }
-                        foreach (var e in _efiStage.BootOrder.Entries)
-                        {
-                            string key = BootOrder.CanonicalKey(e.Id);
-                            if (placed.Add(key)) restored.Add(e);
-                        }
+                        var restored = BootOrder.Restored(_efiStage.BootOrder.Entries, _efiStage.BootOrder.PreviousOrder);
                         if (restored.Count > 0)
                         {
                             _efiStage.BootOrder.Entries = restored;
@@ -485,7 +474,8 @@ namespace AmdgpuWddmControl
             var plan = new PlainDialog { Title = Strings.T("efi.plan.title") };
             plan.Changes.Add(Strings.T(planKey));
             plan.Notes.Add(Strings.T("efi.plan.restart"));
-            if (!ConfirmDialog.Ask(this, plan, null)) return;
+            // The verbs with consent start the boot stage before Windows. Windows then sees its TPM and its Secure Boot state.
+            if (!ConfirmDialog.Ask(this, plan, includeConsent ? Hints.AntiCheat() : null)) return;
 
             var cli = new List<string> { EfiStageControl.CliSwitch, verb };
             if (includeConsent) cli.Add("--consent");
