@@ -142,7 +142,6 @@
 55	cognitive-complexity	driver/kmd/set_timings.c	Bc250SetTimingsFromVidPn
 35	cognitive-complexity	driver/kmd/start_health.c	StartHealthRequest
 41	cognitive-complexity	driver/kmd/startup.c	GpuStartupInitialize
-107	cognitive-complexity	driver/kmd/state_kernel.c	DriverStateAdapterActivate
 50	cognitive-complexity	driver/kmd/state_kernel.c	LoadActiveAt
 44	cognitive-complexity	driver/kmd/state_kernel.c	SharedRootReadAccess
 27	cognitive-complexity	driver/kmd/state_kernel.c	Source
