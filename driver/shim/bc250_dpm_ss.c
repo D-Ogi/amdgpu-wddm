@@ -371,73 +371,118 @@ static unsigned int step_cpu_up(unsigned int current_cap, unsigned int base_mhz,
 	return current_cap + step_mhz;
 }
 
-void bc250_dpm_ss_step(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
-		       struct bc250_dpm_ss_output *out)
+/*
+ * The facts of one tick.
+ *
+ * The first group is derived once, before any rule runs. The second is what the rules decide, in the
+ * order of the chain below; each rule's own comment names what it decides. Nothing here outlives the
+ * tick, and no rule writes a field of the first group after ss_attribution has run.
+ *
+ * The step clears the whole structure before the first rule, and seven fields depend on it: slow_ok,
+ * fast_ok, dtctl_slow and dtctl_fast stay clear on a tick with no die reading, and that zero is what the
+ * tick reports as its two slopes; rate_shed_cpu and power_shed_both stay clear on every tick that neither
+ * rule marks; idle_left stays clear on every tick that no idle episode ends in. A reader who replaces
+ * that clear with an initializer of the named fields alone, or drops it as work a 25 ms tick does not
+ * need, changes what those fields report.
+ */
+struct ss_tick {
+	unsigned int	dt;			/* dt_ms, clamped to BC250_DPM_MAX_DT_MS */
+	unsigned int	busy;			/* busy_permille, clamped to 1000 */
+	unsigned int	cur;			/* the running level, clamped to the table */
+	unsigned int	t_floor;		/* the lowest level a cap may use now */
+	unsigned int	top;			/* the highest level the load may name */
+	unsigned int	floor;			/* the runtime floor, never under the lab floor */
+	unsigned int	up_pm, target_pm, down_pm;	/* the three load thresholds in force */
+	int		compute;		/* the compute set governs this tick */
+	int		tctl_mc;		/* the raw die reading */
+	int		tgfx_mc;		/* the GFX reading, or tctl_mc when it is unavailable */
+	int		fast_ok, slow_ok;	/* the 1 s and the 5 s OLS fit are valid */
+	int		dtctl_fast, dtctl_slow;	/* and their slopes in mC/s */
+	int		alpha_q10;		/* the GPU's share of the thermal split, Q10 */
+	int		teff_gpu, teff_tctl;	/* the attributed and the raw effective temperatures */
+	unsigned int	eff_power_cap_mw;	/* the active socket-power ceiling */
+	unsigned int	p_margin_mw;		/* the headroom under it */
+	unsigned int	manifold_cap;		/* the bilinear ceiling of this tick */
+	unsigned int	cpu_cap_before;		/* the CPU cap at the head of the tick */
+
+	unsigned int	throttle;		/* the reason the clock is where it is */
+	unsigned int	limit;			/* min(top, thermal_cap, power_cap_level) */
+	unsigned int	want;			/* what the load asked for */
+	unsigned int	target;			/* the level this tick requests */
+	int		rate_shed_cpu;		/* the transient shed goes to the CPU as well */
+	int		power_shed_both;	/* the socket power is over its ceiling */
+	int		idle_left;		/* an idle episode ended in this tick */
+};
+
+/* The clamped inputs, the floors and the ceiling of this tick, and the two caps brought back inside
+ * them: a caller writes level, stable and subfloor_refused by hand, and an escape may write a tune. */
+static void ss_derive(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
 {
-	unsigned int dt = in->dt_ms > BC250_DPM_MAX_DT_MS ? BC250_DPM_MAX_DT_MS : in->dt_ms;
-	unsigned int busy = in->busy_permille > 1000u ? 1000u : in->busy_permille;
-	unsigned int cur = s->level > BC250_DPM_OC_TOP_LEVEL ? BC250_DPM_OC_TOP_LEVEL : s->level;
-	unsigned int t_floor = thermal_floor(s);
-	unsigned int top = load_top(s->max_level);
-	unsigned int floor = s->tune.floor_level < top ? s->tune.floor_level : top;
-	unsigned int up_pm, target_pm, down_pm;
-	int compute = s->compute_on && in->compute_contexts != 0u;
-	int tctl_mc = in->tctl_mc;
-	int tgfx_mc = in->tgfx_valid ? in->tgfx_mc : tctl_mc;
-	int alpha_q10;
-	int dtctl_fast = 0, dtctl_slow = 0, fast_ok = 0, slow_ok = 0;
-	int lead_raw_mc = 0, lead_gpu_mc = 0;
-	int t_gpu_ctrl, teff_gpu, teff_tctl;
-	unsigned int eff_power_cap_mw, p_margin_mw;
-	unsigned int manifold_cap;
-	unsigned int throttle = BC250_DPM_THROTTLE_NONE;
-	unsigned int limit, want, target;
-	unsigned int cpu_busy_sample;
-	unsigned int cpu_cap_before = s->cpu_cap_mhz;
-	int rate_shed_cpu = 0;
-	int power_shed_both = 0;
-	int gpu_work;
-	int idle_left = 0;
+	k->dt = in->dt_ms > BC250_DPM_MAX_DT_MS ? BC250_DPM_MAX_DT_MS : in->dt_ms;
+	k->busy = in->busy_permille > 1000u ? 1000u : in->busy_permille;
+	k->cur = s->level > BC250_DPM_OC_TOP_LEVEL ? BC250_DPM_OC_TOP_LEVEL : s->level;
+	k->t_floor = thermal_floor(s);
+	k->top = load_top(s->max_level);
+	k->floor = s->tune.floor_level < k->top ? s->tune.floor_level : k->top;
+	k->tctl_mc = in->tctl_mc;
+	k->tgfx_mc = in->tgfx_valid ? in->tgfx_mc : in->tctl_mc;
+	k->throttle = BC250_DPM_THROTTLE_NONE;
+	k->cpu_cap_before = s->cpu_cap_mhz;
 
-	if (floor < BC250_DPM_FLOOR_LEVEL)
-		floor = BC250_DPM_FLOOR_LEVEL;
-	if (s->thermal_cap < t_floor)
-		s->thermal_cap = t_floor;
-	if (s->thermal_cap > top)
-		s->thermal_cap = top;
-	if (s->power_cap_level < t_floor)
-		s->power_cap_level = t_floor;
-	if (s->power_cap_level > top)
-		s->power_cap_level = top;
+	if (k->floor < BC250_DPM_FLOOR_LEVEL)
+		k->floor = BC250_DPM_FLOOR_LEVEL;
+	if (s->thermal_cap < k->t_floor)
+		s->thermal_cap = k->t_floor;
+	if (s->thermal_cap > k->top)
+		s->thermal_cap = k->top;
+	if (s->power_cap_level < k->t_floor)
+		s->power_cap_level = k->t_floor;
+	if (s->power_cap_level > k->top)
+		s->power_cap_level = k->top;
+}
 
+/* The compute threshold set of this tick: it replaces the three load thresholds and nothing else. */
+static void ss_compute_set(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	k->compute = s->compute_on && in->compute_contexts != 0u;
 	s->compute_contexts = in->compute_contexts;
-	if (compute && !s->compute_set)
+	if (k->compute && !s->compute_set)
 		s->compute_entries++;
-	s->compute_set = compute;
-	if (compute)
+	s->compute_set = k->compute;
+	if (k->compute)
 		s->compute_ticks++;
-	up_pm = compute ? s->compute_up : s->tune.up_permille;
-	target_pm = compute ? s->compute_target : s->tune.target_permille;
-	down_pm = compute ? s->compute_down : s->tune.down_permille;
+	k->up_pm = k->compute ? s->compute_up : s->tune.up_permille;
+	k->target_pm = k->compute ? s->compute_target : s->tune.target_permille;
+	k->down_pm = k->compute ? s->compute_down : s->tune.down_permille;
+}
 
-	/* A stalled or post-sleep tick discards prior OLS windows instead of compressing an unbounded gap. */
+/* The two OLS windows, measured BEFORE this tick's reading joins them (a consistent full-window fit,
+ * checked against clock_ms). A stalled or post-sleep tick discards the prior windows instead of
+ * compressing an unbounded gap. */
+static void ss_measure(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
 	if (in->dt_ms > BC250_DPM_MAX_DT_MS)
 		reset_rings(s);
 
-	/* Measure OLS slopes BEFORE appending this tick's reading (consistent full-window fit, checked vs clock_ms). */
 	if (in->tctl_valid) {
-		slow_ok = ols_slope_mc_s(s->slope_mc, s->slope_ms, s->slope_head, s->slope_count,
-					 BC250_DPM_ZONE_SLOPE_SLOTS, BC250_DPM_ZONE_SLOPE_SLOTS, 1000u,
-					 BC250_DPM_ZONE_SLOPE_MAX_SPAN_MS, s->clock_ms, &dtctl_slow);
-		fast_ok = ols_slope_mc_s(s->rate_mc, s->rate_ms_ring, s->rate_head, s->rate_count,
-					 BC250_DPM_RATE_TICKS, BC250_DPM_RATE_TICKS,
-					 500u, BC250_DPM_RATE_MAX_SPAN_MS, s->clock_ms, &dtctl_fast);
+		k->slow_ok = ols_slope_mc_s(s->slope_mc, s->slope_ms, s->slope_head, s->slope_count,
+					    BC250_DPM_ZONE_SLOPE_SLOTS, BC250_DPM_ZONE_SLOPE_SLOTS, 1000u,
+					    BC250_DPM_ZONE_SLOPE_MAX_SPAN_MS, s->clock_ms, &k->dtctl_slow);
+		k->fast_ok = ols_slope_mc_s(s->rate_mc, s->rate_ms_ring, s->rate_head, s->rate_count,
+					    BC250_DPM_RATE_TICKS, BC250_DPM_RATE_TICKS,
+					    500u, BC250_DPM_RATE_MAX_SPAN_MS, s->clock_ms, &k->dtctl_fast);
 	}
-	record_rings(s, tctl_mc, in->tctl_valid, dt);
+	record_rings(s, k->tctl_mc, in->tctl_valid, k->dt);
+}
 
-	/* Dual-rate GPU busy EMA and CPU busy EMA. */
-	s->gpu_busy_fast = (s->gpu_busy_fast + busy + 1u) / 2u;
-	s->gpu_busy_slow = (s->gpu_busy_slow * 7u + busy + 4u) / 8u;
+/* Dual-rate GPU busy EMA and CPU busy EMA. The CPU sample falls back to the VDDCR_VDD rail power and
+ * then to a neutral share, because neither C0 residency nor rail power is always there. */
+static void ss_busy_ema(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	unsigned int cpu_busy_sample;
+
+	s->gpu_busy_fast = (s->gpu_busy_fast + k->busy + 1u) / 2u;
+	s->gpu_busy_slow = (s->gpu_busy_slow * 7u + k->busy + 4u) / 8u;
 
 	if (in->cpu_c0_valid) {
 		cpu_busy_sample = in->cpu_c0_permille > 1000u ? 1000u : in->cpu_c0_permille;
@@ -449,209 +494,286 @@ void bc250_dpm_ss_step(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *
 		cpu_busy_sample = 500u; /* neutral when neither C0 nor rail power is available */
 	}
 	s->cpu_busy_slow = (s->cpu_busy_slow * 7u + cpu_busy_sample + 4u) / 8u;
+}
 
-	/* GPU activity gate for thermal zone actions (matches scalar quiet gate). */
-	gpu_work = (in->ring_busy || busy >= BC250_DPM_ZONE_WORK_PERMILLE ||
-		    in->sdma_permille >= BC250_DPM_ZONE_WORK_PERMILLE);
+/* GPU activity gate for thermal zone actions (matches scalar quiet gate), and the saturating timers
+ * the thermal rules space their steps with. */
+static void ss_work_gate(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	int gpu_work = (in->ring_busy || k->busy >= BC250_DPM_ZONE_WORK_PERMILLE ||
+			in->sdma_permille >= BC250_DPM_ZONE_WORK_PERMILLE);
+
 	if (gpu_work)
 		s->zone_quiet_ms = 0u;
 	else if (in->dt_ms > BC250_DPM_MAX_DT_MS)
 		s->zone_quiet_ms = BC250_DPM_CAP_MS_MAX;
 	else
-		s->zone_quiet_ms = add_ms(s->zone_quiet_ms, dt);
+		s->zone_quiet_ms = add_ms(s->zone_quiet_ms, k->dt);
 
-	s->cap_ms = add_ms(s->cap_ms, dt);
-	s->raise_ms = add_ms(s->raise_ms, dt);
-	s->rate_cool_ms = add_ms(s->rate_cool_ms, dt);
+	s->cap_ms = add_ms(s->cap_ms, k->dt);
+	s->raise_ms = add_ms(s->raise_ms, k->dt);
+	s->rate_cool_ms = add_ms(s->rate_cool_ms, k->dt);
+}
 
-	/* Active power ceiling: unconditional 270 W PSU backstop, tightened by optional user power_cap_w. */
-	eff_power_cap_mw = BC250_DPM_SS_PSU_GUARD_MW;
+/* Active power ceiling: unconditional 270 W PSU backstop, tightened by optional user power_cap_w. */
+static void ss_power_margin(const struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			    struct ss_tick *k)
+{
+	k->eff_power_cap_mw = BC250_DPM_SS_PSU_GUARD_MW;
 	if (s->tune.power_cap_w >= BC250_DPM_POWER_CAP_MIN_W &&
 	    s->tune.power_cap_w <= BC250_DPM_POWER_CAP_MAX_W) {
 		unsigned int user_mw = s->tune.power_cap_w * 1000u;
-		if (user_mw < eff_power_cap_mw)
-			eff_power_cap_mw = user_mw;
+		if (user_mw < k->eff_power_cap_mw)
+			k->eff_power_cap_mw = user_mw;
 	}
 	if (in->power_valid) {
-		p_margin_mw = in->p_socket_mw < eff_power_cap_mw ? eff_power_cap_mw - in->p_socket_mw : 0u;
+		k->p_margin_mw = in->p_socket_mw < k->eff_power_cap_mw
+			       ? k->eff_power_cap_mw - in->p_socket_mw : 0u;
 	} else {
-		p_margin_mw = 60000u; /* assume full power headroom when metrics are unavailable */
+		k->p_margin_mw = 60000u; /* assume full power headroom when metrics are unavailable */
 	}
+}
 
-	/* Layer 2 attribution & effective temperatures. */
-	alpha_q10 = bc250_dpm_ss_alpha_q10(tctl_mc, tgfx_mc, in->tgfx_valid,
-					   in->p_gfx_mw, in->p_cpu_mw, in->power_valid);
-	s->last_alpha_q10 = alpha_q10;
+/* Layer 2 attribution and effective temperatures, then the bilinear ceiling they select. */
+static void ss_attribution(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	int lead_raw_mc = 0, lead_gpu_mc = 0;
+	int t_gpu_ctrl;
 
-	if (slow_ok && s->tune.zone_lead_ms > 0u && dtctl_slow > 40) {
-		long long raw = ((long long)dtctl_slow * (long long)s->tune.zone_lead_ms) / 1000ll;
+	k->alpha_q10 = bc250_dpm_ss_alpha_q10(k->tctl_mc, k->tgfx_mc, in->tgfx_valid,
+					      in->p_gfx_mw, in->p_cpu_mw, in->power_valid);
+	s->last_alpha_q10 = k->alpha_q10;
+
+	if (k->slow_ok && s->tune.zone_lead_ms > 0u && k->dtctl_slow > 40) {
+		long long raw = ((long long)k->dtctl_slow * (long long)s->tune.zone_lead_ms) / 1000ll;
 		if (raw < 0ll) raw = 0ll;
 		if (raw > (long long)BC250_DPM_ZONE_LEAD_MAX_MC) raw = (long long)BC250_DPM_ZONE_LEAD_MAX_MC;
 		lead_raw_mc = (int)raw;
-		lead_gpu_mc = (int)(((long long)lead_raw_mc * (long long)alpha_q10) / 1024ll);
+		lead_gpu_mc = (int)(((long long)lead_raw_mc * (long long)k->alpha_q10) / 1024ll);
 	}
 	{
-		long long diff_mc = (long long)tctl_mc - (long long)tgfx_mc;
-		long long scaled = (diff_mc * (long long)alpha_q10) / 1024ll;
-		t_gpu_ctrl = tgfx_mc + (int)scaled;
+		long long diff_mc = (long long)k->tctl_mc - (long long)k->tgfx_mc;
+		long long scaled = (diff_mc * (long long)k->alpha_q10) / 1024ll;
+		t_gpu_ctrl = k->tgfx_mc + (int)scaled;
 	}
-	teff_gpu = t_gpu_ctrl + lead_gpu_mc;
-	teff_tctl = tctl_mc + lead_raw_mc;
-	s->last_teff_gpu_mc = teff_gpu;
+	k->teff_gpu = t_gpu_ctrl + lead_gpu_mc;
+	k->teff_tctl = k->tctl_mc + lead_raw_mc;
+	s->last_teff_gpu_mc = k->teff_gpu;
 
-	manifold_cap = bc250_dpm_ss_manifold_cap(teff_gpu, p_margin_mw, t_floor, top);
+	k->manifold_cap = bc250_dpm_ss_manifold_cap(k->teff_gpu, k->p_margin_mw, k->t_floor, k->top);
+}
 
-	/* ---------------- Layer 1: Non-Bypassable Hard Safety Envelope ---------------- */
-	if (!in->tctl_valid || tctl_mc >= BC250_DPM_CRITICAL_MC) {
-		unsigned int bottom = in->tctl_valid ? t_floor
-				    : (s->thermal_cap < BC250_DPM_FLOOR_LEVEL ? s->thermal_cap : BC250_DPM_FLOOR_LEVEL);
-		if (s->thermal_cap != bottom || !s->hot)
-			s->thermal_events++;
-		if (s->thermal_cap != bottom)
-			s->cap_ms = 0u;
-		s->thermal_cap = bottom;
+/* Layer 1, the non-bypassable safety envelope: a blind sensor or 90 C drops the cap to the bottom at
+ * once. A blind tick keeps a cap that is already under the lab floor, because nothing may raise the
+ * clock while the die temperature is unknown. */
+static void ss_safety_envelope(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			       struct ss_tick *k)
+{
+	unsigned int bottom = in->tctl_valid ? k->t_floor
+			    : (s->thermal_cap < BC250_DPM_FLOOR_LEVEL ? s->thermal_cap : BC250_DPM_FLOOR_LEVEL);
+
+	if (s->thermal_cap != bottom || !s->hot)
+		s->thermal_events++;
+	if (s->thermal_cap != bottom)
+		s->cap_ms = 0u;
+	s->thermal_cap = bottom;
+	s->hot = 1;
+	s->hot_ms = 0u;
+	s->soft_ms = 0u;
+	s->zone_ms = 0u;
+	s->zone = in->tctl_valid;
+	k->throttle = in->tctl_valid ? BC250_DPM_THROTTLE_THERMAL_HARD : BC250_DPM_THROTTLE_SENSOR;
+}
+
+/* Unconditional 87 C hot backstop: clamps GPU regardless of Tgfx or alpha. */
+static void ss_hot_backstop(struct bc250_dpm_ss *s, struct ss_tick *k)
+{
+	unsigned int base = k->cur > k->t_floor ? k->cur : k->t_floor;
+
+	if (!s->hot) {
 		s->hot = 1;
 		s->hot_ms = 0u;
-		s->soft_ms = 0u;
-		s->zone_ms = 0u;
-		s->zone = in->tctl_valid;
-		throttle = in->tctl_valid ? BC250_DPM_THROTTLE_THERMAL_HARD : BC250_DPM_THROTTLE_SENSOR;
-	} else if (tctl_mc >= BC250_DPM_HOT_MC) {
-		/* Unconditional 87 C hot backstop: clamps GPU regardless of Tgfx or alpha. */
-		unsigned int base = cur > t_floor ? cur : t_floor;
-		if (!s->hot) {
-			s->hot = 1;
-			s->hot_ms = 0u;
-			s->thermal_events++;
-			if (s->thermal_cap >= base) {
-				if (s->cap_ms >= s->tune.hot_step_ms) {
-					s->thermal_cap = base > t_floor ? base - 1u : t_floor;
-					s->cap_ms = 0u;
-				} else {
-					s->thermal_cap = base;
-					s->hot_ms = s->cap_ms;
-				}
-			}
-		} else {
-			s->hot_ms = add_ms(s->hot_ms, dt);
-			if (s->hot_ms >= s->tune.hot_step_ms) {
-				s->hot_ms = 0u;
-				if (s->thermal_cap > t_floor) {
-					s->thermal_cap--;
-					s->cap_ms = 0u;
-				}
+		s->thermal_events++;
+		if (s->thermal_cap >= base) {
+			if (s->cap_ms >= s->tune.hot_step_ms) {
+				s->thermal_cap = base > k->t_floor ? base - 1u : k->t_floor;
+				s->cap_ms = 0u;
+			} else {
+				s->thermal_cap = base;
+				s->hot_ms = s->cap_ms;
 			}
 		}
-		s->soft_ms = 0u;
+	} else {
+		s->hot_ms = add_ms(s->hot_ms, k->dt);
+		if (s->hot_ms >= s->tune.hot_step_ms) {
+			s->hot_ms = 0u;
+			if (s->thermal_cap > k->t_floor) {
+				s->thermal_cap--;
+				s->cap_ms = 0u;
+			}
+		}
+	}
+	s->soft_ms = 0u;
+	s->zone_ms = 0u;
+	s->zone = 1;
+	k->throttle = BC250_DPM_THROTTLE_THERMAL_SOFT;
+}
+
+/* One confirmed proportional transient shed: the GPU's attributed share goes to the clock cap, and
+ * the rest is handed to the CPU allocator through rate_shed_cpu. */
+static void ss_rate_shed_apply(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			       struct ss_tick *k)
+{
+	int total_shed = 6 + ((k->dtctl_fast - (int)BC250_DPM_RATE_MC_PER_S) * 4) / 500;
+	unsigned int gpu_shed;
+
+	total_shed = clamp_int(total_shed, 6, (int)BC250_DPM_RATE_LEVELS);
+	if (in->tgfx_valid && k->tgfx_mc < 75000 && k->tctl_mc < 84000 && k->alpha_q10 <= 512) {
+		/* Pure CPU spike (low GPU attribution): do not slam GPU; route shed to CPU. */
+		gpu_shed = 0u;
+	} else {
+		gpu_shed = (unsigned int)((total_shed * k->alpha_q10 + 512) >> 10);
+	}
+	if (gpu_shed > 0u) {
+		unsigned int base = k->cur < s->thermal_cap ? k->cur : s->thermal_cap;
+		unsigned int next_cap = base > k->t_floor + gpu_shed ? base - gpu_shed : k->t_floor;
+		if (next_cap < s->thermal_cap) {
+			s->rate_cap_from = s->thermal_cap;
+			s->rate_levels += s->thermal_cap - next_cap;
+			s->thermal_cap = next_cap;
+			s->rate_steps++;
+			s->rate_last_mc_per_s = k->dtctl_fast;
+			k->throttle = BC250_DPM_THROTTLE_THERMAL_ZONE;
+		}
+	}
+	if (k->alpha_q10 < 768 || s->gpu_busy_slow >= BC250_JOINT_BOUND_PERMILLE)
+		k->rate_shed_cpu = 1;
+	s->rate_over_ms = 0u;
+	s->rate_cool_ms = 0u;
+}
+
+/* Proportional coupled transient rate shed (confirmed for 500 ms >= 1500 mC/s from >= 80 C). */
+static void ss_rate_shed(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	if (k->fast_ok && k->tctl_mc >= (int)BC250_DPM_RATE_FROM_MC &&
+	    k->dtctl_fast >= (int)BC250_DPM_RATE_MC_PER_S &&
+	    s->zone_quiet_ms < BC250_DPM_ZONE_QUIET_MS) {
+		s->rate_over_ms = add_ms(s->rate_over_ms, k->dt);
+		if (s->rate_over_ms >= BC250_DPM_RATE_CONFIRM_MS &&
+		    s->rate_cool_ms >= BC250_DPM_RATE_STEP_MS)
+			ss_rate_shed_apply(s, in, k);
+	} else {
+		s->rate_over_ms = sub_ms(s->rate_over_ms, k->dt);
+	}
+}
+
+/* Slew thermal_cap smoothly toward bilinear manifold_cap. */
+static void ss_manifold_slew_down(struct bc250_dpm_ss *s, struct ss_tick *k)
+{
+	unsigned int step_ms = s->tune.zone_step_ms ? s->tune.zone_step_ms : BC250_DPM_ZONE_STEP_MS;
+	unsigned int gap = s->thermal_cap - k->manifold_cap;
+	/* Faster slew when manifold_cap is well below current thermal_cap. */
+	unsigned int eff_step_ms = gap >= 4u ? (step_ms / 2u) : step_ms;
+
+	if (eff_step_ms < BC250_DPM_HOT_STEP_MS)
+		eff_step_ms = BC250_DPM_HOT_STEP_MS;
+	s->zone = 1;
+	s->zone_ticks++;
+	s->soft_ms = 0u;
+	s->zone_ms = add_ms(s->zone_ms, k->dt);
+	if (s->zone_ms >= eff_step_ms) {
+		unsigned int drop = gap >= 6u ? 2u : 1u;
 		s->zone_ms = 0u;
-		s->zone = 1;
-		throttle = BC250_DPM_THROTTLE_THERMAL_SOFT;
+		s->thermal_cap = s->thermal_cap > k->manifold_cap + drop ? s->thermal_cap - drop
+									 : k->manifold_cap;
+		s->zone_steps++;
+		if (k->throttle == BC250_DPM_THROTTLE_NONE)
+			k->throttle = BC250_DPM_THROTTLE_THERMAL_ZONE;
+	}
+}
+
+/* Smooth upward release: 500 ms below 80 C, scaling linearly to 2000 ms at 83 C. */
+static void ss_manifold_release(struct bc250_dpm_ss *s, struct ss_tick *k)
+{
+	unsigned int rel_ms;
+
+	if (k->teff_gpu <= 80000)
+		rel_ms = 500u;
+	else
+		rel_ms = 500u + (unsigned int)(((long long)(k->teff_gpu - 80000) * 1500ll) / 3000ll);
+	s->zone = 0;
+	s->zone_ms = 0u;
+	s->soft_ms = add_ms(s->soft_ms, k->dt);
+	if (s->soft_ms >= rel_ms) {
+		s->soft_ms = 0u;
+		s->thermal_cap++;
+	}
+}
+
+/* The cap tracks the manifold: down while it is lower and the GPU is working, up while it is higher
+ * and the die is under 83 C, and otherwise it holds and only the zone flag follows the temperature. */
+static void ss_manifold_track(struct bc250_dpm_ss *s, struct ss_tick *k)
+{
+	if (k->manifold_cap < s->thermal_cap && s->zone_quiet_ms < BC250_DPM_ZONE_QUIET_MS) {
+		ss_manifold_slew_down(s, k);
+	} else if (s->thermal_cap < k->top && k->manifold_cap > s->thermal_cap && k->teff_gpu < 83000) {
+		ss_manifold_release(s, k);
+	} else {
+		s->zone_ms = 0u;
+		s->soft_ms = 0u;
+		if (k->teff_gpu < 83000)
+			s->zone = 0;
+		else if (s->zone)
+			s->zone_ticks++;
+	}
+}
+
+/* Layers 1 and 2 of the thermal chain, in the order the contract fixes: the safety envelope, the
+ * 87 C backstop, and below it the proportional shed followed by the ceiling manifold. */
+static void ss_thermal(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	if (!in->tctl_valid || k->tctl_mc >= BC250_DPM_CRITICAL_MC) {
+		ss_safety_envelope(s, in, k);
+	} else if (k->tctl_mc >= BC250_DPM_HOT_MC) {
+		ss_hot_backstop(s, k);
 	} else {
 		/* Below 87 C: Layer 2 proportional rate shedding + bilinear ceiling manifold. */
 		s->hot = 0;
 		s->hot_ms = 0u;
-
-		/* Proportional coupled transient rate shed (confirmed for 500 ms >= 1500 mC/s from >= 80 C). */
-		if (fast_ok && tctl_mc >= (int)BC250_DPM_RATE_FROM_MC && dtctl_fast >= (int)BC250_DPM_RATE_MC_PER_S &&
-		    s->zone_quiet_ms < BC250_DPM_ZONE_QUIET_MS) {
-			s->rate_over_ms = add_ms(s->rate_over_ms, dt);
-			if (s->rate_over_ms >= BC250_DPM_RATE_CONFIRM_MS &&
-			    s->rate_cool_ms >= BC250_DPM_RATE_STEP_MS) {
-				int total_shed = 6 + ((dtctl_fast - (int)BC250_DPM_RATE_MC_PER_S) * 4) / 500;
-				unsigned int gpu_shed;
-				total_shed = clamp_int(total_shed, 6, (int)BC250_DPM_RATE_LEVELS);
-				if (in->tgfx_valid && tgfx_mc < 75000 && tctl_mc < 84000 && alpha_q10 <= 512) {
-					/* Pure CPU spike (low GPU attribution): do not slam GPU; route shed to CPU. */
-					gpu_shed = 0u;
-				} else {
-					gpu_shed = (unsigned int)((total_shed * alpha_q10 + 512) >> 10);
-				}
-				if (gpu_shed > 0u) {
-					unsigned int base = cur < s->thermal_cap ? cur : s->thermal_cap;
-					unsigned int next_cap = base > t_floor + gpu_shed ? base - gpu_shed : t_floor;
-					if (next_cap < s->thermal_cap) {
-						s->rate_cap_from = s->thermal_cap;
-						s->rate_levels += s->thermal_cap - next_cap;
-						s->thermal_cap = next_cap;
-						s->rate_steps++;
-						s->rate_last_mc_per_s = dtctl_fast;
-						throttle = BC250_DPM_THROTTLE_THERMAL_ZONE;
-					}
-				}
-				if (alpha_q10 < 768 || s->gpu_busy_slow >= BC250_JOINT_BOUND_PERMILLE)
-					rate_shed_cpu = 1;
-				s->rate_over_ms = 0u;
-				s->rate_cool_ms = 0u;
-			}
-		} else {
-			s->rate_over_ms = sub_ms(s->rate_over_ms, dt);
-		}
-
-		/* Slew thermal_cap smoothly toward bilinear manifold_cap. */
-		if (manifold_cap < s->thermal_cap && s->zone_quiet_ms < BC250_DPM_ZONE_QUIET_MS) {
-			unsigned int step_ms = s->tune.zone_step_ms ? s->tune.zone_step_ms : BC250_DPM_ZONE_STEP_MS;
-			unsigned int gap = s->thermal_cap - manifold_cap;
-			/* Faster slew when manifold_cap is well below current thermal_cap. */
-			unsigned int eff_step_ms = gap >= 4u ? (step_ms / 2u) : step_ms;
-			if (eff_step_ms < BC250_DPM_HOT_STEP_MS)
-				eff_step_ms = BC250_DPM_HOT_STEP_MS;
-			s->zone = 1;
-			s->zone_ticks++;
-			s->soft_ms = 0u;
-			s->zone_ms = add_ms(s->zone_ms, dt);
-			if (s->zone_ms >= eff_step_ms) {
-				unsigned int drop = gap >= 6u ? 2u : 1u;
-				s->zone_ms = 0u;
-				s->thermal_cap = s->thermal_cap > manifold_cap + drop ? s->thermal_cap - drop : manifold_cap;
-				s->zone_steps++;
-				if (throttle == BC250_DPM_THROTTLE_NONE)
-					throttle = BC250_DPM_THROTTLE_THERMAL_ZONE;
-			}
-		} else if (s->thermal_cap < top && manifold_cap > s->thermal_cap && teff_gpu < 83000) {
-			/* Smooth upward release: 500 ms below 80 C, scaling linearly to 2000 ms at 83 C. */
-			unsigned int rel_ms;
-			if (teff_gpu <= 80000)
-				rel_ms = 500u;
-			else
-				rel_ms = 500u + (unsigned int)(((long long)(teff_gpu - 80000) * 1500ll) / 3000ll);
-			s->zone = 0;
-			s->zone_ms = 0u;
-			s->soft_ms = add_ms(s->soft_ms, dt);
-			if (s->soft_ms >= rel_ms) {
-				s->soft_ms = 0u;
-				s->thermal_cap++;
-			}
-		} else {
-			s->zone_ms = 0u;
-			s->soft_ms = 0u;
-			if (teff_gpu < 83000)
-				s->zone = 0;
-			else if (s->zone)
-				s->zone_ticks++;
-		}
+		ss_rate_shed(s, in, k);
+		ss_manifold_track(s, k);
 	}
+}
 
-	/* Hard PSU / User Socket Power Cap Loop (active even when user power_cap_w == 0 via 270 W PSU guard). */
-	if (in->power_valid && in->p_socket_mw > eff_power_cap_mw) {
-		unsigned int excess_mw = in->p_socket_mw - eff_power_cap_mw;
-		power_shed_both = 1;
+/* One step down of the socket-power ceiling: twice as fast and twice as deep from 15 W over. */
+static void ss_power_cap_step(struct bc250_dpm_ss *s, struct ss_tick *k, unsigned int excess_mw)
+{
+	unsigned int drop = excess_mw >= 15000u ? 2u : 1u;
+	unsigned int cur_eff = (k->cur < k->t_floor || s->idle) ? s->power_cap_level : k->cur;
+	unsigned int base = cur_eff < s->power_cap_level ? cur_eff : s->power_cap_level;
+	unsigned int next_pcap = base > k->t_floor + drop ? base - drop : k->t_floor;
+
+	s->power_step_ms = 0u;
+	if (next_pcap < s->power_cap_level) {
+		s->power_cap_level = next_pcap;
+		s->power_events++;
+	}
+}
+
+/* Hard PSU / User Socket Power Cap Loop (active even when user power_cap_w == 0 via 270 W PSU guard). */
+static void ss_power_cap(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	if (in->power_valid && in->p_socket_mw > k->eff_power_cap_mw) {
+		unsigned int excess_mw = in->p_socket_mw - k->eff_power_cap_mw;
+		k->power_shed_both = 1;
 		s->power_rel_ms = 0u;
-		s->power_step_ms = add_ms(s->power_step_ms, dt);
-		if (s->power_step_ms >= (excess_mw >= 15000u ? 250u : 500u)) {
-			unsigned int drop = excess_mw >= 15000u ? 2u : 1u;
-			unsigned int cur_eff = (cur < t_floor || s->idle) ? s->power_cap_level : cur;
-			unsigned int base = cur_eff < s->power_cap_level ? cur_eff : s->power_cap_level;
-			unsigned int next_pcap = base > t_floor + drop ? base - drop : t_floor;
-			s->power_step_ms = 0u;
-			if (next_pcap < s->power_cap_level) {
-				s->power_cap_level = next_pcap;
-				s->power_events++;
-			}
-		}
-	} else if (in->power_valid && s->power_cap_level < top &&
-		   in->p_socket_mw + (BC250_DPM_POWER_CAP_HYST_W * 1000u) <= eff_power_cap_mw) {
+		s->power_step_ms = add_ms(s->power_step_ms, k->dt);
+		if (s->power_step_ms >= (excess_mw >= 15000u ? 250u : 500u))
+			ss_power_cap_step(s, k, excess_mw);
+	} else if (in->power_valid && s->power_cap_level < k->top &&
+		   in->p_socket_mw + (BC250_DPM_POWER_CAP_HYST_W * 1000u) <= k->eff_power_cap_mw) {
 		s->power_step_ms = 0u;
-		s->power_rel_ms = add_ms(s->power_rel_ms, dt);
+		s->power_rel_ms = add_ms(s->power_rel_ms, k->dt);
 		if (s->power_rel_ms >= 1000u) {
 			s->power_rel_ms = 0u;
 			s->power_cap_level++;
@@ -661,183 +783,443 @@ void bc250_dpm_ss_step(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *
 		s->power_step_ms = 0u;
 		s->power_rel_ms = 0u;
 	}
+}
 
-	/* ---------------- Layer 3a: GPU Load Demand & Smooth Raise Envelope ---------------- */
-	limit = top;
-	if (s->thermal_cap < limit) limit = s->thermal_cap;
-	if (s->power_cap_level < limit) limit = s->power_cap_level;
+/* One tick inside the idle state: the fast exit on a busy sample, and the slow exit on the mean of a
+ * trailing window of the hold time. */
+static void ss_idle_hold(struct bc250_dpm_ss *s, struct ss_tick *k, unsigned int idle_busy)
+{
+	if (idle_busy >= BC250_DPM_IDLE_EXIT_PERMILLE) {
+		s->idle_fast_exits++;
+		bc250_dpm_ss_idle_leave(s);
+		k->idle_left = 1;
+		return;
+	}
+	s->idle_work_ms = add_ms(s->idle_work_ms, k->dt);
+	s->idle_work_accum += (unsigned long long)idle_busy * k->dt;
+	if (s->idle_work_accum >= (unsigned long long)s->idle_leave_permille * s->idle_hold_ms) {
+		s->idle_slow_exits++;
+		bc250_dpm_ss_idle_leave(s);
+		k->idle_left = 1;
+		return;
+	}
+	if (s->idle_work_ms >= s->idle_hold_ms) {
+		s->idle_work_ms = 0u;
+		s->idle_work_accum = 0ull;
+	}
+	s->idle_total_ms = add_ms(s->idle_total_ms, k->dt);
+}
+
+/* One tick outside the idle state: a quiet window of the hold time whose mean stays under the entry
+ * share opens an episode. Any ring work or any clock above the lab floor restarts the window. */
+static void ss_idle_watch(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k,
+			  unsigned int idle_busy)
+{
+	if (in->ring_busy || k->cur > BC250_DPM_FLOOR_LEVEL) {
+		s->idle_quiet_ms = 0u;
+		s->idle_work_accum = 0ull;
+		return;
+	}
+	s->idle_quiet_ms = add_ms(s->idle_quiet_ms, k->dt);
+	s->idle_work_accum += (unsigned long long)idle_busy * k->dt;
+	if (s->idle_quiet_ms >= s->idle_hold_ms) {
+		int too_busy = s->idle_work_accum >
+			       (unsigned long long)s->idle_busy_permille * s->idle_quiet_ms;
+		s->idle_quiet_ms = 0u;
+		s->idle_work_accum = 0ull;
+		if (!too_busy) {
+			s->idle = 1;
+			s->idle_entries++;
+			s->idle_work_ms = 0u;
+		}
+	}
+}
+
+/* Idle state handling (500 MHz desktop hold, mirroring bc250_dpm.c window mean & fast/slow exits). */
+static void ss_idle_tick(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	unsigned int idle_busy = k->busy >= in->sdma_permille ? k->busy : in->sdma_permille;
+	int idle_enabled = s->idle_on && !s->subfloor_refused && !s->hot &&
+			   s->idle_level < BC250_DPM_FLOOR_LEVEL && k->floor == BC250_DPM_FLOOR_LEVEL &&
+			   in->tctl_valid && k->tctl_mc < BC250_DPM_HOT_MC;
+
+	if (!idle_enabled) {
+		if (s->idle) {
+			bc250_dpm_ss_idle_leave(s);
+			k->idle_left = 1;
+		} else {
+			s->idle_quiet_ms = 0u;
+			s->idle_work_accum = 0ull;
+			s->idle_work_ms = 0u;
+		}
+	} else if (s->idle) {
+		ss_idle_hold(s, k, idle_busy);
+	} else {
+		ss_idle_watch(s, in, k, idle_busy);
+	}
+}
+
+/* What the load asks for: the faster of the two busy averages against the thresholds in force, scaled
+ * so the clock lands near the target share, and a down step only after the hold time. */
+static unsigned int ss_demand(struct bc250_dpm_ss *s, struct ss_tick *k, unsigned int base_cur)
+{
+	unsigned int cur_mhz = bc250_dpm_level_mhz(base_cur);
+	unsigned int demand_busy = s->gpu_busy_fast > s->gpu_busy_slow ? s->gpu_busy_fast : s->gpu_busy_slow;
+	unsigned int eff_target_pm = k->target_pm ? k->target_pm : 1u;
+	unsigned int want = base_cur;
+
+	if (demand_busy >= k->up_pm) {
+		unsigned int want_mhz = (unsigned int)(((unsigned long long)cur_mhz * demand_busy +
+							eff_target_pm / 2u) / eff_target_pm);
+		int lv;
+		if (want_mhz <= cur_mhz)
+			want_mhz = cur_mhz + BC250_CLOCK_STEP_MHZ;
+		/* Round up to 50 MHz grid. */
+		want_mhz = ((want_mhz + BC250_CLOCK_STEP_MHZ - 1u) / BC250_CLOCK_STEP_MHZ) *
+			   BC250_CLOCK_STEP_MHZ;
+		if (want_mhz > bc250_dpm_level_mhz(k->top))
+			want_mhz = bc250_dpm_level_mhz(k->top);
+		lv = bc250_dpm_level_of(want_mhz);
+		want = lv >= 0 ? (unsigned int)lv : k->top;
+		if (want <= base_cur && base_cur < k->top)
+			want = base_cur + 1u;
+		s->down_ms = 0u;
+	} else if (s->gpu_busy_slow < k->down_pm && base_cur > k->floor) {
+		unsigned int hold_ms = s->tune.down_hold_ms ? s->tune.down_hold_ms : BC250_DPM_DOWN_HOLD_MS;
+		s->down_ms = add_ms(s->down_ms, k->dt);
+		if (s->down_ms >= hold_ms) {
+			s->down_ms = 0u;
+			want = base_cur - 1u;
+		}
+	} else {
+		s->down_ms = 0u;
+	}
+	return want;
+}
+
+/* Smooth thermal-margin raise envelope: the thinner the margin under 87 C, the smaller and the rarer
+ * the step up. It only ever lowers the target that the limit already allowed. */
+static void ss_raise_envelope(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			      struct ss_tick *k)
+{
+	int margin_mc = in->tctl_valid ? (BC250_DPM_HOT_MC - k->teff_gpu) : 0;
+	unsigned int fast_top = (unsigned int)bc250_dpm_level_of(BC250_DPM_RAMP_FAST_TOP_MHZ);
+
+	if (!in->tctl_valid || k->tctl_mc >= BC250_DPM_HOT_MC || margin_mc < 2000) {
+		/* < 2 C margin (teff_gpu >= 85 C) or hot/blind: hold, zero raises. */
+		k->target = k->cur;
+		if (k->throttle == BC250_DPM_THROTTLE_NONE)
+			k->throttle = BC250_DPM_THROTTLE_THERMAL_WARM;
+	} else if (margin_mc >= 9000) {
+		/* >= 9 C margin (teff_gpu <= 78 C): fast jump up to 1800 MHz, then +1/500 ms. */
+		if (k->cur < fast_top) {
+			unsigned int cap_jump = k->target < fast_top ? k->target : fast_top;
+			k->target = cap_jump;
+		} else if (s->raise_ms < 500u) {
+			k->target = k->cur;
+		} else {
+			k->target = k->cur + 1u;
+		}
+	} else if (margin_mc >= 5000) {
+		/* 5..9 C margin: +2 levels / 500 ms. */
+		if (s->raise_ms < 500u) {
+			k->target = k->cur;
+		} else {
+			unsigned int max_step = k->cur + 2u;
+			if (k->target > max_step)
+				k->target = max_step;
+		}
+	} else {
+		/* 2..5 C margin: +1 level / 1000..2000 ms linear. */
+		unsigned int interval = 1000u +
+			(unsigned int)(((long long)(5000 - margin_mc) * 1000ll) / 3000ll);
+		if (s->raise_ms < interval)
+			k->target = k->cur;
+		else
+			k->target = k->cur + 1u;
+	}
+}
+
+/* The target of a tick that is neither held stable nor idle. */
+static void ss_target_active(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			     struct ss_tick *k)
+{
+	unsigned int base_cur = k->cur < k->floor ? k->floor : k->cur;
+
+	k->want = ss_demand(s, k, base_cur);
+	if (k->floor > BC250_DPM_FLOOR_LEVEL && k->want == k->floor)
+		s->floor_ticks++;
+	s->last_want = k->want;
+
+	if (k->cur < BC250_DPM_FLOOR_LEVEL && (k->idle_left || k->cur < k->t_floor)) {
+		/* Returning from 500 MHz idle (or below thermal floor): jump straight to lab floor
+		 * (or active limit if lower), bypassing the raise envelope and forbidden 550-750 MHz. */
+		k->target = BC250_DPM_FLOOR_LEVEL < k->limit ? BC250_DPM_FLOOR_LEVEL : k->limit;
+		if (k->target < k->want && k->throttle == BC250_DPM_THROTTLE_NONE)
+			k->throttle = BC250_DPM_THROTTLE_IDLE;
+	} else {
+		/* Apply limit and smooth thermal-margin raise envelope. */
+		k->target = k->want < k->limit ? k->want : k->limit;
+		if (k->target > k->cur)
+			ss_raise_envelope(s, in, k);
+		if (k->target > k->cur)
+			s->raise_ms = 0u;
+	}
+}
+
+/* Layer 3a: the active limit, then the demand of one of the three states the governor can be in. */
+static void ss_layer3a(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	k->limit = k->top;
+	if (s->thermal_cap < k->limit) k->limit = s->thermal_cap;
+	if (s->power_cap_level < k->limit) k->limit = s->power_cap_level;
 
 	if (s->stable) {
 		/* SetStablePowerState holds lab floor unless thermal/power limit forces lower. */
 		if (s->idle)
 			bc250_dpm_ss_idle_leave(s);
-		/* idle_left is not set here: it tells the active branch below to bypass the raise envelope, and this
-		 * branch sets the same floor target itself on the line after the next. */
-		want = BC250_DPM_FLOOR_LEVEL;
-		s->last_want = want;
-		target = BC250_DPM_FLOOR_LEVEL < limit ? BC250_DPM_FLOOR_LEVEL : limit;
-		if (throttle == BC250_DPM_THROTTLE_NONE)
-			throttle = BC250_DPM_THROTTLE_STABLE;
+		/* idle_left stays clear: it only tells the active branch to bypass the raise envelope,
+		 * and this branch names the same floor target itself. */
+		k->want = BC250_DPM_FLOOR_LEVEL;
+		s->last_want = k->want;
+		k->target = BC250_DPM_FLOOR_LEVEL < k->limit ? BC250_DPM_FLOOR_LEVEL : k->limit;
+		if (k->throttle == BC250_DPM_THROTTLE_NONE)
+			k->throttle = BC250_DPM_THROTTLE_STABLE;
+		return;
+	}
+
+	ss_idle_tick(s, in, k);
+	if (s->idle) {
+		k->want = s->idle_level;
+		s->last_want = k->want;
+		k->target = s->idle_level < k->limit ? s->idle_level : k->limit;
+		k->throttle = BC250_DPM_THROTTLE_IDLE;
 	} else {
-		/* Idle state handling (500 MHz desktop hold, mirroring bc250_dpm.c window mean & fast/slow exits). */
-		unsigned int idle_busy = busy >= in->sdma_permille ? busy : in->sdma_permille;
-		int idle_enabled = s->idle_on && !s->subfloor_refused && !s->hot &&
-				   s->idle_level < BC250_DPM_FLOOR_LEVEL && floor == BC250_DPM_FLOOR_LEVEL &&
-				   in->tctl_valid && tctl_mc < BC250_DPM_HOT_MC;
-		if (!idle_enabled) {
-			if (s->idle) {
-				bc250_dpm_ss_idle_leave(s);
-				idle_left = 1;
-			} else {
-				s->idle_quiet_ms = 0u;
-				s->idle_work_accum = 0ull;
-				s->idle_work_ms = 0u;
-			}
-		} else if (s->idle) {
-			if (idle_busy >= BC250_DPM_IDLE_EXIT_PERMILLE) {
-				s->idle_fast_exits++;
-				bc250_dpm_ss_idle_leave(s);
-				idle_left = 1;
-			} else {
-				s->idle_work_ms = add_ms(s->idle_work_ms, dt);
-				s->idle_work_accum += (unsigned long long)idle_busy * dt;
-				if (s->idle_work_accum >= (unsigned long long)s->idle_leave_permille * s->idle_hold_ms) {
-					s->idle_slow_exits++;
-					bc250_dpm_ss_idle_leave(s);
-					idle_left = 1;
-				} else {
-					if (s->idle_work_ms >= s->idle_hold_ms) {
-						s->idle_work_ms = 0u;
-						s->idle_work_accum = 0ull;
-					}
-					s->idle_total_ms = add_ms(s->idle_total_ms, dt);
-				}
-			}
-		} else {
-			if (in->ring_busy || cur > BC250_DPM_FLOOR_LEVEL) {
-				s->idle_quiet_ms = 0u;
-				s->idle_work_accum = 0ull;
-			} else {
-				s->idle_quiet_ms = add_ms(s->idle_quiet_ms, dt);
-				s->idle_work_accum += (unsigned long long)idle_busy * dt;
-				if (s->idle_quiet_ms >= s->idle_hold_ms) {
-					int too_busy = s->idle_work_accum >
-						       (unsigned long long)s->idle_busy_permille * s->idle_quiet_ms;
-					s->idle_quiet_ms = 0u;
-					s->idle_work_accum = 0ull;
-					if (!too_busy) {
-						s->idle = 1;
-						s->idle_entries++;
-						s->idle_work_ms = 0u;
-					}
-				}
-			}
-		}
-
-		if (s->idle) {
-			want = s->idle_level;
-			s->last_want = want;
-			target = s->idle_level < limit ? s->idle_level : limit;
-			throttle = BC250_DPM_THROTTLE_IDLE;
-		} else {
-			unsigned int base_cur = cur < floor ? floor : cur;
-			unsigned int cur_mhz = bc250_dpm_level_mhz(base_cur);
-			unsigned int demand_busy = s->gpu_busy_fast > s->gpu_busy_slow ? s->gpu_busy_fast : s->gpu_busy_slow;
-			unsigned int eff_target_pm = target_pm ? target_pm : 1u;
-			want = base_cur;
-
-			if (demand_busy >= up_pm) {
-				unsigned int want_mhz = (unsigned int)(((unsigned long long)cur_mhz * demand_busy +
-									eff_target_pm / 2u) / eff_target_pm);
-				int lv;
-				if (want_mhz <= cur_mhz)
-					want_mhz = cur_mhz + BC250_CLOCK_STEP_MHZ;
-				/* Round up to 50 MHz grid. */
-				want_mhz = ((want_mhz + BC250_CLOCK_STEP_MHZ - 1u) / BC250_CLOCK_STEP_MHZ) *
-					   BC250_CLOCK_STEP_MHZ;
-				if (want_mhz > bc250_dpm_level_mhz(top))
-					want_mhz = bc250_dpm_level_mhz(top);
-				lv = bc250_dpm_level_of(want_mhz);
-				want = lv >= 0 ? (unsigned int)lv : top;
-				if (want <= base_cur && base_cur < top)
-					want = base_cur + 1u;
-				s->down_ms = 0u;
-			} else if (s->gpu_busy_slow < down_pm && base_cur > floor) {
-				unsigned int hold_ms = s->tune.down_hold_ms ? s->tune.down_hold_ms : BC250_DPM_DOWN_HOLD_MS;
-				s->down_ms = add_ms(s->down_ms, dt);
-				if (s->down_ms >= hold_ms) {
-					s->down_ms = 0u;
-					want = base_cur - 1u;
-				}
-			} else {
-				s->down_ms = 0u;
-			}
-
-			if (floor > BC250_DPM_FLOOR_LEVEL && want == floor)
-				s->floor_ticks++;
-			s->last_want = want;
-
-			if (cur < BC250_DPM_FLOOR_LEVEL && (idle_left || cur < t_floor)) {
-				/* Returning from 500 MHz idle (or below thermal floor): jump straight to lab floor
-				 * (or active limit if lower), bypassing the raise envelope and forbidden 550-750 MHz. */
-				target = BC250_DPM_FLOOR_LEVEL < limit ? BC250_DPM_FLOOR_LEVEL : limit;
-				if (target < want && throttle == BC250_DPM_THROTTLE_NONE)
-					throttle = BC250_DPM_THROTTLE_IDLE;
-			} else {
-				/* Apply limit and smooth thermal-margin raise envelope. */
-				target = want < limit ? want : limit;
-				if (target > cur) {
-					int margin_mc = in->tctl_valid ? (BC250_DPM_HOT_MC - teff_gpu) : 0;
-					unsigned int fast_top = (unsigned int)bc250_dpm_level_of(BC250_DPM_RAMP_FAST_TOP_MHZ);
-					if (!in->tctl_valid || tctl_mc >= BC250_DPM_HOT_MC || margin_mc < 2000) {
-						/* < 2 C margin (teff_gpu >= 85 C) or hot/blind: hold, zero raises. */
-						target = cur;
-						if (throttle == BC250_DPM_THROTTLE_NONE)
-							throttle = BC250_DPM_THROTTLE_THERMAL_WARM;
-					} else if (margin_mc >= 9000) {
-						/* >= 9 C margin (teff_gpu <= 78 C): fast jump up to 1800 MHz, then +1/500 ms. */
-						if (cur < fast_top) {
-							unsigned int cap_jump = target < fast_top ? target : fast_top;
-							target = cap_jump;
-						} else if (s->raise_ms < 500u) {
-							target = cur;
-						} else {
-							target = cur + 1u;
-						}
-					} else if (margin_mc >= 5000) {
-						/* 5..9 C margin: +2 levels / 500 ms. */
-						if (s->raise_ms < 500u) {
-							target = cur;
-						} else {
-							unsigned int max_step = cur + 2u;
-							if (target > max_step)
-								target = max_step;
-						}
-					} else {
-						/* 2..5 C margin: +1 level / 1000..2000 ms linear. */
-						unsigned int interval = 1000u + (unsigned int)(((long long)(5000 - margin_mc) * 1000ll) / 3000ll);
-						if (s->raise_ms < interval)
-							target = cur;
-						else
-							target = cur + 1u;
-					}
-				}
-
-				if (target > cur)
-					s->raise_ms = 0u;
-			}
-		}
+		ss_target_active(s, in, k);
 	}
+}
 
-	/* Steady-state throttle attribution when a ceiling strictly holds want below demand (thermal wins ties). */
-	if (throttle == BC250_DPM_THROTTLE_NONE && !s->stable && !s->idle && want > target) {
-		if (s->thermal_cap <= s->power_cap_level && s->thermal_cap < top && target >= s->thermal_cap)
-			throttle = BC250_DPM_THROTTLE_THERMAL_ZONE;
-		else if (s->power_cap_level < top && target >= s->power_cap_level)
-			throttle = BC250_DPM_THROTTLE_POWER_CAP;
+/* Steady-state throttle attribution when a ceiling strictly holds want below demand (thermal wins ties). */
+static void ss_throttle_reason(const struct bc250_dpm_ss *s, struct ss_tick *k)
+{
+	if (k->throttle == BC250_DPM_THROTTLE_NONE && !s->stable && !s->idle && k->want > k->target) {
+		if (s->thermal_cap <= s->power_cap_level && s->thermal_cap < k->top &&
+		    k->target >= s->thermal_cap)
+			k->throttle = BC250_DPM_THROTTLE_THERMAL_ZONE;
+		else if (s->power_cap_level < k->top && k->target >= s->power_cap_level)
+			k->throttle = BC250_DPM_THROTTLE_POWER_CAP;
 	}
+}
 
-	/* ---------------- Layer 3b: Coupled CPU Cap Allocator ---------------- */
+/* Layer 1 Hot Backstop / PSU Guard: unconditional CPU step down (-200 MHz / 1000 ms). */
+static void ss_cpu_hot_step(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			    struct ss_tick *k)
+{
+	s->cpu_cool_ms = 0u;
+	s->cpu_free_ms = 0u;
+	s->cpu_step_ms = add_ms(s->cpu_step_ms, k->dt);
+	if (!s->cpu_cap_mhz || s->cpu_step_ms >= BC250_DPM_SS_CPU_HOT_MS) {
+		s->cpu_step_ms = 0u;
+		s->cpu_cap_mhz = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
+		s->joint_reason = s->cpu_cap_mhz != k->cpu_cap_before ? BC250_JOINT_CAPPING
+								      : BC250_JOINT_HOLD;
+	} else {
+		s->joint_reason = BC250_JOINT_HOLD;
+	}
+}
+
+/* Layer 2 Immediate coupled transient CPU shed (zero engage delay). */
+static void ss_cpu_shed_now(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			    struct ss_tick *k)
+{
+	unsigned int step = k->alpha_q10 < 512 ? (2u * BC250_JOINT_STEP_MHZ) : BC250_JOINT_STEP_MHZ;
+
+	s->cpu_cap_mhz = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, step);
+	s->cpu_step_ms = 0u;
+	s->cpu_engage_ms = 0u;
+	s->cpu_cool_ms = 0u;
+	s->cpu_free_ms = 0u;
+	s->joint_reason = s->cpu_cap_mhz != k->cpu_cap_before ? BC250_JOINT_CAPPING : BC250_JOINT_HOLD;
+}
+
+/* CPU-bound protection: release CPU cap after 1000 ms debounce. */
+static void ss_cpu_starved(struct bc250_dpm_ss *s, struct ss_tick *k)
+{
+	s->cpu_engage_ms = 0u;
+	s->cpu_step_ms = 0u;
+	s->cpu_cool_ms = 0u;
+	if (!s->cpu_cap_mhz) {
+		s->joint_reason = BC250_JOINT_FREE;
+		return;
+	}
+	s->cpu_free_ms = add_ms(s->cpu_free_ms, k->dt);
+	if (s->cpu_free_ms >= BC250_DPM_SS_CPU_FREE_MS) {
+		s->cpu_cap_mhz = 0u;
+		s->cpu_free_ms = 0u;
+		s->joint_reason = BC250_JOINT_FREE;
+	} else {
+		s->joint_reason = BC250_JOINT_HOLD;
+	}
+}
+
+/* Dual-hot marginal-efficiency tie-breaker: shed CPU boost > 3200 MHz first. */
+static void ss_cpu_shed_boost(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			      struct ss_tick *k)
+{
+	s->cpu_step_ms = add_ms(s->cpu_step_ms, k->dt);
+	if (!s->cpu_cap_mhz || s->cpu_step_ms >= BC250_DPM_SS_CPU_STEP_MS) {
+		unsigned int next = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
+		if (next < 3200u && BC250_JOINT_MIN_MHZ <= 3200u)
+			next = 3200u;
+		s->cpu_cap_mhz = next;
+		s->cpu_step_ms = 0u;
+		s->joint_reason = s->cpu_cap_mhz != k->cpu_cap_before ? BC250_JOINT_CAPPING
+								      : BC250_JOINT_HOLD;
+	} else {
+		s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_HOLD : BC250_JOINT_WAIT;
+	}
+}
+
+/* Both engines are busy and the die is at 84 C: give up the CPU boost band first, and only keep
+ * shedding below it while the die still climbs toward the backstop. */
+static void ss_cpu_dual_hot(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			    struct ss_tick *k)
+{
+	unsigned int cur_cpu = s->cpu_cap_mhz ? s->cpu_cap_mhz : in->cpu_base_mhz;
+
+	s->cpu_cool_ms = 0u;
+	s->cpu_free_ms = 0u;
+	if (cur_cpu > 3200u) {
+		ss_cpu_shed_boost(s, in, k);
+	} else if (k->tctl_mc >= 85500) {
+		/* Still approaching 87 C: shed symmetrically below 3200 MHz. */
+		s->cpu_step_ms = add_ms(s->cpu_step_ms, k->dt);
+		if (s->cpu_step_ms >= BC250_DPM_SS_CPU_STEP_MS) {
+			s->cpu_step_ms = 0u;
+			s->cpu_cap_mhz = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz,
+						       BC250_JOINT_STEP_MHZ);
+			s->joint_reason = s->cpu_cap_mhz != k->cpu_cap_before ? BC250_JOINT_CAPPING
+									      : BC250_JOINT_HOLD;
+		} else {
+			s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_HOLD : BC250_JOINT_WAIT;
+		}
+	} else {
+		s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_HOLD : BC250_JOINT_FREE;
+	}
+}
+
+/* Proactive GPU-bound shift: 1000 ms engage, -200 MHz / 2000 ms step. */
+static void ss_cpu_gpu_bound(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			     struct ss_tick *k)
+{
+	s->cpu_cool_ms = 0u;
+	s->cpu_free_ms = 0u;
+	if (!s->cpu_cap_mhz) {
+		s->cpu_engage_ms = add_ms(s->cpu_engage_ms, k->dt);
+		if (s->cpu_engage_ms >= BC250_DPM_SS_CPU_ENGAGE_MS) {
+			s->cpu_engage_ms = 0u;
+			s->cpu_step_ms = 0u;
+			s->cpu_cap_mhz = step_cpu_down(0u, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
+			s->joint_reason = BC250_JOINT_CAPPING;
+		} else {
+			s->joint_reason = BC250_JOINT_WAIT;
+		}
+		return;
+	}
+	s->cpu_step_ms = add_ms(s->cpu_step_ms, k->dt);
+	if (s->cpu_step_ms >= BC250_DPM_SS_CPU_STEP_MS) {
+		s->cpu_step_ms = 0u;
+		s->cpu_cap_mhz = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
+		s->joint_reason = s->cpu_cap_mhz != k->cpu_cap_before ? BC250_JOINT_CAPPING
+								      : BC250_JOINT_HOLD;
+	} else {
+		s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_HOLD : BC250_JOINT_WAIT;
+	}
+}
+
+/* Cool or GPU free: release smoothly. */
+static void ss_cpu_relax(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
+	s->cpu_engage_ms = 0u;
+	s->cpu_step_ms = 0u;
+	if (s->gpu_busy_slow < BC250_JOINT_FREE_PERMILLE) {
+		s->cpu_free_ms = add_ms(s->cpu_free_ms, k->dt);
+		if (s->cpu_free_ms >= BC250_DPM_SS_CPU_FREE_MS) {
+			s->cpu_cap_mhz = 0u;
+			s->cpu_free_ms = 0u;
+			s->joint_reason = BC250_JOINT_FREE;
+		} else {
+			s->joint_reason = BC250_JOINT_HOLD;
+		}
+	} else if (k->tctl_mc < BC250_DPM_HOT_MC - BC250_JOINT_COOL_DELTA_MC &&
+		   s->thermal_cap >= k->top && s->power_cap_level >= k->top) {
+		s->cpu_free_ms = 0u;
+		s->cpu_cool_ms = add_ms(s->cpu_cool_ms, k->dt);
+		if (s->cpu_cool_ms >= BC250_DPM_SS_CPU_COOL_MS) {
+			s->cpu_cool_ms = 0u;
+			s->cpu_cap_mhz = step_cpu_up(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
+			s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_RAISING : BC250_JOINT_FREE;
+		} else {
+			s->joint_reason = BC250_JOINT_HOLD;
+		}
+	} else {
+		s->cpu_free_ms = 0u;
+		s->cpu_cool_ms = 0u;
+		s->joint_reason = BC250_JOINT_HOLD;
+	}
+}
+
+/* The allocator proper, with a valid die reading: the arms stand in the order of their authority,
+ * safety first, and exactly one of them runs. */
+static void ss_cpu_allocate(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+			    struct ss_tick *k)
+{
+	int gpu_dom = (int)s->gpu_busy_slow - (int)s->cpu_busy_slow;
+	int gpu_bound_hot = (s->gpu_busy_slow >= BC250_JOINT_BOUND_PERMILLE && gpu_dom >= 100 &&
+			     (k->teff_tctl >= 82000 || k->p_margin_mw < 15000u ||
+			      s->thermal_cap < k->top || s->power_cap_level < k->top));
+	int cpu_bound_starved = (s->cpu_busy_slow >= 750u && s->gpu_busy_slow < 650u &&
+				 k->tctl_mc < BC250_DPM_HOT_MC && !k->power_shed_both &&
+				 !k->rate_shed_cpu);
+	int dual_hot = (s->gpu_busy_slow >= 750u && s->cpu_busy_slow >= 750u && k->tctl_mc >= 84000);
+
+	/* Enforce base ceiling if operator lowered base_mhz below current cap. */
+	if (s->cpu_cap_mhz && s->cpu_cap_mhz >= in->cpu_base_mhz)
+		s->cpu_cap_mhz = 0u;
+
+	if (k->tctl_mc >= BC250_DPM_CRITICAL_MC) {
+		/* Layer 1 Critical: immediate CPU floor. */
+		s->cpu_cap_mhz = BC250_JOINT_MIN_MHZ;
+		s->cpu_step_ms = 0u;
+		s->cpu_cool_ms = 0u;
+		s->cpu_free_ms = 0u;
+		s->joint_reason = s->cpu_cap_mhz != k->cpu_cap_before ? BC250_JOINT_CAPPING
+								      : BC250_JOINT_HOLD;
+	} else if (k->tctl_mc >= BC250_DPM_HOT_MC || k->power_shed_both) {
+		ss_cpu_hot_step(s, in, k);
+	} else if (k->rate_shed_cpu) {
+		ss_cpu_shed_now(s, in, k);
+	} else if (cpu_bound_starved) {
+		ss_cpu_starved(s, k);
+	} else if (dual_hot) {
+		ss_cpu_dual_hot(s, in, k);
+	} else if (gpu_bound_hot) {
+		ss_cpu_gpu_bound(s, in, k);
+	} else if (s->cpu_cap_mhz) {
+		ss_cpu_relax(s, in, k);
+	} else {
+		s->cpu_engage_ms = sub_ms(s->cpu_engage_ms, k->dt);
+		s->cpu_step_ms = 0u;
+		s->cpu_cool_ms = 0u;
+		s->cpu_free_ms = 0u;
+		s->joint_reason = BC250_JOINT_FREE;
+	}
+}
+
+/* Layer 3b: the coupled CPU cap allocator. The three gates in front of it say the allocator has
+ * nothing to work with; without a die reading it holds what it has. */
+static void ss_cpu_cap(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in, struct ss_tick *k)
+{
 	if (!in->joint_enabled) {
 		bc250_dpm_ss_reset_cpu_cap(s);
 		s->joint_reason = BC250_JOINT_OFF;
@@ -853,165 +1235,40 @@ void bc250_dpm_ss_step(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *
 			s->cpu_cap_mhz = 0u;
 		s->joint_reason = BC250_JOINT_BLIND;
 	} else {
-		int gpu_dom = (int)s->gpu_busy_slow - (int)s->cpu_busy_slow;
-		int gpu_bound_hot = (s->gpu_busy_slow >= BC250_JOINT_BOUND_PERMILLE && gpu_dom >= 100 &&
-				     (teff_tctl >= 82000 || p_margin_mw < 15000u ||
-				      s->thermal_cap < top || s->power_cap_level < top));
-		int cpu_bound_starved = (s->cpu_busy_slow >= 750u && s->gpu_busy_slow < 650u &&
-					 tctl_mc < BC250_DPM_HOT_MC && !power_shed_both && !rate_shed_cpu);
-		int dual_hot = (s->gpu_busy_slow >= 750u && s->cpu_busy_slow >= 750u && tctl_mc >= 84000);
-
-		/* Enforce base ceiling if operator lowered base_mhz below current cap. */
-		if (s->cpu_cap_mhz && s->cpu_cap_mhz >= in->cpu_base_mhz)
-			s->cpu_cap_mhz = 0u;
-
-		if (tctl_mc >= BC250_DPM_CRITICAL_MC) {
-			/* Layer 1 Critical: immediate CPU floor. */
-			s->cpu_cap_mhz = BC250_JOINT_MIN_MHZ;
-			s->cpu_step_ms = 0u;
-			s->cpu_cool_ms = 0u;
-			s->cpu_free_ms = 0u;
-			s->joint_reason = s->cpu_cap_mhz != cpu_cap_before ? BC250_JOINT_CAPPING : BC250_JOINT_HOLD;
-		} else if (tctl_mc >= BC250_DPM_HOT_MC || power_shed_both) {
-			/* Layer 1 Hot Backstop / PSU Guard: unconditional CPU step down (-200 MHz / 1000 ms). */
-			s->cpu_cool_ms = 0u;
-			s->cpu_free_ms = 0u;
-			s->cpu_step_ms = add_ms(s->cpu_step_ms, dt);
-			if (!s->cpu_cap_mhz || s->cpu_step_ms >= BC250_DPM_SS_CPU_HOT_MS) {
-				s->cpu_step_ms = 0u;
-				s->cpu_cap_mhz = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
-				s->joint_reason = s->cpu_cap_mhz != cpu_cap_before ? BC250_JOINT_CAPPING : BC250_JOINT_HOLD;
-			} else {
-				s->joint_reason = BC250_JOINT_HOLD;
-			}
-		} else if (rate_shed_cpu) {
-			/* Layer 2 Immediate coupled transient CPU shed (zero engage delay). */
-			unsigned int step = alpha_q10 < 512 ? (2u * BC250_JOINT_STEP_MHZ) : BC250_JOINT_STEP_MHZ;
-			s->cpu_cap_mhz = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, step);
-			s->cpu_step_ms = 0u;
-			s->cpu_engage_ms = 0u;
-			s->cpu_cool_ms = 0u;
-			s->cpu_free_ms = 0u;
-			s->joint_reason = s->cpu_cap_mhz != cpu_cap_before ? BC250_JOINT_CAPPING : BC250_JOINT_HOLD;
-		} else if (cpu_bound_starved) {
-			/* CPU-bound protection: release CPU cap after 1000 ms debounce. */
-			s->cpu_engage_ms = 0u;
-			s->cpu_step_ms = 0u;
-			s->cpu_cool_ms = 0u;
-			if (s->cpu_cap_mhz) {
-				s->cpu_free_ms = add_ms(s->cpu_free_ms, dt);
-				if (s->cpu_free_ms >= BC250_DPM_SS_CPU_FREE_MS) {
-					s->cpu_cap_mhz = 0u;
-					s->cpu_free_ms = 0u;
-					s->joint_reason = BC250_JOINT_FREE;
-				} else {
-					s->joint_reason = BC250_JOINT_HOLD;
-				}
-			} else {
-				s->joint_reason = BC250_JOINT_FREE;
-			}
-		} else if (dual_hot) {
-			/* Dual-hot marginal-efficiency tie-breaker: shed CPU boost > 3200 MHz first. */
-			unsigned int cur_cpu = s->cpu_cap_mhz ? s->cpu_cap_mhz : in->cpu_base_mhz;
-			s->cpu_cool_ms = 0u;
-			s->cpu_free_ms = 0u;
-			if (cur_cpu > 3200u) {
-				s->cpu_step_ms = add_ms(s->cpu_step_ms, dt);
-				if (!s->cpu_cap_mhz || s->cpu_step_ms >= BC250_DPM_SS_CPU_STEP_MS) {
-					unsigned int next = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
-					if (next < 3200u && BC250_JOINT_MIN_MHZ <= 3200u)
-						next = 3200u;
-					s->cpu_cap_mhz = next;
-					s->cpu_step_ms = 0u;
-					s->joint_reason = s->cpu_cap_mhz != cpu_cap_before ? BC250_JOINT_CAPPING : BC250_JOINT_HOLD;
-				} else {
-					s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_HOLD : BC250_JOINT_WAIT;
-				}
-			} else if (tctl_mc >= 85500) {
-				/* Still approaching 87 C: shed symmetrically below 3200 MHz. */
-				s->cpu_step_ms = add_ms(s->cpu_step_ms, dt);
-				if (s->cpu_step_ms >= BC250_DPM_SS_CPU_STEP_MS) {
-					s->cpu_step_ms = 0u;
-					s->cpu_cap_mhz = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
-					s->joint_reason = s->cpu_cap_mhz != cpu_cap_before ? BC250_JOINT_CAPPING : BC250_JOINT_HOLD;
-				} else {
-					s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_HOLD : BC250_JOINT_WAIT;
-				}
-			} else {
-				s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_HOLD : BC250_JOINT_FREE;
-			}
-		} else if (gpu_bound_hot) {
-			/* Proactive GPU-bound shift: 1000 ms engage, -200 MHz / 2000 ms step. */
-			s->cpu_cool_ms = 0u;
-			s->cpu_free_ms = 0u;
-			if (!s->cpu_cap_mhz) {
-				s->cpu_engage_ms = add_ms(s->cpu_engage_ms, dt);
-				if (s->cpu_engage_ms >= BC250_DPM_SS_CPU_ENGAGE_MS) {
-					s->cpu_engage_ms = 0u;
-					s->cpu_step_ms = 0u;
-					s->cpu_cap_mhz = step_cpu_down(0u, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
-					s->joint_reason = BC250_JOINT_CAPPING;
-				} else {
-					s->joint_reason = BC250_JOINT_WAIT;
-				}
-			} else {
-				s->cpu_step_ms = add_ms(s->cpu_step_ms, dt);
-				if (s->cpu_step_ms >= BC250_DPM_SS_CPU_STEP_MS) {
-					s->cpu_step_ms = 0u;
-					s->cpu_cap_mhz = step_cpu_down(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
-					s->joint_reason = s->cpu_cap_mhz != cpu_cap_before ? BC250_JOINT_CAPPING : BC250_JOINT_HOLD;
-				} else {
-					s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_HOLD : BC250_JOINT_WAIT;
-				}
-			}
-		} else if (s->cpu_cap_mhz) {
-			/* Cool or GPU free: release smoothly. */
-			s->cpu_engage_ms = 0u;
-			s->cpu_step_ms = 0u;
-			if (s->gpu_busy_slow < BC250_JOINT_FREE_PERMILLE) {
-				s->cpu_free_ms = add_ms(s->cpu_free_ms, dt);
-				if (s->cpu_free_ms >= BC250_DPM_SS_CPU_FREE_MS) {
-					s->cpu_cap_mhz = 0u;
-					s->cpu_free_ms = 0u;
-					s->joint_reason = BC250_JOINT_FREE;
-				} else {
-					s->joint_reason = BC250_JOINT_HOLD;
-				}
-			} else if (tctl_mc < BC250_DPM_HOT_MC - BC250_JOINT_COOL_DELTA_MC &&
-				   s->thermal_cap >= top && s->power_cap_level >= top) {
-				s->cpu_free_ms = 0u;
-				s->cpu_cool_ms = add_ms(s->cpu_cool_ms, dt);
-				if (s->cpu_cool_ms >= BC250_DPM_SS_CPU_COOL_MS) {
-					s->cpu_cool_ms = 0u;
-					s->cpu_cap_mhz = step_cpu_up(s->cpu_cap_mhz, in->cpu_base_mhz, BC250_JOINT_STEP_MHZ);
-					s->joint_reason = s->cpu_cap_mhz ? BC250_JOINT_RAISING : BC250_JOINT_FREE;
-				} else {
-					s->joint_reason = BC250_JOINT_HOLD;
-				}
-			} else {
-				s->cpu_free_ms = 0u;
-				s->cpu_cool_ms = 0u;
-				s->joint_reason = BC250_JOINT_HOLD;
-			}
-		} else {
-			s->cpu_engage_ms = sub_ms(s->cpu_engage_ms, dt);
-			s->cpu_step_ms = 0u;
-			s->cpu_cool_ms = 0u;
-			s->cpu_free_ms = 0u;
-			s->joint_reason = BC250_JOINT_FREE;
-		}
+		ss_cpu_allocate(s, in, k);
 	}
+}
 
-	s->throttle = throttle;
+void bc250_dpm_ss_step(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *in,
+		       struct bc250_dpm_ss_output *out)
+{
+	struct ss_tick tick;
+	struct ss_tick *k = &tick;
+
+	memset(k, 0, sizeof(*k));
+	ss_derive(s, in, k);
+	ss_compute_set(s, in, k);
+	ss_measure(s, in, k);
+	ss_busy_ema(s, in, k);
+	ss_work_gate(s, in, k);
+	ss_power_margin(s, in, k);
+	ss_attribution(s, in, k);
+	ss_thermal(s, in, k);
+	ss_power_cap(s, in, k);
+	ss_layer3a(s, in, k);
+	ss_throttle_reason(s, k);
+	ss_cpu_cap(s, in, k);
+
+	s->throttle = k->throttle;
 	if (out) {
-		out->target_gpu_level = target;
+		out->target_gpu_level = k->target;
 		out->target_cpu_cap_mhz = s->cpu_cap_mhz;
-		out->throttle = throttle;
+		out->throttle = k->throttle;
 		out->joint_reason = s->joint_reason;
-		out->alpha_gpu_q10 = alpha_q10;
-		out->teff_gpu_mc = teff_gpu;
-		out->dtctl_fast_mc_s = dtctl_fast;
-		out->dtctl_slow_mc_s = dtctl_slow;
-		out->manifold_cap_level = manifold_cap;
+		out->alpha_gpu_q10 = k->alpha_q10;
+		out->teff_gpu_mc = k->teff_gpu;
+		out->dtctl_fast_mc_s = k->dtctl_fast;
+		out->dtctl_slow_mc_s = k->dtctl_slow;
+		out->manifold_cap_level = k->manifold_cap;
 	}
 }

@@ -7,7 +7,8 @@ param(
     [string]$Out = 'P:\BC-250\scratch\build\dpm-ss',
     [string]$Kits = 'P:\BC-250\toolchain\nuget',
     [string]$KitVersion = '10.0.26100.0',
-    [string]$ClangToolchain = ''
+    [string]$ClangToolchain = '',
+    [int]$TimeoutSeconds = 300
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,7 +75,10 @@ Invoke-Tool (Join-Path $bin 'link.exe') (@('/nologo', '/DEBUG', '/MACHINE:X64', 
     "/OUT:$Out\dpm_ss_test.exe", "/PDB:$Out\dpm_ss_test.pdb") + (Get-ChildItem "$objUser\*.obj").FullName)
 
 Write-Host 'run'
-& "$Out\dpm_ss_test.exe"
-$code = $LASTEXITCODE
-Write-Host "dpm_ss_test.exe exit code $code"
-exit $code
+# The bounded native step of driver\kmd\test\host_native.ps1: one summary line, FAIL lines that match its failure
+# count, and an exit code that matches both. A run that stops before the summary is never a result (BD-237).
+. (Join-Path $repo 'driver\kmd\test\host_native.ps1')
+$run = Invoke-HostTest "$Out\dpm_ss_test.exe" "$Out\dpm_ss_test.log" `
+    '^dpm-ss policy: (?<checks>\d+) checks, (?<failures>\d+) failures$' $TimeoutSeconds
+if ($run.Failures -ne 0) { throw "dpm_ss_test.exe: $($run.Failures) failures" }
+exit 0

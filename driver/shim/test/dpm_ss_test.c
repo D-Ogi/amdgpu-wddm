@@ -590,8 +590,120 @@ static void test_audit_regressions(void)
 	CHECK(s.thermal_cap == BC250_DPM_TOP_LEVEL - 1u);
 }
 
+/*
+ * The order of the rules inside one step.
+ *
+ * The chain's later rules read what the earlier ones wrote, so a pair that changes places can leave the
+ * clock of the tick where it was and still change the CPU cap, the reason or a reported slope. The cases
+ * below take the shortest input that tells one such pair apart, and their expected values from the layer
+ * that pair belongs to (driver/shim/include/bc250_dpm_ss.h). Three pairs of rules are covered: the socket
+ * power ceiling before the CPU allocator, the dual-hot arm before the GPU-bound arm, and the attribution
+ * after the demand layer. A fourth case holds an order inside one rule, ss_measure: the two slope windows
+ * before this tick's reading. Each was proved by an exchange of the two in a copy of bc250_dpm_ss.c and a
+ * run of the whole suite against it: its own case fails and the other cases pass. The reason cases are two,
+ * one for each side of the pair, and the exchange is caught by the second of them.
+ */
+static void test_rule_order(void)
+{
+	struct bc250_dpm_ss s;
+	struct bc250_dpm_ss_input in;
+	struct bc250_dpm_ss_output out;
+	unsigned int i;
+
+	/* The socket power ceiling of Layer 1 runs before the CPU allocator of Layer 3. The ceiling marks the
+	 * tick as over the socket power, and the allocator's second arm then steps the CPU down on that mark
+	 * exactly as it does at 87 C, whatever the die reads. One tick 50 W over a 100 W user cap on a 65 C
+	 * die therefore takes the first 200 MHz step off the CPU at once. With the allocator first the mark is
+	 * still clear, the tick falls through to the free arm, and the CPU keeps its whole boost while the
+	 * socket stays over its cap. The transient rate shed hands the allocator the same kind of mark from
+	 * Layer 2 and reaches it over the same seam. */
+	bc250_dpm_ss_init(&s, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_ss_set_level(&s, BC250_DPM_TOP_LEVEL);
+	s.tune.power_cap_w = 100u;
+	in = base_input();
+	in.p_socket_mw = 150000u;
+	bc250_dpm_ss_step(&s, &in, &out);
+	CHECK(in.tctl_mc < BC250_DPM_HOT_MC);		/* the die alone would cap nothing */
+	CHECK(out.joint_reason == BC250_JOINT_CAPPING);
+	CHECK(out.target_cpu_cap_mhz == in.cpu_base_mhz - BC250_JOINT_STEP_MHZ);
+
+	/* Inside the allocator the dual-hot arm stands before the GPU-bound arm. Dual hot gives up the CPU
+	 * boost band above 3200 MHz at once when both engines are busy and the die is at 84 C, where the
+	 * GPU-bound arm would instead start its 1000 ms engage timer and cap nothing in this tick. The shares
+	 * below make both arms true at the same time (the GPU share over the bound threshold and 100 permille
+	 * above the CPU's, the CPU share over 750, the die at 85 C), so the order alone decides the answer:
+	 * one 200 MHz step off the 3500 MHz base, and the reason is a cap and not a wait. */
+	bc250_dpm_ss_init(&s, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_ss_set_level(&s, BC250_DPM_TOP_LEVEL);
+	s.gpu_busy_fast = 900u;
+	s.gpu_busy_slow = 900u;
+	s.cpu_busy_slow = 780u;
+	in = base_input();
+	in.busy_permille = 900u;
+	in.cpu_c0_permille = 800u;
+	in.tctl_mc = 85000;
+	in.tgfx_mc = 85000;
+	bc250_dpm_ss_step(&s, &in, &out);
+	CHECK(s.gpu_busy_slow >= 750u && s.cpu_busy_slow >= 750u && in.tctl_mc >= 84000);
+	CHECK(s.gpu_busy_slow >= BC250_JOINT_BOUND_PERMILLE &&
+	      s.gpu_busy_slow - s.cpu_busy_slow >= 100u);
+	CHECK(out.joint_reason == BC250_JOINT_CAPPING);
+	CHECK(out.target_cpu_cap_mhz == in.cpu_base_mhz - BC250_JOINT_STEP_MHZ);
+
+	/* The throttle attribution runs after the demand layer, so it sees the target the layer chose.
+	 * Held at the lab floor by SetStablePowerState the reason is STABLE and not a ceiling. */
+	bc250_dpm_ss_init(&s, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_ss_set_level(&s, BC250_DPM_TOP_LEVEL);
+	s.stable = 1;
+	in = base_input();
+	in.busy_permille = 1000u;
+	bc250_dpm_ss_step(&s, &in, &out);
+	CHECK(out.throttle == BC250_DPM_THROTTLE_STABLE);
+	CHECK(out.target_gpu_level == BC250_DPM_FLOOR_LEVEL);
+
+	/* A ceiling that strictly holds the demand down names itself, and thermal wins a tie. */
+	bc250_dpm_ss_init(&s, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_ss_set_level(&s, BC250_DPM_FLOOR_LEVEL);
+	s.thermal_cap = BC250_DPM_FLOOR_LEVEL;
+	s.power_cap_level = BC250_DPM_FLOOR_LEVEL;
+	s.gpu_busy_fast = 1000u;
+	s.gpu_busy_slow = 1000u;
+	in = base_input();
+	in.busy_permille = 1000u;
+	in.tctl_mc = 70000;
+	in.tgfx_mc = 70000;
+	bc250_dpm_ss_step(&s, &in, &out);
+	CHECK(out.throttle == BC250_DPM_THROTTLE_THERMAL_ZONE);
+
+	/* Layer 2 fits its two slopes over a consistent full window, measured before this tick's reading joins
+	 * it (the last statement of ss_measure in bc250_dpm_ss.c), so the slope a tick reports belongs to the
+	 * ticks before it. A fresh state therefore reports no slope at all, and after forty flat ticks have filled
+	 * the 1 s window the tick that jumps 2 C still reports the flat window's zero; the tick after it
+	 * reports the rise. With the ring written first the jump would be inside the window of its own tick. */
+	bc250_dpm_ss_init(&s, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_ss_set_level(&s, BC250_DPM_FLOOR_LEVEL);
+	in = base_input();
+	bc250_dpm_ss_step(&s, &in, &out);
+	CHECK(out.dtctl_fast_mc_s == 0);
+	CHECK(out.dtctl_slow_mc_s == 0);
+	bc250_dpm_ss_init(&s, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_ss_set_level(&s, BC250_DPM_FLOOR_LEVEL);
+	in = base_input();
+	in.tctl_mc = 70000;
+	in.tgfx_mc = 70000;
+	for (i = 0; i < BC250_DPM_RATE_TICKS; i++)
+		bc250_dpm_ss_step(&s, &in, &out);
+	CHECK(out.dtctl_fast_mc_s == 0);
+	in.tctl_mc = 72000;
+	in.tgfx_mc = 72000;
+	bc250_dpm_ss_step(&s, &in, &out);
+	CHECK(out.dtctl_fast_mc_s == 0);
+	bc250_dpm_ss_step(&s, &in, &out);
+	CHECK(out.dtctl_fast_mc_s > 0);
+}
 int main(void)
 {
+	test_rule_order();
 	test_layer1_safety();
 	test_layer2_attribution_and_manifold();
 	test_burst_sweep_54_cases();
