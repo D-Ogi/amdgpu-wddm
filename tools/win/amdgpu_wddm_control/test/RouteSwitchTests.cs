@@ -40,7 +40,8 @@ static partial class UnitTests
             "two copies, the router's first");
         var guard = File.ReadAllText(Path.Combine(root, @"driver\kmd\guard.c"));
         var read = Regex.Match(guard, @"void GuardReadDesktopKillSwitch\(.*?\n\}", RegexOptions.Singleline).Value;
-        Check(read.Contains("IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE") && read.Contains("L\"" + name + "\""),
+        var reader = Regex.Match(guard, @"static NTSTATUS ParameterDword\(.*?\n\}", RegexOptions.Singleline).Value;
+        Check(reader.Contains("IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE") && read.Contains("ParameterDword(DriverObject, L\"" + name + "\""),
             "the KMD reads its copy from its own Parameters key, read only, through IoOpenDriverRegistryKey");
         Check(!Regex.IsMatch(guard, @"\\\\Registry\\\\Machine\\\\SOFTWARE", RegexOptions.IgnoreCase), "the KMD opens no absolute path to the SOFTWARE hive");
         var router = File.ReadAllText(Path.Combine(root, @"driver\umd\router\router.cpp"));

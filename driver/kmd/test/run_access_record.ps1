@@ -74,7 +74,7 @@ function GuardFunction([string]$Signature) {
     if($end -le $from){throw "No end of $Signature"}
     return $guard.Substring($from,$end+3-$from)
 }
-$reader=GuardFunction 'static NTSTATUS ParameterDword('
+$reader=(GuardFunction 'static NTSTATUS ReadDword(')+(GuardFunction 'static NTSTATUS ParameterOrDefaultDword(')
 $selector=GuardFunction 'void GuardLabReadAccessRecord('
 function Edit([string]$Text,[string]$Old,[string]$New) {
     if($Text.Split(@($Old),[StringSplitOptions]::None).Count -ne 2){throw "The mutation '$Mutation' does not find its line one time"}

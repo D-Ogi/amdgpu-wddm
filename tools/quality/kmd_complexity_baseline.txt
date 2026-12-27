@@ -99,7 +99,6 @@
 59	cognitive-complexity	driver/kmd/gpumem.c	bc250_shim_mem_alloc
 27	cognitive-complexity	driver/kmd/gpumem.c	bc250_shim_mem_free
 53	cognitive-complexity	driver/kmd/guard.c	KeepPrune
-33	cognitive-complexity	driver/kmd/guard.c	KeepRing
 39	cognitive-complexity	driver/kmd/hdmi_link.c	HdmiLinkStartAudio
 38	cognitive-complexity	driver/kmd/hdr10_policy.h	Bc250SinkTargetSupports10BitEx
 42	cognitive-complexity	driver/kmd/hip_journal.c	HipJournalEscape
