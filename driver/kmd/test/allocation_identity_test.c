@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../log_rate.h"
 #include "../object_index.h"
 typedef void* HANDLE;
 typedef unsigned int ULONG,UINT;
