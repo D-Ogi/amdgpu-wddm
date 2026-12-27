@@ -19,11 +19,11 @@ then moved into the board. The first boot configures itself from an answer file.
 ```powershell
 pwsh tools\wininstall\make_payload.ps1 -SecretsDir $env:BC250_ROOT\secrets -OpenSshZip <OpenSSH-Win64.zip>
 
-# elevated; first without -Execute, read the plan, then with it
-pwsh tools\wininstall\install_to_disk.ps1 -DiskNumber 7 -ExpectedDiskName 'WD Blue SN570*' -DataLetter H `
+# Use an elevated shell. Verify the target values and review the dry run before adding -Execute.
+pwsh tools\wininstall\install_to_disk.ps1 -DiskNumber <disk-number> -ExpectedDiskName '<exact disk name>' -DataLetter <letter> `
     -ImageFile <install.wim|install.esd> -PayloadDir $env:BC250_ROOT\secrets\win\payload `
     -WorkDir $env:BC250_ROOT\scratch\win-install -DriverDir <extra drivers> `
-    -WipeDisk -ExpectedDiskSizeGB 1863 -WindowsSizeGB 500 [-Execute]
+    -WipeDisk -ExpectedDiskSizeGB <disk-size-in-GiB> -WindowsSizeGB <partition-size-in-GiB>
 ```
 
 `BC250_ROOT` is the workspace root, by default the parent directory of this repository.

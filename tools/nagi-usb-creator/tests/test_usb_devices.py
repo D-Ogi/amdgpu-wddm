@@ -48,7 +48,7 @@ class TestLinuxLsblkDiscovery(unittest.TestCase):
                     "rm": False,
                     "ro": False,
                     "type": "disk",
-                    "model": "WD Blue",
+                    "model": "Example SATA disk",
                 },
                 # Fixed USB enclosure (rm=False) -> refused
                 {
