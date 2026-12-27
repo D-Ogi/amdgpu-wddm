@@ -69,15 +69,16 @@ def outside(text,separator):
 def declared_fields(text,first,last,where):
  """The names that one structure declares, read out of the tree or out of a model with the same rule.
 
- The comments go first, because a name in a comment declares nothing, and so do the branch lines of the
- preprocessor. What is left is cut at each ';' and then at each ',', and each declarator is a pointer to a
- function, an array, a bit field or a plain name, with a type in front of the first one and stars in front of
- the rest. Every other form raises FieldForm: a declaration that this reader was never taught stops the
- generator instead of passing unseen."""
+ The comments go first, because a name in a comment declares nothing: one scan from the left with the line
+ comment ahead of the block comment, so a '/*' inside a '//' comment opens nothing, which is the rule of C. The
+ branch lines of the preprocessor go next, because they declare nothing either. What is left is cut at each ';'
+ and then at each ',', and each declarator is a pointer to a function, an array, a bit field or a plain name,
+ with a type in front of the first one and stars in front of the rest. Every other form raises FieldForm, so a
+ declaration in a form that this reader was never taught stops the generator instead of yielding a name of its
+ own invention."""
  body=between(text,first,last,where)
  body=body[body.index('{')+1:body.rindex('}')]
- body=re.sub(r'/\*.*?\*/','',body,flags=re.S)
- body=re.sub(r'//[^\n]*','',body)
+ body=re.sub(r'//[^\n]*|/\*.*?\*/','',body,flags=re.S)
  kept=[]
  for line in body.split('\n'):
   if BRANCH.match(line):continue
@@ -110,7 +111,8 @@ def field_difference(model,first,last,production,where):
 
 # Negative controls of the rule above: one added field each, in the forms that a harness model can take. The
 # rule must refuse every one of them, or the comment beside the model is not true. The first control is the
-# field that this suite once modelled and the driver never had.
+# field that this suite once modelled and the driver never had. Each one goes in right behind the opening brace,
+# so a control whose form needs text in front of the field carries that text itself: the last one does.
 FIELD_CONTROLS=[
  ('a field the driver does not declare','unsigned VmidMembers;'),
  ('a name that only a comment of the driver holds','unsigned GfxSubmitIbs;'),
@@ -119,6 +121,8 @@ FIELD_CONTROLS=[
  ('an array','ULONG NoSuchArray[4];'),
  ('a nested structure','struct {ULONG NoSuchInner;} NoSuchNest;'),
  ('a line of the preprocessor','\n#define NO_SUCH_MACRO 1\n'),
+ ('a field behind a line comment that opens a block comment',
+  '\n// open /*\nunsigned NoSuchHidden;\n/* close */\n'),
 ]
 
 
@@ -133,7 +137,8 @@ def same_fields(model,first,last,production,where):
  for title,added in FIELD_CONTROLS:
   grown=model[:opening+1]+added+model[opening+1:]
   if field_difference(grown,first,last,production,where) is None:
-   raise SystemExit('the field rule accepts %s ("%s"): it no longer holds the model to the tree'%(title,added.strip()))
+   raise SystemExit('the field rule accepts %s ("%s"): it no longer holds the model to the tree'
+                    %(title,' '.join(added.split())))
 
 
 root=Path(sys.argv[1]);out=Path(sys.argv[2]);here=Path(__file__).resolve().parent
