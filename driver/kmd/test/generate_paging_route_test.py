@@ -131,7 +131,10 @@ cases=['case_kmd_routes()','case_kmd_flush()','case_kmd_updates()','case_cpu_upd
        'case_retained_graph_capture(2)','case_retained_graph_capture(3)','case_context_capture_admission()',
        'case_monotone_alias_direction()','case_unequal_virtual_alias(0,1)','case_unequal_virtual_alias(1,1)',
        'case_unequal_virtual_alias(0,2)','case_unequal_virtual_alias(1,2)','case_unequal_virtual_alias(2,2)',
-       'case_unequal_virtual_alias(3,2)','case_unequal_virtual_alias(4,2)']
+       'case_unequal_virtual_alias(3,2)','case_unequal_virtual_alias(4,2)',
+       'case_fill_page_rows()','case_native_rows()','case_update_rows()',
+       'case_copy_range_rows()','case_flush_rows()','case_physical_rows()',
+       'case_virtual_graph_rows()']
 # Each case runs under a fault handler. A pool overrun faults on the guard page behind the block, and
 # the run must name the case and keep its own verdict instead of ending with a bare exception code.
 def guarded(call):

@@ -3076,3 +3076,567 @@ static void case_native_paging_real_mapping(void)
  check(!cpu_map_live && !shadow_pool_live && !flush_lock_depth && !flush_region_depth,
        "native real mapping test drains resources");
 }
+
+/* ------------------------------------------------------------------------------------------------
+ * Refusal rows
+ *
+ * A refusal chain is a list of clauses joined with "or". A row of the tables below breaks exactly one
+ * clause and keeps every other input of the accepted request. A chain that loses the named clause
+ * therefore accepts the row, and the row fails. Each table ends with the accepted request itself, so a
+ * row that refuses for the wrong reason cannot hide inside the table.
+ *
+ * The engine state of a row is the same for every builder: a ready engine, a ring, a staging page inside
+ * VRAM and a GART window. The MC base, the physical base of VRAM and the staging offset all differ from
+ * each other, so an exchanged sign or an exchanged order of the two bases gives another address.
+ * ---------------------------------------------------------------------------------------------- */
+#define ROUTE_MC_BASE 0x100000000ull
+#define ROUTE_PHYSICAL_BASE 0x240000000ull
+#define ROUTE_VRAM_BYTES 0x4000000ull
+#define ROUTE_STAGING_OFFSET 0x800000ull
+static u64 route_row_fence[16];
+static const struct amdgpu_vmhub_funcs route_row_hub_funcs={NULL,test_invalidate_req};
+
+static const char* RouteRowName(const char* what,const char* row)
+{
+ static char text[200];
+ if(sprintf_s(text,sizeof(text),"%s refuses %s",what,row)<=0)return "a row name that is too long";
+ return text;
+}
+
+static void RouteReady(BC250_DEVICE* Device,BC250_GFX* Gfx,struct amdgpu_ring* Ring)
+{
+ memset(Device,0,sizeof(*Device));memset(Gfx,0,sizeof(*Gfx));memset(Ring,0,sizeof(*Ring));
+ Device->Profile=&g_Bc250DeviceProfiles[0];Device->VidMm=&g_VidMm;Device->Gfx=Gfx;
+ Device->VramMcBase=ROUTE_MC_BASE;Device->VramPhysical.QuadPart=(long long)ROUTE_PHYSICAL_BASE;
+ Device->VramLength=ROUTE_VRAM_BYTES;
+ Gfx->PagingReady=1;Gfx->PagingWindowReady=1;Gfx->PagingDevicePtr=&g_adev;Gfx->PagingRing=Ring;
+ Gfx->PagingCopyStaging.mc=ROUTE_MC_BASE+ROUTE_STAGING_OFFSET;Gfx->PagingCopyStaging.size=4096;
+ Ring->funcs=bc250_sdma_ring_funcs();Ring->max_dw=1024;
+ g_adev.sdma.fence_mem.cpu=route_row_fence;g_adev.sdma.fence_mem.mc=0x500000000ull;
+ g_adev.vmhub[AMDGPU_GFXHUB(0)].vmhub_funcs=&route_row_hub_funcs;
+ g_adev.vmhub[AMDGPU_GFXHUB(0)].vm_inv_eng0_req=TEST_REQ_ID;
+ g_adev.vmhub[AMDGPU_GFXHUB(0)].vm_inv_eng0_ack=TEST_ACK_ID;
+ translated=ROUTE_PHYSICAL_BASE+0x200;isSystem=0;translationOk=1;fragmented=0;
+ translation_by_offset=0;use_retained_walk=0;virtual_graph_map=0;
+ check(PagingWindowInit(0x300000000ull,512ull<<20,0x400000000ull,1ull<<20,&Gfx->PagingWindow),
+       "refusal row GART window configured");
+}
+
+/* Break one piece of the engine state a row. Every builder reads all four pieces. */
+static const char* const route_engine_rows[]={
+ "a device without graphics state","an engine that is not ready",
+ "a ring that is not there","a device pointer that is not there"};
+static void RouteEngineRow(BC250_DEVICE* Device,BC250_GFX* Gfx,unsigned Row)
+{
+ switch(Row) {
+  case 0:Device->Gfx=NULL;break;
+  case 1:Gfx->PagingReady=0;break;
+  case 2:Gfx->PagingRing=NULL;break;
+  default:Gfx->PagingDevicePtr=NULL;break;
+ }
+}
+
+static void case_fill_page_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ u32 buf[256];ULONG written;ULONGLONG physical;BOOLEAN system;NTSTATUS status;unsigned row;
+ static const char* const rows[]={
+  "a zero root","a DMA buffer that is not there","a zero byte count",
+  "a slice that leaves its own page","a byte count that is not dword aligned",
+  "a virtual address that is not dword aligned","a command offset that is not dword aligned",
+  "a virtual address that overflows its own byte count",
+  "a command offset behind the paging buffer"};
+ for(row=0;row<RTL_NUMBER_OF(rows);row++) {
+  ULONGLONG root=4096,va=0;ULONG bytes=64,offset=0;PVOID buffer=buf;
+  RouteReady(&d,&gfx,&ring);
+  switch(row) {
+   case 0:root=0;break;
+   case 1:buffer=NULL;break;
+   case 2:bytes=0;break;
+   case 3:va=4036;break;
+   case 4:bytes=65;break;
+   case 5:va=2;break;
+   case 6:offset=2;break;
+   case 7:va=MAXULONGLONG-63;break;
+   default:offset=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+  }
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildFillPage(&d,root,va,bytes,0x12345678,buffer,offset,1u<<20,
+                                &written,&physical,&system);
+  check(status==STATUS_INVALID_PARAMETER && !written && !physical && !system &&
+        all_pattern(buf,256,0xCCCCCCCCu),RouteRowName("fill page",rows[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(route_engine_rows);row++) {
+  RouteReady(&d,&gfx,&ring);RouteEngineRow(&d,&gfx,row);memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildFillPage(&d,4096,0,64,0x12345678,buf,0,1u<<20,&written,&physical,&system);
+  check(status==STATUS_INVALID_PARAMETER && !written && !physical && !system &&
+        all_pattern(buf,256,0xCCCCCCCCu),RouteRowName("fill page",route_engine_rows[row]));
+ }
+ /* The accepted request and the boundaries of the same chain. The reported page is the MC address of the
+  * slice moved from the MC base of VRAM to its physical base, and not the other way round. */
+ RouteReady(&d,&gfx,&ring);
+ check(GfxPagingBuildFillPage(&d,4096,0,64,0x12345678,buf,0,1u<<20,&written,&physical,&system)==
+       STATUS_SUCCESS && written && !system && physical==ROUTE_PHYSICAL_BASE+0x200,
+       "fill page accepts the request and reports the physical page of a local slice");
+ check(GfxPagingBuildFillPage(&d,4096,4032,64,0,buf,0,1u<<20,&written,&physical,&system)==
+       STATUS_SUCCESS && written,"fill page accepts a slice that ends at the last byte of its page");
+ check(GfxPagingBuildFillPage(&d,4096,0,64,0,buf,BC250_GFX_PAGING_BUFFER_BYTES,1u<<20,
+       &written,&physical,&system)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written,
+       "fill page takes a command offset at the end of the paging buffer and then has no room");
+ isSystem=1;translated=0x55555000ull;
+
+ check(GfxPagingBuildFillPage(&d,4096,0,64,0,buf,0,1u<<20,&written,&physical,&system)==STATUS_SUCCESS &&
+       system && physical==0x55555000ull,
+       "fill page reports a system page without the physical base of VRAM");
+ isSystem=0;
+ check(!flush_lock_depth && !flush_region_depth,"fill page rows balance the lifetime lock");
+}
+
+static void case_native_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ __declspec(align(8)) u32 dma[1024];PAGING_NATIVE_RESULT built;NTSTATUS status;unsigned row,offset;
+ static const char* const rows[]={
+  "a device that is not there","a DMA buffer that is not there","a zero DMA address",
+  "a DMA address that is not dword aligned","a command offset that is not dword aligned",
+  "a DMA address that overflows its own command offset","a token the operation cannot produce"};
+ for(row=0;row<RTL_NUMBER_OF(rows);row++) {
+  BC250_DEVICE* device;ULONGLONG base=0x400000;ULONG command=0,token=0;PVOID buffer=dma;
+  RouteReady(&d,&gfx,&ring);device=&d;
+  switch(row) {
+   case 0:device=NULL;break;
+   case 1:buffer=NULL;break;
+   case 2:base=0;break;
+   case 3:base=0x400002;break;
+   case 4:command=2;break;
+   case 5:base=MAXULONGLONG-3;command=4;break;
+   default:token=2;break;
+  }
+  memset(dma,0xCD,sizeof(dma));
+  status=GfxPagingBuildNative(device,TRUE,0,0x20000,4096,1,buffer,base,command,4096,token,&built);
+  check(status==STATUS_INVALID_PARAMETER && !built.Bytes && !built.Moved &&
+        built.NextToken==token && all_pattern(dma,1024,0xCDCDCDCDu),
+        RouteRowName("the native builder",rows[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(route_engine_rows);row++) {
+  RouteReady(&d,&gfx,&ring);RouteEngineRow(&d,&gfx,row);memset(dma,0xCD,sizeof(dma));
+  status=GfxPagingBuildNative(&d,TRUE,0,0x20000,4096,1,dma,0x400000,0,4096,0,&built);
+  check(status==STATUS_INVALID_PARAMETER && !built.Bytes && !built.Moved &&
+        all_pattern(dma,1024,0xCDCDCDCDu),RouteRowName("the native builder",route_engine_rows[row]));
+ }
+ /* The span of a native record is at least 192 bytes, and it ends on a 32-byte boundary of the DMA
+  * address, so the ring expansion of the root, the TLB flush and the indirect buffer always fits. */
+ RouteReady(&d,&gfx,&ring);
+ for(offset=0;offset<64;offset+=4) {
+  status=GfxPagingBuildNative(&d,TRUE,0,0x20000,4096,1,dma,0x400000,offset,4096,0,&built);
+  check(status==STATUS_SUCCESS && built.Bytes>=192 && built.Bytes<224 &&
+        !((0x400000+offset+built.Bytes)&31u),
+        "the native span is at least 192 bytes and ends on a 32-byte boundary of the DMA address");
+ }
+ check(!flush_lock_depth && !flush_region_depth,"native rows balance the lifetime lock");
+}
+
+static void case_update_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE update={0};DXGK_PTE ptes[513];
+ u32 buf[1056];ULONG written,next;BC250_WDDM_PAGING_UNSUPPORTED unsupported;NTSTATUS status;
+ unsigned row,i;
+ static const char* const rows[]={
+  "an update that is not there","a zero entry count","an entry count above one page of entries",
+  "a start entry at the end of the update","a DMA buffer that is not there",
+  "a command offset that is not dword aligned","a command offset behind the paging buffer"};
+ static const char* const engine[]={
+  "a device without graphics state","an engine that is not ready",
+  "a device pointer that is not there"};
+ for(i=0;i<513;i++){ptes[i].Flags=BC250_DXGK_PTE_VALID|(1ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
+                    ptes[i].PageAddress=100+i;}
+ for(row=0;row<RTL_NUMBER_OF(rows);row++) {
+  const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* argument=&update;
+  ULONG command=0,start=0;PVOID buffer=buf;
+  RouteReady(&d,&gfx,&ring);
+  memset(&g_VidMm,0,sizeof(g_VidMm));g_VidMm.SegmentMapping=(unsigned char*)cpu_storage;
+  g_VidMm.Ready=1;g_VidMm.Write=1;
+  (void)PagingPtShadowInit(&g_VidMm.Shadow,route_shadow_slots,4);
+  route_storage_at(&g_VidMm,ROUTE_PHYSICAL_BASE,ROUTE_VRAM_BYTES);
+  g_VidMm.Pte.units=BC250_PTE_ADDR_PAGES;g_VidMm.Pte.aperture=BC250_PTE_VM;
+  g_VidMm.Pte.system_segment=0;g_VidMm.Pte.vram_segment=1;
+  g_VidMm.Pte.vram_base=g_VidMm.SegmentPhysical;g_VidMm.Pte.vram_size=g_VidMm.SegmentLength;
+  update.UpdateMode=DXGK_PAGETABLEUPDATE_GPU_PHYSICAL;update.NumPageTableEntries=512;
+  update.PageTableAddress.GpuPhysical.SegmentId=1;
+  update.PageTableAddress.GpuPhysical.SegmentOffset=4096;update.pPageTableEntries=ptes;
+  switch(row) {
+   case 0:argument=NULL;break;
+   case 1:update.NumPageTableEntries=0;break;
+   case 2:update.NumPageTableEntries=513;break;
+   case 3:start=512;break;
+   case 4:buffer=NULL;break;
+   case 5:command=2;break;
+   default:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+  }
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildUpdate(&d,argument,buffer,command,1u<<20,start,&written,&next,&unsupported);
+  check(status==STATUS_INVALID_PARAMETER && !written && next==start &&
+        unsupported==BC250PagingSupported && all_pattern(buf,1056,0xCCCCCCCCu),
+        RouteRowName("the update builder",rows[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(engine);row++) {
+  RouteReady(&d,&gfx,&ring);
+  if(row==0)d.Gfx=NULL;else if(row==1)gfx.PagingReady=0;else gfx.PagingDevicePtr=NULL;
+  update.NumPageTableEntries=512;memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildUpdate(&d,&update,buf,0,1u<<20,0,&written,&next,&unsupported);
+  check(status==STATUS_DEVICE_NOT_READY && !written && !next &&
+        unsupported==BC250PagingNotReady && all_pattern(buf,1056,0xCCCCCCCCu),
+        RouteRowName("the update builder",engine[row]));
+ }
+ check(!flush_lock_depth && !flush_region_depth,"update rows balance the lifetime lock");
+}
+
+static void case_copy_range_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ DXGK_BUILDPAGINGBUFFER_COPY_RANGE range;BC250_WDDM_PAGING_UNSUPPORTED unsupported;
+ u32 buf[64];ULONG written;ULONGLONG source,destination;NTSTATUS status;unsigned row;
+ static const char* const rows[]={
+  "a range that is not there","a DMA buffer that is not there","a zero root","a zero entry count",
+  "a source index at the end of one page of entries","a target index at the end of one page of entries",
+  "a source index and count that leave the page of entries",
+  "a target index and count that leave the page of entries",
+  "a source table that is not 64 KiB aligned","a target table that is not 64 KiB aligned",
+  "a source table above the 48-bit address limit","a target table above the 48-bit address limit",
+  "a command offset that is not dword aligned","a command offset behind the paging buffer"};
+ static const char* const engine[]={
+  "a device without graphics state","an engine that is not ready","a ring that is not there",
+  "a device pointer that is not there","a staging page below one page"};
+ for(row=0;row<RTL_NUMBER_OF(rows);row++) {
+  const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* argument=&range;
+  ULONG command=0;PVOID buffer=buf;
+  RouteReady(&d,&gfx,&ring);translated=ROUTE_PHYSICAL_BASE+0x4000;
+  memset(&range,0,sizeof(range));
+  range.NumPageTableEntries=512;range.SrcPageTableAddress=0x10000;range.DstPageTableAddress=0x20000;
+  switch(row) {
+   case 0:argument=NULL;break;
+   case 1:buffer=NULL;break;
+   case 2:break;
+   case 3:range.NumPageTableEntries=0;break;
+   case 4:range.SrcStartPteIndex=512;range.NumPageTableEntries=1;break;
+   case 5:range.DstStartPteIndex=512;range.NumPageTableEntries=1;break;
+   case 6:range.SrcStartPteIndex=1;break;
+   case 7:range.DstStartPteIndex=1;break;
+   case 8:range.SrcPageTableAddress=0x18000;break;
+   case 9:range.DstPageTableAddress=0x28000;break;
+   case 10:range.SrcPageTableAddress=1ull<<48;break;
+   case 11:range.DstPageTableAddress=1ull<<48;break;
+   case 12:command=2;break;
+   default:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+  }
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildCopyRange(&d,row==2?0:0x240001000ull,argument,buffer,command,sizeof(buf),
+                                 &written,&source,&destination,&unsupported);
+  check(status==STATUS_INVALID_PARAMETER && !written && !source && !destination &&
+        unsupported==BC250PagingSupported && all_pattern(buf,64,0xCCCCCCCCu),
+        RouteRowName("the copy range builder",rows[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(engine);row++) {
+  RouteReady(&d,&gfx,&ring);translated=ROUTE_PHYSICAL_BASE+0x4000;
+  if(row<4)RouteEngineRow(&d,&gfx,row);else gfx.PagingCopyStaging.size=PAGE_SIZE-1;
+  memset(&range,0,sizeof(range));
+  range.NumPageTableEntries=512;range.SrcPageTableAddress=0x10000;range.DstPageTableAddress=0x20000;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildCopyRange(&d,0x240001000ull,&range,buf,0,sizeof(buf),&written,&source,
+                                 &destination,&unsupported);
+  check(status==STATUS_DEVICE_NOT_READY && !written && !source && !destination &&
+        unsupported==BC250PagingNotReady && all_pattern(buf,64,0xCCCCCCCCu),
+        RouteRowName("the copy range builder",engine[row]));
+ }
+ /* One side in system memory is enough to refuse: the page tables of this driver are local. */
+ for(row=0;row<2;row++) {
+  RouteReady(&d,&gfx,&ring);translated=ROUTE_PHYSICAL_BASE+0x4000;system_by_64k=1;
+  memset(&range,0,sizeof(range));range.NumPageTableEntries=512;
+  range.SrcPageTableAddress=row?0x20000:0x10000;range.DstPageTableAddress=row?0x10000:0x20000;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildCopyRange(&d,0x240001000ull,&range,buf,0,sizeof(buf),&written,&source,
+                                 &destination,&unsupported);
+  system_by_64k=0;
+  check(status==STATUS_INVALID_PARAMETER && !written && unsupported==BC250PagingSystemMemory &&
+        all_pattern(buf,64,0xCCCCCCCCu),
+        RouteRowName("the copy range builder",row?"a target table in system memory"
+                                                :"a source table in system memory"));
+ }
+ /* The accepted request and the boundaries of the same chain. */
+ RouteReady(&d,&gfx,&ring);translated=ROUTE_PHYSICAL_BASE+0x4000;
+ memset(&range,0,sizeof(range));
+ range.NumPageTableEntries=512;range.SrcPageTableAddress=0x10000;range.DstPageTableAddress=0x20000;
+ check(GfxPagingBuildCopyRange(&d,0x240001000ull,&range,buf,0,sizeof(buf),&written,&source,
+       &destination,&unsupported)==STATUS_SUCCESS && written &&
+       source==ROUTE_PHYSICAL_BASE+0x4000 && destination==source,
+       "the copy range builder accepts a whole page of entries and reports both table pages");
+ range.SrcPageTableAddress=0xffffffff0000ull;range.DstPageTableAddress=range.SrcPageTableAddress;
+ check(GfxPagingBuildCopyRange(&d,0x240001000ull,&range,buf,0,sizeof(buf),&written,&source,
+       &destination,&unsupported)==STATUS_SUCCESS && written,
+       "the copy range builder accepts the last aligned table page below the 48-bit limit");
+ range.SrcPageTableAddress=0x10000;range.DstPageTableAddress=0x20000;
+ check(GfxPagingBuildCopyRange(&d,0x240001000ull,&range,buf,BC250_GFX_PAGING_BUFFER_BYTES,1u<<20,
+       &written,&source,&destination,&unsupported)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written,
+       "the copy range builder takes a command offset at the end of the paging buffer and has no room");
+ check(!flush_lock_depth && !flush_region_depth,"copy range rows balance the lifetime lock");
+}
+
+static void case_flush_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ u32 buf[32];ULONG written;BC250_WDDM_PAGING_UNSUPPORTED unsupported;NTSTATUS status;unsigned row;
+ static const char* const rows[]={
+  "a DMA buffer that is not there","a command offset that is not dword aligned",
+  "a command offset behind the paging buffer"};
+ for(row=0;row<RTL_NUMBER_OF(rows);row++) {
+  ULONG command=0;PVOID buffer=buf;
+  RouteReady(&d,&gfx,&ring);
+  if(row==0)buffer=NULL;else if(row==1)command=2;else command=BC250_GFX_PAGING_BUFFER_BYTES+4;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildFlush(&d,0x7000ull,buffer,command,1u<<20,&written,&unsupported);
+  check(status==STATUS_INVALID_PARAMETER && !written && unsupported==BC250PagingSupported &&
+        all_pattern(buf,32,0xCCCCCCCCu),RouteRowName("the flush builder",rows[row]));
+ }
+ RouteReady(&d,&gfx,&ring);test_expected_vmid=1;memset(buf,0xCC,sizeof(buf));
+ check(GfxPagingBuildFlush(&d,0x7000ull,buf,BC250_GFX_PAGING_BUFFER_BYTES,1u<<20,&written,&unsupported)==
+       STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written && all_pattern(buf,32,0xCCCCCCCCu),
+       "the flush builder takes a command offset at the end of the paging buffer and has no room");
+ test_expected_vmid=0;
+ check(!flush_lock_depth && !flush_region_depth,"flush rows balance the lifetime lock");
+}
+
+static void case_physical_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ BC250_PAGING_ENDPOINT source,destination;BC250_PAGING_COPY_SLICE slice;
+ u32 buf[256];ULONG written;ULONGLONG next;NTSTATUS status;unsigned row;
+ static const char* const rows[]={
+  "a DMA buffer that is not there","a destination that is not there",
+  "a copy without a source","a zero byte count","a start byte behind the byte count",
+  "a destination shorter than the byte count","a source shorter than the byte count",
+  "a command offset that is not dword aligned","a command offset behind the paging buffer"};
+ for(row=0;row<RTL_NUMBER_OF(rows);row++) {
+  const BC250_PAGING_ENDPOINT* src=&source;const BC250_PAGING_ENDPOINT* dst=&destination;
+  ULONGLONG bytes=64,start=0;ULONG command=0;PVOID buffer=buf;
+  RouteReady(&d,&gfx,&ring);
+  memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+  source.Address=ROUTE_MC_BASE+0x1000;source.Length=4096;
+  destination.Address=ROUTE_MC_BASE+0x2000;destination.Length=4096;
+  switch(row) {
+   case 0:buffer=NULL;break;
+   case 1:dst=NULL;break;
+   case 2:src=NULL;break;
+   case 3:bytes=0;break;
+   case 4:start=68;break;
+   case 5:destination.Length=32;break;
+   case 6:source.Length=32;break;
+   case 7:command=2;break;
+   default:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+  }
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildPhysical(&d,src,dst,FALSE,bytes,0,buffer,command,1u<<20,start,&written,&next);
+  check(status==STATUS_INVALID_PARAMETER && !written && next==start &&
+        all_pattern(buf,256,0xCCCCCCCCu),RouteRowName("the physical builder",rows[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(route_engine_rows);row++) {
+  RouteReady(&d,&gfx,&ring);RouteEngineRow(&d,&gfx,row);
+  memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+  source.Address=ROUTE_MC_BASE+0x1000;source.Length=4096;
+  destination.Address=ROUTE_MC_BASE+0x2000;destination.Length=4096;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildPhysical(&d,&source,&destination,FALSE,64,0,buf,0,1u<<20,0,&written,&next);
+  check(status==STATUS_INVALID_PARAMETER && !written && !next && all_pattern(buf,256,0xCCCCCCCCu),
+        RouteRowName("the physical builder",route_engine_rows[row]));
+ }
+ /* A start byte at the byte count is a finished operation, not a refusal. */
+ RouteReady(&d,&gfx,&ring);
+ memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+ source.Address=ROUTE_MC_BASE+0x1000;source.Length=4096;
+ destination.Address=ROUTE_MC_BASE+0x2000;destination.Length=4096;
+ check(GfxPagingBuildPhysical(&d,&source,&destination,FALSE,64,0,buf,0,1u<<20,64,&written,&next)==
+       STATUS_SUCCESS && !written && next==64,
+       "the physical builder accepts a start byte at the end of the operation and writes nothing");
+ check(GfxPagingBuildPhysical(&d,&source,&destination,FALSE,64,0,buf,0,1u<<20,0,&written,&next)==
+       STATUS_SUCCESS && written && next==64,
+       "the physical builder accepts two local endpoints of one page");
+
+ /* The one-page copy builder. Its own page rule, its overlap rule and its staging rule. */
+ {
+  static const char* const page[]={
+   "a DMA buffer that is not there","a source that is not there","a destination that is not there",
+   "a zero byte count","progress that overflows the byte count",
+   "a command offset that is not dword aligned","a command offset behind the paging buffer",
+   "a source that leaves its own page","a destination that leaves its own page",
+   "a source shorter than progress and byte count","a destination shorter than progress and byte count"};
+  for(row=0;row<RTL_NUMBER_OF(page);row++) {
+   const BC250_PAGING_ENDPOINT* src=&source;const BC250_PAGING_ENDPOINT* dst=&destination;
+   ULONGLONG progress=0;ULONG bytes=64,command=0;PVOID buffer=buf;
+   RouteReady(&d,&gfx,&ring);
+   memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+   source.Address=ROUTE_MC_BASE+0x1000;source.Length=8192;
+   destination.Address=ROUTE_MC_BASE+0x3000;destination.Length=8192;
+   switch(row) {
+    case 0:buffer=NULL;break;
+    case 1:src=NULL;break;
+    case 2:dst=NULL;break;
+    case 3:bytes=0;break;
+    case 4:progress=MAXULONGLONG-32;break;
+    case 5:command=2;break;
+    case 6:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+    case 7:source.Address=ROUTE_MC_BASE+0x1000+4064;break;
+    case 8:destination.Address=ROUTE_MC_BASE+0x3000+4064;break;
+    case 9:source.Length=32;break;
+    default:destination.Length=32;break;
+   }
+   memset(buf,0xCC,sizeof(buf));
+   status=GfxPagingBuildCopyPageEx(&d,src,dst,progress,bytes,FALSE,buffer,command,1u<<20,&written,&slice);
+   check(status==STATUS_INVALID_PARAMETER && !written && !slice.Bytes &&
+         all_pattern(buf,256,0xCCCCCCCCu),RouteRowName("the one-page copy builder",page[row]));
+  }
+  for(row=0;row<RTL_NUMBER_OF(route_engine_rows);row++) {
+   RouteReady(&d,&gfx,&ring);RouteEngineRow(&d,&gfx,row);
+   memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+   source.Address=ROUTE_MC_BASE+0x1000;source.Length=8192;
+   destination.Address=ROUTE_MC_BASE+0x3000;destination.Length=8192;
+   memset(buf,0xCC,sizeof(buf));
+   status=GfxPagingBuildCopyPageEx(&d,&source,&destination,0,64,FALSE,buf,0,1u<<20,&written,&slice);
+   check(status==STATUS_INVALID_PARAMETER && !written && !slice.Bytes &&
+         all_pattern(buf,256,0xCCCCCCCCu),
+         RouteRowName("the one-page copy builder",route_engine_rows[row]));
+  }
+  /* Two local pages that overlap, with the higher address as the source. The builder must still copy
+   * through the staging page, so the published command count is the one of a staged copy. */
+  RouteReady(&d,&gfx,&ring);
+  memset(&source,0,sizeof(source));memset(&destination,0,sizeof(destination));
+  destination.Address=ROUTE_MC_BASE+0x5000;destination.Length=4096;
+  source.Address=ROUTE_MC_BASE+0x5020;source.Length=4096;
+  check(GfxPagingBuildCopyPageEx(&d,&source,&destination,0,64,FALSE,buf,0,1u<<20,&written,&slice)==
+        STATUS_SUCCESS && written>7 && slice.Bytes==64 &&
+        slice.SourcePhysical==ROUTE_PHYSICAL_BASE+0x5020 &&
+        slice.DestinationPhysical==ROUTE_PHYSICAL_BASE+0x5000,
+        "a local overlap whose source lies above its destination still copies through staging");
+  source.Address=ROUTE_MC_BASE+0x5000;destination.Address=ROUTE_MC_BASE+0x5020;
+  check(GfxPagingBuildCopyPageEx(&d,&source,&destination,0,64,FALSE,buf,0,1u<<20,&written,&slice)==
+        STATUS_SUCCESS && written>7,
+        "a local overlap whose destination lies above its source copies through staging as well");
+  source.Address=ROUTE_MC_BASE+0x5000;destination.Address=ROUTE_MC_BASE+0x6000;
+  check(GfxPagingBuildCopyPageEx(&d,&source,&destination,0,64,FALSE,buf,0,1u<<20,&written,&slice)==
+        STATUS_SUCCESS && written==7,
+        "two local pages that do not overlap copy directly");
+  /* The virtual one-page builder owns the two overflow clauses of its own root path. */
+  for(row=0;row<3;row++) {
+   RouteReady(&d,&gfx,&ring);memset(buf,0xCC,sizeof(buf));
+   status=GfxPagingBuildVirtualCopyPage(&d,row==0?0:4096,row==1?MAXULONGLONG-32:0,
+                                        row==2?MAXULONGLONG-32:0,64,FALSE,buf,0,1u<<20,&written,&slice);
+   check(status==STATUS_INVALID_PARAMETER && !written && !slice.Bytes &&
+         all_pattern(buf,256,0xCCCCCCCCu),
+         RouteRowName("the virtual one-page copy builder",
+                      row==0?"a zero root":row==1?"a source that overflows its own byte count"
+                                                :"a destination that overflows its own byte count"));
+  }
+ }
+ check(!flush_lock_depth && !flush_region_depth,"physical and one-page rows balance the lifetime lock");
+}
+
+/* The graph builder of a virtual operation. Its own refusals, and the identities it compares with the
+ * staging page: the staging page is named by its MC address, and the comparison needs the physical one. */
+static void case_virtual_graph_rows(void)
+{
+ BC250_DEVICE d;BC250_GFX gfx;struct amdgpu_ring ring;
+ __declspec(align(8)) u32 buf[1024];ULONG written;unsigned nextResume;NTSTATUS status;unsigned row,i;
+ static const char* const rows[]={
+  "a zero root","a DMA buffer that is not there","a zero byte count",
+  "a command offset that is not dword aligned","a command offset behind the paging buffer",
+  "a byte count above the page count a graph can hold",
+  "a source and a destination with different page offsets",
+  "a source that overflows its own byte count","a destination that overflows its own byte count",
+  "a GART window that is not ready","a staging page below one page",
+  "a staging page below the MC base of VRAM","a staging page that overflows the physical base of VRAM"};
+ static const char* const domain[]={
+  "a source page in local memory","a destination page in local memory"};
+ static const char* const scratch[]={
+  "a source page that is the staging page","a destination page that is the staging page"};
+ for(row=0;row<RTL_NUMBER_OF(rows);row++) {
+  ULONGLONG root=4096,source=16*4096,destination=19*4096,bytes=12288;
+  ULONG command=0;PVOID buffer=buf;
+  RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;
+  for(i=0;i<3;i++){virtual_graph_pages[i]=0x55550000ull+(ULONGLONG)i*4096;
+                   virtual_graph_pages[3+i]=0x55550000ull+(ULONGLONG)((i+1)%3)*4096;}
+  switch(row) {
+   case 0:root=0;break;
+   case 1:buffer=NULL;break;
+   case 2:bytes=0;break;
+   case 3:command=2;break;
+   case 4:command=BC250_GFX_PAGING_BUFFER_BYTES+4;break;
+   case 5:bytes=(ULONGLONG)0x0aaaaaaau*4096;break;
+   case 6:destination=19*4096+64;break;
+   case 7:source=MAXULONGLONG-4159;destination=19*4096+4032;bytes=64;break;
+   case 8:destination=MAXULONGLONG-4159;source=16*4096+4032;bytes=64;break;
+   case 9:gfx.PagingWindowReady=0;break;
+   case 10:gfx.PagingCopyStaging.size=PAGE_SIZE-1;break;
+   case 11:gfx.PagingCopyStaging.mc=ROUTE_MC_BASE-4096;break;
+   default:gfx.PagingCopyStaging.mc=MAXULONGLONG-1023;break;
+  }
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildVirtualPageGraph(&d,root,source,destination,bytes,buffer,command,1u<<20,
+                                        1u<<20,0,&written,&nextResume);
+  virtual_graph_map=0;
+  check(status==STATUS_INVALID_PARAMETER && !written && !nextResume &&
+        all_pattern(buf,1024,0xCCCCCCCCu),RouteRowName("the virtual graph builder",rows[row]));
+ }
+ for(row=0;row<RTL_NUMBER_OF(route_engine_rows);row++) {
+  RouteReady(&d,&gfx,&ring);RouteEngineRow(&d,&gfx,row);virtual_graph_map=1;virtual_graph_local_mask=0;
+  for(i=0;i<3;i++){virtual_graph_pages[i]=0x55550000ull+(ULONGLONG)i*4096;
+                   virtual_graph_pages[3+i]=0x55550000ull+(ULONGLONG)((i+1)%3)*4096;}
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildVirtualPageGraph(&d,4096,16*4096,19*4096,12288,buf,0,1u<<20,1u<<20,0,
+                                        &written,&nextResume);
+  virtual_graph_map=0;
+  check(status==STATUS_INVALID_PARAMETER && !written && !nextResume &&
+        all_pattern(buf,1024,0xCCCCCCCCu),RouteRowName("the virtual graph builder",route_engine_rows[row]));
+ }
+ /* A graph of a virtual operation publishes only pages of system memory. One page of local memory on
+  * either side is enough to refuse, and the answer says that the operation is not supported. */
+ for(row=0;row<RTL_NUMBER_OF(domain);row++) {
+  RouteReady(&d,&gfx,&ring);virtual_graph_map=1;
+  virtual_graph_local_mask=row?(1u<<3):1u;
+  for(i=0;i<3;i++){virtual_graph_pages[i]=0x55550000ull+(ULONGLONG)i*4096;
+                   virtual_graph_pages[3+i]=0x55550000ull+(ULONGLONG)((i+1)%3)*4096;}
+  virtual_graph_pages[row?3:0]=ROUTE_PHYSICAL_BASE+0x10000;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildVirtualPageGraph(&d,4096,16*4096,19*4096,12288,buf,0,1u<<20,1u<<20,0,
+                                        &written,&nextResume);
+  virtual_graph_map=0;virtual_graph_local_mask=0;
+  check(status==STATUS_NOT_SUPPORTED && !written && !nextResume &&
+        all_pattern(buf,1024,0xCCCCCCCCu),RouteRowName("the virtual graph builder",domain[row]));
+ }
+ /* The staging page carries the data of a cycle. A page of the graph that is the staging page would
+  * lose that data, so the builder refuses it. The comparison moves the MC address of the staging page
+  * to the physical base of VRAM; a swapped sign or a swapped order names another page. */
+ for(row=0;row<RTL_NUMBER_OF(scratch);row++) {
+  RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;
+  for(i=0;i<3;i++){virtual_graph_pages[i]=0x55550000ull+(ULONGLONG)i*4096;
+                   virtual_graph_pages[3+i]=0x55550000ull+(ULONGLONG)((i+1)%3)*4096;}
+  virtual_graph_pages[row?3:0]=ROUTE_PHYSICAL_BASE+ROUTE_STAGING_OFFSET;
+  virtual_graph_pages[row?1:5]=ROUTE_PHYSICAL_BASE+ROUTE_STAGING_OFFSET;
+  memset(buf,0xCC,sizeof(buf));
+  status=GfxPagingBuildVirtualPageGraph(&d,4096,16*4096,19*4096,12288,buf,0,1u<<20,1u<<20,0,
+                                        &written,&nextResume);
+  virtual_graph_map=0;
+  check(status==STATUS_INVALID_PARAMETER && !written && !nextResume &&
+        all_pattern(buf,1024,0xCCCCCCCCu),RouteRowName("the virtual graph builder",scratch[row]));
+ }
+ /* The accepted graph, with the same pages one page away from the staging page. */
+ RouteReady(&d,&gfx,&ring);virtual_graph_map=1;virtual_graph_local_mask=0;
+ for(i=0;i<3;i++){virtual_graph_pages[i]=ROUTE_PHYSICAL_BASE+ROUTE_STAGING_OFFSET+(ULONGLONG)(i+1)*4096;
+                  virtual_graph_pages[3+i]=ROUTE_PHYSICAL_BASE+ROUTE_STAGING_OFFSET+
+                                           (ULONGLONG)((i+1)%3+1)*4096;}
+ memset(buf,0xCC,sizeof(buf));
+ status=GfxPagingBuildVirtualPageGraph(&d,4096,16*4096,19*4096,12288,buf,0,1u<<20,1u<<20,0,
+                                       &written,&nextResume);
+ virtual_graph_map=0;
+ check(status==STATUS_SUCCESS && written && nextResume==3,
+       "the virtual graph builder accepts a cycle of three pages beside the staging page");
+ check(!flush_lock_depth && !flush_region_depth,"virtual graph rows balance the lifetime lock");
+}

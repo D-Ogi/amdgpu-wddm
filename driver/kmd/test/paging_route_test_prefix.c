@@ -66,13 +66,17 @@ typedef struct {BOOLEAN PagingWindowReady;PAGING_WINDOW PagingWindow;struct amdg
  /* KMD214: what GfxPagingBuildFlush reads of the VMID pool (gfx.c BC250_GFX) */
  BOOLEAN VmidPoolGate;unsigned VmidMembers;int VmidLock;BC250_VMID_TABLE Vmid;long VmidFlushes,VmidFlushVmids;} BC250_GFX;
 static ULONGLONG translated;static int isSystem,translationOk=1,fragmented;
+/* Off by default. On, the access domain follows bit 16 of the virtual address, so two 64 KiB aligned
+ * addresses can lie in different domains. A page table of this driver is local, so a builder that reads
+ * two tables needs each side to be able to decide alone. */
+static int system_by_64k;
 static int use_retained_walk,translation_by_offset;
 BOOLEAN VidMmTranslateRetainedPaging(const BC250_DEVICE*,ULONGLONG,ULONGLONG,ULONGLONG*,BOOLEAN*);
 BOOLEAN VidMmTranslateRetainedPagingAccess(const BC250_DEVICE*,ULONGLONG,ULONGLONG,BOOLEAN,ULONGLONG*,BOOLEAN*);
 static int native_readable=1,native_writeable=1;
 static unsigned virtual_graph_local_mask;
 static int virtual_graph_map;static ULONGLONG virtual_graph_pages[6];
-static int VidMmTranslatePaging(const BC250_DEVICE*d,ULONGLONG r,ULONGLONG v,ULONGLONG*p,BOOLEAN*s){if(virtual_graph_map){unsigned page=(unsigned)(v>>12);if(page<16 || page>=22)return 0;*p=virtual_graph_pages[page-16]+(v&4095);*s=(virtual_graph_local_mask&(1u<<(page-16)))==0;return r==4096;}if(use_retained_walk)return VidMmTranslateRetainedPaging(d,r,v,p,s);(void)r;(void)v;*p=fragmented ? 0x100000ull+((v/4096)%17)*8192+(v&4095) : translated+(translation_by_offset?(v&4095):0);*s=isSystem;return translationOk;}
+static int VidMmTranslatePaging(const BC250_DEVICE*d,ULONGLONG r,ULONGLONG v,ULONGLONG*p,BOOLEAN*s){if(virtual_graph_map){unsigned page=(unsigned)(v>>12);if(page<16 || page>=22)return 0;*p=virtual_graph_pages[page-16]+(v&4095);*s=(virtual_graph_local_mask&(1u<<(page-16)))==0;return r==4096;}if(use_retained_walk)return VidMmTranslateRetainedPaging(d,r,v,p,s);(void)r;(void)v;*p=fragmented ? 0x100000ull+((v/4096)%17)*8192+(v&4095) : translated+(translation_by_offset?(v&4095):0);*s=system_by_64k?(BOOLEAN)((v>>16)&1):isSystem;return translationOk;}
 
 static BOOLEAN VidMmTranslatePagingAccess(const BC250_DEVICE*d,ULONGLONG r,ULONGLONG v,BOOLEAN w,ULONGLONG*p,BOOLEAN*s) {
  if(use_retained_walk)return VidMmTranslateRetainedPagingAccess(d,r,v,w,p,s);
