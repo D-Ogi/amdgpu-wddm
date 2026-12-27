@@ -125,11 +125,15 @@ typedef struct { void *SubmitAdev; LONG SubmitFailed; volatile LONG SubmitSeq;
  * HealthReopens counts the reopen attempts, so the refusal tail can be checked for making none. */
 typedef struct { int GfxClosed; int Calls; void *Gfx; int HealthFault, HealthPendingReset, HealthRefused;
                  unsigned HealthReopens; unsigned Wakes, DrainWakes; } BC250_DEVICE;
+/* The ring channel of one IB node, as much of wddm.c's BC250_WDDM_RING as the admission reaches: the held
+   software fence it must leave alone, and the timer it cancels. */
+typedef struct { int DeferredValid, TimerArmed, Timer; } BC250_WDDM_RING;
 typedef struct {
-    int Stopping, Lock, SubmitTimerArmed, SubmitTimer, ComputeTimerArmed, ComputeTimer;
+    int Stopping, Lock;
+    BC250_WDDM_RING Gfx, Compute;
     BC250_HANG_NODE_STATE Recovery[3];
     struct { int SnapshotTaken; } SubmitWatchdog;
-    int WatchdogFaulted[3], DeferredValid, CompletionPending[3], ActiveSubmissions[3];
+    int WatchdogFaulted[3], CompletionPending[3], ActiveSubmissions[3];
     unsigned NoteCalls, NotedFence[2];
     ULONG AdapterRecovery;
 } BC250_WDDM;
@@ -215,6 +219,12 @@ if ($ReadAfterRelease) {
     $observed = $observed.Replace('return observed;', 'return gfx != NULL && gfx->SubmitAdev != NULL;')
 }
 $mock += "`n$observed`n"
+# The ring selector and the timer cancel of wddm.c, which the admission calls: the actual ones, not a mock of them.
+foreach($ring in @(@('static const BC250_WDDM_RING* ','WddmRingRead'),@('static BC250_WDDM_RING* ','WddmRing'),
+                   @('static void ','WddmRingTimerCancelLocked'))) {
+    $body=(Function-Body $source $ring[1]).Text.Replace('_Inout_ ','').Replace('_In_ ','')
+    $mock += "`n" + $ring[0] + $body + "`n"
+}
 $admit = 'static ULONG ' + (Function-Body $source 'WddmResetAdmit').Text
 $begin = 'static BOOLEAN ' + (Function-Body $source 'WddmBeginSubmissionLocked').Text
 if ($FaultHealthOnAdmission) {
@@ -253,9 +263,9 @@ static void test_timeout_latch(void)
     BC250_WDDM w = {0};
     ULONGLONG observed = w.Recovery[0].Epoch;
     d.Gfx = &gfx;
-    w.DeferredValid = 1;
+    w.Gfx.DeferredValid = 1;
     CHECK(WddmLatchSubmitDiagnosticLocked(&w, observed));
-    CHECK(!d.GfxClosed && !w.WatchdogFaulted[0] && w.DeferredValid && d.Calls == 0);
+    CHECK(!d.GfxClosed && !w.WatchdogFaulted[0] && w.Gfx.DeferredValid && d.Calls == 0);
     CHECK(!WddmLatchSubmitDiagnosticLocked(&w, observed));
     recover(&d, &w);
 #ifdef TIMEOUT_AFTER_UNLOCK

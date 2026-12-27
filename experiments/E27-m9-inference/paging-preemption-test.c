@@ -62,8 +62,8 @@ static void WddmNotifyDpcNow(BC250_DEVICE* d,BOOLEAN samePass){(void)d;check(sam
 // F-q44-mem-4: the node-0 side of DxgkDdiSubmitCommandVirtual's STATUS_INVALID_PARAMETER. The generator extracts
 // the actual wrapper (Bc250WddmSubmitCommandVirtual) with WddmBeginSubmissionLocked and WddmNoteSubmittedLocked;
 // its body, the Impl, is this stand-in, which either puts the packet on the node-0 queue or answers the status the
-// UMD blob parser gives a malformed submission. HwPending is what WddmGfxHeadLocked makes of that queue: TRUE while
-// it has a head.
+// UMD blob parser gives a malformed submission. The ring's own queue count is what WddmRingHeadLocked keeps and
+// what WddmRingPendingLocked reads, so this stand-in keeps the two in step.
 typedef void* HANDLE;
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
@@ -87,7 +87,7 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(const HANDLE hAdapter,const DX
  if(implStatus!=STATUS_SUCCESS)return implStatus;
  KeAcquireSpinLock(&w->Lock,&irql);
  ringFences[ringCount++]=s->SubmissionFenceId;
- w->HwPending=TRUE;
+ w->Gfx.Pending.Count=ringCount;
  KeReleaseSpinLock(&w->Lock,irql);
  return STATUS_SUCCESS;
 }
@@ -200,7 +200,7 @@ static void retire0(BC250_WDDM* w)
  WddmRecordCompletionLocked(w,ringFences[0],0);
  for(i=1;i<ringCount;i++)ringFences[i-1]=ringFences[i];
  ringCount--;
- w->HwPending=ringCount!=0;
+ w->Gfx.Pending.Count=ringCount;
  KeReleaseSpinLock(&w->Lock,irql);
 }
 static NTSTATUS submit0(BC250_DEVICE* d,UINT fence,NTSTATUS impl)

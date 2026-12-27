@@ -11,7 +11,10 @@ a=p.parse_args()
 def function(s,sig):
     start=s.index(sig);return s[start:s.index('\n}\n',start)+3]
 parts=[]
-for file,sigs in [('wddm.c',['void WddmStop(']),('board_provider.c',['void BoardProviderUnbind(']),('pnp.c',['NTSTATUS Bc250StopDevice(', 'NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership('])]:
+for file,sigs in [('wddm.c',['static const BC250_WDDM_RING* WddmRingRead(',
+                             'static BOOLEAN WddmRingPendingLocked(',
+                             'static void WddmRingTimerCancelLocked(',
+                             'void WddmStop(']),('board_provider.c',['void BoardProviderUnbind(']),('pnp.c',['NTSTATUS Bc250StopDevice(', 'NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership('])]:
     s=(a.source/file).read_text();parts.extend(function(s,sig) for sig in sigs)
 if a.skip_handoff:
     needle='(void)ConnectorLinkHandoff(device,&handoff);'

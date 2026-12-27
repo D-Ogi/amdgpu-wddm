@@ -240,10 +240,10 @@ static void admission_compute(void)
     BC250_GFX g;
     admission_setup(&d, &w, &g);
     g.ComputeAdev = &g;
-    w.SubmitTimer = 1; w.ComputeTimer = 1;
+    w.Gfx.Timer = 1; w.Compute.Timer = 1;
     CHECK(TestResetAdmit(&d, &w, BC250_WDDM_NODE_COMPUTE) == 0);
-    CHECK(w.Recovery[2].ResetActive && w.WatchdogFaulted[2] && g.ComputeFailed && !w.ComputeTimer);
-    CHECK(!w.Recovery[0].ResetActive && !w.WatchdogFaulted[0] && !g.SubmitFailed && w.SubmitTimer);
+    CHECK(w.Recovery[2].ResetActive && w.WatchdogFaulted[2] && g.ComputeFailed && !w.Compute.Timer);
+    CHECK(!w.Recovery[0].ResetActive && !w.WatchdogFaulted[0] && !g.SubmitFailed && w.Gfx.Timer);
     CHECK(!d.HealthFault && d.Calls == 0 && d.Wakes == 1 && MockLockDepth == 0);
     /* A node 2 refusal reason refuses node 2 only. */
     admission_setup(&d, &w, &g);

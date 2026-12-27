@@ -31,22 +31,31 @@ typedef struct {long long QuadPart;} LARGE_INTEGER;
 #define BC250_WDDM_NODE_3D 0
 #define BC250_WDDM_NODE_COMPUTE 2
 #define BC250_WDDM_VSYNC_MS 16
+/* The ring channel of one IB node, as much of wddm.c's BC250_WDDM_RING as these functions reach: the completion
+ * queue, whose Count is "a job is on this ring", the held software fence, and the timer with its DPC. The queue
+ * holds one entry because the only entry these functions read is the newest one. */
+typedef struct {ULONG Seq;} BC250_GFX_COMPLETION;
+typedef struct {int Count;BC250_GFX_COMPLETION Items[1];} BC250_GFX_COMPLETION_QUEUE;
 typedef struct {
- int Lock,Stopping,RetainedPowerPause,HwPending,DeferredValid,PagingHwPending;
+ BC250_GFX_COMPLETION_QUEUE Pending;
+ int DeferredValid,TimerArmed,Timer,Dpc;
+} BC250_WDDM_RING;
+typedef struct {
+ int Lock,Stopping,RetainedPowerPause,PagingHwPending;
+ /* The two IB nodes (node 2: compute-node.md): a job on a ring or a fence held for it is outstanding work. */
+ BC250_WDDM_RING Gfx,Compute;
  void *PagingHead,*PagingTail;
  int ReportActive,ReportAgain;
- /* Node 2's channel (compute-node.md): a job on the compute ring or a fence held for it is outstanding work. */
- int ComputeHwPending,ComputeDeferredValid,ComputeTimerArmed,ComputeTimer,ComputeDpc;
  int ActiveSubmissions[3],CompletionPending[3],PreemptionPending[3];
  int RefusalPending[3],RejectedPending[3],WatchdogFaulted[3];
  int PrimaryNeedsRestore;
  /* BD-188 D-2: the forced pause's record of lost work (before Objects: it may change, the fields after it may not). */
  ULONG PowerLostSeq[3],PowerLostWork;
- int VSyncArmed,VSyncTimer,SubmitTimerArmed,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
+ int VSyncArmed,VSyncTimer,PagingSubmitTimer,PagingDrainTimer;
  volatile long VSyncEnabled;
  BOOLEAN DesiredOwed,RetireOwed;
  struct { unsigned PendingValid; } Mpo3;
- int SubmitDpc,PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
+ int PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
  LARGE_INTEGER VSyncLast,VSyncFrequency;
  // Independent owner identities and fence history must survive byte for byte.
  void *Objects,*Aperture,*CaptureOwner;
@@ -77,25 +86,26 @@ static long InterlockedCompareExchange(volatile long*p,long v,long c){long old=*
 static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER*f){LARGE_INTEGER n={1234};f->QuadPart=1000000;return n;}
 /* BD-188 drain model: the interrupt clock moves only in the delay. stepTicks is how far one 1 ms delay really moves
  * it (the timer resolution can make it 15.6 ms). completeAfter > 0: the pending job completes on its normal path
- * (here: HwPending clears) in that delay. delays stops at a hard limit so that an unbounded wait ends the test. */
+ * (here: the gfx queue empties) in that delay. delays stops at a hard limit so that an unbounded wait ends the test. */
 static ULONGLONG interruptTime=0,stepTicks=10000;
 static unsigned delays,completeAfter,logs,delayLimitHit;
 static ULONGLONG KeQueryInterruptTime(void){return interruptTime;}
 static NTSTATUS KeDelayExecutionThread(int mode,int alertable,LARGE_INTEGER*interval){
  (void)mode;(void)alertable;CHECK(!lockHeld && interval->QuadPart==-10000);
  delays++;interruptTime+=stepTicks;
- if(completeAfter && delays==completeAfter) observed->HwPending=0;
- if(delays>=100000){delayLimitHit=1;observed->HwPending=0;observed->WatchdogFaulted[0]=0;}
+ if(completeAfter && delays==completeAfter) observed->Gfx.Pending.Count=0;
+ if(delays>=100000){delayLimitHit=1;observed->Gfx.Pending.Count=0;observed->WatchdogFaulted[0]=0;}
  return 0;}
 static void GuardLog(const char*f,...){(void)f;logs++;}
-/* BD-188 D-2: the newest job of each ring queue (Seq 0: none), and the restore answer with lost work. */
-typedef struct {ULONG Seq;} BC250_GFX_COMPLETION;
-static BC250_GFX_COMPLETION lostJob[3];
+/* BD-188 D-2: the newest job of each ring queue (an empty queue: none), and the restore answer with lost work. */
 static int restoredLost=1;
 static unsigned inserts,requeues;
-static int WddmRingPendingLocked(const BC250_WDDM*w,UINT n){CHECK(lockHeld);return n==BC250_WDDM_NODE_COMPUTE?w->ComputeHwPending:w->HwPending;}
-static BC250_GFX_COMPLETION*WddmRingQueue(BC250_WDDM*w,UINT n){(void)w;return &lostJob[n];}
-static BC250_GFX_COMPLETION*Bc250GfxQueueTail(BC250_GFX_COMPLETION*q){return q->Seq?q:NULL;}
+/* The ring selectors of wddm.c, stubbed on this harness's own two rings. The pending answer is the production
+ * one - the node's completion queue is not empty - with this harness's rule that the caller holds the lock. */
+static const BC250_WDDM_RING*WddmRingRead(const BC250_WDDM*w,UINT n){return n==BC250_WDDM_NODE_COMPUTE?&w->Compute:&w->Gfx;}
+static BC250_GFX_COMPLETION_QUEUE*WddmRingQueue(BC250_WDDM*w,UINT n){return (BC250_GFX_COMPLETION_QUEUE*)&WddmRingRead(w,n)->Pending;}
+static int WddmRingPendingLocked(const BC250_WDDM*w,UINT n){CHECK(lockHeld);return WddmRingRead(w,n)->Pending.Count!=0;}
+static BC250_GFX_COMPLETION*Bc250GfxQueueTail(BC250_GFX_COMPLETION_QUEUE*q){return q->Count?&q->Items[0]:NULL;}
 static int GfxSubmitRestoredWithLostWork(BC250_DEVICE*d){(void)d;CHECK(!lockHeld);return restoredLost;}
 static int KeInsertQueueDpc(int*k,void*a,void*b){(void)k;(void)a;(void)b;CHECK(lockHeld&&!observed->Stopping);inserts++;return 1;}
 static void WddmRequeuePagingDrain(BC250_WDDM*w){(void)w;CHECK(!lockHeld&&!observed->Stopping);requeues++;}/* ACTUAL_SOURCE */
@@ -107,7 +117,7 @@ static void setup(BC250_DEVICE*d,BC250_WDDM*w){
  w->LastReportedFence[0]=123;w->LastReportedFence[1]=456;w->LastCompletedFence=456;
  flushes=cancels=removes=arms=mmio=0;currentIrql=enableStatus=0;gfxReady=pagingReady=1;
  delays=completeAfter=logs=delayLimitHit=0;stepTicks=10000;
- inserts=requeues=0;restoredLost=1;memset(lostJob,0,sizeof(lostJob));
+ inserts=requeues=0;restoredLost=1;
 }
 static void retained(BC250_WDDM*w,const BC250_WDDM*before){
  size_t off=offsetof(BC250_WDDM,Objects);
@@ -115,8 +125,8 @@ static void retained(BC250_WDDM*w,const BC250_WDDM*before){
 }
 int main(void){
  BC250_DEVICE d;BC250_WDDM w,before;unsigned i;
- const size_t scalar[]={offsetof(BC250_WDDM,HwPending),offsetof(BC250_WDDM,DeferredValid),offsetof(BC250_WDDM,PagingHwPending),offsetof(BC250_WDDM,ReportActive),offsetof(BC250_WDDM,ReportAgain),
-                         offsetof(BC250_WDDM,ComputeHwPending),offsetof(BC250_WDDM,ComputeDeferredValid)};
+ const size_t scalar[]={offsetof(BC250_WDDM,Gfx.Pending.Count),offsetof(BC250_WDDM,Gfx.DeferredValid),offsetof(BC250_WDDM,PagingHwPending),offsetof(BC250_WDDM,ReportActive),offsetof(BC250_WDDM,ReportAgain),
+                         offsetof(BC250_WDDM,Compute.Pending.Count),offsetof(BC250_WDDM,Compute.DeferredValid)};
  const size_t arrays[]={offsetof(BC250_WDDM,ActiveSubmissions),offsetof(BC250_WDDM,CompletionPending),offsetof(BC250_WDDM,PreemptionPending),offsetof(BC250_WDDM,RefusalPending),offsetof(BC250_WDDM,RejectedPending),offsetof(BC250_WDDM,WatchdogFaulted)};
  setup(&d,&w);before=w;
  d.DcnPlaneFormats=1;d.DcnPlaneFormat=BC250_PLANE_FORMAT_ABGR8888;
@@ -162,13 +172,13 @@ int main(void){
  setup(&d,&w);currentIrql=2;CHECK(WddmSuspendRetained(&d)==STATUS_INVALID_DEVICE_STATE && !flushes);CHECK(WddmResumeRetained(&d)==STATUS_INVALID_DEVICE_STATE);currentIrql=0;
  d.Wddm=NULL;CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_NOT_READY);CHECK(WddmResumeRetained(&d)==STATUS_DEVICE_NOT_READY);
  // BD-188 drain: a job that completes on its normal path inside the bound lets the way down go on.
- setup(&d,&w);w.HwPending=1;completeAfter=3;
+ setup(&d,&w);w.Gfx.Pending.Count=1;completeAfter=3;
  CHECK(WddmSuspendRetained(&d)==0 && w.RetainedPowerPause && w.Stopping && delays==3 && flushes==5 && logs==1);
  // The same with a coarse timer: the bound is elapsed time, so 15.6 ms steps still complete at the third delay.
- setup(&d,&w);w.HwPending=1;completeAfter=3;stepTicks=156250;
+ setup(&d,&w);w.Gfx.Pending.Count=1;completeAfter=3;stepTicks=156250;
  CHECK(WddmSuspendRetained(&d)==0 && delays==3);
  // Work that does not complete: refused after the bound, the state unchanged, nothing cancelled.
- setup(&d,&w);w.HwPending=1;before=w;
+ setup(&d,&w);w.Gfx.Pending.Count=1;before=w;
  CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_BUSY);
  CHECK(!memcmp(&w,&before,sizeof(w)) && !cancels && !removes && !mmio && !delayLimitHit);
  CHECK(delays==BC250_WDDM_SUSPEND_DRAIN_MS && interruptTime>=(ULONGLONG)BC250_WDDM_SUSPEND_DRAIN_MS*10000u && logs==1);
@@ -178,29 +188,33 @@ int main(void){
  // A watchdog fault or a started stop can end only by a reset or the stop itself: no wait at all.
  setup(&d,&w);w.WatchdogFaulted[1]=1;before=w;
  CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_BUSY && delays==0 && !memcmp(&w,&before,sizeof(w)) && logs==1);
- setup(&d,&w);w.HwPending=1;w.WatchdogFaulted[0]=1;CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_BUSY && delays==0);
+ setup(&d,&w);w.Gfx.Pending.Count=1;w.WatchdogFaulted[0]=1;CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_BUSY && delays==0);
  setup(&d,&w);w.Stopping=1;before=w;CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_BUSY && delays==0 && !memcmp(&w,&before,sizeof(w)));
- // The busy mask names each shape.
- setup(&d,&w);CHECK(WddmPowerBusyLocked(&w)==0);
- w.HwPending=1;w.PagingHead=&d;w.RefusalPending[2]=1;
- CHECK(WddmPowerBusyLocked(&w)==(BC250_POWER_BUSY_GFX_HW|BC250_POWER_BUSY_PAGING_QUEUED|BC250_POWER_BUSY_REFUSAL));
+ // The busy mask names each shape. Under the lock, like its callers: the ring answer it asks for is a read of the
+ // state the lock protects.
+ setup(&d,&w);
+ {KIRQL held;KeAcquireSpinLock(&w.Lock,&held);
+  CHECK(WddmPowerBusyLocked(&w)==0);
+  w.Gfx.Pending.Count=1;w.PagingHead=&d;w.RefusalPending[2]=1;
+  CHECK(WddmPowerBusyLocked(&w)==(BC250_POWER_BUSY_GFX_HW|BC250_POWER_BUSY_PAGING_QUEUED|BC250_POWER_BUSY_REFUSAL));
+  KeReleaseSpinLock(&w.Lock,held);}
  CHECK(Bc250PowerDrainWorthWaiting(BC250_POWER_BUSY_GFX_HW) && !Bc250PowerDrainWorthWaiting(0) &&
        !Bc250PowerDrainWorthWaiting(BC250_POWER_BUSY_GFX_HW|BC250_POWER_BUSY_WATCHDOG) &&
        !Bc250PowerDrainWorthWaiting(BC250_POWER_BUSY_STOPPING));
  // BD-188 D-2: the forced pause keeps every pending record and every fence, records the sequence that was on the
  // ring, and the resume accepts exactly the work that the pause recorded.
- setup(&d,&w);w.HwPending=1;w.CompletionPending[0]=1;lostJob[0].Seq=77;before=w;
+ setup(&d,&w);w.Gfx.Pending.Count=1;w.Gfx.Pending.Items[0].Seq=77;w.CompletionPending[0]=1;before=w;
  WddmPauseForPowerLoss(&d);
- CHECK(w.Stopping&&w.RetainedPowerPause&&w.HwPending&&w.CompletionPending[0]&&w.PowerLostSeq[0]==77&&w.PowerLostSeq[2]==0);
+ CHECK(w.Stopping&&w.RetainedPowerPause&&w.Gfx.Pending.Count&&w.CompletionPending[0]&&w.PowerLostSeq[0]==77&&w.PowerLostSeq[2]==0);
  CHECK(w.PowerLostWork==(BC250_POWER_BUSY_GFX_HW|BC250_POWER_BUSY_COMPLETION)&&cancels==5&&removes==6&&!d.DcnVsyncArmed);
  retained(&w,&before);
  gfxReady=pagingReady=0;     // the lost job keeps the normal answer false
  restoredLost=0;CHECK(WddmResumeRetained(&d)==STATUS_DEVICE_NOT_READY&&w.Stopping);restoredLost=1;
- w.HwPending=0;CHECK(WddmResumeRetained(&d)==STATUS_INVALID_DEVICE_STATE&&w.Stopping);w.HwPending=1;
+ w.Gfx.Pending.Count=0;CHECK(WddmResumeRetained(&d)==STATUS_INVALID_DEVICE_STATE&&w.Stopping);w.Gfx.Pending.Count=1;
  CHECK(WddmResumeRetained(&d)==0&&!w.Stopping&&!w.RetainedPowerPause&&w.PowerLostWork==0&&w.PowerLostSeq[0]==77);
- CHECK(w.HwPending&&w.CompletionPending[0]&&inserts==1&&!requeues);retained(&w,&before);
+ CHECK(w.Gfx.Pending.Count&&w.CompletionPending[0]&&inserts==1&&!requeues);retained(&w,&before);
  // A compute job and a queued paging job: both recorded, and the paging drain is armed again at D0.
- setup(&d,&w);w.ComputeHwPending=1;lostJob[2].Seq=9;w.PagingHead=&d;WddmPauseForPowerLoss(&d);
+ setup(&d,&w);w.Compute.Pending.Count=1;w.Compute.Pending.Items[0].Seq=9;w.PagingHead=&d;WddmPauseForPowerLoss(&d);
  CHECK(w.PowerLostSeq[2]==9&&w.PowerLostSeq[0]==0&&w.PowerLostWork==(BC250_POWER_BUSY_COMPUTE_HW|BC250_POWER_BUSY_PAGING_QUEUED));
  CHECK(WddmResumeRetained(&d)==0&&requeues==1&&!inserts);
  // A pause that already ran: the forced form changes nothing.

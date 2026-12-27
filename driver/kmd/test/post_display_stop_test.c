@@ -29,10 +29,16 @@ typedef struct {LIST_ENTRY Link;} BC250_WDDM_OBJECT;
 /* OcTier/WideUv: the board unbind resets them. PassiveClock as well (smu.h): it says that the clock of this start
    is observed and never written, and a stopped device holds no such state. */
 typedef struct {BOOLEAN BoardAllowed; volatile long OcTier; volatile long WideUv; volatile long PassiveClock;} BOARD_BLOCK;
+/* The ring channel of one IB node, as much of wddm.c's BC250_WDDM_RING as the stop reaches: the completion queue,
+ * whose Count is "a job is on this ring", and the timer with its DPC. The stop's own drain loops are what read it. */
+typedef struct {unsigned Count;} BC250_GFX_COMPLETION_QUEUE;
+typedef struct {BC250_GFX_COMPLETION_QUEUE Pending;BOOLEAN TimerArmed;int Timer,Dpc;} BC250_WDDM_RING;
+#define BC250_WDDM_NODE_3D 0u
+#define BC250_WDDM_NODE_COMPUTE 2u
 typedef struct {
-    int HwPending,PagingHwPending,Lock,Stopping,VSyncArmed,VSyncTimer,SubmitTimerArmed,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
-    int SubmitDpc,PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
-    int ComputeHwPending,ComputeTimerArmed,ComputeTimer,ComputeDpc;       /* node 2's channel (compute-node.md) */
+    BC250_WDDM_RING Gfx,Compute;        /* node 2: compute-node.md */
+    int PagingHwPending,Lock,Stopping,VSyncArmed,VSyncTimer,PagingSubmitTimer,PagingDrainTimer;
+    int PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
     long LastCompletedFence,VSyncTicks;
     BC250_PAGING_JOB *PagingHead,*PagingTail;
     LIST_ENTRY Objects;

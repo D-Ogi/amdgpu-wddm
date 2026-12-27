@@ -33,7 +33,7 @@ static unsigned CheckCount;
 /* ---- the model ------------------------------------------------------------------------------------------------
  *
  * One node-0 completion queue, one watchdog, one clock, and the two sites of wddm.c that decide: the head stamp
- * (WddmGfxHeadLocked) and the check (WddmSubmitDpcCheck). The hardware is a progress token the case moves, which
+ * (WddmGfxHeadStampLocked) and the check (WddmSubmitDpcCheck). The hardware is a progress token the case moves, which
  * is what the driver mixes out of the fence slot and the command processor's own fetch registers. */
 typedef struct {
     unsigned Seq;
@@ -66,7 +66,7 @@ static void ModelStart(MODEL* m, unsigned long requested)
 
 static MODEL_JOB* ModelHeadJob(MODEL* m) { return m->Count != 0 ? &m->Job[0] : NULL; }
 
-/* WddmGfxHeadLocked. A new head is stamped here and nowhere else; a head that already carries a deadline keeps
+/* WddmGfxHeadStampLocked. A new head is stamped here and nowhere else; a head that already carries a deadline keeps
  * it, so appending work can never extend a running job's watchdog. */
 static void ModelHead(MODEL* m)
 {

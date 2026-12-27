@@ -34,7 +34,8 @@ def extract(marker):
     return source[a:i]
 code=sub(code,' LONG PagingQueueBorrowed,', ''' LONG SubmittedNode[2],PreemptionNode[2],CompletionPending[2],SubmittedFence[2],ActiveSubmissions[2],LastReportedFence[2],PreemptionFence[2];
  LONG LastCompletedFence,LastSubmittedFence[2];
- BOOLEAN HwPending,ComputeHwPending,ReportActive,ReportAgain,RejectedPending[2],RefusalPending[2],LastReportedValid[2],LastSubmittedValid[2];
+ BC250_WDDM_RING Gfx,Compute;
+ BOOLEAN ReportActive,ReportAgain,RejectedPending[2],RefusalPending[2],LastReportedValid[2],LastSubmittedValid[2];
  UINT RejectedFence[2]; KDPC* ReportDpc;
  BOOLEAN NotifyDpcInReport;
  LONG CompletionRetries[2],CompletionsDropped[2],PreemptionReportsLost;
@@ -49,7 +50,11 @@ code=sub(code,' struct {BOOLEAN ResetActive;} Recovery[2];',
 # paging_private.h, paging_drain.h, progress.h and ring_gap.h, and runs the real gate rather than a stub of it.
 # Its own includes (vmid_pool.h, bc250_fence_order.h) are pure too; bc250_fence_order.h is under
 # driver/shim/include, which is why the runner adds that include path.
-code=sub(code,'#include "ring_gap.h"','#include "ring_gap.h"\n#include "hang_recovery.h"\n#include "log_rate.h"')
+code=sub(code,'#include "ring_gap.h"','#include "ring_gap.h"\n#include "hang_recovery.h"\n#include "log_rate.h"\n'
+         # As much of wddm.c's BC250_WDDM_RING as the preemption and the report pass reach: the completion queue,
+         # whose Count is "a job of this node is on its ring".
+         'typedef struct { unsigned int Count; } BC250_GFX_COMPLETION_QUEUE;\n'
+         'typedef struct { BC250_GFX_COMPLETION_QUEUE Pending; } BC250_WDDM_RING;')
 # The queue harness's WddmRecordCompletionLocked stub stands in for wddm.c:1011, and keeps the queue harness's
 # own check that the caller holds the lock, which the real body does not make. The report pass reads what that
 # function records, so the stub records the same four things in the same order: the hang-recovery observation,
@@ -91,7 +96,8 @@ submit=(extract('static void WddmNoteSubmittedLocked(')+'\n'+extract('static BOO
 # The compute node (docs/design/compute-node.md) gave nodes 0 and 2 one ring-pending answer, WddmRingPendingLocked,
 # which the preemption and the report pass read for every node except node 1. The harness has two nodes, so node 2
 # is out of its range, but the answer is the actual one.
-ring='#define BC250_WDDM_NODE_COMPUTE 2u\n'+extract('static BOOLEAN WddmRingPendingLocked(')+'\n'
+ring=('#define BC250_WDDM_NODE_COMPUTE 2u\n'+extract('static const BC250_WDDM_RING* WddmRingRead(')+'\n'
+      +extract('static BOOLEAN WddmRingPendingLocked(')+'\n')
 code=sub(code,'static void legacy(void)',prefix+'\n'+ring+extract('static void WddmPreemptFence(')+'\n'+extract('static BOOLEAN WddmHasPendingReportLocked(')+'\n'+extract('static BOOLEAN WddmPublishReports(')+'\n'+extract('static void WddmReportDpcRoutine(')+'\n'+submit+suffix+'\nstatic void legacy(void)')
 code=sub(code,' legacy();borrowed();retention();built_records();',' legacy();borrowed();retention();built_records();preemption();rejected_fence();')
 if len(sys.argv)>3:

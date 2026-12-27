@@ -153,7 +153,7 @@ static __inline int Bc250SubmitWatchdogCheck(BC250_SUBMIT_WATCHDOG* Watchdog, un
 
 /* The deadline of the job at the head of the completion queue. Deadline 0 means "has never been the head": the
  * job gets its budget from Now. A job that already carries a deadline keeps it, which is the rule
- * WddmGfxHeadLocked has always stated ("appending work must not extend a hung job's watchdog") - only now it is
+ * WddmGfxHeadStampLocked has always stated ("appending work must not extend a hung job's watchdog") - only now it is
  * also the rule that stops a queued job from being charged for the time it waited. */
 static __inline unsigned long long Bc250SubmitHeadDeadline(unsigned long long Deadline, unsigned long long Now,
                                                            unsigned long BudgetMs)

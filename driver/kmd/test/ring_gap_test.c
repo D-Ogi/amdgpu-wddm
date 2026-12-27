@@ -73,7 +73,7 @@ int main(void)
     CHECK(g.Gaps == 1 && g.Lost == 0);
 
     /* ---- the retirement that is not the first one: the gap must keep its own start --------------------- */
-    /* WddmGfxHeadLocked runs on every retirement, and a poll that finds the queue still empty must not restart
+    /* WddmRingHeadLocked runs on every retirement, and a poll that finds the queue still empty must not restart
      * the clock: that would turn one 8 ms stall into a handful of short ones and hide the whole class. */
     Bc250RingGapReset(&g);
     Bc250RingGapOpen(&g, US(2000000));
