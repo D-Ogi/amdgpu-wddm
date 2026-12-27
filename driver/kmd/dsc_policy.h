@@ -262,13 +262,14 @@ static inline int Bc250DscSolveTarget(const BC250_DCN_CAPS *Caps, const BC250_DP
 static inline int Bc250DscRouteValid(const BC250_SINK *Sink, const unsigned char *Effective, int IsPcon)
 {
     unsigned baseType;
-    if (!Bc250DpRevAtLeast14(Sink->Dpcd, Sink->ExtDpcd)) return 0;
+    if (!Sink || !Effective) return 0;
+    if (!Bc250DpRevAtLeast14(Effective, NULL)) return 0;
     // Use the training parser to reject unknown revisions and invalid AUX intervals.
     if (!Bc250DpMaxPixelClockBpc(Effective, 8u)) return 0;
     if (Bc250DpExtCapsPresent(Sink->Dpcd) && Effective == Sink->Dpcd) return 0;
     (void)Bc250DpDownstreamLimit(Sink->Dpcd, NULL, &baseType);
     if (IsPcon) {
-        return baseType != BC250_DP_DOWNSTREAM_NONE &&
+        return baseType != BC250_DP_DOWNSTREAM_NONE && Sink->ExtCaps.PconMaxFrlGbps > 0u &&
                Bc250DpPconMaxFrlGbps(Effective, Sink->DownstreamPort, Sink->DownstreamType) ==
                    Sink->ExtCaps.PconMaxFrlGbps;
     }
@@ -288,7 +289,7 @@ static inline int Bc250DscPlanMode(const BC250_DCN_CAPS *Caps, const BC250_SINK 
     uint32_t maxRate, maxLanes, effRate;
     uint64_t reqUncompKbps, rawDpKbps;
     const unsigned char *effCaps;
-    int isPcon, validPcon;
+    int isPcon, validPcon, present, valid;
     BC250_PCON_PLAN pconUncomp;
 
     if (!Out) return 0;
@@ -297,10 +298,13 @@ static inline int Bc250DscPlanMode(const BC250_DCN_CAPS *Caps, const BC250_SINK 
     if (WireBpc != 8u && WireBpc != 10u && WireBpc != 12u) return 0;
     if (RateLimit > 0u && !Bc250DscRateValid(RateLimit)) return 0;
 
-    effCaps = Bc250DpExtCapsValid(Sink->Dpcd, Sink->ExtDpcd) ? Sink->ExtDpcd : Sink->Dpcd;
-    // CEC can refill the receiver bytes after the feature read failed.
-    // Do not mix that later budget with FEC or converter data from the base.
-    if (effCaps != Sink->Dpcd && (!Bc250DpExtCapsPresent(Sink->Dpcd) || !Sink->ExtCaps.ExtCapsRead)) return 0;
+    // CEC can fill ExtDpcd after the feature decode. Keep the base raw
+    // budget in that case. Only the feature decode can select a new budget.
+    present = Bc250DpExtCapsPresent(Sink->Dpcd);
+    valid = Bc250DpExtCapsValid(Sink->Dpcd, Sink->ExtDpcd);
+    if ((Sink->ExtCaps.ExtCapsRead && !valid) || (valid && !present)) return 0;
+    effCaps = Sink->ExtCaps.ExtCapsRead ? Sink->ExtDpcd : Sink->Dpcd;
+    if (!Bc250DpMaxPixelClockBpc(effCaps, 8u)) return 0;
     maxRate = (uint32_t)effCaps[1];
     maxLanes = (uint32_t)(effCaps[2] & 0x1Fu);
     if (!Bc250DscRateValid(maxRate) || !Bc250DscLanesValid(maxLanes)) return 0;

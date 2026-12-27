@@ -187,6 +187,74 @@ static void CheckBranchRoutes(const BC250_DCN_CAPS *caps, const BC250_TARGET_TIM
     CheckNoCompression(caps, &s, timing);
 }
 
+// The CEC retry can supply new receiver bytes without a new feature decode.
+// The original HBR2 budget still admits RGB8, but it does not admit RGB10.
+static void CheckCecRetry(const BC250_DCN_CAPS *caps, const BC250_TARGET_TIMING *timing, int pcon)
+{
+    BC250_TARGET_TIMING raw = { 594000ul, 3840ul, 560ul, 176ul, 88ul, 2160ul, 90ul, 8ul, 10ul, 0x1Eu };
+    BC250_SINK s;
+    BC250_DSC_PLAN plan;
+    if (pcon) InitPconSink(&s, 20u, 48u, 1, 0, 0);
+    else InitDp14DscSink(&s, 20u, 4u, 1);
+    s.Dpcd[14] = 0x80u;
+    memcpy(s.ExtDpcd, s.Dpcd, sizeof(s.ExtDpcd));
+    s.ExtDpcd[1] = 30u;
+    CHECK(!s.ExtCaps.ExtCapsRead);
+    CHECK(Bc250DscPlanMode(&Bc250DcnCaps201, &s, &raw, 8u, 0, 0u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_NONE && plan.RxMode == BC250_DP_DSC_RX_DISABLE);
+    CHECK(plan.LinkRateCode == 20u && plan.Lanes == 4u);
+    CheckNoCompression(caps, &s, &raw);
+    CheckNoCompression(caps, &s, timing);
+
+    // With no advertised extension, reject the same stray receiver data.
+    s.Dpcd[14] = 0u;
+    CHECK(!Bc250DscPlanMode(caps, &s, &raw, 8u, 0, 0u, 0u, 0, &plan));
+    s.Dpcd[14] = 0x80u;
+    DecodeExtension(&s);
+    s.ExtDpcd[1] = 10u;
+    CHECK(!Bc250DscPlanMode(&Bc250DcnCaps201, &s, &raw, 8u, 0, 0u, 0u, 0, &plan));
+    s.ExtDpcd[0] = 0x13u;
+    s.ExtDpcd[1] = 20u;
+    CHECK(!Bc250DscPlanMode(caps, &s, &raw, 8u, 0, 0u, 0u, 0, &plan));
+}
+
+static void CheckRawCaps(const BC250_DCN_CAPS *caps, const BC250_TARGET_TIMING *raw)
+{
+    BC250_SINK s;
+    BC250_DSC_PLAN plan;
+    InitDp14DscSink(&s, 20u, 4u, 1);
+    s.Dpcd[0] = 0xFFu;
+    CHECK(!Bc250DscPlanMode(caps, &s, raw, 8u, 0, 0u, 0u, 0, &plan));
+    s.Dpcd[0] = 0u;
+    CHECK(!Bc250DscPlanMode(caps, &s, raw, 8u, 0, 0u, 0u, 0, &plan));
+    s.Dpcd[0] = 0x13u;
+    s.Dpcd[14] = 0x07u;
+    CHECK(!Bc250DscPlanMode(caps, &s, raw, 8u, 0, 0u, 0u, 0, &plan));
+    s.Dpcd[14] = 0x87u;
+    CHECK(!Bc250DscPlanMode(caps, &s, raw, 8u, 0, 0u, 0u, 0, &plan));
+    s.Dpcd[14] = 0x86u;
+    CHECK(Bc250DscPlanMode(caps, &s, raw, 8u, 0, 0u, 0u, 0, &plan));
+    CHECK(plan.Mode == BC250_DSC_PLAN_NONE && plan.LinkRateCode == 20u);
+}
+
+static void CheckRouteInputs(void)
+{
+    BC250_SINK s;
+    InitDp14DscSink(&s, 20u, 4u, 1);
+    CHECK(!Bc250DscRouteValid(NULL, s.Dpcd, 0));
+    CHECK(!Bc250DscRouteValid(&s, NULL, 0));
+    s.Dpcd[0] = 0x13u;
+    memcpy(s.ExtDpcd, s.Dpcd, sizeof(s.ExtDpcd));
+    s.ExtDpcd[0] = 0x14u;
+    CHECK(!Bc250DscRouteValid(&s, s.Dpcd, 0));
+    s.ExtDpcd[0] = 0xFFu;
+    CHECK(!Bc250DscRouteValid(&s, s.ExtDpcd, 0));
+    InitPconSink(&s, 20u, 48u, 1, 0, 0);
+    s.ExtCaps.PconMaxFrlGbps = 0u;
+    s.DownstreamPort[2] = 0u;
+    CHECK(!Bc250DscRouteValid(&s, s.Dpcd, 1));
+}
+
 static void CheckExtendedPcon(const BC250_DCN_CAPS *caps, const BC250_TARGET_TIMING *timing)
 {
     BC250_TARGET_TIMING raw = { 594000ul, 3840ul, 560ul, 176ul, 88ul, 2160ul, 90ul, 8ul, 10ul, 0x1Eu };
@@ -243,6 +311,10 @@ int main(void)
     zeroDscProven.DscCount = 0u;
     CheckBranchRoutes(&dcn3Proven, &t4k120, &t4k60);
     CheckExtendedPcon(&dcn3Proven, &t4k120);
+    CheckCecRetry(&dcn3Proven, &t4k120, 0);
+    CheckCecRetry(&dcn3Proven, &t4k120, 1);
+    CheckRawCaps(&dcn3Proven, &t4k60);
+    CheckRouteInputs();
 
     // 1. Direct DP SST HBR3 x4: 4K@60 8 bpc fits uncompressed -> PLAN_NONE even on DCN 2.01.
     InitDp14DscSink(&sink, 30u, 4u, 1);
