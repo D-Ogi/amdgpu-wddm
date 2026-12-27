@@ -445,9 +445,8 @@ static void case_refusals(void)
 						 BC250_GFX_JOB_FLAGS_ALL, 1, TEST_ROOT,
 						 BC250_INV_ENG_GFX_RING), NULL) == BC250_EINVAL,
 	      "a job at VMID 0 stays on bc250_gfx_submit_ib, with a flush or without");
-	check(bc250_gfx_ring_job(&g_ring, NULL, NULL) == BC250_EINVAL &&
-	      bc250_gfx_compute_ring_job(&g_ring, NULL, NULL) == BC250_EINVAL,
-	      "a job entry with no job description is refused");
+	check(bc250_gfx_ring_job(&g_ring, NULL, NULL) == BC250_EINVAL,
+	      "a gfx job with no job description is refused");
 	check(tail_untouched(0) && g_ring.wptr == 0, "it wrote nothing");
 }
 
@@ -505,6 +504,9 @@ static void case_compute_job(void)
 							 TEST_ROOT | 0x800ULL,
 							 BC250_INV_ENG_COMPUTE_RING), NULL) == BC250_EINVAL,
 	      "a compute job with a root that is not page aligned is refused");
+	/* On a compute ring, so the refusal comes from the job and not from the type of the ring. */
+	check(bc250_gfx_compute_ring_job(&g_ring, NULL, NULL) == BC250_EINVAL,
+	      "a compute job with no job description is refused");
 	check(bc250_gfx_emit_ib_compute(&g_ring, TEST_IB_ADDR | 2u, 3u, TEST_VMID) == BC250_EINVAL &&
 	      bc250_gfx_emit_ib_compute(&g_ring, TEST_IB_ADDR, 0x100000u, TEST_VMID) == BC250_EINVAL &&
 	      bc250_gfx_emit_ib_compute(&g_ring, TEST_IB_ADDR, 3u, AMDGPU_NUM_VMID) == BC250_EINVAL,
