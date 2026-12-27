@@ -113,7 +113,6 @@
 32	cognitive-complexity	driver/kmd/paging_permutation.c	PagingPermutationBatch
 29	cognitive-complexity	driver/kmd/paging_permutation.c	PagingPermutationPlanBounded
 63	cognitive-complexity	driver/kmd/paging_private.c	Walk
-29	cognitive-complexity	driver/kmd/paging_pt_shadow.c	PagingPtShadowFill
 44	cognitive-complexity	driver/kmd/pnp.c	Bc250QueryDeviceDescriptor
 42	cognitive-complexity	driver/kmd/pnp.c	Bc250SetPowerState
 95	cognitive-complexity	driver/kmd/pnp.c	Bc250StartDevice

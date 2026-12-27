@@ -10,13 +10,19 @@ static int ValidTable(PAGING_PT_U64 Physical)
 // No deletions: paging-process tables stay pinned until the instance is reset.
 static PAGING_PT_SHADOW_SLOT* Find(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical)
 {
-    unsigned start, i;
+    unsigned capacity, index, i;
+    PAGING_PT_U64 page;
     if (!State || !State->Slots || !State->Capacity) return 0;
-    start=(unsigned)((Physical>>12)%State->Capacity);
-    for (i=0;i<State->Capacity;i++) {
-        unsigned index=(unsigned)(((PAGING_PT_U64)start+i)%State->Capacity);
-        PAGING_PT_SHADOW_SLOT* slot=&State->Slots[index];
-        if (!slot->Occupied || slot->Physical==Physical) return slot;
+    capacity = State->Capacity;
+    page = Physical >> 12;
+    index = (capacity & (capacity - 1u)) == 0
+        ? (unsigned)(page & (PAGING_PT_U64)(capacity - 1u))
+        : (unsigned)(page % capacity);
+    for (i = 0; i < capacity; i++) {
+        PAGING_PT_SHADOW_SLOT* slot = &State->Slots[index];
+        if (!slot->Occupied || slot->Physical == Physical) return slot;
+        index++;
+        if (index == capacity) index = 0;
     }
     return 0;
 }
@@ -110,90 +116,253 @@ int PagingPtShadowCanApply(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical
     return PAGING_PT_OK;
 }
 
+static void SetSlotKnownPtes(PAGING_PT_SHADOW_SLOT* Slot, unsigned FirstPte, unsigned EndPte)
+{
+    unsigned firstWord = FirstPte >> 3;
+    unsigned lastWord = (EndPte - 1u) >> 3;
+    unsigned headShift = (FirstPte & 7u) * 8u;
+    unsigned tailPtes = EndPte & 7u;
+    PAGING_PT_U64 tailMask = tailPtes ? ((1ull << (tailPtes * 8u)) - 1ull) : ~0ull;
+    unsigned w;
+    if (firstWord == lastWord) {
+        unsigned count = EndPte - FirstPte;
+        PAGING_PT_U64 mask = (count == 8u) ? ~0ull : (((1ull << (count * 8u)) - 1ull) << headShift);
+        Slot->Known[firstWord] |= mask;
+        return;
+    }
+    Slot->Known[firstWord] |= ~0ull << headShift;
+    for (w = firstWord + 1u; w < lastWord; w++) Slot->Known[w] = ~0ull;
+    Slot->Known[lastWord] |= tailMask;
+}
+
+static void FillSlotHalfPte(PAGING_PT_SHADOW_SLOT* Slot, unsigned Index,
+    unsigned Pattern, int LowHalf)
+{
+    unsigned shift = (Index & 7u) * 8u;
+    PAGING_PT_U64 known = (Slot->Known[Index >> 3] >> shift) & 255ull;
+    // Zero initializes storage only. The unwritten half stays unknown.
+    PAGING_PT_U64 old = known ? Slot->Entries[Index] : 0ull;
+    Slot->Entries[Index] = LowHalf
+        ? ((old & 0xffffffff00000000ull) | (PAGING_PT_U64)Pattern)
+        : ((old & 0xffffffffull) | ((PAGING_PT_U64)Pattern << 32));
+    Slot->Known[Index >> 3] |= (LowHalf ? 15ull : 240ull) << shift;
+}
+
+static void FillSlotRange(PAGING_PT_SHADOW_SLOT* Slot, unsigned Begin,
+    unsigned Limit, unsigned Pattern)
+{
+    PAGING_PT_U64 pattern64 = ((PAGING_PT_U64)Pattern << 32) | (PAGING_PT_U64)Pattern;
+    unsigned firstPte, endPte, pte;
+    if (Begin == 0u && Limit == 4096u) {
+        unsigned w;
+        for (pte = 0; pte < PAGING_PT_ENTRIES; pte++) Slot->Entries[pte] = pattern64;
+        for (w = 0; w < 64u; w++) Slot->Known[w] = ~0ull;
+        return;
+    }
+    if ((Begin & 7u) != 0u) {
+        FillSlotHalfPte(Slot, Begin >> 3, Pattern, 0);
+        Begin += 4u;
+    }
+    firstPte = Begin >> 3;
+    endPte = Limit >> 3;
+    if (firstPte < endPte) {
+        for (pte = firstPte; pte < endPte; pte++) Slot->Entries[pte] = pattern64;
+        SetSlotKnownPtes(Slot, firstPte, endPte);
+    }
+    if ((Limit & 7u) != 0u) {
+        FillSlotHalfPte(Slot, Limit >> 3, Pattern, 1);
+    }
+}
+
+static void FillSlotIntersect(PAGING_PT_SHADOW_SLOT* Slot, PAGING_PT_U64 Physical,
+    PAGING_PT_U64 End, unsigned Pattern)
+{
+    unsigned begin = Physical > Slot->Physical ? (unsigned)(Physical - Slot->Physical) : 0u;
+    PAGING_PT_U64 span = End - Slot->Physical;
+    unsigned limit = span > 4096ull ? 4096u : (unsigned)span;
+    FillSlotRange(Slot, begin, limit, Pattern);
+}
+
+static void ClearSlotKnownBits(PAGING_PT_SHADOW_SLOT* Slot, unsigned Offset, unsigned Bytes)
+{
+    unsigned firstWord = Offset >> 6;
+    unsigned endBit = Offset + Bytes;
+    unsigned lastWord = (endBit - 1u) >> 6;
+    unsigned lead = Offset & 63u;
+    unsigned tail = endBit & 63u;
+    unsigned w;
+    if (firstWord == lastWord) {
+        PAGING_PT_U64 mask = (Bytes == 64u) ? ~0ull : (((1ull << Bytes) - 1ull) << lead);
+        Slot->Known[firstWord] &= ~mask;
+        return;
+    }
+    Slot->Known[firstWord] &= lead ? ((1ull << lead) - 1ull) : 0ull;
+    for (w = firstWord + 1u; w < lastWord; w++) Slot->Known[w] = 0ull;
+    Slot->Known[lastWord] &= tail ? ~((1ull << tail) - 1ull) : 0ull;
+}
+
+static void CopySlotBlock64(const PAGING_PT_SHADOW_SLOT* Source, unsigned SrcWord,
+    PAGING_PT_SHADOW_SLOT* Destination, unsigned DstWord)
+{
+    PAGING_PT_U64 known = Source->Known[SrcWord];
+    unsigned sPte = SrcWord << 3;
+    unsigned dPte = DstWord << 3;
+    unsigned j;
+    Destination->Known[DstWord] = known;
+    if (known == ~0ull) {
+        for (j = 0; j < 8u; j++) Destination->Entries[dPte + j] = Source->Entries[sPte + j];
+        return;
+    }
+    if (!known) return;
+    for (j = 0; j < 8u; j++) {
+        if ((known >> (j * 8u)) & 255ull) {
+            Destination->Entries[dPte + j] = Source->Entries[sPte + j];
+        }
+    }
+}
+
+static void CopySlotBlocks64(const PAGING_PT_SHADOW_SLOT* Source, unsigned SrcWord,
+    PAGING_PT_SHADOW_SLOT* Destination, unsigned DstWord, unsigned Words, int Reverse)
+{
+    unsigned i;
+    if (Reverse) {
+        for (i = Words; i > 0u; i--) {
+            CopySlotBlock64(Source, SrcWord + i - 1u, Destination, DstWord + i - 1u);
+        }
+        return;
+    }
+    for (i = 0; i < Words; i++) {
+        CopySlotBlock64(Source, SrcWord + i, Destination, DstWord + i);
+    }
+}
+
+static void CopySlotQwords(const PAGING_PT_SHADOW_SLOT* Source, unsigned SrcFirst,
+    PAGING_PT_SHADOW_SLOT* Destination, unsigned DstFirst, unsigned Count, int Reverse)
+{
+    unsigned i;
+    if (((SrcFirst | DstFirst | Count) & 7u) == 0u) {
+        CopySlotBlocks64(Source, SrcFirst >> 3, Destination, DstFirst >> 3, Count >> 3, Reverse);
+        return;
+    }
+    for (i = 0; i < Count; i++) {
+        unsigned at = Reverse ? Count - 1u - i : i;
+        unsigned src = SrcFirst + at;
+        unsigned dst = DstFirst + at;
+        unsigned shift = (dst & 7u) * 8u;
+        PAGING_PT_U64 mask = 255ull << shift;
+        PAGING_PT_U64 known = (Source->Known[src >> 3] >> ((src & 7u) * 8u)) & 255ull;
+        // A first partial fill initialized the whole storage word, but only
+        // the marked bytes represent known data. No read when all are unknown.
+        if (known) Destination->Entries[dst] = Source->Entries[src];
+        Destination->Known[dst >> 3] = (Destination->Known[dst >> 3] & ~mask) | (known << shift);
+    }
+}
+
+static void CopySlotScalar(const PAGING_PT_SHADOW_SLOT* Source, unsigned SrcOffset,
+    PAGING_PT_SHADOW_SLOT* Destination, unsigned DstOffset, unsigned Bytes, int Reverse)
+{
+    unsigned i;
+    for (i = 0; i < Bytes; i++) {
+        unsigned at = Reverse ? Bytes - 1u - i : i;
+        unsigned src = SrcOffset + at;
+        unsigned dst = DstOffset + at;
+        PAGING_PT_U64 mask = 1ull << (dst & 63u);
+        if (Source->Known[src >> 6] & (1ull << (src & 63u))) {
+            unsigned shift = (dst & 7u) * 8u;
+            PAGING_PT_U64 value = (Source->Entries[src >> 3] >> ((src & 7u) * 8u)) & 255ull;
+            PAGING_PT_U64 old = ((Destination->Known[dst >> 6] >> (((dst >> 3) & 7u) * 8u)) & 255ull)
+                ? Destination->Entries[dst >> 3] : 0ull;
+            Destination->Entries[dst >> 3] = (old & ~(255ull << shift)) | (value << shift);
+            Destination->Known[dst >> 6] |= mask;
+        } else {
+            Destination->Known[dst >> 6] &= ~mask;
+        }
+    }
+}
+
+static void CopySlotSamePhase(const PAGING_PT_SHADOW_SLOT* Source, unsigned SrcOffset,
+    PAGING_PT_SHADOW_SLOT* Destination, unsigned DstOffset, unsigned Bytes, int Reverse)
+{
+    unsigned head = (8u - (SrcOffset & 7u)) & 7u;
+    unsigned midBytes = (Bytes - head) & ~7u;
+    unsigned tail = Bytes - head - midBytes;
+    unsigned tailSrc = SrcOffset + head + midBytes;
+    unsigned tailDst = DstOffset + head + midBytes;
+    if (Reverse) {
+        if (tail) CopySlotScalar(Source, tailSrc, Destination, tailDst, tail, 1);
+        CopySlotQwords(Source, (SrcOffset + head) >> 3, Destination, (DstOffset + head) >> 3, midBytes >> 3, 1);
+        if (head) CopySlotScalar(Source, SrcOffset, Destination, DstOffset, head, 1);
+        return;
+    }
+    if (head) CopySlotScalar(Source, SrcOffset, Destination, DstOffset, head, 0);
+    CopySlotQwords(Source, (SrcOffset + head) >> 3, Destination, (DstOffset + head) >> 3, midBytes >> 3, 0);
+    if (tail) CopySlotScalar(Source, tailSrc, Destination, tailDst, tail, 0);
+}
+
+// Caller serializes source, destination and external scratch through publication.
+static int CopySlotBytes(const PAGING_PT_SHADOW_SLOT* source, unsigned srcOffset,
+    PAGING_PT_SHADOW_SLOT* destination, unsigned dstOffset, unsigned Bytes)
+{
+    int reverse;
+    if (!source) {
+        ClearSlotKnownBits(destination, dstOffset, Bytes);
+        return PAGING_PT_OK;
+    }
+    if (source == destination && srcOffset == dstOffset) return PAGING_PT_OK;
+    reverse = source == destination && dstOffset > srcOffset && dstOffset - srcOffset < Bytes;
+    if (((srcOffset | dstOffset | Bytes) & 7u) == 0u) {
+        CopySlotQwords(source, srcOffset >> 3, destination, dstOffset >> 3, Bytes >> 3, reverse);
+        return PAGING_PT_OK;
+    }
+    if ((srcOffset & 7u) == (dstOffset & 7u) && Bytes >= 16u) {
+        CopySlotSamePhase(source, srcOffset, destination, dstOffset, Bytes, reverse);
+        return PAGING_PT_OK;
+    }
+    CopySlotScalar(source, srcOffset, destination, dstOffset, Bytes, reverse);
+    return PAGING_PT_OK;
+}
+
 int PagingPtShadowCopy(PAGING_PT_SHADOW* State, PAGING_PT_U64 Source, unsigned SourceFirst,
                       PAGING_PT_U64 Destination, unsigned DestinationFirst, unsigned Count)
 {
-    PAGING_PT_SHADOW_SLOT *source,*destination;
-    unsigned i;
-    int reverse;
-    if(!State || !State->Slots || !State->Capacity || !ValidTable(Source) || !ValidTable(Destination) ||
-       SourceFirst>=PAGING_PT_ENTRIES || DestinationFirst>=PAGING_PT_ENTRIES || !Count ||
-       Count>PAGING_PT_ENTRIES-SourceFirst || Count>PAGING_PT_ENTRIES-DestinationFirst)
+    PAGING_PT_SHADOW_SLOT *source, *destination;
+    if (!State || !State->Slots || !State->Capacity || !ValidTable(Source) || !ValidTable(Destination) ||
+        SourceFirst >= PAGING_PT_ENTRIES || DestinationFirst >= PAGING_PT_ENTRIES || !Count ||
+        Count > PAGING_PT_ENTRIES - SourceFirst || Count > PAGING_PT_ENTRIES - DestinationFirst)
         return PAGING_PT_INVALID;
-    destination=Find(State,Destination);
-    if(!destination || !destination->Occupied)return PAGING_PT_MISSING;
-    source=Find(State,Source);
-    if(source && !source->Occupied)source=0;
-    reverse=source==destination && DestinationFirst>SourceFirst && DestinationFirst-SourceFirst<Count;
-    for(i=0;i<Count;i++) {
-        unsigned at=reverse?Count-1-i:i;
-        unsigned src=SourceFirst+at,dst=DestinationFirst+at;
-        unsigned shift=(dst%8)*8;
-        PAGING_PT_U64 mask=255ull<<shift;
-        PAGING_PT_U64 known=source ? (source->Known[src/8]>>((src%8)*8))&255 : 0;
-        // A first partial fill initialized the whole storage word, but only
-        // the marked halves represent known data. No read when both are unknown.
-        if(known) destination->Entries[dst]=source->Entries[src];
-        destination->Known[dst/8]=(destination->Known[dst/8]&~mask)|(known<<shift);
-    }
-    return PAGING_PT_OK;
+    destination = Find(State, Destination);
+    if (!destination || !destination->Occupied) return PAGING_PT_MISSING;
+    source = Find(State, Source);
+    if (source && !source->Occupied) source = 0;
+    return CopySlotBytes(source, SourceFirst * 8u, destination, DestinationFirst * 8u, Count * 8u);
 }
 
 int PagingPtShadowFill(PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical,
                        PAGING_PT_U64 Bytes, unsigned Pattern)
 {
-    unsigned slotIndex;
-    PAGING_PT_U64 end,pattern=((PAGING_PT_U64)Pattern<<32)|Pattern;
-    if (!State || !State->Slots || !State->Capacity || !Bytes ||
-        ((Physical|Bytes)&3)!=0 || Physical>0xffffffffffffull ||
-        Bytes>0x1000000000000ull-Physical) return PAGING_PT_INVALID;
-    end=Physical+Bytes;
-    // Scan only registered-table storage, not every page in a large fill range.
-    for(slotIndex=0;slotIndex<State->Capacity;slotIndex++) {
-        PAGING_PT_SHADOW_SLOT* slot=&State->Slots[slotIndex];
-        PAGING_PT_U64 begin,limit;
-        unsigned first,last,index;
-        if (!slot->Occupied || slot->Physical>=end || slot->Physical+4096<=Physical) continue;
-        begin=Physical>slot->Physical ? Physical-slot->Physical : 0;
-        limit=end-slot->Physical;if(limit>4096)limit=4096;
-        first=(unsigned)(begin/8);last=(unsigned)((limit-1)/8);
-        for(index=first;index<=last;index++) {
-            unsigned shift=(index%8)*8;
-            PAGING_PT_U64 known=(slot->Known[index/8]>>shift)&255;
-            unsigned low=begin<=(PAGING_PT_U64)index*8;
-            unsigned high=limit>=(PAGING_PT_U64)index*8+8;
-            if(low && high) {
-                slot->Entries[index]=pattern;known=255;
-            } else {
-                // Zero initializes storage only. The unwritten half stays unknown.
-                PAGING_PT_U64 old=known ? slot->Entries[index] : 0;
-                slot->Entries[index]=low ? (old&0xffffffff00000000ull)|Pattern :
-                    (old&0xffffffffull)|((PAGING_PT_U64)Pattern<<32);
-                known|=low?15u:240u;
-            }
-            slot->Known[index/8]|=known<<shift;
-        }
-    }
-    return PAGING_PT_OK;
-}
-
-// Caller serializes source, destination and external scratch through publication.
-static int CopySlotBytes(const PAGING_PT_SHADOW_SLOT* source,unsigned srcOffset,
-    PAGING_PT_SHADOW_SLOT* destination,unsigned dstOffset,unsigned Bytes)
-{
+    PAGING_PT_U64 end, firstPage, lastPage, pageCount;
     unsigned i;
-    int reverse;
-    reverse=source==destination && dstOffset>srcOffset && dstOffset-srcOffset<Bytes;
-    for(i=0;i<Bytes;i++) {
-        unsigned at=reverse?Bytes-1-i:i,src=srcOffset+at,dst=dstOffset+at;
-        PAGING_PT_U64 mask=1ull<<(dst%64);
-        if(source && (source->Known[src/64]&(1ull<<(src%64)))) {
-            unsigned shift=(dst%8)*8;
-            PAGING_PT_U64 value=(source->Entries[src/8]>>((src%8)*8))&255;
-            PAGING_PT_U64 old=((destination->Known[dst/64]>>((dst/8%8)*8))&255) ? destination->Entries[dst/8] : 0;
-            destination->Entries[dst/8]=(old&~(255ull<<shift))|(value<<shift);
-            destination->Known[dst/64]|=mask;
-        } else destination->Known[dst/64]&=~mask;
+    if (!State || !State->Slots || !State->Capacity || !Bytes ||
+        ((Physical | Bytes) & 3u) != 0u || Physical > 0xffffffffffffull ||
+        Bytes > 0x1000000000000ull - Physical) return PAGING_PT_INVALID;
+    if (!State->Used) return PAGING_PT_OK;
+    end = Physical + Bytes;
+    firstPage = Physical & ~4095ull;
+    lastPage = (end - 1ull) & ~4095ull;
+    pageCount = ((lastPage - firstPage) >> 12) + 1ull;
+    if (pageCount <= (PAGING_PT_U64)(State->Capacity >> 2) &&
+        State->Used <= (State->Capacity - (State->Capacity >> 2))) {
+        for (i = 0; i < (unsigned)pageCount; i++) {
+            PAGING_PT_SHADOW_SLOT* slot = Find(State, firstPage + ((PAGING_PT_U64)i << 12));
+            if (slot && slot->Occupied) FillSlotIntersect(slot, Physical, end, Pattern);
+        }
+        return PAGING_PT_OK;
+    }
+    // Huge fill range: scan registered-table storage so cost stays O(Capacity).
+    for (i = 0; i < State->Capacity; i++) {
+        PAGING_PT_SHADOW_SLOT* slot = &State->Slots[i];
+        if (!slot->Occupied || slot->Physical >= end || slot->Physical + 4096ull <= Physical) continue;
+        FillSlotIntersect(slot, Physical, end, Pattern);
     }
     return PAGING_PT_OK;
 }
