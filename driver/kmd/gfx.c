@@ -741,24 +741,58 @@ static void GfxRlcCheckpoint(const char* Phase)
     GuardLogKeep();
 }
 
-static void GfxExecute(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* Data, ULONG CpStep)
-{
-    BC250_GFX* gfx;
-    struct amdgpu_device* adev = NULL;
-    void* previousBackend = NULL;
-    BOOLEAN gartEnabled = FALSE, plan = (Data->Op == BC250_GFX_OP_PLAN);
-    NTSTATUS status = STATUS_SUCCESS;
-    LARGE_INTEGER frequency, start;
-    ULONG stage, first;
-    long result = 0;
-    BOOLEAN persistKiq = CpStep == BC250_CP_KIQ_INIT &&
-                         KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled();
-    BOOLEAN persistRlc = !CpStep && Data->Op == BC250_GFX_OP_RUN &&
-                         Device->FullWddm && !Device->Started &&
-                         Data->LastStage == BC250_GFX_STAGE_CP-1 &&
-                         KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled();
-    BOOLEAN persistStartup = persistKiq || persistRlc;
+// ---- one BC250_ESCAPE_RUN_GFX call, step by step ---------------------------------------------------------------------
+//
+// GfxExecute() at the end of this block is the list of these steps, in the order the escape's contract fixes:
+//
+//   the cleared reply -> GfxPagingLock, then GartLock -> the admission rules -> the GART device ->
+//   the sequence (SequenceBegin, GpuMemBeginSequence) -> the rules of the operation itself -> the stages of a PLAN
+//   or a RUN with the vsync re-arm, the submit device and the paging node published, or the halt of a FINI ->
+//   what the sequence recorded -> GfxAccessOpen -> the summary line -> GartLock and GfxPagingLock released
+//
+// The admission rules read state and nothing else, so they are a decision over values: GFX_EXECUTE_RULES holds
+// every value they read, and driver/kmd/test/gfx_execute_rules_test.c enumerates their whole input space.
 
+// Every value the admission rules read. GfxPresent FALSE stands for Device->Gfx == NULL, and then no field of the
+// engine object is meaningful: GfxExecuteAdmitCall refuses on it before any later rule reads one.
+typedef struct _GFX_EXECUTE_RULES {
+    ULONG Op;                   // BC250_GFX_OP_*
+    ULONG LastStage;
+    ULONG CpStep;               // internal to the unpublished startup; an escape never supplies one
+    ULONG StagesDone;
+    ULONG CpStepDone;
+    BOOLEAN GfxPresent;         // Device->Gfx
+    BOOLEAN GpuMemPresent;      // Device->GpuMem
+    BOOLEAN PowerSuspended;
+    BOOLEAN TlbBootstrap;       // Device->GfxTlbBootstrap
+    BOOLEAN SetUp;
+    BOOLEAN Failed;
+    BOOLEAN GartEnabled;        // GartDevice()'s answer: the one value the state alone cannot give
+    BOOLEAN PspLoaded;          // PspIsLoaded(), a read of psp->Loaded
+    BOOLEAN IhActive;           // IhIsActive(), a read of ih->SetUp or ih->Enabled
+} GFX_EXECUTE_RULES;
+
+// One call of the GFX escape, as its steps see it. GfxExecuteBegin fixes every field but Gfx, Adev and Result.
+typedef struct _GFX_EXECUTE {
+    BC250_DEVICE* Device;
+    BC250_ESCAPE_GFX* Data;
+    BC250_GFX* Gfx;                     // Device->Gfx, read once the locks are held; NULL is a refusal
+    struct amdgpu_device* Adev;         // GartDevice()'s, NULL until it has answered
+    ULONG CpStep;
+    BOOLEAN Plan;
+    // The two persisted startups of the unpublished device. Both take GartLock in its unsafe form, which keeps
+    // PASSIVE_LEVEL and special APC delivery, so that their checkpoints can write their files.
+    BOOLEAN Kiq;                        // the KIQ CP step: GfxStartupCheckpoint
+    BOOLEAN Rlc;                        // the RLC boundary of the first full-WDDM RUN: GfxRlcCheckpoint
+    BOOLEAN Unsafe;                     // either of the two
+    LARGE_INTEGER Frequency;
+    long Result;                        // the operation's first failing return code, 0 if none
+} GFX_EXECUTE;
+
+// The out fields only. A refused call and a STATE write no more than a few of them again, so without this the caller
+// would find the numbers of the call before it.
+static void GfxExecuteClearReply(_Inout_ BC250_ESCAPE_GFX* Data)
+{
     Data->Version = BC250_KMD_VERSION;
     Data->Result = 0;
     Data->FailedStage = 0;
@@ -772,193 +806,343 @@ static void GfxExecute(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* D
     RtlZeroMemory(Data->Stages, sizeof(Data->Stages));
     RtlZeroMemory(Data->Doorbells, sizeof(Data->Doorbells));
     RtlZeroMemory(Data->Writes, sizeof(Data->Writes));
-    KeQueryPerformanceCounter(&frequency);
+}
 
-    if (persistKiq) GfxStartupCheckpoint("acquire-paging-lock");
-    if (persistRlc) GfxRlcCheckpoint("acquire-paging-lock");
+// The context and the cleared reply, before any lock is held.
+static void GfxExecuteBegin(_Out_ GFX_EXECUTE* E, _Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* Data,
+                            ULONG CpStep)
+{
+    RtlZeroMemory(E, sizeof(*E));
+    E->Device = Device;
+    E->Data = Data;
+    E->CpStep = CpStep;
+    E->Plan = (Data->Op == BC250_GFX_OP_PLAN);
+    E->Kiq = CpStep == BC250_CP_KIQ_INIT &&
+             KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled();
+    E->Rlc = !CpStep && Data->Op == BC250_GFX_OP_RUN &&
+             Device->FullWddm && !Device->Started &&
+             Data->LastStage == BC250_GFX_STAGE_CP-1 &&
+             KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled();
+    E->Unsafe = E->Kiq || E->Rlc;
+    GfxExecuteClearReply(Data);
+    KeQueryPerformanceCounter(&E->Frequency);
+}
+
+// Both forms of the persisted startup write the same phase names, each on its own channel. They never both apply:
+// the KIQ step has a CP step and the RLC boundary has none.
+static void GfxExecuteCheckpoint(_In_ const GFX_EXECUTE* E, _In_ const char* Phase)
+{
+    if (E->Kiq) GfxStartupCheckpoint(Phase);
+    if (E->Rlc) GfxRlcCheckpoint(Phase);
+}
+
+// GfxPagingLock first, GartLock second, held for the whole call. GfxExecuteLockLeave below releases them in the
+// opposite order and reads the same E->Unsafe, so the two forms of the fast mutex stay paired.
+static void GfxExecuteLockEnter(_In_ const GFX_EXECUTE* E)
+{
+    GfxExecuteCheckpoint(E, "acquire-paging-lock");
     KeEnterCriticalRegion();
-    ExAcquirePushLockExclusive(&Device->GfxPagingLock);
-    if (persistStartup) {
-        if (persistKiq) GfxStartupCheckpoint("acquire-gart-lock");
-        if (persistRlc) GfxRlcCheckpoint("acquire-gart-lock");
-        // ExAcquireFastMutexUnsafe is permitted inside KeEnterCriticalRegion.
-        // It preserves PASSIVE_LEVEL and special APC delivery for Zw file I/O.
-        // The same mutex and lock order remain held throughout the sequence.
-        ExAcquireFastMutexUnsafe(&Device->GartLock);
-        if (persistKiq) GfxStartupCheckpoint("locks-acquired");
-        if (persistRlc) GfxRlcCheckpoint("locks-acquired");
-    } else ExAcquireFastMutex(&Device->GartLock);
-    gfx = (BC250_GFX*)Device->Gfx;
-    if (Data->Op > BC250_GFX_OP_STATE) status = STATUS_INVALID_PARAMETER;
-    else if (gfx == NULL || Device->GpuMem == NULL) status = STATUS_DEVICE_NOT_READY;
-    else if (gfx->PowerSuspended && Data->Op != BC250_GFX_OP_STATE) status = STATUS_INVALID_DEVICE_STATE;
-    else if (Data->Op <= BC250_GFX_OP_RUN && (Data->LastStage == 0 || Data->LastStage > BC250_GFX_STAGE_COUNT)) status = STATUS_INVALID_PARAMETER;
-    // CpStep is internal to unpublished StartDevice, never supplied by an escape.
-    if (NT_SUCCESS(status) && !CpStep && Data->Op == BC250_GFX_OP_RUN &&
-        gfx->CpStepDone != 0 && gfx->CpStepDone < BC250_CP_COMPUTE_TEST)
-        status = STATUS_INVALID_DEVICE_STATE;
-    if (NT_SUCCESS(status) && CpStep &&
-        (Device->GfxTlbBootstrap || Data->Op != BC250_GFX_OP_RUN || Data->LastStage != BC250_GFX_STAGE_CP ||
-         CpStep > BC250_CP_COMPUTE_TEST || CpStep != gfx->CpStepDone + 1 ||
-         gfx->StagesDone != (ULONG)(CpStep == BC250_CP_KIQ_INIT ? BC250_GFX_STAGE_CP - 1 : BC250_GFX_STAGE_CP)))
-        status = STATUS_INVALID_DEVICE_STATE;
-    if (NT_SUCCESS(status)) status = GartDevice(Device, &adev, &gartEnabled);
-    if (NT_SUCCESS(status) && Data->Op != BC250_GFX_OP_STATE)
-    {
-        previousBackend = adev->backend;
-        adev->backend = &gfx->Sequence;
-        SequenceBegin(&gfx->Sequence, Device, plan, Data->Writes, BC250_GFX_MAX_WRITES);
-        GpuMemBeginSequence(Device, Data->Doorbells, BC250_GFX_MAX_DOORBELLS);
+    ExAcquirePushLockExclusive(&E->Device->GfxPagingLock);
+    if (!E->Unsafe) { ExAcquireFastMutex(&E->Device->GartLock); return; }
+    GfxExecuteCheckpoint(E, "acquire-gart-lock");
+    // ExAcquireFastMutexUnsafe is permitted inside KeEnterCriticalRegion.
+    // It preserves PASSIVE_LEVEL and special APC delivery for Zw file I/O.
+    // The same mutex and lock order remain held throughout the sequence.
+    ExAcquireFastMutexUnsafe(&E->Device->GartLock);
+    GfxExecuteCheckpoint(E, "locks-acquired");
+}
 
-        switch (Data->Op)
-        {
-        case BC250_GFX_OP_PLAN:
-        case BC250_GFX_OP_RUN:
-            // A plan is about hardware this driver instance has not touched; a run needs what amdgpu had at this point.
-            // Interrupt sources only behind an enabled IH ring (amdgpu's order: navi10_ih_irq_init at 0.25 s, the sources at 1.56 s).
-            if (plan ? (gfx->StagesDone != 0 || gfx->SetUp) : (!gartEnabled || !PspIsLoaded(Device) || gfx->Failed || (!CpStep && Data->LastStage <= gfx->StagesDone) ||
-                                                              (Data->LastStage >= BC250_GFX_STAGE_INTERRUPTS && !IhIsActive(Device))))
-            {
-                status = STATUS_INVALID_DEVICE_STATE;
-                break;
-            }
-            if (!plan) gfx->PagingCpuBootstrap = FALSE;
-            result = SetUp(gfx, adev);
-            if (result != 0) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
-            // OS submission needs its completion page before adapter admission.
-            // The diagnostic IB page is unrelated: OS jobs carry their own IB.
-            if (!plan && gfx->SubmitGate && !gfx->FencePage) {
-                result=bc250_gfx_fence_page_alloc(adev);
-                if (result!=0) { status=STATUS_INSUFFICIENT_RESOURCES; break; }
-                gfx->FencePage=TRUE;
-            }
-            first = CpStep ? BC250_GFX_STAGE_CP : (plan ? 1 : gfx->StagesDone + 1);
-            for (stage = first; stage <= Data->LastStage; stage++)
-            {
-                BC250_ESCAPE_GFX_STAGE* got = &Data->Stages[Data->StageCount++];
-
-                got->Stage = stage;
-                got->FirstWrite = gfx->Sequence.WriteCount;
-                start = KeQueryPerformanceCounter(NULL);
-                if (!plan) gfx->StagesDone = stage;         // from its first write on, the stage has touched the hardware
-                gfx->Sequence.TraceBootstrapTlb = persistRlc;
-                got->Result = CpStep ? bc250_gfx_cp_resume_step_traced(adev, CpStep,
-                    persistKiq ? GfxStartupCheckpoint : NULL) : RunEngineStage(Device,adev,stage,
-                        persistRlc ? GfxRlcCheckpoint : NULL);
-                gfx->Sequence.TraceBootstrapTlb = FALSE;
-                if (CpStep && got->Result == 0 && NT_SUCCESS(gfx->Sequence.Fault)) gfx->CpStepDone = CpStep;
-                got->Microseconds = Microseconds(start, frequency);
-                if (CpStep) GuardLog("gfx: CP step %lu: rc %d, %u writes, %u us", CpStep,
-                                    got->Result, gfx->Sequence.WriteCount, got->Microseconds);
-                else GuardLog("gfx: stage %u (%s)%s: rc %d, %u writes so far, %u us", stage, g_Stages[stage].Name, plan ? " planned" : "",
-                              got->Result, gfx->Sequence.WriteCount, got->Microseconds);
-                if (got->Result != 0 || !NT_SUCCESS(gfx->Sequence.Fault))
-                {
-                    result = got->Result;
-                    Data->FailedStage = stage;
-                    if (!plan) { gfx->Failed = TRUE; GrbmSelectDefault(Device); }
-                    break;
-                }
-            }
-            if (plan)
-            {
-                TearDown(gfx, adev);
-                // The GPU never heard of this memory: no register or doorbell write was executed, and a PLAN's pages
-                // are not entered into the GART table (gpumem.c).
-                GpuMemRelease(Device, &gfx->Sequence, TRUE);
-            }
-            else
-            {
-            // ControlInterrupt often arms VUPDATE_NO_LOCK during StartDevice, before this bring-up's IH
-            // ring exists, so the enable bit is set and nothing is delivered (the picture run's 0 acks).
-            // Writing it again once stage 8 has enabled the sources is idempotent if the bit survived.
-            // Independent of the paging-node capture below: a run opens both gates.
-            if (Device->VidPnFlipEnabled && Device->DcnVsyncArmed &&
-                gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS && !gfx->Failed)
-            {
-                (void)DcnVsyncEnable(Device, TRUE);
-                GuardLog("gfx: hardware vsync re-armed after the interrupt sources");
-            }
-            // ADR 0008 stage D: the first RUN to reach stage 8 with the
-            // gate open captures what GfxSubmitPaging needs at DISPATCH_LEVEL - a live ring pointer and the
-            // engine state - the same place as ih.c's DpcAdev. Once, not
-            // on every call: PagingReady stays set until the next TearDown, which clears it first of everything
-            // (matching SubmitAdev's own comment above).
-            if (gfx->SubmitGate && gfx->FencePage &&
-                InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL) == NULL &&
-                gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS && !gfx->Failed && NT_SUCCESS(gfx->Sequence.Fault))
-            {
-                InterlockedExchangePointer((PVOID*)&gfx->SubmitDevicePtr, adev);
-            }
-            if (gfx->PagingGate && gfx->PagingCopyStaging.size>=PAGE_SIZE && !gfx->PagingReady && gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS &&
-                     !gfx->Failed && NT_SUCCESS(gfx->Sequence.Fault))
-            {
-                gfx->PagingRing = &adev->sdma.instance[0].ring;
-                gfx->PagingDevicePtr = adev;
-                gfx->PagingWindowReady = adev->gart.bo != NULL &&
-                    PagingWindowInit(adev->gmc.gart_start, adev->gmc.gart_size,
-                                     adev->gart.bo->gpu_addr, adev->gart.table_size, &gfx->PagingWindow);
-                gfx->PagingReady = TRUE;
-                GuardLog("gfx: paging node ready, SDMA0 doorbell 0x%X, per-buffer private commands",
-                         gfx->PagingRing->doorbell_index);
-            }
-            }
-            break;
-
-        case BC250_GFX_OP_FINI:
-            if (gfx->StagesDone == 0 && !gfx->SetUp) { status = STATUS_INVALID_DEVICE_STATE; break; }
-            // Review 13 + Perf Wave 3B: report arrived GFX and Compute fences while GfxAccess is still open,
-            // then close GfxAccess BEFORE checking in-flight work so no fast-path GFX or Compute submit can
-            // slip in between the idle check and Fini()/HaltEngines(). Reopen on BUSY refusal.
-            WddmGpuFence(Device);           // a fence that has arrived is reported as one, not by the watchdog later
-            WddmGpuFenceCompute(Device);
-            GfxAccessClose(Device);
-            {
-                ULONG submitSeq = (ULONG)InterlockedCompareExchange(&gfx->SubmitSeq, 0, 0);
-                ULONG computeSeq = (ULONG)InterlockedCompareExchange(&gfx->ComputeSeq, 0, 0);
-                if (InterlockedCompareExchange(&gfx->SubmitInFlight, 0, 0) != 0 &&
-                    InterlockedCompareExchange(&gfx->SubmitFailed, 0, 0) == 0 &&
-                    !GfxFenceArrivedAccess(Device, submitSeq))
-                {
-                    GuardLog("gfx: fini refused, submission %lu is still on the ring", submitSeq);
-                    GfxAccessOpen(Device);
-                    status = STATUS_DEVICE_BUSY;
-                    break;
-                }
-                if (InterlockedCompareExchange(&gfx->ComputeInFlight, 0, 0) != 0 &&
-                    InterlockedCompareExchange(&gfx->ComputeFailed, 0, 0) == 0 &&
-                    !GfxComputeFenceArrivedAccess(Device, computeSeq))
-                {
-                    GuardLog("gfx: fini refused, compute submission %lu is still on the ring", computeSeq);
-                    GfxAccessOpen(Device);
-                    status = STATUS_DEVICE_BUSY;
-                    break;
-                }
-            }
-            if (!Fini(Device, gfx, adev, &result)) status = STATUS_IO_DEVICE_ERROR;
-            break;
-        }
-        if (NT_SUCCESS(status)) status = gfx->Sequence.Fault;
-        Data->FaultOffset = gfx->Sequence.FaultOffset;
-        Data->WriteCount = gfx->Sequence.WriteCount;
-        Data->DoorbellCount = GpuMemEndSequence(Device, &Data->VramBytes, &Data->GttBytes);
-        gfx->Sequence.Writes = NULL;            // the caller's buffer goes away with this call
-        gfx->Sequence.MaxWrites = 0;
-        adev->backend = previousBackend;
-    }
-    if (Data->Op == BC250_GFX_OP_RUN && NT_SUCCESS(status) && gfx != NULL && !gfx->Failed &&
-        gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS) GfxAccessOpen(Device);
-    if (gfx != NULL) Data->StagesDone = gfx->StagesDone;
-    GuardLog("gfx: op %u to stage %u -> 0x%08X, result %d, %u writes, %u doorbells", Data->Op, Data->LastStage, status, result,
-             Data->WriteCount, Data->DoorbellCount);
-    if (persistStartup) ExReleaseFastMutexUnsafe(&Device->GartLock);
-    else ExReleaseFastMutex(&Device->GartLock);
-    ExReleasePushLockExclusive(&Device->GfxPagingLock);
+static void GfxExecuteLockLeave(_In_ const GFX_EXECUTE* E)
+{
+    if (E->Unsafe) ExReleaseFastMutexUnsafe(&E->Device->GartLock);
+    else ExReleaseFastMutex(&E->Device->GartLock);
+    ExReleasePushLockExclusive(&E->Device->GfxPagingLock);
     KeLeaveCriticalRegion();
+}
 
-    Data->Result = result;
+// Everything the rules read, taken once. GartEnabled stays FALSE here, because GartDevice() answers it only after
+// the rules that do not need it have passed. PspIsLoaded and IhIsActive are field reads with no side effect, so the
+// view may hold them for every operation, the ones whose rules never look at them included.
+static void GfxExecuteRules(_In_ const GFX_EXECUTE* E, _Out_ GFX_EXECUTE_RULES* R)
+{
+    const BC250_GFX* gfx = E->Gfx;
+
+    RtlZeroMemory(R, sizeof(*R));
+    R->Op = E->Data->Op;
+    R->LastStage = E->Data->LastStage;
+    R->CpStep = E->CpStep;
+    R->GfxPresent = gfx != NULL;
+    R->GpuMemPresent = E->Device->GpuMem != NULL;
+    R->TlbBootstrap = E->Device->GfxTlbBootstrap;
+    R->PspLoaded = PspIsLoaded(E->Device);
+    R->IhActive = IhIsActive(E->Device);
+    if (gfx == NULL) return;
+    R->StagesDone = gfx->StagesDone;
+    R->CpStepDone = gfx->CpStepDone;
+    R->PowerSuspended = gfx->PowerSuspended;
+    R->SetUp = gfx->SetUp;
+    R->Failed = gfx->Failed;
+}
+
+// Which call the device admits at all. STATUS_INVALID_PARAMETER says the request itself is malformed,
+// STATUS_INVALID_DEVICE_STATE that the device is not where the operation needs it, and STATUS_DEVICE_NOT_READY
+// that there is no engine object to ask. The rules are in the order of the refusals the escape's contract names.
+static NTSTATUS GfxExecuteAdmitCall(_In_ const GFX_EXECUTE_RULES* R)
+{
+    if (R->Op > BC250_GFX_OP_STATE) return STATUS_INVALID_PARAMETER;
+    if (!R->GfxPresent || !R->GpuMemPresent) return STATUS_DEVICE_NOT_READY;
+    if (R->PowerSuspended && R->Op != BC250_GFX_OP_STATE) return STATUS_INVALID_DEVICE_STATE;
+    if (R->Op <= BC250_GFX_OP_RUN && (R->LastStage == 0 || R->LastStage > BC250_GFX_STAGE_COUNT))
+        return STATUS_INVALID_PARAMETER;
+    // A startup that stopped between two CP steps owns stage 6: a whole RUN would run a step of it again.
+    if (!R->CpStep && R->Op == BC250_GFX_OP_RUN &&
+        R->CpStepDone != 0 && R->CpStepDone < BC250_CP_COMPUTE_TEST)
+        return STATUS_INVALID_DEVICE_STATE;
+    // A CP step is one step of stage 6, in order, for the unpublished startup, and never inside the TLB bootstrap.
+    if (R->CpStep &&
+        (R->TlbBootstrap || R->Op != BC250_GFX_OP_RUN || R->LastStage != BC250_GFX_STAGE_CP ||
+         R->CpStep > BC250_CP_COMPUTE_TEST || R->CpStep != R->CpStepDone + 1 ||
+         R->StagesDone != (ULONG)(R->CpStep == BC250_CP_KIQ_INIT ? BC250_GFX_STAGE_CP - 1 : BC250_GFX_STAGE_CP)))
+        return STATUS_INVALID_DEVICE_STATE;
+    return STATUS_SUCCESS;
+}
+
+// What the operation itself needs of the device. A plan is about hardware this driver instance has not touched; a
+// run needs what amdgpu had at this point, and interrupt sources only behind an enabled IH ring (amdgpu's order:
+// navi10_ih_irq_init at 0.25 s, the sources at 1.56 s); a FINI needs something to give back.
+static NTSTATUS GfxExecuteAdmitWork(_In_ const GFX_EXECUTE_RULES* R)
+{
+    if (R->Op == BC250_GFX_OP_PLAN)
+        return (R->StagesDone != 0 || R->SetUp) ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
+    if (R->Op == BC250_GFX_OP_RUN)
+        return (!R->GartEnabled || !R->PspLoaded || R->Failed ||
+                (!R->CpStep && R->LastStage <= R->StagesDone) ||
+                (R->LastStage >= BC250_GFX_STAGE_INTERRUPTS && !R->IhActive))
+               ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
+    if (R->Op == BC250_GFX_OP_FINI)
+        return (R->StagesDone == 0 && !R->SetUp) ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
+    return STATUS_SUCCESS;              // STATE never reaches the work phase
+}
+
+// The engine object, the rules that read state only, and then the GART device, which every operation needs and
+// which may still set the GART up on its first call.
+static NTSTATUS GfxExecuteAdmitted(_Inout_ GFX_EXECUTE* E, _Out_ GFX_EXECUTE_RULES* Rules)
+{
+    BOOLEAN gartEnabled = FALSE;
+    NTSTATUS status;
+
+    E->Gfx = (BC250_GFX*)E->Device->Gfx;
+    GfxExecuteRules(E, Rules);
+    status = GfxExecuteAdmitCall(Rules);
+    if (!NT_SUCCESS(status)) return status;
+    status = GartDevice(E->Device, &E->Adev, &gartEnabled);
+    Rules->GartEnabled = gartEnabled;
+    return status;
+}
+
+// One stage of the bring-up, or one CP step of stage 6. A run counts the stage as done before its first write,
+// because from there on this driver instance has touched the hardware. Answers whether a next stage may follow.
+static BOOLEAN GfxExecuteStage(_Inout_ GFX_EXECUTE* E, ULONG Stage)
+{
+    BC250_GFX* gfx = E->Gfx;
+    BC250_ESCAPE_GFX_STAGE* got = &E->Data->Stages[E->Data->StageCount++];
+    LARGE_INTEGER start;
+
+    got->Stage = Stage;
+    got->FirstWrite = gfx->Sequence.WriteCount;
+    start = KeQueryPerformanceCounter(NULL);
+    if (!E->Plan) gfx->StagesDone = Stage;
+    gfx->Sequence.TraceBootstrapTlb = E->Rlc;
+    got->Result = E->CpStep ? bc250_gfx_cp_resume_step_traced(E->Adev, E->CpStep,
+        E->Kiq ? GfxStartupCheckpoint : NULL) : RunEngineStage(E->Device, E->Adev, Stage,
+            E->Rlc ? GfxRlcCheckpoint : NULL);
+    gfx->Sequence.TraceBootstrapTlb = FALSE;
+    if (E->CpStep && got->Result == 0 && NT_SUCCESS(gfx->Sequence.Fault)) gfx->CpStepDone = E->CpStep;
+    got->Microseconds = Microseconds(start, E->Frequency);
+    if (E->CpStep) GuardLog("gfx: CP step %lu: rc %d, %u writes, %u us", E->CpStep,
+                            got->Result, gfx->Sequence.WriteCount, got->Microseconds);
+    else GuardLog("gfx: stage %u (%s)%s: rc %d, %u writes so far, %u us", Stage, g_Stages[Stage].Name,
+                  E->Plan ? " planned" : "", got->Result, gfx->Sequence.WriteCount, got->Microseconds);
+    if (got->Result == 0 && NT_SUCCESS(gfx->Sequence.Fault)) return TRUE;
+    E->Result = got->Result;
+    E->Data->FailedStage = Stage;
+    if (!E->Plan) { gfx->Failed = TRUE; GrbmSelectDefault(E->Device); }
+    return FALSE;
+}
+
+// ControlInterrupt often arms VUPDATE_NO_LOCK during StartDevice, before this bring-up's IH
+// ring exists, so the enable bit is set and nothing is delivered (the picture run's 0 acks).
+// Writing it again once stage 8 has enabled the sources is idempotent if the bit survived.
+// Independent of the two publications below: a run opens all the gates it can.
+static void GfxExecuteRearmVsync(_Inout_ GFX_EXECUTE* E)
+{
+    if (!E->Device->VidPnFlipEnabled || !E->Device->DcnVsyncArmed ||
+        E->Gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS || E->Gfx->Failed) return;
+    (void)DcnVsyncEnable(E->Device, TRUE);
+    GuardLog("gfx: hardware vsync re-armed after the interrupt sources");
+}
+
+// ADR 0008 stage C and D: the first RUN to reach stage 8 with the gate open captures what the fast-path submitters
+// and GfxSubmitPaging need at DISPATCH_LEVEL - a live device, a live ring pointer and the engine state - the same
+// place as ih.c's DpcAdev. Once, not on every call: SubmitDevicePtr and PagingReady stay set until the next
+// TearDown, which clears them first of everything (matching SubmitAdev's own comment above).
+static void GfxExecutePublishSubmit(_Inout_ GFX_EXECUTE* E)
+{
+    BC250_GFX* gfx = E->Gfx;
+
+    if (!gfx->SubmitGate || !gfx->FencePage ||
+        InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL) != NULL ||
+        gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS || gfx->Failed || !NT_SUCCESS(gfx->Sequence.Fault)) return;
+    InterlockedExchangePointer((PVOID*)&gfx->SubmitDevicePtr, E->Adev);
+}
+
+static void GfxExecutePublishPaging(_Inout_ GFX_EXECUTE* E)
+{
+    BC250_GFX* gfx = E->Gfx;
+    struct amdgpu_device* adev = E->Adev;
+
+    if (!gfx->PagingGate || gfx->PagingCopyStaging.size < PAGE_SIZE || gfx->PagingReady ||
+        gfx->StagesDone < BC250_GFX_STAGE_INTERRUPTS || gfx->Failed || !NT_SUCCESS(gfx->Sequence.Fault)) return;
+    gfx->PagingRing = &adev->sdma.instance[0].ring;
+    gfx->PagingDevicePtr = adev;
+    gfx->PagingWindowReady = adev->gart.bo != NULL &&
+        PagingWindowInit(adev->gmc.gart_start, adev->gmc.gart_size,
+                         adev->gart.bo->gpu_addr, adev->gart.table_size, &gfx->PagingWindow);
+    gfx->PagingReady = TRUE;
+    GuardLog("gfx: paging node ready, SDMA0 doorbell 0x%X, per-buffer private commands",
+             gfx->PagingRing->doorbell_index);
+}
+
+// A plan or a run: the memory, the completion page of OS submission, the stages, and then either the plan's
+// complete unwind or the publications a successful run opens.
+static NTSTATUS GfxExecuteBringUp(_Inout_ GFX_EXECUTE* E)
+{
+    BC250_GFX* gfx = E->Gfx;
+    ULONG stage, first;
+
+    if (!E->Plan) gfx->PagingCpuBootstrap = FALSE;
+    E->Result = SetUp(gfx, E->Adev);
+    if (E->Result != 0) return STATUS_INSUFFICIENT_RESOURCES;
+    // OS submission needs its completion page before adapter admission.
+    // The diagnostic IB page is unrelated: OS jobs carry their own IB.
+    if (!E->Plan && gfx->SubmitGate && !gfx->FencePage) {
+        E->Result = bc250_gfx_fence_page_alloc(E->Adev);
+        if (E->Result != 0) return STATUS_INSUFFICIENT_RESOURCES;
+        gfx->FencePage = TRUE;
+    }
+    first = E->CpStep ? BC250_GFX_STAGE_CP : (E->Plan ? 1 : gfx->StagesDone + 1);
+    for (stage = first; stage <= E->Data->LastStage; stage++)
+        if (!GfxExecuteStage(E, stage)) break;
+    if (E->Plan)
+    {
+        TearDown(gfx, E->Adev);
+        // The GPU never heard of this memory: no register or doorbell write was executed, and a PLAN's pages
+        // are not entered into the GART table (gpumem.c).
+        GpuMemRelease(E->Device, &gfx->Sequence, TRUE);
+        return STATUS_SUCCESS;
+    }
+    GfxExecuteRearmVsync(E);
+    GfxExecutePublishSubmit(E);
+    GfxExecutePublishPaging(E);
+    return STATUS_SUCCESS;
+}
+
+// Nothing of node 0 and nothing of node 2 is still on a ring. The caller closed GfxAccess first, so no fast-path
+// GFX or Compute submit can slip in between this check and the halt. A refusal names the submission that holds the
+// halt back; the two sequence numbers are read before the first fence question, which may itself report a fence.
+static BOOLEAN GfxExecuteRingsIdle(_Inout_ GFX_EXECUTE* E)
+{
+    BC250_GFX* gfx = E->Gfx;
+    ULONG submitSeq = (ULONG)InterlockedCompareExchange(&gfx->SubmitSeq, 0, 0);
+    ULONG computeSeq = (ULONG)InterlockedCompareExchange(&gfx->ComputeSeq, 0, 0);
+
+    if (InterlockedCompareExchange(&gfx->SubmitInFlight, 0, 0) != 0 &&
+        InterlockedCompareExchange(&gfx->SubmitFailed, 0, 0) == 0 &&
+        !GfxFenceArrivedAccess(E->Device, submitSeq))
+    {
+        GuardLog("gfx: fini refused, submission %lu is still on the ring", submitSeq);
+        return FALSE;
+    }
+    if (InterlockedCompareExchange(&gfx->ComputeInFlight, 0, 0) != 0 &&
+        InterlockedCompareExchange(&gfx->ComputeFailed, 0, 0) == 0 &&
+        !GfxComputeFenceArrivedAccess(E->Device, computeSeq))
+    {
+        GuardLog("gfx: fini refused, compute submission %lu is still on the ring", computeSeq);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// amdgpu's hw_fini order. Review 13 + Perf Wave 3B: report arrived GFX and Compute fences while GfxAccess is still
+// open, then close GfxAccess BEFORE the idle check, and reopen it on a BUSY refusal.
+static NTSTATUS GfxExecuteFini(_Inout_ GFX_EXECUTE* E)
+{
+    WddmGpuFence(E->Device);            // a fence that has arrived is reported as one, not by the watchdog later
+    WddmGpuFenceCompute(E->Device);
+    GfxAccessClose(E->Device);
+    if (!GfxExecuteRingsIdle(E))
+    {
+        GfxAccessOpen(E->Device);
+        return STATUS_DEVICE_BUSY;
+    }
+    if (!Fini(E->Device, E->Gfx, E->Adev, &E->Result)) return STATUS_IO_DEVICE_ERROR;
+    return STATUS_SUCCESS;
+}
+
+// What the sequence recorded, and the caller's write buffer given back. A refused register access outranks a
+// success: an operation can return 0 with the sequence's own table having refused a write.
+static NTSTATUS GfxExecuteSequenceReport(_Inout_ GFX_EXECUTE* E, NTSTATUS Status)
+{
+    BC250_ESCAPE_GFX* data = E->Data;
+    BC250_GFX* gfx = E->Gfx;
+
+    if (NT_SUCCESS(Status)) Status = gfx->Sequence.Fault;
+    data->FaultOffset = gfx->Sequence.FaultOffset;
+    data->WriteCount = gfx->Sequence.WriteCount;
+    data->DoorbellCount = GpuMemEndSequence(E->Device, &data->VramBytes, &data->GttBytes);
+    gfx->Sequence.Writes = NULL;            // the caller's buffer goes away with this call
+    gfx->Sequence.MaxWrites = 0;
+    return Status;
+}
+
+// The work of one operation, inside the sequence that records its register writes and its doorbells. The shim's
+// backend pointer is taken for this call only and is given back on every path out.
+static NTSTATUS GfxExecuteOperation(_Inout_ GFX_EXECUTE* E, _In_ const GFX_EXECUTE_RULES* Rules)
+{
+    void* previousBackend = E->Adev->backend;
+    NTSTATUS status;
+
+    E->Adev->backend = &E->Gfx->Sequence;
+    SequenceBegin(&E->Gfx->Sequence, E->Device, E->Plan, E->Data->Writes, BC250_GFX_MAX_WRITES);
+    GpuMemBeginSequence(E->Device, E->Data->Doorbells, BC250_GFX_MAX_DOORBELLS);
+    status = GfxExecuteAdmitWork(Rules);
+    if (NT_SUCCESS(status))
+        status = Rules->Op == BC250_GFX_OP_FINI ? GfxExecuteFini(E) : GfxExecuteBringUp(E);
+    status = GfxExecuteSequenceReport(E, status);
+    E->Adev->backend = previousBackend;
+    return status;
+}
+
+static void GfxExecute(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* Data, ULONG CpStep)
+{
+    GFX_EXECUTE e;
+    GFX_EXECUTE_RULES rules;
+    NTSTATUS status;
+
+    GfxExecuteBegin(&e, Device, Data, CpStep);
+    GfxExecuteLockEnter(&e);
+    status = GfxExecuteAdmitted(&e, &rules);
+    if (NT_SUCCESS(status) && Data->Op != BC250_GFX_OP_STATE) status = GfxExecuteOperation(&e, &rules);
+    if (Data->Op == BC250_GFX_OP_RUN && NT_SUCCESS(status) && e.Gfx != NULL && !e.Gfx->Failed &&
+        e.Gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS) GfxAccessOpen(Device);
+    if (e.Gfx != NULL) Data->StagesDone = e.Gfx->StagesDone;
+    GuardLog("gfx: op %u to stage %u -> 0x%08X, result %d, %u writes, %u doorbells", Data->Op, Data->LastStage,
+             status, e.Result, Data->WriteCount, Data->DoorbellCount);
+    GfxExecuteLockLeave(&e);
+
+    Data->Result = e.Result;
     Data->NtStatus = (unsigned long)status;
-    Data->Status = (NT_SUCCESS(status) && result == 0) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
+    Data->Status = (NT_SUCCESS(status) && e.Result == 0) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
 }
 
 // Diagnostic commands and device startup share the same implementation.
