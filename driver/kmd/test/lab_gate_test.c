@@ -84,10 +84,10 @@ int main(void)
     }
     LabEscapeAdmitted(LabEscapeCount,"invalid");LabEscapeAdmitted((BC250_LAB_ESCAPE)-1,"invalid");
     CHECK(Logs==(unsigned)LabEscapeCount && LabEscapeConnectorReplug<LabEscapeCount);
-    Reset();CHECK(WaveCallerIsAdmin() && Released==1 && !Locked && !Captured);
-    Reset();Primary=0;CHECK(!WaveCallerIsAdmin() && Released==1);
-    Reset();Primary=1;Client=0;CHECK(!WaveCallerIsAdmin() && Released==1); /* privileged broker, ordinary client */
-    Reset();Primary=0;Client=1;CHECK(WaveCallerIsAdmin() && Released==1);
+    Reset();CHECK(CallerIsAdmin() && Released==1 && !Locked && !Captured);
+    Reset();Primary=0;CHECK(!CallerIsAdmin() && Released==1);
+    Reset();Primary=1;Client=0;CHECK(!CallerIsAdmin() && Released==1); /* privileged broker, ordinary client */
+    Reset();Primary=0;Client=1;CHECK(CallerIsAdmin() && Released==1);
     printf("lab gate: %u checks, %u failures\n",Checks,Failures);
     return Failures ? 1 : 0;
 }
