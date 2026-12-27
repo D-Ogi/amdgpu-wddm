@@ -43,7 +43,12 @@
 #define BC250_VMID_LEGACY 1u                /* the one application VMID up to 0.7.213.1, and EnableVmidPool 0 */
 #define BC250_VMID_SDMA_PAGING 2u           /* BC250_SDMA_PAGING_VMID: node 1 programs it per paging buffer */
 #define BC250_VMID_RESERVED ((1u << BC250_VMID_GART) | (1u << BC250_VMID_SDMA_PAGING))
-#define BC250_VMID_CANDIDATES (0xFFFFu & ~BC250_VMID_RESERVED)     /* 1 and 3..15 */
+/* The pool: 1 and 3..15 in every start. What the root registers hold before the first claim does not matter, and
+ * nothing reads them: gfxhub_v2_0_setup_vmid_config() has already written the contexts of VMIDs 1..15, no job runs at
+ * a VMID before its claim, and the claim writes the root and invalidates. An earlier start in the same boot leaves its
+ * roots there, so a non-zero register does not name another owner. Linux does not read them either
+ * (amdgpu_vmid_mgr_init()). */
+#define BC250_VMID_CANDIDATES (0xFFFFu & ~BC250_VMID_RESERVED)
 #define BC250_VMID_NONE 0xFFFFFFFFu
 #define BC250_VMID_HISTORY 16u              /* retired tenancies kept for fault attribution; a power of two */
 
@@ -71,32 +76,6 @@ typedef struct BC250_VMID_HISTORY_RING {
     BC250_VMID_TENANT Entry[BC250_VMID_HISTORY];
     unsigned long Next;                          /* tenancies recorded; the newest is Entry[(Next - 1) % 16] */
 } BC250_VMID_HISTORY_RING;
-
-/* What the bring-up read found, and so which VMIDs the pool may use. Value[v] is VMID v's page-table base pair as
- * the hardware held it before this driver wrote any of them (bc250_gmc_get_vmid_pd). A non-zero value in 3..15
- * means something else programmed that context: the VMID stays out of the pool, and *Excluded says which. VMID 1
- * stays in whatever it holds: every driver up to 0.7.213.1 rewrote it on every job, so a value there is this
- * driver's own from an earlier start in the same boot, and leaving it out would only turn the pool into the old
- * single-VMID path with one VMID fewer. 0 and 2 are never in the pool. */
-static __inline unsigned Bc250VmidPoolFromProbe(const unsigned long long Value[BC250_VMID_COUNT], unsigned* Excluded)
-{
-    unsigned members = 1u << BC250_VMID_LEGACY, excluded = 0, v;
-
-    for (v = 0; v < BC250_VMID_COUNT; v++) {
-        if (!(BC250_VMID_CANDIDATES & (1u << v)) || v == BC250_VMID_LEGACY) continue;
-        if (Value[v] != 0) excluded |= 1u << v;
-        else members |= 1u << v;
-    }
-    if (Excluded) *Excluded = excluded;
-    return members;
-}
-
-static __inline unsigned Bc250VmidCount(unsigned Mask)
-{
-    unsigned n = 0;
-    for (; Mask; Mask &= Mask - 1u) n++;
-    return n;
-}
 
 /* Has the last job submitted at Vmid retired on both rings, with no CPU submitter currently holding it?
  * Observed and ObservedCompute are the gfx and the compute fence slot as read once by the caller. */

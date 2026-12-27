@@ -7,7 +7,7 @@
  * part is a 0x116 and no GPU reset. The model below runs the chooser and the bookkeeping exactly as gfx.c's
  * SubmitIbsLocked does (sweep, admit, claim, submitted) against an in-order fence, and checks that property after
  * every step: exhaustively over every interleaving of submits and retirements up to a depth, and over seeded
- * random runs with the sequence counter crossing its wrap. Then the parts one at a time: the bring-up read, reuse,
+ * random runs with the sequence counter crossing its wrap. Then the parts one at a time: the pool, reuse,
  * least recently used among retired VMIDs, BUSY when none is free, the FLUSH_TLB fan-out, the history, and the
  * EnableVmidPool 0 decision against 0.7.213.1's predicate, case by case.
  *
@@ -318,28 +318,23 @@ static void TestRandom(void)
 
 /* ---- the parts ----------------------------------------------------------------------------------------------- */
 
-static void TestProbe(void)
+/* A start has the whole pool: fourteen roots run side by side at VMIDs 1 and 3..15, and only the fifteenth waits. */
+static void TestWholePool(void)
 {
-    unsigned long long value[BC250_VMID_COUNT];
-    unsigned excluded = 0xDEAD, members;
+    BC250_VMID_TABLE t;
+    BC250_VMID_DECISION d;
+    unsigned v, n = 0;
 
-    memset(value, 0, sizeof(value));
-    members = Bc250VmidPoolFromProbe(value, &excluded);
-    CHECK(members == BC250_VMID_CANDIDATES && members == 0xFFFAu && excluded == 0);
-    CHECK(Bc250VmidCount(members) == 14);
-    /* The GART aperture and SDMA paging always read non-zero once they run; neither is ever a member. */
-    value[0] = 0x123001ull; value[2] = 0x456001ull;
-    members = Bc250VmidPoolFromProbe(value, &excluded);
-    CHECK(members == 0xFFFAu && excluded == 0);
-    /* VMID 1 holding a root (an earlier start of this driver) stays in; 5 and 15 holding one stay out. */
-    value[1] = 0x789001ull; value[5] = 0xABC001ull; value[15] = 1ull;
-    members = Bc250VmidPoolFromProbe(value, &excluded);
-    CHECK((members & (1u << 1)) && !(members & (1u << 5)) && !(members & (1u << 15)));
-    CHECK(excluded == ((1u << 5) | (1u << 15)) && Bc250VmidCount(members) == 12);
-    /* Everything 3..15 in use: the pool is VMID 1 alone, which is the single-VMID driver. */
-    { unsigned v; for (v = 3; v < 16; v++) value[v] = 0x1000ull * v; }
-    members = Bc250VmidPoolFromProbe(value, &excluded);
-    CHECK(members == (1u << 1) && Bc250VmidCount(excluded) == 13);
+    memset(&t, 0, sizeof(t));
+    for (v = 0; v < BC250_VMID_COUNT; v++) {
+        if (v == BC250_VMID_GART || v == BC250_VMID_SDMA_PAGING) continue;
+        d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, 1, BC250_VMID_AUTO, 0x1000ull * (v + 1), n != 0, n, 0, 0);
+        CHECK(d.Verdict == BC250_VMID_ADMIT && d.Vmid == v && d.Claim == 1);
+        t.Root[v] = 0x1000ull * (v + 1); t.Order[v] = ++t.Clock; t.LiveSeq[v] = ++n;
+    }
+    CHECK(n == 14);
+    d = Bc250VmidAdmit(&t, BC250_VMID_CANDIDATES, 1, BC250_VMID_AUTO, 0xF0000ull, 1, 15, 0, 0);
+    CHECK(d.Verdict == BC250_VMID_REFUSE_BUSY);
 }
 
 static void TestChooser(void)
@@ -622,7 +617,7 @@ static void TestPendingSubmitAndClaimGen(void)
 
 int main(void)
 {
-    TestProbe();
+    TestWholePool();
     TestChooser();
     TestRule();
     TestGateClosedIdentity();

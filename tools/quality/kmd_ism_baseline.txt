@@ -340,7 +340,6 @@ sticky _BC250_DPM_STATE.GaveUp
 sticky _BC250_FAN_OWNER.BlindDone
 sticky _BC250_FAN_OWNER.Stored
 sticky _BC250_GART.SnapshotValid
-sticky _BC250_GFX.VmidProbed
 sticky _BC250_HWMON_OWNER.LastValid
 sticky _BC250_PRESENT_OBSERVATION.ListValid
 sticky _BC250_SMU_METRICS.LoggedEnd

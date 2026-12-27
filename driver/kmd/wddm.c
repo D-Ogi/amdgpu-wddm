@@ -4349,8 +4349,7 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
     {
         BC250_GFX_VMID_COUNTERS vmid;
         GfxVmidCounters(Wddm->Device, &vmid);
-        GuardLog("wddm summary: VMID pool %s, members 0x%04lX, excluded 0x%04lX", vmid.Gate ? "on" : "off",
-                 (ULONG)vmid.Members, (ULONG)vmid.Excluded);
+        GuardLog("wddm summary: VMID pool %s", vmid.Gate ? "on" : "off");
         GuardLog("wddm summary: VMID pool: %lu claims, %lu reuses, %lu busy, %lu rule refusals", vmid.Claims,
                  vmid.Reuses, vmid.Busy, vmid.RuleRefusals);
         GuardLog("wddm summary: VMID pool FLUSH_TLB: %lu built, %lu VMID invalidations", vmid.Flushes,

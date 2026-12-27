@@ -283,32 +283,6 @@ int bc250_gmc_set_vmid_pd(struct amdgpu_device *adev, u32 vmid, u64 pd_phys, u32
 }
 
 /*
- * Read back one VMID's page-table base pair: the two registers gfxhub_v2_0_setup_vm_pt_regs()
- * writes (gfxhub_v2_0.c:120-132), mmGCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32/HI32 plus
- * ctx_addr_distance * vmid. The offsets are the hub fields gfxhub_v2_0_init() computed with
- * SOC15_REG_OFFSET over AMD's headers, the same ones bc250_sdma_emit_vm_flush() uses; nothing
- * here knows an address. Reads only.
- */
-int bc250_gmc_get_vmid_pd(struct amdgpu_device *adev, u32 vmid, u64 *value)
-{
-	const struct amdgpu_vmhub *hub;
-	u32 lo, hi;
-
-	if (value == NULL)
-		return BC250_EINVAL;
-	*value = 0;
-	if (adev == NULL || vmid >= AMDGPU_NUM_VMID)
-		return BC250_EINVAL;
-	hub = &adev->vmhub[AMDGPU_GFXHUB(0)];
-	if (hub->vmhub_funcs == NULL || hub->ctx_addr_distance == 0 || hub->ctx0_ptb_addr_lo32 == 0)
-		return BC250_EINVAL;    /* the hub's init() has not run, so its offsets are 0 */
-	lo = RREG32(hub->ctx0_ptb_addr_lo32 + hub->ctx_addr_distance * vmid);
-	hi = RREG32(hub->ctx0_ptb_addr_hi32 + hub->ctx_addr_distance * vmid);
-	*value = ((u64)hi << 32) | lo;
-	return 0;
-}
-
-/*
  * gmc_v10_0_gart_enable(). adev->in_s0ix is false: this is a cold start, not a resume.
  * amdgpu_gtt_mgr_recover() and the DRM_INFO at the end touch no register.
  */

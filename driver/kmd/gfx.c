@@ -196,7 +196,7 @@ typedef struct _BC250_GFX {
     // page no consumer of this field can still be running.
     struct amdgpu_device* SubmitAdev;
     // Perf Wave 3B: lock-free GFX & Compute submission off GartLock, matching PagingDevicePtr. Published in GfxExecute
-    // once stage 8 succeeds with FencePage allocated and VmidProbe complete; cleared in TearDown after GfxAccessClose.
+    // once stage 8 succeeds with FencePage allocated; cleared in TearDown after GfxAccessClose.
     // Lock order: GfxPagingLock -> GartLock -> GfxRingLock -> ComputeRingLock -> VmidLock.
     // GfxAccessAcquire holders (fast-path GFX/Compute submits, paging submit, DPCs) never take GartLock/GfxPagingLock.
     struct amdgpu_device* SubmitDevicePtr;
@@ -220,9 +220,6 @@ typedef struct _BC250_GFX {
     volatile LONG RingVmFlushesElided; // jobs whose ring VM flush was safely elided (unchanged VMID/root/PteGen)
     BC250_VM_FLUSH_RING_STATE GfxFlushState;     // under GfxRingLock: last flushed (root, ClaimGen, PteGen) per VMID on GFX ring
     BC250_VM_FLUSH_RING_STATE ComputeFlushState; // under ComputeRingLock: last flushed (root, ClaimGen, PteGen) per VMID on compute ring
-    BOOLEAN VmidProbed;             // the bring-up read ran; once per device start, a teardown does not clear it
-    USHORT VmidMembers;             // the pool: VMIDs 1 and 3..15 less what the bring-up read found programmed
-    USHORT VmidExcluded;            // the VMIDs that read found programmed by something else
     KSPIN_LOCK VmidLock;
     BC250_VMID_TABLE Vmid;
     BC250_VMID_HISTORY_RING VmidHistory;    // tenancies that ended, for fault attribution; survives a teardown
@@ -660,7 +657,6 @@ static BOOLEAN HaltEngines(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX* Gfx,
 // PnP retirement of fully initialized engines: invalidate this owner's GTT
 // while RLC, its VRAM CSB and PSP firmware remain owned. No backing is freed.
 // Diagnostic Fini and pre-CP unwind keep their existing sequence.
-static void GfxVmidProbe(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev);
 static BOOLEAN GfxFenceArrivedAccess(_Inout_ BC250_DEVICE* Device, ULONG Seq);
 static BOOLEAN GfxComputeFenceArrivedAccess(_Inout_ BC250_DEVICE* Device, ULONG Seq);
 
@@ -892,7 +888,6 @@ static void GfxExecute(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_GFX* D
                 InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL) == NULL &&
                 gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS && !gfx->Failed && NT_SUCCESS(gfx->Sequence.Fault))
             {
-                if (gfx->VmidPoolGate) GfxVmidProbe(gfx, adev);
                 InterlockedExchangePointer((PVOID*)&gfx->SubmitDevicePtr, adev);
             }
             if (gfx->PagingGate && gfx->PagingCopyStaging.size>=PAGE_SIZE && !gfx->PagingReady && gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS &&
@@ -2127,65 +2122,6 @@ BOOLEAN GfxReopenAfterAbort(_Inout_ BC250_DEVICE* Device)
     return idle;
 }
 
-// The bring-up read's reader. The gfx table holds the page-table base pairs of VMIDs 1..15 and the GART table the
-// pair of VMID 0, which gart.c programs; both lists are generated from the register headers, and the offsets come
-// from the shim's hub table (bc250_gmc_get_vmid_pd), so nothing here names an address.
-static NTSTATUS GfxVmidProbeRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
-{
-    if (NT_SUCCESS(MmioGfxRead(Device, Offset, Value))) return STATUS_SUCCESS;
-    return MmioGartRead(Device, Offset, Value);
-}
-
-// Once per device start and before this driver writes the page-table base of any VMID in the pool: the first
-// SubmitIbsLocked with the pool open is that point, because nothing else in this driver programs VMIDs 1 or 3..15
-// (VMID 0 is the GART aperture, programmed by bc250_gmc_gart_enable; VMID 2 is node 1's, programmed per paging
-// buffer). Reads only. A VMID in 3..15 that reads non-zero was programmed by something that is not this instance
-// of the driver (firmware, or an earlier start in the same boot), and it stays out of the pool. VMID 1 stays in:
-// it is the single-VMID driver's own and every earlier start of ours wrote it. A pair that cannot be read is
-// treated as programmed. The caller holds GartLock and the gfx sequence is Adev->backend with no fault recorded;
-// a refused read would record one, so each is undone here - a read changes nothing on the hardware.
-static void GfxVmidProbe(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
-{
-    BC250_SEQUENCE* sequence = (BC250_SEQUENCE*)Adev->backend;
-    NTSTATUS (*read)(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
-    unsigned long long value[BC250_VMID_COUNT];
-    unsigned excluded = 0, members, set = 0, unread = 0, v;
-    KIRQL irql;
-
-    if (Gfx->VmidProbed || sequence == NULL || !NT_SUCCESS(sequence->Fault)) return;
-    Gfx->VmidProbed = TRUE;
-    read = sequence->Read;
-    sequence->Read = GfxVmidProbeRead;
-    for (v = 0; v < BC250_VMID_COUNT; v++)
-    {
-        u64 pair = 0;
-        if (bc250_gmc_get_vmid_pd(Adev, v, &pair) != 0 || !NT_SUCCESS(sequence->Fault))
-        {
-            pair = 0;
-            unread |= 1u << v;
-            sequence->Fault = STATUS_SUCCESS;
-            sequence->FaultOffset = 0;
-        }
-        value[v] = pair;
-        if (pair != 0) set |= 1u << v;
-    }
-    sequence->Read = read;
-    members = (Bc250VmidPoolFromProbe(value, &excluded) & ~unread) | (1u << BC250_VMID_LEGACY);
-    excluded |= unread & BC250_VMID_CANDIDATES & ~(1u << BC250_VMID_LEGACY);
-    KeAcquireSpinLock(&Gfx->VmidLock, &irql);
-    Gfx->VmidMembers = (USHORT)members;
-    Gfx->VmidExcluded = (USHORT)excluded;
-    KeReleaseSpinLock(&Gfx->VmidLock, irql);
-    GuardLog("gfx: VMID bring-up read: non-zero 0x%04lX unread 0x%04lX, pool 0x%04lX (%lu VMIDs), excluded 0x%04lX",
-             (ULONG)set, (ULONG)unread, (ULONG)members, (ULONG)Bc250VmidCount(members), (ULONG)excluded);
-    for (v = 0; v < BC250_VMID_COUNT; v++)
-        if (value[v] != 0)
-            GuardLog("gfx: VMID %lu base 0x%llX at bring-up: %s", (ULONG)v, value[v],
-                     v == BC250_VMID_GART ? "GART aperture, reserved" :
-                     v == BC250_VMID_SDMA_PAGING ? "SDMA paging, reserved" :
-                     v == BC250_VMID_LEGACY ? "VMID 1, kept" : "excluded from the pool");
-}
-
 // ---- one submission, step by step (node 0 below, node 2 further down) ----------------------
 //
 // Both rings run the same list of steps: admission, the IB conversion, the fence page, the VMID
@@ -2247,11 +2183,9 @@ static NTSTATUS GfxSubmitIbsConvert(_In_reads_(NumIbs) const BC250_GFX_IB_DESC* 
     return STATUS_SUCCESS;
 }
 
-// The fence page, allocated by the first submission that needs it. Probe asks for the VMID bring-up
-// read first: its reads go into the sequence before the first write of a pool VMID's root.
-static NTSTATUS GfxSubmitFencePage(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev, BOOLEAN Probe)
+// The fence page, allocated by the first submission that needs it.
+static NTSTATUS GfxSubmitFencePage(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
 {
-    if (Probe) GfxVmidProbe(Gfx, Adev);
     if (!Gfx->FencePage)
     {
         if (bc250_gfx_fence_page_alloc(Adev) != 0) return STATUS_INSUFFICIENT_RESOURCES;
@@ -2378,8 +2312,7 @@ static NTSTATUS GfxSubmitAdmit(_In_ const BC250_GFX* Gfx, ULONG Vmid,
         (Vmid != BC250_VMID_AUTO && Vmid >= BC250_VMID_COUNT))
         return STATUS_INVALID_PARAMETER;
     if (Vmid == 0 && NumIbs != 1) return STATUS_INVALID_PARAMETER;
-    if (DirectDoorbell && (!Gfx->RingVmFlushGate || Vmid == 0 || !Gfx->FencePage ||
-                           (Gfx->VmidPoolGate && !Gfx->VmidProbed)))
+    if (DirectDoorbell && (!Gfx->RingVmFlushGate || Vmid == 0 || !Gfx->FencePage))
         return STATUS_INVALID_DEVICE_STATE;
     return STATUS_SUCCESS;
 }
@@ -2398,7 +2331,7 @@ static FORCEINLINE void GfxVmidTake(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_d
     V->ObservedCompute = (ULONG)bc250_gfx_fence_read(Adev, BC250_COMPUTE_FENCE_SLOT);
     KeAcquireSpinLock(&Gfx->VmidLock, &irql);
     Bc250VmidSweep(&Gfx->Vmid, V->Observed, V->ObservedCompute);
-    V->Decision = Bc250VmidAdmit(&Gfx->Vmid, Gfx->VmidMembers, Gfx->VmidPoolGate, Vmid, RootPhysical,
+    V->Decision = Bc250VmidAdmit(&Gfx->Vmid, BC250_VMID_CANDIDATES, Gfx->VmidPoolGate, Vmid, RootPhysical,
                                  InFlight, Gfx->SubmitVmid, V->Observed, V->ObservedCompute);
     if (V->Decision.Verdict == BC250_VMID_ADMIT)
     {
@@ -2653,7 +2586,7 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
     if (!bc250_ring_has_space(s.Ring, s.Ring->funcs->align_mask + 1u)) return STATUS_DEVICE_BUSY;
     if (!DirectDoorbell)
     {
-        status = GfxSubmitFencePage(Gfx, Adev, (BOOLEAN)(Vmid == BC250_VMID_AUTO && Gfx->VmidPoolGate));
+        status = GfxSubmitFencePage(Gfx, Adev);
         if (!NT_SUCCESS(status)) return status;
     }
     s.Ring->track_rptr = true;
@@ -2720,8 +2653,7 @@ NTSTATUS GfxSubmitIbs(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPh
         {
             struct amdgpu_device* submitAdev =
                 (struct amdgpu_device*)InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL);
-            if (Device->GpuMem != NULL && gfx->RingVmFlushGate && submitAdev != NULL &&
-                gfx->FencePage && (!gfx->VmidPoolGate || gfx->VmidProbed))
+            if (Device->GpuMem != NULL && gfx->RingVmFlushGate && submitAdev != NULL && gfx->FencePage)
             {
                 ExAcquireFastMutex(&gfx->GfxRingLock);
                 status = SubmitIbsLocked(Device, gfx, submitAdev, Vmid, RootPhysical, Ibs, NumIbs, Identity,
@@ -2899,7 +2831,7 @@ static NTSTATUS GfxComputeAdmit(_In_ const BC250_GFX* Gfx, _In_ const struct amd
         return STATUS_INVALID_DEVICE_STATE;
     if (Adev->gfx.num_compute_rings <= BC250_COMPUTE_RING_INDEX) return STATUS_INVALID_DEVICE_STATE;
     if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
-    if (DirectDoorbell && (!Gfx->FencePage || !Gfx->VmidProbed)) return STATUS_INVALID_DEVICE_STATE;
+    if (DirectDoorbell && !Gfx->FencePage) return STATUS_INVALID_DEVICE_STATE;
     return STATUS_SUCCESS;
 }
 
@@ -2918,7 +2850,7 @@ static FORCEINLINE void GfxComputeVmidTake(_Inout_ BC250_GFX* Gfx, _In_ struct a
     KeAcquireSpinLock(&Gfx->VmidLock, &irql);
     Bc250VmidSweep(&Gfx->Vmid, V->Observed, V->ObservedCompute);
     vmid0InFlight = (BOOLEAN)!Bc250VmidRetired(&Gfx->Vmid, 0, V->Observed, V->ObservedCompute);
-    V->Decision = Bc250VmidAdmit(&Gfx->Vmid, Gfx->VmidMembers, TRUE, BC250_VMID_AUTO, RootPhysical,
+    V->Decision = Bc250VmidAdmit(&Gfx->Vmid, BC250_VMID_CANDIDATES, TRUE, BC250_VMID_AUTO, RootPhysical,
                                  vmid0InFlight, 0, V->Observed, V->ObservedCompute);
     if (V->Decision.Verdict == BC250_VMID_ADMIT && V->Decision.Vmid != 0 &&
         V->Decision.Vmid < BC250_VMID_COUNT)
@@ -3050,7 +2982,7 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
     if (!bc250_ring_has_space(s.Ring, s.Ring->funcs->align_mask + 1u)) return STATUS_DEVICE_BUSY;
     if (!DirectDoorbell)
     {
-        status = GfxSubmitFencePage(Gfx, Adev, TRUE);
+        status = GfxSubmitFencePage(Gfx, Adev);
         if (!NT_SUCCESS(status)) return status;
     }
     s.Ring->track_rptr = true;
@@ -3103,7 +3035,7 @@ NTSTATUS GfxSubmitComputeIbs(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysica
     {
         struct amdgpu_device* submitAdev =
             (struct amdgpu_device*)InterlockedCompareExchangePointer((PVOID*)&gfx->SubmitDevicePtr, NULL, NULL);
-        if (Device->GpuMem != NULL && submitAdev != NULL && gfx->FencePage && gfx->VmidProbed)
+        if (Device->GpuMem != NULL && submitAdev != NULL && gfx->FencePage)
         {
             ExAcquireFastMutex(&gfx->ComputeRingLock);
             status = SubmitComputeIbsLocked(Device, gfx, submitAdev, RootPhysical, Ibs, NumIbs, Identity,
@@ -3174,8 +3106,6 @@ void GfxVmidCounters(_In_ const BC250_DEVICE* Device, _Out_ BC250_GFX_VMID_COUNT
     RtlZeroMemory(Counters, sizeof(*Counters));
     if (gfx == NULL) return;
     Counters->Gate = gfx->VmidPoolGate;
-    Counters->Members = gfx->VmidMembers;
-    Counters->Excluded = gfx->VmidExcluded;
     Counters->Claims = (ULONG)InterlockedCompareExchange(&gfx->VmidClaims, 0, 0);
     Counters->Reuses = (ULONG)InterlockedCompareExchange(&gfx->VmidReuses, 0, 0);
     Counters->Busy = (ULONG)InterlockedCompareExchange(&gfx->VmidBusy, 0, 0);
@@ -5363,7 +5293,7 @@ NTSTATUS GfxPagingBuildFlush(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
     if (pool) {
         // The submit path changes the table under VmidLock; this path holds GfxPagingLock only.
         KeAcquireSpinLock(&gfx->VmidLock, &irql);
-        mask = Bc250VmidFlushMask(&gfx->Vmid, gfx->VmidMembers, Root);
+        mask = Bc250VmidFlushMask(&gfx->Vmid, BC250_VMID_CANDIDATES, Root);
         KeReleaseSpinLock(&gfx->VmidLock, irql);
     } else mask = 1u << BC250_VMID_LEGACY;
     if (mask != 0) {
@@ -5969,8 +5899,7 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     gfx->HotSubmitLog = (GuardReadSetting(L"HotSubmitLog", 0) == 1);
     gfx->HotSubmitLinesSkipped = 0;
     //   EnableVmidPool  REG_DWORD  0 = every WDDM job at VMID 1, as 0.7.213.1. Absent or any other value = a VMID per
-    //                              page-table root from a pool (vmid_pool.h). Until the bring-up read at the first
-    //                              pool submit, the pool is VMID 1 alone.
+    //                              page-table root from a pool (vmid_pool.h).
     gfx->VmidPoolGate = (GuardReadSetting(L"EnableVmidPool", 1) != 0);
     //   EnableRingVmFlush  REG_DWORD  Absent or any value but 0 = the root write and the invalidation of a job are
     //                                 packets in front of its frame. 0 = the MMIO flush of 0.7.216.24 ahead of the
@@ -5996,7 +5925,6 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
         gfx->ComputeGate = setting && rests;
         gfx->ComputeOffBySetting = !setting && rests;
     }
-    gfx->VmidMembers = (USHORT)(1u << BC250_VMID_LEGACY);
     ExInitializeFastMutex(&gfx->GfxRingLock);
     ExInitializeFastMutex(&gfx->ComputeRingLock);
     KeInitializeSpinLock(&gfx->VmidLock);
