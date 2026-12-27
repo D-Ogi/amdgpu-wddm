@@ -82,6 +82,12 @@ static void Track(void)
     Bc250Mpo3Flipped(&t, A1, 30u, 1u);
     Bc250Mpo3Kept(&t, 31u);
     Expect(&t, A1, 1u, 1u, 31u);
+    /* The same after a flip that waited for its surface: a shown flip is not pending any more. */
+    memset(&t, 0, sizeof(t));
+    Bc250Mpo3Flipped(&t, A1, 32u, 0u);
+    Expect(&t, A1, 1u, 1u, 32u);
+    Bc250Mpo3Kept(&t, 33u);
+    Expect(&t, A2, 1u, 1u, 33u);
 
     /* A legacy flip ends the mode, with everything it held. */
     memset(&t, 0, sizeof(t));
@@ -142,6 +148,12 @@ static void Verdicts(void)
     p = Plane(); p.Flags = 4u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_FLAGS);
     p = Plane(); p.AlphaBlend = 1u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_BLEND);
     p = Plane(); p.ColorSpace = 12u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_COLOR);
+    /* HDR10 only where the wire is HDR10, and no other color space there. sRGB stays good. */
+    for (v = 0; v < 64u; v++) {
+        p = Plane(); p.AllowHdr10 = 1u; p.ColorSpace = v;
+        CHECK(Bc250Mpo3PlaneVerdict(&p) == (v == BC250_MPO3_COLOR_SRGB || v == BC250_MPO3_COLOR_HDR10 ?
+                                            BC250_MPO3_OK : BC250_MPO3_COLOR));
+    }
     p = Plane(); p.PostPresent = 1u; p.PostFlags = 2u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_POST);
     p = Plane(); p.PostPresent = 1u; p.PostRotation = 3u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_POST);
     p = Plane(); p.PostPresent = 1u; p.PostDst.Right = 1280; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_POST);
