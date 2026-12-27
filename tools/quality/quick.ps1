@@ -225,6 +225,18 @@ Check 'dev-swap' { $env:BC250_TEST_TMP=(New-Item -ItemType Directory -Force "$Ou
  Check 'lab-runner' { & python -m unittest discover -s "$repo\tools\win\lab-runner" }
  # BD-376: the one definition of the lab temperature levels, and the gate against a level held by a tool itself.
  Check 'lab-thermal' { & python -B -m unittest discover -s "$repo\tools\win\lab-thermal" }
+ # The Python tests of the tools that have no row of their own, one directory after the other. host-suite-coverage fails
+ # for a test file that no row reaches: add its directory here.
+ Check 'tool-python-suites' {
+  $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\tool-python-suites").FullName; $env:TEMP=$env:BC250_TEST_OUT; $env:TMP=$env:TEMP
+  foreach($suite in 'compute\hip\tools','tools\fwinfo','tools\nagi-usb-creator\tests','tools\packagecheck','tools\runcompare','tools\spi-smu',
+      'tools\win\bc250mon','tools\win\d3d11bench','tools\win\d3d12caps','tools\win\d3d12queue','tools\win\perf-tensor') {
+   & python -B -m unittest discover -s "$repo\$suite"; if($LASTEXITCODE -ne 0){throw "$suite failed"}
+  }
+ }
+ # The writer of the board's SPI flash and its refusals, against a program that plays flashrom. No device is opened.
+ Check 'spi-writer' { $env:BC250_TEST_TMP=(New-Item -ItemType Directory -Force "$Out\spi-writer").FullName; & python -B -m unittest discover -s "$repo\tools\spiflash" }
+ Check 'umd-config' { & python -B -m unittest discover -s "$repo\tools\build" -p 'test_write_umd_config.py' }
  Check 'target-boot' { & python -m unittest discover -s "$repo\tools\win" -p "test_target*.py" }
  Check 'train-validate' { & python -m unittest discover -s "$repo\tools\win\train-validate" }
  Check 'gpu-timeline' { & python -m unittest discover -s "$repo\tools\win\gpu-timeline" -p 'test_*.py' }
@@ -1605,8 +1617,20 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
    if($used -and $listed){$stale+=$r.Name}
   }
   if($orphans){throw "tools\build runners that nothing runs (gate them, or list them in host-runner-allow.json with an owner): $($orphans -join ', ')"}
+  # The same rule for the Python tests: a row runs the directory and the pattern of each one, or names the file. The
+  # tests under experiments\ belong to the record of their experiment.
+  $reach=@([regex]::Matches($self,'discover -s "\$repo[\\/]([^"]+)"(?: -p [''"]([^''"]+)[''"])?') | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern=if($_.Groups[2].Success){$_.Groups[2].Value}else{'test*.py'}} })
+  $list=[regex]::Match($self,'(?s)foreach\(\$suite in (.+?)\) \{').Groups[1].Value
+  $reach+=@([regex]::Matches($list,"'([^']+)'") | ForEach-Object { @{Dir=$_.Groups[1].Value.Replace('\','/');Pattern='test*.py'} })
+  $runnerText=($runners | ForEach-Object { Get-Content -LiteralPath (Join-Path $tree $_) -Raw }) -join "`n"
+  $tests=@(git -C $tree ls-files 'test_*.py' '**/test_*.py' | Where-Object { $_ -notmatch '^(evidence|experiments)/' -and (Get-Content -LiteralPath "$tree\$_" -Raw) -match '(?m)^\s*(import|from) unittest' })
+  $unrun=@($tests | Where-Object {
+   $dir=$_ -replace '/[^/]+$',''; $leaf=$_ -replace '^.*/',''
+   !@($reach | Where-Object { $_.Dir -eq $dir -and $leaf -like $_.Pattern }).Count -and !$self.Contains($_.Replace('/','\')) -and !$runnerText.Contains($leaf) })
+  if(!$tests){throw 'git lists no Python test: the rule for them cannot decide'}
+  if($unrun){throw "Python tests that no row runs (tool-python-suites): $($unrun -join ', ')"}
   if($stale -or $bad){throw "host-runner-allow.json entries that are referenced, gone or without an owner and a reason: $(($stale+$bad) -join ', ')"}
-  "$($runners.Count) runners, all gated, all self-located; $(@($builds | Where-Object { $_.Name -like 'test-*.ps1' }).Count) tools\build runners, $($allow.Count) allowed unreferenced"
+  "$($runners.Count) runners, all gated, all self-located; $(@($builds | Where-Object { $_.Name -like 'test-*.ps1' }).Count) tools\build runners, $($allow.Count) allowed unreferenced; $($tests.Count) Python test files, all run"
  }
  foreach($suite in $suites) {
   $gateJobs+=@{name=$suite.n;runner=$suite.s;arguments=@($suite.a);fails=[bool]$suite.Fails;step=$suite.Step}
