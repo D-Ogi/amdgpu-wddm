@@ -1193,7 +1193,7 @@ static NTSTATUS PhoenixBuildInventoryAndBackings(_In_ const BC250_DEVICE *Device
     Scratch->HostInput.RequireM4MemoryProof = 0u;
     Scratch->HostInput.EnableM5Runtime = 1u;
     Scratch->HostInput.EnableVcn =
-        (State->VcnPresent && GuardReadSetting(L"EnableVcn", 0u) == 1u) ? 1u : 0u;
+        (State->VcnPresent && GuardLabPhoenixVcn() == 1u) ? 1u : 0u;
 
     Scratch->HostInput.VramStart = vramStart;
     Scratch->HostInput.VramSize = vramSize;

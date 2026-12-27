@@ -117,6 +117,7 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     GuardLabReadCpuVisibleOnDemand(DriverObject);  // BD-210 G1 A/B: read only, latched at WddmStart
     GuardLabReadAllocLog(DriverObject);            // BD-352 attribution: read only, one line per large create
     GuardLabReadAccessRecord(DriverObject);        // access_record.c: read only, before the first AddDevice
+    GuardLabReadPhoenixVcn(DriverObject);          // Phoenix VCN 4.0.2 bring-up gate: read only, Parameters\EnableVcn
 #else
     GuardLog("kmd: BD-167 flavour release (no raw diagnostic escapes)");
 #endif

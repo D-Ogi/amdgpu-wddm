@@ -482,7 +482,32 @@ ULONG GuardDpmGovernorMode(void)
 }
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-// BD-235 lab experiment, lab flavour only, not a catalog setting: the paging ring's start pointer.
+// Lab flavour only, not a catalog setting: EnableVcn (REG_DWORD under Parameters, read only in DriverEntry,
+// absent = 0). Only value 1 enables Phoenix VCN 4.0.2 bring-up when VCN 4.0.2 IP is discovered.
+static ULONG g_LabPhoenixVcn;
+
+void GuardLabReadPhoenixVcn(_In_ PDRIVER_OBJECT DriverObject)
+{
+    HANDLE key;
+    NTSTATUS status;
+    ULONG value = 0;
+
+    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
+    if (NT_SUCCESS(status)) {
+        status = ParameterDword(key, L"EnableVcn", &value);
+        ZwClose(key);
+    }
+    g_LabPhoenixVcn = (NT_SUCCESS(status) && value == 1) ? 1 : 0;
+    GuardLog("phx: setting EnableVcn %lu (Parameters, read only, value %lu, 0x%08X)",
+             g_LabPhoenixVcn, value, status);
+}
+
+ULONG GuardLabPhoenixVcn(void)
+{
+    return g_LabPhoenixVcn;
+}
+
+// BD-235 lab experiment, lab flavour only: the paging ring's start pointer.
 // The seed is PagingRingStartBytes (REG_QWORD) with PagingRingStartNonce (REG_QWORD, nonzero), both in the driver's
 // Parameters key. The driver only reads that key: driver package isolation makes Parameters read only for the
 // driver (develop/driver-isolation.md, "should only be read at runtime and not modified"), and on this OS

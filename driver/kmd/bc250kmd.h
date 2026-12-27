@@ -925,6 +925,10 @@ ULONG GuardSystemSizes64K(void);
 void GuardReadDpmGovernorMode(_In_ PDRIVER_OBJECT DriverObject);
 ULONG GuardDpmGovernorMode(void);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+// Lab flavour only: EnableVcn (REG_DWORD under Parameters, read only in DriverEntry, absent = 0):
+// 1 enables Phoenix VCN 4.0.2 bring-up (non-DPG, P013 Milestone V1a) when VCN 4.0.2 IP is discovered.
+void GuardLabReadPhoenixVcn(_In_ PDRIVER_OBJECT DriverObject);
+ULONG GuardLabPhoenixVcn(void);
 // BD-235 lab experiment, lab flavour only: PagingRingStartBytes and PagingRingStartNonce (REG_QWORDs under the
 // driver's Parameters key) and PagingBoundaryMode (REG_DWORD), read only in DriverEntry (PASSIVE_LEVEL); the seed is
 // consumed once per nonce at StartDevice
