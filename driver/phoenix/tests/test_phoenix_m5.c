@@ -128,6 +128,7 @@
 #define PSP_FW_CP_MEC_ME1               5u  /* CP_MEC1_JT (skipped on RLC autoload) */
 #define PSP_FW_RLC_G                    8u
 #define PSP_FW_VCN                      13u
+#define PSP_FW_VCN0_RAM                 49u
 #define PSP_FW_CP_MES                   33u
 #define PSP_FW_MES_STACK                34u
 #define PSP_FW_SDMA_TH0                 71u
@@ -323,6 +324,9 @@ typedef struct M5Host {
     bool      vcn_saw_stop_pgfsm_write;
     bool      vcn_saw_hotswap_log;
     bool      vcn_saw_ib_test_pass_log;
+    bool      psp_saw_vcn_sram_load;
+    uint32_t  psp_vcn_sram_bytes;
+    bool      psp_fail_vcn_sram;
     bool      vcn_pgfsm_stop_timeout;
     bool      vcn_ring_test_timeout;
     bool      vcn_ib_test_timeout;
@@ -637,6 +641,12 @@ static void m5_process_psp_ring(M5Host *h, uint32_t wptr_dw)
                     if (!h->psp_zero_vcn_tmr) {
                         wr32_le(cmd_cpu + 864u + 8u, 0x12340000u);  /* resp.fw_addr_lo */
                         wr32_le(cmd_cpu + 864u + 12u, 0x000000F4u); /* resp.fw_addr_hi */
+                    }
+                } else if (fw_type == PSP_FW_VCN0_RAM) {
+                    h->psp_saw_vcn_sram_load = true;
+                    h->psp_vcn_sram_bytes = fw_sz;
+                    if (h->psp_fail_vcn_sram) {
+                        status = 0x300u;
                     }
                 }
             } else if (cmd_id == PSP_CMD_AUTOLOAD_RLC && h->psp_fail_autoload) {
@@ -1289,9 +1299,14 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
         h->sdma_rptr_addr_hi = val;
         h->sdma_rptr_mc = (uint64_t)h->sdma_rptr_addr_lo | ((uint64_t)h->sdma_rptr_addr_hi << 32);
     }
-    /* VCN 4.0.2 PGFSM power-gating handshake, VCPU start -> IDLE, and unified ring base tracking. */
+    /* VCN 4.0.2 DPG / PGFSM power-gating handshake, VCPU start -> IDLE, and unified ring base tracking. */
     if (h->vcn_base1 != 0u) {
-        if (dword_off == (h->vcn_base1 + REG_VCN_UVD_PGFSM_CONFIG)) {
+        if (dword_off == (h->vcn_base1 + REG_VCN_UVD_POWER_STATUS)) {
+            if ((prev_val & 0x4u) != 0u && (val & 0x4u) == 0u) {
+                /* Falling edge of UVD_PG_MODE marks clean DPG stop completion before PowerDownVcn (0x06). */
+                h->vcn_saw_stop_pgfsm_write = true;
+            }
+        } else if (dword_off == (h->vcn_base1 + REG_VCN_UVD_PGFSM_CONFIG)) {
             uint32_t target_status = (val & 0xAAAAAAAAu) & 0x3F3FFFFFu;
             if ((val & 0x3u) == 2u) {
                 h->vcn_saw_stop_pgfsm_write = true;
@@ -1599,8 +1614,11 @@ static void m5_wdoorbell32(void *ctx, uint32_t index, uint32_t val)
                 h->vcn_ring_rptr_dw = val;
             }
         }
-        if (!h->vcn_ring_test_timeout && h->vcn_base1 != 0u) {
-            h->regs[h->vcn_base1 + REG_VCN_UVD_RB_RPTR] = val;
+        if (h->vcn_base1 != 0u) {
+            h->regs[h->vcn_base1 + REG_VCN_UVD_RB_WPTR] = val;
+            if (!h->vcn_ring_test_timeout) {
+                h->regs[h->vcn_base1 + REG_VCN_UVD_RB_RPTR] = val;
+            }
         }
     }
 }
@@ -5870,11 +5888,11 @@ static void test_m5_phoenix_vcn_v1a(void)
         EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_V1A_CREATE");
         h->self_adapter = a;
 
-        /* Confirm AMD_PG_SUPPORT_VCN (1<<14) set, AMD_PG_SUPPORT_VCN_DPG (1<<15) strictly NOT set! */
+        /* Confirm AMD_PG_SUPPORT_VCN (1<<14) and AMD_PG_SUPPORT_VCN_DPG (1<<15) are both set (Linux v7.3 soc21.c parity). */
         EXPECT(nagi_phx_check_m5_runtime(a, "get_cg_pg_flags", 2u, 0u, &pg_fl) == NAGI_PHX_OK &&
                (pg_fl & (1u << 14)) != 0u &&
-               (pg_fl & (1u << 15)) == 0u,
-               "VCN_V1A_NON_DPG_PG_FLAGS");
+               (pg_fl & (1u << 15)) != 0u,
+               "VCN_V1A_DPG_PG_FLAGS");
 
         EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
                h->trap_calls == 0u &&
@@ -5889,10 +5907,13 @@ static void test_m5_phoenix_vcn_v1a(void)
                "VCN_V1A_ALL_12_STEPS_ACQUIRED");
 
         EXPECT(h->psp_saw_vcn_fw &&
+               h->psp_saw_vcn_sram_load &&
+               h->psp_vcn_sram_bytes > 0u &&
+               h->psp_vcn_sram_bytes <= 512u &&
                nagi_phx_check_m5_runtime(a, "get_vcn_state", 0u, 0u, &tmr_lo) == NAGI_PHX_OK &&
                nagi_phx_check_m5_runtime(a, "get_vcn_state", 1u, 0u, &tmr_hi) == NAGI_PHX_OK &&
                tmr_lo == 0x12340000u && tmr_hi == 0x000000F4u,
-               "VCN_V1A_PSP_FW13_AND_TMR_ADDR_CAPTURED");
+               "VCN_V1A_PSP_FW13_VCN0_RAM_AND_TMR_ADDR_CAPTURED");
 
         EXPECT(nagi_phx_gfx_get_config(a, &cfg) == NAGI_PHX_OK &&
                cfg.vcn_fw_version == 0x0111900Au,
@@ -5969,9 +5990,12 @@ static void test_m5_phoenix_vcn_v1a(void)
                h->vcn_powerdown_count == 1u &&
                h->vcn_mmio_before_powerup == 0u &&
                !h->vcn_saw_powerdown_before_stop &&
-               (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & 0x4u) == 0u,
+               (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & 0x4u) != 0u,
                "VCN_HOTSWAP_DIRTY_QUIESCED_AND_STARTED");
-        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 2u, "VCN_HOTSWAP_STOP_OK");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               h->vcn_powerdown_count == 2u &&
+               (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & 0x4u) == 0u,
+               "VCN_HOTSWAP_STOP_OK");
         nagi_phx_adapter_destroy(a);
         EXPECT(host_has_zero_leaks(h), "VCN_HOTSWAP_ZERO_LEAKS");
         free(h);
@@ -5994,6 +6018,8 @@ static void test_m5_phoenix_vcn_v1a(void)
         EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "VCN_STOPFAIL_START_OK");
 
         h->vcn_pgfsm_stop_timeout = true;
+        /* Keep UVD_POWER_STATUS != 1 so vcn_v4_0_stop_dpg_mode() times out fail-closed. */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x6u;
         {
             uint32_t qbos = 0u;
             EXPECT(nagi_phx_order_stop(a) != NAGI_PHX_OK &&
@@ -6001,7 +6027,7 @@ static void test_m5_phoenix_vcn_v1a(void)
                    nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
                    j.same_boot_rebind_forbidden &&
                    nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK &&
-                   qbos >= 2u &&
+                   qbos >= 3u &&
                    (j.unwind_failed_mask & (1u << NAGI_PHX_STEP_VCN)) != 0u,
                    "VCN_STOPFAIL_NO_0x06_QUARANTINE_AND_FORBID_REBIND");
         }
@@ -6213,9 +6239,12 @@ static void test_m5_phoenix_vcn_v1a(void)
                h->trap_calls == 0u &&
                h->vcn_saw_hotswap_log &&
                h->vcn_powerdown_count == 0u &&
-               (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & 0x4u) == 0u,
+               (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & 0x4u) != 0u,
                "VCN_H3_DPG_IDLE_CLEAN_BRINGUP_NO_FALSE_POISON");
-        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 1u, "VCN_H3_DPG_IDLE_STOP_OK");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               h->vcn_powerdown_count == 1u &&
+               (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & 0x4u) == 0u,
+               "VCN_H3_DPG_IDLE_STOP_OK");
         nagi_phx_adapter_destroy(a);
         EXPECT(host_has_zero_leaks(h), "VCN_H3_DPG_IDLE_ZERO_LEAKS");
         free(h);
@@ -6301,13 +6330,14 @@ static void test_m5_phoenix_vcn_v1a(void)
         EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "VCN_H4_START_OK");
 
         h->vcn_pgfsm_stop_timeout = true;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x6u;
         EXPECT(nagi_phx_order_hibernate(a) != NAGI_PHX_OK &&
                h->vcn_powerdown_count == 0u &&
                nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
                j.same_boot_rebind_forbidden &&
                (j.unwind_failed_mask & (1u << NAGI_PHX_STEP_VCN)) != 0u &&
                nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK &&
-               qbos >= 2u,
+               qbos >= 3u,
                "VCN_H4_HIBERNATE_STOPFAIL_PROPAGATED_NO_0x06_QUARANTINED");
         nagi_phx_adapter_destroy(a);
         EXPECT(h->alloc_count == h->free_count &&
@@ -6317,9 +6347,9 @@ static void test_m5_phoenix_vcn_v1a(void)
         free(h);
     }
 
-    /* 12. [M2] Exercise all 4 fault knobs: missing_vcn_fw, psp_zero_vcn_tmr, vcn_ring_test_timeout, vcn_ib_test_timeout. */
+    /* 12. [M2] Exercise all 5 fault knobs: missing_vcn_fw, psp_zero_vcn_tmr, psp_fail_vcn_sram, vcn_ring_test_timeout, vcn_ib_test_timeout. */
     {
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 5; k++) {
             M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
             NagiPhxHostOps ops;
             NagiPhxInventory inv;
@@ -6327,7 +6357,8 @@ static void test_m5_phoenix_vcn_v1a(void)
             NagiPhxAcquireJournal j;
             const char *lbl = (k == 0) ? "VCN_FAULT_MISSING_FW" :
                               (k == 1) ? "VCN_FAULT_PSP_ZERO_TMR" :
-                              (k == 2) ? "VCN_FAULT_RING_TEST_TIMEOUT" :
+                              (k == 2) ? "VCN_FAULT_PSP_VCN0_RAM_REJECT" :
+                              (k == 3) ? "VCN_FAULT_RING_TEST_TIMEOUT" :
                                          "VCN_FAULT_IB_TEST_TIMEOUT";
 
             init_m5_host(h, &ops, 261u + (uint32_t)k, 0u);
@@ -6335,20 +6366,23 @@ static void test_m5_phoenix_vcn_v1a(void)
             inv.enable_vcn = true;
             if (k == 0) h->missing_vcn_fw = true;
             if (k == 1) h->psp_zero_vcn_tmr = true;
-            if (k == 2) h->vcn_ring_test_timeout = true;
-            if (k == 3) h->vcn_ib_test_timeout = true;
+            if (k == 2) h->psp_fail_vcn_sram = true;
+            if (k == 3) h->vcn_ring_test_timeout = true;
+            if (k == 4) h->vcn_ib_test_timeout = true;
 
             EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, lbl);
             h->self_adapter = a;
             EXPECT(nagi_phx_order_start(a) != NAGI_PHX_OK &&
                    nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
-                   j.failed_step >= 0,
+                   j.failed_step >= 0 &&
+                   (k != 3 || (j.same_boot_rebind_forbidden && h->vcn_powerdown_count == 0u)),
                    lbl);
             nagi_phx_adapter_destroy(a);
             if (k < 3) {
                 EXPECT(host_has_zero_leaks(h), lbl);
             } else {
-                /* IB timeout intentionally quarantines in-flight IB BO until GPU halt. */
+                /* Ring-test timeout (RB_RPTR != RB_WPTR in DPG stop) and IB timeout
+                 * intentionally quarantine live VCN DMA BOs until GPU halt/reboot. */
                 EXPECT(h->alloc_count == h->free_count &&
                        h->fw_load_count == h->fw_release_count &&
                        h->dma_alloc_count > h->dma_free_count,

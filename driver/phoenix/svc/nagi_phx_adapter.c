@@ -1139,14 +1139,15 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
                      AMD_CG_SUPPORT_BIF_MGCG |
                      AMD_CG_SUPPORT_BIF_LS;
     adev->pg_flags = AMD_PG_SUPPORT_GFX_PG;
-    /* P013 V1a: non-DPG VCN 4.0.2 opt-in (enable static VCN PG + MGCG, strictly NO VCN_DPG!). */
+    /* P013 V1a: Phoenix VCN 4.0.2 opt-in matching Linux v7.3 soc21.c:636-640 (MGCG + static PG + DPG
+     * with PSP indirect SRAM GFX_FW_TYPE_VCN0_RAM, required by Phoenix PSP security policy). */
     adev->vcn.num_vcn_inst = 1;
     adev->vcn.harvest_config = (a->vcn_state == NAGI_PHX_HARVEST_PRESENT) ? 0u : 1u;
     adev->vcn.inst[0].cur_state = AMD_PG_STATE_GATE;
     mutex_init(&adev->vcn.workload_profile_mutex);
     if (inv->enable_vcn && a->vcn_state == NAGI_PHX_HARVEST_PRESENT) {
         adev->cg_flags |= AMD_CG_SUPPORT_VCN_MGCG;
-        adev->pg_flags |= AMD_PG_SUPPORT_VCN;
+        adev->pg_flags |= AMD_PG_SUPPORT_VCN | AMD_PG_SUPPORT_VCN_DPG;
     }
     a->chip_family = 148u; /* AMDGPU_FAMILY_PHX (GC 11.0.1) */
     a->external_rev_id = 0u; /* Populated from live NBIO 7.7 strap in STEP_NBIO */
@@ -1204,6 +1205,7 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     mutex_init(&a->pci_dev.mes_ring_mutex);
     mutex_init(&a->mqd_prop_mutex);
     mutex_init(&a->kiq_producer_mutex);
+    mutex_init(&a->psp_cmd_mutex);
     mutex_init(&a->queue_submit_mutex[0]);
     mutex_init(&a->queue_submit_mutex[1]);
     mutex_init(&a->queue_submit_mutex[2]);

@@ -769,8 +769,42 @@ static int phx_vcn_start_step(NagiPhxAdapter *adapter)
         }
     }
 
-    /* 3. Program NBIO VCN doorbell range, start VCN 4.0.2 (non-DPG), and run unified ring test. */
+    /* 2b. Flush MMHUB 3.0.1 VMID0 TLB before PSP VCN0_RAM & VCN start so MMHUB sees
+     * Step 5 GART allocations (vcpu_bo, dpg_sram_bo, ring_enc[0]) mapped after STEP_GMC. */
+    rc = nagi_phx_addr_flush_gpu_tlb(adapter, 0u, NAGI_PHX_HUB_MM0, 17u);
+    if (rc != NAGI_PHX_OK || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                      ? nagi_phx_first_or_last_error(adapter)
+                      : rc;
+        int stop_rc;
+        nagi_phx_unwind_enter(adapter);
+        stop_rc = phx_vcn_stop_safe(adapter, nagi_phx_hw_access_lost(adapter));
+        nagi_phx_unwind_leave(adapter);
+        if (stop_rc != NAGI_PHX_OK) {
+            adapter->journal.unwind_failed_mask |= (1u << (uint32_t)NAGI_PHX_STEP_VCN);
+            if (adapter->journal.first_cleanup_step < 0) {
+                adapter->journal.first_cleanup_step = (int32_t)NAGI_PHX_STEP_VCN;
+                adapter->journal.first_cleanup_error = stop_rc;
+            }
+        }
+        return err;
+    }
+
+    /* 3. Program NBIO VCN doorbell range, start VCN 4.0.2 (DPG + PSP indirect SRAM), and run unified ring test. */
     rc = vcn_v4_0_ip_block.funcs->hw_init(&blk);
+    if (!nagi_phx_hw_access_lost(adapter) && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        uint32_t d_pwr = RREG32_SOC15(VCN, 0, regUVD_POWER_STATUS);
+        uint32_t d_pgfsm = RREG32_SOC15(VCN, 0, regUVD_PGFSM_STATUS);
+        uint32_t d_st = RREG32_SOC15(VCN, 0, regUVD_STATUS);
+        uint32_t d_rp = RREG32_SOC15(VCN, 0, regUVD_RB_RPTR);
+        uint32_t d_wp = RREG32_SOC15(VCN, 0, regUVD_RB_WPTR);
+        (void)snprintf(msg, sizeof(msg),
+                       "vcn: init=%d dpg=%u pwr=0x%x pg=0x%x st=0x%x r=%u w=%u",
+                       rc, (unsigned)(vinst->indirect_sram ? 1u : 0u),
+                       (unsigned)d_pwr, (unsigned)d_pgfsm, (unsigned)d_st,
+                       (unsigned)d_rp, (unsigned)d_wp);
+        nagi_phx_log(adapter, 1u, msg);
+    }
     if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
                       ? nagi_phx_first_or_last_error(adapter)

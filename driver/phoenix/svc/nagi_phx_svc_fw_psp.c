@@ -1135,9 +1135,12 @@ int nagi_phx_psp_hw_fini(NagiPhxAdapter *a, bool hw_access_lost)
         } else {
             if (psp->tmr_bo) {
                 struct psp_gfx_cmd_resp *cmd = &a->psp_cmd_buf;
+                int trc;
+                nagi_phx_mutex_lock_for(a, &a->psp_cmd_mutex);
                 memset(cmd, 0, sizeof(*cmd));
                 cmd->cmd_id = GFX_CMD_ID_DESTROY_TMR;
-                int trc = psp_submit_cmd(a, cmd, NULL);
+                trc = psp_submit_cmd(a, cmd, NULL);
+                nagi_phx_mutex_unlock_for(a, &a->psp_cmd_mutex);
                 if (trc != 0) {
                     if (first_err == NAGI_PHX_OK) {
                         first_err = trc;
@@ -1234,6 +1237,50 @@ int nagi_phx_psp_get_load_trace(const NagiPhxAdapter *adapter,
     return NAGI_PHX_OK;
 }
 
+int psp_execute_ip_fw_load(struct psp_context *psp, struct amdgpu_firmware_info *ucode)
+{
+    NagiPhxAdapter *a = (psp && psp->adev) ? nagi_phx_from_adev(psp->adev) : NULL;
+    enum psp_gfx_fw_type fw_type;
+    struct psp_gfx_cmd_resp *cmd;
+    int rc;
+
+    if (!a || !psp || !ucode) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "psp_execute_ip_fw_load", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (nagi_phx_hw_access_lost(a) || nagi_phx_forward_op_blocked(a) || !a->psp_ring_active) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    if (ucode->ucode_id == AMDGPU_UCODE_ID_VCN0_RAM) {
+        fw_type = GFX_FW_TYPE_VCN0_RAM;
+    } else {
+        return -EINVAL;
+    }
+    if (ucode->mc_addr == 0ULL || ucode->ucode_size == 0u || ucode->ucode_size > PAGE_SIZE) {
+        return -EINVAL;
+    }
+
+    /* Flush CPU writes to the DPG SRAM BO before PSP DMA reads ucode->mc_addr. */
+    mb();
+
+    nagi_phx_mutex_lock_for(a, &a->psp_cmd_mutex);
+    cmd = &a->psp_cmd_buf;
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->cmd_id = GFX_CMD_ID_LOAD_IP_FW;
+    cmd->cmd.cmd_load_ip_fw.fw_phy_addr_lo = lower_32_bits(ucode->mc_addr);
+    cmd->cmd.cmd_load_ip_fw.fw_phy_addr_hi = upper_32_bits(ucode->mc_addr);
+    cmd->cmd.cmd_load_ip_fw.fw_size = ucode->ucode_size;
+    cmd->cmd.cmd_load_ip_fw.fw_type = fw_type;
+    rc = psp_submit_cmd(a, cmd, ucode);
+    if (rc == 0) {
+        psp_record_load(a, (uint32_t)fw_type);
+    }
+    nagi_phx_mutex_unlock_for(a, &a->psp_cmd_mutex);
+    return rc;
+}
+
 int psp_reg_program(struct psp_context *psp, enum psp_reg_prog_id reg, uint32_t reg_value)
 {
     NagiPhxAdapter *a = (psp && psp->adev) ? nagi_phx_from_adev(psp->adev) : NULL;
@@ -1245,11 +1292,15 @@ int psp_reg_program(struct psp_context *psp, enum psp_reg_prog_id reg, uint32_t 
     }
     if (a->psp_ring_active) {
         struct psp_gfx_cmd_resp *cmd = &a->psp_cmd_buf;
+        int rc;
+        nagi_phx_mutex_lock_for(a, &a->psp_cmd_mutex);
         memset(cmd, 0, sizeof(*cmd));
         cmd->cmd_id = GFX_CMD_ID_PROG_REG;
         cmd->cmd.cmd_setup_reg_prog.reg_id = (uint32_t)reg;
         cmd->cmd.cmd_setup_reg_prog.reg_value = reg_value;
-        return psp_submit_cmd(a, cmd, NULL);
+        rc = psp_submit_cmd(a, cmd, NULL);
+        nagi_phx_mutex_unlock_for(a, &a->psp_cmd_mutex);
+        return rc;
     }
     if (psp->funcs && psp->funcs->reg_program_no_ring) {
         return psp->funcs->reg_program_no_ring(psp, reg_value, reg);

@@ -253,6 +253,7 @@ struct NagiPhxAdapter {
     struct amdgpu_job       submit_job[4];
     struct mutex            mqd_prop_mutex;
     struct mutex            kiq_producer_mutex;
+    struct mutex            psp_cmd_mutex;
     struct mutex            queue_submit_mutex[4];
     uint32_t                psp_load_log[NAGI_PHX_MAX_PSP_CMDS];
     uint32_t                psp_load_count;

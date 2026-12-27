@@ -4,10 +4,11 @@
 #    VCN tiles actually transitioned ON / OFF.
 # 2) vcn_v4_0_start() must abort before any VCN BAR5 MMIO if PowerUpVcn (0x07) failed, and
 #    propagate PGFSM ungate timeout from vcn_v4_0_disable_static_power_gating().
-# 3) vcn_v4_0_stop() jumps to done: on idle/LMI/UMC timeout and still calls
+# 3) vcn_v4_0_stop_dpg_mode() ignores all SOC15_WAIT_ON_RREG timeouts and returns void, and
+#    vcn_v4_0_stop() jumps to done: on idle/LMI/UMC/DPG timeout and still calls
 #    amdgpu_dpm_enable_vcn(adev, false, i) returning 0. Fail closed instead: return non-zero
-#    without sending PowerDownVcn (0x06) whenever quiesce or PGFSM tiles-OFF fails, and guard
-#    fw_shared for NULL.
+#    without sending PowerDownVcn (0x06) whenever quiesce, DPG drain, or PGFSM tiles-OFF
+#    fails, and guard fw_shared / dpg_sram_cpu_addr for NULL.
 # 4) vcn_v4_0_hw_fini() ignores set_pg_state(AMD_PG_STATE_GATE) errors and gates stop on
 #    UVD_STATUS != 0. Propagate stop errors and stop whenever cur_state != AMD_PG_STATE_GATE.
 --- a/drivers/gpu/drm/amd/amdgpu/vcn_v4_0.c
@@ -116,7 +117,40 @@
  }
  
  /**
-@@ -1145,8 +1152,12 @@
+@@ -1011,8 +1018,11 @@
+ 	tmp |= UVD_POWER_STATUS__UVD_PG_EN_MASK;
+ 	WREG32_SOC15(VCN, inst_idx, regUVD_POWER_STATUS, tmp);
+ 
+-	if (indirect)
++	if (indirect) {
++		if (!adev->vcn.inst[inst_idx].dpg_sram_cpu_addr)
++			return -EINVAL;
+ 		adev->vcn.inst[inst_idx].dpg_sram_curr_addr = (uint32_t *)adev->vcn.inst[inst_idx].dpg_sram_cpu_addr;
++	}
+ 
+ 	/* enable clock gating */
+ 	vcn_v4_0_disable_clock_gating_dpg_mode(vinst, 0, indirect);
+@@ -1100,7 +1110,8 @@
+ 	tmp = RREG32_SOC15(VCN, inst_idx, regVCN_RB_ENABLE);
+ 	tmp &= ~(VCN_RB_ENABLE__RB1_EN_MASK);
+ 	WREG32_SOC15(VCN, inst_idx, regVCN_RB_ENABLE, tmp);
+-	fw_shared->sq.queue_mode |= FW_QUEUE_RING_RESET;
++	if (fw_shared)
++		fw_shared->sq.queue_mode |= FW_QUEUE_RING_RESET;
+ 	WREG32_SOC15(VCN, inst_idx, regUVD_RB_RPTR, 0);
+ 	WREG32_SOC15(VCN, inst_idx, regUVD_RB_WPTR, 0);
+ 
+@@ -1111,7 +1122,8 @@
+ 	tmp = RREG32_SOC15(VCN, inst_idx, regVCN_RB_ENABLE);
+ 	tmp |= VCN_RB_ENABLE__RB1_EN_MASK;
+ 	WREG32_SOC15(VCN, inst_idx, regVCN_RB_ENABLE, tmp);
+-	fw_shared->sq.queue_mode &= ~(FW_QUEUE_RING_RESET | FW_QUEUE_DPG_HOLD_OFF);
++	if (fw_shared)
++		fw_shared->sq.queue_mode &= ~(FW_QUEUE_RING_RESET | FW_QUEUE_DPG_HOLD_OFF);
+ 
+ 	WREG32_SOC15(VCN, inst_idx, regVCN_RB1_DB_CTRL,
+ 			ring->doorbell_index << VCN_RB1_DB_CTRL__OFFSET__SHIFT |
+@@ -1145,8 +1157,12 @@
  	if (adev->vcn.harvest_config & (1 << i))
  		return 0;
  
@@ -130,7 +164,7 @@
  
  	fw_shared = adev->vcn.inst[i].fw_shared.cpu_addr;
  
-@@ -1154,7 +1165,9 @@
+@@ -1154,7 +1170,9 @@
  		return vcn_v4_0_start_dpg_mode(vinst, adev->vcn.inst[i].indirect_sram);
  
  	/* disable VCN power gating */
@@ -141,7 +175,53 @@
  
  	/* set VCN status busy */
  	tmp = RREG32_SOC15(VCN, i, regUVD_STATUS) | UVD_STATUS__UVD_BUSY;
-@@ -1614,7 +1627,8 @@
+@@ -1566,30 +1584,40 @@
+  *
+  * Stop VCN block with dpg mode
+  */
+-static void vcn_v4_0_stop_dpg_mode(struct amdgpu_vcn_inst *vinst)
++static int vcn_v4_0_stop_dpg_mode(struct amdgpu_vcn_inst *vinst)
+ {
+ 	struct amdgpu_device *adev = vinst->adev;
+ 	int inst_idx = vinst->inst;
+ 	struct dpg_pause_state state = {.fw_based = VCN_DPG_STATE__UNPAUSE};
+ 	uint32_t tmp;
++	int r;
+ 
+ 	vcn_v4_0_pause_dpg_mode(vinst, &state);
+ 	/* Wait for power status to be 1 */
+-	SOC15_WAIT_ON_RREG(VCN, inst_idx, regUVD_POWER_STATUS, 1,
++	r = SOC15_WAIT_ON_RREG(VCN, inst_idx, regUVD_POWER_STATUS, 1,
+ 		UVD_POWER_STATUS__UVD_POWER_STATUS_MASK);
++	if (r)
++		return r;
+ 
+ 	/* wait for read ptr to be equal to write ptr */
+ 	tmp = RREG32_SOC15(VCN, inst_idx, regUVD_RB_WPTR);
+-	SOC15_WAIT_ON_RREG(VCN, inst_idx, regUVD_RB_RPTR, tmp, 0xFFFFFFFF);
++	r = SOC15_WAIT_ON_RREG(VCN, inst_idx, regUVD_RB_RPTR, tmp, 0xFFFFFFFF);
++	if (r)
++		return r;
+ 
+-	SOC15_WAIT_ON_RREG(VCN, inst_idx, regUVD_POWER_STATUS, 1,
++	r = SOC15_WAIT_ON_RREG(VCN, inst_idx, regUVD_POWER_STATUS, 1,
+ 		UVD_POWER_STATUS__UVD_POWER_STATUS_MASK);
++	if (r)
++		return r;
+ 
+ 	/* disable dynamic power gating mode */
+ 	WREG32_P(SOC15_REG_OFFSET(VCN, inst_idx, regUVD_POWER_STATUS), 0,
+ 		~UVD_POWER_STATUS__UVD_PG_MODE_MASK);
+ 
+ 	/* Keeping one read-back to ensure all register writes are done,
+ 	 * otherwise it may introduce race conditions.
+ 	 */
+ 	RREG32_SOC15(VCN, inst_idx, regUVD_STATUS);
++	return 0;
+ }
+ 
+ /**
+@@ -1614,10 +1642,11 @@
  		return 0;
  
  	fw_shared = adev->vcn.inst[i].fw_shared.cpu_addr;
@@ -150,8 +230,11 @@
 +		fw_shared->sq.queue_mode |= FW_QUEUE_DPG_HOLD_OFF;
  
  	if (adev->pg_flags & AMD_PG_SUPPORT_VCN_DPG) {
- 		vcn_v4_0_stop_dpg_mode(vinst);
-@@ -1673,7 +1687,9 @@
+-		vcn_v4_0_stop_dpg_mode(vinst);
++		r = vcn_v4_0_stop_dpg_mode(vinst);
+ 		goto done;
+ 	}
+@@ -1673,7 +1702,9 @@
  	vcn_v4_0_enable_clock_gating(vinst);
  
  	/* enable VCN power gating */
@@ -162,7 +245,7 @@
  
  	/* Keeping one read-back to ensure all register writes are done,
  	 * otherwise it may introduce race conditions.
-@@ -1681,10 +1697,15 @@
+@@ -1681,10 +1712,15 @@
  	RREG32_SOC15(VCN, i, regUVD_STATUS);
  
  done:

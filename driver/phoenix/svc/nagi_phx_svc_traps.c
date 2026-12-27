@@ -1649,7 +1649,7 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "printk_", 'A', "phoenix_os_svc", NAGI_PHX_IRQL_DIRQL, false, false },
     { "printk_ratelimit", 'A', "phoenix_os_svc", NAGI_PHX_IRQL_DIRQL, false, false },
     { "psp_copy_fw", 'D', "inventory_fw", NAGI_PHX_IRQL_PASSIVE, false, false },
-    { "psp_execute_ip_fw_load", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, true  },
+    { "psp_execute_ip_fw_load", 'D', "inventory_fw", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "psp_init_ta_microcode", 'D', "inventory_fw", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "psp_init_toc_microcode", 'D', "inventory_fw", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "psp_reg_program", 'D', "inventory_fw", NAGI_PHX_IRQL_PASSIVE, true , false },

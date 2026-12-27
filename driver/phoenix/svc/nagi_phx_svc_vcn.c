@@ -527,10 +527,3 @@ struct amdgpu_fence *amdgpu_ring_find_guilty_fence(struct amdgpu_ring *ring)
     (void)nagi_phx_record_trap(a, "amdgpu_ring_find_guilty_fence", NAGI_PHX_ERR_NOTSUPP);
     return NULL;
 }
-
-int psp_execute_ip_fw_load(struct psp_context *psp, struct amdgpu_firmware_info *ucode)
-{
-    NagiPhxAdapter *a = (psp && psp->adev) ? nagi_phx_from_adev(psp->adev) : NULL;
-    (void)ucode;
-    return nagi_phx_record_trap(a, "psp_execute_ip_fw_load", NAGI_PHX_ERR_NOTSUPP);
-}
