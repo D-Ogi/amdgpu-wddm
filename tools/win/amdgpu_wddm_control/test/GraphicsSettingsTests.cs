@@ -657,18 +657,26 @@ static partial class UnitTests
         Equal(75, DisplayInfo.RateFor(modes, 800, 600, 75), "display: no rates, the rate asked for");
         Check(DisplayInfo.Listed(modes, 1920, 1080, 144) && !DisplayInfo.Listed(modes, 1920, 1080, 120), "display: Listed");
         // Only the monitors on an adapter of this driver: all of them, also two on one card, and in their order.
-        string ours = DriverFamilies.PrimaryHardwareId;
+        string ours = DriverFamilies.ServiceName;
         var monitors = new[]
         {
-            new DisplayMode { Device = "first", AdapterId = ours + "&SUBSYS_00000000&REV_00", Primary = true },
-            new DisplayMode { Device = "streaming", AdapterId = @"ROOT\IndirectDisplay" },
-            new DisplayMode { Device = "second", AdapterId = ours.ToLowerInvariant() + "&subsys_00000000&rev_00" },
-            new DisplayMode { Device = "other card", AdapterId = @"PCI\VEN_10DE&DEV_2684&SUBSYS_00000000&REV_A1" },
-            new DisplayMode { Device = "longer id", AdapterId = ours + "0&SUBSYS_00000000" },
-            new DisplayMode { Device = "no answer", AdapterId = null },
+            new DisplayMode { Device = "first", Service = ours, Primary = true },
+            new DisplayMode { Device = "streaming", Service = "IndirectKmd" },
+            new DisplayMode { Device = "second", Service = ours.ToUpperInvariant() },
+            new DisplayMode { Device = "other card", Service = "nvlddmkm" },
+            new DisplayMode { Device = "our family, driver of AMD", Service = "amdkmdag" },
+            new DisplayMode { Device = "longer name", Service = ours + "2" },
+            new DisplayMode { Device = "no answer", Service = null },
         };
         Equal("first,second,no answer", string.Join(",", DisplayInfo.Ours(monitors).Select(m => m.Device)), "display: the monitors of this driver");
         Equal(0, DisplayInfo.Ours(new DisplayMode[0]).Count, "display: no monitor");
+        Equal(@"System\CurrentControlSet\Control\Video\{1}\Video", DisplayInfo.AdapterKey(@"\Registry\Machine\System\CurrentControlSet\Control\Video\{1}\0000"), "display: the key of the adapter");
+        foreach (var key in new[] { null, "", @"\", @"\Registry\Machine\", @"\Registry\Machine\0000", @"\Registry\User\System\{1}\0000" })
+            Equal(null, DisplayInfo.AdapterKey(key), "display: no key of an adapter in " + key);
+        // The real reading: what Windows says about each monitor here is the name of a service of this computer.
+        foreach (var m in DisplayInfo.Current().Where(m => !string.IsNullOrEmpty(m.Service)))
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + m.Service))
+                Check(k != null, "display: " + m.Device + " is on the service " + m.Service);
         Equal("full", DisplayInfo.ScalingOf(DisplayInfo.ScalingStretched), "scaling: stretched is full");
         Equal("aspect", DisplayInfo.ScalingOf(DisplayInfo.ScalingAspect), "scaling: aspect-ratio-centred-max keeps the aspect");
         Equal("center", DisplayInfo.ScalingOf(DisplayInfo.ScalingCentered), "scaling: centred");

@@ -531,7 +531,7 @@ display.mode-note|mt|f9c30388|Windows がこのモニターで表示できるモ
 display.identify|mt-safe|4786cd51|識別
 display.windows.title|mt-safe|a597577a|Windows のディスプレイ設定
 display.windows.text|mt|49237ecd|拡大縮小、レイアウト、向き、メイン モニターは Windows で設定します。
-display.windows.others|mt|c9382d6b|このページには、Nagi のドライバーを使うモニターが表示されます。別のグラフィックス カードのモニターと、配信プログラムの仮想モニターは、Windows のディスプレイ設定にあります。
+display.windows.others|mt|8923e0d6|このページにないモニターは、Windows のディスプレイ設定にあります。
 display.windows.open|mt-safe|a8aa4f79|Windows のディスプレイ設定を開く
 # ---- Performance (WU-038, WU-041) ----
 perf.now.title|mt-safe|fe18013d|現在

@@ -543,7 +543,7 @@ display.mode-note|src|-|Windows lists the modes this monitor can show. A new set
 display.identify|src|-|Identify
 display.windows.title|src|-|Windows display settings
 display.windows.text|src|-|Scale, layout, orientation and the main monitor are set in Windows.
-display.windows.others|src|-|This page shows the monitors that use the driver of Nagi. Monitors on another graphics card and the virtual monitors of streaming programs are in the display settings of Windows.
+display.windows.others|src|-|If a monitor is not on this page, you find it in the display settings of Windows.
 display.windows.open|src|-|Open Windows display settings
 
 # ---- Performance (WU-038, WU-041) ----

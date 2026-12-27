@@ -533,7 +533,7 @@ display.mode-note|rev|f9c30388|Windows podaje tryby, które ten monitor może po
 display.identify|rev|4786cd51|Identyfikuj
 display.windows.title|rev|a597577a|Ustawienia ekranu systemu Windows
 display.windows.text|rev|49237ecd|Skalę, układ, orientację i monitor główny ustawia się w systemie Windows.
-display.windows.others|rev|c9382d6b|Ta strona pokazuje monitory, które działają na sterowniku Nagi. Monitory innej karty graficznej i wirtualne monitory programów do strumieniowania są w ustawieniach ekranu systemu Windows.
+display.windows.others|rev|8923e0d6|Jeśli na tej stronie nie ma któregoś monitora, znajdziesz go w ustawieniach ekranu systemu Windows.
 display.windows.open|rev|a8aa4f79|Otwórz ustawienia ekranu systemu Windows
 # ---- Performance (WU-038, WU-041) ----
 perf.now.title|rev|fe18013d|Teraz

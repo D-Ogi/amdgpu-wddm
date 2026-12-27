@@ -542,7 +542,7 @@ display.mode-note|mt|f9c30388|Windows muestra los modos que este monitor puede m
 display.identify|mt-safe|4786cd51|Identificar
 display.windows.title|mt|a597577a|Configuración de pantalla de Windows
 display.windows.text|mt|49237ecd|La escala, el diseño, la orientación y el monitor principal se configuran en Windows.
-display.windows.others|mt|c9382d6b|Esta página muestra los monitores que usan el controlador de Nagi. Los monitores de otra tarjeta gráfica y los monitores virtuales de los programas de transmisión están en la configuración de pantalla de Windows.
+display.windows.others|mt|8923e0d6|Si un monitor no aparece en esta página, está en la configuración de pantalla de Windows.
 display.windows.open|mt|a8aa4f79|Abrir la configuración de pantalla de Windows
 
 # ---- Performance (WU-038, WU-041) ----

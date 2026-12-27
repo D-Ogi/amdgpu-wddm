@@ -18,7 +18,7 @@ namespace AmdgpuWddmControl
         public int Width, Height, RefreshHz, Bits;
         public Rectangle Bounds;
         public bool Primary;
-        public string AdapterId;   // the hardware id of the display adapter (PCI\VEN_...), empty when Windows does not say
+        public string Service;     // the service of the driver of its display adapter, empty when Windows does not say
     }
 
     // One mode Windows lists for a monitor.
@@ -147,38 +147,57 @@ namespace AmdgpuWddmControl
         public const string WindowsAdvancedDisplay = "ms-settings:display-advanced";
         public static readonly string[] AllowedLinks = { WindowsDisplaySettings, WindowsAdvancedDisplay };
 
-        // The monitors on the display adapters of this driver. A streaming program adds a monitor on an adapter of its
-        // own (ROOT\...), and a second graphics card has monitors too: their settings are not ours to change. A monitor
-        // whose adapter Windows does not name stays, so that no real monitor disappears.
+        // The monitors on the display adapters that our driver runs. A streaming program adds a monitor on an adapter of
+        // its own, and a second graphics card has monitors too: their settings are not ours to change. The service answers
+        // this and the hardware id does not: a card of a family that we support can run the driver of AMD, and a lab build
+        // runs a card that is in no release. A monitor without an answer stays, so that no real monitor disappears.
         public static List<DisplayMode> Ours(IEnumerable<DisplayMode> all)
         {
-            return all.Where(m => string.IsNullOrEmpty(m.AdapterId) || DriverFamilies.MatchesHardwareId(m.AdapterId)).ToList();
+            return all.Where(m => string.IsNullOrEmpty(m.Service) || m.Service.Equals(DriverFamilies.ServiceName, StringComparison.OrdinalIgnoreCase)).ToList();
         }
 
-        static Dictionary<string, string> AdapterIds()
+        // Windows names the registry key of a display device: \Registry\Machine\System\...\Control\Video\{guid}\0000. The
+        // key Video beside it has the service of the adapter. The answer is the path below HKEY_LOCAL_MACHINE, or null.
+        public static string AdapterKey(string deviceKey)
         {
-            var ids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            const string machine = @"\Registry\Machine\";
+            int last = (deviceKey ?? "").LastIndexOf('\\');
+            return last > machine.Length && deviceKey.StartsWith(machine, StringComparison.OrdinalIgnoreCase)
+                ? deviceKey.Substring(machine.Length, last - machine.Length) + @"\Video" : null;
+        }
+
+        static string ServiceOf(string deviceKey)
+        {
+            string path = AdapterKey(deviceKey);
+            if (path == null) return null;
+            try { using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(path)) return k == null ? null : k.GetValue("Service") as string; }
+            catch (Exception) { return null; }
+        }
+
+        static Dictionary<string, string> AdapterServices()
+        {
+            var services = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 for (uint i = 0; i < 256; i++)
                 {
                     var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE)) };
                     if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
-                    ids[dd.DeviceName] = dd.DeviceID;
+                    services[dd.DeviceName] = ServiceOf(dd.DeviceKey);
                 }
             }
             catch (Exception) { }
-            return ids;
+            return services;
         }
 
         public static List<DisplayMode> Current()
         {
             var list = new List<DisplayMode>();
-            var adapters = AdapterIds();
+            var adapters = AdapterServices();
             foreach (var s in System.Windows.Forms.Screen.AllScreens)
             {
                 var m = new DisplayMode { Device = s.DeviceName, Bounds = s.Bounds, Primary = s.Primary, Width = s.Bounds.Width, Height = s.Bounds.Height };
-                adapters.TryGetValue(s.DeviceName, out m.AdapterId);
+                adapters.TryGetValue(s.DeviceName, out m.Service);
                 var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)) };
                 try
                 {
