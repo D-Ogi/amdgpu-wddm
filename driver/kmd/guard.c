@@ -37,6 +37,9 @@ static KMUTEX g_GuardStageLock;         // PASSIVE_LEVEL: serializes g_History, 
 static KMUTEX g_GuardBudgetLock;
 static ULONG g_StartConfirmEpoch = 1;
 static HANDLE g_KeepRoot;
+// PASSIVE_LEVEL serialization for registry StartRecord writes across co-resident adapters.
+// Lock order: g_StartRecordLock -> StateLock -> g_LogLock. GuardLog always runs outside this lock.
+static KMUTEX g_StartRecordLock;
 
 // ---- the log ring --------------------------------------------------------------------------------------------
 //
@@ -155,6 +158,7 @@ NTSTATUS GuardInit(_In_ PDRIVER_OBJECT DriverObject)
     KeInitializeSpinLock(&g_LogLock);
     KeInitializeMutex(&g_GuardStageLock, 0);
     KeInitializeMutex(&g_GuardBudgetLock, 0);
+    KeInitializeMutex(&g_StartRecordLock, 0);
     g_History[0] = L'\0';
     InterlockedExchange(&g_LastStage, (LONG)StageNone);
     g_StartConfirmEpoch = 1;
@@ -2033,27 +2037,6 @@ static BC250_START_RECORD_SLOT g_StartMirror[BC250_START_RECORD_SLOTS];
 static KSPIN_LOCK g_StartMirrorLock;    // zero-initialized BSS spinlock is free on Windows
 static ULONG g_StartMirrorNext;
 
-// PASSIVE_LEVEL serialization for registry StartRecord writes across co-resident adapters.
-// Lock order: g_StartRecordLock -> StateLock -> g_LogLock. GuardLog always runs outside this lock.
-static KMUTEX g_StartRecordLock;
-static volatile LONG g_StartRecordLockState;
-
-static void StartRecordLockAcquire(void)
-{
-    if (InterlockedCompareExchange(&g_StartRecordLockState, 1, 0) == 0) {
-        KeInitializeMutex(&g_StartRecordLock, 0);
-        InterlockedExchange(&g_StartRecordLockState, 2);
-    } else {
-        while (InterlockedCompareExchange(&g_StartRecordLockState, 2, 2) != 2) YieldProcessor();
-    }
-    (void)KeWaitForSingleObject(&g_StartRecordLock, Executive, KernelMode, FALSE, NULL);
-}
-
-static void StartRecordLockRelease(void)
-{
-    (void)KeReleaseMutex(&g_StartRecordLock, FALSE);
-}
-
 static BC250_START_RECORD_SLOT* StartMirrorFindOrClaimLocked(_In_ PVOID Pdo)
 {
     ULONG i;
@@ -2302,10 +2285,10 @@ static void StartRecordWrite(_In_ const BC250_DEVICE* Device, _In_z_ PCWSTR Resu
         GuardLog("start record %ws: not written, IRQL or no Parameters path", Result);
         return;
     }
-    StartRecordLockAcquire();
+    KeWaitForSingleObject(&g_StartRecordLock, Executive, KernelMode, FALSE, NULL);
     status = OpenParameters(&parameters);
     if (!NT_SUCCESS(status)) {
-        StartRecordLockRelease();
+        KeReleaseMutex(&g_StartRecordLock, FALSE);
         GuardLog("start record %ws: not written, Parameters open 0x%08X", Result, status);
         return;
     }
@@ -2317,7 +2300,7 @@ static void StartRecordWrite(_In_ const BC250_DEVICE* Device, _In_z_ PCWSTR Resu
     status = ZwCreateKey(&key, KEY_READ | KEY_WRITE, &attributes, 0, NULL, REG_OPTION_NON_VOLATILE, NULL);
     ZwClose(parameters);
     if (!NT_SUCCESS(status)) {
-        StartRecordLockRelease();
+        KeReleaseMutex(&g_StartRecordLock, FALSE);
         GuardLog("start record %ws: not written, subkey create 0x%08X", Result, status);
         return;
     }
@@ -2352,7 +2335,7 @@ static void StartRecordWrite(_In_ const BC250_DEVICE* Device, _In_z_ PCWSTR Resu
     if (NT_SUCCESS(status)) status = WriteStringOrClear(key, L"Result", Result);
     if (NT_SUCCESS(status)) status = ZwFlushKey(key);   // on the disk before the start returns Code 43 to dxgkrnl
     ZwClose(key);
-    StartRecordLockRelease();
+    KeReleaseMutex(&g_StartRecordLock, FALSE);
     GuardLog("start record %ws %ws %ws 0x%08X, %u lines, write 0x%08X", Result, step, sub, Reason, lines, status);
     if (!NT_SUCCESS(logStatus)) GuardLog("start record %ws: log lines not kept, 0x%08X", Result, logStatus);
 }
