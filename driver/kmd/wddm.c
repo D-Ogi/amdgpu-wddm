@@ -971,8 +971,8 @@ typedef struct _BC250_WDDM {
     volatile LONG RingGapVsyncStampsTimer;  // vblank times taken from the software timer tick
     LARGE_INTEGER RingGapFrequency;     // read once in WddmStart, with the counter
     // C50 (notify_pairing.h): the report and the DPC-level notification dxgkrnl waits for. With NotifyDpcInReport
-    // closed the pairing waits for the next dxgkrnl DPC, a 12 to 20 us hop at 187 completions a second (about
-    // 0.03 ms of a 70 Hz frame); with it open the report pass makes the call itself, which is what the DDI text
+    // closed the pairing waits for the next dxgkrnl DPC, a 12 to 20 us hop at 187 completions a second (0.03 to
+    // 0.05 ms of a 70 Hz frame); with it open the report pass makes the call itself, which is what the DDI text
     // asks for, and the otherwise empty dxgkrnl DPC is not asked for at all. The counters price both shapes in the
     // same run. The 8 ms VSync-ended stalls are NOT this (C48 died on its own clause 1): notify_pairing.h says so
     // at the top, next to the evidence.
@@ -1912,7 +1912,7 @@ static void WddmNotifyDpcNow(_Inout_ BC250_DEVICE* Device, BOOLEAN SamePass)
         return;
     }
     KeAcquireSpinLock(&wddm->Lock, &irql);
-    (void)Bc250NotifyPairingNotifyDpc(&wddm->NotifyPairing, SamePass ? 1 : 0);
+    Bc250NotifyPairingNotifyDpc(&wddm->NotifyPairing, SamePass ? 1 : 0);
     KeReleaseSpinLock(&wddm->Lock, irql);
     Device->Dxgk.DxgkCbNotifyDpc(Device->Dxgk.DeviceHandle);
     InterlockedExchange(&wddm->NotifyDpcBusy, 0);
@@ -3715,7 +3715,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
     // what the DDI asks for ("The display miniport driver's DPC callback routine calls DXGKCB_NOTIFY_DPC",
     // d3dkmddi.md:2392; NotifyDpc is a DISPATCH_LEVEL call, :2433, and this is a DPC). Without it the pairing
     // waits for the dxgkrnl DPC that the DxgkCbQueueDpc inside WddmReport brings about: a 12 to 20 us hop, worth
-    // about 0.03 ms of a 70 Hz frame at the 187 completions a second of session 418. It is not what holds the ring
+    // 0.03 to 0.05 ms of a 70 Hz frame at the 187 completions a second of session 418. It is not what holds the ring
     // for 8 ms - notify_pairing.h carries that correction and the evidence for it.
     //
     // Three things make the call safe here. It is outside wddm->Lock, so a scheduler that re-enters a DDI of ours
