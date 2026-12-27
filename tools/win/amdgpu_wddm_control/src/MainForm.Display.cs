@@ -32,10 +32,13 @@ namespace AmdgpuWddmControl
 
         static bool ScalingChanged(DisplayEdit e, string now) { return e != null && e.Scaling != null && now != null && e.Scaling != now; }
 
+        // The gates draw this page on a build machine, which has another graphics card.
+        List<DisplayMode> Monitors() { var all = DisplayInfo.Current(); return _smoke ? all : DisplayInfo.Ours(all); }
+
         bool DisplayDirty()
         {
             if (_displayEdits.Count == 0) return false;
-            foreach (var m in DisplayInfo.Current())
+            foreach (var m in Monitors())
             {
                 DisplayEdit e;
                 if (_displayEdits.TryGetValue(m.Device, out e) && (ModeChanged(m, e) || ScalingChanged(e, ScalingNow(m.Device)))) return true;
@@ -187,7 +190,7 @@ namespace AmdgpuWddmControl
         {
             if (_smoke) return false;
             bool all = true;
-            foreach (var m in DisplayInfo.Current())
+            foreach (var m in Monitors())
             {
                 if (device != null && !m.Device.Equals(device, StringComparison.OrdinalIgnoreCase)) continue;
                 DisplayEdit e;

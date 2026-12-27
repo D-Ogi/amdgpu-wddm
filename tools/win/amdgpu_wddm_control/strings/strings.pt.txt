@@ -542,6 +542,7 @@ display.mode-note|mt|f9c30388|O Windows lista os modos que este monitor pode mos
 display.identify|mt|4786cd51|Identificar
 display.windows.title|mt|a597577a|Configurações de tela do Windows
 display.windows.text|mt|49237ecd|Escala, layout, orientação e o monitor principal são definidos no Windows.
+display.windows.others|mt|c9382d6b|Esta página mostra os monitores que usam o driver do Nagi. Os monitores de outra placa de vídeo e os monitores virtuais de programas de transmissão estão nas configurações de tela do Windows.
 display.windows.open|mt|a8aa4f79|Abrir as configurações de tela do Windows
 
 # ---- Performance (WU-038, WU-041) ----

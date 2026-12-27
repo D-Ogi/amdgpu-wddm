@@ -153,6 +153,10 @@ support view displays the name.
 
 ## Display modes
 
+The Display page lists the monitors on the adapters of this driver (`DisplayInfo.Ours`). A virtual monitor of a streaming
+program and a monitor on a second adapter are not in the list. A monitor with an adapter that Windows does not name stays in
+the list.
+
 The Display page offers only the modes that `EnumDisplaySettingsEx` lists for a monitor at its current colour depth,
 without interlaced modes. It offers three GPU scaling choices: full screen (`DISPLAYCONFIG_SCALING_STRETCHED`), keep
 the aspect ratio (`ASPECTRATIOCENTEREDMAX`) and centred (`CENTERED`). Another scaling that Windows chose displays as "As

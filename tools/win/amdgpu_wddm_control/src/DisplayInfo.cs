@@ -18,6 +18,7 @@ namespace AmdgpuWddmControl
         public int Width, Height, RefreshHz, Bits;
         public Rectangle Bounds;
         public bool Primary;
+        public string AdapterId;   // the hardware id of the display adapter (PCI\VEN_...), empty when Windows does not say
     }
 
     // One mode Windows lists for a monitor.
@@ -146,12 +147,38 @@ namespace AmdgpuWddmControl
         public const string WindowsAdvancedDisplay = "ms-settings:display-advanced";
         public static readonly string[] AllowedLinks = { WindowsDisplaySettings, WindowsAdvancedDisplay };
 
+        // The monitors on the display adapters of this driver. A streaming program adds a monitor on an adapter of its
+        // own (ROOT\...), and a second graphics card has monitors too: their settings are not ours to change. A monitor
+        // whose adapter Windows does not name stays, so that no real monitor disappears.
+        public static List<DisplayMode> Ours(IEnumerable<DisplayMode> all)
+        {
+            return all.Where(m => string.IsNullOrEmpty(m.AdapterId) || DriverFamilies.MatchesHardwareId(m.AdapterId)).ToList();
+        }
+
+        static Dictionary<string, string> AdapterIds()
+        {
+            var ids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                for (uint i = 0; i < 256; i++)
+                {
+                    var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE)) };
+                    if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                    ids[dd.DeviceName] = dd.DeviceID;
+                }
+            }
+            catch (Exception) { }
+            return ids;
+        }
+
         public static List<DisplayMode> Current()
         {
             var list = new List<DisplayMode>();
+            var adapters = AdapterIds();
             foreach (var s in System.Windows.Forms.Screen.AllScreens)
             {
                 var m = new DisplayMode { Device = s.DeviceName, Bounds = s.Bounds, Primary = s.Primary, Width = s.Bounds.Width, Height = s.Bounds.Height };
+                adapters.TryGetValue(s.DeviceName, out m.AdapterId);
                 var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)) };
                 try
                 {

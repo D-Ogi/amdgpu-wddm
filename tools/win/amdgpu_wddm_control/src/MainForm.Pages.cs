@@ -127,7 +127,7 @@ namespace AmdgpuWddmControl
             p.Controls.Add(recent);
 
             var screen = new CardPanel(Strings.T("home.monitor.title"), width);
-            var modes = DisplayInfo.Current();
+            var modes = Monitors();
             var main = modes.FirstOrDefault();
             screen.Add(Ui.Label(main == null ? Strings.T("perf.no-reading") : ModeText(main), Theme.Big, null, screen.Inner));
             screen.Add(Ui.Button(Strings.T("home.monitor.open"), (s, e) => Navigate("display")));
@@ -173,7 +173,7 @@ namespace AmdgpuWddmControl
         Control BuildDisplay(int width)
         {
             var p = Frame("display", width);
-            var modes = DisplayInfo.Current();
+            var modes = Monitors();
             int n = 0;
             foreach (var m in modes)
             {
@@ -195,6 +195,7 @@ namespace AmdgpuWddmControl
             if (BootLogoSetting.Shown(_snap)) p.Controls.Add(BuildBootLogo(width));
             var win = new CardPanel(Strings.T("display.windows.title"), width);
             win.Add(Ui.Dim(Strings.T("display.windows.text"), win.Inner));
+            win.Add(Ui.Dim(Strings.T("display.windows.others"), win.Inner));
             var open = Ui.Button(Strings.T("display.windows.open"), (s, e) => OpenWindowsSettings(DisplayInfo.WindowsDisplaySettings));
             Mark("display.scale", open);
             win.Add(Ui.Row(open, Explain("scale", Strings.T("display.windows.open"))));

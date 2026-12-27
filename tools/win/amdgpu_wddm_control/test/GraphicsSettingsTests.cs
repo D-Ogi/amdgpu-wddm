@@ -656,6 +656,19 @@ static partial class UnitTests
         Equal(120, DisplayInfo.RateFor(modes, 2560, 1440, 60), "display: else the highest rate of the new resolution");
         Equal(75, DisplayInfo.RateFor(modes, 800, 600, 75), "display: no rates, the rate asked for");
         Check(DisplayInfo.Listed(modes, 1920, 1080, 144) && !DisplayInfo.Listed(modes, 1920, 1080, 120), "display: Listed");
+        // Only the monitors on an adapter of this driver: all of them, also two on one card, and in their order.
+        string ours = DriverFamilies.PrimaryHardwareId;
+        var monitors = new[]
+        {
+            new DisplayMode { Device = "first", AdapterId = ours + "&SUBSYS_00000000&REV_00", Primary = true },
+            new DisplayMode { Device = "streaming", AdapterId = @"ROOT\IndirectDisplay" },
+            new DisplayMode { Device = "second", AdapterId = ours.ToLowerInvariant() + "&subsys_00000000&rev_00" },
+            new DisplayMode { Device = "other card", AdapterId = @"PCI\VEN_10DE&DEV_2684&SUBSYS_00000000&REV_A1" },
+            new DisplayMode { Device = "longer id", AdapterId = ours + "0&SUBSYS_00000000" },
+            new DisplayMode { Device = "no answer", AdapterId = null },
+        };
+        Equal("first,second,no answer", string.Join(",", DisplayInfo.Ours(monitors).Select(m => m.Device)), "display: the monitors of this driver");
+        Equal(0, DisplayInfo.Ours(new DisplayMode[0]).Count, "display: no monitor");
         Equal("full", DisplayInfo.ScalingOf(DisplayInfo.ScalingStretched), "scaling: stretched is full");
         Equal("aspect", DisplayInfo.ScalingOf(DisplayInfo.ScalingAspect), "scaling: aspect-ratio-centred-max keeps the aspect");
         Equal("center", DisplayInfo.ScalingOf(DisplayInfo.ScalingCentered), "scaling: centred");
