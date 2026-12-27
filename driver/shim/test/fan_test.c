@@ -43,11 +43,15 @@ static int clean_writes(const struct ec_mock *ec)
 	return ec->writes_other == 0 && ec->sequence_errors == 0;
 }
 
+/* The mode that the board gave the fans. Unit A holds the rest value (M803). bad_accesses() takes another one, so that a
+ * rest value written over the board's mode does not pass. */
+static unsigned char board_mode = BC250_HWMON_MODE_REST;
+
 /* The chip as the board's own curve runs it: our bit clear, the target back at the board's value. */
 static int at_rest(const struct ec_mock *ec, unsigned int target)
 {
 	return (ec_peek8(ec, BC250_HWMON_REG_MODE) & BIT1) == 0u && ec_peek8(ec, BC250_HWMON_REG_MODE) ==
-	       BC250_HWMON_MODE_REST && ec_peek8(ec, TARGET1) == target &&
+	       board_mode && ec_peek8(ec, TARGET1) == target &&
 	       (ec_peek8(ec, BC250_HWMON_REG_ENGINE) & BC250_HWMON_ENGINE_LOCK) != 0u;
 }
 
@@ -90,6 +94,7 @@ static int tick_at(struct bc250_hwmon_io *io, struct ec_mock *ec, struct bc250_f
 static void start(struct ec_mock *ec, struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl)
 {
 	ec_unit_a_m803(ec);
+	ec_put8(ec, BC250_HWMON_REG_MODE, board_mode);
 	ec_io_write(io, ec);
 	memset(ctl, 0, sizeof(*ctl));
 	bc250_fan_init(ctl, 1, NULL);
@@ -702,7 +707,7 @@ static void restore_debt(void)
 	CHECK(bc250_fan_settle(&io, &ctl, 1, &action) == 0 && action == BC250_FAN_SETTLE_FOUND);
 	CHECK(at_rest(&ec, BC250_HWMON_TARGET_REST) && !ctl.controlling && clean_writes(&ec));
 
-	/* (f) Nothing owed and our bit clear: the start reads the mode once and writes nothing. */
+	/* (f) Nothing owed and our bit clear: the start reads the mode and writes nothing. */
 	start(&ec, &io, &ctl);
 	CHECK(bc250_fan_settle(&io, &ctl, 1, &action) == 0 && action == BC250_FAN_SETTLE_NONE);
 	CHECK(ec.logged == 0u && ctl.state == BC250_FAN_STATE_BOARD && !ctl.controlling && !ctl.fault);
@@ -1305,6 +1310,154 @@ static void confirmed_rise(void)
 	CHECK(clean_writes(&ec));
 }
 
+/* ---- bad accesses at each place ------------------------------------------------------------------------------ */
+
+/* The transport with a fault that begins at access `bad_from`: a bad read answers `bad_value` and a bad write does not
+ * land. The chip stays healthy, as it does when another program moves the index between two port accesses of the
+ * driver. BAD_ONCE is one collision. With BAD_EVERY_SECOND no two readings in a row agree, and the writes land, so that
+ * a byte the driver should have refused reaches the chip. With BAD_ALWAYS all readings agree on the wrong byte, which
+ * no rule of the driver can see. */
+enum { BAD_NEVER, BAD_ONCE, BAD_EVERY_SECOND, BAD_ALWAYS, BAD_SHAPES };
+static unsigned int bad_shape, bad_from, bad_seen;
+static unsigned char bad_value;
+
+static int bad_now(void)
+{
+	unsigned int n = bad_seen++;
+
+	if (bad_shape == BAD_NEVER || n < bad_from)
+		return 0;
+	return bad_shape == BAD_ALWAYS || n == bad_from || (bad_shape == BAD_EVERY_SECOND && (n - bad_from) % 2u == 0u);
+}
+
+static unsigned char bad_in8(void *context, unsigned int port)
+{
+	unsigned char value = ec_in8(context, port);
+
+	return bad_now() ? bad_value : value;
+}
+
+static void bad_out8_data(void *context, unsigned char value)
+{
+	if (bad_now() && bad_shape != BAD_EVERY_SECOND)
+		((struct ec_mock *)context)->step = 0;
+	else
+		ec_out8_data(context, value);
+}
+
+enum { FAULT_TAKE, FAULT_WRITE, FAULT_HANDBACK, FAULT_SETTLE, FAULT_FOUND, FAULT_CLEAR, FAULT_BLIND, FAULT_OPS };
+
+/* Brings a new model to the state in front of the operation and runs the operation with the fault. */
+static void faulty_run(unsigned int op, struct ec_mock *ec, struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl)
+{
+	unsigned int action;
+
+	if (op == FAULT_SETTLE) {
+		failed_stop(ec, io, ctl);
+		bc250_fan_init(ctl, 1, NULL);
+	} else {
+		start(ec, io, ctl);
+		if (op != FAULT_TAKE && op != FAULT_CLEAR)
+			CHECK(tick_at(io, ec, ctl, 60000) == 0 && ctl->controlling);
+		if (op == FAULT_FOUND) {	/* the driver that held the fan is gone, and so is its record */
+			memset(ctl, 0, sizeof(*ctl));
+			bc250_fan_init(ctl, 1, NULL);
+		}
+	}
+	io->in8 = bad_in8;
+	io->out8_data = bad_out8_data;
+	bad_seen = 0;
+	switch (op) {
+	case FAULT_TAKE: (void)tick_at(io, ec, ctl, 60000); break;
+	case FAULT_WRITE: (void)tick_at(io, ec, ctl, 80000); break;
+	case FAULT_HANDBACK: (void)bc250_fan_handback(io, ctl, BC250_FAN_REASON_STOP); break;
+	case FAULT_BLIND: bc250_fan_handback_blind(io, ctl); break;
+	case FAULT_SETTLE:
+	case FAULT_FOUND:
+	case FAULT_CLEAR: (void)bc250_fan_settle(io, ctl, 1, &action); break;
+	}
+}
+
+/* The board changes the mode of another fan while the driver holds this one. Both ways back keep the change. */
+static void other_fans(void)
+{
+	struct ec_mock ec;
+	struct bc250_hwmon_io io;
+	struct bc250_fan_ctl ctl;
+	unsigned int blind, i;
+
+	for (blind = 0; blind < 2u; blind++) {
+		start(&ec, &io, &ctl);
+		CHECK(tick_at(&io, &ec, &ctl, 60000) == 0 && ctl.controlling);
+		board_mode = 0xA4;
+		ec_put8(&ec, BC250_HWMON_REG_MODE, board_mode | BIT1);
+		if (blind)
+			bc250_fan_handback_blind(&io, &ctl);
+		else
+			CHECK(bc250_fan_handback(&io, &ctl, BC250_FAN_REASON_STOP) == 0);
+		for (i = 0; i < 4u; i++)	/* the blind path does not wait for the close */
+			(void)model_read(&ec, BC250_HWMON_REG_ENGINE);
+		CHECK(at_rest(&ec, BC250_HWMON_TARGET_REST) && clean_writes(&ec));
+		board_mode = BC250_HWMON_MODE_REST;
+	}
+}
+
+static void bad_accesses(void)
+{
+	static const char *const names[FAULT_OPS] = { "take", "write", "handback", "settle", "found", "clear", "blind" };
+	static const char *const shapes[BAD_SHAPES] = { "none", "one access", "every second one", "all later ones" };
+	static const unsigned char values[] = { 0x00, 0xFF, 0x5A, 0xA5, 0x02 };
+	struct ec_mock ec;
+	struct bc250_hwmon_io io;
+	struct bc250_fan_ctl ctl;
+	unsigned int op, at, v, shape, accesses, action, i;
+
+	board_mode = 0xA4;
+	for (op = 0; op < FAULT_OPS; op++) {
+		bad_shape = BAD_NEVER;
+		faulty_run(op, &ec, &io, &ctl);
+		accesses = bad_seen;
+		CHECK(accesses >= 2u);
+		for (at = 0; at < accesses; at++)
+			for (v = 0; v < sizeof(values) / sizeof(values[0]); v++)
+				for (shape = BAD_ONCE; shape < BAD_SHAPES; shape++) {
+					int before = failures;
+
+					bad_from = at;
+					bad_shape = shape;
+					bad_value = values[v];
+					faulty_run(op, &ec, &io, &ctl);
+					/* The driver knows that it holds the fan. Only a start that looks for the bit of an
+					 * earlier driver needs a reading for that. */
+					if (op != FAULT_FOUND || shape == BAD_ONCE)
+						CHECK((ec_peek8(&ec, BC250_HWMON_REG_MODE) & BIT1) == 0u ||
+						      ctl.controlling || ctl.debt == BC250_FAN_DEBT_OWED);
+					/* A bugcheck waits for one more poll and one more pair of readings, or for all polls
+					 * if the request did not land. */
+					if (op == FAULT_BLIND)
+						CHECK(bad_seen <= (shape == BAD_EVERY_SECOND ? accesses + 3u :
+								   BC250_FAN_BLIND_POLL_MAX + 8u));
+					if (shape != BAD_ALWAYS) {
+						/* The other fans keep their mode, and a start that owes nothing writes nothing. */
+						CHECK((ec_peek8(&ec, BC250_HWMON_REG_MODE) | BIT1) == (board_mode | BIT1));
+						CHECK(op != FAULT_CLEAR || ec.logged == 0u);
+						/* A stop, and the next start if the stop failed, end at the board's state. */
+						bad_shape = BAD_NEVER;
+						(void)bc250_fan_handback(&io, &ctl, BC250_FAN_REASON_STOP);
+						bc250_fan_init(&ctl, 1, NULL);
+						(void)bc250_fan_settle(&io, &ctl, 1, &action);
+						for (i = 0; i < 4u; i++)	/* the blind path does not wait for the close */
+							(void)model_read(&ec, BC250_HWMON_REG_ENGINE);
+						CHECK(at_rest(&ec, BC250_HWMON_TARGET_REST) && clean_writes(&ec));
+					}
+					if (failures != before)
+						printf("  %s: access %u of %u, value 0x%02X, %s\n", names[op], at, accesses,
+						       bad_value, shapes[shape]);
+				}
+	}
+	board_mode = BC250_HWMON_MODE_REST;
+}
+
 int main(void)
 {
 	field_spike();
@@ -1319,6 +1472,8 @@ int main(void)
 	doubt();
 	refusals();
 	restore_debt();
+	other_fans();
+	bad_accesses();
 	slope_rule();
 	emergency();
 	load_boost();

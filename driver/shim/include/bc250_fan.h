@@ -24,7 +24,9 @@
  *   2. The restore record is taken once, inside the first open phase, before the first change. A mode bit that is
  *      already ours at that moment (a previous driver died while it held the fan) is not recorded as the board's:
  *      the record then holds the M803 rest values instead.
- *   3. The restore writes the target first and the mode second, and clears our bit only.
+ *   3. The restore writes the target first and the mode second, and clears our bit only. A value that the driver keeps
+ *      or writes back counts only after two equal readings in a row. The path at a bugcheck cannot wait for that:
+ *      without two equal readings it writes the board's mode of the takeover.
  *   4. On doubt, full speed: a stale or invalid temperature, two temperature sources more than 10 C apart, a stale
  *      reader. Doubt held for 5 s gives the fan back to the board. A failed handshake, a target that does not read
  *      back, a mode bit that does not stick, a duty read-back that does not follow and a stopped fan give the fan
@@ -371,7 +373,8 @@ void bc250_fan_init(struct bc250_fan_ctl *ctl, int enabled, const struct bc250_f
 
 /* The start's first chip step, after bc250_fan_init and before the first tick: the restore that the debt asks for.
  * `reachable` as for bc250_fan_debt_action(); EnableFanControl does not enter it. When `reachable`, the mode
- * register is read once to find our bit. `action` (enum bc250_fan_debt_action) says what happened, and may be null.
+ * register is read to find our bit (rule 3: two equal readings, or the bit stays unknown). `action` (enum
+ * bc250_fan_debt_action) says what happened, and may be null.
  * Zero when nothing is owed or the restore was verified. BC250_FAN_E_UNREACHABLE when the debt stays because the
  * chip cannot be reached: the fault and the debt are set, `controlling` is not. Another BC250_FAN_E_* value when the
  * restore failed: `controlling`, the fault and the debt are set, and the fault retry of the tick tries again. */
@@ -405,7 +408,7 @@ int bc250_fan_tick(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl, c
 int bc250_fan_handback(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl, unsigned int reason);
 
 /* The bugcheck path: HIGH_LEVEL, other processors stopped. Port writes only: no lock (the io must have none), at
- * most BC250_FAN_BLIND_POLL_MAX polls, no verification, no retry. Nothing happens unless the driver holds the fan.
+ * most BC250_FAN_BLIND_POLL_MAX polls, no verification, no second write. Nothing happens unless the driver holds the fan.
  * It sets the debt, because nothing verified the restore: the next verified restore clears it, and at the latest
  * the next start makes one. */
 void bc250_fan_handback_blind(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl);

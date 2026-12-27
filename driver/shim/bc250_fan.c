@@ -328,6 +328,27 @@ static int close_after(const struct bc250_hwmon_io *io, int status)
 	return status != 0 ? status : closed;
 }
 
+/* Pairs of readings before read_agreed() gives up. The path at a bugcheck waits for them too, so there are only two. */
+#define FAN_READ_PAIRS 2u
+
+/* Reads a register whose value the driver keeps, writes back or acts on. The port window has no arbiter, so a program
+ * that moves the index between our two accesses gives us one byte of another register. Written back into the mode
+ * register, that byte would change the mode of the other fans. Two readings in a row must agree, and one bad reading
+ * gets a second try. This stops a single wrong byte, not the race: a window that repeats the same wrong byte passes,
+ * and a write of ours can still land in another register. */
+static int read_agreed(const struct bc250_hwmon_io *io, unsigned int reg, unsigned int *value)
+{
+	unsigned int again = 0, tries;
+
+	for (tries = 0; tries < FAN_READ_PAIRS; tries++) {
+		if (bc250_hwmon_read8(io, reg, value) != 0 || bc250_hwmon_read8(io, reg, &again) != 0)
+			break;
+		if (*value == again)
+			return 0;
+	}
+	return BC250_FAN_E_VERIFY;
+}
+
 /* The first takeover: open, take the record if there is none, set our mode bit, write the target, read both back,
  * close, and read the mode once more after the close (the chip applies the set at the close). */
 static int chip_take(const struct bc250_hwmon_io *io, struct bc250_fan_restore *restore, unsigned int raw)
@@ -337,8 +358,7 @@ static int chip_take(const struct bc250_hwmon_io *io, struct bc250_fan_restore *
 
 	if (status != 0)
 		return status;
-	if (bc250_hwmon_read8(io, BC250_HWMON_REG_MODE, &mode) != 0 ||
-	    bc250_hwmon_read8(io, FAN_TARGET, &target) != 0)
+	if (read_agreed(io, BC250_HWMON_REG_MODE, &mode) != 0 || read_agreed(io, FAN_TARGET, &target) != 0)
 		return close_after(io, BC250_FAN_E_VERIFY);
 	if (!restore->valid) {
 		if ((mode & FAN_BIT) != 0u) {
@@ -399,7 +419,7 @@ static int chip_restore(const struct bc250_hwmon_io *io, const struct bc250_fan_
 	if (bc250_hwmon_write8(io, FAN_TARGET, target) != 0 ||
 	    bc250_hwmon_read8(io, FAN_TARGET, &check) != 0 || check != target)
 		return close_after(io, BC250_FAN_E_VERIFY);
-	if (bc250_hwmon_read8(io, BC250_HWMON_REG_MODE, &mode) != 0 ||
+	if (read_agreed(io, BC250_HWMON_REG_MODE, &mode) != 0 ||
 	    bc250_hwmon_write8(io, BC250_HWMON_REG_MODE, mode & ~FAN_BIT & 0xFFu) != 0 ||
 	    bc250_hwmon_read8(io, BC250_HWMON_REG_MODE, &check) != 0 || (check & FAN_BIT) != 0u)
 		return close_after(io, BC250_FAN_E_MODE);
@@ -460,7 +480,7 @@ int bc250_fan_handback(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ct
 
 void bc250_fan_handback_blind(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl)
 {
-	unsigned int polls, mode = BC250_HWMON_MODE_REST, target;
+	unsigned int polls, mode = 0, target;
 
 	/* Rule 10, as in bc250_fan_handback(): a boost is a duty, and this path gives the duty back. FanResetDevice
 	 * takes it on the way to a hibernation, so a start that came back with the account still armed, or with a
@@ -481,8 +501,9 @@ void bc250_fan_handback_blind(const struct bc250_hwmon_io *io, struct bc250_fan_
 	/* Written whether the phase came or not: there is no second chance on this path, and a write outside the
 	 * phase is one the chip ignores, which leaves the state this path found. */
 	(void)bc250_hwmon_write8(io, FAN_TARGET, target);
-	if (bc250_hwmon_read8(io, BC250_HWMON_REG_MODE, &mode) != 0)
-		mode = BC250_HWMON_MODE_REST;
+	/* Without a mode that agrees, the board's own mode of the takeover is the closest one for the other fans. */
+	if (read_agreed(io, BC250_HWMON_REG_MODE, &mode) != 0)
+		mode = ctl->restore.valid ? ctl->restore.mode : BC250_HWMON_MODE_REST;
 	(void)bc250_hwmon_write8(io, BC250_HWMON_REG_MODE, mode & ~FAN_BIT & 0xFFu);
 	(void)bc250_hwmon_write8(io, BC250_HWMON_REG_FAN_CTRL, BC250_HWMON_FAN_CFG_DONE);
 	ctl->controlling = 0;
@@ -526,7 +547,7 @@ int bc250_fan_settle(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl,
 	unsigned int mode = 0, next;
 	int chip_bit = -1, status;
 
-	if (reachable && bc250_hwmon_read8(io, BC250_HWMON_REG_MODE, &mode) == 0)
+	if (reachable && read_agreed(io, BC250_HWMON_REG_MODE, &mode) == 0)
 		chip_bit = (mode & FAN_BIT) != 0u ? 1 : 0;
 	next = bc250_fan_debt_action(ctl->debt, reachable, chip_bit);
 	if (action != NULL)

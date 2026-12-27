@@ -36,7 +36,7 @@ param(
     [string]$KitVersion = '10.0.26100.0',
     [ValidateSet('', 'no-boost-raise', 'boost-held-back', 'step-pays-all', 'telemetry-always', 'boost-claims-fixed',
                  'rise-outlives-doubt', 'board-admission', 'board-port', 'debt-dropped', 'debt-chip-unread',
-                 'debt-settle-gated', 'store-in-place', 'store-not-undone',
+                 'debt-settle-gated', 'read-once', 'read-never-refused', 'blind-rest-mode', 'store-in-place', 'store-not-undone',
                  'store-after-apply', 'store-unread', 'store-undone-always')][string]$Mutation = ''
 )
 
@@ -91,6 +91,16 @@ $mutations = @{
     'debt-settle-gated' = @{ file = 'binding'; find = 'bc250_fan_settle\(&io, &owner->Ctl, chip, &settled\)'
                             with = 'bc250_fan_settle(&io, &owner->Ctl, gate == BC250_FAN_GATE_OK, &settled)'
                             why = 'EnableFanControl 0 also stops the give-back: fan_native_test.c restore_debt must fail' }
+    # Rule 3, two equal readings: the pair, the refusal after two pairs, and the mode that a bugcheck writes without one.
+    'read-once'        = @{ file = 'policy'; find = 'if \(\*value == again\)'
+                            with = 'if (*value <= 0xFFu)'
+                            why = 'one wrong byte goes back into the chip: fan_test.c bad_accesses must fail' }
+    'read-never-refused' = @{ file = 'policy'; find = '(if \(\*value == again\)\s+return 0;\s+\}\s+)return BC250_FAN_E_VERIFY;'
+                              with = '$1return 0;'
+                              why = 'a byte that no second reading confirmed is used: fan_test.c bad_accesses must fail' }
+    'blind-rest-mode'  = @{ file = 'policy'; find = 'mode = ctl->restore\.valid \? ctl->restore\.mode : BC250_HWMON_MODE_REST;'
+                            with = 'mode = BC250_HWMON_MODE_REST;'
+                            why = 'a bugcheck writes the rest mode over the other fans: fan_test.c bad_accesses must fail' }
     # The stored choice (FanWriteChoice, FanStoreChoice and their caller): each control takes away one half of "a whole
     # choice after every write, and a refused store changes nothing".
     'store-in-place'   = @{ file = 'binding'; find = '\|\| profile == BC250_FAN_PROFILE_CUSTOM\)'
