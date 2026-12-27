@@ -14,6 +14,24 @@ This guide covers installing, updating, troubleshooting and removing the Nagi Wi
   supported.
 - **Connection**: An internet connection is required during setup.
 
+## Online games with anti-cheat
+
+**Do not play online games with a kernel anti-cheat on a system with Nagi. You can lose the account of the game.** A tester
+got a permanent League of Legends ban on 2026-12-14, with the reason "third party tools". The tester had first
+tried the game on a BC-250 with this driver about three days before. The cause is not confirmed.
+
+An anti-cheat can judge these parts of the installation:
+
+- The user mode part of the driver runs inside the game, as with each graphics driver. Its signature is not from AMD or
+  Microsoft.
+- The TPM 2.0 is software. It is not a hardware TPM.
+- With the stock BIOS, Nagi EFI reports Secure Boot to Windows as enabled, although the BIOS does not enforce it.
+- The platform keys of Secure Boot and the signature of the kernel driver belong to this project, not to Microsoft or
+  AMD. The list of accepted signers also has the Microsoft authorities, because Windows must start.
+
+The TPM and Secure Boot state apply to the whole computer, also when the game uses a different adapter. Ask the publisher
+of the game before you play. This project does not help to get around an anti-cheat.
+
 ## Check the file first
 
 Download Nagi only from the [releases of this repository](https://github.com/D-Ogi/amdgpu-wddm/releases/latest). An

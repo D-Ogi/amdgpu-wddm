@@ -29,6 +29,7 @@ Sony or Microsoft.
 
 <p align="center"><img src="docs/media/install-top.png" width="860" alt="Install Nagi via Nagi USB (Windows, Linux, macOS) or existing Windows 11"><br><a href="https://github.com/D-Ogi/amdgpu-wddm/releases/latest"><img src="docs/media/install-btn-release.png" width="301" alt="Latest Release"></a><a href="docs/testing/INSTALL.md"><img src="docs/media/install-btn-guide.png" width="280" alt="Install Guide"></a><a href="https://github.com/D-Ogi/amdgpu-wddm/issues"><img src="docs/media/install-btn-issues.png" width="279" alt="Report an Issue"></a></p>
 
+- **Online games with a kernel anti-cheat can ban your account on this system**: [read this before you play](docs/testing/INSTALL.md#online-games-with-anti-cheat). A tester lost a League of Legends account.
 - **Exit 13 (`state prepare failed`) recovery command** (administrator command prompt): `sc delete bc250kmd`
 - **Linux and macOS Nagi USB creator**: [tools/nagi-usb-creator](tools/nagi-usb-creator/README.md) (pure Python 3.9+ standard library, CLI and Tkinter wizard).
 - **Full guide and troubleshooting**: [installation guide](docs/testing/INSTALL.md) (Code 52 recovery, uninstall, settings) and [Issues](https://github.com/D-Ogi/amdgpu-wddm/issues).
