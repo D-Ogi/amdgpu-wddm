@@ -155,9 +155,73 @@ static void test_oc_tiers(void){
  positive(2200,80,2100,1050);
  tier=0;
 }
+// The voltage of each clock under a curve. The table is the reference here, not the formula: the ten rows between
+// two anchors are the middle of their neighbours, rounded up, and were worked out before the formula existed.
+static void test_curve_voltages(void){
+ struct bc250_clock_curve line,wide,other;unsigned i;
+ bc250_clock_curve_default(&line);
+ for(i=0;i<BC250_CURVE_POINTS;i++)wide.mv[i]=740u+i*17u; // an odd step, so that each middle is rounded
+ for(i=0;i<BC250_CLOCK_LEVELS;i++)CHECK(bc250_clock_curve_mv(&line,i)==bc250_clock_points[i].mv);
+ CHECK(bc250_clock_curve_mv(&wide,10)==740u && bc250_clock_curve_mv(&wide,11)==749u && bc250_clock_curve_mv(&wide,12)==757u);
+ CHECK(bc250_clock_curve_mv(&wide,29)==902u && bc250_clock_curve_mv(&wide,30)==910u);
+ // No curve reaches the overclock rows, and a level outside the table gets the voltage of 2000 MHz.
+ for(i=BC250_CLOCK_LEVELS;i<BC250_CLOCK_ALL_LEVELS;i++)CHECK(bc250_clock_curve_mv(&wide,i)==bc250_clock_points[i].mv);
+ CHECK(bc250_clock_curve_mv(&wide,BC250_CLOCK_ALL_LEVELS)==910u);
+ // Below 1000 MHz: the voltage of the first anchor from 700 mV on, else the 820 mV of the table.
+ wide.mv[0]=700u;CHECK(bc250_clock_curve_mv(&wide,9)==700u && bc250_clock_curve_mv(&wide,0)==700u);
+ wide.mv[0]=699u;CHECK(bc250_clock_curve_mv(&wide,9)==820u);
+ CHECK(bc250_clock_curve_mv(NULL,9)==820u);
+ // One millivolt at any anchor makes another curve. The anchor of 1000 MHz can stay at 820 mV in a wide curve.
+ CHECK(bc250_clock_curve_is_default(&line));
+ for(i=0;i<BC250_CURVE_POINTS;i++){other=line;other.mv[i]--;CHECK(!bc250_clock_curve_is_default(&other));}
+ CHECK(bc250_clock_curve_check_ex(&line,1,NULL)==BC250_CLOCK_CURVE_OK);
+}
+// The checksum of a curve is stored in the registry and is compared after an update of the driver. These values
+// come from a separate program, so a change of the algorithm fails here and not on a computer with a stored curve.
+static void test_curve_checksum(void){
+ // A curve whose two sums are both zero: the answer must not be 0, which means "no mark".
+ static const struct bc250_clock_curve zero={{719,724,767,795,848,865,899,960,973,978,997}};
+ struct bc250_clock_curve c;unsigned i;
+ bc250_clock_curve_default(&c);CHECK(bc250_clock_curve_checksum(&c)==0x3316u);
+ c.mv[0]=819u;CHECK(bc250_clock_curve_checksum(&c)==0x1D15u);
+ for(i=0;i<BC250_CURVE_POINTS;i++)c.mv[i]=740u+i*16u;
+ CHECK(bc250_clock_curve_checksum(&c)==0x2205u);
+ for(i=0;i<BC250_CURVE_POINTS;i++)c.mv[i]=700u;
+ CHECK(bc250_clock_curve_checksum(&c)==0xDAD7u);
+ CHECK(bc250_clock_curve_check_ex(&zero,1,NULL)==BC250_CLOCK_CURVE_OK && bc250_clock_curve_checksum(&zero)==0xFFFFu);
+}
+// No callback is optional but the delay: a missing one is refused before the lock is taken.
+static void test_missing_callbacks(void){
+ unsigned i;
+ for(i=0;i<5;i++){
+  struct backend b=setup(1000,116,1000,820);struct bc250_clock_report r;struct bc250_clock_io c=io(&b);
+  if(i==0)c.begin=NULL;
+  if(i==1)c.end=NULL;
+  if(i==2)c.temperature=NULL;
+  if(i==3)c.message=NULL;
+  CHECK(bc250_clock_prepare(i<4?&c:NULL,1000,820,&r)==BC250_CLOCK_INVALID && !r.ready);
+  CHECK(bc250_clock_observe(i<4?&c:NULL,&r)==BC250_CLOCK_INVALID && !r.ready);
+  CHECK(!b.begin_count && !b.temp_count && !b.count);
+ }
+}
+// The first reading after a request can still be the old clock. That is on the way too, up and down.
+static void test_clock_not_moved_yet(void){
+ unsigned down;
+ for(down=0;down<2;down++){
+  unsigned from=down?1200u:1000u,to=down?1000u:1200u,mv=down?820u:860u;
+  struct backend b=setup(from,down?110:116,to,mv);struct bc250_clock_report r;struct bc250_clock_io c=io(&b);
+  b.ramp_reads=1;b.bad_read=down?5:7;b.read_delta=down?100:-100; // the model gives 1100: make it the old clock
+  CHECK(bc250_clock_prepare(&c,to,mv,&r)==0);
+  CHECK(r.ready && r.settle_reads==1 && b.delays==1 && r.observed_mhz==to);
+ }
+}
 int main(void){
  unsigned path,step;
  test_oc_tiers();
+ test_curve_voltages();
+ test_curve_checksum();
+ test_missing_callbacks();
+ test_clock_not_moved_yet();
  positive(1000,116,1500,919); // voltage up, then clock up
  // The points under the lab floor (900 and 800 MHz for the thermal cap, 0.7.205; 500 MHz for the idle
  // state, 0.7.207): the same voltage
@@ -175,6 +239,7 @@ int main(void){
  positive(1000,116,1000,820); // repeated startup
  positive(1000,100,1500,919); // already sufficient voltage
  positive(1000,136,1000,820); // voltage-only increase
+ positive(1000,255,1000,820); // the last code of the eight-bit voltage field is still a reading
  positive(1500,116,1000,900); // mixed directions still stages voltage up
  ramp(1000,116,1200,860,3,1);                        // trial 140's raise: 1029 MHz right after the commit
  ramp(1000,116,1200,860,1,0);                        // no delay callback: re-read at once
@@ -249,6 +314,10 @@ int main(void){
  }
  {struct backend b=setup(2000,88,1500,919);struct bc250_clock_report r;struct bc250_clock_io c=io(&b);b.temp=88000;
   CHECK(bc250_clock_prepare(&c,1500,919,&r)==0);CHECK(r.ready && b.mhz==1500 && b.vid==100);
+ }
+ {struct backend b=setup(1500,100,1500,919);struct bc250_clock_report r;struct bc250_clock_io c=io(&b);b.temp=88000;
+  // The point that already runs is no raise: it can be requested again when the part is hot.
+  CHECK(bc250_clock_prepare(&c,1500,919,&r)==0);CHECK(r.ready && b.mhz==1500 && b.vid==100 && !r.voltage_staged);
  }
  {struct backend b=setup(1000,116,800,820);struct bc250_clock_report r;struct bc250_clock_io c=io(&b);b.temp=88000;
   // The reason the sub-floor exists: at 88 C the lab floor goes down to 800 MHz, voltage unchanged.
@@ -380,7 +449,7 @@ int main(void){
    struct bc250_clock_report r; struct bc250_clock_io c=io(&b);
    b.temp=91000;
    CHECK(bc250_clock_observe(&c,&r)==0 && r.ready);
-   CHECK(r.initial_mhz==1735 && r.observed_mhz==1735 && r.initial_vid==94 && r.observed_vid==94);
+   CHECK(r.initial_mhz==1735 && r.observed_mhz==1735 && r.initial_vid==94 && r.observed_vid==94 && r.expected_vid==94);
    CHECK(r.requested_mhz==0 && r.requested_mv==0 && !r.voltage_staged && r.temperature_mc==91000);
    CHECK(b.count==2 && b.msg[0]==PPSMC_MSG_GetGfxFrequency && b.msg[1]==PPSMC_MSG_GetGfxVid);
    CHECK(b.begin_count==1 && b.end_count==1 && !b.held);
@@ -389,8 +458,9 @@ int main(void){
    CHECK(bc250_clock_observe(&c,&r)==BC250_CLOCK_STATE_INVALID && !r.ready);
    b.count=0; b.temp_count=0; b.mhz=1500; b.vid=256;
    CHECK(bc250_clock_observe(&c,&r)==BC250_CLOCK_STATE_INVALID && !r.ready);
-   // NULL io or fail_begin fails closed without leaking lock.
-   CHECK(bc250_clock_observe(NULL,&r)==BC250_CLOCK_INVALID && !r.ready);
+   b.count=0; b.temp_count=0; b.vid=255; // the last code of the eight-bit field is a reading
+   CHECK(bc250_clock_observe(&c,&r)==0 && r.ready && r.observed_vid==255);
+   // A failed begin fails closed without leaking the lock.
    b.count=0; b.temp_count=0; b.fail_begin=1;
    CHECK(bc250_clock_observe(&c,&r)==-71 && !r.ready && !b.held);
   }

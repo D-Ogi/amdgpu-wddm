@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5844,
+  "ours": 5849,
   "mixed": 79,
   "foreign": 120
  },
@@ -30278,6 +30278,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_paging_submit.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/shim/test/replay.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
