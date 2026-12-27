@@ -624,6 +624,46 @@ static void test_boundaries_and_large_tables(void)
     }
 }
 
+// The first page is at home. The other three sit behind a cluster that wraps from the last slot.
+// Preserve the half entries at both ends, skip the missing page and leave the blockers alone.
+static void test_fill_collision_suffix(void)
+{
+    const unsigned cap = 1031u;
+    const PAGING_PT_U64 page = 4096ull;
+    const PAGING_PT_U64 first = (cap - 2u) * page;
+    const PAGING_PT_U64 cluster = first + (cap + 1u) * page;
+    const PAGING_PT_U64 seed = 0x1122334455667788ull;
+    PAGING_PT_SHADOW s = {0};
+    PAGING_PT_SHADOW_SLOT* storage = (PAGING_PT_SHADOW_SLOT*)calloc(cap, sizeof(*storage));
+    const PAGING_PT_SHADOW_SLOT* last;
+    PAGING_PT_U64 v;
+    unsigned i;
+    CHECK(storage != NULL);
+    if (!storage) return;
+    CHECK(PagingPtShadowInit(&s, storage, cap) == PAGING_PT_OK);
+    for (i = 0; i < 511u; ++i)
+        CHECK(PagingPtShadowApply(&s, cluster + i * page, 0, 1, &seed, 1) == PAGING_PT_OK);
+    for (i = 0; i < 5u; ++i)
+        if (i != 2u) CHECK(PagingPtShadowApply(&s, first + i * page, 0, 1, &seed, 1) == PAGING_PT_OK);
+
+    for (i = 0; i < 2u; ++i) {
+        PAGING_PT_U64 start = first + i * page;
+        CHECK(PagingPtShadowApply(&s, start, 0, 1, &seed, 0) == PAGING_PT_OK);
+        CHECK(PagingPtShadowFill(&s, start + 4u, (5u - i) * page - 8u, 0xA1B2C3D4u) == PAGING_PT_OK);
+        CHECK(PagingPtShadowRead(&s, start, 0, &v) == PAGING_PT_OK &&
+              v == 0xA1B2C3D455667788ull);
+        CHECK(PagingPtShadowRead(&s, start, 511, &v) == PAGING_PT_OK && v == 0xA1B2C3D4A1B2C3D4ull);
+        CHECK(PagingPtShadowFindTable(&s, first + 2u * page) == NULL && s.Used == 515u);
+        if (!i) CHECK(PagingPtShadowRead(&s, first + page, 0, &v) == PAGING_PT_OK && v == 0xA1B2C3D4A1B2C3D4ull);
+        CHECK(PagingPtShadowRead(&s, first + 3u * page, 256, &v) == PAGING_PT_OK && v == 0xA1B2C3D4A1B2C3D4ull);
+        last = PagingPtShadowFindTable(&s, first + 4u * page);
+        CHECK(last && last->Known[63] == 0x0FFFFFFFFFFFFFFFull);
+        CHECK(PagingPtShadowRead(&s, first + 4u * page, 511, &v) == PAGING_PT_MISSING && !v);
+        CHECK(PagingPtShadowRead(&s, cluster, 0, &v) == PAGING_PT_OK && v == seed);
+    }
+    free(storage);
+}
+
 int main(void)
 {
     PAGING_PT_SHADOW s={0};PAGING_PT_U64 values[512],v=123;unsigned i;
@@ -684,6 +724,7 @@ int main(void)
     test_differential_fuzz(32u);
     test_differential_fuzz(23u);
     test_boundaries_and_large_tables();
+    test_fill_collision_suffix();
     printf("%u checks, %u failures: %s\n",checks,failures,failures?"FAIL":"PASS");
     return failures?1:0;
 }

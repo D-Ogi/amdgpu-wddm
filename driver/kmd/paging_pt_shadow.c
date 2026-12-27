@@ -7,24 +7,27 @@ static int ValidTable(PAGING_PT_U64 Physical)
     return (Physical & 4095u)==0 && Physical<=0xfffffffff000ull;
 }
 
-// No deletions: paging-process tables stay pinned until the instance is reset.
-static PAGING_PT_SHADOW_SLOT* Find(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical)
+// No deletions. An empty slot ends the search. Limit extra probes across a whole fill.
+static PAGING_PT_SHADOW_SLOT* Probe(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical,
+                                    unsigned* CollisionsLeft)
 {
-    unsigned capacity, index, i;
-    PAGING_PT_U64 page;
-    if (!State || !State->Slots || !State->Capacity) return 0;
-    capacity = State->Capacity;
-    page = Physical >> 12;
-    index = (capacity & (capacity - 1u)) == 0
-        ? (unsigned)(page & (PAGING_PT_U64)(capacity - 1u))
-        : (unsigned)(page % capacity);
-    for (i = 0; i < capacity; i++) {
+    unsigned capacity = State->Capacity;
+    unsigned index = (unsigned)((Physical >> 12) % capacity);
+    for (;;) {
         PAGING_PT_SHADOW_SLOT* slot = &State->Slots[index];
         if (!slot->Occupied || slot->Physical == Physical) return slot;
-        index++;
-        if (index == capacity) index = 0;
+        if (!*CollisionsLeft) return 0;
+        --*CollisionsLeft;
+        if (++index == capacity) index = 0;
     }
-    return 0;
+}
+
+static PAGING_PT_SHADOW_SLOT* Find(const PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical)
+{
+    unsigned left;
+    if (!State || !State->Slots || !State->Capacity) return 0;
+    left = State->Capacity - 1u;
+    return Probe(State, Physical, &left);
 }
 
 int PagingPtShadowInit(PAGING_PT_SHADOW* State, PAGING_PT_SHADOW_SLOT* Slots, unsigned Capacity)
@@ -337,11 +340,23 @@ int PagingPtShadowCopy(PAGING_PT_SHADOW* State, PAGING_PT_U64 Source, unsigned S
     return CopySlotBytes(source, SourceFirst * 8u, destination, DestinationFirst * 8u, Count * 8u);
 }
 
+// Scan once for a large range or the suffix that a long cluster left unresolved.
+static void FillScan(PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical, PAGING_PT_U64 End,
+                     unsigned Pattern)
+{
+    unsigned i;
+    for (i = 0; i < State->Capacity; i++) {
+        PAGING_PT_SHADOW_SLOT* slot = &State->Slots[i];
+        if (!slot->Occupied || slot->Physical >= End || slot->Physical + 4096ull <= Physical) continue;
+        FillSlotIntersect(slot, Physical, End, Pattern);
+    }
+}
+
 int PagingPtShadowFill(PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical,
                        PAGING_PT_U64 Bytes, unsigned Pattern)
 {
     PAGING_PT_U64 end, firstPage, lastPage, pageCount;
-    unsigned i;
+    unsigned i, left;
     if (!State || !State->Slots || !State->Capacity || !Bytes ||
         ((Physical | Bytes) & 3u) != 0u || Physical > 0xffffffffffffull ||
         Bytes > 0x1000000000000ull - Physical) return PAGING_PT_INVALID;
@@ -350,19 +365,23 @@ int PagingPtShadowFill(PAGING_PT_SHADOW* State, PAGING_PT_U64 Physical,
     firstPage = Physical & ~4095ull;
     lastPage = (end - 1ull) & ~4095ull;
     pageCount = ((lastPage - firstPage) >> 12) + 1ull;
-    if (pageCount <= (PAGING_PT_U64)(State->Capacity >> 2) &&
-        State->Used <= (State->Capacity - (State->Capacity >> 2))) {
-        for (i = 0; i < (unsigned)pageCount; i++) {
-            PAGING_PT_SHADOW_SLOT* slot = Find(State, firstPage + ((PAGING_PT_U64)i << 12));
-            if (slot && slot->Occupied) FillSlotIntersect(slot, Physical, end, Pattern);
-        }
+    if (pageCount > (PAGING_PT_U64)(State->Capacity >> 2) ||
+        State->Used > State->Capacity - (State->Capacity >> 2)) {
+        FillScan(State, Physical, end, Pattern);
         return PAGING_PT_OK;
     }
-    // Huge fill range: scan registered-table storage so cost stays O(Capacity).
-    for (i = 0; i < State->Capacity; i++) {
-        PAGING_PT_SHADOW_SLOT* slot = &State->Slots[i];
-        if (!slot->Occupied || slot->Physical >= end || slot->Physical + 4096ull <= Physical) continue;
-        FillSlotIntersect(slot, Physical, end, Pattern);
+
+    // One lookup already costs at most one scan. For multiple pages allow at most
+    // 1/64 of the table in extra probes, shared across every page in this fill.
+    left = pageCount == 1 ? State->Capacity - 1u : State->Capacity >> 6;
+    for (i = 0; i < (unsigned)pageCount; i++) {
+        PAGING_PT_U64 page = firstPage + ((PAGING_PT_U64)i << 12);
+        PAGING_PT_SHADOW_SLOT* slot = Probe(State, page, &left);
+        if (!slot) {
+            FillScan(State, i ? page : Physical, end, Pattern);
+            break;
+        }
+        if (slot->Occupied) FillSlotIntersect(slot, Physical, end, Pattern);
     }
     return PAGING_PT_OK;
 }
