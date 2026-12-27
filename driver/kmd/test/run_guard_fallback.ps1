@@ -20,7 +20,7 @@ $mutations=@{
     'mark-always-removed'=@{'PersistFallback(ULONG Reason)'=@('if (NT_SUCCESS(mode))','if ((void)mode, 1)')}
     'no-mark-first'=@{'CuModeFinish(BC250_DEVICE* Device'=@('(void)StoreLogged(CU_SETTING_PENDING, s->Decision.encoded);','')
                       'DpmGiveUp(BC250_DEVICE* Device'=@('(void)StoreLogged(DPM_SETTING_PENDING, S->Decision.encoded);','')}
-    'marks-still-owned'=@{'DpmGiveUp(BC250_DEVICE* Device'=@("S->Pending = FALSE;`n    S->Session.marked = 0;",'')}
+    'marks-still-owned'=@{'DpmGiveUp(BC250_DEVICE* Device'=@("S->Mark = BC250_START_MARK_NONE;`n    S->Session.marked = 0;",'')}
 }
 $parts=foreach($unit in $units){
     $c=(Get-Content "$Source\$($unit.file)" -Raw).Replace("`r`n","`n")

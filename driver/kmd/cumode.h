@@ -4,6 +4,7 @@
 // sequence are driver/shim/bc250_cu_mode.c; this is what the miniport keeps around them.
 #pragma once
 #include "bc250_cu_mode.h"
+#include "start_mark.h"
 
 // amdgpu's kernel log on unit A (E03 dmesg): "SE 2, SH per SE 2, CU per SH 10". The driver takes the topology from the
 // row of the device (device_profile.h). These two say how many shader arrays the unlock code handles (cumode.c).
@@ -20,8 +21,7 @@ typedef struct _BC250_CU_MODE_STATE {
     struct bc250_cu_mode_hw Hw;
     BOOLEAN Installed;                  // Hw is adev->gfx.cu_mode_ctx
     BOOLEAN StockRecord;                // this boot's stock came from the volatile record
-    BOOLEAN Pending;                    // Pending is durable on disk for this start's 40
-    BOOLEAN Confirmed;
+    BC250_START_MARK Mark;              // of this start's 40
     ULONG PciId;                        // vendor | device << 16, the PciId of the device for the escape report
     ULONGLONG Generation;               // start-health generation of this start
     // Under SnapLock. Snap is the hook's last run (the start's, then every retained-power resume's);

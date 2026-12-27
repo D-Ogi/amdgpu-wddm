@@ -23,7 +23,7 @@ function Get-Part([string]$File,[string]$Start,[string]$End){
     return $text.Substring($at,$text.IndexOf($End,$at)+$End.Length-$at)
 }
 $parts=foreach($f in 'static BOOLEAN ThermalEqual(','static BOOLEAN ZoneEqual(','static BOOLEAN ThresholdsEqual(','static BOOLEAN TuneEqual(',
-                     'static ULONG TuneFloorMHz(','static void DpmLogTuneChange('){Get-Part 'dpm.c' $f "`n}`n"}
+                     'static ULONG TuneFloorMHz(','static void DpmLogTuneChange(','static ULONG DpmMarkFlags('){Get-Part 'dpm.c' $f "`n}`n"}
 $code=($parts -join "`n")+"`n"+(Get-Part 'dpm.c' 'void DpmReadSnapshot(BC250_DEVICE* Device' "    RtlCopyMemory(Data, &reply, bytes);`n}`n")
 
 # Each control: the live text, how often the requests have it, and what replaces it.

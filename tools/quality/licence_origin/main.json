@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5827,
+  "ours": 5832,
   "mixed": 79,
   "foreign": 120
  },
@@ -30268,6 +30268,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/wininstall/unattend.template.xml": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/start_mark.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

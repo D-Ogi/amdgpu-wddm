@@ -38,7 +38,7 @@ static __inline unsigned int Bc250DpmCurveSeal(const unsigned int* Mv, unsigned 
 # both writes of DpmCurveConfirmed must store the seal, never the checksum.
 $c=Get-Content "$repo\driver\kmd\dpm.c" -Raw
 foreach($call in @('if (Bc250DpmCurveDropAtStart(any, pendingPresent)) {',
-                   'if (Bc250DpmCurveClearOnConfirm(s->CurvePending, 1, 0, 0u, 0u)) {',
+                   'if (Bc250DpmCurveClearOnConfirm(s->CurveMark == BC250_START_MARK_PENDING, 1, 0, 0u, 0u)) {',
                    'if (Bc250DpmCurveClearOnConfirm(1, 0, present, confirmed, seal)) {',
                    'curveStatus = GuardStoreSetting(DPM_SETTING_CURVE_CONFIRMED, seal);',
                    'const ULONG seal = Curve != NULL ? DpmCurveSeal(Curve) : 0;',

@@ -89,8 +89,7 @@ void CuModeBegin(BC250_DEVICE* Device)
     s->Runs = 0;
     RtlZeroMemory(&s->Snap, sizeof(s->Snap));
     RtlZeroMemory(&s->Info, sizeof(s->Info));
-    s->Pending = FALSE;
-    s->Confirmed = FALSE;
+    s->Mark = BC250_START_MARK_NONE;
     s->StockRecord = FALSE;
     s->Generation = Device->StartHealth.Generation;
     KeReleaseSpinLock(&s->SnapLock, irql);
@@ -256,7 +255,7 @@ void CuModePrepare(BC250_DEVICE* Device)
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_CU)) {
         d->mode = BC250_CU_MODE_STOCK;
         d->reason = BC250_CU_REASON_REGISTRY;
-        s->Pending = s->Confirmed = FALSE;
+        s->Mark = BC250_START_MARK_NONE;
         // The stock hook must still run on a warm restart after an unlocked
         // start. Refuse the request without consuming its safety records.
         goto InstallStock;
@@ -290,9 +289,8 @@ void CuModePrepare(BC250_DEVICE* Device)
             d->disable = 0;
             d->reason = BC250_CU_REASON_REGISTRY;
             d->mark_pending = 0;
-        } else s->Pending = TRUE;
-    }
-    s->Confirmed = d->confirmed && d->mode == BC250_CU_MODE_FULL;
+        } else s->Mark = BC250_START_MARK_PENDING;
+    } else if (d->confirmed && d->mode == BC250_CU_MODE_FULL) s->Mark = BC250_START_MARK_CONFIRMED;
 
 InstallStock:
     s->StockRecord = ReadStockRecord(&s->Hw);
@@ -312,10 +310,9 @@ InstallStock:
     if (!s->Installed) GuardLog("cumode: no GART device (0x%08X), the constants stage will run without the hook", status);
 
 Out:
-    GuardLog("cumode: CuMode %lu%s disable 0x%05X -> mode %lu reason %lu%s%s%s", requested,
+    GuardLog("cumode: CuMode %lu%s disable 0x%05X -> mode %lu reason %lu%s%s", requested,
              r->mode_present ? "" : " (absent)", r->disable, d->mode, d->reason,
-             s->Pending ? ", pending" : "", s->Confirmed ? ", confirmed earlier" : "",
-             s->StockRecord ? ", stock from this boot's record" : "");
+             Bc250StartMarkText(s->Mark), s->StockRecord ? ", stock from this boot's record" : "");
     KeAcquireSpinLock(&s->SnapLock, &irql);
     s->Requested = requested;
     s->Reason = d->reason != BC250_CU_REASON_NONE ? d->reason : BC250_CU_REASON_NOT_RUN;
@@ -365,8 +362,7 @@ void CuModeFinish(BC250_DEVICE* Device)
             // start finds the mark and falls back by itself.
             (void)StoreLogged(CU_SETTING_PENDING, s->Decision.encoded);
             PersistFallback(reason);
-            s->Pending = FALSE;
-            s->Confirmed = FALSE;
+            s->Mark = BC250_START_MARK_NONE;
         }
         // A retained-power resume re-runs the stage: it re-applies what held, against this boot's stock.
         ExAcquireFastMutex(&Device->GartLock);
@@ -406,12 +402,11 @@ NTSTATUS CuModeConfirm(BC250_DEVICE* Device, _In_z_ const char* Why)
     BC250_CU_MODE_STATE* s = &Device->CuMode;
     NTSTATUS status = STATUS_SUCCESS;
     CuLock(s);
-    if (s->Valid && s->Applied == BC250_CU_MODE_FULL && s->Pending) {
+    if (s->Valid && s->Applied == BC250_CU_MODE_FULL && s->Mark == BC250_START_MARK_PENDING) {
         status = GuardDeleteSetting(CU_SETTING_PENDING);
         if (NT_SUCCESS(status)) {
-            s->Pending = FALSE;
             status = GuardStoreSetting(CU_SETTING_CONFIRMED, s->Decision.encoded);
-            if (NT_SUCCESS(status)) s->Confirmed = TRUE;
+            s->Mark = NT_SUCCESS(status) ? BC250_START_MARK_CONFIRMED : BC250_START_MARK_NONE;
         }
         GuardLog("cumode: 40 CU request 0x%08X confirmed by %s: 0x%08X", s->Decision.encoded, Why, status);
     }
@@ -426,8 +421,8 @@ static void Snapshot(BC250_CU_MODE_STATE* S, BC250_ESCAPE_CU_MODE* Data)
     KIRQL irql;
     KeAcquireSpinLock(&S->SnapLock, &irql);
     Data->Flags = (S->Valid ? BC250_CU_MODE_FLAG_VALID : 0) |
-                  (S->Pending ? BC250_CU_MODE_FLAG_PENDING : 0) |
-                  (S->Confirmed ? BC250_CU_MODE_FLAG_CONFIRMED : 0) |
+                  (S->Mark == BC250_START_MARK_PENDING ? BC250_CU_MODE_FLAG_PENDING : 0) |
+                  (S->Mark == BC250_START_MARK_CONFIRMED ? BC250_CU_MODE_FLAG_CONFIRMED : 0) |
                   (S->StockRecord ? BC250_CU_MODE_FLAG_STOCK_RECORD : 0) |
                   (h->ran && h->consistent ? BC250_CU_MODE_FLAG_CONSISTENT : 0) |
                   (h->wrote ? BC250_CU_MODE_FLAG_WROTE : 0);
