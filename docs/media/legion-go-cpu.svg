@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="809" viewBox="0 0 880 809" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">CPU tests on the Lenovo Legion Go</title>
+  <desc id="description">Bars show the change in median FPS from stock AMD to Nagi. Left is lower and right is higher. Steady draw loop Vulkan +9.7%. Steady draw loop D3D12 -6.1%. Steady draw loop D3D11 +3.0%. Short command lists Vulkan +15.0%. Short command lists D3D12 +10.5%. Short command lists D3D11 +43.4%. Draws with background CPU load Vulkan -4.9%. Draws with background CPU load D3D12 -11.4%. Draws with background CPU load D3D11 -14.6%. Parallel command recording Vulkan +39.2%. Parallel command recording D3D12 +15.6%. Parallel command recording D3D11 -0.3%.</desc>
+  <rect x="0.00" y="0" width="880.00" height="809" fill="#0D1729"/>
+  <text x="28" y="40" text-anchor="start" fill="#F6F9FE" font-size="28" font-weight="700">CPU tests</text>
+  <text x="852" y="38" text-anchor="end" fill="#91ACD5" font-size="18" font-weight="700">640 x 360   /   Low</text>
+  <text x="28" y="75" text-anchor="start" fill="#B8C6DA" font-size="17" font-weight="700">API</text>
+  <text x="155" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">-20%</text>
+  <text x="265" y="75" text-anchor="middle" fill="#F6F9FE" font-size="16" font-weight="700">AMD  0%</text>
+  <text x="375" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">+20%</text>
+  <text x="485" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">+40%</text>
+  <text x="605" y="75" text-anchor="end" fill="#B8C6DA" font-size="17" font-weight="700">Change</text>
+  <text x="730" y="75" text-anchor="end" fill="#B8C6DA" font-size="17" font-weight="700">Nagi FPS</text>
+  <text x="852" y="75" text-anchor="end" fill="#B8C6DA" font-size="17" font-weight="700">AMD FPS</text>
+  <rect x="0.00" y="91" width="880.00" height="39" fill="#16263D"/>
+  <text x="28" y="117" text-anchor="start" fill="#F6F9FE" font-size="19" font-weight="700">Steady draw loop</text>
+  <path d="M155 130 L155 268" stroke="#32445D" stroke-width="1"/>
+  <path d="M375 130 L375 268" stroke="#32445D" stroke-width="1"/>
+  <path d="M485 130 L485 268" stroke="#32445D" stroke-width="1"/>
+  <text x="28" y="160" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">Vulkan</text>
+  <rect x="265.00" y="144" width="53.42" height="18" fill="#58E2C2"/>
+  <text x="605" y="160" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+9.7%</text>
+  <text x="730" y="160" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">544.5</text>
+  <text x="852" y="160" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">496.3</text>
+  <text x="28" y="205" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D12</text>
+  <rect x="231.51" y="189" width="33.49" height="18" fill="#FFB47A"/>
+  <text x="605" y="205" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-6.1%</text>
+  <text x="730" y="205" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">479.6</text>
+  <text x="852" y="205" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">510.7</text>
+  <text x="28" y="250" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
+  <rect x="265.00" y="234" width="16.23" height="18" fill="#58E2C2"/>
+  <text x="605" y="250" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+3.0%</text>
+  <text x="730" y="250" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">300.0</text>
+  <text x="852" y="250" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">291.4</text>
+  <path d="M265 130 L265 268" stroke="#AABDD9" stroke-width="1"/>
+  <rect x="0.00" y="268" width="880.00" height="39" fill="#16263D"/>
+  <text x="28" y="294" text-anchor="start" fill="#F6F9FE" font-size="19" font-weight="700">Short command lists</text>
+  <path d="M155 307 L155 445" stroke="#32445D" stroke-width="1"/>
+  <path d="M375 307 L375 445" stroke="#32445D" stroke-width="1"/>
+  <path d="M485 307 L485 445" stroke="#32445D" stroke-width="1"/>
+  <text x="28" y="337" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">Vulkan</text>
+  <rect x="265.00" y="321" width="82.59" height="18" fill="#58E2C2"/>
+  <text x="605" y="337" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+15.0%</text>
+  <text x="730" y="337" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">434.3</text>
+  <text x="852" y="337" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">377.6</text>
+  <text x="28" y="382" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D12</text>
+  <rect x="265.00" y="366" width="57.65" height="18" fill="#58E2C2"/>
+  <text x="605" y="382" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+10.5%</text>
+  <text x="730" y="382" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">394.2</text>
+  <text x="852" y="382" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">356.8</text>
+  <text x="28" y="427" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
+  <rect x="265.00" y="411" width="238.56" height="18" fill="#58E2C2"/>
+  <text x="605" y="427" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+43.4%</text>
+  <text x="730" y="427" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">205.6</text>
+  <text x="852" y="427" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">143.4</text>
+  <path d="M265 307 L265 445" stroke="#AABDD9" stroke-width="1"/>
+  <rect x="0.00" y="445" width="880.00" height="39" fill="#16263D"/>
+  <text x="28" y="471" text-anchor="start" fill="#F6F9FE" font-size="19" font-weight="700">Draws with background CPU load</text>
+  <path d="M155 484 L155 622" stroke="#32445D" stroke-width="1"/>
+  <path d="M375 484 L375 622" stroke="#32445D" stroke-width="1"/>
+  <path d="M485 484 L485 622" stroke="#32445D" stroke-width="1"/>
+  <text x="28" y="514" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">Vulkan</text>
+  <rect x="237.93" y="498" width="27.07" height="18" fill="#FFB47A"/>
+  <text x="605" y="514" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-4.9%</text>
+  <text x="730" y="514" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">345.8</text>
+  <text x="852" y="514" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">363.7</text>
+  <text x="28" y="559" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D12</text>
+  <rect x="202.08" y="543" width="62.92" height="18" fill="#FFB47A"/>
+  <text x="605" y="559" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-11.4%</text>
+  <text x="730" y="559" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">338.3</text>
+  <text x="852" y="559" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">382.0</text>
+  <text x="28" y="604" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
+  <rect x="184.86" y="588" width="80.14" height="18" fill="#FFB47A"/>
+  <text x="605" y="604" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-14.6%</text>
+  <text x="730" y="604" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">197.0</text>
+  <text x="852" y="604" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">230.6</text>
+  <path d="M265 484 L265 622" stroke="#AABDD9" stroke-width="1"/>
+  <rect x="0.00" y="622" width="880.00" height="39" fill="#16263D"/>
+  <text x="28" y="648" text-anchor="start" fill="#F6F9FE" font-size="19" font-weight="700">Parallel command recording</text>
+  <path d="M155 661 L155 799" stroke="#32445D" stroke-width="1"/>
+  <path d="M375 661 L375 799" stroke="#32445D" stroke-width="1"/>
+  <path d="M485 661 L485 799" stroke="#32445D" stroke-width="1"/>
+  <text x="28" y="691" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">Vulkan</text>
+  <rect x="265.00" y="675" width="215.44" height="18" fill="#58E2C2"/>
+  <text x="605" y="691" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+39.2%</text>
+  <text x="730" y="691" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">618.2</text>
+  <text x="852" y="691" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">444.2</text>
+  <text x="28" y="736" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D12</text>
+  <rect x="265.00" y="720" width="85.65" height="18" fill="#58E2C2"/>
+  <text x="605" y="736" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+15.6%</text>
+  <text x="730" y="736" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">621.9</text>
+  <text x="852" y="736" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">538.1</text>
+  <text x="28" y="781" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
+  <rect x="263.31" y="765" width="1.69" height="18" fill="#FFB47A"/>
+  <text x="605" y="781" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-0.3%</text>
+  <text x="730" y="781" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">259.6</text>
+  <text x="852" y="781" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">260.4</text>
+  <path d="M265 661 L265 799" stroke="#AABDD9" stroke-width="1"/>
+</svg>
