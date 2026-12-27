@@ -19,12 +19,12 @@ $env:LIB="$($msvc.FullName)\lib\$Arch;$libs\ucrt\$Arch;$libs\um\$Arch"
 if ($LASTEXITCODE) { throw 'State contract compile failed' }
 & "$Out\state_test.exe" "$repo\driver\state\amdgpu-state.bin"
 if ($LASTEXITCODE) { throw 'State contract tests failed' }
+$env:INCLUDE += ";$sdk\Include\10.0.26100.0\shared;$sdk\Include\10.0.26100.0\um"
 & "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT "/Fo$Out\" "/Fe$Out\transfer_test.exe" `
     "$repo\driver\state\state.c" "$repo\driver\state\transfer.c" "$repo\driver\state\transfer_test.c"
 if ($LASTEXITCODE) { throw 'Transfer compile failed' }
 & "$Out\transfer_test.exe"
 if ($LASTEXITCODE) { throw 'Transfer tests failed' }
-$env:INCLUDE += ";$sdk\Include\10.0.26100.0\shared;$sdk\Include\10.0.26100.0\um"
 & "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT /c "/Fo$Out\state_windows.obj" "$repo\driver\state\windows.c"
 if ($LASTEXITCODE) { throw 'State Windows adapter compile failed' }
 & "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT /c "/Fo$Out\windows_migration.obj" "$repo\driver\state\windows_migration.c"
