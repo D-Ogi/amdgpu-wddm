@@ -2118,6 +2118,35 @@ static unsigned int check_gart(struct amdgpu_device *adev, int verbose)
 		printf("  six bad inputs, all refused with the table untouched\n");
 	}
 
+	/* The last page of the aperture is inside it. A list whose last address is bad is refused as a whole: the
+	 * good entries in front of it are not written. An unbind with a bad dummy page is refused as well. Each of the
+	 * 12 low bits alone makes an offset, a bus address and a dummy page misaligned. */
+	{
+		const unsigned int last = ARRAY_SIZE(dma) - 1u;
+		u64 good = adev->dummy_page_addr, page = dma[last], before = table[0];
+		unsigned int k;
+
+		if (bc250_gart_bind(adev, adev->gmc.gart_size - AMDGPU_GPU_PAGE_SIZE, 1, dma, table) != 0 ||
+		    table[entries - 1u] != ((dma[0] & AMDGPU_PTE_ADDR_MASK) | flags))
+			bad++, printf("    the last page of the aperture does not bind\n");
+		for (k = 0; k < 13; k++) {
+			u64 bit = k < 12 ? 1ULL << k : 0x0001000000000000ULL;
+
+			if (k < 12 && (bc250_gart_bind(adev, bit, 1, dma, table) != BC250_EINVAL || table[0] != before))
+				bad++, printf("    a GART offset with bit %u is not refused\n", k);
+			dma[last] = page | bit;
+			if (bc250_gart_bind(adev, 0, last + 1u, dma, table) != BC250_EINVAL || table[0] != before)
+				bad++, printf("    a list with one bad address (%u) wrote the entries before it\n", k);
+			adev->dummy_page_addr = good | bit;
+			if (bc250_gart_unbind(adev, 0, 1, table) != BC250_EINVAL || table[0] != before)
+				bad++, printf("    an unbind took a bad dummy page (%u)\n", k);
+		}
+		adev->dummy_page_addr = good;
+		/* dma[last] is still bad, and the list ends in front of it. */
+		if (bc250_gart_bind(adev, 0, last, dma, table) != 0)
+			bad++, printf("    a bind read the address behind its list\n");
+	}
+
 	free(table);
 	printf("  %u wrong\n", bad);
 	return bad;
@@ -3316,6 +3345,60 @@ static unsigned int check_rlc_reload_reset(struct amdgpu_device *adev)
 	return bad;
 }
 
+/* The stop clears the three fault sources that the start sets, one bit in each register. The traced window holds
+ * only the start, so the clear has no other check. The registers answer all ones for a clear and 0 for a set. */
+static u32 fault_answer;
+static int fault_read(u32 offset, u32 *value)
+{
+	(void)offset;
+	*value = fault_answer;
+	return 1;
+}
+static unsigned int check_fault_sources(struct amdgpu_device *adev)
+{
+	const u32 reg[5] = {
+		SOC15_REG_OFFSET(GC, 0, mmCP_INT_CNTL_RING0) * 4u,
+		SOC15_REG_OFFSET(GC, 0, mmCP_ME1_PIPE0_INT_CNTL) * 4u,
+		SOC15_REG_OFFSET(GC, 0, mmCP_ME1_PIPE1_INT_CNTL) * 4u,
+		SOC15_REG_OFFSET(GC, 0, mmCP_ME1_PIPE2_INT_CNTL) * 4u,
+		SOC15_REG_OFFSET(GC, 0, mmCP_ME1_PIPE3_INT_CNTL) * 4u
+	};
+	const struct {
+		int (*set)(struct amdgpu_device *adev, enum bc250_irq_state state);
+		u32 me, mec;		/* the bit in the register of the graphics pipe and of the compute pipes */
+		unsigned int regs;
+	} source[3] = {
+		{ bc250_irq_set_priv_reg_fault, CP_INT_CNTL_RING0__PRIV_REG_INT_ENABLE_MASK,
+		  CP_ME1_PIPE0_INT_CNTL__PRIV_REG_INT_ENABLE_MASK, 5 },
+		{ bc250_irq_set_priv_inst_fault, CP_INT_CNTL_RING0__PRIV_INSTR_INT_ENABLE_MASK, 0, 1 },
+		{ bc250_irq_set_bad_op_fault, CP_INT_CNTL_RING0__OPCODE_ERROR_INT_ENABLE_MASK,
+		  CP_ME1_PIPE0_INT_CNTL__OPCODE_ERROR_INT_ENABLE_MASK, 5 }
+	};
+	unsigned int s, on, i, bad = 0;
+
+	backend_set_read_hook(fault_read);
+	for (s = 0; s < 3; s++) for (on = 0; on < 2; on++) {
+		const struct bc250_reg_write *w;
+
+		fault_answer = on ? 0u : 0xFFFFFFFFu;
+		backend_reset_writes();
+		if (source[s].set(adev, on ? BC250_IRQ_STATE_ENABLE : BC250_IRQ_STATE_DISABLE) != 0 ||
+		    backend_write_count() != source[s].regs) {
+			bad++;
+			continue;
+		}
+		w = backend_writes();
+		for (i = 0; i < source[s].regs; i++) {
+			u32 bit = i ? source[s].mec : source[s].me;
+
+			if (w[i].byte_offset != reg[i] || w[i].value != (on ? bit : ~bit)) bad++;
+		}
+	}
+	backend_set_read_hook(NULL);
+	printf("  fault sources: 3 sources, set and clear, %u failures\n", bad);
+	return bad;
+}
+
 /* M355: compare original accesses with and without the observer. */
 static u32 tlb_test_req, tlb_test_ack, tlb_test_sem;
 static int tlb_test_stuck;
@@ -3928,6 +4011,7 @@ int main(int argc, char **argv)
 			 ctl_perring.irq.produced != g_trace_irq_count);
 
 	reload_bad = check_rlc_reload_reset(&adev);
+	reload_bad += check_fault_sources(&adev);
 	reload_bad += check_tlb_observation(&adev);
 	reload_bad += check_gart_phase_extraction();
 	reload_bad += check_sdma_quiescence(&adev);

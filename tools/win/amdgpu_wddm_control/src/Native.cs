@@ -64,7 +64,7 @@ namespace AmdgpuWddmControl
         public bool DriverMissing { get { return (uint)Status == 0xC000000E; } }
     }
 
-    public static class Kmd
+    public static partial class Kmd
     {
         const string Dll = "bc250control.dll";
         [DllImport(Dll, ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
@@ -113,39 +113,10 @@ namespace AmdgpuWddmControl
         [DllImport(Dll, ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
         static extern int Bc250Cpu(ref CpuRequest request, [Out] byte[] data, uint bytes);
 
-        // BC250_CPU_REQUEST of tools/win/bc250kmd_cli/bc250kmd_cli.c, 56 bytes. Size says which fields the DLL may
-        // read, so an older application and a newer DLL refuse each other instead of guessing.
-        // WheaEvents, ChecksumErrors and Loaded are what the caller knows and the driver cannot see: this app
-        // runs no load of its own, so it leaves all three at 0 and the driver judges no clock stretching.
-        [StructLayout(LayoutKind.Sequential, Pack = 8)]
-        public struct CpuRequest
-        {
-            public uint Size, Op, Given, MaxMHz, UvSteps, TempC, TrialMs, CoreMask;
-            public uint WheaEvents, ChecksumErrors, Loaded;
-            public ulong ExpectedGeneration;
-        }
-
         // Added with the case fan control (RUN_FAN). An older DLL throws EntryPointNotFoundException (the card then says
         // the application and the driver do not match); an older driver answers 0xC00000BB.
         [DllImport(Dll, ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
         static extern int Bc250Fan(ref FanRequest request, [Out] byte[] data, uint bytes);
-
-        // BC250_FAN_REQUEST of tools/win/bc250kmd_cli/bc250kmd_cli.c, 104 bytes. Size says which fields the DLL may read.
-        [StructLayout(LayoutKind.Sequential, Pack = 8)]
-        public struct FanRequest
-        {
-            public uint Size, Op, Profile, Points;
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8)] public uint[] CurveC;
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8)] public uint[] CurvePct;
-            public uint FixedPct, LeaseMs, Store, Reserved;
-            public ulong ExpectedGeneration;
-        }
-
-        public const uint FanOpRead = 0, FanOpBoard = 1, FanOpCurve = 2, FanOpFixed = 3, FanOpRenew = 4;
-
-        public const uint CurveOpRead = 0, CurveOpSet = 1, CurveOpKeep = 2, CurveOpCancel = 3, CurveOpReset = 4;
-        public const uint CpuOpRead = 0, CpuOpReadback = 1, CpuOpSet = 2, CpuOpKeep = 3, CpuOpCancel = 4,
-            CpuOpReset = 5, CpuOpCores = 6, CpuOpSearchBegin = 7, CpuOpSearchStep = 8;
 
         // AMDGPU_WDDM_CONTROL_NO_DLL=1: every driver read answers as if bc250control.dll were missing (the build's
         // check of the recovery view and of the pages without the DLL). A lab build's only (BD-167).
@@ -236,17 +207,12 @@ namespace AmdgpuWddmControl
             return Call(KmdReply.CurveBytes, b => Bc250DpmCurve(CurveOpRead, 0, null, 0, 0, b, (uint)b.Length), KmdReply.ParseCurve);
         }
 
-        // A trial of one curve. The driver reverts it when the window passes without a Keep, so a window that
-        // closes, a crash and a power cut all end the same way: the stored curve comes back.
-        public static KmdResult<CurveState> CurveTrial(ulong generation, uint[] mv, uint windowMs)
+        // The driver reverts a trial when its window passes without a Keep, so a window that closes, a crash and a
+        // power cut all end the same way: the stored curve comes back.
+        public static KmdResult<CurveState> CurveRequestOp(CurveRequest r)
         {
-            var values = mv == null ? new uint[KmdReply.CurvePoints] : (uint[])mv.Clone();
-            return Call(KmdReply.CurveBytes, b => Bc250DpmCurve(CurveOpSet, generation, values, (uint)values.Length, windowMs, b, (uint)b.Length), KmdReply.ParseCurve);
-        }
-
-        public static KmdResult<CurveState> CurveOp(uint op, ulong generation)
-        {
-            return Call(KmdReply.CurveBytes, b => Bc250DpmCurve(op, generation, null, 0, 0, b, (uint)b.Length), KmdReply.ParseCurve);
+            uint points = r.Mv == null ? 0 : (uint)r.Mv.Length;
+            return Call(KmdReply.CurveBytes, b => Bc250DpmCurve(r.Op, r.ExpectedGeneration, r.Mv, points, r.WindowMs, b, (uint)b.Length), KmdReply.ParseCurve);
         }
 
         // The processor surface. READ is a software snapshot, and so is KEEP from 0.7.213 (it writes the registry
@@ -271,15 +237,6 @@ namespace AmdgpuWddmControl
         {
             var r = NewFanRequest(FanOpRead);
             return Call(KmdReply.FanBytes, b => Bc250Fan(ref r, b, (uint)b.Length), KmdReply.ParseFan);
-        }
-
-        public static FanRequest NewFanRequest(uint op)
-        {
-            return new FanRequest
-            {
-                Size = (uint)Marshal.SizeOf(typeof(FanRequest)), Op = op,
-                CurveC = new uint[KmdReply.FanCurveSlots], CurvePct = new uint[KmdReply.FanCurveSlots],
-            };
         }
 
         public static KmdResult<FanState> FanRequestOp(FanRequest request)

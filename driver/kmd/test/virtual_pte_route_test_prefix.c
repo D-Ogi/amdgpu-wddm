@@ -30,7 +30,9 @@ typedef unsigned char UCHAR;
 #define InterlockedIncrement64(p) (++*(p))
 typedef struct { int PagingReady; struct amdgpu_ring* PagingRing; struct amdgpu_device* PagingDevicePtr; } BC250_GFX;
 typedef struct { LONG64 PagingNativePtes; } BC250_WDDM;
-typedef struct { void *Wddm,*Gfx; int GfxPagingLock; } BC250_DEVICE;
+/* SystemPages64K is the only adapter state this route reads beyond its two pointers: with 64 KiB host
+ * pages off, an untracked privileged table needs no CPU walk at all. */
+typedef struct { void *Wddm,*Gfx; int GfxPagingLock; BOOLEAN SystemPages64K; } BC250_DEVICE;
 typedef struct {
     unsigned NumPageTableEntries;
     ULONGLONG SrcPageTableAddress,DstPageTableAddress;
@@ -43,13 +45,33 @@ typedef struct {
     unsigned DmaBufferWriteOffset,MultipassOffset;
     struct {unsigned NumRanges; DXGK_BUILDPAGINGBUFFER_COPY_RANGE* pRanges;} CopyPageTableEntries;
 } DXGKARG_BUILDPAGINGBUFFER;
-static int modelTracked,translations,commits;
-static BOOLEAN VidMmPagingRootTracked(ULONGLONG root){(void)root;return modelTracked;}
-static BOOLEAN VidMmTranslatePaging(ULONGLONG root,ULONGLONG va,ULONGLONG* physical,BOOLEAN* system) {
+static int modelTracked,translations,commits,slotQueries;
+static BC250_DEVICE* expectedDevice;
+static BOOLEAN VidMmPagingRootTracked(const BC250_DEVICE* device,ULONGLONG root) {
+    check(device==expectedDevice,"the tracked question names the adapter under test");
+    (void)root;return modelTracked;
+}
+static BOOLEAN VidMmTranslatePaging(const BC250_DEVICE* device,ULONGLONG root,ULONGLONG va,
+    ULONGLONG* physical,BOOLEAN* system) {
+    check(device==expectedDevice,"each walk names the adapter under test");
     (void)root;++translations;*physical=va+0x100000;*system=FALSE;return TRUE;
 }
-static NTSTATUS VidMmCommitPagingCopy(ULONGLONG src,ULONGLONG dst,ULONG count) {
-    check(src>=0x200100000ull && dst>=0x300100000ull && count>0,"logical metadata only uses translated identities");
+/* A privileged table outside the tracked set is walked only for 64 KiB host pages. This route keeps them
+ * off, so the model answers no. */
+static BOOLEAN VidMmTranslate(const BC250_DEVICE* device,ULONGLONG root,ULONGLONG va,
+    ULONGLONG* physical,BOOLEAN* system) {
+    check(0,"an untracked root never walks with 64 KiB host pages off");
+    (void)device;(void)root;(void)va;(void)physical;(void)system;return FALSE;
+}
+/* Leaf tables of 4 KiB pages: one hardware slot for every logical entry. */
+static BOOLEAN VidMmCopyPageTableSlots(BC250_DEVICE* device,ULONGLONG src,ULONGLONG dst,ULONG* slots) {
+    check(device==expectedDevice && src>=0x200100000ull && dst>=0x300100000ull,
+        "the slot question uses the translated table identities");
+    ++slotQueries;*slots=1u;return TRUE;
+}
+static NTSTATUS VidMmCommitPagingCopy(BC250_DEVICE* device,ULONGLONG src,ULONGLONG dst,ULONG count) {
+    check(device==expectedDevice && src>=0x200100000ull && dst>=0x300100000ull && count>0,
+        "logical metadata only uses translated identities");
     ++commits;return STATUS_SUCCESS;
 }
 

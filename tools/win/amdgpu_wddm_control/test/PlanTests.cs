@@ -27,6 +27,140 @@ static partial class UnitTests
         return new BackupRecord { File = file, Utc = utc, Action = action, Args = new[] { "image=" + image }, Undoable = true, Undoes = undoes };
     }
 
+    // Puts another board in force at one lookup of a value: a change in the middle of a decision. With Apart it comes from a
+    // thread of its own, and Seen is the board that this thread then reads.
+    sealed class BoardSwitch : IEqualityComparer<string>
+    {
+        public BoardCapabilities Next, Seen;
+        public bool Apart;
+        public int At, Lookups;
+
+        public Dictionary<string, long> Watch(Dictionary<string, long> values) { return values == null ? null : new Dictionary<string, long>(values, this); }
+
+        void Switch() { BoardCapabilities.Replace(Next); Seen = BoardCapabilities.Current; }
+
+        public bool Equals(string x, string y) { return string.Equals(x, y, StringComparison.Ordinal); }
+        public int GetHashCode(string key)
+        {
+            if (++Lookups == At)
+            {
+                if (Apart) { var t = new System.Threading.Thread(Switch); t.Start(); t.Join(); }
+                else Switch();
+            }
+            return StringComparer.Ordinal.GetHashCode(key);
+        }
+    }
+
+    static string PlanWords(ActionPlan p)
+    {
+        return p.Board.ToString("X8") + "\n" + p.Text() + string.Join("\n", p.Preview.Concat(p.PlainNotes)) + "\n" + OcUnlock.Shown(p);
+    }
+
+    // A plan belongs to one board: the one in force when the decision starts. Another board that comes in the middle, at
+    // any value that the decision looks up, changes nothing in it and is in force for the next decision.
+    static void PlanOfOneBoard(string root)
+    {
+        Strings.Language = "en";
+        var raw = File.ReadAllBytes(Environment.GetEnvironmentVariable("AMDGPU_WDDM_BOARD_FIXTURE"));
+        var saved = BoardCapabilities.Current;
+        var first = BoardCapabilities.Parse(OcCaps(raw, 0, 0, 0, 0x1234));
+        var second = BoardCapabilities.Parse(OcCaps(raw, 2, 2, 1, 0x5678));
+        var none = BoardCapabilities.Parse(new byte[BoardCapabilities.Bytes].Select((b, i) => i < 20 ? raw[i] : i == 28 ? (byte)1 : b).ToArray());
+        BoardCapabilities.Replace(first);
+
+        Func<RecoverySnapshot> tuned = () =>
+        {
+            var s = WithDefaults();
+            s.Parameters["DpmMode"] = 1; s.Parameters["CpuTune"] = 1; s.Parameters["DpmMaxMHz"] = 2300;
+            s.Parameters["CpuMaxMHz"] = 4100; s.Parameters["CpuUvSteps"] = 40;
+            s.Dpm = new DpmState { Mode = 1, MaxMHz = 1500, Flags = DpmState.FlagTemperature, TemperatureMc = 60000 };
+            s.Curve = CurveFixture(); s.Cpu = CpuFixture(); s.Fan = FanFixture();
+            return s;
+        };
+        Func<RecoverySnapshot> ready = () => { var s = tuned(); s.Parameters["OcTier"] = 1; s.Parameters["OcTierBoard"] = 0x1234; return s; };
+        var cases = new[]
+        {
+            Tuple.Create(OcUnlock.Action, tuned, new Recovery.PlanArgs { OcTier = OcUnlock.Air }),
+            Tuple.Create(OcUnlock.Action, ready, new Recovery.PlanArgs { OcTier = OcUnlock.None }),
+            Tuple.Create(CpuSpeed.Action, tuned, new Recovery.PlanArgs { CpuClock = 3900, OcTier = OcUnlock.Air, Window = TunerPlan.DefaultWindowMs }),
+            Tuple.Create("set-clocks", tuned, new Recovery.PlanArgs()),
+            Tuple.Create("reset-defaults", ready, new Recovery.PlanArgs { Games = "keep" }),
+        };
+        foreach (var c in cases)
+        {
+            var change = new BoardSwitch();
+            BoardCapabilities.Replace(first);
+            var s = c.Item2();
+            s.Parameters = change.Watch(s.Parameters); s.DefaultParameters = change.Watch(s.DefaultParameters); s.DefaultRouter = change.Watch(s.DefaultRouter);
+            Func<BoardCapabilities, ActionPlan> plan = board =>
+            {
+                BoardCapabilities.Replace(board);
+                change.Lookups = 0;
+                return c.Item1 == "set-clocks" ? Recovery.Plan(c.Item1, s, 1, 1800, more: c.Item3) : Recovery.Plan(c.Item1, s, more: c.Item3);
+            };
+            string what = c.Item1 + ": ";
+            var alone = plan(first);
+            int lookups = change.Lookups;
+            Check(!alone.Refused && lookups > 0, what + "the plan of the first board: " + alone.Refusal);
+            // The change came before the decision: nothing of the first board is in the plan of the second one.
+            Equal(0x5678u, plan(second).Board, what + "a board that came before the decision is the board of the plan");
+            foreach (var next in new[] { second, none })
+                foreach (bool apart in new[] { false, true })
+                {
+                    change.Next = next; change.Apart = apart;
+                    int split = 0;
+                    for (change.At = 1; change.At <= lookups; change.At++)
+                    {
+                        change.Seen = null;
+                        if (PlanWords(plan(first)) != PlanWords(alone)) split++;
+                        if (apart) Check(ReferenceEquals(next, change.Seen), what + "another thread reads the new board at once");
+                        Check(ReferenceEquals(next, BoardCapabilities.Current), what + "the next decision reads the new board");
+                    }
+                    change.At = 0;
+                    Equal(0, split, what + (next == none ? "no board" : "another board") + (apart ? ", from another thread," : "") + " in the middle, at each of " + lookups + " lookups: the same plan");
+                }
+        }
+
+        // The words of a finished plan stay those of its board.
+        BoardCapabilities.Replace(first);
+        var made = cases.Select(c => c.Item1 == "set-clocks" ? Recovery.Plan(c.Item1, c.Item2(), 1, 1800, more: c.Item3) : Recovery.Plan(c.Item1, c.Item2(), more: c.Item3))
+            .Concat(new[] { Recovery.Plan("core-mask", tuned(), more: new Recovery.PlanArgs { Cores = 8 }) }).ToList();
+        var words = made.Select(PlanWords).ToList();
+        BoardCapabilities.Replace(none);
+        for (int i = 0; i < made.Count; i++) Check(!made[i].Refused && PlanWords(made[i]) == words[i], made[i].Action + ": the words of the plan after another board came: " + made[i].Refusal);
+
+        // The window sends the board of its plan to the helper, which plans again. A plan for another board stops there,
+        // for every action whose plan reads the board.
+        foreach (var action in Recovery.Actions.Concat(new[] { Recovery.OperatorEscape }))
+        {
+            bool reads = BoardCapabilities.ActionPermission(action) != 0;
+            var shown = OcUnlock.Shown(new ActionPlan { Action = action, Board = 0x1234 });
+            Equal(reads ? "00001234" : null, shown, action + ": the board goes to the helper with the plan that reads it");
+            Equal(null, OcUnlock.NotAsShown(new ActionPlan { Action = action, Board = 0x1234 }, shown), action + ": the same board goes on");
+            Equal(reads, OcUnlock.NotAsShown(new ActionPlan { Action = action, Board = 0x5678 }, shown) != null, action + ": another board stops");
+        }
+        Check(File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\RecoveryActions.cs")).Contains(
+            "if (o.Shown != null && BoardCapabilities.ActionPermission(o.Action) == 0) return null;"), "G-ARG: the helper takes the text of the window for the same actions");
+
+        // A decision inside a decision has the same board, and the end of the inner one does not release the outer one. A
+        // decision that fails releases the board.
+        BoardCapabilities.Replace(first);
+        BoardCapabilities.Decide(() =>
+        {
+            BoardCapabilities.Replace(second);
+            Check(BoardCapabilities.Decide(() => ReferenceEquals(first, BoardCapabilities.Current)), "an inner decision has the board of the outer one");
+            Check(ReferenceEquals(first, BoardCapabilities.Current), "after the inner decision: still the board of the outer one");
+            return 0;
+        });
+        Check(ReferenceEquals(second, BoardCapabilities.Current), "after the decision: the board that came in the middle");
+        bool failed = false;
+        try { BoardCapabilities.Decide<int>(() => { throw new InvalidOperationException(); }); }
+        catch (InvalidOperationException) { failed = true; }
+        BoardCapabilities.Replace(first);
+        Check(failed && ReferenceEquals(first, BoardCapabilities.Current), "a decision that failed holds no board");
+        BoardCapabilities.Replace(saved);
+    }
+
     static void PlanAdditions(string root)
     {
         Strings.Language = "en";

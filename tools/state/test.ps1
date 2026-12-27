@@ -19,12 +19,15 @@ $env:LIB="$($msvc.FullName)\lib\$Arch;$libs\ucrt\$Arch;$libs\um\$Arch"
 if ($LASTEXITCODE) { throw 'State contract compile failed' }
 & "$Out\state_test.exe" "$repo\driver\state\amdgpu-state.bin"
 if ($LASTEXITCODE) { throw 'State contract tests failed' }
-& "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT "/Fo$Out\" "/Fe$Out\transfer_test.exe" `
-    "$repo\driver\state\state.c" "$repo\driver\state\transfer.c" "$repo\driver\state\transfer_test.c"
+# The kernel driver holds both files too, so they compile without the headers of Windows. Only the test needs those.
+& "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT /c "/Fo$Out\" "$repo\driver\state\state.c" "$repo\driver\state\transfer.c"
+if ($LASTEXITCODE) { throw 'Transfer production compile failed' }
+$env:INCLUDE += ";$sdk\Include\10.0.26100.0\shared;$sdk\Include\10.0.26100.0\um"
+& "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /W4 /WX /O2 /MT "/Fo$Out\" "/Fe$Out\transfer_test.exe" `
+    "$Out\state.obj" "$Out\transfer.obj" "$repo\driver\state\transfer_test.c"
 if ($LASTEXITCODE) { throw 'Transfer compile failed' }
 & "$Out\transfer_test.exe"
 if ($LASTEXITCODE) { throw 'Transfer tests failed' }
-$env:INCLUDE += ";$sdk\Include\10.0.26100.0\shared;$sdk\Include\10.0.26100.0\um"
 & "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT /c "/Fo$Out\state_windows.obj" "$repo\driver\state\windows.c"
 if ($LASTEXITCODE) { throw 'State Windows adapter compile failed' }
 & "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT /c "/Fo$Out\windows_migration.obj" "$repo\driver\state\windows_migration.c"
@@ -41,7 +44,9 @@ foreach ($include in '#include <ntifs.h>','#include <ntstrsafe.h>','#include "st
 }
 $template=[IO.File]::ReadAllText("$repo\driver\state\transaction_test.c")
 [IO.File]::WriteAllText("$Out\transaction_actual.c",$template.Replace('/* ACTUAL_TRANSACTION */',$production))
-& "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT "/I$repo\driver\state" "/Fo$Out\" `
+# This build fills each stack frame with a pattern at its start and does not let two buffers share a place. So a text
+# that the driver does not end shows, where an old zero would hide it.
+& "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /Od /RTC1 /MT "/I$repo\driver\state" "/Fo$Out\" `
     "/Fe$Out\transaction_test.exe" "$repo\driver\state\state.c" "$repo\driver\state\transfer.c" "$Out\transaction_actual.c" /link advapi32.lib
 if ($LASTEXITCODE) { throw 'Kernel transaction mock compile failed' }
 & "$Out\transaction_test.exe"

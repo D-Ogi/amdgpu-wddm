@@ -86,10 +86,8 @@ checks two things beyond what that one already covers: a `DXGK_OPERATION_VIRTUAL
 and a `DXGK_OPERATION_VIRTUAL_FILL` of 2 pages build the expected dwords into the buffer, and a buffer
 too small for the operation answers `BC250_SDMA_PAGING_INSUFFICIENT` - nothing written, the dword
 count the operation needs reported back - the shape `DxgkDdiBuildPagingBuffer` needs for
-`STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`. What resolves a paging operation's virtual addresses to the
-physical ones this file takes as input (`VidMmTranslate()`, driver/kmd) and what pushes the built
-packets onto the live SDMA0 ring (`GfxSubmitPaging()`, DISPATCH_LEVEL, `driver/kmd/gfx.c`) are both
-kernel-mode code with no host harness. This suite is deliberately the part that has one.
+`STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`. What pushes the built packets onto the live SDMA0 ring
+(`GfxSubmitPaging()`, DISPATCH_LEVEL, `driver/kmd/gfx.c`) is kernel-mode code with no host harness.
 
 `case_every_builder()` checks each builder of the file at its limits: the last good value and the first
 bad one of each argument, and each overlap of two ranges. It also counts the dwords of each transaction
@@ -99,6 +97,33 @@ nothing when the room is one dword too small.
 Links against `bc250_sdma_paging.c`, `bc250_sdma_copy.c`, `bc250_sdma.c`, `bc250_ring.c` and
 `bc250_nbio.c` - the same files `driver/kmd/build.ps1` compiles into the miniport for this - with its
 own plain shim backend, the same reason `sdma_faults.c` and `sdma_copy_packets.c` bring their own.
+
+What resolves a paging operation's addresses to the physical ones this file takes as input, and what
+publishes the private record beside them, are kernel-mode code as well, and two switches of this runner
+bring them into the same host program:
+
+| Switch | Generator | What it extracts |
+| --- | --- | --- |
+| `-KmdRouting` | `driver/kmd/test/generate_paging_route_test.py` | the paging route of the miniport. The builders of `gfx.c` and the page walkers and commits of `vidmm.c`. The GART capture of `gart.c`, the publication and segment answers of `wddm.c`, and the memory-layout range of `vram.c` |
+| `-VirtualPteRoute` | `driver/kmd/test/generate_virtual_pte_route_test.py` | `GfxPagingBuildVirtualPtes()` and the native page-table copy route of `wddm.c` |
+
+Each generator reads the functions and the types out of the tree and splices them between a prefix of
+WDK models and host mocks and a suffix of cases, so the suite compiles the production text, not a copy
+of it. One function is the exception: `-KmdRouting` takes the retained view of the page-table walk with
+`VidMmTranslate` renamed to `VidMmTranslateRetained` throughout it, because the host program also holds
+a model of that walk, so that one function and the calls inside it are a changed copy.
+
+A generator takes ranges of text, so it also brings in the neighbours of the functions a case calls.
+Eight of the extracted functions have no caller in the suite at all. `clang-cl -Wunused-function` over
+the generated file names them. Compiling a function is not covering it: only a case that calls it
+states a rule about it.
+
+The eight mutation switches of `-KmdRouting` (`-OmitLogicalCommit`, `-OmitApertureCommit`,
+`-OmitNativeWritePermission`, `-RepeatMdlSourcePage`, `-BreakCycleRestore`, `-ForceGraphReplan`,
+`-ForceForwardAlias`, `-SingleCaptureReservation`) are negative controls: each breaks one rule in the
+extracted text, so the run must end with a `FAIL` line and exit 1. A mutation whose anchor is no longer
+in the route is an error of the generator, never a silent pass. Both modes and all eight controls are
+rows of `tools/quality/quick.ps1`.
 
 ### Expected failures
 

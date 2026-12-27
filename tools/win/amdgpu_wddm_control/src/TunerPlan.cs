@@ -20,27 +20,13 @@ using System.Linq;
 
 namespace AmdgpuWddmControl
 {
-    // What one tuning action asks the driver for. Kind is the escape operation; the helper sends exactly this.
-    public sealed class TuneRequest
-    {
-        public string Kind;                     // curve-trial, curve-keep, curve-stop, curve-reset,
-                                                // cpu-readback, cpu-trial, cpu-keep, cpu-stop, cpu-reset, core-mask
-        public uint[] Mv;                       // curve-trial: the 11 values
-        public uint WindowMs;                   // curve-trial, cpu-trial: 0 = the driver's own window
-        public uint? MaxMHz, UvSteps, TempC;    // cpu-trial: what it carries, each one optional
-        public uint CoreMask;                   // core-mask
-        public uint FanProfile;                 // fan-curve: enum bc250_fan_profile (FanState.Profile*)
-        public uint[] FanC, FanPct;             // fan-curve with the custom profile: the points
-        public uint FixedPct, LeaseMs, TestMs;  // fan-fixed: the duty, the lease, and how long the helper holds it
-        public TuneRequest Then;                // fan-fixed: what the helper sends when the test ends
-    }
-
     public static class TunerPlan
     {
         // The window the application asks for. Long enough that a person can read the result and press Keep with a
         // second administrator prompt in between, and well inside the driver's own 10 s to 180 s.
         public const uint DefaultWindowMs = 120000;
         public const uint MinWindowMs = 10000, MaxWindowMs = 180000;
+        public static bool ValidWindow(uint ms) { return ms >= MinWindowMs && ms <= MaxWindowMs; }
 
         public static readonly string[] Actions = { "tune-trial", "tune-keep", "tune-stop", "tune-reset",
             "cpu-enable", "cpu-disable", "cpu-readback", "cpu-trial", "cpu-keep", "cpu-stop", "cpu-reset", "core-mask", CpuSpeed.Action };
@@ -68,33 +54,6 @@ namespace AmdgpuWddmControl
         public static string CurveText(uint[] mv)
         {
             return mv == null ? null : string.Join(",", mv.Select(v => v.ToString(CultureInfo.InvariantCulture)));
-        }
-
-        // Checks the driver's post-op curve reply against what the action asked for (RecoveryActions.RunCurve).
-        // driver/kmd/dpm.c clears FlagStored whenever the kept curve equals the default table line (FlagDefault),
-        // so curve-keep accepts FlagDefault as well as FlagStored provided Keeps actually advanced.
-        public static string VerifyCurveResult(string kind, TuneRequest t, CurveState before, CurveState c)
-        {
-            if (c == null) return "no voltage-curve reply";
-            switch (kind)
-            {
-                case "curve-trial":
-                    if (!c.Has(CurveState.FlagOnTrial)) return "no trial is running after the request";
-                    if (t != null && CurveText(c.Candidate) != CurveText(t.Mv)) return "the driver put another curve on trial: " + CurveText(c.Candidate);
-                    return null;
-                case "curve-keep":
-                    if (c.Has(CurveState.FlagOnTrial) ||
-                        (!c.Has(CurveState.FlagStored) && !c.Has(CurveState.FlagDefault)) ||
-                        (before != null && c.Keeps <= before.Keeps))
-                        return "the curve was not stored";
-                    return null;
-                case "curve-stop":
-                    if (c.Has(CurveState.FlagOnTrial)) return "the trial is still running";
-                    return null;
-                default:
-                    if (c.Has(CurveState.FlagStored) || c.Has(CurveState.FlagOnTrial)) return "a stored curve is still there";
-                    return null;
-            }
         }
 
         // One refusal in both languages at once: the English sentence is the return value (log, support report), the
@@ -162,8 +121,6 @@ namespace AmdgpuWddmControl
             if (c == null) return No(p, "The driver did not answer the curve read.", "tuner.refuse.no-read");
             if (!c.Has(CurveState.FlagValid)) return No(p, "This driver start does not carry the curve surface.", "tuner.refuse.not-valid");
             if (!c.Has(CurveState.FlagGoverning)) return No(p, "The driver does not govern the clock in this start.", "tuner.refuse.not-governing");
-            var request = new TuneRequest { Kind = action == "tune-trial" ? "curve-trial" : action == "tune-keep" ? "curve-keep"
-                : action == "tune-stop" ? "curve-stop" : "curve-reset" };
             switch (action)
             {
                 case "tune-trial":
@@ -179,14 +136,14 @@ namespace AmdgpuWddmControl
                     }
                     if (!mv.Where((v, i) => v != c.Active[i]).Any())
                         return No(p, "That curve is the one in use.", "tuner.refuse.same");
-                    request.Mv = mv;
-                    request.WindowMs = more.Window ?? DefaultWindowMs;
-                    if (request.WindowMs < MinWindowMs || request.WindowMs > MaxWindowMs)
+                    uint window = more.Window ?? DefaultWindowMs;
+                    if (!ValidWindow(window))
                         return No(p, "The trial window must be " + MinWindowMs + " to " + MaxWindowMs + " ms.", "tuner.refuse.bad-window");
-                    p.Change = "the driver applies the curve for " + Seconds(request.WindowMs)
+                    p.Tune = new CurveTrial(mv, window);
+                    p.Change = "the driver applies the curve for " + Seconds(window)
                         + " s and reverts it by itself unless it is kept";
                     p.Preview.Add(Summary(mv, c.Default));
-                    p.Preview.Add(Strings.T("tuner.curve.preview.revert", Seconds(request.WindowMs)));
+                    p.Preview.Add(Strings.T("tuner.curve.preview.revert", Seconds(window)));
                     p.Notes.Add("A voltage that is too low shows as a hang or a reset under load, not as a refusal. "
                         + "The driver reverts the curve when the window passes, and after a reset the stored curve comes back.");
                     break;
@@ -196,6 +153,7 @@ namespace AmdgpuWddmControl
                     // it at every later start. The driver refuses the same case with CurveError.Untried.
                     if (!c.Has(CurveState.FlagApplied))
                         return No(p, "The governor has not applied the candidate yet.", "tuner.refuse.curve-not-applied");
+                    p.Tune = new CurveKeep();
                     p.Change = "the curve on trial is stored and used at every start";
                     p.Preview.Add(Summary(c.Candidate, c.Default));
                     p.Preview.Add(Strings.T("tuner.curve.preview.keep"));
@@ -204,17 +162,18 @@ namespace AmdgpuWddmControl
                     break;
                 case "tune-stop":
                     if (!c.Has(CurveState.FlagOnTrial)) return No(p, "No curve trial is running.", "tuner.refuse.no-trial");
+                    p.Tune = new CurveStop();
                     p.Change = "the trial ends now and the stored curve comes back";
                     p.Preview.Add(Summary(c.Stored, c.Default));
                     break;
                 default:
                     if (c.Has(CurveState.FlagDefault) && !c.Has(CurveState.FlagStored) && !c.Has(CurveState.FlagOnTrial))
                         return No(p, "The default curve is in use already.", "tuner.refuse.already-default");
+                    p.Tune = new CurveReset();
                     p.Change = "the stored curve is removed and the table's own line comes back";
                     p.Preview.Add(Summary(c.Default, c.Default));
                     break;
             }
-            p.Tune = request;
             return null;
         }
 
@@ -274,7 +233,7 @@ namespace AmdgpuWddmControl
             bool read = s.Cpu.Has(CpuState.FlagQueue3Proven);
             var why = Cpu("cpu-trial", s, new Recovery.PlanArgs { CpuClock = mhz, CpuUv = OcUnlock.CpuMinUvSteps(mhz), Window = more.Window }, p, !read);
             if (why != null || read) return why;
-            p.TuneSteps.Add(new TuneRequest { Kind = "cpu-readback" });
+            p.TuneSteps.Add(new CpuReadback());
             p.TuneSteps.Add(p.Tune);
             p.Tune = null;
             return null;
@@ -292,8 +251,6 @@ namespace AmdgpuWddmControl
             if (!u.Has(CpuState.FlagValid)) return No(p, "This driver start does not carry the processor surface.", "tuner.refuse.not-valid");
             if (!u.Has(CpuState.FlagTuneOn)) return No(p, "Processor tuning is off in this start.", "tuner.refuse.cpu-off");
             if (u.Has(CpuState.FlagBusy)) return No(p, "The processor surface is busy with another request.", "tuner.refuse.cpu-busy");
-            var request = new TuneRequest { Kind = action == "cpu-readback" ? "cpu-readback" : action == "cpu-trial" ? "cpu-trial"
-                : action == "cpu-keep" ? "cpu-keep" : action == "cpu-stop" ? "cpu-stop" : action == "core-mask" ? "core-mask" : "cpu-reset" };
             // Nothing is sent to the processor's own mailbox queue until one readback has answered on this start: the
             // queue is a community report, so the window proves it before it writes (docs/design/tuner.md).
             if (action != "cpu-readback" && !readsFirst && !u.Has(CpuState.FlagQueue3Proven))
@@ -301,6 +258,7 @@ namespace AmdgpuWddmControl
             switch (action)
             {
                 case "cpu-readback":
+                    p.Tune = new CpuReadback();
                     p.Change = "the driver reads the processor's voltage, clock and temperature cap";
                     p.Preview.Add(Strings.T("tuner.cpu.preview.readback"));
                     break;
@@ -329,21 +287,23 @@ namespace AmdgpuWddmControl
                     if (sendUv == null && more.CpuClock != null && OcUnlock.Effective != OcUnlock.None &&
                         more.CpuClock.Value > OcUnlock.CpuMaxMHz(OcUnlock.None))
                         sendUv = u.AppliedUvSteps;
-                    request.MaxMHz = more.CpuClock; request.UvSteps = sendUv; request.TempC = more.CpuTemp;
-                    request.WindowMs = more.Window ?? DefaultWindowMs;
-                    if (request.WindowMs < MinWindowMs || request.WindowMs > MaxWindowMs)
+                    uint window = more.Window ?? DefaultWindowMs;
+                    if (!ValidWindow(window))
                         return No(p, "The trial window must be " + MinWindowMs + " to " + MaxWindowMs + " ms.", "tuner.refuse.bad-window");
-                    p.Change = "the driver applies " + Given(request) + " for " + Seconds(request.WindowMs)
+                    var trial = new CpuTrial(more.CpuClock, sendUv, more.CpuTemp, window);
+                    p.Tune = trial;
+                    p.Change = "the driver applies " + trial.Given + " for " + Seconds(window)
                         + " s and reverts by itself unless it is kept";
                     if (more.CpuClock != null) p.Preview.Add(Strings.T("tuner.cpu.preview.clock", more.CpuClock.Value));
                     if (more.CpuUv != null) p.Preview.Add(Strings.T("tuner.cpu.preview.uv", more.CpuUv.Value));
                     if (more.CpuTemp != null) p.Preview.Add(Strings.T("tuner.cpu.preview.temp", more.CpuTemp.Value));
-                    p.Preview.Add(Strings.T("tuner.curve.preview.revert", Seconds(request.WindowMs)));
+                    p.Preview.Add(Strings.T("tuner.curve.preview.revert", Seconds(window)));
                     p.Notes.Add("Every bound here is a community report, measured by nobody on this part. The driver "
                         + "reads the voltage back after each write and undoes a change that raises it over the refusal line.");
                     break;
                 case "cpu-keep":
                     if (!u.Has(CpuState.FlagOnTrial)) return No(p, "No processor trial is running.", "tuner.refuse.no-trial");
+                    p.Tune = new CpuKeep();
                     p.Change = "the processor settings on trial are stored and applied at every start";
                     p.Preview.Add(Strings.T("tuner.cpu.preview.keep"));
                     p.Notes.Add("The next start marks the settings pending, and the start after it confirms. "
@@ -351,6 +311,7 @@ namespace AmdgpuWddmControl
                     break;
                 case "cpu-stop":
                     if (!u.Has(CpuState.FlagOnTrial)) return No(p, "No processor trial is running.", "tuner.refuse.no-trial");
+                    p.Tune = new CpuStop();
                     p.Change = "the trial ends now and the stored processor settings come back";
                     p.Preview.Add(Strings.T("tuner.cpu.preview.stop"));
                     break;
@@ -358,11 +319,12 @@ namespace AmdgpuWddmControl
                     if (more.Cores == null || !CpuTuning.ValidCores(more.Cores.Value))
                         return No(p, "The core count must be " + CpuTuning.StockCores + " or " + CpuTuning.FullCores + ".",
                             "tuner.refuse.cpu-bad-cores");
-                    request.CoreMask = CpuTuning.MaskFor(more.Cores.Value);
-                    if (request.CoreMask == (u.CoreMaskStored != 0 ? u.CoreMaskStored : u.CoreMask))
+                    uint mask = CpuTuning.MaskFor(more.Cores.Value);
+                    if (mask == (u.CoreMaskStored != 0 ? u.CoreMaskStored : u.CoreMask))
                         return No(p, "That core count is chosen already.", "tuner.refuse.cpu-cores-already");
-                    p.Change = "the processor is asked for " + CpuTuning.CoresFor(request.CoreMask) + " cores";
-                    p.Preview.Add(Strings.T(request.CoreMask == CpuTuning.MaskFull ? "graphics.cpu.cores.8" : "graphics.cpu.cores.6"));
+                    p.Tune = new CoreMaskChoice(mask);
+                    p.Change = "the processor is asked for " + CpuTuning.CoresFor(mask) + " cores";
+                    p.Preview.Add(Strings.T(mask == CpuTuning.MaskFull ? "graphics.cpu.cores.8" : "graphics.cpu.cores.6"));
                     p.Notes.Add("The two extra cores were measured on one board only. If Windows does not reach the desktop, "
                         + "power the computer off and on: it starts with six cores, and the driver stores the stock count.");
                     p.Effect = "at the next restart of Windows";
@@ -373,12 +335,12 @@ namespace AmdgpuWddmControl
                     if (!u.Has(CpuState.FlagStored) && !u.Has(CpuState.FlagOnTrial) && u.AppliedMaxMHz == 0 &&
                         u.AppliedUvSteps == 0 && (u.AppliedTempC == 0 || u.AppliedTempC == CpuTuning.DefaultTempC))
                         return No(p, "The processor has its default settings already.", "tuner.refuse.cpu-already-standard");
+                    p.Tune = new CpuReset();
                     p.Change = "the stored processor settings are removed, the recorded clock comes back and the temperature cap goes to its default of "
                         + CpuTuning.DefaultTempC + " C";
                     p.Preview.Add(Strings.T("tuner.cpu.preview.reset"));
                     break;
             }
-            p.Tune = request;
             return null;
         }
 
@@ -397,7 +359,7 @@ namespace AmdgpuWddmControl
             {
                 if (c.Has(CurveState.FlagValid) && c.Has(CurveState.FlagGoverning))
                 {
-                    p.TuneSteps.Add(new TuneRequest { Kind = "curve-reset" });
+                    p.TuneSteps.Add(new CurveReset());
                     p.Preview.Add(Strings.T("tuner.curve.preview.standard"));
                 }
                 else left.Add("the voltage curve");
@@ -411,15 +373,15 @@ namespace AmdgpuWddmControl
                 {
                     // The driver admits no setter before a readback has answered on this start, so the reset asks
                     // for one first instead of failing on the step after it.
-                    if (!u.Has(CpuState.FlagQueue3Proven)) p.TuneSteps.Add(new TuneRequest { Kind = "cpu-readback" });
+                    if (!u.Has(CpuState.FlagQueue3Proven)) p.TuneSteps.Add(new CpuReadback());
                     if (stored)
                     {
-                        p.TuneSteps.Add(new TuneRequest { Kind = "cpu-reset" });
+                        p.TuneSteps.Add(new CpuReset());
                         p.Preview.Add(Strings.T("tuner.cpu.preview.reset"));
                     }
                     if (mask)
                     {
-                        p.TuneSteps.Add(new TuneRequest { Kind = "core-mask", CoreMask = CpuTuning.MaskStock });
+                        p.TuneSteps.Add(new CoreMaskChoice(CpuTuning.MaskStock));
                         p.Preview.Add(Strings.T("graphics.cpu.cores.6"));
                         p.OfferRestart = true;
                     }
@@ -460,16 +422,6 @@ namespace AmdgpuWddmControl
             if (left.Count == 0) return null;
             return "This start cannot take " + string.Join(" and ", left) + " back, so they stay stored: "
                 + "restart Windows and reset again.";
-        }
-
-        // What a processor trial carries, for the log line.
-        static string Given(TuneRequest r)
-        {
-            var v = new List<string>();
-            if (r.MaxMHz != null) v.Add(r.MaxMHz.Value + " MHz");
-            if (r.UvSteps != null) v.Add(r.UvSteps.Value + " undervolt steps");
-            if (r.TempC != null) v.Add(r.TempC.Value + " C cap");
-            return v.Count == 0 ? "nothing" : string.Join(", ", v);
         }
 
         // One line for the dialog: how deep the curve goes and where, in plain words.

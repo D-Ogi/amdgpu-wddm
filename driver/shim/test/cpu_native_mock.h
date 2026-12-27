@@ -114,6 +114,7 @@ static struct {
     int accept_writes;                      /* 1: a setter is taken (the start and reset arms), 0: refused */
     int drop_cap_writes;                    /* 1: 0x8B answers OK and the cap does not change (BD-321) */
     int refuse_cap_reads;                   /* 1: 0x40 is refused, the other getters answer (BD-321) */
+    unsigned int refuse_setter;             /* the number of one setter that is refused, 0 for none */
     /* The chip's state, which outlives a driver stop and start as the real one does (BD-295): the clock limit of
      * message 0x8F (0 for none, as after a cold boot) holds every core reply under it; 0x50's curve scale. */
     unsigned int limit_mhz, scale;
@@ -159,6 +160,11 @@ static void KeInitializeSpinLock(PKSPIN_LOCK lock) { *lock = 0; }
  * whether a reply is one picture of the surface or two. */
 static int native_mutex_held;
 static void (*native_between)(void);
+/* The same change right after a spin lock is released, with the mutex free. */
+static void (*native_after)(void);
+/* A service call runs. It holds the adapter's rundown protection from its first lock to its last one, and it holds the
+ * surface lock for each message. */
+static int native_in_request, native_rundown_held;
 
 /* The fields that a lock owns. A test arms the guard after the driver load; from then on every change of a guarded
  * field must lie between an acquire and a release of its lock. The release keeps a copy, and the next acquire finds a
@@ -200,6 +206,7 @@ static void KeAcquireSpinLock(PKSPIN_LOCK lock, KIRQL *irql)
         writer();
     }
     CHECK(*lock == 0);                      /* a leaf lock, held once: no recursion and no lock order to change */
+    CHECK(!native_in_request || native_rundown_held == 1);
     NativeGuardCheck(lock);
     *lock = 1;
     *irql = 2;                              /* DISPATCH_LEVEL */
@@ -213,6 +220,12 @@ static void KeReleaseSpinLock(PKSPIN_LOCK lock, KIRQL irql)
     for (i = 0; i < native_guards; i++)
         if (native_guard[i].lock == lock) memcpy(native_guard[i].copy, native_guard[i].at, native_guard[i].size);
     *lock = 0;
+    if (native_after != NULL && !native_mutex_held) {
+        void (*writer)(void) = native_after;
+
+        native_after = NULL;
+        writer();
+    }
 }
 
 typedef struct _KMUTEX { int Held; } KMUTEX;
@@ -239,6 +252,7 @@ static LONG KeReleaseMutex(KMUTEX *mutex, BOOLEAN wait)
 {
     UNREFERENCED_PARAMETER(wait);
     CHECK(mutex->Held);
+    CHECK(!native_in_request || native_rundown_held == 1);
     mutex->Held = 0;
     native_mutex_held = 0;
     return 0;
@@ -282,6 +296,7 @@ static NTSTATUS KeWaitForSingleObject(PVOID object, int reason, int mode, BOOLEA
         return STATUS_TIMEOUT;
     }
     CHECK(!mutex->Held);                    /* never recursive in this test */
+    CHECK(!native_in_request || native_rundown_held == 1);
     mutex->Held = 1;
     native_mutex_held = 1;
     return STATUS_SUCCESS;
@@ -366,7 +381,6 @@ static ULONG KeQueryActiveProcessorCountEx(USHORT group)
 
 /* The adapter's rundown protection, as hwmon_native_mock.h models it. */
 static int native_rundown = 1;
-static int native_rundown_held;
 
 static BOOLEAN ExAcquireRundownProtection(EX_RUNDOWN_REF *ref)
 {
@@ -671,6 +685,7 @@ static void SystemPower(BOOLEAN down)
 static BOOLEAN SmuCpuBegin(BC250_SMU_OWNER_NATIVE *owner)
 {
     UNREFERENCED_PARAMETER(owner);
+    CHECK(!native_in_request || (native_mutex_held && native_rundown_held == 1));
     if (native_firmware.sequence_open) return FALSE;
     native_firmware.sequence_open = 1;
     native_firmware.sequences++;
@@ -710,7 +725,7 @@ static NTSTATUS SmuCpuMessage(BC250_SMU_OWNER_NATIVE *owner, ULONG queue, ULONG 
             native_firmware.set[native_firmware.writes].parameter = parameter;
         }
         native_firmware.writes++;
-        if (!native_firmware.accept_writes) return STATUS_NOT_SUPPORTED;
+        if (!native_firmware.accept_writes || message == native_firmware.refuse_setter) return STATUS_NOT_SUPPORTED;
         if (queue == BC250_CPU_QUEUE_CPU && message == BC250_CPU_MSG_SET_CAP_C && !native_firmware.drop_cap_writes)
             native_firmware.cap_c = parameter;
         if (queue == BC250_CPU_QUEUE_CPU && message == BC250_CPU_MSG_SET_MAX_MHZ) native_firmware.limit_mhz = parameter;

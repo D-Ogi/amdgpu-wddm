@@ -92,6 +92,7 @@ static void Reset(void)
     memset(&device, 0, sizeof(device));
     native_guards = 0;
     native_between = NULL;
+    native_after = NULL;
     native_mutex_held = 0;
     native_time = 0;
     native_stall_us = 0;
@@ -118,6 +119,15 @@ static void Reset(void)
     device.Smu.Online = TRUE;
     device.Smu.CpuOnline = TRUE;
     device.Smu.BoardAllowed = TRUE;
+}
+
+/* A service call. It leaves no lock and no protection behind. */
+static void Request(BC250_ESCAPE_CPU *d, ULONG size, BOOLEAN admin, ULONG flags)
+{
+    native_in_request = 1;
+    CpuRequest(&device, d, size, admin, flags);
+    native_in_request = 0;
+    CHECK(native_rundown_held == 0 && !native_mutex_held);
 }
 
 /* One full read stage, as the worker runs it at the start of a start: under Lock, with the slow first-traffic gap. */
@@ -372,7 +382,7 @@ static void ResetEscape(BC250_ESCAPE_CPU *d)
     d->AbiVersion = BC250_CPU_ABI;
     d->Op = BC250_CPU_OP_RESET;
     d->ExpectedGeneration = device.Cpu.Generation;
-    CpuRequest(&device, d, sizeof(*d), TRUE, flags.Value);
+    Request(d, sizeof(*d), TRUE, flags.Value);
 }
 
 /* The RESET escape after a kept 100 C: the stored values go off the disk and the cap comes back to the default,
@@ -576,7 +586,7 @@ static void CpuEscape(BC250_ESCAPE_CPU *d, ULONG op, ULONG given, ULONG max_mhz,
     d->MaxMHz = max_mhz;
     d->UvSteps = uv_steps;
     d->ExpectedGeneration = device.Cpu.Generation;
-    CpuRequest(&device, d, sizeof(*d), TRUE, flags.Value);
+    Request(d, sizeof(*d), TRUE, flags.Value);
 }
 
 /* A value of the volatile store, or MAXULONG when it is not there. */
@@ -806,8 +816,11 @@ static void test_resume_and_dropped_settings(void)
  * answers gives the start back to it. */
 static void test_a_refused_start_read_is_tried_again(void)
 {
+    /* The two voltages come first, then the cap, each core, each P-state and the features. */
+    const unsigned int waits = 2u + BC250_CPU_CORES + BC250_CPU_PSTATES + 1u;
     BC250_ESCAPE_CPU d;
     unsigned int writes;
+    ULONG64 slept;
 
     Boot();
     Chip(1200u, 3500u);
@@ -845,10 +858,18 @@ static void test_a_refused_start_read_is_tried_again(void)
     CHECK(native_log_has("did not answer in 30 attempts"));
     CHECK(native_firmware.cap_c == 100u && native_firmware.writes == 0);
     writes = (unsigned int)native_firmware.writes;
+    CpuEscape(&d, BC250_CPU_OP_READBACK, 0u, 0u, 0u);
+    CHECK(d.NtStatus == (ULONG)STATUS_IO_DEVICE_ERROR && device.Cpu.Start == BC250_CPU_START_MISSED);
     native_firmware.refuse_getters = 0;
     Chip(1200u, 3500u);
+    slept = native_sleep_ms;
     CpuEscape(&d, BC250_CPU_OP_READBACK, 0u, 0u, 0u);
     CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && device.Cpu.Start == BC250_CPU_START_OWED);
+    /* The first messages of a start keep the slow rate. A later readback has the rate of the getters. */
+    CHECK(native_sleep_ms - slept == waits * BC250_CPU_MESSAGE_GAP_MS);
+    slept = native_sleep_ms;
+    CpuEscape(&d, BC250_CPU_OP_READBACK, 0u, 0u, 0u);
+    CHECK(native_sleep_ms - slept == waits * BC250_CPU_GETTER_GAP_MS);
     CHECK(native_log_has("the start apply runs now"));
     CHECK((unsigned int)native_firmware.writes == writes);         /* the readback itself sends no setter */
     Chip(1200u, 3500u);
@@ -878,7 +899,7 @@ static void CoresEscape(BC250_ESCAPE_CPU *d, ULONG mask)
     d->Op = BC250_CPU_OP_CORES;
     d->CoreMask = mask;
     d->ExpectedGeneration = device.Cpu.Generation;
-    CpuRequest(&device, d, sizeof(*d), TRUE, flags.Value);
+    Request(d, sizeof(*d), TRUE, flags.Value);
 }
 
 /* How many times this mask went out (BD-368): the full mask is queue 3's store of 0xFF at the core-enable mask
@@ -1167,7 +1188,7 @@ static void Try(BC250_ESCAPE_CPU *d, int set)
     d->UvSteps = sets[set].uv_steps;
     d->TempC = sets[set].temp_c;
     d->ExpectedGeneration = device.Cpu.Generation;
-    CpuRequest(&device, d, sizeof(*d), TRUE, flags.Value);
+    Request(d, sizeof(*d), TRUE, flags.Value);
     CHECK(d->Status == BC250_ESCAPE_STATUS_DONE);
 }
 
@@ -1441,7 +1462,7 @@ static void test_the_reply_of_a_write_is_one_picture(void)
     d.Op = BC250_CPU_OP_KEEP;
     d.ExpectedGeneration = device.Cpu.Generation;
     native_between = WorkerMovesOn;
-    CpuRequest(&device, &d, sizeof(d), TRUE, flags.Value);
+    Request(&d, sizeof(d), TRUE, flags.Value);
     CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
     /* The lock was held from the first refusal to the last byte of the reply, so the worker never ran inside it
      * and both halves of the reply describe the same moment. */
@@ -1451,6 +1472,47 @@ static void test_the_reply_of_a_write_is_one_picture(void)
     native_between = NULL;
     printf("  %-31s applied %lu MHz and %lu reverts, from one moment\n", "write_reply_one_picture", d.AppliedMaxMHz,
            d.Reverts);
+}
+
+/* A READ holds no surface lock, so a change of the worker's can land right before or right after its spin lock. What
+ * that lock owns is in the reply as it was before the change or as it was after it, and never a part of each. */
+static void WorkerTakesTheNextStep(void)
+{
+    BC250_CPU_STATE *s = &device.Cpu;
+
+    s->OnTrial = TRUE;
+    s->TrialSerial++;
+    s->TrialDeadline += 10000ull * 1000u;
+    s->RevertOwed = !s->RevertOwed;
+    s->Search.step++;
+    s->Search.best++;
+    s->Search.fail++;
+    s->Search.tested++;
+    s->Search.running = !s->Search.running;
+    s->Snap.VoltageMv++;
+    s->Snap.Reads++;
+    s->Snap.RevertFailures++;
+}
+
+static void test_a_read_is_one_picture_of_its_lock(void)
+{
+    BC250_ESCAPE_CPU before, d, after;
+    int first;
+
+    for (first = 0; first < 2; first++) {
+        Reset();
+        device.Cpu.OnTrial = TRUE;
+        device.Cpu.TrialDeadline = native_time + 10000ull * BC250_CPU_TRIAL_MS;
+        CpuEscape(&before, BC250_CPU_OP_READ, 0, 0, 0);
+        if (first) native_between = WorkerTakesTheNextStep;
+        else native_after = WorkerTakesTheNextStep;
+        CpuEscape(&d, BC250_CPU_OP_READ, 0, 0, 0);
+        CHECK(native_between == NULL && native_after == NULL);
+        CpuEscape(&after, BC250_CPU_OP_READ, 0, 0, 0);
+        CHECK(after.TrialRemainingMs == before.TrialRemainingMs + 1000u && after.Reads == before.Reads + 1u);
+        CHECK(memcmp(&d, first ? &after : &before, sizeof(d)) == 0);
+    }
+    printf("  %-31s a change before the lock, a change after it\n", "read_is_one_picture");
 }
 
 /* ---- the guided undervolt search ----------------------------------------------------------------------------- */
@@ -1481,7 +1543,7 @@ static void SearchStep(BC250_ESCAPE_CPU *d, ULONG whea)
     d->Op = BC250_CPU_OP_SEARCH_STEP;
     d->WheaEvents = whea;
     d->ExpectedGeneration = device.Cpu.Generation;
-    CpuRequest(&device, d, sizeof(*d), TRUE, flags.Value);
+    Request(d, sizeof(*d), TRUE, flags.Value);
 }
 
 /* A search walks inside one trial: the kernel's deadline takes every one of its steps back. So a trial that ends
@@ -1491,7 +1553,7 @@ static void test_a_search_ends_with_its_trial(void)
 {
     static const char *const ends[] = { "cancel", "deadline", "keep", "refused step" };
     BC250_ESCAPE_CPU d;
-    unsigned int end, scale;
+    unsigned int end, scale, sequences;
 
     for (end = 0; end < sizeof(ends) / sizeof(ends[0]); end++) {
         SearchBegin(&d);
@@ -1511,9 +1573,10 @@ static void test_a_search_ends_with_its_trial(void)
         CpuEscape(&d, BC250_CPU_OP_READ, 0, 0, 0);
         CHECK(!(d.Flags & (BC250_CPU_FLAG_SEARCHING | BC250_CPU_FLAG_ON_TRIAL | BC250_CPU_FLAG_REVERT_OWED)));
         CHECK(InterlockedCompareExchange(&device.Cpu.JointReady, 0, 0) == 1);
+        sequences = native_firmware.sequences;
         SearchStep(&d, 0);
         CHECK(d.Status == BC250_ESCAPE_STATUS_REFUSED && d.NtStatus == (ULONG)STATUS_INVALID_DEVICE_STATE);
-        CHECK(native_firmware.scale == scale);
+        CHECK(native_firmware.scale == scale && native_firmware.sequences == sequences);
         printf("  %-31s after %s: scale %u, then %u\n", "search_ends_with_its_trial", ends[end], scale,
                native_firmware.scale);
         CpuStop(&device);
@@ -1556,6 +1619,521 @@ static void test_what_a_read_copies_is_written_under_its_lock(void)
            d.SearchTested, d.SearchFail);
 }
 
+/* ---- the requests that the driver refuses ------------------------------------------------------------------- */
+
+/* Everything that a request can change, besides its reply: the adapter, the chip and both stores. Keep copies it. The
+ * answer is 1 when all of it is still as in that copy. */
+static int World(int keep)
+{
+    static unsigned char copy[sizeof(device) + sizeof(native_firmware) + sizeof(native_settings) +
+                              sizeof(native_volatile) + sizeof(native_fault) + sizeof(native_lines)];
+    const struct { const void *at; size_t size; } part[] = {
+        { &device, sizeof(device) }, { &native_firmware, sizeof(native_firmware) },
+        { native_settings, sizeof(native_settings) }, { native_volatile, sizeof(native_volatile) },
+        { &native_fault, sizeof(native_fault) }, { &native_lines, sizeof(native_lines) },
+    };
+    size_t i, at = 0;
+    int same = 1;
+
+    for (i = 0; i < sizeof(part) / sizeof(part[0]); at += part[i++].size)
+        if (keep) memcpy(copy + at, part[i].at, part[i].size);
+        else same &= memcmp(copy + at, part[i].at, part[i].size) == 0;
+    return same;
+}
+
+/* Every operation, from an administrator and from another caller, with each flag word that is one bit away from a
+ * right one, and with one thing wrong at a time. A refused request gets its status and changes nothing else, not even
+ * in its buffer. A buffer of another size is not read either: there is none behind that request. The start has a trial
+ * and a search, so each operation has something to change. */
+static void test_a_refused_request_does_nothing(void)
+{
+    enum { NOTHING, OLD_ABI, NEW_ABI, RESERVED_0, RESERVED_1, SHORT_BUFFER, LONG_BUFFER, REMOVED, WRONGS };
+    enum { SOFTWARE = 1, HARDWARE = 2 };
+    /* The flag words of each operation. The last one is no operation. */
+    static const unsigned char words[BC250_CPU_OP_SEARCH_STEP + 2u] = {
+        SOFTWARE, HARDWARE, HARDWARE, SOFTWARE | HARDWARE, HARDWARE, HARDWARE, HARDWARE, HARDWARE, HARDWARE, 0
+    };
+    const ULONG pattern = 0xA5A5A5A5u;
+    D3DDDI_ESCAPEFLAGS right[2];
+    BC250_ESCAPE_CPU d, want;
+    unsigned int op, wrong, admin, base, bit, served = 0, refused = 0;
+
+    memset(right, 0, sizeof(right));
+    right[0].NoAdapterSynchronization = 1;
+    right[1].HardwareAccess = 1;
+    SearchBegin(&d);
+    for (op = 0; op < sizeof(words); op++)
+    for (wrong = 0; wrong < WRONGS; wrong++)
+    for (admin = 0; admin < 2; admin++)
+    for (base = 0; base < 2; base++)
+    for (bit = 0; bit <= 32; bit++) {
+        const ULONG flags = right[base].Value ^ (bit < 32 ? 1u << bit : 0u);
+        const ULONG size = sizeof(d) + (wrong == LONG_BUFFER ? 4u : 0u) - (wrong == SHORT_BUFFER ? 4u : 0u);
+        ULONG status = STATUS_SUCCESS;
+
+        memset(&d, 0, sizeof(d));
+        d.AbiVersion = wrong == OLD_ABI ? BC250_CPU_ABI - 1u : wrong == NEW_ABI ? BC250_CPU_ABI + 1u : BC250_CPU_ABI;
+        d.Op = op;
+        d.Given = BC250_CPU_GIVEN_MAX;
+        d.MaxMHz = 3000u;
+        d.CoreMask = 119u;
+        d.ExpectedGeneration = device.Cpu.Generation;
+        d.Reserved[0] = wrong == RESERVED_0;
+        d.Reserved[1] = wrong == RESERVED_1;
+        d.Version = d.Status = d.NtStatus = d.Flags = d.Error = d.Reads = pattern;
+        want = d;
+
+        if ((wrong >= OLD_ABI && wrong <= RESERVED_1) || !(((words[op] & SOFTWARE) && flags == right[0].Value) ||
+                                                           ((words[op] & HARDWARE) && flags == right[1].Value)))
+            status = (ULONG)STATUS_INVALID_PARAMETER;
+        else if (op != BC250_CPU_OP_READ && !admin) status = (ULONG)STATUS_ACCESS_DENIED;
+        else if (wrong == REMOVED) status = (ULONG)STATUS_DELETE_PENDING;
+
+        World(1);
+        native_rundown = wrong != REMOVED;
+        Request(size == sizeof(d) ? &d : NULL, size, (BOOLEAN)admin, flags);
+        native_rundown = 1;
+        if (status == STATUS_SUCCESS && size == sizeof(d)) {
+            CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.NtStatus == STATUS_SUCCESS);
+            CHECK(d.Reads == device.Cpu.Snap.Reads && d.Generation == device.Cpu.Generation);
+            served++;
+            CpuStop(&device);
+            SearchBegin(&d);
+            continue;
+        }
+        if (size == sizeof(d)) {
+            want.Version = BC250_KMD_VERSION;
+            want.Status = status == (ULONG)STATUS_ACCESS_DENIED ? BC250_ESCAPE_STATUS_NOT_ADMIN
+                                                                : BC250_ESCAPE_STATUS_REFUSED;
+            want.NtStatus = status;
+            want.Flags = want.Error = 0;
+        }
+        CHECK(memcmp(&d, &want, sizeof(d)) == 0);
+        CHECK(World(0));
+        refused++;
+    }
+    CpuStop(&device);
+    CHECK(served == 2u + 2u + 7u);          /* READ from both callers, KEEP with both words, the other seven */
+    printf("  %-31s %u served, %u refused\n", "refused_request_does_nothing", served, refused);
+}
+
+/* Each field of a reply has one source. Every number of the surface is different here, so a field that comes from
+ * another source, or from none, shows. Then each value that is not given, and each flag alone. The READ that asks for
+ * them changes nothing. */
+static void test_each_field_of_a_reply_has_its_source(void)
+{
+    BC250_CPU_STATE *s = &device.Cpu;
+    BC250_ESCAPE_CPU d, want;
+    ULONG next = 1000u, i;
+
+#define FROM(field, source) do { (source) = next; want.field = next++; } while (0)
+    Reset();
+    device.FullWddm = FALSE;
+    memset(&want, 0, sizeof(want));
+    want.AbiVersion = BC250_CPU_ABI;
+    want.Version = BC250_KMD_VERSION;
+    want.Status = BC250_ESCAPE_STATUS_DONE;
+    want.Given = 5u;
+    FROM(MaxMHz, s->Applied.max_mhz);
+    FROM(UvSteps, s->Applied.uv_steps);
+    FROM(TempC, s->Applied.temp_c);
+    want.AppliedMaxMHz = want.MaxMHz;
+    want.AppliedUvSteps = want.UvSteps;
+    want.AppliedTempC = want.TempC;
+    FROM(StoredMaxMHz, s->Stored.max_mhz);
+    FROM(StoredUvSteps, s->Stored.uv_steps);
+    FROM(StoredTempC, s->Stored.temp_c);
+    FROM(BaselineMaxMHz, s->Baseline.max_mhz);
+    FROM(BaselineUvSteps, s->Baseline.uv_steps);
+    FROM(BaselineTempC, s->Baseline.temp_c);
+    FROM(TrialMs, s->TrialMs);
+    FROM(Serial, s->TrialSerial);
+    FROM(Cores, s->Cores);
+    FROM(Threads, s->Threads);
+    FROM(CoreMask, s->CoreMaskInForce);
+    FROM(CoreMaskStored, s->CoreMaskStored);
+    s->CoreMask = next++;                   /* what this start asks for is in no field */
+    FROM(VoltageMv, s->Snap.VoltageMv);
+    FROM(GpuVoltageMv, s->Snap.GpuVoltageMv);
+    FROM(CapC, s->Snap.CapC);
+    FROM(Features, s->Snap.Features);
+    for (i = 0; i < BC250_CPU_CORE_SLOTS; i++) {
+        FROM(CoreMHz[i], s->Snap.CoreMHz[i]);
+        FROM(PstateMHz[i], s->Snap.PstateMHz[i]);
+    }
+    FROM(LastQueue, s->Snap.LastQueue);
+    FROM(LastMessage, s->Snap.LastMessage);
+    FROM(LastStatus, s->Snap.LastStatus);
+    FROM(LastParameter, s->Snap.LastParameter);
+    s->Snap.TemperatureMc = want.TemperatureMc = -(LONG)next++;
+    FROM(SearchStep, s->Search.step);
+    FROM(SearchBest, s->Search.best);
+    FROM(SearchFail, s->Search.fail);
+    FROM(SearchTested, s->Search.tested);
+    FROM(Reads, s->Snap.Reads);
+    FROM(Writes, s->Snap.Writes);
+    FROM(Refusals, s->Snap.Refusals);
+    FROM(Reverts, s->Snap.Reverts);
+    FROM(RevertRetries, s->Snap.RevertRetries);
+    FROM(RevertFailures, s->Snap.RevertFailures);
+#undef FROM
+    s->Generation = want.Generation = want.ExpectedGeneration = 0x100000000ull + next++;
+    s->TrialDeadline = native_time + 10000ull * next;
+    {
+        int *const given[9] = {
+            &s->Applied.max_given, &s->Applied.uv_given, &s->Applied.temp_given,
+            &s->Stored.max_given, &s->Stored.uv_given, &s->Stored.temp_given,
+            &s->Baseline.max_given, &s->Baseline.uv_given, &s->Baseline.temp_given
+        };
+        ULONG *const field[9] = {
+            &want.AppliedMaxMHz, &want.AppliedUvSteps, &want.AppliedTempC,
+            &want.StoredMaxMHz, &want.StoredUvSteps, &want.StoredTempC,
+            &want.BaselineMaxMHz, &want.BaselineUvSteps, &want.BaselineTempC
+        };
+        ULONG value[9], missing, trial;
+
+        for (i = 0; i < 9; i++) value[i] = *field[i];
+        for (missing = 0; missing < 512u; missing++)
+        for (trial = 0; trial < 2; trial++) {
+            for (i = 0; i < 9; i++) {
+                *given[i] = !(missing >> i & 1u);
+                *field[i] = *given[i] ? value[i] : 0;
+            }
+            want.MaxMHz = want.AppliedMaxMHz;
+            want.UvSteps = want.AppliedUvSteps;
+            want.TempC = want.AppliedTempC;
+            s->OnTrial = (BOOLEAN)trial;
+            want.TrialRemainingMs = trial ? next : 0;
+            want.Flags = ((missing >> 3 & 7u) != 7u ? BC250_CPU_FLAG_STORED : 0) | (trial ? BC250_CPU_FLAG_ON_TRIAL : 0);
+            World(1);
+            CpuEscape(&d, BC250_CPU_OP_READ, 5u, 1u, 2u);
+            CHECK(memcmp(&d, &want, sizeof(d)) == 0 && World(0));
+        }
+    }
+
+#define FLAGS(change, bits) do { \
+        Reset(); \
+        device.FullWddm = FALSE; \
+        change; \
+        World(1); \
+        CpuEscape(&d, BC250_CPU_OP_READ, 0u, 0u, 0u); \
+        CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.Flags == (bits) && World(0)); \
+    } while (0)
+    FLAGS((void)0, 0u);
+    FLAGS(device.FullWddm = TRUE, BC250_CPU_FLAG_VALID);
+    FLAGS(s->Mark = BC250_CPU_MARK_PENDING, BC250_CPU_FLAG_PENDING);
+    FLAGS(s->Mark = BC250_CPU_MARK_WITHDRAWN, 0u);
+    FLAGS(s->Confirmed = TRUE, BC250_CPU_FLAG_CONFIRMED);
+    FLAGS(s->Start = BC250_CPU_START_OWED, 0u);
+    FLAGS(s->Start = BC250_CPU_START_MISSED, 0u);
+    FLAGS(s->Start = BC250_CPU_START_PROVEN, BC250_CPU_FLAG_QUEUE3_PROVEN);
+    FLAGS(s->Enabled = TRUE, BC250_CPU_FLAG_TUNE_ON);
+    FLAGS(s->CoreMark = BC250_CPU_MARK_PENDING, BC250_CPU_FLAG_CORE_PENDING);
+    FLAGS(s->CoreMark = BC250_CPU_MARK_WITHDRAWN, 0u);
+    FLAGS(s->CoreConfirmed = TRUE, BC250_CPU_FLAG_CORE_CONFIRMED);
+    FLAGS(s->BaselineValid = TRUE, 0u);
+    FLAGS(s->BaselineRead.boost_given = 1, 0u);
+    FLAGS(s->BaselineValid = TRUE; s->BaselineRead.boost_given = 1, BC250_CPU_FLAG_BOOST_KNOWN);
+    FLAGS(s->WideUvActive = 1, BC250_CPU_FLAG_WIDE_UV);
+    FLAGS(s->OnTrial = TRUE, BC250_CPU_FLAG_ON_TRIAL);
+    FLAGS(s->Search.running = 1, BC250_CPU_FLAG_SEARCHING);
+    FLAGS(s->RevertOwed = TRUE, BC250_CPU_FLAG_REVERT_OWED);
+    FLAGS(s->LeftoverOwed = TRUE, BC250_CPU_FLAG_REVERT_OWED);
+    FLAGS(s->Snap.TemperatureValid = TRUE, BC250_CPU_FLAG_TEMP_VALID);
+#undef FLAGS
+    printf("  %-31s each number, each value not given, each flag\n", "reply_fields_and_sources");
+}
+
+/* A write of an administrator with the right flags. In has the fields that the operation reads. The worker's event is
+ * clear before it, and only the lines of this request are in the log. */
+static void Write(BC250_ESCAPE_CPU *d, ULONG op, const BC250_ESCAPE_CPU *in)
+{
+    D3DDDI_ESCAPEFLAGS flags;
+
+    *d = *in;
+    memset(&flags, 0, sizeof(flags));
+    flags.HardwareAccess = 1;
+    d->AbiVersion = BC250_CPU_ABI;
+    d->Op = op;
+    d->ExpectedGeneration += device.Cpu.Generation;
+    device.Cpu.Wake.Signalled = 0;
+    native_lines = 0;
+    Request(d, sizeof(*d), TRUE, flags.Value);
+    /* The worker and the governor look at the surface again after each write, also after a refused one. */
+    CHECK(device.Cpu.Wake.Signalled == 1);
+    CHECK((d->Status == BC250_ESCAPE_STATUS_DONE) == !native_log_has("refused"));
+    CHECK(((d->Flags & BC250_CPU_FLAG_BUSY) != 0) == (d->NtStatus == (ULONG)STATUS_DEVICE_BUSY));
+}
+
+/* Each input of a request reaches the rule that it is for. */
+static void test_each_input_of_a_request_counts(void)
+{
+    const BC250_ESCAPE_CPU nothing = {0};
+    BC250_ESCAPE_CPU d, in;
+    ULONG serial;
+    int writes;
+
+    /* Another start: the trial goes on. */
+    SearchBegin(&d);
+    CHECK(device.Cpu.Search.max_steps == BC250_CPU_SEARCH_MAX_STEPS);
+    CHECK(InterlockedCompareExchange(&device.Cpu.JointReady, 0, 0) == 0);
+    in = nothing;
+    in.ExpectedGeneration = 1u;
+    Write(&d, BC250_CPU_OP_CANCEL, &in);
+    CHECK(d.NtStatus == (ULONG)STATUS_RETRY && (d.Flags & BC250_CPU_FLAG_ON_TRIAL));
+    Write(&d, BC250_CPU_OP_CANCEL, &nothing);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && !(d.Flags & BC250_CPU_FLAG_ON_TRIAL));
+    CHECK(InterlockedCompareExchange(&device.Cpu.JointReady, 0, 0) == 1);
+    writes = (int)native_firmware.writes;
+    Write(&d, BC250_CPU_OP_CANCEL, &nothing);               /* there is no trial any more */
+    CHECK(d.NtStatus == (ULONG)STATUS_INVALID_DEVICE_STATE && (int)native_firmware.writes == writes);
+
+    /* A readback asks the chip and leaves a proven start proven. */
+    Write(&d, BC250_CPU_OP_READBACK, &nothing);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && (d.Flags & BC250_CPU_FLAG_QUEUE3_PROVEN));
+
+    /* An undervolt, and then a clock limit alone, which keeps it: for a time that the caller names and for the
+     * default time. */
+    in = nothing;
+    in.Given = BC250_CPU_GIVEN_UV;
+    in.UvSteps = 4u;
+    Write(&d, BC250_CPU_OP_SET, &in);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.AppliedUvSteps == 4u);
+    serial = d.Serial;
+    in = nothing;
+    in.Given = BC250_CPU_GIVEN_MAX;
+    in.MaxMHz = 3000u;
+    in.TrialMs = BC250_CPU_TRIAL_MIN_MS + 1u;
+    Write(&d, BC250_CPU_OP_SET, &in);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.AppliedMaxMHz == 3000u && d.AppliedUvSteps == 4u);
+    CHECK(device.Cpu.TrialDeadline == native_time + 10000ull * in.TrialMs);
+    CHECK(d.Serial == serial + 1u && d.TrialRemainingMs == in.TrialMs);
+    CHECK(InterlockedCompareExchange(&device.Cpu.JointReady, 0, 0) == 0);
+    in.TrialMs = 0;
+    Write(&d, BC250_CPU_OP_SET, &in);
+    CHECK(device.Cpu.TrialDeadline == native_time + 10000ull * device.Cpu.TrialMs);
+    /* A time outside the limits becomes the nearest limit. */
+    in.TrialMs = BC250_CPU_TRIAL_MAX_MS + 1u;
+    Write(&d, BC250_CPU_OP_SET, &in);
+    CHECK(device.Cpu.TrialDeadline == native_time + 10000ull * BC250_CPU_TRIAL_MAX_MS);
+    in.TrialMs = 1u;
+    Write(&d, BC250_CPU_OP_SET, &in);
+    CHECK(device.Cpu.TrialDeadline == native_time + 10000ull * BC250_CPU_TRIAL_MIN_MS);
+    native_time += 10000ull * 4000u;
+    CpuEscape(&d, BC250_CPU_OP_READ, 0u, 0u, 0u);
+    CHECK(d.TrialRemainingMs == BC250_CPU_TRIAL_MIN_MS - 4000u);
+    native_time += 10000ull * BC250_CPU_TRIAL_MIN_MS;
+    CpuEscape(&d, BC250_CPU_OP_READ, 0u, 0u, 0u);
+    CHECK((d.Flags & BC250_CPU_FLAG_ON_TRIAL) && d.TrialRemainingMs == 0);
+    CpuStop(&device);
+
+    /* A search of a named length: the last step ends it. */
+    SearchBegin(&d);
+    Write(&d, BC250_CPU_OP_CANCEL, &nothing);
+    native_firmware.cpu_mv = 1300u;
+    in = nothing;
+    in.UvSteps = BC250_CPU_SEARCH_MAX_STEPS + 1u;
+    Write(&d, BC250_CPU_OP_SEARCH_BEGIN, &in);
+    CHECK(d.NtStatus == (ULONG)STATUS_INVALID_PARAMETER);
+    CHECK(!(d.Flags & (BC250_CPU_FLAG_SEARCHING | BC250_CPU_FLAG_ON_TRIAL)));
+    in.UvSteps = 1u;
+    Write(&d, BC250_CPU_OP_SEARCH_BEGIN, &in);
+    CHECK((d.Flags & BC250_CPU_FLAG_SEARCHING) && device.Cpu.Search.max_steps == 1u);
+    native_firmware.cpu_mv = 1290u;
+    Write(&d, BC250_CPU_OP_SEARCH_STEP, &nothing);
+    CHECK(!(d.Flags & BC250_CPU_FLAG_SEARCHING) && d.SearchBest == 1u && d.SearchFail == BC250_CPU_FAIL_NONE);
+
+    /* The clock that a loaded core must reach: the limit in the chip, or else the top of the firmware's own table. */
+    Write(&d, BC250_CPU_OP_SEARCH_BEGIN, &nothing);
+    CHECK(device.Cpu.Search.baseline_mhz == 3200u);
+    Write(&d, BC250_CPU_OP_CANCEL, &nothing);
+    device.Cpu.BaselineValid = FALSE;
+    Write(&d, BC250_CPU_OP_SEARCH_BEGIN, &nothing);
+    CHECK(device.Cpu.Search.baseline_mhz == 0);
+    Write(&d, BC250_CPU_OP_CANCEL, &nothing);
+    device.Cpu.BaselineValid = TRUE;
+    in = nothing;
+    in.Given = BC250_CPU_GIVEN_MAX;
+    in.MaxMHz = 3000u;
+    Write(&d, BC250_CPU_OP_SET, &in);
+    Write(&d, BC250_CPU_OP_SEARCH_BEGIN, &nothing);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && device.Cpu.Search.baseline_mhz == 3000u);
+    CpuStop(&device);
+
+    /* A step that computed something wrong, and one whose loaded cores stay under their clock. */
+    SearchBegin(&d);
+    in = nothing;
+    in.ChecksumErrors = 1u;
+    Write(&d, BC250_CPU_OP_SEARCH_STEP, &in);
+    CHECK(d.SearchFail == BC250_CPU_FAIL_CHECKSUM && native_firmware.scale == 0);
+    CpuStop(&device);
+    SearchBegin(&d);
+    Chip(1200u, 1200u);
+    in = nothing;
+    in.Loaded = 1u;
+    Write(&d, BC250_CPU_OP_SEARCH_STEP, &in);
+    CHECK(d.SearchFail == BC250_CPU_FAIL_STRETCH && native_firmware.scale == 0);
+    CpuStop(&device);
+    /* The same clocks without a load are no sign, and a chip that does not answer ends no search. */
+    SearchBegin(&d);
+    Chip(1200u, 1200u);
+    native_firmware.refuse_getters = 1;
+    Write(&d, BC250_CPU_OP_SEARCH_STEP, &nothing);
+    CHECK(d.NtStatus == (ULONG)STATUS_IO_DEVICE_ERROR && (d.Flags & BC250_CPU_FLAG_SEARCHING) && d.SearchTested == 0);
+    native_firmware.refuse_getters = 0;
+    Write(&d, BC250_CPU_OP_SEARCH_STEP, &nothing);
+    CHECK((d.Flags & BC250_CPU_FLAG_SEARCHING) && d.SearchStep == 2u && d.SearchFail == BC250_CPU_FAIL_NONE);
+    CpuStop(&device);
+    printf("  %-31s start, trial time, steps, checksum, load\n", "each_input_counts");
+}
+
+/* The gate under the lock. No write reaches the chip while the adapter is on its way out of D0, on a surface that is
+ * off, or for another start. The first reason in the order of the gate is the answer. And a request that needs the
+ * operator's own limits waits until the joint power arm's cap is out. */
+static void test_a_write_waits_for_the_chip(void)
+{
+    const BC250_ESCAPE_CPU nothing = {0};
+    static const struct { int other_start, enabled, created, down; NTSTATUS status; } gate[] = {
+        { 1, 0, 1, 1, STATUS_RETRY },
+        { 0, 0, 1, 1, STATUS_INVALID_DEVICE_STATE },
+        { 0, 1, 0, 0, STATUS_INVALID_DEVICE_STATE },
+        { 0, 1, 1, 1, STATUS_DEVICE_NOT_READY },
+    };
+    BC250_ESCAPE_CPU d, in;
+    unsigned int op, i;
+
+    SearchBegin(&d);
+    for (i = 0; i < sizeof(gate) / sizeof(gate[0]); i++)
+    for (op = 0; op <= BC250_CPU_OP_SEARCH_STEP; op++) {
+        const struct bc250_cpu_settings applied = device.Cpu.Applied;
+        unsigned char chip[sizeof(native_firmware)];
+
+        if (op == BC250_CPU_OP_READ) continue;
+        memcpy(chip, &native_firmware, sizeof(chip));
+        in = nothing;
+        in.Given = BC250_CPU_GIVEN_MAX;
+        in.MaxMHz = 3000u;
+        in.CoreMask = 119u;
+        in.ExpectedGeneration = (ULONG64)gate[i].other_start;
+        device.Cpu.Enabled = (BOOLEAN)gate[i].enabled;
+        device.Cpu.Created = (BOOLEAN)gate[i].created;
+        device.Dpm.Paused = gate[i].down;
+        Write(&d, op, &in);
+        CHECK(d.NtStatus == (ULONG)gate[i].status);
+        CHECK(memcmp(chip, &native_firmware, sizeof(chip)) == 0);
+        CHECK(memcmp(&applied, &device.Cpu.Applied, sizeof(applied)) == 0);
+        CHECK((d.Flags & BC250_CPU_FLAG_SEARCHING) && (d.Flags & BC250_CPU_FLAG_ON_TRIAL));
+    }
+    device.Cpu.Enabled = device.Cpu.Created = TRUE;
+    device.Dpm.Paused = 0;
+    CpuStop(&device);
+
+    /* The arm's cap is in the chip, and the chip takes no write: the cap cannot go. */
+    Boot();
+    Chip(1200u, 3500u);
+    Load();
+    InterlockedExchange(&device.Cpu.JointWantMHz, 2800);
+    CpuLock(&device.Cpu);
+    CpuJointService(&device);
+    CpuUnlock(&device.Cpu);
+    CHECK(device.Cpu.JointAppliedMHz == 2800 && native_firmware.limit_mhz == 2800u);
+    for (op = 0; op <= BC250_CPU_OP_SEARCH_STEP; op++) {
+        if (op != BC250_CPU_OP_SET && op != BC250_CPU_OP_RESET && op != BC250_CPU_OP_SEARCH_BEGIN) continue;
+        in = nothing;
+        in.Given = BC250_CPU_GIVEN_MAX;
+        in.MaxMHz = 3000u;
+        /* A start that is not proven, and then settings that an earlier start left. Both are answers of their own, and
+         * the cap stays for as long as one of them holds the request back. */
+        device.Cpu.LeftoverOwed = TRUE;
+        device.Cpu.Start = BC250_CPU_START_OWED;
+        Write(&d, op, &in);
+        CHECK(d.NtStatus == (ULONG)STATUS_DEVICE_NOT_READY && d.Error == BC250_CPU_OK);
+        CHECK(device.Cpu.JointAppliedMHz == 2800 && native_firmware.limit_mhz == 2800u);
+        device.Cpu.Start = BC250_CPU_START_PROVEN;
+        Write(&d, op, &in);
+        CHECK(d.NtStatus == (ULONG)STATUS_INVALID_DEVICE_STATE && d.Error == BC250_CPU_ERROR_LEFTOVER);
+        CHECK(device.Cpu.JointAppliedMHz == 2800 && native_firmware.limit_mhz == 2800u);
+        device.Cpu.LeftoverOwed = FALSE;
+        native_firmware.accept_writes = 0;
+        Write(&d, op, &in);
+        CHECK(d.NtStatus == (ULONG)STATUS_DEVICE_BUSY);
+        CHECK(!(d.Flags & (BC250_CPU_FLAG_SEARCHING | BC250_CPU_FLAG_ON_TRIAL)));
+        CHECK(device.Cpu.JointAppliedMHz == 2800 && native_firmware.limit_mhz == 2800u);
+    }
+    native_firmware.accept_writes = 1;
+    Write(&d, BC250_CPU_OP_SET, &in);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.AppliedMaxMHz == 3000u);
+    CHECK(device.Cpu.JointAppliedMHz == 0 && native_firmware.limit_mhz == 3000u);
+    CpuStop(&device);
+    printf("  %-31s the adapter on its way down, the joint arm's cap\n", "write_waits_for_the_chip");
+}
+
+/* The way back of a trial is what was applied before the first change, also when changes follow each other, and also
+ * when the chip refuses a part of one. A request outside the limits does not touch the trial that runs. */
+static void test_a_trial_ends_at_the_settings_before_it(void)
+{
+    static const ULONG message[2] = { BC250_CPU_MSG_SET_MAX_MHZ, BC250_CPU_MSG_SET_CURVE_SCALE };
+    const ULONG both = BC250_CPU_GIVEN_MAX | BC250_CPU_GIVEN_UV;
+    BC250_ESCAPE_CPU d;
+    unsigned int way, i;
+    ULONG serial, reverts;
+    int writes;
+
+    Boot();
+    Chip(1200u, 3500u);
+    Load();
+    CpuEscape(&d, BC250_CPU_OP_SET, both, 3000u, 2u);
+    CpuEscape(&d, BC250_CPU_OP_KEEP, 0u, 0u, 0u);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && !(d.Flags & BC250_CPU_FLAG_ON_TRIAL));
+    /* The trial is kept, so there is nothing to cancel: what was before it does not come back. */
+    CHECK(!Same(&device.Cpu.TrialBefore, &device.Cpu.Applied));
+    reverts = d.Reverts;
+    writes = native_firmware.writes;
+    CpuEscape(&d, BC250_CPU_OP_CANCEL, 0u, 0u, 0u);
+    CHECK(d.NtStatus == (ULONG)STATUS_INVALID_DEVICE_STATE && d.Reverts == reverts && native_firmware.writes == writes);
+    CHECK(d.AppliedMaxMHz == 3000u && d.AppliedUvSteps == 2u);
+    for (way = 0; way < 4; way++) {
+        memset(&device.Cpu.TrialBefore, 0, sizeof(device.Cpu.TrialBefore));     /* nothing from the trial before */
+        if (way != 1) CpuEscape(&d, BC250_CPU_OP_SET, both, 2800u, 3u);
+        if (way == 2) CpuEscape(&d, BC250_CPU_OP_SET, both, 2900u, 4u);
+        if (way & 1) CpuEscape(&d, BC250_CPU_OP_SEARCH_BEGIN, 0u, 0u, 0u);
+        CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && (d.Flags & BC250_CPU_FLAG_ON_TRIAL));
+        CpuEscape(&d, BC250_CPU_OP_CANCEL, 0u, 0u, 0u);
+        CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.AppliedMaxMHz == 3000u && d.AppliedUvSteps == 2u);
+        CHECK(native_firmware.limit_mhz == 3000u && native_firmware.scale == bc250_cpu_scale_argument(2u));
+    }
+    for (i = 0; i < 3; i++) {
+        native_firmware.refuse_setter = message[i > 0];
+        serial = device.Cpu.TrialSerial;
+        CpuEscape(&d, i == 2 ? BC250_CPU_OP_SEARCH_BEGIN : BC250_CPU_OP_SET, both, 2800u, 3u);
+        native_firmware.refuse_setter = 0;
+        CHECK(d.Status == BC250_ESCAPE_STATUS_REFUSED);
+        CHECK(d.Serial == serial + 1u);     /* the way back alone: no trial began */
+        CpuThread(&device);                 /* a way back that the chip refused is the worker's */
+        CpuEscape(&d, BC250_CPU_OP_READ, 0u, 0u, 0u);
+        CHECK(!(d.Flags & (BC250_CPU_FLAG_ON_TRIAL | BC250_CPU_FLAG_SEARCHING)));
+        CHECK(d.AppliedMaxMHz == 3000u && d.AppliedUvSteps == 2u);
+        CHECK(native_firmware.limit_mhz == 3000u && native_firmware.scale == bc250_cpu_scale_argument(2u));
+    }
+    CpuEscape(&d, BC250_CPU_OP_SET, both, 2800u, 2u);
+    CpuEscape(&d, BC250_CPU_OP_SET, both, BC250_CPU_MAX_MHZ_LAB, BC250_CPU_LAB_MIN_UV_STEPS);
+    CHECK(d.NtStatus == (ULONG)STATUS_INVALID_PARAMETER && d.Error == BC250_CPU_ERROR_CLOCK);
+    CHECK((d.Flags & BC250_CPU_FLAG_ON_TRIAL) && d.AppliedMaxMHz == 2800u);
+    CpuEscape(&d, BC250_CPU_OP_SET, both, 2800u, BC250_CPU_UV_MAX_STEPS + 1u);
+    CHECK(d.NtStatus == (ULONG)STATUS_INVALID_PARAMETER && d.Error == BC250_CPU_ERROR_UV);
+    CHECK((d.Flags & BC250_CPU_FLAG_ON_TRIAL) && d.AppliedMaxMHz == 2800u && native_firmware.limit_mhz == 2800u);
+    /* The same two requests on a start whose own limits are wider. */
+    device.Cpu.Lab = TRUE;
+    CpuEscape(&d, BC250_CPU_OP_SET, both, BC250_CPU_MAX_MHZ_LAB, BC250_CPU_LAB_MIN_UV_STEPS);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.AppliedMaxMHz == BC250_CPU_MAX_MHZ_LAB);
+    device.Cpu.Lab = FALSE;
+    device.Cpu.WideUv = TRUE;
+    CpuEscape(&d, BC250_CPU_OP_SET, both, 2800u, BC250_CPU_UV_MAX_STEPS + 1u);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && d.AppliedUvSteps == BC250_CPU_UV_MAX_STEPS + 1u);
+    CpuStop(&device);
+    printf("  %-31s cancel, chain, search, refused part, bad request\n", "trial_ends_at_what_was_before");
+}
+
 int main(void)
 {
     test_ramp();
@@ -1589,8 +2167,14 @@ int main(void)
     test_an_interrupted_drop_is_finished_by_the_next_start();
     test_a_mask_that_was_not_sent_never_comes_back();
     test_the_reply_of_a_write_is_one_picture();
+    test_a_read_is_one_picture_of_its_lock();
     test_a_search_ends_with_its_trial();
     test_what_a_read_copies_is_written_under_its_lock();
+    test_a_refused_request_does_nothing();
+    test_each_field_of_a_reply_has_its_source();
+    test_a_write_waits_for_the_chip();
+    test_a_trial_ends_at_the_settings_before_it();
+    test_each_input_of_a_request_counts();
     printf("cpu native (the boost probe's sweep, the default cap, the boot record): %ld checks, %ld failures\n",
            native_checks, native_failures);
     return native_failures != 0 ? 1 : 0;

@@ -265,24 +265,8 @@ namespace AmdgpuWddmControl
             foreach (var g in GameWrites)
                 w.AppendLine("  " + (g.Value.Length == 0 ? "delete HKLM\\" + Profiles.RegistryPath + "\\" + g.Key
                     : "set HKLM\\" + Profiles.RegistryPath + "\\" + g.Key + " " + Profiles.ValueName + " = \"" + g.Value + "\" (String)"));
-            foreach (var t in TuneSteps) w.AppendLine("  tuning step " + t.Kind +
-                (t.CoreMask != 0 ? ", mask " + t.CoreMask : ""));
-            if (Tune != null)
-            {
-                w.Append("  tuning request " + Tune.Kind);
-                if (Tune.Mv != null) w.Append(", curve " + TunerPlan.CurveText(Tune.Mv));
-                if (Tune.WindowMs != 0) w.Append(", window " + Tune.WindowMs + " ms");
-                if (Tune.MaxMHz != null) w.Append(", clock " + Tune.MaxMHz.Value + " MHz");
-                if (Tune.UvSteps != null) w.Append(", undervolt " + Tune.UvSteps.Value + " steps");
-                if (Tune.TempC != null) w.Append(", cap " + Tune.TempC.Value + " C");
-                if (Tune.CoreMask != 0) w.Append(", cores " + CpuTuning.CoresFor(Tune.CoreMask));
-                if (Tune.Kind == "fan-curve") w.Append(", fan profile " + FanCurves.NameOf(Tune.FanProfile) +
-                    (Tune.FanC != null ? ", curve " + FanCurves.CurveText(Tune.FanC, Tune.FanPct) : ""));
-                if (Tune.Kind == "fan-fixed") w.Append(", fixed " + Tune.FixedPct + " % for " + Tune.TestMs + " ms, lease " + Tune.LeaseMs + " ms, then " + Tune.Then.Kind +
-                    (Tune.Then.Kind == "fan-curve" ? " profile " + FanCurves.NameOf(Tune.Then.FanProfile) : "") +
-                    (Tune.Then.FanC != null ? " curve " + FanCurves.CurveText(Tune.Then.FanC, Tune.Then.FanPct) : ""));
-                w.AppendLine();
-            }
+            foreach (var t in TuneSteps) w.AppendLine("  tuning step " + t.Kind + t.Details);
+            if (Tune != null) w.AppendLine("  tuning request " + Tune.Kind + Tune.Details);
             if (Cu != null)
             {
                 w.AppendLine("  CU setter, target " + Cu.Target + ", stored before: " + Cu.Before + "; backup for diagnosis only, never restored");
@@ -1416,10 +1400,15 @@ namespace AmdgpuWddmControl
 
         // The plan of one action. ceiling: enable-dpm and set-clocks; mode: set-clocks; backups: undo, game-undo,
         // game-redo; more: cu-mode (Cu), reset-defaults (Games), game-* (Image, Value, Gfx), graphics-defaults (Gfx).
+        // The whole plan is for one board, ActionPlan.Board.
         public static ActionPlan Plan(string action, RecoverySnapshot s, uint? mode = null, uint? ceiling = null, IEnumerable<BackupRecord> backups = null, bool operatorAccepted = false,
             PlanArgs more = null)
         {
-            more = more ?? new PlanArgs();
+            return BoardCapabilities.Decide(() => PlanForBoard(action, s, mode, ceiling, backups, operatorAccepted, more ?? new PlanArgs()));
+        }
+
+        static ActionPlan PlanForBoard(string action, RecoverySnapshot s, uint? mode, uint? ceiling, IEnumerable<BackupRecord> backups, bool operatorAccepted, PlanArgs more)
+        {
             var p = new ActionPlan { Action = action, Board = OcUnlock.Board };
             uint permission = BoardCapabilities.ActionPermission(action ?? "");
             if (permission != 0 && !BoardCapabilities.Current.Allows(permission))

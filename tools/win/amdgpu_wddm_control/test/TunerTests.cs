@@ -295,8 +295,9 @@ static partial class UnitTests
         var p = TunePlan("tune-trial", s, args);
         Check(!p.Refused, "a legal curve is planned: " + p.Refusal);
         Check(p.Writes.Count == 0 && p.GameWrites.Count == 0, "a trial writes no setting");
-        Check(p.Tune != null && p.Tune.Kind == "curve-trial" && p.Tune.Mv.SequenceEqual(mild), "the plan carries the curve");
-        Equal(TunerPlan.DefaultWindowMs, p.Tune.WindowMs, "the plan carries the window");
+        var asked = (CurveTrial)p.Tune;
+        Check(asked.Mv.SequenceEqual(mild), "the plan carries the curve");
+        Equal(TunerPlan.DefaultWindowMs, asked.WindowMs, "the plan carries the window");
         Check(!p.Undoable, "a trial has no backup to undo");
         Equal("at once", p.Effect, "a trial applies at once");
         Check(p.Preview.Count >= 2 && p.Preview.All(x => !x.StartsWith("[", StringComparison.Ordinal)), "the dialog lists the change");
@@ -340,7 +341,7 @@ static partial class UnitTests
         {
             var q = TunePlan(a, t);
             Check(!q.Refused, a + " during a trial is planned: " + q.Refusal);
-            Check(q.Tune != null && q.Tune.Mv == null, a + " sends no curve of its own");
+            Check(((CurveCommand)q.Tune).Request(5).Mv == null, a + " sends no curve of its own");
             Check(q.Preview.Count > 0 && !PlainWords.Findings(q.Preview).Any(), "G-NOINT: the " + a + " dialog");
         }
         Equal("curve-keep", TunePlan("tune-keep", t).Tune.Kind, "keep is the keep operation");
@@ -359,9 +360,7 @@ static partial class UnitTests
 
         var trial = TunePlan("cpu-trial", s, new Recovery.PlanArgs { CpuClock = 3400, CpuUv = 8, CpuTemp = 90, Window = TunerPlan.DefaultWindowMs });
         Check(!trial.Refused, "a processor trial is planned: " + trial.Refusal);
-        Equal(3400u, trial.Tune.MaxMHz.Value, "the trial carries the clock");
-        Equal(8u, trial.Tune.UvSteps.Value, "the trial carries the undervolt");
-        Equal(90u, trial.Tune.TempC.Value, "the trial carries the cap");
+        Check(Asks(trial.Tune, 3400, 8, 90), "the trial carries the clock, the undervolt and the cap");
         Check(trial.Preview.Count >= 4 && !PlainWords.Findings(trial.Preview).Any(), "G-NOINT: the processor trial dialog");
         Check(trial.Notes.Any(x => x.Contains("community")), "the dialog's log says where these numbers come from");
         Refused(TunePlan("cpu-trial", s), "carries no processor value", "an empty processor trial");
@@ -380,7 +379,7 @@ static partial class UnitTests
         // The core count: a restart applies it, and the dialog says so.
         var cores = TunePlan("core-mask", s, new Recovery.PlanArgs { Cores = 8 });
         Check(!cores.Refused, "8 cores is planned: " + cores.Refusal);
-        Equal(CpuTuning.MaskFull, cores.Tune.CoreMask, "the plan carries the full mask");
+        Equal(CpuTuning.MaskFull, ((CoreMaskChoice)cores.Tune).Mask, "the plan carries the full mask");
         Equal("at the next restart of Windows", cores.Effect, "the core count applies at a restart");
         Check(cores.OfferRestart, "the window offers the restart");
         Check(PlainPlan.Describe(cores).Restart, "the dialog says a restart is needed");
@@ -433,7 +432,7 @@ static partial class UnitTests
         var kinds = p.TuneSteps.Select(x => x.Kind).ToArray();
         Check(kinds.SequenceEqual(new[] { "curve-reset", "cpu-readback", "cpu-reset", "core-mask" }),
             "the reset takes the curve, the processor values and the core mask back: " + string.Join(", ", kinds));
-        Equal(CpuTuning.MaskStock, p.TuneSteps.Last().CoreMask, "the core mask goes back to the stock one");
+        Equal(CpuTuning.MaskStock, ((CoreMaskChoice)p.TuneSteps.Last()).Mask, "the core mask goes back to the stock one");
         Check(!p.Writes.Any(w => w.Name == "CpuTune"), "processor tuning itself stays on, the release's value");
         Check(p.OfferRestart, "a core count takes a restart, and the dialog says so");
         Check(p.Text().Contains("tuning step curve-reset") && p.Text().Contains("tuning step core-mask"),

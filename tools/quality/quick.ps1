@@ -1616,6 +1616,21 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='shim-psp';s='driver\shim\test\run_psp.ps1';a=@('-Kits',$Kits,'-Firmware',$firmware)}
   @{n='shim-pte';s='driver\shim\test\run_pte.ps1';a=@('-Kits',$Kits)}
   @{n='shim-paging';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits)}
+  # The paging route of the miniport: the builders, page walkers, capture and publication of driver\kmd against
+  # field-level WDK inputs, and the native page-table copy route next to it. The gate gives each row a directory of
+  # its own for the output, so these jobs can run at the same time. The eight mutations are the negative controls of
+  # the route: each one breaks a single rule that the cases state, so the run must fail by a check. A control that
+  # nobody runs proves nothing, so all of them are listed here and not only in the runner.
+  @{n='shim-paging-route';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting')}
+  @{n='shim-paging-route-no-logical-commit';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting','-OmitLogicalCommit');Fails=$true}
+  @{n='shim-paging-route-no-aperture-commit';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting','-OmitApertureCommit');Fails=$true}
+  @{n='shim-paging-route-no-native-write-permission';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting','-OmitNativeWritePermission');Fails=$true}
+  @{n='shim-paging-route-repeat-mdl-source-page';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting','-RepeatMdlSourcePage');Fails=$true}
+  @{n='shim-paging-route-break-cycle-restore';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting','-BreakCycleRestore');Fails=$true}
+  @{n='shim-paging-route-force-graph-replan';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting','-ForceGraphReplan');Fails=$true}
+  @{n='shim-paging-route-force-forward-alias';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting','-ForceForwardAlias');Fails=$true}
+  @{n='shim-paging-route-single-capture-reservation';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-KmdRouting','-SingleCaptureReservation');Fails=$true}
+  @{n='shim-paging-virtual-pte-route';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits,'-VirtualPteRoute')}
   @{n='sdma-copy';s='driver\shim\test\run_sdma_copy.ps1';a=@('-Kits',$Kits)}
   @{n='sdma-copy-vmid-zero';s='driver\shim\test\run_sdma_copy.ps1';a=@('-Kits',$Kits,'-ForceIbVmidZero');Fails=$true}
   @{n='sdma-copy-no-vm-flush';s='driver\shim\test\run_sdma_copy.ps1';a=@('-Kits',$Kits,'-OmitVmFlush');Fails=$true}

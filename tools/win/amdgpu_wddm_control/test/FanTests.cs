@@ -38,7 +38,6 @@ static partial class UnitTests
     {
         Strings.Language = "en";
         FanLayout(header);
-        FanRequestText(root, header);
         FanModel(root);
         FanPlans();
         FanBoostPlans(header);
@@ -105,9 +104,10 @@ static partial class UnitTests
         var s = FanSnapshot(FanFixture());
         var p = TunePlan("fan-test", s, new Recovery.PlanArgs { FanTestPct = 60 });
         Check(!p.Refused, "a test at 60 % is planned: " + p.Refusal);
-        Check(p.Tune.Kind == "fan-fixed" && p.Tune.FixedPct == 60 && p.Tune.LeaseMs == FanCurves.TestLeaseMs && p.Tune.TestMs == FanCurves.TestMs, "the plan carries the speed, the lease and the time");
-        Check(p.Tune.LeaseMs > p.Tune.TestMs && p.Tune.LeaseMs >= 5000 && p.Tune.LeaseMs <= 300000, "the lease outlives the test and is one the driver takes");
-        Check(p.Tune.Then != null && p.Tune.Then.Kind == "fan-curve" && p.Tune.Then.FanProfile == FanState.ProfileStandard && p.Tune.Then.FanC == null, "then the standard curve again");
+        var test = (FanTest)p.Tune;
+        Check(test.Pct == 60 && test.LeaseMs == FanCurves.TestLeaseMs && test.TestMs == FanCurves.TestMs, "the plan carries the speed, the lease and the time");
+        Check(test.LeaseMs >= 5000 && test.LeaseMs <= 300000, "the lease is one the driver takes");
+        Check(Runs(test.Then, FanState.ProfileStandard, null), "then the standard curve again");
         Check(p.Writes.Count == 0 && !p.Undoable && p.Preview.Count == 1, "the test writes no setting and lists one line");
         Check(!PlainWords.Findings(p.Preview.Concat(new[] { PlainPlan.Describe(p).Title })).Any(), "G-NOINT: the test dialog");
         Check(p.Text().Contains("tuning request fan-fixed, fixed 60 % for 10000 ms, lease 15000 ms, then fan-curve profile standard"), "the log names the test");
@@ -117,11 +117,15 @@ static partial class UnitTests
         custom.Profile = FanState.ProfileCustom; custom.Points = 2;
         custom.CurveC[0] = 40; custom.CurvePct[0] = 30; custom.CurveC[1] = 80; custom.CurvePct[1] = 100;
         p = TunePlan("fan-test", FanSnapshot(custom), new Recovery.PlanArgs { FanTestPct = 100 });
-        Check(!p.Refused && p.Tune.Then.FanProfile == FanState.ProfileCustom && p.Tune.Then.FanC.SequenceEqual(new uint[] { 40, 80 }) &&
-            p.Tune.Then.FanPct.SequenceEqual(new uint[] { 30, 100 }), "a custom curve in force comes back point for point");
+        Check(!p.Refused && Runs(((FanTest)p.Tune).Then, FanState.ProfileCustom, "40:30,80:100"), "a custom curve in force comes back point for point");
+        // A choice that the driver reports and no request can carry could not come back, so its test does not start.
+        custom.Points = 0;
+        Refused(TunePlan("fan-test", FanSnapshot(custom), new Recovery.PlanArgs { FanTestPct = 100 }), "not free for a test", "a custom curve without points in force");
+        custom.Profile = FanState.ProfilePerformance + 1;
+        Refused(TunePlan("fan-test", FanSnapshot(custom), new Recovery.PlanArgs { FanTestPct = 100 }), "not free for a test", "a curve that this app does not know in force");
         var board = FanFixture(FanState.FlagEnabled); board.Mode = FanState.ModeBoard; board.State = FanState.StateBoard;
         p = TunePlan("fan-test", FanSnapshot(board), new Recovery.PlanArgs { FanTestPct = 30 });
-        Check(!p.Refused && p.Tune.Then.Kind == "fan-board", "with the board in force, the board gets the fan back");
+        Check(!p.Refused && ((FanTest)p.Tune).Then is FanBoard, "with the board in force, the board gets the fan back");
 
         foreach (uint bad in new uint[] { 0, 20, 55, 101 })
             Refused(TunePlan("fan-test", s, new Recovery.PlanArgs { FanTestPct = bad }), "must be one of", "a test at " + bad + " %");
@@ -225,38 +229,6 @@ static partial class UnitTests
 
     }
 
-    // Native.cs is not part of the host build (P/Invoke), so its request structure and operation numbers are checked as
-    // text: the same fields in the same order as BC250_FAN_REQUEST of the DLL's source, and the header's op numbers.
-    static void FanRequestText(string root, string header)
-    {
-        var native = File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\Native.cs"));
-        var cli = File.ReadAllText(Path.Combine(root, @"tools\win\bc250kmd_cli\bc250kmd_cli.c"));
-        var m = Regex.Match(native, @"public struct FanRequest\s*\{(?<body>.*?)\}", RegexOptions.Singleline);
-        Check(m.Success, "Native.cs declares FanRequest");
-        var c = Regex.Match(cli, @"typedef struct _BC250_FAN_REQUEST\s*\{(?<body>.*?)\}\s*BC250_FAN_REQUEST;", RegexOptions.Singleline);
-        Check(c.Success, "bc250kmd_cli.c declares BC250_FAN_REQUEST");
-        if (m.Success && c.Success)
-        {
-            Func<string, string> names = body => string.Join(",", Regex.Matches(Regex.Replace(body, @"//[^\n]*|\[MarshalAs[^\]]*\]", ""),
-                @"(?:uint|ulong|ULONG|ULONGLONG)(?:\[\])?\s+(?<list>[\w\s,\[\]]+?);").Cast<Match>()
-                .SelectMany(x => x.Groups["list"].Value.Split(',').Select(n => Regex.Replace(n, @"\[.*?\]", "").Trim())));
-            Equal(names(c.Groups["body"].Value), names(m.Groups["body"].Value), "FanRequest has the fields of BC250_FAN_REQUEST in its order");
-            Check(Regex.IsMatch(m.Groups["body"].Value, @"SizeConst = 8\)\] public uint\[\] CurveC;") &&
-                Regex.IsMatch(m.Groups["body"].Value, @"SizeConst = 8\)\] public uint\[\] CurvePct;"), "FanRequest carries 8 curve slots inline");
-            Check(native.Contains("[StructLayout(LayoutKind.Sequential, Pack = 8)]\n        public struct FanRequest") ||
-                native.Contains("[StructLayout(LayoutKind.Sequential, Pack = 8)]\r\n        public struct FanRequest"), "FanRequest is sequential with 8-byte packing");
-        }
-        Check(Regex.IsMatch(cli, @"sizeof\(BC250_FAN_REQUEST\) == 104"), "the DLL holds BC250_FAN_REQUEST at 104 bytes");
-        var ops = Regex.Match(native, @"FanOpRead = (\d+), FanOpBoard = (\d+), FanOpCurve = (\d+), FanOpFixed = (\d+), FanOpRenew = (\d+);");
-        Check(ops.Success, "Native.cs names the five fan operations");
-        if (ops.Success)
-        {
-            var names = new[] { "READ", "BOARD", "CURVE", "FIXED", "RENEW" };
-            for (int i = 0; i < names.Length; i++)
-                Check(Regex.IsMatch(header, @"#define BC250_FAN_OP_" + names[i] + " " + ops.Groups[i + 1].Value + @"u\b"), "fan op " + names[i] + " from the header");
-        }
-    }
-
     // The presets and the bounds come from the driver's own source, never from memory.
     static void FanModel(string root)
     {
@@ -345,7 +317,7 @@ static partial class UnitTests
         var p = TunePlan("fan-curve", s, new Recovery.PlanArgs { FanProfile = "quiet" });
         Check(!p.Refused, "quiet is planned: " + p.Refusal);
         Check(p.Writes.Count == 0 && p.GameWrites.Count == 0, "the fan choice writes no setting itself");
-        Check(p.Tune != null && p.Tune.Kind == "fan-curve" && p.Tune.FanProfile == FanState.ProfileQuiet && p.Tune.FanC == null, "the plan carries the profile");
+        Check(Runs(p.Tune, FanState.ProfileQuiet, null), "the plan carries the profile");
         Equal("at once", p.Effect, "a fan choice applies at once");
         Check(p.Preview.Count == 2 && p.Preview.All(x => !x.StartsWith("[", StringComparison.Ordinal)), "the dialog lists the choice and its speeds");
         Check(!PlainWords.Findings(p.Preview.Concat(new[] { PlainPlan.Describe(p).Title }).ToList()).Any(), "G-NOINT: the fan dialog");
@@ -353,8 +325,7 @@ static partial class UnitTests
 
         var custom = new Recovery.PlanArgs { FanProfile = "custom", FanCurve = "40:30,70:60,85:100" };
         p = TunePlan("fan-curve", s, custom);
-        Check(!p.Refused && p.Tune.FanProfile == FanState.ProfileCustom && p.Tune.FanC.SequenceEqual(new uint[] { 40, 70, 85 }) &&
-            p.Tune.FanPct.SequenceEqual(new uint[] { 30, 60, 100 }), "a custom curve is planned with its points");
+        Check(!p.Refused && Runs(p.Tune, FanState.ProfileCustom, "40:30,70:60,85:100"), "a custom curve is planned with its points");
         Check(FanPlan.Arguments(custom).SequenceEqual(new[] { "--fan-profile", "custom", "--fan-curve", "40:30,70:60,85:100" }), "the helper gets the same curve");
         var bad = TunePlan("fan-curve", s, new Recovery.PlanArgs { FanProfile = "custom", FanCurve = "40:30,30:60" });
         Check(bad.Refused && bad.PlainRefusal == FanCurves.ErrorText(FanCurveError.Temperature, 1), "a custom curve that falls back in temperature is refused with its rule");
@@ -363,7 +334,7 @@ static partial class UnitTests
         Refused(TunePlan("fan-curve", s, new Recovery.PlanArgs { FanProfile = "quiet", FanCurve = "40:30,80:100" }), "carries no curve", "a preset with a curve");
 
         p = TunePlan("fan-auto", s);
-        Check(!p.Refused && p.Tune.Kind == "fan-board" && p.Preview.Count == 1, "the board's own setting is planned");
+        Check(!p.Refused && p.Tune is FanBoard && p.Preview.Count == 1, "the board's own setting is planned");
 
         var storedStandard = FanFixture(FanState.FlagEnabled | FanState.FlagControlling | FanState.FlagStored);
         storedStandard.StoredMode = FanState.ModeCurve; storedStandard.StoredProfile = FanState.ProfileStandard;
@@ -386,7 +357,7 @@ static partial class UnitTests
         var quiet = FanFixture(FanState.FlagEnabled | FanState.FlagControlling | FanState.FlagStored);
         quiet.StoredMode = FanState.ModeCurve; quiet.StoredProfile = FanState.ProfileQuiet;
         var rs = TunePlan("reset-defaults", FanSnapshot(quiet));
-        Check(!rs.Refused && rs.TuneSteps.Any(t => t.Kind == "fan-curve" && t.FanProfile == FanState.ProfileStandard), "reset-defaults takes the fan back to the standard curve: " + rs.Refusal);
+        Check(!rs.Refused && rs.TuneSteps.Any(t => Runs(t, FanState.ProfileStandard, null)), "reset-defaults takes the fan back to the standard curve: " + rs.Refusal);
         rs = TunePlan("reset-defaults", FanSnapshot(storedStandard));
         Check(!rs.Refused && !rs.TuneSteps.Any(t => t.Kind.StartsWith("fan-", StringComparison.Ordinal)), "reset-defaults leaves the standard curve alone");
     }

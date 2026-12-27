@@ -19,6 +19,14 @@ static int checks, failures;
 
 /* ---- the access sequence ------------------------------------------------------------------------------- */
 
+static unsigned int pauses;
+
+static void count_pause(void *context)
+{
+	(void)context;
+	pauses++;
+}
+
 static void sequence(void)
 {
 	struct ec_mock ec;
@@ -47,6 +55,15 @@ static void sequence(void)
 	ec_put8(&ec, BC250_HWMON_REG_FAN(1), 0x12);
 	ec_put8(&ec, BC250_HWMON_REG_FAN(1) + 1u, 0x34);
 	CHECK(bc250_hwmon_read16(&io, BC250_HWMON_REG_FAN(1), &value) == 0 && value == 0x1234u);
+
+	/* A pause follows each port access, in a read and in a write. */
+	ec_unit_a(&ec);
+	ec_io_write(&io, &ec);
+	io.pause = count_pause;
+	pauses = 0;
+	CHECK(bc250_hwmon_read8(&io, BC250_HWMON_REG_CFG, &value) == 0 && pauses == 4u);
+	pauses = 0;
+	CHECK(bc250_hwmon_write8(&io, BC250_HWMON_REG_MODE, 0xE2u) == 0 && pauses == 4u);
 }
 
 /* ---- the allowlist and the write refusal ---------------------------------------------------------------- */
@@ -93,6 +110,16 @@ static void allowlist(void)
 	CHECK(!bc250_hwmon_read_allowed(BC250_HWMON_REG_BEEP));
 	CHECK(!bc250_hwmon_read_allowed(0x330u) && !bc250_hwmon_read_allowed(0x350u));
 	CHECK(!bc250_hwmon_read_allowed(0x370u) && !bc250_hwmon_read_allowed(0x3B8u));
+	/* No other register of the whole 16-bit space: 64 monitor bytes, 16 tachometer bytes, 8 duty read-backs,
+	 * the configuration, 32 sources, 16 present flags, 8 identity bytes and the four of the fan control. */
+	{
+		unsigned int reg, admitted = 0;
+
+		for (reg = 0; reg <= 0xFFFFu; reg++)
+			if (bc250_hwmon_read_allowed(reg))
+				admitted++;
+		CHECK(admitted == 64u + 16u + 8u + 1u + 32u + 16u + 8u + 4u);
+	}
 	/* The page register is eight bits wide. */
 	CHECK(!bc250_hwmon_read_allowed(0x10000u));
 	CHECK(!bc250_hwmon_read_allowed(0xFFFFFFFFu));
@@ -135,6 +162,8 @@ static void allowlist(void)
 	CHECK(bc250_hwmon_read8(&io, BC250_HWMON_REG_DUTY_WRITE(0), &value) == BC250_HWMON_REFUSED);
 	CHECK(bc250_hwmon_read8(&io, BC250_HWMON_REG_DUTY_WRITE(3), &value) == BC250_HWMON_REFUSED);
 	CHECK(bc250_hwmon_read16(&io, 0x10000u, &value) == BC250_HWMON_REFUSED);
+	CHECK(bc250_hwmon_read16(&io, BC250_HWMON_REG_DUTY(7), &value) == BC250_HWMON_REFUSED);	/* the low half */
+	CHECK(bc250_hwmon_read16(&io, BC250_HWMON_REG_MON(0) - 1u, &value) == BC250_HWMON_REFUSED);	/* the high */
 	CHECK(value == 0);
 	CHECK(ec.writes_latch == 0 && ec.reads == 0 && ec.holds == 0);
 
@@ -146,6 +175,7 @@ static void allowlist(void)
 	CHECK(bc250_hwmon_write8(&io, BC250_HWMON_REG_CFG, 0x80u) == BC250_HWMON_REFUSED);
 	CHECK(bc250_hwmon_write8(&io, BC250_HWMON_REG_DUTY_WRITE(0), 0xFFu) == BC250_HWMON_REFUSED);
 	CHECK(bc250_hwmon_write8(&io, BC250_HWMON_REG_MODE, 0x1E2u) == BC250_HWMON_REFUSED);
+	CHECK(bc250_hwmon_write8(&io, BC250_HWMON_REG_MODE, 0x100u) == BC250_HWMON_REFUSED);
 	CHECK(ec.writes_latch == 0 && ec.writes_data == 0 && ec.holds == 0);
 
 	/* One admitted write is the read's latch sequence with the data port written instead of read, in one hold. */
@@ -204,6 +234,8 @@ static void conversions(void)
 	 * The lower bound is reachable, and that is the one a dead window hits. */
 	CHECK(bc250_hwmon_temperature_mc(0x7FFFu, &mc) == 0 && mc == 127500);
 	CHECK(bc250_hwmon_temperature_mc(0x8000u, &mc) == BC250_HWMON_REFUSED && mc == 0);
+	CHECK(bc250_hwmon_temperature_mc(0xD800u, &mc) == 0 && mc == -40000);		/* the last good one */
+	CHECK(bc250_hwmon_temperature_mc(0xD780u, &mc) == BC250_HWMON_REFUSED && mc == 0);	/* -40.5 C */
 
 	CHECK(bc250_hwmon_duty_permille(0u) == 0u);
 	CHECK(bc250_hwmon_duty_permille(245u) == 961u);		/* 96 %, what every channel read at E01 */
@@ -225,7 +257,11 @@ static void plausibility(void)
 	CHECK(!bc250_hwmon_rpm_plausible(BC250_HWMON_RPM_MAX + 1u, 0u));
 	CHECK(!bc250_hwmon_rpm_plausible(1589u, 300u));		/* a jump by more than a factor of four */
 	CHECK(!bc250_hwmon_rpm_plausible(300u, 1589u));
-	CHECK(bc250_hwmon_rpm_plausible(1589u, 400u));		/* exactly four is still a fan spinning up */
+	CHECK(bc250_hwmon_rpm_plausible(1589u, 400u));
+	CHECK(bc250_hwmon_rpm_plausible(1600u, 400u));		/* exactly four is still a fan spinning up */
+	CHECK(bc250_hwmon_rpm_plausible(400u, 1600u));
+	CHECK(!bc250_hwmon_rpm_plausible(1601u, 400u) && !bc250_hwmon_rpm_plausible(400u, 1601u));
+	CHECK(bc250_hwmon_rpm_plausible(BC250_HWMON_RPM_MAX, 0u));
 }
 
 /* ---- identity ------------------------------------------------------------------------------------------ */
@@ -259,11 +295,20 @@ static void identity(void)
 	/* The two UNPROVEN registers, read here and never in a sample. */
 	CHECK(id.mode_mask == 0u && id.engine == 0u);
 	CHECK(ec.writes_other == 0 && ec.sequence_errors == 0 && ec.outside_hold == 0);
+	ec_unit_a_m803(&ec);				/* the rest values that M803 measured */
+	CHECK(bc250_hwmon_identify(&io, BC250_HWMON_BASE_DEFAULT, &id) == 0);
+	CHECK(id.mode_mask == 0xE0u && id.engine == 0x60u && id.cfg == BC250_HWMON_CFG_MONITOR);
+
+	/* Bit 7 of a source register is not part of the source, and 0x60 is the first voltage. */
+	ec_unit_a(&ec);
+	ec_put8(&ec, BC250_HWMON_REG_MON_CFG(EC_MOCK_APU_CHANNEL), 0x80u | BC250_HWMON_SOURCE_APU);
+	ec_put8(&ec, BC250_HWMON_REG_MON_CFG(EC_MOCK_TH14_CHANNEL), BC250_HWMON_SOURCE_VOLTAGE_FIRST);
+	CHECK(bc250_hwmon_identify(&io, BC250_HWMON_BASE_DEFAULT, &id) == 0);
+	CHECK(id.temperatures == 2u && id.voltages == 7u && id.source[0] == BC250_HWMON_SOURCE_APU);
 
 	/* A window that only ECHOES its own index latch: every read answers with the low byte of the register it
-	 * was asked for. The all-0x00 and all-0xFF pair below passes that, and so does the month/day range, so
-	 * three further rules refuse it. Checked one at a time, from the real fixture, so that each rule is the
-	 * reason for its own refusal and not a passenger. */
+	 * was asked for. That passes the month and day range, so three further rules refuse it. Checked one at a
+	 * time, from the real fixture, so that each rule is the reason for its own refusal and not a passenger. */
 	ec_unit_a(&ec);
 	ec_put8(&ec, BC250_HWMON_REG_VERSION_HI, 8);	/* the echo would answer 0x08 here and 0x09 below */
 	ec_put8(&ec, BC250_HWMON_REG_VERSION_LO, 9);
@@ -327,14 +372,23 @@ static void identity(void)
 	CHECK(bc250_hwmon_identify(&io, BC250_HWMON_BASE_DEFAULT, &id) == BC250_HWMON_REFUSED);
 	CHECK(id.reason == BC250_HWMON_REASON_IDENTITY);
 
-	/* A build date that is not a date. */
-	ec_unit_a(&ec);
-	ec_put8(&ec, BC250_HWMON_REG_BUILD_MONTH, 13);
-	CHECK(bc250_hwmon_identify(&io, BC250_HWMON_BASE_DEFAULT, &id) == BC250_HWMON_REFUSED);
-	CHECK(id.reason == BC250_HWMON_REASON_IDENTITY);
-	ec_unit_a(&ec);
-	ec_put8(&ec, BC250_HWMON_REG_BUILD_DAY, 32);
-	CHECK(bc250_hwmon_identify(&io, BC250_HWMON_BASE_DEFAULT, &id) == BC250_HWMON_REFUSED);
+	/* The first and the last build date of each field, and the values next to them. */
+	{
+		static const struct { unsigned char year, month, day; int good; } date[] = {
+			{ 20, 1, 1, 1 }, { 39, 12, 31, 1 }, { 19, 1, 1, 0 }, { 40, 1, 1, 0 },
+			{ 21, 0, 1, 0 }, { 21, 13, 1, 0 }, { 21, 1, 0, 0 }, { 21, 1, 32, 0 }
+		};
+
+		for (i = 0; i < sizeof(date) / sizeof(date[0]); i++) {
+			ec_unit_a(&ec);
+			ec_put8(&ec, BC250_HWMON_REG_BUILD_YEAR, date[i].year);
+			ec_put8(&ec, BC250_HWMON_REG_BUILD_MONTH, date[i].month);
+			ec_put8(&ec, BC250_HWMON_REG_BUILD_DAY, date[i].day);
+			CHECK(bc250_hwmon_identify(&io, BC250_HWMON_BASE_DEFAULT, &id) ==
+			      (date[i].good ? 0 : BC250_HWMON_REFUSED));
+			CHECK((id.reason == BC250_HWMON_REASON_OK) == date[i].good);
+		}
+	}
 
 	/* No present mask at all, and every bit set on every channel: neither is a chip. */
 	ec_unit_a(&ec);
@@ -430,7 +484,7 @@ static void sampling(void)
 
 	/* The other half of a dead window: every byte 0x00. The tachometers look like stopped fans and the duty
 	 * outputs like idle ones, both perfectly legal; the monitor channels read 0x0000, which the conversion
-	 * would hand back as 0.0 C. Refusing the raw word is what keeps a dead window from looking cold. */
+	 * would hand back as 0.0 C. Refusing a converted 0 mC is what keeps a dead window from looking cold. */
 	ec_unit_a(&ec);
 	ec.answer_fixed = 1;
 	ec.fixed = 0x00;
@@ -447,7 +501,7 @@ static void sampling(void)
 	ec_unit_a(&ec);
 	ec_put16(&ec, BC250_HWMON_REG_MON(EC_MOCK_TH14_CHANNEL), BC250_HWMON_MON_EMPTY);
 	CHECK(bc250_hwmon_sample(&io, &id, 0, &second) == 0);
-	CHECK(second.temperature_valid == 5u && second.retries == 1u);
+	CHECK(second.temperature_valid == 5u && second.retries == 1u && second.reads == 14u);	/* the channel is read again */
 
 	/* The 0.5 C step means the raw words 1 to 127 convert to 0 mC as well, and a converted 0 is refused with
 	 * the two "nothing here" words: that is the whole rule, and a quarter of a degree of noise may not print

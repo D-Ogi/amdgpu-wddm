@@ -9,11 +9,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 from artifact_gate import sha, verify
 from msvc_analysis import run
+from prototype_gate import compiler_and_warnings
 
 # Where the temporary trees of these tests go. BC250_TEST_OUT keeps them off drive C: of the
 # development PC; without it tempfile picks the system temporary directory.
@@ -63,6 +65,56 @@ class QualityControls(unittest.TestCase):
             with self.assertRaises(ValueError):verify(receipt,{'driver.dll':path})
             receipt['status']='FAIL'
             with self.assertRaises(ValueError):verify(receipt,{'driver.dll':path})
+
+    def test_prototype_gate_options(self):
+        """Every option that can change a warning goes to the probe, also one that clang-cl hands to clang."""
+        self.assertEqual(compiler_and_warnings(
+            '"C:/a b/clang-cl.exe" /nologo /c /W4 -WX /O2 /DWIDE=1 -Werror=int-conversion /clang:-Wno-int-conversion '
+            '/clang:-O2 /clang:-std=c17 /std:c17 "/IC:/w w/x" /Fo"o/a.obj" C:/k/a.c'),
+            ('C:/a b/clang-cl.exe', ('/W4', '-WX', '-Werror=int-conversion', '/clang:-Wno-int-conversion',
+                                     '/clang:-std=c17', '/std:c17')))
+        for hidden in ('@o/a.rsp', '"@o/a b.rsp"', '--warning-suppression-mappings=a.txt',
+                       '/clang:--warning-suppression-mappings=a.txt'):
+            with self.assertRaisesRegex(SystemExit, 'cannot read the options'):
+                compiler_and_warnings('clang-cl.exe /c /W4 /WX ' + hidden + ' C:/k/a.c')
+
+    def test_prototype_gate(self):
+        """The gate asks the compiler of the build. It refuses a build whose options let one wrong call pass."""
+        cl = find_cl()
+        if not cl:
+            self.skipTest('no cl.exe on PATH and none under the Visual Studio installation vswhere reports')
+        self.check_prototype_gate(cl, ['/W3', '/we4013', '/we4020', '/we4024'], (
+            (['/W3', '/we4024'], 'missing'), (['/W3', '/we4013'], 'not-a-pointer'),
+            (['/W3', '/we4013', '/we4024', '/wd4013'], 'missing'),
+            (['/W3', '/we4013', '/we4024', '/wd4024'], 'not-a-pointer')))
+
+    def test_prototype_gate_with_clang(self):
+        """The same with clang-cl, whose own options stand behind /clang:."""
+        clang = Path(os.environ.get('BC250_ROOT', '')) / 'toolchain/llvm-23.1.4-win64/bin/clang-cl.exe'
+        if not clang.is_file():
+            self.skipTest('BC250_ROOT names no directory with toolchain/llvm-23.1.4-win64/bin/clang-cl.exe')
+        self.check_prototype_gate(str(clang), ['/W3', '/clang:-Wextra'], (
+            (['/W4', '/WX', '/clang:-Wno-int-conversion'], 'not-a-pointer'),
+            (['/W4', '/WX', '-Wno-implicit-function-declaration'], 'missing')))
+
+    def check_prototype_gate(self, compiler, fatal, refused):
+        with tempfile.TemporaryDirectory(dir=OUT) as d:
+            root = Path(d)
+
+            def gate(*flag_sets):
+                db = root / 'compile_commands.json'
+                db.write_text(json.dumps([{'directory': d, 'file': '/kmd/%d.c' % i, 'arguments': [compiler, '/c', *flags]}
+                                          for i, flags in enumerate(flag_sets)]))
+                r = subprocess.run([sys.executable, str(Path(__file__).with_name('prototype_gate.py')),
+                                    '--compile-commands', str(db), '--match', '/kmd/', '--out', str(root / 'out')],
+                                   capture_output=True, text=True)
+                return r.returncode, r.stdout + r.stderr
+
+            code, text = gate(fatal, fatal, ['/W4', '/WX'])
+            self.assertEqual((code, '3 selected C commands; 2 compiler' in text), (0, True), text)
+            for flags, call in refused:
+                code, text = gate(fatal, flags)
+                self.assertEqual((code, 'the call "%s" with the options of /kmd/1.c' % call in text), (1, True), text)
 
     @unittest.skipUnless(shutil.which('cl'), 'MSVC cl.exe is not on PATH: run from a Visual Studio developer '
                          'environment (tools/build/common.ps1 Import-VsDevEnvironment)')

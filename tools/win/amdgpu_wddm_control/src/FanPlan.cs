@@ -287,14 +287,13 @@ namespace AmdgpuWddmControl
             if (!f.Has(FanState.FlagEnabled)) return No(p, "This start does not run the fan control (gate " + f.Gate + ").", "perf.fan.refuse.off");
             if (action == "fan-test") return Test(f, more, p);
             bool stored = f.Has(FanState.FlagStored);
-            var request = new TuneRequest { Kind = action == "fan-auto" ? "fan-board" : "fan-curve" };
             if (action == "fan-auto")
             {
                 if (stored && f.StoredMode == FanState.ModeBoard && f.Mode == FanState.ModeBoard)
                     return No(p, "The board runs the fan already.", "perf.fan.refuse.same");
                 p.Change = "the board's own fan setting runs the fan, now and at every start";
                 p.Preview.Add(Strings.T("plan.line.fan-board"));
-                p.Tune = request;
+                p.Tune = new FanBoard();
                 return null;
             }
             string name = more.FanProfile ?? "standard";
@@ -324,13 +323,11 @@ namespace AmdgpuWddmControl
             if (stored && f.StoredMode == FanState.ModeCurve && f.StoredProfile == profile && f.Mode == FanState.ModeCurve &&
                 f.Profile == profile && sameCurve && !f.Has(FanState.FlagLeased))
                 return No(p, "That fan curve is in use already.", "perf.fan.refuse.same");
-            request.FanProfile = profile;
-            if (profile == FanState.ProfileCustom) { request.FanC = c; request.FanPct = pct; }
             p.Change = "the driver runs the fan by the " + name + " curve (" + FanCurves.CurveText(c, pct) + "), now and at every start";
             p.Preview.Add(Strings.T("plan.line.fan-curve", Strings.T("perf.fan.choice." + name)));
             p.Preview.Add(Strings.T("plan.line.fan-points", FanCurves.Describe(c, pct)));
             p.Notes.Add("From 87 C the driver runs the fan at full speed whatever the curve says.");
-            p.Tune = request;
+            p.Tune = profile == FanState.ProfileCustom ? FanCurve.Custom(c, pct) : FanCurve.Preset(profile);
             return null;
         }
 
@@ -363,15 +360,12 @@ namespace AmdgpuWddmControl
             uint pct = more.FanTestPct ?? 0;
             if (!FanCurves.TestChoices.Contains(pct))
                 return No(p, "The test speed must be one of " + string.Join(", ", FanCurves.TestChoices) + " %.", "perf.fan.refuse.bad-test");
-            if (!FanCurves.TestAllowed(f))
-                return No(p, "The fan is not free for a test now (state " + f.State + ", flags " + f.Flags + ").", "perf.fan.refuse.busy");
-            var then = f.Mode == FanState.ModeCurve
-                ? new TuneRequest { Kind = "fan-curve", FanProfile = f.Profile }
-                : new TuneRequest { Kind = "fan-board" };
-            if (then.Kind == "fan-curve" && f.Profile == FanState.ProfileCustom) { then.FanC = FanCurves.ShownC(f); then.FanPct = FanCurves.ShownPct(f); }
-            p.Tune = new TuneRequest { Kind = "fan-fixed", FixedPct = pct, LeaseMs = FanCurves.TestLeaseMs, TestMs = FanCurves.TestMs, Then = then };
-            p.Change = "the fan runs at " + pct + " % for " + FanCurves.TestMs / 1000 + " s, then " +
-                (then.Kind == "fan-board" ? "the board runs it again" : "the curve in force runs it again") + "; nothing is stored";
+            // A test starts only when the choice in force can come back after it.
+            var then = FanChoice.InForce(f);
+            if (!FanCurves.TestAllowed(f) || then == null)
+                return No(p, "The fan is not free for a test now (state " + f.State + ", flags " + f.Flags + ", profile " + f.Profile + ").", "perf.fan.refuse.busy");
+            p.Tune = new FanTest(pct, FanCurves.TestMs, FanCurves.TestLeaseMs, then);
+            p.Change = "the fan runs at " + pct + " % for " + FanCurves.TestMs / 1000 + " s, then " + then.Runs + "; nothing is stored";
             p.Preview.Add(Strings.T("plan.line.fan-test", pct, FanCurves.TestMs / 1000));
             p.Notes.Add("The lease is " + FanCurves.TestLeaseMs + " ms: if the test stops halfway, the board runs the fan when it ends.");
             return null;
@@ -386,7 +380,7 @@ namespace AmdgpuWddmControl
             if (f == null || !f.Has(FanState.FlagStored)) return null;
             if (f.StoredMode == FanState.ModeCurve && f.StoredProfile == FanState.ProfileStandard) return null;
             if (!f.Has(FanState.FlagEnabled)) return "This start cannot take the stored fan choice back: restart Windows and reset again.";
-            p.TuneSteps.Add(new TuneRequest { Kind = "fan-curve", FanProfile = FanState.ProfileStandard });
+            p.TuneSteps.Add(FanCurve.Preset(FanState.ProfileStandard));
             p.Preview.Add(Strings.T("plan.line.fan-curve", Strings.T("perf.fan.choice.standard")));
             return null;
         }

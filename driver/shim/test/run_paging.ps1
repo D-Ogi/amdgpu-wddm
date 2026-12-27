@@ -4,12 +4,21 @@
 # bc250_sdma_paging.c write exactly what bc250_sdma_emit_copy_linear()/emit_fill() would for a
 # TRANSFER_VIRTUAL/FILL_VIRTUAL operation, and does the room check answer
 # BC250_SDMA_PAGING_INSUFFICIENT - writing nothing - when the buffer is too small. Host-side only:
-# nothing here touches the lab. -KmdRouting extracts actual KMD builders, page
-# walkers and publication with field-level WDK models. -OmitLogicalCommit is a
-# deliberately failing control, never a candidate driver modification.
+# nothing here touches the lab.
+#
+# Three host modes, one buffer-owned packet writer each:
+#   (default)         the packet writer alone, driver\shim\test\paging_packets.c.
+#   -KmdRouting       the paging route of the miniport: the builders, page walkers, capture and
+#                     publication of driver\kmd, extracted from the tree by
+#                     driver\kmd\test\generate_paging_route_test.py, with field-level WDK models.
+#   -VirtualPteRoute  the native page-table copy route, extracted by
+#                     driver\kmd\test\generate_virtual_pte_route_test.py.
+# The eight mutation switches of -KmdRouting (-OmitLogicalCommit and the others) are negative
+# controls: each breaks one rule in the extracted text so that a check must fail. They are never
+# candidate driver modifications, and they never change the tree.
 #
 #   pwsh driver\shim\test\run_paging.ps1
-#   pwsh driver\shim\test\run_paging.ps1 -Out $env:BC250_ROOT\scratch\build\paging -Verbose250
+#   pwsh driver\shim\test\run_paging.ps1 -Out $env:BC250_ROOT\scratch\build\paging -KmdRouting
 #
 # Everything is written under -Out (default <BC250_ROOT>\scratch\build\paging), never into the
 # repository and never onto drive C:. BC250_ROOT is the workspace root: the environment variable,
@@ -75,7 +84,7 @@ $testSources = @((Join-Path $shim 'test\paging_packets.c'))
 if ($VirtualPteRoute) {
     if ($VirtualPtes -or $KmdRouting) { throw 'Select one host mode' }
     $generated=Join-Path $Out 'virtual-pte-route.c'
-    & python (Join-Path $repo 'experiments/E33-m12-applications/generate_virtual_pte_route.py') $repo $generated
+    & python (Join-Path $repo 'driver/kmd/test/generate_virtual_pte_route_test.py') $repo $generated
     if ($LASTEXITCODE -ne 0) { throw 'Native PTE extraction failed' }
     $packetSources += Join-Path $shim 'bc250_sdma_virtual_ptes.c'
     $plainSources += Join-Path $repo 'driver/kmd/paging_private.c'
@@ -106,7 +115,7 @@ if ($KmdRouting) {
     if ($ForceGraphReplan) { $generatorArgs+='--force-graph-replan' }
     if ($ForceForwardAlias) { $generatorArgs+='--force-forward-alias' }
     if ($SingleCaptureReservation) { $generatorArgs+='--single-capture-reservation' }
-    & python (Join-Path $repo 'experiments\E27-m9-inference\generate-paging-route-test.py') @generatorArgs
+    & python (Join-Path $repo 'driver\kmd\test\generate_paging_route_test.py') @generatorArgs
     if ($LASTEXITCODE -ne 0) { throw 'route extraction failed' }
     $testSources = @($generated, (Join-Path $repo 'driver\kmd\paging_mc.c'), (Join-Path $repo 'driver\kmd\paging_window.c'), (Join-Path $repo 'driver\kmd\paging_stream.c'))
     $packetSources += @((Join-Path $shim 'bc250_gart.c'), (Join-Path $shim 'bc250_pte.c'))
@@ -131,7 +140,8 @@ Invoke-Tool (Join-Path $bin 'link.exe') (@('/nologo', '/DEBUG', '/MACHINE:X64', 
 Write-Host 'run'
 $argv = @()
 if ($Verbose250) { $argv += '-v' }
-& "$Out\paging_packets.exe" @argv
+. "$here\..\..\kmd\test\host_native.ps1"
+Invoke-NativeStep "$Out\paging_packets.exe" $argv
 $code = $LASTEXITCODE
 Write-Host ''
 Write-Host "paging_packets.exe exit code $code"

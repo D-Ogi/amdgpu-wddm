@@ -206,7 +206,8 @@ static partial class UnitTests
         BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 0, 0, 0, 0x5678)));
         Check(OcUnlock.NotAsShown(air(), plain) != null, "another card: the helper stops");
         Equal(plain, OcUnlock.Shown(made), "a plan keeps the card that it was made for");
-        Equal(null, OcUnlock.Shown(new ActionPlan { Action = "undo" }), "another action has no such text");
+        Equal("00005678", OcUnlock.Shown(new ActionPlan { Action = "undo", Board = 0x5678 }), "another action of the card: the card alone");
+        Equal(null, OcUnlock.Shown(new ActionPlan { Action = "tdr-delay" }), "an action that needs no control of the card has no such text");
         foreach (var good in new[] { "00001234", shown, back, "00001234,cpu-trial=3900/24" }) Check(OcUnlock.IsShown(good), "a text of the window: " + good);
         foreach (var bad in new[] { "", "1234", "00001234,", "00001234,DpmMaxMHz", "00001234,cpu-trial=3900", "00001234,cpu-trial-", "00001234,DpmMaxMHz=1 2", "0000123g", null }) Check(!OcUnlock.IsShown(bad), "not a text of the window: " + bad);
         BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 0, 0, 0, 0x1234)));

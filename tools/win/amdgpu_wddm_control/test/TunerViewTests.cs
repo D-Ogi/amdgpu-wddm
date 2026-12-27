@@ -128,70 +128,92 @@ sealed class FakeTunerDriver
         return true;
     }
 
+    // It takes what the helper sends: the two structures, with the generation of the last reading.
     public bool Send(TuneRequest t)
     {
+        var curve = t as CurveCommand;
+        return curve != null ? Take(curve.Request(Generation)) : Take(((CpuCommand)t).Request(Generation));
+    }
+
+    bool Take(Kmd.CurveRequest r)
+    {
         int level;
-        switch (t.Kind)
+        if (r.ExpectedGeneration != Generation) return false;
+        switch (r.Op)
         {
-            case "curve-trial":
-                if (!Governing || Tuner.Check(t.Mv, Tuner.Floors(), out level) != CurveError.Ok) return false;
-                _candidate = (uint[])t.Mv.Clone(); _active = (uint[])t.Mv.Clone();
-                _curveTrial = true; _curveApplied = false; _curveWindow = t.WindowMs; _curveLeft = t.WindowMs;
+            case Kmd.CurveOpSet:
+                if (!Governing || Tuner.Check(r.Mv, Tuner.Floors(), out level) != CurveError.Ok) return false;
+                _candidate = (uint[])r.Mv.Clone(); _active = (uint[])r.Mv.Clone();
+                _curveTrial = true; _curveApplied = false; _curveWindow = r.WindowMs; _curveLeft = r.WindowMs;
                 _serial++; _sets++;
                 return true;
-            case "curve-keep":
+            case Kmd.CurveOpKeep:
                 if (!_curveTrial || !_curveApplied) return false;
                 _stored = (uint[])_candidate.Clone(); _curveTrial = false; _keeps++;
                 return true;
-            case "curve-stop":
+            case Kmd.CurveOpCancel:
                 if (!_curveTrial) return false;
                 CurveRevert(); _cancels++;
                 return true;
-            case "curve-reset":
+            case Kmd.CurveOpReset:
                 if (_curveTrial) _cancels++;
                 _curveTrial = false; _stored = null; _active = Tuner.Table(); _serial++;
                 return true;
-            case "cpu-readback":
+            default:
+                return false;
+        }
+    }
+
+    bool Take(Kmd.CpuRequest r)
+    {
+        uint? max = null, uv = null, temp = null;
+        if (r.ExpectedGeneration != Generation) return false;
+        if ((r.Given & CpuState.GivenMax) != 0) max = r.MaxMHz;
+        if ((r.Given & CpuState.GivenUv) != 0) uv = r.UvSteps;
+        if ((r.Given & CpuState.GivenTemp) != 0) temp = r.TempC;
+        switch (r.Op)
+        {
+            case Kmd.CpuOpReadback:
                 if (!_tuneOn || Busy) return false;
                 _proven = true; _reads++;
                 if (_bMax == 0) { _bMax = 3600; _bUv = 0; _bTemp = 95; }
                 return true;
-            case "cpu-trial":
+            case Kmd.CpuOpSet:
                 if (!_tuneOn || !_proven || Busy) return false;
                 // Mirror driver/kmd/cpu.c:1839 (raw bc250_cpu_settings_check_ex) and bc250_cpu_plan_ex (merged check).
-                if (t.MaxMHz != null && t.MaxMHz.Value > OcUnlock.CpuMaxMHz(OcUnlock.None))
+                if (max != null && max.Value > OcUnlock.CpuMaxMHz(OcUnlock.None))
                 {
-                    uint need = OcUnlock.CpuMinUvSteps(t.MaxMHz.Value);
-                    if (t.UvSteps == null || t.UvSteps.Value < need) return false;
+                    uint need = OcUnlock.CpuMinUvSteps(max.Value);
+                    if (uv == null || uv.Value < need) return false;
                 }
                 {
-                    uint mergedMax = t.MaxMHz ?? _aMax;
-                    uint mergedUv = t.UvSteps ?? _aUv;
+                    uint mergedMax = max ?? _aMax;
+                    uint mergedUv = uv ?? _aUv;
                     if (mergedMax > OcUnlock.CpuMaxMHz(OcUnlock.None) && mergedUv < OcUnlock.CpuMinUvSteps(mergedMax))
                         return false;
                 }
                 if (!_cpuTrial) { _tbMax = _aMax; _tbUv = _aUv; _tbTemp = _aTemp; }
-                if (t.MaxMHz != null) _aMax = t.MaxMHz.Value;
-                if (t.UvSteps != null) _aUv = t.UvSteps.Value;
-                if (t.TempC != null) _aTemp = t.TempC.Value;
-                _cpuTrial = true; _cpuWindow = t.WindowMs; _cpuLeft = t.WindowMs; _cpuSerial++; _writes++;
+                if (max != null) _aMax = max.Value;
+                if (uv != null) _aUv = uv.Value;
+                if (temp != null) _aTemp = temp.Value;
+                _cpuTrial = true; _cpuWindow = r.TrialMs; _cpuLeft = r.TrialMs; _cpuSerial++; _writes++;
                 return true;
-            case "cpu-keep":
+            case Kmd.CpuOpKeep:
                 if (!_cpuTrial) return false;
                 _sMax = _aMax; _sUv = _aUv; _sTemp = _aTemp; _cpuStored = true; _cpuTrial = false; _cpuSerial++;
                 return true;
-            case "cpu-stop":
+            case Kmd.CpuOpCancel:
                 if (!_cpuTrial) return false;
                 CpuRevert();
                 return true;
-            case "cpu-reset":
+            case Kmd.CpuOpReset:
                 if (!_proven) return false;
                 // The recorded clock and undervolt come back, and the temperature cap goes to its default.
                 _aMax = _aUv = 0; _aTemp = CpuTuning.DefaultTempC; _sMax = _sUv = _sTemp = 0; _cpuStored = false; _cpuTrial = false; _cpuSerial++;
                 return true;
-            case "core-mask":
+            case Kmd.CpuOpCores:
                 if (!_proven) return false;
-                CoreMaskStored = t.CoreMask;
+                CoreMaskStored = r.CoreMask;
                 return true;
             default:
                 return false;
@@ -325,7 +347,7 @@ static partial class UnitTests
         CurveAgree(d, v, "curve edited");
 
         var plan = TunePlan("tune-trial", d.Read(), TunerView.CurveRequest(v));
-        Check(!plan.Refused && plan.Tune != null && plan.Tune.WindowMs == TunerPlan.DefaultWindowMs, "curve: the trial plan stands with the app's window");
+        Check(!plan.Refused && ((CurveTrial)plan.Tune).WindowMs == TunerPlan.DefaultWindowMs, "curve: the trial plan stands with the app's window");
         Check(plan.Preview.Any(l => l.Contains("120 s")), "curve: the dialog says when it goes back by itself");
         Check(d.Run(plan), "curve: the fake driver takes the trial");
         v = CurveOf(d, w);
@@ -521,7 +543,7 @@ static partial class UnitTests
         Check(v.ApplyEnabled, "cpu trial: an edit after the readback can be tested");
         CpuAgree(d, v, 3000u, 4u, null, "cpu trial: edited");
         var plan = TunePlan("cpu-trial", d.Read(), TunerView.CpuRequest(3000u, 4u, null));
-        Check(!plan.Refused && plan.Tune.MaxMHz == 3000 && plan.Tune.UvSteps == 4 && plan.Tune.TempC == null, "cpu trial: only the stepped values travel");
+        Check(!plan.Refused && Asks(plan.Tune, 3000, 4, null), "cpu trial: only the stepped values travel");
         Check(plan.Preview.Count >= 3, "cpu trial: the plan lists the values and the way back");
         Check(d.Run(plan), "cpu trial: runs");
         v = CpuOf(d, w);
@@ -565,7 +587,7 @@ static partial class UnitTests
 
         // The core count: a restart setting with its own refusal when it is chosen already.
         var cores = TunePlan("core-mask", d.Read(), new Recovery.PlanArgs { Cores = CpuTuning.FullCores });
-        Check(!cores.Refused && cores.OfferRestart && cores.Tune.CoreMask == CpuTuning.MaskFull, "cores: eight cores is a restart setting");
+        Check(!cores.Refused && cores.OfferRestart && ((CoreMaskChoice)cores.Tune).Mask == CpuTuning.MaskFull, "cores: eight cores is a restart setting");
         Check(d.Run(cores), "cores: runs");
         Check(TunePlan("core-mask", d.Read(), new Recovery.PlanArgs { Cores = CpuTuning.FullCores }).Refused, "cores: chosen already");
     }
@@ -687,7 +709,7 @@ static partial class UnitTests
         Check(v.Edited && v.ApplyEnabled && v.Temp == 95u, "limit: an edit can be tested");
         LimitAgree(d, v, 95u, "limit: edited");
         var plan = TunePlan("cpu-trial", d.Read(), TunerView.CpuRequest(null, null, 95u));
-        Check(!plan.Refused && plan.Tune.TempC == 95u && plan.Tune.MaxMHz == null && plan.Tune.UvSteps == null, "limit: only the temperature travels");
+        Check(!plan.Refused && Asks(plan.Tune, null, null, 95), "limit: only the temperature travels");
         Check(d.Run(plan), "limit: the trial runs");
         v = LimitOf(d, w);
         Check(v.OnTrial && v.StatusWarn && v.KeepEnabled && v.StopEnabled && v.Limit == "95 °C", "limit: on trial, countdown, Keep and Stop: " + v.Limit);
@@ -844,7 +866,7 @@ static partial class UnitTests
             Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc: 3850 MHz with 24 steps can be tested");
             CpuAgree(d, v, 3850u, 24u, null, "cpu oc: 3850 with 24 steps");
             var plan = TunePlan("cpu-trial", d.Read(), TunerView.CpuRequest(3850u, 24u, null));
-            Check(!plan.Refused && plan.Tune.MaxMHz == 3850u && plan.Tune.UvSteps == 24u, "cpu oc: 3850 MHz + 24 steps plan stands");
+            Check(!plan.Refused && Asks(plan.Tune, 3850, 24, null), "cpu oc: 3850 MHz + 24 steps plan stands");
             Check(d.Run(plan), "cpu oc: 3850 MHz + 24 steps trial runs");
 
             // Stepping ONLY the clock (+50 MHz to 3900 or -50 MHz to 3800) while 24 UV steps are already applied:
@@ -855,7 +877,7 @@ static partial class UnitTests
                 Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc: clock-only step to " + nextMHz + " MHz with 24 applied UV stands");
                 CpuAgree(d, v, nextMHz, null, null, "cpu oc: clock-only step " + nextMHz);
                 plan = TunePlan("cpu-trial", d.Read(), TunerView.CpuRequest(nextMHz, null, null));
-                Check(!plan.Refused && plan.Tune.MaxMHz == nextMHz && plan.Tune.UvSteps == 24u, "cpu oc: clock-only plan forwards applied UV for KMD raw check");
+                Check(!plan.Refused && Asks(plan.Tune, nextMHz, 24, null), "cpu oc: clock-only plan forwards applied UV for KMD raw check");
                 Check(!plan.Preview.Any(line => line.Contains("24")), "cpu oc: clock-only dialog preview does not claim UV changed");
                 Check(d.Run(plan), "cpu oc: clock-only trial to " + nextMHz + " MHz passes raw+merged KMD check");
             }
@@ -929,7 +951,7 @@ static partial class UnitTests
         Check(d.Run(TunePlan("tune-keep", d.Read())), "curve keep default: keep deep curve");
         var afterDeepKeep = d.Read().Curve;
         Check(afterDeepKeep.Has(CurveState.FlagStored) && !afterDeepKeep.Has(CurveState.FlagDefault), "curve keep default: custom curve sets FlagStored");
-        Equal(null, TunerPlan.VerifyCurveResult("curve-keep", null, beforeDeepKeep, afterDeepKeep), "curve keep default: verify custom curve keep");
+        Equal(null, new CurveKeep().Wrong(beforeDeepKeep, afterDeepKeep), "curve keep default: verify custom curve keep");
 
         // Now trial the default curve over the stored deep curve and keep it.
         var def = Tuner.Table();
@@ -943,8 +965,8 @@ static partial class UnitTests
         var afterDefKeep = d.Read().Curve;
         Check(!afterDefKeep.Has(CurveState.FlagOnTrial) && !afterDefKeep.Has(CurveState.FlagStored) && afterDefKeep.Has(CurveState.FlagDefault),
             "curve keep default: KMD clears FlagStored and keeps FlagDefault");
-        Equal(null, TunerPlan.VerifyCurveResult("curve-keep", null, beforeDefKeep, afterDefKeep),
-            "curve keep default: VerifyCurveResult accepts default curve keep when Keeps incremented");
+        Equal(null, new CurveKeep().Wrong(beforeDefKeep, afterDefKeep),
+            "curve keep default: a kept default curve is accepted when Keeps incremented");
         var keptView = CurveOf(d, w);
         Equal(Strings.T("tuner.end.kept"), keptView.Outcome, "curve keep default: TrialWatch reports Kept when default curve is kept");
         Check(keptView.OutcomeGood, "curve keep default: Kept outcome is positive");
@@ -955,21 +977,21 @@ static partial class UnitTests
             Flags = CurveState.FlagValid | CurveState.FlagGoverning | CurveState.FlagDefault,
             Keeps = beforeDefKeep.Keeps,
         };
-        Check(TunerPlan.VerifyCurveResult("curve-keep", null, beforeDefKeep, notIncremented) != null,
+        Check(new CurveKeep().Wrong(beforeDefKeep, notIncremented) != null,
             "curve keep default: refuses when Keeps did not increment");
         var stillOnTrial = new CurveState
         {
             Flags = CurveState.FlagValid | CurveState.FlagGoverning | CurveState.FlagDefault | CurveState.FlagOnTrial,
             Keeps = beforeDefKeep.Keeps + 1,
         };
-        Check(TunerPlan.VerifyCurveResult("curve-keep", null, beforeDefKeep, stillOnTrial) != null,
+        Check(new CurveKeep().Wrong(beforeDefKeep, stillOnTrial) != null,
             "curve keep default: refuses when FlagOnTrial is still set");
         var neitherFlag = new CurveState
         {
             Flags = CurveState.FlagValid | CurveState.FlagGoverning,
             Keeps = beforeDefKeep.Keeps + 1,
         };
-        Check(TunerPlan.VerifyCurveResult("curve-keep", null, beforeDefKeep, neitherFlag) != null,
+        Check(new CurveKeep().Wrong(beforeDefKeep, neitherFlag) != null,
             "curve keep default: refuses when neither FlagStored nor FlagDefault is set");
     }
 }

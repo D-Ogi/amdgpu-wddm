@@ -930,7 +930,7 @@ namespace AmdgpuWddmControl
             if ((o.More.Tdr != null) != (o.Action == "tdr-delay")) return null;
             // The cooling type belongs to the overclock unlock, and to a processor speed whose profile is not stored yet.
             if ((o.More.OcTier != null) != (o.Action == OcUnlock.Action) && !speed) return null;
-            if (o.Shown != null && o.Action != OcUnlock.Action && !speed) return null;
+            if (o.Shown != null && BoardCapabilities.ActionPermission(o.Action) == 0) return null;
             // The recording time belongs to game-log-on only; game-log-off takes none.
             if ((o.More.Minutes != null) != (o.Action == "game-log-on")) return null;
             if (o.SnapshotFile != null && !o.DryRun) return null;     // a recorded snapshot never drives real writes
@@ -1380,8 +1380,14 @@ namespace AmdgpuWddmControl
         // the stored values back.
         static int RunTune(ActionPlan plan)
         {
-            if (plan.Tune.Kind.StartsWith("fan-", StringComparison.Ordinal)) return RunFan(plan);
-            return plan.Tune.Kind.StartsWith("curve-", StringComparison.Ordinal) ? RunCurve(plan) : RunCpu(plan);
+            switch (plan.Tune)
+            {
+                case CurveCommand curve: return RunCurve(plan, curve);
+                case CpuCommand cpu: return RunCpu(plan, cpu);
+                case FanChoice fan: return RunFan(plan, fan);
+                case FanTest test: return RunFanTest(plan, test);
+                default: throw new InvalidOperationException("no sender for " + plan.Tune.Kind);
+            }
         }
 
         // The tuning steps of an action that is not itself a tuning action (reset-defaults, WU-042). Each step is
@@ -1394,9 +1400,7 @@ namespace AmdgpuWddmControl
                 var step = new ActionPlan
                 {
                     Action = plan.Action, Tune = t, Effect = plan.Effect,
-                    Change = "the " + (t.Kind == "curve-reset" ? "voltage curve" : t.Kind == "core-mask" ? "core mask"
-                        : t.Kind.StartsWith("fan-", StringComparison.Ordinal) ? "fan choice"
-                        : "processor settings") + " step of " + plan.Action + " (" + t.Kind + ")",
+                    Change = "the " + t.Part + " step of " + plan.Action + " (" + t.Kind + ")",
                 };
                 if (RunTune(step) != Done) return false;
             }
@@ -1422,89 +1426,42 @@ namespace AmdgpuWddmControl
                 ", reads " + u.Reads + " writes " + u.Writes + " refusals " + u.Refusals + " reverts " + u.Reverts;
         }
 
-        static int RunCurve(ActionPlan plan)
+        static int RunCurve(ActionPlan plan, CurveCommand t)
         {
-            var t = plan.Tune;
             var before = Kmd.Curve();
             if (before.Value == null) { Log("result: failed: no voltage-curve reading: " + before.Error); return Failed; }
             Log("curve before: " + CurveLine(before.Value));
-            KmdResult<CurveState> sent;
-            switch (t.Kind)
-            {
-                case "curve-trial":
-                    Log("curve trial: " + TunerPlan.CurveText(t.Mv) + ", window " + t.WindowMs + " ms, generation " + before.Value.Generation);
-                    sent = Kmd.CurveTrial(before.Value.Generation, t.Mv, t.WindowMs);
-                    break;
-                case "curve-keep": sent = Kmd.CurveOp(Kmd.CurveOpKeep, before.Value.Generation); break;
-                case "curve-stop": sent = Kmd.CurveOp(Kmd.CurveOpCancel, before.Value.Generation); break;
-                default: sent = Kmd.CurveOp(Kmd.CurveOpReset, before.Value.Generation); break;
-            }
+            var r = t.Request(before.Value.Generation);
+            if (r.Mv != null) Log("curve trial: " + TunerPlan.CurveText(r.Mv) + ", window " + r.WindowMs + " ms, generation " + r.ExpectedGeneration);
+            var sent = Kmd.CurveRequestOp(r);
             if (sent.Value == null) { Log("result: failed: the driver did not take the voltage change: " + sent.Error); return Failed; }
             Log("curve after: " + CurveLine(sent.Value));
             var c = sent.Value;
-            string wrong = TunerPlan.VerifyCurveResult(t.Kind, t, before.Value, c);
+            string wrong = t.Wrong(before.Value, c);
             if (wrong != null) { Log("result: failed: " + wrong + " (last reason " + c.Error + ")"); return Failed; }
             Log("result: done: " + plan.Change + " Takes effect " + plan.Effect + ".");
             return Done;
         }
 
-        static int RunCpu(ActionPlan plan)
+        static int RunCpu(ActionPlan plan, CpuCommand t)
         {
-            var t = plan.Tune;
             var before = Kmd.Cpu();
             if (before.Value == null) { Log("result: failed: no processor reading: " + before.Error); return Failed; }
             Log("processor before: " + CpuLine(before.Value));
-            var r = new Kmd.CpuRequest { ExpectedGeneration = before.Value.Generation };
-            switch (t.Kind)
-            {
-                case "cpu-readback": r.Op = Kmd.CpuOpReadback; break;
-                case "cpu-trial":
-                    r.Op = Kmd.CpuOpSet;
-                    r.TrialMs = t.WindowMs;
-                    if (t.MaxMHz != null) { r.Given |= CpuState.GivenMax; r.MaxMHz = t.MaxMHz.Value; }
-                    if (t.UvSteps != null) { r.Given |= CpuState.GivenUv; r.UvSteps = t.UvSteps.Value; }
-                    if (t.TempC != null) { r.Given |= CpuState.GivenTemp; r.TempC = t.TempC.Value; }
-                    Log("processor trial: given " + r.Given + ", " + r.MaxMHz + " MHz, " + r.UvSteps + " steps, " + r.TempC +
-                        " C, window " + r.TrialMs + " ms, generation " + r.ExpectedGeneration);
-                    break;
-                case "cpu-keep": r.Op = Kmd.CpuOpKeep; break;
-                case "cpu-stop": r.Op = Kmd.CpuOpCancel; break;
-                case "core-mask": r.Op = Kmd.CpuOpCores; r.CoreMask = t.CoreMask; break;
-                default: r.Op = Kmd.CpuOpReset; break;
-            }
+            var r = t.Request(before.Value.Generation);
+            if (r.Given != 0) Log("processor trial: given " + r.Given + ", " + r.MaxMHz + " MHz, " + r.UvSteps + " steps, " + r.TempC +
+                " C, window " + r.TrialMs + " ms, generation " + r.ExpectedGeneration);
             var sent = Kmd.CpuRequestOp(r);
             if (sent.Value == null) { Log("result: failed: the driver did not take the processor request: " + sent.Error); return Failed; }
             Log("processor after: " + CpuLine(sent.Value));
             var u = sent.Value;
-            string wrong = null;
-            switch (t.Kind)
+            // The processor answers a readback on its own queue, and the proof can come after the reply.
+            if (t is CpuReadback && !u.Has(CpuState.FlagQueue3Proven))
             {
-                case "cpu-readback":
-                    // The readback is what admits every later write: without an answer from the processor's own queue
-                    // nothing else on this card may run (docs/design/tuner.md).
-                    if (!u.Has(CpuState.FlagQueue3Proven))
-                    {
-                        u = CpuTuning.AwaitProof(u, () => Kmd.Cpu().Value, Thread.Sleep);
-                        Log("processor after the wait: " + CpuLine(u));
-                    }
-                    if (!u.Has(CpuState.FlagQueue3Proven)) wrong = "the processor did not answer its getters";
-                    break;
-                case "cpu-trial":
-                    if (!u.Has(CpuState.FlagOnTrial)) wrong = "no trial is running after the request";
-                    break;
-                case "cpu-keep":
-                    if (u.Has(CpuState.FlagOnTrial) || !u.Has(CpuState.FlagStored)) wrong = "the processor settings were not stored";
-                    break;
-                case "cpu-stop":
-                    if (u.Has(CpuState.FlagOnTrial)) wrong = "the trial is still running";
-                    break;
-                case "core-mask":
-                    if (u.CoreMaskStored != t.CoreMask) wrong = "the core count was not written";
-                    break;
-                default:
-                    if (u.Has(CpuState.FlagStored) || u.Has(CpuState.FlagOnTrial)) wrong = "stored processor settings are still there";
-                    break;
+                u = CpuTuning.AwaitProof(u, () => Kmd.Cpu().Value, Thread.Sleep);
+                Log("processor after the wait: " + CpuLine(u));
             }
+            string wrong = t.Wrong(u);
             if (wrong != null) { Log("result: failed: " + wrong + " (reason " + u.Error + ")"); return Failed; }
             Log(plan.OfferRestart ? "result: written, pending until the next restart of Windows: " + plan.Change
                 : "result: done: " + plan.Change + " Takes effect " + plan.Effect + ".");
@@ -1513,37 +1470,18 @@ namespace AmdgpuWddmControl
 
         // The fan card (docs/archive/design/fan.md Part B). The request is stored by the driver (Store 1) and applied at its next
         // step, at most a second later; the reply already carries the choice in force and the stored one.
-        static int RunFan(ActionPlan plan)
+        static int RunFan(ActionPlan plan, FanChoice t)
         {
-            var t = plan.Tune;
             var before = Kmd.Fan();
             if (before.Value == null) { Log("result: failed: no fan reading: " + before.Error); return Failed; }
             Log("fan before: " + FanCurves.ReportLine(before.Value));
-            if (t.Kind == "fan-fixed") return RunFanTest(plan, before.Value);
-            var r = Kmd.NewFanRequest(t.Kind == "fan-board" ? Kmd.FanOpBoard : Kmd.FanOpCurve);
-            r.ExpectedGeneration = before.Value.Generation;
-            r.Store = 1;
-            if (t.Kind == "fan-curve")
-            {
-                r.Profile = t.FanProfile;
-                if (t.FanC != null)
-                {
-                    r.Points = (uint)t.FanC.Length;
-                    for (int i = 0; i < t.FanC.Length; i++) { r.CurveC[i] = t.FanC[i]; r.CurvePct[i] = t.FanPct[i]; }
-                }
-            }
+            var r = t.Request(before.Value.Generation, store: true);
             Log("fan request: " + t.Kind + ", profile " + r.Profile + ", points " + r.Points + ", generation " + r.ExpectedGeneration);
             var sent = Kmd.FanRequestOp(r);
             if (sent.Value == null) { Log("result: failed: the driver did not take the fan choice: " + sent.Error); return Failed; }
             var f = sent.Value;
             Log("fan after: " + FanCurves.ReportLine(f));
-            string wrong = null;
-            if (!f.Has(FanState.FlagStored)) wrong = "the choice was not stored";
-            else if (t.Kind == "fan-board" && (f.StoredMode != FanState.ModeBoard || f.Mode != FanState.ModeBoard)) wrong = "the board does not have the fan";
-            else if (t.Kind == "fan-curve" && (f.StoredMode != FanState.ModeCurve || f.Mode != FanState.ModeCurve || f.Profile != t.FanProfile))
-                wrong = "another fan choice is in force";
-            else if (t.FanC != null && FanCurves.ShownText(f) != FanCurves.CurveText(t.FanC, t.FanPct))
-                wrong = "the driver runs another curve: " + FanCurves.ShownText(f);
+            string wrong = t.Wrong(f);
             if (wrong != null) { Log("result: failed: " + wrong + " (error " + f.Error + ")"); return Failed; }
             Log("result: done: " + plan.Change + " Takes effect " + plan.Effect + ".");
             return Done;
@@ -1552,14 +1490,12 @@ namespace AmdgpuWddmControl
         // The card's short test: FIXED under a lease (as `bc250kmd_cli fan set` sends it), one reading a second while it
         // holds, then the choice that was in force again, durable and not stored (it is stored already). The lease
         // outlives the test, so a helper that dies here leaves the fan with the board, which is rule 9 of fan.md.
-        static int RunFanTest(ActionPlan plan, FanState before)
+        static int RunFanTest(ActionPlan plan, FanTest t)
         {
-            var t = plan.Tune;
-            var r = Kmd.NewFanRequest(Kmd.FanOpFixed);
-            r.ExpectedGeneration = before.Generation;
-            r.FixedPct = t.FixedPct;
-            r.LeaseMs = t.LeaseMs;
-            r.Store = 0;
+            var before = Kmd.Fan();
+            if (before.Value == null) { Log("result: failed: no fan reading: " + before.Error); return Failed; }
+            Log("fan before: " + FanCurves.ReportLine(before.Value));
+            var r = t.Request(before.Value.Generation);
             Log("fan request: fixed " + r.FixedPct + " %, lease " + r.LeaseMs + " ms, generation " + r.ExpectedGeneration);
             var sent = Kmd.FanRequestOp(r);
             if (sent.Value == null) { Log("result: failed: the driver did not take the test speed: " + sent.Error); return Failed; }
@@ -1576,19 +1512,7 @@ namespace AmdgpuWddmControl
                 maxRpm = Math.Max(maxRpm, f.Rpm); minRpm = Math.Min(minRpm, f.Rpm);
                 Log("fan test: " + (waited + 1000) + " ms, state " + f.State + ", target " + f.TargetPct + " % applied " + f.AppliedPct + " %, " + f.Rpm + " rpm");
             }
-            var back = Kmd.NewFanRequest(t.Then.Kind == "fan-board" ? Kmd.FanOpBoard : Kmd.FanOpCurve);
-            back.ExpectedGeneration = before.Generation;
-            back.Store = 0;
-            back.LeaseMs = 0;
-            if (t.Then.Kind == "fan-curve")
-            {
-                back.Profile = t.Then.FanProfile;
-                if (t.Then.FanC != null)
-                {
-                    back.Points = (uint)t.Then.FanC.Length;
-                    for (int i = 0; i < t.Then.FanC.Length; i++) { back.CurveC[i] = t.Then.FanC[i]; back.CurvePct[i] = t.Then.FanPct[i]; }
-                }
-            }
+            var back = t.Then.Request(before.Value.Generation, store: false);
             Log("fan request: back to " + t.Then.Kind + ", profile " + back.Profile + ", points " + back.Points);
             var after = Kmd.FanRequestOp(back);
             if (after.Value == null) { Log("result: failed: the driver did not take the choice back: " + after.Error + "; the lease gives the fan to the board within " + t.LeaseMs / 1000 + " s"); return Failed; }
@@ -1601,11 +1525,7 @@ namespace AmdgpuWddmControl
                 if (again.Value != null) g = again.Value;
             }
             Log("fan after: " + FanCurves.ReportLine(g));
-            string wrong = null;
-            if (!held) wrong = "the test speed never ran";
-            else if (t.Then.Kind == "fan-board" && g.Mode != FanState.ModeBoard) wrong = "the board does not have the fan again";
-            else if (t.Then.Kind == "fan-curve" && (g.Mode != FanState.ModeCurve || g.Profile != t.Then.FanProfile || g.Has(FanState.FlagLeased)))
-                wrong = "the curve is not in force again";
+            string wrong = t.Wrong(held, g);
             if (wrong != null) { Log("result: failed: " + wrong + " (error " + g.Error + ")"); return Failed; }
             Log("fan test rpm: " + (minRpm == uint.MaxValue ? "no reading" : minRpm + " to " + maxRpm));
             Log("result: done: " + plan.Change + ".");
