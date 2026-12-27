@@ -1073,6 +1073,17 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='edid-random-vic-bound';s='driver\kmd\test\run_edid_random.ps1';a=@('-Root',$Workspace,'-Mutation','vic-bound');Fails=$true}
   @{n='edid-random-old-answer';s='driver\kmd\test\run_edid_random.ps1';a=@('-Root',$Workspace,'-Mutation','old-answer');Fails=$true}
   @{n='edid-random-no-freesync';s='driver\kmd\test\run_edid_random.ps1';a=@('-Root',$Workspace,'-Mutation','no-freesync');Fails=$true}
+  @{n='private-data-random';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace)}
+  @{n='private-data-random-submit-length';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','submit-length');Fails=$true}
+  @{n='private-data-random-scanout-rows';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','scanout-rows');Fails=$true}
+  @{n='private-data-random-old-answer';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','old-answer');Fails=$true}
+  @{n='private-data-random-cross-shared';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','cross-shared');Fails=$true}
+  @{n='private-data-random-surface-size';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','surface-size');Fails=$true}
+  @{n='private-data-random-type-8';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','type-8');Fails=$true}
+  @{n='private-data-random-nv12-odd';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','nv12-odd');Fails=$true}
+  @{n='private-data-random-pixel-bytes';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','pixel-bytes');Fails=$true}
+  @{n='private-data-random-wrong-reason';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','wrong-reason');Fails=$true}
+  @{n='private-data-random-on-demand';s='driver\kmd\test\run_private_data_random.ps1';a=@('-Root',$Workspace,'-Mutation','on-demand');Fails=$true}
   @{n='flip-state';s='driver\kmd\test\run_flip_state.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   # Its deadline is 600 s in gate-inputs.json: 22 s to 92.3 s on 2026-10-28, half of the old 180 s under load.
   @{n='flip-state-controls';s='driver\kmd\test\run_flip_state.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-Mutation','all')}
