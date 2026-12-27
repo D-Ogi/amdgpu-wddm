@@ -27,9 +27,9 @@ try {
     $gfxText = Get-Content -Raw -Path $gfxPath
     $checks = @(
         @{ Name = 'GfxSubmitEmitFrame reader order';
-           Pattern = '(?s)static long GfxSubmitEmitFrame\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->GfxFlushState' },
+           Pattern = '(?s)static FORCEINLINE long GfxSubmitEmitFrame\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->GfxFlushState' },
         @{ Name = 'GfxComputeEmit reader order';
-           Pattern = '(?s)static long GfxComputeEmit\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->ComputeFlushState' },
+           Pattern = '(?s)static FORCEINLINE long GfxComputeEmit\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->ComputeFlushState' },
         @{ Name = 'GfxSubmitPagingAccess pre-doorbell bump';
            Pattern = '(?s)GfxSubmitPagingAccess\(.*?\(void\)VidMmBumpPteGen\(Device\);\s*GfxSdmaPublishLocked\(Device, ring\);' },
         @{ Name = 'GfxPagingFenceArrivedAccess pre-clear bump';

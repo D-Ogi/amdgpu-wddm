@@ -278,10 +278,10 @@ struct bc250_gfx_job {
 	u32 vmid;
 	u64 fence_addr;
 	u64 seq;
+	u64 root_phys;
 	unsigned int fence_flags;
 	unsigned int job_flags;
 	int flush;
-	u64 root_phys;
 	u32 eng;
 };
 
