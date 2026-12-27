@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5821,
+  "ours": 5823,
   "mixed": 79,
   "foreign": 120
  },
@@ -4512,6 +4512,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/edid_random_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/edid_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5534,6 +5539,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_dpm_sustain_log.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_edid_random.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

@@ -1068,6 +1068,11 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
 @{n='dcn-plane-state-modeset';s='driver\kmd\test\run_dcn_plane_state.ps1';a=@('-Root',$Workspace,'-Mutation','ModesetNoRestore');Fails=$true}
   # ISM 26: ModesetStop before the fix cleared PipeChanged and dropped the native-shape restore's status.
   @{n='modeset-stop-status-dropped';s='driver\kmd\test\run_modeset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-StopStatusDropped');Fails=$true}
+  @{n='edid-random';s='driver\kmd\test\run_edid_random.ps1';a=@('-Root',$Workspace)}
+  @{n='edid-random-block-bound';s='driver\kmd\test\run_edid_random.ps1';a=@('-Root',$Workspace,'-Mutation','block-bound');Fails=$true}
+  @{n='edid-random-vic-bound';s='driver\kmd\test\run_edid_random.ps1';a=@('-Root',$Workspace,'-Mutation','vic-bound');Fails=$true}
+  @{n='edid-random-old-answer';s='driver\kmd\test\run_edid_random.ps1';a=@('-Root',$Workspace,'-Mutation','old-answer');Fails=$true}
+  @{n='edid-random-no-freesync';s='driver\kmd\test\run_edid_random.ps1';a=@('-Root',$Workspace,'-Mutation','no-freesync');Fails=$true}
   @{n='flip-state';s='driver\kmd\test\run_flip_state.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   # Its deadline is 600 s in gate-inputs.json: 22 s to 92.3 s on 2026-10-28, half of the old 180 s under load.
   @{n='flip-state-controls';s='driver\kmd\test\run_flip_state.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-Mutation','all')}
