@@ -14,6 +14,7 @@
  *   5. 100,000-tick deterministic fuzz & overflow / 50 MHz grid invariant stress test.
  *   6. The values themselves: the ceiling table, the corners of the attribution ramps, both slopes against an
  *      independent fit, and the settings that are taken over from the classic governor.
+ *   7. A replay of 8 settings with one fingerprint each, which notices a change of any decision.
  */
 #include <stdio.h>
 #include <string.h>
@@ -923,12 +924,149 @@ static void test_config_copy(void)
 	CHECK(s.idle_exits == 5u);					/* no episode, nothing to count */
 }
 
+/* One replay of a day in the life of the part, for each of eight settings, and one number for all decisions of it. The
+ * load, the die and the power walk toward a goal that changes, on a grid that lands exactly on the limits of the rules.
+ * The tests above say which decisions are right. This one says that a change of the code changed one of them: if that
+ * was the purpose, put the new number here and name the reason in the commit. */
+static unsigned int replay_next(unsigned int *seed, unsigned int range)
+{
+	*seed = *seed * 1664525u + 1013904223u;
+	return (*seed >> 12) % range;
+}
+
+static unsigned int replay_mix(unsigned int hash, unsigned int value)
+{
+	unsigned int i;
+
+	for (i = 0; i < 4u; i++) hash = (hash ^ ((value >> (8u * i)) & 0xFFu)) * 16777619u;	/* FNV-1a */
+	return hash;
+}
+
+static int replay_walk(int now, int goal, int step)
+{
+	if (now < goal) return goal - now < step ? goal : now + step;
+	return now - goal < step ? goal : now - step;
+}
+
+enum { REPLAY_PLAIN, REPLAY_IDLE, REPLAY_COMPUTE, REPLAY_POWER, REPLAY_TUNED, REPLAY_REFUSED, REPLAY_STABLE, REPLAY_MIXED,
+       REPLAY_COUNT };
+
+static unsigned int replay(unsigned int setting, unsigned int *throttles, unsigned int *joints)
+{
+	struct bc250_dpm_ss s;
+	struct bc250_dpm_ss_input in = base_input();
+	struct bc250_dpm_ss_output out;
+	unsigned int seed = 977u + setting, hash = 2166136261u, i, left = 0, tick = 25u;
+	int die = 60000, die_goal = 60000, die_step = 250, gfx_gap = 4000, load = 0, load_goal = 0, watt = 60, watt_goal = 60;
+
+	bc250_dpm_ss_init(&s, setting == REPLAY_TUNED ? BC250_DPM_OC_TOP_LEVEL : BC250_DPM_TOP_LEVEL);
+	s.compute_on = setting == REPLAY_COMPUTE || setting == REPLAY_MIXED;
+	s.idle_on = setting != REPLAY_PLAIN;
+	s.subfloor_refused = setting == REPLAY_REFUSED;
+	s.stable = setting == REPLAY_STABLE;
+	if (setting == REPLAY_POWER) s.tune.power_cap_w = 100u;
+	if (setting == REPLAY_TUNED) {
+		s.tune.floor_level = 14u; s.tune.hot_step_ms = 500u; s.tune.zone_step_ms = 1500u; s.tune.zone_lead_ms = 8000u;
+		s.tune.down_hold_ms = 750u; s.tune.up_permille = 850u; s.tune.target_permille = 750u; s.tune.down_permille = 600u;
+	}
+	for (i = 0; i < 100000u; i++) {
+		if (left == 0u) {
+			static const int warm[8] = { 62000, 72000, 78000, 80500, 83000, 85000, 87500, 90500 };
+			static const int climb[8] = { 5, 10, 25, 40, 50, 75, 100, 200 };	/* mC in one tick */
+
+			left = 40u + replay_next(&seed, 500u);
+			tick = replay_next(&seed, 3u) == 0u ? 50u : 25u;
+			die_goal = warm[replay_next(&seed, 8u)] + (int)replay_next(&seed, 5u) * 250;
+			die_step = climb[replay_next(&seed, 8u)];
+			gfx_gap = (int)replay_next(&seed, 9u) * 1000;
+			load_goal = replay_next(&seed, 3u) == 0u ? (int)replay_next(&seed, 4u) * 10 : (int)replay_next(&seed, 21u) * 50;
+			watt_goal = 40 + (int)replay_next(&seed, 50u) * 5;
+			in.cpu_c0_permille = replay_next(&seed, 21u) * 50u;
+			in.cpu_c0_valid = replay_next(&seed, 4u) != 0u;
+			in.joint_enabled = replay_next(&seed, 12u) != 0u;
+			in.cpu_ready = replay_next(&seed, 12u) != 0u;
+			in.cpu_base_mhz = 2800u + 100u * replay_next(&seed, 8u);
+			if (replay_next(&seed, 10u) == 0u) in.cpu_base_mhz = BC250_JOINT_MIN_MHZ;
+			in.power_valid = replay_next(&seed, 8u) != 0u;
+			in.tgfx_valid = replay_next(&seed, 8u) != 0u;
+			in.compute_contexts = replay_next(&seed, 2u);
+			in.ring_busy = load_goal > 30 || replay_next(&seed, 4u) == 0u;
+			in.sdma_permille = replay_next(&seed, 4u) == 0u ? replay_next(&seed, 11u) * 20u : 0u;
+			if (setting == REPLAY_MIXED) {
+				s.stable = replay_next(&seed, 6u) == 0u;
+				s.subfloor_refused = replay_next(&seed, 6u) == 0u;
+				s.tune.power_cap_w = replay_next(&seed, 3u) == 0u ? 60u + 5u * replay_next(&seed, 19u) : 0u;
+				s.tune.zone_lead_ms = 5000u * replay_next(&seed, 3u);
+			}
+		}
+		left--;
+		die = replay_walk(die, die_goal, die_step);
+		load = replay_walk(load, load_goal, 50);
+		watt = replay_walk(watt, watt_goal, 5);
+		in.dt_ms = replay_next(&seed, 200u) != 0u ? tick : 500u;	/* now and then a late one */
+		in.busy_permille = (unsigned int)load;
+		in.tctl_mc = die;
+		in.tctl_valid = replay_next(&seed, 400u) != 0u;
+		in.tgfx_mc = die - gfx_gap;
+		in.p_socket_mw = (unsigned int)watt * 1000u;
+		in.p_gfx_mw = (unsigned int)watt * 600u;
+		in.p_cpu_mw = (unsigned int)watt * 300u;
+		bc250_dpm_ss_step(&s, &in, &out);
+		if (replay_next(&seed, 50u) != 0u) bc250_dpm_ss_set_level(&s, out.target_gpu_level);	/* else: refused */
+		hash = replay_mix(hash, out.target_gpu_level);
+		hash = replay_mix(hash, out.target_cpu_cap_mhz);
+		hash = replay_mix(hash, out.throttle * 256u + out.joint_reason);
+		hash = replay_mix(hash, (unsigned int)out.teff_gpu_mc);
+		hash = replay_mix(hash, out.manifold_cap_level);
+		hash = replay_mix(hash, s.thermal_cap * 256u + s.power_cap_level);
+		hash = replay_mix(hash, (unsigned int)(s.hot * 4 + s.zone * 2 + s.idle));
+		*throttles |= 1u << out.throttle;
+		*joints |= 1u << out.joint_reason;
+	}
+	/* What the status page shows of the whole run. */
+	hash = replay_mix(hash, s.thermal_events); hash = replay_mix(hash, s.power_events);
+	hash = replay_mix(hash, s.power_releases); hash = replay_mix(hash, s.compute_entries);
+	hash = replay_mix(hash, s.compute_ticks); hash = replay_mix(hash, s.zone_steps);
+	hash = replay_mix(hash, s.zone_ticks); hash = replay_mix(hash, s.floor_ticks);
+	hash = replay_mix(hash, s.rate_steps); hash = replay_mix(hash, s.rate_levels);
+	hash = replay_mix(hash, (unsigned int)s.rate_last_mc_per_s); hash = replay_mix(hash, s.rate_cap_from);
+	hash = replay_mix(hash, s.idle_entries); hash = replay_mix(hash, s.idle_exits);
+	hash = replay_mix(hash, s.idle_fast_exits); hash = replay_mix(hash, s.idle_slow_exits);
+	hash = replay_mix(hash, s.idle_total_ms); hash = replay_mix(hash, s.last_want);
+	return hash;
+}
+
+static void test_replay(void)
+{
+	static const struct { const char *name; unsigned int want; } run[REPLAY_COUNT] = {
+		{ "plain", 0x5D00A6E2u }, { "idle", 0x6D8DCADFu }, { "compute", 0x14C405F4u }, { "power limit", 0xD248F0C0u },
+		{ "tuned", 0x92BBD520u }, { "sub-floor refused", 0x6A829D13u }, { "stable", 0x55B5299Au }, { "mixed", 0x7D709056u },
+	};
+	unsigned int i, throttles = 0, joints = 0;
+
+	for (i = 0; i < REPLAY_COUNT; i++) {
+		unsigned int got = replay(i, &throttles, &joints);
+
+		if (got != run[i].want) printf("replay \"%s\": 0x%08X, expected 0x%08X\n", run[i].name, got, run[i].want);
+		CHECK(got == run[i].want);
+	}
+	/* The replay is worth something only when it reaches the rules: each throttle reason of this governor and each
+	 * state of the CPU cap. */
+	CHECK(throttles == ((1u << BC250_DPM_THROTTLE_NONE) | (1u << BC250_DPM_THROTTLE_THERMAL_SOFT) |
+			    (1u << BC250_DPM_THROTTLE_THERMAL_HARD) | (1u << BC250_DPM_THROTTLE_SENSOR) |
+			    (1u << BC250_DPM_THROTTLE_STABLE) | (1u << BC250_DPM_THROTTLE_THERMAL_WARM) |
+			    (1u << BC250_DPM_THROTTLE_IDLE) | (1u << BC250_DPM_THROTTLE_THERMAL_ZONE) |
+			    (1u << BC250_DPM_THROTTLE_POWER_CAP)));
+	CHECK(joints == (1u << BC250_JOINT_REASON_COUNT) - 1u);
+}
+
 int main(void)
 {
 	test_manifold_values();
 	test_alpha_values();
 	test_slopes();
 	test_config_copy();
+	test_replay();
 	test_rule_order();
 	test_layer1_safety();
 	test_layer2_attribution_and_manifold();
