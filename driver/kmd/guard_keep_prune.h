@@ -34,10 +34,13 @@
 #define BC250_KEEP_PATTERN L"ring-*.log"        /* the same two, as the file system's search pattern */
 
 typedef struct _BC250_KEEP_PRUNE {
-    wchar_t Newest[BC250_KEEP_FILES][BC250_KEEP_NAME];  /* ascending, so [0] is the oldest kept name */
-    unsigned Count;                     /* names the table holds */
-    unsigned Offered;                   /* ring files offered to it */
-    unsigned Ignored;                   /* names that are not ring files of ours, or are too long */
+    wchar_t Newest[BC250_KEEP_FILES][BC250_KEEP_NAME];  /* fixed slots; ring in Mode 0, min-heap slots in Mode 1 */
+    unsigned short Heap[BC250_KEEP_FILES];              /* binary min-heap of slot indices when Mode == 1 */
+    unsigned short Head;                                /* oldest slot index when Mode == 0 (ascending ring) */
+    unsigned char Mode;                                 /* 0 = O(1) ascending ring, 1 = O(log K) index min-heap */
+    unsigned Count;                                     /* names the table holds */
+    unsigned Offered;                                   /* ring files offered to it */
+    unsigned Ignored;                                   /* names that are not ring files of ours, or are too long */
 } BC250_KEEP_PRUNE;
 
 /* Ordinal, case sensitive, on the characters a file system gives us. No CRT: this header is included by the driver
@@ -68,42 +71,140 @@ static __inline int Bc250KeepIsRing(const wchar_t* name, unsigned length)
     return 1;
 }
 
+static __inline int Bc250KeepCompareLen(const wchar_t* a, unsigned alen, const wchar_t* b)
+{
+    unsigned i = 0u;
+    wchar_t ca, cb;
+    while (i < alen && a[i] != 0 && b[i] != 0 && a[i] == b[i]) ++i;
+    ca = (i < alen) ? a[i] : 0;
+    cb = b[i];
+    return (ca < cb) ? -1 : ((ca > cb) ? 1 : 0);
+}
+
+static __inline void Bc250KeepCopyName(wchar_t* dst, const wchar_t* src, unsigned length)
+{
+    unsigned i;
+    for (i = 0; i < length; ++i) dst[i] = src[i];
+    dst[length] = 0;
+}
+
+static __inline void Bc250KeepSiftUp(BC250_KEEP_PRUNE* table, unsigned idx)
+{
+    unsigned short moved = table->Heap[idx];
+    while (idx > 0u) {
+        unsigned parent = (idx - 1u) >> 1;
+        unsigned short pslot = table->Heap[parent];
+        if (Bc250KeepCompare(table->Newest[pslot], table->Newest[moved]) <= 0) break;
+        table->Heap[idx] = pslot;
+        idx = parent;
+    }
+    table->Heap[idx] = moved;
+}
+
+static __inline void Bc250KeepSiftDown(BC250_KEEP_PRUNE* table, unsigned idx)
+{
+    unsigned count = table->Count;
+    unsigned short moved = table->Heap[idx];
+    for (;;) {
+        unsigned left = (idx << 1) + 1u;
+        unsigned best = left;
+        if (left >= count) break;
+        if (left + 1u < count &&
+            Bc250KeepCompare(table->Newest[table->Heap[left + 1u]], table->Newest[table->Heap[left]]) < 0) {
+            best = left + 1u;
+        }
+        if (Bc250KeepCompare(table->Newest[moved], table->Newest[table->Heap[best]]) <= 0) break;
+        table->Heap[idx] = table->Heap[best];
+        idx = best;
+    }
+    table->Heap[idx] = moved;
+}
+
+/* Convert an ascending ring (Mode 0) into a valid min-heap (Mode 1) in O(Count): sorted ascending order already
+ * satisfies every parent <= child heap invariant without sifting. */
+static __inline void Bc250KeepPromoteToHeap(BC250_KEEP_PRUNE* table)
+{
+    unsigned i;
+    unsigned head = table->Head;
+    unsigned count = table->Count;
+    for (i = 0; i < count; ++i) {
+        unsigned slot = head + i;
+        if (slot >= BC250_KEEP_FILES) slot -= BC250_KEEP_FILES;
+        table->Heap[i] = (unsigned short)slot;
+    }
+    table->Mode = 1u;
+}
+
 static __inline void Bc250KeepPruneBegin(BC250_KEEP_PRUNE* table)
 {
     table->Count = 0;
     table->Offered = 0;
     table->Ignored = 0;
+    table->Head = 0;
+    table->Mode = 0;
+    table->Heap[0] = 0;
     table->Newest[0][0] = 0;
+}
+
+/* Mode 0 fast path: monotonic ascending enumeration (the normal NTFS B-tree order) runs in O(1) with zero sifts.
+ * Returns 1 when handled in Mode 0, or 0 after promoting the ring to Mode 1 (index min-heap). */
+static __inline int Bc250KeepOfferRing(BC250_KEEP_PRUNE* table, const wchar_t* name, unsigned length)
+{
+    unsigned last;
+    unsigned short slot;
+
+    if (table->Count == 0u) {
+        Bc250KeepCopyName(table->Newest[0], name, length);
+        table->Head = 0u;
+        table->Count = 1u;
+        return 1;
+    }
+    last = table->Head + table->Count - 1u;
+    if (last >= BC250_KEEP_FILES) last -= BC250_KEEP_FILES;
+    if (Bc250KeepCompareLen(name, length, table->Newest[last]) < 0) {
+        Bc250KeepPromoteToHeap(table);
+        return 0;
+    }
+    if (table->Count < BC250_KEEP_FILES) {
+        slot = (unsigned short)table->Count;
+        Bc250KeepCopyName(table->Newest[slot], name, length);
+        table->Count++;
+    } else {
+        slot = table->Head;
+        Bc250KeepCopyName(table->Newest[slot], name, length);
+        table->Head = (unsigned short)((slot + 1u == BC250_KEEP_FILES) ? 0u : (slot + 1u));
+    }
+    return 1;
 }
 
 /* One directory entry. Returns 1 when it was counted as a ring file of ours, 0 when it was ignored. The name need
  * not be terminated: Length says how long it is. */
 static __inline int Bc250KeepPruneOffer(BC250_KEEP_PRUNE* table, const wchar_t* name, unsigned length)
 {
-    wchar_t held[BC250_KEEP_NAME];
-    unsigned i, at;
+    unsigned short slot;
+    unsigned short oldest;
 
     if (!Bc250KeepIsRing(name, length)) { table->Ignored++; return 0; }
-    for (i = 0; i < length; ++i) held[i] = name[i];
-    held[length] = 0;
     table->Offered++;
 
     /* The table is full and this name is not newer than the oldest it holds: nothing to do. */
-    if (table->Count == BC250_KEEP_FILES && Bc250KeepCompare(held, table->Newest[0]) <= 0) return 1;
-    if (table->Count == BC250_KEEP_FILES) {
-        /* Drop the oldest, shift the rest down, and the array has one free slot at the end. */
-        for (i = 0; i + 1 < BC250_KEEP_FILES; ++i)
-            for (at = 0; at < BC250_KEEP_NAME; ++at) table->Newest[i][at] = table->Newest[i + 1][at];
-        table->Count--;
+    oldest = table->Mode ? table->Heap[0] : table->Head;
+    if (table->Count == BC250_KEEP_FILES && Bc250KeepCompareLen(name, length, table->Newest[oldest]) <= 0) return 1;
+
+    if (!table->Mode && Bc250KeepOfferRing(table, name, length)) return 1;
+
+    if (table->Count < BC250_KEEP_FILES) {
+        slot = (unsigned short)table->Count;
+        Bc250KeepCopyName(table->Newest[slot], name, length);
+        table->Heap[table->Count] = slot;
+        table->Count++;
+        Bc250KeepSiftUp(table, table->Count - 1u);
+        return 1;
     }
-    /* Insertion sort, ascending. The common case on a file system that enumerates by name is the end. */
-    at = table->Count;
-    while (at > 0 && Bc250KeepCompare(table->Newest[at - 1], held) > 0) {
-        for (i = 0; i < BC250_KEEP_NAME; ++i) table->Newest[at][i] = table->Newest[at - 1][i];
-        at--;
-    }
-    for (i = 0; i < BC250_KEEP_NAME; ++i) table->Newest[at][i] = held[i];
-    table->Count++;
+    /* Replace the oldest kept slot in place and restore the min-heap in O(log K) index swaps. */
+    slot = table->Heap[0];
+    Bc250KeepCopyName(table->Newest[slot], name, length);
+    Bc250KeepSiftDown(table, 0u);
     return 1;
 }
 
@@ -111,7 +212,7 @@ static __inline int Bc250KeepPruneOffer(BC250_KEEP_PRUNE* table, const wchar_t* 
 static __inline const wchar_t* Bc250KeepPruneLimit(const BC250_KEEP_PRUNE* table)
 {
     if (table->Offered <= BC250_KEEP_FILES) return 0;
-    return table->Newest[0];
+    return table->Mode ? table->Newest[table->Heap[0]] : table->Newest[table->Head];
 }
 
 /* How many files the second pass has to remove. */
@@ -123,15 +224,11 @@ static __inline unsigned Bc250KeepPruneGoing(const BC250_KEEP_PRUNE* table)
 /* Does this directory entry go? Only a ring file of ours, and only one older than the limit. */
 static __inline int Bc250KeepPruneGoes(const BC250_KEEP_PRUNE* table, const wchar_t* name, unsigned length)
 {
-    wchar_t held[BC250_KEEP_NAME];
     const wchar_t* limit = Bc250KeepPruneLimit(table);
-    unsigned i;
 
     if (limit == 0) return 0;
     if (!Bc250KeepIsRing(name, length)) return 0;
-    for (i = 0; i < length; ++i) held[i] = name[i];
-    held[length] = 0;
-    return Bc250KeepCompare(held, limit) < 0;
+    return Bc250KeepCompareLen(name, length, limit) < 0;
 }
 
 #endif /* BC250_GUARD_KEEP_PRUNE_H */

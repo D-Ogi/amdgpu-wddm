@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 # selection check must fail.
 $prune=Get-Content "$repo\driver\kmd\guard_keep_prune.h" -Raw
 if($IgnoreOrder){
-    $live='if (table->Count == BC250_KEEP_FILES && Bc250KeepCompare(held, table->Newest[0]) <= 0) return 1;'
+    $live='if (table->Count == BC250_KEEP_FILES && Bc250KeepCompareLen(name, length, table->Newest[oldest]) <= 0) return 1;'
     if(!$prune.Contains($live)){throw 'negative control: the fast-path line moved'}
     $prune=$prune.Replace($live,'if (table->Count == BC250_KEEP_FILES && 0) return 1;')
 }

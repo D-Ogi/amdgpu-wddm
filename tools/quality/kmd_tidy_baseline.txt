@@ -87,7 +87,6 @@
 1	clang-analyzer-core.NullDereference	driver/kmd/wddm.c	ab2c9aa0d9ec5a57	Access to field 'Pitch' results in a dereference of a null pointer (loaded from field 'pCreateStagingSurfaceData')
 1	clang-analyzer-core.NullDereference	driver/kmd/wddm.c	c27ef935ce539b09	Access to field 'Pitch' results in a dereference of a null pointer (loaded from field 'pCreateGdiSurfaceData')
 1	clang-analyzer-core.UndefinedBinaryOperatorResult	driver/shim/bc250_cu_mode.c	55f776c815a85393	The left operand of '==' is a garbage value
-1	clang-analyzer-core.uninitialized.Assign	driver/kmd/guard_keep_prune.h	dbc353070bb2e98a	Assigned value is uninitialized
 1	clang-analyzer-deadcode.DeadStores	driver/kmd/amd_identity.c	04fa6be5e640b760	Value stored to 'before' is never read
 1	clang-analyzer-deadcode.DeadStores	driver/kmd/gfx.c	d62a3b6b77b18385	Value stored to 'wptrBytes' is never read
 1	clang-analyzer-deadcode.DeadStores	driver/kmd/wddm.c	854b8f6a56c9d25e	Value stored to 'begun' is never read

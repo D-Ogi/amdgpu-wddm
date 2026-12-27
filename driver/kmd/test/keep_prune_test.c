@@ -62,10 +62,34 @@ static void check_selection(unsigned offered)
         CHECK(goes == (int)(i < going));
     }
     if (going != 0) {
-        /* The limit is the oldest name that stays, and the table holds the newest BC250_KEEP_FILES ascending. */
+        /* The limit is the oldest name that stays, the heap property holds, and the slots match the newest set 1-to-1. */
+        unsigned char seen[BC250_KEEP_FILES];
+        unsigned j;
+        memset(seen, 0, sizeof(seen));
         CHECK(Bc250KeepCompare(Bc250KeepPruneLimit(&table), names[going]) == 0);
         CHECK(table.Count == BC250_KEEP_FILES);
-        for (i = 0; i < BC250_KEEP_FILES; ++i) CHECK(Bc250KeepCompare(table.Newest[i], names[going + i]) == 0);
+        for (i = 0; i < BC250_KEEP_FILES; ++i) {
+            unsigned slot = table.Mode ? table.Heap[i] : ((table.Head + i) % BC250_KEEP_FILES);
+            int matched = 0;
+            CHECK(slot < BC250_KEEP_FILES);
+            if (table.Mode) {
+                unsigned left = (i << 1) + 1u;
+                unsigned right = left + 1u;
+                if (left < BC250_KEEP_FILES) CHECK(Bc250KeepCompare(table.Newest[slot], table.Newest[table.Heap[left]]) <= 0);
+                if (right < BC250_KEEP_FILES) CHECK(Bc250KeepCompare(table.Newest[slot], table.Newest[table.Heap[right]]) <= 0);
+            } else {
+                CHECK(Bc250KeepCompare(table.Newest[slot], names[going + i]) == 0);
+            }
+            for (j = 0; j < BC250_KEEP_FILES; ++j) {
+                if (Bc250KeepCompare(table.Newest[slot], names[going + j]) == 0) {
+                    CHECK(seen[j] == 0);
+                    seen[j] = 1;
+                    matched = 1;
+                    break;
+                }
+            }
+            CHECK(matched == 1);
+        }
     } else {
         CHECK(table.Count == offered);
     }
@@ -116,11 +140,25 @@ int main(void)
         check_selection(offered);
     }
 
-    /* An empty directory: nothing offered, nothing to delete. */
+    /* Empty directory and single-file directory: nothing to delete. */
     Bc250KeepPruneBegin(&table);
     CHECK(table.Offered == 0 && table.Count == 0);
     CHECK(Bc250KeepPruneLimit(&table) == 0);
     CHECK(Bc250KeepPruneGoing(&table) == 0);
+    CHECK(Bc250KeepPruneOffer(&table, names[0], length(names[0])) == 1);
+    CHECK(table.Offered == 1 && table.Count == 1 && table.Mode == 0);
+    CHECK(Bc250KeepPruneLimit(&table) == 0);
+    CHECK(Bc250KeepPruneGoing(&table) == 0);
+    CHECK(Bc250KeepPruneGoes(&table, names[0], length(names[0])) == 0);
+
+    /* Embedded NUL in counted name: Bc250KeepCompareLen must stay reflexive and match Bc250KeepCompare. */
+    {
+        static const wchar_t embedded_nul[] = L"ring-\0a.log";
+        const unsigned embedded_len = (unsigned)(sizeof(embedded_nul) / sizeof(embedded_nul[0]) - 1u);
+        CHECK(Bc250KeepCompareLen(embedded_nul, embedded_len, L"ring-") == 0);
+        CHECK(Bc250KeepCompareLen(embedded_nul, embedded_len, L"ring-a") < 0);
+        CHECK(Bc250KeepCompareLen(L"ring-a", 6u, embedded_nul) > 0);
+    }
 
     /* What is not a ring file of ours is ignored, and never deleted, whatever the limit is. The pattern the driver
      * gives the file system already filters most of this; the predicate is the second check, because a pattern is
@@ -155,6 +193,76 @@ int main(void)
         CHECK(Bc250KeepPruneOffer(&table, unlabelled, length(unlabelled)) == 1);
         CHECK(Bc250KeepPruneGoes(&table, unlabelled, length(unlabelled)) == 1);      /* the oldest of the lot: it goes */
         CHECK(Bc250KeepCompare(Bc250KeepPruneLimit(&table), names[NAMES - BC250_KEEP_FILES]) == 0);
+    }
+
+    /* Large directory adverse test: 12,000 chronological ring files (matching the real 11,993-file incident)
+     * plus duplicate-millisecond names. */
+    {
+        wchar_t cur[BC250_KEEP_NAME];
+        wchar_t expect_limit[BC250_KEEP_NAME];
+        const unsigned large_n = 12000u;
+        const unsigned expect_idx = large_n - BC250_KEEP_FILES;
+        Bc250KeepPruneBegin(&table);
+        for (i = 0; i < large_n; ++i) {
+            unsigned second = i % 60u, minute = (i / 60u) % 60u, hour = (i / 3600u) % 24u, day = 1u + i / 86400u;
+            unsigned len = (unsigned)swprintf(cur, BC250_KEEP_NAME, L"ring-202612%02u-%02u%02u%02u-%03u-stop.log",
+                                              day, hour, minute, second, i % 1000u);
+            if (i == expect_idx) memcpy(expect_limit, cur, sizeof(cur));
+            CHECK(Bc250KeepPruneOffer(&table, cur, len) == 1);
+        }
+        CHECK(table.Offered == large_n);
+        CHECK(table.Count == BC250_KEEP_FILES);
+        CHECK(table.Mode == 0u);
+        CHECK(table.Head == 0u);
+        CHECK(Bc250KeepPruneGoing(&table) == expect_idx);
+        CHECK(Bc250KeepCompare(Bc250KeepPruneLimit(&table), expect_limit) == 0);
+        /* Advance Head past 0 in Mode 0, then force wrapped-ring -> Mode 1 promotion with an interior entry
+         * and duplicate ties in Mode 1. */
+        {
+            wchar_t advance[BC250_KEEP_NAME];
+            wchar_t expect_after_wrap[BC250_KEEP_NAME];
+            wchar_t interior[BC250_KEEP_NAME];
+            wchar_t dup_tie[BC250_KEEP_NAME];
+            unsigned advance_n = 37u;
+            unsigned len;
+            for (i = 0; i < advance_n; ++i) {
+                unsigned idx = large_n + i;
+                unsigned second = idx % 60u, minute = (idx / 60u) % 60u, hour = (idx / 3600u) % 24u, day = 1u + idx / 86400u;
+                len = (unsigned)swprintf(advance, BC250_KEEP_NAME, L"ring-202612%02u-%02u%02u%02u-%03u-stop.log",
+                                         day, hour, minute, second, idx % 1000u);
+                CHECK(Bc250KeepPruneOffer(&table, advance, len) == 1);
+            }
+            CHECK(table.Mode == 0u && table.Head == advance_n);
+            /* Offer an entry strictly between current oldest (large_n + 37 - 200) and newest (large_n + 36):
+             * this promotes the wrapped ring (Head == 37) to Mode 1 and evicts the old oldest. */
+            len = (unsigned)swprintf(interior, BC250_KEEP_NAME, L"ring-20261201-031900-000-mid.log");
+            CHECK(Bc250KeepPruneOffer(&table, interior, len) == 1);
+            CHECK(table.Mode == 1u);
+            /* Offer duplicate ties equal to an interior name and to the current limit while in Mode 1. */
+            len = (unsigned)swprintf(dup_tie, BC250_KEEP_NAME, L"ring-20261201-031900-000-mid.log");
+            CHECK(Bc250KeepPruneOffer(&table, dup_tie, len) == 1);
+            CHECK(Bc250KeepPruneOffer(&table, dup_tie, len) == 1);
+            CHECK(Bc250KeepPruneOffer(&table, Bc250KeepPruneLimit(&table), length(Bc250KeepPruneLimit(&table))) == 1);
+            CHECK(table.Mode == 1u && table.Count == BC250_KEEP_FILES);
+            /* Expected oldest after 37 ascending + 3 interior > oldest offers is entry (large_n + 37 + 3 - 200). */
+            {
+                unsigned exp_i = large_n + advance_n + 3u - BC250_KEEP_FILES;
+                unsigned second = exp_i % 60u, minute = (exp_i / 60u) % 60u, hour = (exp_i / 3600u) % 24u, day = 1u + exp_i / 86400u;
+                swprintf(expect_after_wrap, BC250_KEEP_NAME, L"ring-202612%02u-%02u%02u%02u-%03u-stop.log",
+                         day, hour, minute, second, exp_i % 1000u);
+                CHECK(Bc250KeepCompare(Bc250KeepPruneLimit(&table), expect_after_wrap) == 0);
+                CHECK(Bc250KeepPruneGoes(&table, expect_limit, length(expect_limit)) == 1);
+                CHECK(Bc250KeepPruneGoes(&table, expect_after_wrap, length(expect_after_wrap)) == 0);
+                CHECK(Bc250KeepPruneGoes(&table, interior, length(interior)) == 0);
+            }
+            for (i = 0; i < BC250_KEEP_FILES; ++i) {
+                unsigned slot = table.Heap[i];
+                unsigned left = (i << 1) + 1u, right = left + 1u;
+                CHECK(slot < BC250_KEEP_FILES);
+                if (left < BC250_KEEP_FILES) CHECK(Bc250KeepCompare(table.Newest[slot], table.Newest[table.Heap[left]]) <= 0);
+                if (right < BC250_KEEP_FILES) CHECK(Bc250KeepCompare(table.Newest[slot], table.Newest[table.Heap[right]]) <= 0);
+            }
+        }
     }
 
     printf("keep prune: %u checks, %u failures\n", checks, bad);
