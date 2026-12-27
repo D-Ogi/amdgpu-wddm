@@ -452,6 +452,7 @@ int main(void)
     for(i=1;i<=BC250_GFX_PENDING_MAX;i++) CHECK(OnRing(&d,&w,&c,&one_ib,1u,i,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(w.Compute.Pending.Count==BC250_GFX_PENDING_MAX && ComputeBusy(&w) && ctimer && !timer && cdispatches==BC250_GFX_PENDING_MAX && dispatches==0);
     CHECK(w.Gfx.Pending.Count==0 && !GfxBusy(&w) && last_identity.Node==BC250_WDDM_NODE_COMPUTE);
+    CHECK(w.HwSeq==0 && w.HwFence==0 && w.HwNode==0);   /* the watchdog belongs to node 0: a compute head stamps nothing */
     CHECK(w.Compute.Submitted==BC250_GFX_PENDING_MAX && w.Compute.Pending.Items[w.Compute.Pending.Head].Vmid==ModelVmid(1));
     CHECK(!OnRing(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+1u,BC250_WDDM_NODE_COMPUTE,0));      /* the queue is full */
     CHECK(cdispatches==BC250_GFX_PENDING_MAX && reported==0);
@@ -491,7 +492,13 @@ int main(void)
     /* A busy compute ring completes nothing and is not counted as a refusal. */
     crefuse=1; CHECK(!OnRing(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+5u,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(w.Compute.Pending.Count==0 && reported==BC250_GFX_PENDING_MAX+4u && w.Compute.Refused==0); crefuse=0;
-
+    /* A ring that refuses for a reason other than pressure counts one refusal, on THAT node's own counter and no
+     * other node's. Node 0's half of the rule has a case above (the closed ring of the held submission); node 2's
+     * had none until the two nodes came to share one submit path. */
+    { const unsigned int before=cdispatches;
+      armed=0; CHECK(!OnRing(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+6u,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(w.Compute.Refused==1 && w.Gfx.Refused==0);
+      CHECK(w.Compute.Pending.Count==0 && cdispatches==before); armed=1; }
     /* With two nodes the compute fence read touches nothing. */
     w.NodeCount=2; w.Compute.Pending.Count=1; w.Compute.Pending.Items[w.Compute.Pending.Head].Seq=cmock_seq;
     WddmGpuFenceCompute(&d);
