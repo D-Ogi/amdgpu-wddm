@@ -2461,8 +2461,8 @@ static void GfxSubmitPublish(_Inout_ BC250_GFX* Gfx, _Inout_ GFX_SUBMIT* S, _Out
 
 // The two lines of one graphics job frame, when HotSubmitLog is on; what they would have said is
 // counted when it is off. The frame of the MMIO rollback is the frame of a job with both flags.
-static void GfxSubmitLogFrame(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S, BOOLEAN EmitPfpSync,
-                              BOOLEAN NeedCtxSwitch)
+static FORCEINLINE void GfxSubmitLogFrame(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT* S,
+                                          BOOLEAN EmitPfpSync, BOOLEAN NeedCtxSwitch)
 {
     if (!Gfx->HotSubmitLog)
     {
