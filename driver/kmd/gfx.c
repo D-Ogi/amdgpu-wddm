@@ -2411,7 +2411,7 @@ static NTSTATUS GfxVmidRefusal(_Inout_ BC250_GFX* Gfx, _In_ const GFX_SUBMIT_VMI
     {
         InterlockedIncrement(&Gfx->VmidRuleRefusals);
         if (InterlockedExchange(&Gfx->VmidRuleLogged, 1) == 0)
-            GuardLog("gfx: %sVMID %lu 0x%llX->0x%llX REFUSED: live %lu/%lu/%lu f %lu/%lu",
+            GuardLog("gfx: %.5sVMID %lu 0x%llX->0x%llX REFUSED: live %lu/%lu/%lu f %lu/%lu",
                      Tag, (ULONG)V->Decision.Vmid, V->RuleRoot, RootPhysical, V->RuleLive,
                      V->RuleLiveCompute, V->RulePending, V->Observed, V->ObservedCompute);
         return STATUS_DEVICE_BUSY;

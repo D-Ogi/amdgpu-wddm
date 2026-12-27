@@ -2249,7 +2249,7 @@ void DpmStart(BC250_DEVICE* Device)
         DpmUnlock(s);
         return;
     }
-    GuardLog("dpm: DpmMode %lu%s DpmMaxMHz %lu%s -> %s, ceiling %lu MHz, reason %lu%s", r.mode,
+    GuardLog("dpm: DpmMode %lu%.9s DpmMaxMHz %lu%.9s -> %.9s, ceiling %lu MHz, reason %lu%s", r.mode,
              r.mode_present ? "" : " (absent)", r.max_mhz, r.max_present ? "" : " (absent)",
              d->mode == BC250_DPM_MODE_DPM ? "DPM" : (d->mode == BC250_DPM_MODE_PASSIVE ? "passive" : "fixed-lab"),
              d->max_mhz, d->reason, Bc250StartMarkText(s->Mark));

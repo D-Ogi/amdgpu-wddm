@@ -17,7 +17,6 @@
 # then the ratchet holds.
 #
 # To regenerate the list after a split: python tools/quality/guardlog_width.py --list-over
-209	cumode.c	cumode: CuMode %lu%s disable 0x%05X -> mode %lu reason %lu%s%s%s
 247	cumode.c	cumode: applied %lu CUs (%lu counted), reason %lu, consistent %u, wrote %u, RLC_PG_CNTL 0x%08X (PG enables 0x%X), after the RLC stage %s0x%08X (PG enables 0x%X)
 321	dcn.c	dcn: %u registers, status 0x%08X; hubp0 addr 0x%llX pitch %u cntl 0x%08X; otg0 control 0x%08X h_total %u v_total %u; vupdate int_en %u event_occurred %u int_status %u master_locked %u flip_pending %u keepout_en %u
 265	dcn.c	dcnflip: 0x%llX -> 0x%llX%s%s, pending %s (%u us), inuse 0x%08X -> 0x%08X, frame %u -> %u, underflow 0x%X
@@ -26,7 +25,6 @@
 554	dpm.c	dpm: %s %s %lu MHz/%lu mV (SMU %lu MHz VID %lu) %ld.%01ld C busy %lu.%lu%% avg %lu.%lu%% want %lu cap %lu max %lu throttle %s, raises %lu lowers %lu thermal %lu warm %lu ramp %lu errors %lu resyncs %lu, busy from %s (%lu samples), submit %lu.%lu%%, sdma %lu.%lu%%
 230	dpm.c	dpm: %s idle %lu MHz%s, hold %lu ms under %lu permille, entries %lu exits %lu refusals %lu, %llu ms at the point
 198	dpm.c	dpm: %s up %lu target %lu down %lu permille, hold %lu ms, floor %lu MHz, serial %lu applied %lu, floor ticks %lu
-251	dpm.c	dpm: DpmMode %lu%s DpmMaxMHz %lu%s -> %s, ceiling %lu MHz, reason %lu%s%s
 228	dpm.c	dpm: idle DpmIdleMHz %lu%s hold %lu ms%s under %lu permille%s -> %s (error %d)
 215	dpm.c	dpm: idle point refused: %lu MHz 0x%08X (clock %d, %u/%u msgs, read %u MHz VID %u), idle now %lu MHz, refusals %lu (%s)
 212	dpm.c	dpm: sub-floor refused: %lu MHz 0x%08X (clock %d, %u/%u msgs, read %u MHz VID %u), cap stops at %lu MHz for this start (%s)

@@ -310,7 +310,7 @@ InstallStock:
     if (!s->Installed) GuardLog("cumode: no GART device (0x%08X), the constants stage will run without the hook", status);
 
 Out:
-    GuardLog("cumode: CuMode %lu%s disable 0x%05X -> mode %lu reason %lu%s%s", requested,
+    GuardLog("cumode: CuMode %lu%.9s disable 0x%05X -> mode %lu reason %lu%s%s", requested,
              r->mode_present ? "" : " (absent)", r->disable, d->mode, d->reason,
              Bc250StartMarkText(s->Mark), s->StockRecord ? ", stock from this boot's record" : "");
     KeAcquireSpinLock(&s->SnapLock, &irql);
