@@ -5712,10 +5712,12 @@ static NTSTATUS GfxSubmitPagingAccess(_Inout_ BC250_DEVICE* Device, const void* 
             result = -1;
 #endif
         else result = bc250_sdma_emit_fence(ring, fenceAddr, seq, AMDGPU_FENCE_FLAG_INT);
+        // Only a reservation is undone. After a refused one, wptr_old is still the start of an earlier submission, which
+        // the engine has already run, and the node opens again after an adapter reset with the pointer as it stands.
+        if (result != 0) amdgpu_ring_undo(ring);
     }
     if (result != 0)
     {
-        amdgpu_ring_undo(ring);
         KeReleaseSpinLock(&gfx->Sdma0RingLock, irql);
         InterlockedExchange(&gfx->PagingSubmitInFlight, 0);
         GfxLogBoundary(&boundary, seq);

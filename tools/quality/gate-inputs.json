@@ -2006,6 +2006,36 @@
         "host"
       ]
     },
+    "paging-submit": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-undo-refused": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-keep-refused": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-keep-claim": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-no-fence-room": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "paging-submit-no-own-pad": {
+      "inputs": [
+        "host"
+      ]
+    },
     "paging-window": {
       "inputs": [
         "host"
