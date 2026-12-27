@@ -2651,6 +2651,21 @@ static void WddmSubmitDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt
     ProgressExit(ProgressSiteSubmitWatchdogDpc, 0);
 }
 
+// KMD193: values only, copied once here, so that the ring, the journal and the pending queue all name the
+// same context without gfx.c ever holding a pointer to a WDDM object.
+static BC250_GFX_SUBMIT_IDENTITY WddmSubmitIdentity(_In_ const BC250_WDDM_OBJECT* Context, UINT FenceId, UINT Node)
+{
+    BC250_GFX_SUBMIT_IDENTITY identity;
+    identity.Context = (ULONGLONG)(ULONG_PTR)Context;
+    identity.ContextSerial = Context->Serial;
+    identity.ProcessId = Context->CreatorProcessId;
+    identity.ContextFlags = (Context->UmdContext ? BC250_PJ_CTX_UMD : 0u) |
+                            (Context->SystemContext ? BC250_PJ_CTX_SYSTEM : 0u);
+    identity.Fence = FenceId;
+    identity.Node = Node;
+    return identity;
+}
+
 // PASSIVE_LEVEL (SubmitCommandVirtual). The answers of gfx.c's submit functions, and the same for the queue here:
 //   STATUS_SUCCESS       the job is on the ring and its completion comes by itself.
 //   STATUS_DEVICE_BUSY   work in flight holds the ring, the VMIDs or the completion queue: a later try can succeed.
@@ -2666,15 +2681,7 @@ static NTSTATUS WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC25
     BC250_GFX_COMPLETION job;
     BC250_GFX_SUBMIT_IDENTITY identity;
     if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
-    // KMD193: values only, copied once here, so that the ring, the journal and the pending queue all name the
-    // same context without gfx.c ever holding a pointer to a WDDM object.
-    identity.Context = (ULONGLONG)(ULONG_PTR)Context;
-    identity.ContextSerial = Context->Serial;
-    identity.ProcessId = Context->CreatorProcessId;
-    identity.ContextFlags = (Context->UmdContext ? BC250_PJ_CTX_UMD : 0u) |
-                            (Context->SystemContext ? BC250_PJ_CTX_SYSTEM : 0u);
-    identity.Fence = FenceId;
-    identity.Node = Node;
+    identity = WddmSubmitIdentity(Context, FenceId, Node);
     ExAcquireFastMutex(&Wddm->GfxSubmitMutex);
     WddmGpuFence(Device);
     KeAcquireSpinLock(&Wddm->Lock, &irql);
@@ -3021,13 +3028,7 @@ static NTSTATUS WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inou
     BC250_GFX_SUBMIT_IDENTITY identity;
 
     if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
-    identity.Context = (ULONGLONG)(ULONG_PTR)Context;
-    identity.ContextSerial = Context->Serial;
-    identity.ProcessId = Context->CreatorProcessId;
-    identity.ContextFlags = (Context->UmdContext ? BC250_PJ_CTX_UMD : 0u) |
-                            (Context->SystemContext ? BC250_PJ_CTX_SYSTEM : 0u);
-    identity.Fence = FenceId;
-    identity.Node = Node;
+    identity = WddmSubmitIdentity(Context, FenceId, Node);
     ExAcquireFastMutex(&Wddm->ComputeSubmitMutex);
     WddmGpuFenceCompute(Device);
     KeAcquireSpinLock(&Wddm->Lock, &irql);
