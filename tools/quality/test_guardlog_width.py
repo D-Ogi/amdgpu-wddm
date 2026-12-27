@@ -50,6 +50,10 @@ class GuardLogWidth(unittest.TestCase):
         self.assertEqual(g.width("%08lX"), 8)
         self.assertEqual(g.width("%p"), 16)
         self.assertEqual(g.width("%s"), 32)
+        self.assertEqual(g.width("%.*s"), 32)               # the precision is not in the text
+        self.assertEqual(g.width("a %.9s, %-12.5s"), 25)    # a precision is the most that a text prints
+        self.assertEqual(g.width("%.110s"), 110)
+        self.assertEqual(g.width("%-40s"), 40)
         self.assertEqual(g.width("100%% of %u"), 18)
 
     def test_a_new_over_width_format_fails(self):

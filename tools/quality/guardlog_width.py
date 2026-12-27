@@ -13,7 +13,8 @@ the lab. That is BD-070: the scan-out summary of 0.7.207.1 printed "... format/g
 size/segment/alignment/gated 0/0/" and the refusal counts were gone.
 
 A conversion counts at the width its type can print: %ld/%d/%i 11, %u/%lu 10, %lld/%llu 20,
-%x/%lx 8, %llx/%I64x/%p 16, %c 1, %s/%S/%ws/%Z 32 (a name), %% 1. Adjacent string literals are
+%x/%lx 8, %llx/%I64x/%p 16, %c 1, %s/%S/%ws/%Z 32 (a name), %% 1. A text with a precision counts at
+that precision, because it never prints more: %.9s is 9 and %.110s is 110. Adjacent string literals are
 joined as the compiler joins them. The count is a worst case: a %s that always holds "open" or a
 counter that never passes four digits prints shorter. A line that only the worst case puts over
 the limit belongs in the baseline, not in a split.
@@ -46,7 +47,9 @@ SUFFIXES = ('.c', '.inc', '.h')
 
 WIDTH = [(r'%%', 1), (r'%[-+ #0]*\d*(?:ll|I64)[dixXu]', 20), (r'%[-+ #0]*\d*l?[di]', 11),
          (r'%[-+ #0]*\d*l?u', 10), (r'%[-+ #0]*\d*l?[xX]', 8), (r'%[-+ #0]*\d*p', 16),
-         (r'%[-+ #0]*\d*c', 1), (r'%[-+ #0]*\d*(?:\.\d+|\.\*)?(?:s|S|ws|wZ|Z)', 32)]
+         (r'%[-+ #0]*\d*c', 1)]
+TEXT = re.compile(r'%[-+ #0]*(\d*)(?:\.(\d+|\*))?(?:s|S|ws|wZ|Z)')    # field width, precision
+NAME = 32                       # a text without a precision
 
 CALL = re.compile(r'\bGuardLog\s*\(\s*((?:"(?:[^"\\]|\\.)*"\s*)+)')
 PIECE = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -56,7 +59,12 @@ def width(fmt):
     """Characters the widest printing of this format can take."""
     total, i = 0, 0
     while i < len(fmt):
-        if fmt[i] == '%':
+        text = TEXT.match(fmt, i)
+        if text:
+            field, precision = text.groups()
+            total += max(int(field or 0), int(precision) if precision not in (None, '*') else NAME)
+            i = text.end()
+        elif fmt[i] == '%':
             for pattern, w in WIDTH:
                 m = re.match(pattern, fmt[i:])
                 if m:
