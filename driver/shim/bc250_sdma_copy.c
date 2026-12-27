@@ -31,10 +31,11 @@
 #define BC250_SDMA_FILL_MAX_BYTES	0x400000u
 
 /* amdgpu_ttm.c: amdgpu_copy_buffer()'s `DIV_ROUND_UP(byte_count, max_bytes)` and
- * amdgpu_ttm_fill_mem()'s `DIV_ROUND_UP_ULL`, the same expression either way at these widths. */
+ * amdgpu_ttm_fill_mem()'s `DIV_ROUND_UP_ULL`. Deviation: that sum wraps in 32 bits for the last 4 MiB
+ * below 4 GiB and gives 0 packets, while the emitters below still write 1024. Both callers refuse 0 bytes. */
 static unsigned int PacketCount(unsigned int bytes, unsigned int max_bytes)
 {
-	return (bytes + max_bytes - 1u) / max_bytes;
+	return (bytes - 1u) / max_bytes + 1u;
 }
 
 unsigned int bc250_sdma_copy_linear_size(unsigned int bytes)
