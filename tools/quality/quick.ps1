@@ -1597,6 +1597,9 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='hwmon-debt-dropped';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','debt-dropped');Fails=$true}
   @{n='hwmon-debt-chip-unread';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','debt-chip-unread');Fails=$true}
   @{n='hwmon-debt-settle-gated';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','debt-settle-gated');Fails=$true}
+  @{n='hwmon-read-once';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','read-once');Fails=$true}
+  @{n='hwmon-read-never-refused';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','read-never-refused');Fails=$true}
+  @{n='hwmon-blind-rest-mode';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','blind-rest-mode');Fails=$true}
   @{n='hwmon-store-in-place';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-in-place');Fails=$true}
   @{n='hwmon-store-not-undone';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-not-undone');Fails=$true}
   @{n='hwmon-store-after-apply';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-after-apply');Fails=$true}
