@@ -1166,6 +1166,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # sizes giving an allocation the 64 KiB alignment whatever it had, which takes a VRAM allocation off its 2 MiB offset.
   @{n='large-pages-combined';s='driver\kmd\test\run_large_pages_combined.ps1';a=@('-Root',$Workspace)}
   @{n='large-pages-combined-sizes-drop-2mib';s='driver\kmd\test\run_large_pages_combined.ps1';a=@('-Root',$Workspace,'-Mutation','sizes-drop-2mib');Fails=$true}
+  @{n='log-keep';s='driver\kmd\test\run_log_keep.ps1';a=@('-Root',$Workspace)}
+  @{n='log-keep-no-lock';s='driver\kmd\test\run_log_keep.ps1';a=@('-Root',$Workspace,'-NoLock');Fails=$true}
   @{n='guard-start';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace)}
   # BD-122: the start record, and the four pre-fix behaviours as its controls, one per requirement.
   @{n='start-record';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace)}
