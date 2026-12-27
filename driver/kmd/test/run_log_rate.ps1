@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\log-rate",[switch]$NoGapReset,[switch]$FanBlockGrow)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\log-rate",[switch]$NoGapReset,[switch]$FanBlockGrow,[switch]$SignedCount,[switch]$RawCount)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -30,6 +30,24 @@ if($always -ne 4 -or $boost -ne 2){
     Write-Output 'test-end: source checks exit 1'
     exit 1
 }
+# A counter that only its first calls log goes through Bc250LogFirst (log_rate.h): the plain comparison is signed and
+# lets every call through after 2^31 of them. CompletionRetries is no log line: it is a retry budget that a delivered
+# report sets back to 0. -RawCount is the control: it adds a plain comparison to the text that is read, never to the tree.
+$raw=[regex]'InterlockedIncrement\((?:[^()]|\([^()]*\))*\)\s*<=?'
+$sources=@(Get-ChildItem "$repo\driver\kmd\*" -File -Include *.c,*.h,*.inc)
+if($sources.Count -lt 50){throw "driver\kmd: only $($sources.Count) source files were found"}
+$found=@(foreach($file in $sources){
+    $text=[IO.File]::ReadAllText($file.FullName)
+    if($RawCount -and $file.Name -eq 'wddm.c'){$text+="`nif (InterlockedIncrement(&wddm->BlitSkips) <= 8) return;`n"}
+    foreach($hit in $raw.Matches($text)){
+        if($hit.Value -notmatch 'CompletionRetries'){"$($file.Name): $($hit.Value)"}
+    }
+})
+if($found.Count){
+    Write-Host "FAIL signed comparison of a log counter, use Bc250LogFirst: $($found -join '; ')"
+    Write-Output 'test-end: source checks exit 1'
+    exit 1
+}
 Write-Output 'test-end: source checks exit 0'
 Write-Host "fan telemetry block: $always lines every 5 s, $boost more only after a boost (BD-097)"
 # The header under test is copied next to the build, so that the negative control changes the copy and never the
@@ -42,6 +60,12 @@ if($NoGapReset){
     $live='else if (since >= (unsigned long long)BC250_LOG_RATE_GAP_MS &&'
     if(!$rate.Contains($live)){throw 'negative control: the gap clause moved'}
     $rate=$rate.Replace($live,'else if (0 &&')
+}
+# -SignedCount is the control of the first-calls rule: the signed comparison, which a wrapped counter always passes.
+if($SignedCount){
+    $live='return (unsigned long)Count - 1u < Lines;'
+    if(!$rate.Contains($live)){throw 'negative control: the first-calls comparison moved'}
+    $rate=$rate.Replace($live,'return Count <= (long)Lines;')
 }
 [IO.File]::WriteAllText((Join-Path $Out 'log_rate.h'),$rate)
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath

@@ -160,4 +160,16 @@ static __inline unsigned long Bc250LogRateDecide(BC250_LOG_RATE* Rate, unsigned 
     return outcome;
 }
 
+/* The other rule of this driver, for a line that only its first calls write: the first Lines calls answer 1, and
+ * every later call answers 0. Count is what the interlocked increment of the caller's counter returned.
+ *
+ * Such a counter is a LONG that nobody resets, and many of them are statistics as well, so it wraps. As a signed
+ * number it is negative after 2^31 calls, "Count <= Lines" is then true for every call, and each submission writes
+ * a line. That is 25 days at 1000 submissions a second, and Fast Startup keeps one kernel session over a shutdown.
+ * The comparison here has no sign: Lines more lines after 2^32 calls, and never more. */
+static __inline unsigned char Bc250LogFirst(long Count, unsigned long Lines)
+{
+    return (unsigned long)Count - 1u < Lines;
+}
+
 #endif /* BC250_LOG_RATE_H */

@@ -7,6 +7,7 @@
 #include "bc250kmd.h"
 #include "display_path.h"
 #include "set_timings.h"
+#include "log_rate.h"
 #include "wire_format.h"
 
 C_ASSERT(D3DDDI_OUTPUT_WIRE_COLOR_SPACE_G22_P709 == BC250_WIRE_CS_SDR);
@@ -142,7 +143,7 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
         else ConnectionChangePathSetActive(device, FALSE);
         SetTimings->pResultsFlags->ConnectionStatusChanges =
             ConnectionChangeMonitorCount(device) != monitorBefore ? 1u : 0u;
-        if (call <= 16)
+        if (Bc250LogFirst(call, 16))
             GuardLog("set-timings: call %ld empty paths out %lu st %08lX", call, (ULONG)pathRes.Outcome, (ULONG)pathRes.Status);
         return STATUS_SUCCESS;
     }
@@ -214,7 +215,7 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
         ConnectionChangeMonitorCount(device) != monitorBefore ? 1u : 0u;
 
     firstCall = InterlockedExchange(&device->ConnectionChange.FirstSetTimingsLogged, 1) == 0;
-    if (firstCall || call <= 16 || state.Status != WDDM_CONNECTION_LINK_SUCCEEDED) {
+    if (firstCall || Bc250LogFirst(call, 16) || state.Status != WDDM_CONNECTION_LINK_SUCCEEDED) {
         GuardLog("set-timings: call %ld upd %u act %u pres %u req %u out %u",
                  call, (UINT)p->Input.VidPnPathUpdates, (UINT)p->Input.Active,
                  (UINT)p->Input.PreserveInherited, (UINT)request, (UINT)pathRes.Outcome);

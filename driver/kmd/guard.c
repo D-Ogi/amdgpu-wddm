@@ -230,7 +230,7 @@ ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default)
     ULONG value=0;NTSTATUS status=DriverStateNumber(L"",Name,TRUE,&value);
     if(NT_SUCCESS(status))return value;
     if(status==STATUS_OBJECT_NAME_NOT_FOUND)return Default;
-    if(InterlockedIncrement(&g_SettingReadFailures)<=BC250_SETTING_FAILURE_LINES)
+    if(Bc250LogFirst(InterlockedIncrement(&g_SettingReadFailures), BC250_SETTING_FAILURE_LINES))
         GuardLog("setting %ws: read failed 0x%08X, 0 used instead of the default %lu",Name,status,Default);
     return 0;
 }

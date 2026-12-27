@@ -59,6 +59,7 @@ struct TEST_VIDPN_INTERFACE;
 #include "dcn_scale.h"
 #include "display_rotation.h"
 #include "flip_state.h"
+#include "log_rate.h"
 #include "edid.h"
 #include "../shim/bc250_ddc.h"
 /* The commit path extracted below decodes the wire format of the path against

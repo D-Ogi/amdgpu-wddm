@@ -18,6 +18,7 @@
 #include "surface_format.h"
 #include "scanout_admit.h"
 #include "flip_state.h"
+#include "log_rate.h"
 #include "dcn_scale.h"   /* BD-223: BC250_SCALER_PLAN, the shape of a multiplane-overlay plane 0 */
 #include "mpo3_track.h"  /* BD-307: plane 0 of the MPO3 DDIs */
 #include "dcn_plane.h"   /* BD-223 Part S: the shared scaled-plane rule of Check3, linked from dcn_plane.c */

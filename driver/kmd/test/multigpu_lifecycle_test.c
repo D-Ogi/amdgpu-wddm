@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "hang_lifecycle.h"
+#include "log_rate.h"
 
 typedef unsigned char BOOLEAN;
 typedef unsigned char KIRQL;

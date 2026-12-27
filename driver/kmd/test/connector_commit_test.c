@@ -118,6 +118,7 @@ typedef struct {
 } DXGK_VIDPN_INTERFACE;
 #include "dcn_caps.h"
 #include "display_backend.h"
+#include "log_rate.h"
 /* The fields of the device that the commit of the connector route reads or writes. */
 typedef struct _BC250_DEVICE {
     struct { NTSTATUS (*DxgkCbQueryVidPnInterface)(D3DKMDT_HVIDPN,unsigned,const DXGK_VIDPN_INTERFACE**); } Dxgk;

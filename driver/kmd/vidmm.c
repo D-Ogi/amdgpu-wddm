@@ -663,7 +663,7 @@ static NTSTATUS VidMmUpdatePageTableLocked(_Inout_ BC250_DEVICE* Device, _In_ co
         return STATUS_INVALID_PARAMETER;
     }
     InterlockedIncrement(&vm->Calls[level]);
-    logCall = InterlockedIncrement(cpu ? &vm->CpuCalls : &vm->GpuCalls) <= BC250_VIDMM_LOG_CALLS*2;
+    logCall = Bc250LogFirst(InterlockedIncrement(cpu ? &vm->CpuCalls : &vm->GpuCalls), BC250_VIDMM_LOG_CALLS*2);
     __try {
         for (i=0; i<Update->NumPageTableEntries; i++) {
             const DXGK_PTE* pte = Update->pPageTableEntries + (Update->Flags.Repeat ? 0 : i);
@@ -812,7 +812,7 @@ void VidMmSetRootPageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETR
     }
 #endif
     // Stage B programs no VM context: the root is where the witness starts its walk, and stage C's first job.
-    if (InterlockedIncrement(&vm->Roots) <= BC250_VIDMM_LOG_CALLS)
+    if (Bc250LogFirst(InterlockedIncrement(&vm->Roots), BC250_VIDMM_LOG_CALLS))
         GuardLog("vidmm: root page table %u:0x%llX = physical 0x%llX, %u entries (the VMID is pointed at it by the first packet)",
                  Root->Address.SegmentId, Root->Address.SegmentOffset, vm->SegmentPhysical + Root->Address.SegmentOffset,
                  Root->NumEntries);

@@ -30,7 +30,7 @@ static BOOLEAN AmdIdentityLogSlot(_Inout_opt_ volatile LONG* LogLines)
 {
     if (LogLines == NULL || InterlockedCompareExchange(LogLines, 0, 0) >= AMD_IDENTITY_LOG_LINES)
         return FALSE;
-    return InterlockedIncrement(LogLines) <= AMD_IDENTITY_LOG_LINES;
+    return Bc250LogFirst(InterlockedIncrement(LogLines), AMD_IDENTITY_LOG_LINES);
 }
 #endif
 

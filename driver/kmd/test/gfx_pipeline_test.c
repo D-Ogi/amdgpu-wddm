@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include "gfx_completion_queue.h"
+#include "log_rate.h"
 #include "bc250_fence_order.h"
 #include "submit_watchdog.h"          /* BD-114: the budget, the progress window and the two stamps */
 #include "hang_recovery.h"

@@ -156,6 +156,7 @@ static void WRITE_REGISTER_ULONG(volatile ULONG* Reg, ULONG Value) { *Reg = Valu
 #include "gpu_clock.h"
 #include "memory_limits.h"
 #include "hang_lifecycle.h"
+#include "log_rate.h"
 #include "umd_caps_dispatch.h"
 #include "bc250_umd_caps_phoenix.h"
 #include "gpu_capabilities.h"

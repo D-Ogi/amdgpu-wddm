@@ -2997,18 +2997,18 @@ BOOLEAN DcnScanoutMapping(_Inout_ BC250_DEVICE* Device, _Out_ PVOID* Mapping, _O
         length = (SIZE_T)bytes;
         if (result == BC250_SCANOUT_MAP_REFUSED)
         {
-            if (InterlockedIncrement(&Device->DcnScanoutMapFailed) <= BC250_DCN_LOG_CALLS)
+            if (Bc250LogFirst(InterlockedIncrement(&Device->DcnScanoutMapFailed), BC250_DCN_LOG_CALLS))
                 GuardLog("dcnflip: scanout mapping refused: 0x%llX is no longer inside the carve-out", target);
             return FALSE;
         }
         if (result == BC250_SCANOUT_MAP_FAILED)
         {
-            if (InterlockedIncrement(&Device->DcnScanoutMapFailed) <= BC250_DCN_LOG_CALLS)
+            if (Bc250LogFirst(InterlockedIncrement(&Device->DcnScanoutMapFailed), BC250_DCN_LOG_CALLS))
                 GuardLog("dcnflip: scanout mapping failed: 0x%llX, %lu bytes", target, (ULONG)length);
             return FALSE;
         }
     }
-    if (InterlockedIncrement(&Device->DcnScanoutRemaps) <= BC250_DCN_LOG_CALLS)
+    if (Bc250LogFirst(InterlockedIncrement(&Device->DcnScanoutRemaps), BC250_DCN_LOG_CALLS))
         GuardLog("dcnflip: scanout mapping: 0x%llX, %lu bytes", target, (ULONG)length);
     *Mapping = Device->DcnScanoutMap;
     *Length = Device->DcnScanoutMapLength;

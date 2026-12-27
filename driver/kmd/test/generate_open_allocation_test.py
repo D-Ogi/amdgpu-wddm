@@ -77,10 +77,10 @@ for mutation in sys.argv[3:]:
     elif mutation == '--refusal-null':
         code = sub(code, '        if (!admitted || opened == NULL)\n', '        if (admitted && opened == NULL)\n')
     elif mutation == '--refusal-uncounted':
-        code = sub(code, 'InterlockedIncrement(&wddm->UmdOpenRefused) <= BC250_WDDM_LOG_CALLS',
-                   'wddm->UmdOpenRefused + 1 <= BC250_WDDM_LOG_CALLS')
-        code = sub(code, 'InterlockedIncrement(&wddm->StdAlloc.GdiOpened[slot][1]) <= BC250_WDDM_LOG_CALLS',
-                   'wddm->StdAlloc.GdiOpened[slot][1] + 1 <= BC250_WDDM_LOG_CALLS')
+        code = sub(code, 'Bc250LogFirst(InterlockedIncrement(&wddm->UmdOpenRefused), BC250_WDDM_LOG_CALLS)',
+                   'Bc250LogFirst(wddm->UmdOpenRefused + 1, BC250_WDDM_LOG_CALLS)')
+        code = sub(code, 'Bc250LogFirst(InterlockedIncrement(&wddm->StdAlloc.GdiOpened[slot][1]), BC250_WDDM_LOG_CALLS)',
+                   'Bc250LogFirst(wddm->StdAlloc.GdiOpened[slot][1] + 1, BC250_WDDM_LOG_CALLS)')
     else:
         fail('unknown mutation %r' % mutation)
 out.write_text(code)

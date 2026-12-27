@@ -17,6 +17,7 @@
 #include "connection_change.h"
 #include "set_timings.h"
 #include "display_backend.h"
+#include "log_rate.h"
 
 #define CHECK(x) do { checks++; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 

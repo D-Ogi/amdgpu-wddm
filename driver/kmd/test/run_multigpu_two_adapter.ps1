@@ -95,8 +95,8 @@ switch ($Mutation) {
     }
     'amd-identity-shared-log' {
         $amdIdPart = Edit $amdIdPart `
-            "    if (LogLines == NULL || InterlockedCompareExchange(LogLines, 0, 0) >= AMD_IDENTITY_LOG_LINES)`n        return FALSE;`n    return InterlockedIncrement(LogLines) <= AMD_IDENTITY_LOG_LINES;" `
-            "    static volatile LONG g_MutIdLines;`n    (void)LogLines;`n    return InterlockedIncrement(&g_MutIdLines) <= AMD_IDENTITY_LOG_LINES;"
+            "    if (LogLines == NULL || InterlockedCompareExchange(LogLines, 0, 0) >= AMD_IDENTITY_LOG_LINES)`n        return FALSE;`n    return Bc250LogFirst(InterlockedIncrement(LogLines), AMD_IDENTITY_LOG_LINES);" `
+            "    static volatile LONG g_MutIdLines;`n    (void)LogLines;`n    return Bc250LogFirst(InterlockedIncrement(&g_MutIdLines), AMD_IDENTITY_LOG_LINES);"
     }
     'hang-stop-early' {
         $hangHdr = Edit $hangHdr 'if (lc->ActiveAdapters == 0u) {' 'if (lc->ActiveAdapters <= 1u) {'

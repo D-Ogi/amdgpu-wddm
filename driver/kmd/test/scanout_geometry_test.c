@@ -8,6 +8,7 @@
 #include "regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "dcn_translate.h"
+#include "log_rate.h"
 #include "gdi_private.h"    /* the LB7A blob and its GDI trailer, as wddm.c includes them: never a copy here */
 #include "gdi_admission.h"  /* the request, the answer and the per-adapter counters of the DDI, likewise */
 #include "plane_format.h"   /* M15.14: the plane's format, which the CPU mapping must match */

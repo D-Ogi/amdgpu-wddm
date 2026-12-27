@@ -1399,20 +1399,21 @@ static BOOLEAN WddmFirstCalls(_In_opt_ BC250_WDDM* Wddm, BC250_WDDM_DDI Ddi)
     // first BC250_WDDM_WINDOW_LOG_CALLS of them. BuildPagingBuffer logs its own line with the operation.
     if (Wddm->AdapterResetWindow && Ddi != WddmDdiRestartFromTimeout && Ddi != WddmDdiBuildPagingBuffer) {
         LONG n = InterlockedIncrement(&Wddm->WindowDdiCalls);
-        if (n <= BC250_WDDM_WINDOW_LOG_CALLS) GuardLog("wddm: tdr window: DDI %s (window call %ld)", g_DdiNames[Ddi], n);
+        if (Bc250LogFirst(n, BC250_WDDM_WINDOW_LOG_CALLS)) GuardLog("wddm: tdr window: DDI %s (window call %ld)", g_DdiNames[Ddi], n);
     }
-    return calls <= BC250_WDDM_LOG_CALLS;
+    return Bc250LogFirst(calls, BC250_WDDM_LOG_CALLS);
 }
 
 // TRUE while QueryAdapterInfo is still in its first 64 calls, i.e. during adapter initialization. The lines that
 // log what a query was answered (not only that it was asked) are behind this, so that a dxgkrnl that asks for
 // the caps again at every power transition cannot push the start-up out of the ring's tail. It reads the
-// counter WddmFirstCalls keeps and does not count itself.
+// counter WddmFirstCalls keeps and does not count itself. The count grows at the end of a query, so it is 0 in the
+// first one; it is read without its sign, because it wraps.
 static BOOLEAN WddmAnswersLogged(_In_ const BC250_DEVICE* Device)
 {
     const BC250_WDDM* wddm = (const BC250_WDDM*)Device->Wddm;
 
-    return wddm != NULL && wddm->Calls[WddmDdiQueryAdapterInfo] < 64;
+    return wddm != NULL && (ULONG)wddm->Calls[WddmDdiQueryAdapterInfo] < 64;
 }
 
 // Count one argument value in a kind table. Lock-free, because it is called from DDIs that may run at
@@ -2477,7 +2478,7 @@ static void WddmGpuFenceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueReport)
     // KMD196: a completion-queue slot was freed, which is the other thing a held submission can be waiting for
     // (BC250_GFX_PENDING_MAX in WddmSubmitHardware). gfx.c signals the fence itself; this signals the queue.
     GfxRetireSignal(Device);
-    if (InterlockedIncrement(&wddm->HwCompleted) <= BC250_WDDM_LOG_CALLS)
+    if (Bc250LogFirst(InterlockedIncrement(&wddm->HwCompleted), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: hardware fence arrived, reporting fence %u", fence);
     if (QueueReport) WddmQueueReport(wddm);
 }
@@ -2635,7 +2636,7 @@ static void WddmSubmitDpcCheck(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ 
     // KMD214: and the VMID it ran at, with that VMID's tenants (the pool may have recycled it since).
     GuardLog("wddm: timeout seq %lu fence %u node %u vmid %lu ctx 0x%llX pid %lu ctxflags 0x%lX", seq, fence, node,
              vmid, context, process, contextFlags);
-    if (InterlockedIncrement(&wddm->FaultSnapshots) <= BC250_WDDM_LOG_CALLS)
+    if (Bc250LogFirst(InterlockedIncrement(&wddm->FaultSnapshots), BC250_WDDM_LOG_CALLS))
     {
         GfxVmidReport(device, "wddm: timeout job", vmid);
         WddmTimeoutSnapshot(device, seq, fence, node);
@@ -2694,7 +2695,7 @@ static NTSTATUS WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC25
     if (!NT_SUCCESS(status))
     {
         ExReleaseFastMutex(&Wddm->GfxSubmitMutex);
-        if (status != STATUS_DEVICE_BUSY && InterlockedIncrement(&Wddm->HwRefused) <= BC250_WDDM_LOG_CALLS)
+        if (status != STATUS_DEVICE_BUSY && Bc250LogFirst(InterlockedIncrement(&Wddm->HwRefused), BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: ring refused 0x%08X (fence %u, va 0x%llX, %u bytes, %u ibs): NOT completed", status,
                      FenceId, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
         return status;
@@ -2724,7 +2725,7 @@ static NTSTATUS WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC25
     WddmGfxHeadLocked(Wddm);
     KeReleaseSpinLock(&Wddm->Lock, irql);
     ExReleaseFastMutex(&Wddm->GfxSubmitMutex);
-    if (InterlockedIncrement(&Wddm->HwSubmitted) <= BC250_WDDM_LOG_CALLS)
+    if (Bc250LogFirst(InterlockedIncrement(&Wddm->HwSubmitted), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: fence %u on gfx ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
                  FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
     WddmGpuFence(Device);
@@ -2974,7 +2975,7 @@ static void WddmGpuFenceComputeCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueR
     KeReleaseSpinLock(&wddm->Lock, irql);
     if (!done) return;
     GfxRetireSignal(Device);            // a queue slot was freed, as in WddmGpuFence
-    if (InterlockedIncrement(&wddm->ComputeHwCompleted) <= BC250_WDDM_LOG_CALLS)
+    if (Bc250LogFirst(InterlockedIncrement(&wddm->ComputeHwCompleted), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: compute fence arrived, reporting fence %u node %u", fence, node);
     if (QueueReport) WddmQueueReport(wddm);
 }
@@ -3040,7 +3041,7 @@ static NTSTATUS WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inou
     if (!NT_SUCCESS(status))
     {
         ExReleaseFastMutex(&Wddm->ComputeSubmitMutex);
-        if (status != STATUS_DEVICE_BUSY && InterlockedIncrement(&Wddm->ComputeHwRefused) <= BC250_WDDM_LOG_CALLS)
+        if (status != STATUS_DEVICE_BUSY && Bc250LogFirst(InterlockedIncrement(&Wddm->ComputeHwRefused), BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: compute ring refused 0x%08X (fence %u, va 0x%llX, %u bytes, %u ibs): NOT completed", status,
                      FenceId, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
         return status;
@@ -3066,7 +3067,7 @@ static NTSTATUS WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inou
     WddmComputeHeadLocked(Wddm);
     KeReleaseSpinLock(&Wddm->Lock, irql);
     ExReleaseFastMutex(&Wddm->ComputeSubmitMutex);
-    if (InterlockedIncrement(&Wddm->ComputeHwSubmitted) <= BC250_WDDM_LOG_CALLS)
+    if (Bc250LogFirst(InterlockedIncrement(&Wddm->ComputeHwSubmitted), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: fence %u on compute ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
                  FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
     WddmGpuFenceCompute(Device);
@@ -7025,7 +7026,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     // The first few calls, and every refusal among the first 256: E16 run 1 ended with dxgkrnl stopping the
     // adapter right after the start, and a question this function refused is the first suspect. PASSIVE_LEVEL DDI.
     if (WddmFirstCalls(wddm, WddmDdiQueryAdapterInfo) ||
-        (!NT_SUCCESS(status) && wddm != NULL && wddm->Calls[WddmDdiQueryAdapterInfo] <= 256))
+        (!NT_SUCCESS(status) && wddm != NULL && Bc250LogFirst(wddm->Calls[WddmDdiQueryAdapterInfo], 256)))
         GuardLog("wddm: QueryAdapterInfo type %u in %u out %u -> 0x%08X", (ULONG)QueryAdapterInfo->Type,
                  QueryAdapterInfo->InputDataSize, QueryAdapterInfo->OutputDataSize, status);
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
@@ -7270,12 +7271,12 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
     // node 0 (today's answer) otherwise.
     pCreateContext->ContextInfo.PagingCompanionNodeId = (nodeCount > BC250_WDDM_NODE_COPY) ? BC250_WDDM_NODE_COPY : BC250_WDDM_NODE_3D;
 
-    if (umd && parentWddm != NULL && InterlockedIncrement(&parentWddm->UmdContexts) <= BC250_WDDM_LOG_CALLS)
+    if (umd && parentWddm != NULL && Bc250LogFirst(InterlockedIncrement(&parentWddm->UmdContexts), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: umd context node %u ip %u %s, private slot %u", pCreateContext->NodeOrdinal,
                  umdView.ip_type, umdView.compute ? "compute" : "graphics", (ULONG)UMD_BLOB_SUBMIT_BYTES);
     // KMD193: one line per context, capped like every other first-calls log, so that the context value in a
     // GFX_SUBMIT journal record or a Blt observation can be traced back to a process and a kind.
-    if (parentWddm != NULL && InterlockedIncrement(&parentWddm->ContextsLogged) <= BC250_WDDM_LOG_CALLS)
+    if (parentWddm != NULL && Bc250LogFirst(InterlockedIncrement(&parentWddm->ContextsLogged), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: context %p pid %lu node %u umd %u system %u ip %lu", object, object->CreatorProcessId,
                  object->NodeOrdinal, (UINT)object->UmdContext, (UINT)object->SystemContext, object->UmdIpType);
     if (WddmFirstCalls((BC250_WDDM*)parent->Device->Wddm, WddmDdiCreateContext))
@@ -7634,7 +7635,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
 
         if (st != UMD_BLOB_OK || !apertureOffered)
         {
-            if (wddm != NULL && InterlockedIncrement(&wddm->UmdAllocRefused) <= BC250_WDDM_LOG_CALLS)
+            if (wddm != NULL && Bc250LogFirst(InterlockedIncrement(&wddm->UmdAllocRefused), BC250_WDDM_LOG_CALLS))
                 GuardLog("wddm: umd alloc refused, %s, private %u, segment %s",
                          st != UMD_BLOB_OK ? UmdBlobStatusText(st) : "no segment",
                          info->PrivateDriverDataSize, apertureOffered ? "yes" : "no");
@@ -7724,7 +7725,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
                 if (changed & PAGING_HOST_64K_ALIGNED) InterlockedIncrement(&wddm->UmdAllocs64KAligned);
                 if (changed & PAGING_HOST_64K_GREW) {
                     InterlockedAdd64(&wddm->UmdAllocs64KGrownBytes, (LONG64)(size - info->Size));
-                    if (InterlockedIncrement(&wddm->UmdAllocs64KGrown) <= 4)
+                    if (Bc250LogFirst(InterlockedIncrement(&wddm->UmdAllocs64KGrown), 4))
                         GuardLog("wddm: 64 KiB sizes: umd alloc %llu bytes heap 0x%lX grown to %llu, align %lu",
                                  view.bytes, view.heap, size, alignment);
                 }
@@ -7770,7 +7771,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
                 InterlockedAdd64(&wddm->UmdOnDemandBytes, (LONG64)info->Size);
             }
         }
-        if (wddm != NULL && InterlockedIncrement(&wddm->UmdAllocs) <= BC250_WDDM_LOG_CALLS)
+        if (wddm != NULL && Bc250LogFirst(InterlockedIncrement(&wddm->UmdAllocs), BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: umd alloc %llu heap 0x%lX align %u va 0x%llX gem 0x%llX cached %u cpu %u", view.bytes,
                      view.heap, align, view.requested_va, view.gem_flags, info->FlagsWddm2.Cached,
                      info->FlagsWddm2.CpuVisible);
@@ -7915,7 +7916,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         if (primary) InterlockedIncrement(&wddm->ScanoutCreatePrimaries);
         if (pCreateAllocation->Flags.Resource || pCreateAllocation->hResource != NULL)
             InterlockedIncrement(&wddm->ScanoutCreateResources);
-        if (InterlockedIncrement(&wddm->ScanoutCreateNotes) <= BC250_WDDM_LOG_CALLS)
+        if (Bc250LogFirst(InterlockedIncrement(&wddm->ScanoutCreateNotes), BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: type0 create req%u v%lu acc0x%lX res%u %lux%lu pitch%lu fmt%lu place0x%lX",
                      (ULONG)(object->ScanoutRequested ? 1 : 0), call->RecordVersion, call->RecordAccess,
                      (ULONG)(pCreateAllocation->Flags.Resource || pCreateAllocation->hResource != NULL ? 1 : 0),
@@ -8070,7 +8071,7 @@ static BOOLEAN WddmDescribeCrossAdapter(_In_ const HANDLE hAdapter, _In_ const B
         pDescribeAllocation->PrivateDriverFormatAttribute = 0;
         pDescribeAllocation->Rotation = D3DDDI_ROTATION_IDENTITY;
         if (WddmOf(hAdapter) != NULL &&
-            InterlockedIncrement(&WddmOf(hAdapter)->DescribeBuffer) <= BC250_WDDM_LOG_CALLS)
+            Bc250LogFirst(InterlockedIncrement(&WddmOf(hAdapter)->DescribeBuffer), BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: DescribeAllocation cross-adapter buffer %u bytes", pDescribeAllocation->Width);
         *Status = STATUS_SUCCESS;
         return TRUE;
@@ -8085,14 +8086,14 @@ static BOOLEAN WddmDescribeCrossAdapter(_In_ const HANDLE hAdapter, _In_ const B
         pDescribeAllocation->PrivateDriverFormatAttribute = 0;
         pDescribeAllocation->Rotation = D3DDDI_ROTATION_IDENTITY;
         if (WddmOf(hAdapter) != NULL &&
-            InterlockedIncrement(&WddmOf(hAdapter)->DescribeBuffer) <= BC250_WDDM_LOG_CALLS)
+            Bc250LogFirst(InterlockedIncrement(&WddmOf(hAdapter)->DescribeBuffer), BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: DescribeAllocation cross-adapter 2D %ux%u fmt %u",
                      pDescribeAllocation->Width, pDescribeAllocation->Height, (ULONG)pDescribeAllocation->Format);
         *Status = STATUS_SUCCESS;
         return TRUE;
     case BC250_DESCRIBE_REFUSED:
         if (WddmOf(hAdapter) != NULL &&
-            InterlockedIncrement(&WddmOf(hAdapter)->DescribeRefused) <= BC250_WDDM_LOG_CALLS)
+            Bc250LogFirst(InterlockedIncrement(&WddmOf(hAdapter)->DescribeRefused), BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: DescribeAllocation refused, a buffer of %llu bytes has no 32-bit width", bytes);
         *Status = STATUS_INVALID_PARAMETER;
         return TRUE;
@@ -8192,7 +8193,7 @@ static NTSTATUS Bc250WddmOpenAllocation(_In_ const HANDLE hDevice, _In_ const DX
                     opened->UmdRequestedVa = view.requested_va;
                 }
             }
-            else if (wddm != NULL && InterlockedIncrement(&wddm->UmdOpenRefused) <= BC250_WDDM_LOG_CALLS)
+            else if (wddm != NULL && Bc250LogFirst(InterlockedIncrement(&wddm->UmdOpenRefused), BC250_WDDM_LOG_CALLS))
                 GuardLog("wddm: OpenAllocation [%u] of %u: umd blob refused, %s, private %u: call failed (invalid parameter)",
                          i, pOpenAllocation->NumAllocations, UmdBlobStatusText(parsed), info->PrivateDriverDataSize);
         }
@@ -8213,7 +8214,7 @@ static NTSTATUS Bc250WddmOpenAllocation(_In_ const HANDLE hDevice, _In_ const DX
                     opens[slot]++;
                 }
             }
-            else if (wddm != NULL && InterlockedIncrement(&wddm->StdAlloc.GdiOpened[slot][1]) <= BC250_WDDM_LOG_CALLS)
+            else if (wddm != NULL && Bc250LogFirst(InterlockedIncrement(&wddm->StdAlloc.GdiOpened[slot][1]), BC250_WDDM_LOG_CALLS))
                 GuardLog("wddm: OpenAllocation [%u] of %u: lb7a %s, slot %u, private %u: call failed (invalid parameter)",
                          i, pOpenAllocation->NumAllocations, admission == BC250_LB7A_UNREAD ? "unread" : "refused", slot,
                          info->PrivateDriverDataSize);
@@ -8250,7 +8251,8 @@ static NTSTATUS Bc250WddmOpenAllocation(_In_ const HANDLE hDevice, _In_ const DX
             WddmBindHandleIdentity(parent->Device,info,opened,pOpenAllocation->Flags.Value);
         }
         info->hDeviceSpecificAllocation = opened;
-        if (parent->Device->Wddm != NULL && ((BC250_WDDM*)parent->Device->Wddm)->Calls[WddmDdiOpenAllocation] < BC250_WDDM_LOG_CALLS)
+        if (parent->Device->Wddm != NULL &&
+            (ULONG)((BC250_WDDM*)parent->Device->Wddm)->Calls[WddmDdiOpenAllocation] < BC250_WDDM_LOG_CALLS)
             GuardLog("wddm: OpenAllocation [%u] handle 0x%08X private %u bytes -> %p", i, (ULONG)info->hAllocation,
                      info->PrivateDriverDataSize, (void*)opened);
     }
@@ -9148,14 +9150,14 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         else if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) segment = pBuildPagingBuffer->MapApertureSegment2.SegmentId;
         else if (operation == DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->UnmapApertureSegment.SegmentId;
         if (wddm != NULL && operation < RTL_NUMBER_OF(wddm->PagingOpSeen) &&
-            InterlockedIncrement(&wddm->PagingOpSeen[operation]) <= 4 &&
+            Bc250LogFirst(InterlockedIncrement(&wddm->PagingOpSeen[operation]), 4) &&
             KeGetCurrentIrql() <= DISPATCH_LEVEL)
             GuardLog("wddm: BuildPagingBuffer operation %u segment %u, %u bytes free, pass offset %u", operation, segment,
                      pBuildPagingBuffer->DmaSize, pBuildPagingBuffer->MultipassOffset);
         // TDR recovery S1: what VidMm asks for between a successful ResetFromTimeout and its RestartFromTimeout.
         if (wddm != NULL && wddm->AdapterResetWindow && KeGetCurrentIrql() <= DISPATCH_LEVEL) {
             LONG n = InterlockedIncrement(&wddm->WindowDdiCalls);
-            if (n <= BC250_WDDM_WINDOW_LOG_CALLS)
+            if (Bc250LogFirst(n, BC250_WDDM_WINDOW_LOG_CALLS))
                 GuardLog("wddm: tdr window: BuildPagingBuffer operation %u segment %u size %llu (window call %ld)",
                          operation, segment,
                          operation == DXGK_OPERATION_TRANSFER ? (ULONGLONG)pBuildPagingBuffer->Transfer.TransferSize : 0ull,
@@ -9287,7 +9289,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         NTSTATUS status=VidMmUpdatePageTable((BC250_DEVICE*)hAdapter,&pBuildPagingBuffer->UpdatePageTable);
         if (status != STATUS_SUCCESS) {
             LONG n = InterlockedIncrement(&wddm->PagingInnerFailures);
-            if (n <= 16)
+            if (Bc250LogFirst(n, 16))
                 GuardLog("wddm: *** paging CPU update failed 0x%08X, not recorded (level %u start %u count %u #%ld) ***",
                          (ULONG)status,(ULONG)pBuildPagingBuffer->UpdatePageTable.PageTableLevel,
                          (ULONG)pBuildPagingBuffer->UpdatePageTable.StartIndex,
@@ -9354,7 +9356,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
             LONG n = InterlockedIncrement(&wddm->PagingInnerFailures);
             if (unsupported > BC250PagingSupported && (ULONG)unsupported < RTL_NUMBER_OF(wddm->PagingUnsupported))
                 InterlockedIncrement(&wddm->PagingUnsupported[unsupported]);
-            if (n <= 16)
+            if (Bc250LogFirst(n, 16))
                 GuardLog("wddm: *** paging %s failed 0x%08X reason %u (level %u start %u/%u #%ld) ***",
                          update ? "update" : "flush", (ULONG)pagingStatus, (ULONG)unsupported,
                          update ? (ULONG)pBuildPagingBuffer->UpdatePageTable.PageTableLevel : 0u, startByte,
@@ -9424,10 +9426,10 @@ static NTSTATUS Bc250WddmBuildPagingBuffer(HANDLE hAdapter, DXGKARG_BUILDPAGINGB
         LONG n=InterlockedIncrement(&wddm->PagingContractRefusals);
         InterlockedExchange(&wddm->PagingContractLastStatus,(LONG)built);
         InterlockedExchange(&wddm->PagingContractLastOperation,(LONG)Build->Operation);
-        if (n<=16)
+        if (Bc250LogFirst(n, 16))
             GuardLog("wddm: *** paging build op%u status 0x%08X outside the DDI, 0x%08X to the OS (offset %u dma %u #%ld) ***",
                      (ULONG)Build->Operation,(ULONG)built,(ULONG)status,Build->MultipassOffset,Build->DmaSize,n);
-        if (n<=16 && Build->Operation==DXGK_OPERATION_VIRTUAL_FILL)
+        if (Bc250LogFirst(n, 16) && Build->Operation==DXGK_OPERATION_VIRTUAL_FILL)
             GuardLog("wddm: *** the fill: VA 0x%llX bytes 0x%llX allocation %p ***",
                      (ULONGLONG)Build->FillVirtual.DestinationVirtualAddress,
                      (ULONGLONG)Build->FillVirtual.FillSizeInBytes,Build->FillVirtual.hAllocation);
@@ -9686,11 +9688,11 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
         if (phxStatus == STATUS_INVALID_PARAMETER)
             return STATUS_INVALID_PARAMETER;
         if (!NT_SUCCESS(phxStatus)) {
-            if (Wddm != NULL && InterlockedIncrement(&Wddm->UmdSubmitSoft) <= 128)
+            if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitSoft), 128))
                 GuardLog("wddm: phoenix umd submit fence %u node %u failed 0x%08X",
                          Submit->SubmissionFenceId, Node, (ULONG)phxStatus);
             WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
-        } else if (Wddm != NULL && InterlockedIncrement(&Wddm->UmdSubmitHw) <= 128) {
+        } else if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitHw), 128)) {
             GuardLog("wddm: phoenix umd submit fence %u node %u ok", Submit->SubmissionFenceId, Node);
         }
         return STATUS_SUCCESS;
@@ -9739,14 +9741,14 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
         status = WddmSubmitHeld(Device, Context, submitIbs, ib.num_ibs, Submit->SubmissionFenceId, Node, hipId, "umd");
         if (NT_SUCCESS(status))
         {
-            if (InterlockedIncrement(&Wddm->UmdSubmitHw) <= 128)
+            if (Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitHw), 128))
                 GuardLog("wddm: umd submit fence %u ib 0x%llX %lu bytes (%u ibs)", Submit->SubmissionFenceId,
                          ib.ib_va, ib.ib_bytes, ib.num_ibs);
             return STATUS_SUCCESS;
         }
         why = "ring refused";
     }
-    if (Wddm != NULL && InterlockedIncrement(&Wddm->UmdSubmitSoft) <= 128)
+    if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitSoft), 128))
         GuardLog("wddm: umd submit fence %u not run: %s 0x%08X (%u ibs, private %u/%u, first 0x%08lX)",
                  Submit->SubmissionFenceId, why, status, ib.num_ibs, umdLen, bufLen, UmdBlobFirstWord(bytes, umdLen));
     WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
@@ -9888,7 +9890,7 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
         LONG calls = (wddm != NULL && node < RTL_NUMBER_OF(wddm->SubmitNodeSeen))
             ? InterlockedIncrement(&wddm->SubmitNodeSeen[node])
             : 0;
-        first = calls > 0 && calls <= BC250_WDDM_LOG_CALLS && KeGetCurrentIrql() <= DISPATCH_LEVEL;
+        first = Bc250LogFirst(calls, BC250_WDDM_LOG_CALLS) && KeGetCurrentIrql() <= DISPATCH_LEVEL;
     }
     (void)WddmFirstCalls(wddm, WddmDdiSubmitCommandVirtual);    // the DDI's own call count, logging aside
     if (wddm != NULL && node < BC250_WDDM_NODE_COUNT_MAX) InterlockedIncrement(&wddm->PagingVirtualSubmits[node]);
@@ -9913,7 +9915,7 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
         {
             LONG n = InterlockedIncrement(&wddm->LabGdiSubmits);
             // Lab flavour: each early GDI submission and whether its address range released a RenderGdi window.
-            if (n <= BC250_GDI_DIAG_SUBMITS)
+            if (Bc250LogFirst(n, BC250_GDI_DIAG_SUBMITS))
                 GuardLog("wddm: gdi diag submit%ld fence %u node %u flags 0x%08X va 0x%llX size %u freed %u raced %u",
                          n, pSubmitCommand->SubmissionFenceId, node, pSubmitCommand->Flags.Value,
                          (ULONGLONG)pSubmitCommand->DmaBufferVirtualAddress, pSubmitCommand->DmaBufferSize, freed,
@@ -11460,7 +11462,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
     UINT dstPitch = post->Pitch, dstWidth = DisplaySourceWidth(device), dstHeight = DisplaySourceHeight(device);
 
 
-    verbose = (wddm->Calls[WddmDdiPresent] <= BC250_WDDM_LOG_CALLS);
+    verbose = Bc250LogFirst(wddm->Calls[WddmDdiPresent], BC250_WDDM_LOG_CALLS);
     if (device->RuntimeDisplayChanged && !device->RuntimePostValid) why = "no active runtime target";
     else if (Present->pAllocationList == NULL || Context->AllocationListSize <= DXGK_PRESENT_MAX_INDEX) why = "no list";
     else if (KeGetCurrentIrql() != PASSIVE_LEVEL) why = "IRQL";
@@ -11470,7 +11472,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
              Present->DstRect.bottom - Present->DstRect.top != Present->SrcRect.bottom - Present->SrcRect.top) why = "scaled";
     if (why != NULL)
     {
-        if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS) GuardLog("wddm: blit skipped: %s", why);
+        if (Bc250LogFirst(InterlockedIncrement(&wddm->BlitSkips), BC250_WDDM_LOG_CALLS)) GuardLog("wddm: blit skipped: %s", why);
         return;
     }
 
@@ -11528,7 +11530,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
     }
     if (why != NULL)
     {
-        if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS)
+        if (Bc250LogFirst(InterlockedIncrement(&wddm->BlitSkips), BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: blit skipped: %s (reading %d handle %p va 0x%llX)", why, reading, handle, va);
         return;
     }
@@ -11540,7 +11542,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
     map = (const UCHAR*)DcnBlitMap(device,physical,(SIZE_T)alloc->Size,PAGE_READONLY);
     if (map == NULL)
     {
-        if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS) GuardLog("wddm: blit skipped: no mapping for 0x%llX", first);
+        if (Bc250LogFirst(InterlockedIncrement(&wddm->BlitSkips), BC250_WDDM_LOG_CALLS)) GuardLog("wddm: blit skipped: no mapping for 0x%llX", first);
         return;
     }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -11662,7 +11664,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
                              seedAt, (ULONG)seedBytes, firstPixel, device->DcnScanoutMapAddress);
                 }
             }
-            else if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS)
+            else if (Bc250LogFirst(InterlockedIncrement(&wddm->BlitSkips), BC250_WDDM_LOG_CALLS))
                 GuardLog("wddm: flip target seed failed: no mapping for 0x%llX", seedAt);
         }
     }
@@ -12055,7 +12057,7 @@ static NTSTATUS WddmPresentDmaFlip(_In_opt_ BC250_WDDM* Wddm, _In_ const DXGKARG
     LONG count;
     if (!Present->Flags.Flip || Present->pDmaBuffer == NULL) return STATUS_SUCCESS;
     count = Wddm != NULL ? InterlockedIncrement(&Wddm->DmaFlipsRefused) : 1;
-    if (count <= BC250_WDDM_LOG_CALLS)
+    if (Bc250LogFirst(count, BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: Present refused a DMA-buffer flip: flags 0x%08X, %u DMA bytes (this driver flips by MMIO only)",
                  Present->Flags.Value, Present->DmaSize);
     return STATUS_ILLEGAL_INSTRUCTION;
@@ -12807,7 +12809,7 @@ static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRE
         const LONG call = InterlockedIncrement(&g_ContextlessPresents[0]);
         if (pPresent->Flags.RedirectedFlip) InterlockedIncrement(&g_ContextlessPresents[1]);
         if (route == BC250_PRESENT_CONTEXTLESS_REFUSED) InterlockedIncrement(&g_ContextlessPresents[2]);
-        if (call <= BC250_WDDM_LOG_CALLS)
+        if (Bc250LogFirst(call, BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: Present%ld without context: flags 0x%08X, %u sources, %u DMA bytes, %s", call,
                      pPresent->Flags.Value, pPresent->NumSrcAllocations, pPresent->DmaSize,
                      route == BC250_PRESENT_CONTEXTLESS_REFUSED ? "refused" : "nothing to build");
@@ -12838,7 +12840,7 @@ static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRE
     // at fixed indices (DXGK_PRESENT_SOURCE_INDEX 1, DXGK_PRESENT_DESTINATION_INDEX 2) of pAllocationList, 24 bytes
     // an entry. The pointer is logged whatever it is; entries 1 and 2 are read only if this context was given a list
     // that long AND the 72 bytes lie in the pointer's own page - a read that cannot fault whatever is behind it.
-    if (context != NULL && ((BC250_WDDM*)context->Device->Wddm)->Calls[WddmDdiPresent] <= BC250_WDDM_LOG_CALLS)
+    if (context != NULL && Bc250LogFirst(((BC250_WDDM*)context->Device->Wddm)->Calls[WddmDdiPresent], BC250_WDDM_LOG_CALLS))
     {
         const ULONGLONG* raw = (const ULONGLONG*)pPresent->pAllocationList;
         C_ASSERT(sizeof(DXGK_ALLOCATIONLIST) == 3 * sizeof(ULONGLONG));    // raw[3..5] is entry 1, raw[6..8] entry 2
@@ -12878,7 +12880,7 @@ static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRE
     if (pPresent->Flags.Blt && pPresent->Flags.Rotate) {
         const LONG refused = context != NULL ?
             InterlockedIncrement(&((BC250_WDDM*)context->Device->Wddm)->RotatedPresentsRefused) : 1;
-        if (refused <= BC250_WDDM_LOG_CALLS)
+        if (Bc250LogFirst(refused, BC250_WDDM_LOG_CALLS))
             GuardLog("wddm: Present refused a rotated Blt (%ld): flags 0x%08X dst (%d,%d)-(%d,%d), rotation %u",
                 refused, pPresent->Flags.Value, pPresent->DstRect.left, pPresent->DstRect.top, pPresent->DstRect.right,
                 pPresent->DstRect.bottom, context != NULL ? (UINT)context->Device->Rotation : 0u);
@@ -13333,7 +13335,7 @@ static void WddmWriterRefused(_Inout_ BC250_WDDM* Wddm, _In_ const BC250_WDDM_WR
     Wddm->WriterRefusedSite = Site;
     Wddm->WriterRefusedAnswer = W->Answer;
     Wddm->WriterRefusedStatus = Status;
-    if (Site == BC250_WRITER_REFUSED_IRQL || (n > 16 && (n & 255) != 0)) return;
+    if (Site == BC250_WRITER_REFUSED_IRQL || (!Bc250LogFirst(n, 16) && (n & 255) != 0)) return;
     GuardLog("wddm: writer kind %lu refused at %s answer %lu status %08lX wrote %u",
              W->Kind, WddmWriterRefusedSite(Site), W->Answer, (ULONG)Status, W->Wrote);
     GuardLog("wddm: writer refused sequence %ld holder %lu faulting %ld changed %ld post-valid %ld pitch %lu",
@@ -13682,7 +13684,7 @@ static NTSTATUS WddmDestroyRestore(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_W
         if (!NT_SUCCESS(ended)) return ended;
         if (d.Refused) return STATUS_DEVICE_BUSY;
     }
-    if (d.Taken && InterlockedIncrement(&Wddm->ScanoutTeardowns) <= BC250_WDDM_LOG_CALLS)
+    if (d.Taken && Bc250LogFirst(InterlockedIncrement(&Wddm->ScanoutTeardowns), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: DestroyAllocation retired scanned surface to reserved storage");
     return STATUS_SUCCESS;
 }
@@ -14161,13 +14163,13 @@ static NTSTATUS WddmFlipEntryEx(_In_ const HANDLE hAdapter,
     // The refusal line is deliberately left as it is: its worst case is already baselined over the guard-log
     // line's width (BD-070), and the flags of a refused flip are in the summary. BD-170 folded the logging of
     // this DDI into the flip state machine and left this sentence behind with the block it explained.
-    if (flip.LogRefusal && InterlockedIncrement(&wddm->ScanoutNotes)<=BC250_WDDM_LOG_CALLS)
+    if (flip.LogRefusal && Bc250LogFirst(InterlockedIncrement(&wddm->ScanoutNotes), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: scan-out refused: %s (%lux%lu pitch %lu format %lu segment %lu address 0x%llX)",
                  Bc250ScanoutStatusText(flip.Admit),flip.Candidate.Width,flip.Candidate.Height,flip.Candidate.Pitch,
                  flip.Candidate.Format,flip.Candidate.Segment,flip.Candidate.Address);
     // The raw Flags word rides along on the scan-out flip line: it is the one place a reader can see which bits the
     // OS set on a flip this driver programmed, without trusting the shifted trailing comments in d3dkmddi.h.
-    if (flip.LogScanout && InterlockedIncrement(&wddm->ScanoutNotes)<=BC250_WDDM_LOG_CALLS)
+    if (flip.LogScanout && Bc250LogFirst(InterlockedIncrement(&wddm->ScanoutNotes), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: scan-out flip: card 0x%llX physical 0x%llX pitch %lu bytes %llu flags 0x%08X fmt %lu",
                  (ULONGLONG)pSetVidPnSourceAddress->PrimaryAddress.QuadPart,flip.Physical,flip.Pitch,flip.Bytes,
                  pSetVidPnSourceAddress->Flags.Value,flip.PlaneFormat);
@@ -15172,7 +15174,7 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport2(_In_ const HANDLE hAdapt
         // The DML step at PASSIVE_LEVEL (WddmPlaneDml), with its approval under the mode stamp.
         BC250_DCN_PLANE_CHECK dml;
         verdict = WddmPlaneDml(device, &r, &plan, &dml);
-        if (InterlockedIncrement(&wddm->PlaneNotes) <= BC250_WDDM_LOG_CALLS) {
+        if (Bc250LogFirst(InterlockedIncrement(&wddm->PlaneNotes), BC250_WDDM_LOG_CALLS)) {
             GuardLog("wddm: MPO check DML 0x%08X result %d valid %lu disp %lu/%lu dpp %lu/%lu kHz -> %s",
                      (ULONG)dml.Status, dml.Result, dml.Valid, dml.DispClockKhz, dml.BudgetDispKhz, dml.DppClockKhz,
                      dml.BudgetDppKhz, Bc250PlaneVerdictText(verdict));
@@ -15184,7 +15186,7 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport2(_In_ const HANDLE hAdapt
     pCheck->Supported = verdict == BC250_PLANE_OK ? TRUE : FALSE;
     // FailingPlane is the first plane this adapter cannot take: the second one when only the count refused.
     if (!pCheck->Supported) pCheck->ReturnInfo.FailingPlane = verdict == BC250_PLANE_COUNT ? 1u : 0u;
-    if (InterlockedIncrement(&wddm->PlaneNotes) <= BC250_WDDM_LOG_CALLS)
+    if (Bc250LogFirst(InterlockedIncrement(&wddm->PlaneNotes), BC250_WDDM_LOG_CALLS))
     {
         // Two lines: one with every field is wider than BC250_LOG_TEXT (guardlog-width).
         GuardLog("wddm: MPO check n %u surf %lux%lu p %lu f %lu -> %s/%s", pCheck->PlaneCount, r.SurfaceWidth,
@@ -15252,7 +15254,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(_In_ const 
 refused:
     InterlockedIncrement(&wddm->PlaneSetsRefused);
     // GuardLog drops a line above DISPATCH_LEVEL, so only the low entry logs.
-    if (KeGetCurrentIrql() <= DISPATCH_LEVEL && InterlockedIncrement(&wddm->PlaneNotes) <= BC250_WDDM_LOG_CALLS)
+    if (KeGetCurrentIrql() <= DISPATCH_LEVEL && Bc250LogFirst(InterlockedIncrement(&wddm->PlaneNotes), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: MPO flip refused: planes %u -> %s", pSet->PlaneCount, Bc250PlaneVerdictText(verdict));
     return STATUS_INVALID_PARAMETER;
 }
@@ -15396,7 +15398,7 @@ static NTSTATUS WddmTraced(_In_opt_ BC250_DEVICE* Device, BC250_WDDM_TRACED Slot
     BOOLEAN failed = !NT_SUCCESS(Status) &&
                      !(Slot == TracedGetChildContainerId && Status == STATUS_MONITOR_NO_DESCRIPTOR);
 
-    if (KeGetCurrentIrql() <= DISPATCH_LEVEL && (calls <= 6 || (failed && calls <= 64)))
+    if (KeGetCurrentIrql() <= DISPATCH_LEVEL && (Bc250LogFirst(calls, 6) || (failed && Bc250LogFirst(calls, 64))))
         GuardLog("wddm: display %s call %ld detail 0x%X -> 0x%08X", Name, calls, Detail, Status);
     return Status;
 }

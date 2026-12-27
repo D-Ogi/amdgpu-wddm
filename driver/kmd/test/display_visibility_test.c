@@ -8,6 +8,7 @@
 #include "dcn_2_0_1_sh_mask.h"
 #include "display_start.h"
 #include "display_backend.h"
+#include "log_rate.h"
 typedef unsigned long ULONG;
 typedef long LONG;
 typedef int32_t NTSTATUS;

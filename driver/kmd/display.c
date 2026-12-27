@@ -2120,8 +2120,8 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
     begin=KeQueryPerformanceCounter(NULL).QuadPart;
     // The first 32 calls, every power of two, and a request that changes the state within the first 1024 calls.
     // BD-247: after a rotated commit dxgkrnl repeated FALSE past call 32, and a later TRUE was not in the log.
-    logged=call<=32 || (call&(call-1))==0 ||
-        (call<=1024 && (Visibility->Visible ? TRUE : FALSE)!=device->SourceVisible);
+    logged=Bc250LogFirst(call,32) || (call&(call-1))==0 ||
+        (Bc250LogFirst(call,1024) && (Visibility->Visible ? TRUE : FALSE)!=device->SourceVisible);
 
     // Normal PASSIVE_LEVEL visibility DDI only. The shared quiet restore helper
     // must remain usable at bugcheck without a logger, allocation or lock.
@@ -2170,7 +2170,7 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
     // that no commit has applied a mode since the plug. Logged past the 32-call bound, for the first 16 such calls.
     if (NT_SUCCESS(status) && Visibility->Visible && ConnectorIsEnabled(device)) {
         BOOLEAN active = FALSE, connected = FALSE;
-        if (ConnectorLinkNeedsPowerOn(device,&active,&connected) && InterlockedIncrement(&device->VisibilityLinkOff)<=16)
+        if (ConnectorLinkNeedsPowerOn(device,&active,&connected) && Bc250LogFirst(InterlockedIncrement(&device->VisibilityLinkOff), 16))
             GuardLog("display visibility: call %ld visible 1 with the link off and a sink connected, no commit applied",call);
     }
     return status;
@@ -2230,7 +2230,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
         const BOOLEAN needs = connector ? ConnectorLinkNeedsPowerOn(device, &active, &connected) :
             (!device->ModeActive && !wireOff);
         if (poweredOff || !needs) {
-            if (InterlockedIncrement(&device->CommitPowerOnly) <= 16)
+            if (Bc250LogFirst(InterlockedIncrement(&device->CommitPowerOnly), 16))
                 GuardLog("link: CommitVidPn power-transition only powered-off %u connector %u link-active %u connected %u",
                     poweredOff, connector, active, connected);
             if (connector) {

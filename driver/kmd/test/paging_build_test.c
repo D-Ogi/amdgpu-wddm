@@ -10,6 +10,7 @@
 #include <string.h>
 #include "paging_ddi_status.h"
 #include "paging_private.h"
+#include "log_rate.h"
 
 #define TRUE 1
 #define FALSE 0

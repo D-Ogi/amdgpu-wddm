@@ -9,6 +9,7 @@
  * what the same traffic writes now, that the first work of a device start still reads line for line, and that
  * no shape of traffic can write more than BC250_LOG_RATE_INTERVAL_LINES lines in one interval.
  */
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include "log_rate.h"
@@ -31,6 +32,16 @@ static unsigned long Lines(BC250_LOG_RATE* rate, unsigned long long step, unsign
     Bc250LogRateReset(rate);
     for (i = 0; i < count; i++, ms += step) (void)Decide(rate, ms, &note);
     return rate->Written + rate->Summaries;
+}
+
+/* The lines that `calls` calls write under the first-calls rule. The counter stands at `count` before them and wraps
+ * as an interlocked counter does. */
+static unsigned long FirstLines(unsigned long count, unsigned long calls, unsigned long first)
+{
+    unsigned long lines = 0;
+
+    while (calls--) lines += Bc250LogFirst((long)++count, first);
+    return lines;
 }
 
 int main(void)
@@ -152,6 +163,16 @@ int main(void)
         CHECK(n.Calls == r.Calls && n.Skipped == r.Skipped);
     }
     CHECK(r.Calls == 3244 && r.Written == BC250_LOG_RATE_BURST && r.Summaries == 1);
+
+    /* ---- the first-calls rule ----------------------------------------------------------------------------- */
+    CHECK(Bc250LogFirst(1, 8u) && Bc250LogFirst(8, 8u) && !Bc250LogFirst(9, 8u));
+    CHECK(!Bc250LogFirst(1, 0u));
+    CHECK(FirstLines(0u, 100000u, 8u) == 8u);
+    /* The counter becomes negative, and nothing more is written. */
+    CHECK(FirstLines((unsigned long)LONG_MAX - 50u, 100u, 8u) == 0u);
+    CHECK(!Bc250LogFirst(LONG_MIN, 8u) && !Bc250LogFirst(-1, 8u) && !Bc250LogFirst(0, 8u));
+    /* The counter is at zero again after 2^32 calls: the first lines once more, and no more than those. */
+    CHECK(FirstLines(ULONG_MAX - 50u, 100u, 8u) == 8u);
 
     printf("PASS log_rate: %lu calls in the last case, %lu lines, %lu summaries, %lu silent\n",
            r.Calls, r.Written, r.Summaries, r.Skipped);

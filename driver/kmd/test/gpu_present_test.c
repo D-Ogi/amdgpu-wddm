@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "object_index.h"
+#include "log_rate.h"
 #include "gfx_blt.h"
 #include "gfx_copy.h"
 #include "gfx_copy_fields.h"

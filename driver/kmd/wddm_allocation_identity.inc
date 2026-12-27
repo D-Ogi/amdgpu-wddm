@@ -36,7 +36,7 @@ static void WddmBindHandleIdentity(BC250_DEVICE* Device, DXGK_OPENALLOCATIONINFO
     if (!wddm || !Opened || (!wddm->GpuPresentGate && !wddm->HandleIdentityProbe)) return;
     if (wddm->HandleIdentityProbe) {
         kind=Opened->UmdAlloc?1u:0u;
-        diagnostic=InterlockedIncrement(&wddm->HandleIdentityProbeCalls[kind])<=16;
+        diagnostic=Bc250LogFirst(InterlockedIncrement(&wddm->HandleIdentityProbeCalls[kind]), 16);
     }
     query.hObject=Info->hAllocation;
     query.Type=DXGK_HANDLE_ALLOCATION;

@@ -68,7 +68,7 @@ static DCN_CURSOR* CursorOf(_In_opt_ const BC250_DEVICE* Device)
 
 static BOOLEAN CursorLogLine(_Inout_ DCN_CURSOR* c)
 {
-    return InterlockedIncrement(&c->Logged) <= DCN_CURSOR_LOG_LINES;
+    return Bc250LogFirst(InterlockedIncrement(&c->Logged), DCN_CURSOR_LOG_LINES);
 }
 
 // ---- registers (under Lock) ------------------------------------------------------------------------------------

@@ -2497,7 +2497,7 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
         PagingJournalGfxSubmit(Device, seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context,
                                Identity->Node, Identity->ProcessId, Identity->ContextFlags, Vmid);
     DpmBusyBegin(&Device->Dpm);     // committed: the ring is busy from here (dpm.h)
-    if (InterlockedIncrement(&Gfx->PipelineSamples) <= 16) {
+    if (Bc250LogFirst(InterlockedIncrement(&Gfx->PipelineSamples), 16)) {
         ULONG after = (ULONG)bc250_gfx_fence_read(Adev, BC250_SUBMIT_FENCE_SLOT);
         GuardLog("gfx: pipeline queued seq%lu prior%lu observed_after_doorbell%lu overlap%u vmid%lu",
                  seq, previousSeq, after,
@@ -2865,7 +2865,7 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
         PagingJournalGfxSubmit(Device, seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context,
                                Identity->Node, Identity->ProcessId, Identity->ContextFlags, vmid);
     DpmBusyBegin(&Device->Dpm);
-    if (InterlockedIncrement(&Gfx->ComputeSubmits) <= 4)
+    if (Bc250LogFirst(InterlockedIncrement(&Gfx->ComputeSubmits), 4))
         GuardLog("gfx: compute queued seq%lu prior%lu vmid%lu claim%d", seq, previousSeq, vmid, decision.Claim);
     *Seq = seq;
     return STATUS_SUCCESS;
@@ -5169,7 +5169,7 @@ NTSTATUS GfxPagingBuildFlush(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
         if (pool) {
             LONG n = InterlockedIncrement(&gfx->VmidFlushes);
             InterlockedExchangeAdd(&gfx->VmidFlushVmids, (LONG)count);
-            if (n <= 4)
+            if (Bc250LogFirst(n, 4))
                 GuardLog("gfx: FLUSH_TLB root 0x%llX -> VMIDs 0x%04lX (%lu, %lu dwords)", Root, (ULONG)mask,
                          (ULONG)count, (ULONG)total);
         }

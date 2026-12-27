@@ -20,6 +20,7 @@
 #include "../umd_blob.h"
 #include "../gdi_admission.h"
 #include "../object_index.h"
+#include "../log_rate.h"
 
 static int g_failures, g_checks;
 

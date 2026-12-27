@@ -32,6 +32,7 @@
 #include "device_profile.h"
 #include "memory_limits.h"
 #include "display_start.h"
+#include "log_rate.h"
 #include "dcn_translate.h"
 #include "paging_aperture_state.h"
 #include "paging_pt_shadow.h"

@@ -54,6 +54,7 @@ typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 #include "dcn_2_0_1_sh_mask.h"
 #include "display_io.h"
 #include "display_rotation.h"
+#include "log_rate.h"
 #include "dcn_scale.h"
 #include "dcn_cursor_shape.h"
 #include "display_start.h"

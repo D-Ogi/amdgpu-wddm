@@ -9,6 +9,7 @@
 // - All storage lives inside non-paged BC250_DEVICE (no dynamic pool allocation).
 #include "bc250kmd.h"
 #include "set_timings.h"
+#include "log_rate.h"
 
 #ifndef STATUS_ALREADY_COMPLETE
 #define STATUS_ALREADY_COMPLETE ((NTSTATUS)0x000000FFL)
@@ -202,7 +203,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         if (!reporting) return STATUS_INVALID_PARAMETER;
         if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
             (void)ConnectorPollHpd(device);
-        if (call <= 16)
+        if (Bc250LogFirst(call, 16))
             GuardLog("connchange: detect %ld POLLONE target %lX", call, (ULONG)Control->TargetId);
         return STATUS_SUCCESS;
     case WDDM_DDCT_POLLALL:
@@ -212,7 +213,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         if (!reporting) return STATUS_INVALID_PARAMETER;
         if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
             (void)ConnectorPollHpd(device);
-        if (call <= 16)
+        if (Bc250LogFirst(call, 16))
             GuardLog("connchange: detect %ld POLLALL target %lX", call, (ULONG)Control->TargetId);
         return STATUS_SUCCESS;
     default:
@@ -249,7 +250,7 @@ NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
         Query->ConnectionChange.MonitorConnect.LinkTargetType =
             (D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY)change.LinkTargetType;
     }
-    if (call <= 32) {
+    if (Bc250LogFirst(call, 32)) {
         GuardLog("connchange: query %ld id %llu target %lu st %lu tech %lu",
                  call, change.Id, change.TargetId, change.Status, change.LinkTargetType);
     }
