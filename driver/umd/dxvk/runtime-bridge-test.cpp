@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "runtime-bridge.h"
 #include "ddi-error-policy.h"
+#include "memory-budget.h"
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -184,6 +185,102 @@ static void test_adapter_presence() {
     adapter_enum_fails=false;
     require(probe_adapter_presence(luid,AdapterPresenceKmt{})==AdapterPresence::unknown);
     require(probe_adapter_presence(0,kmt)==AdapterPresence::unknown);
+}
+// The budgets of a refused surface. A scripted kernel: the step that refuses, and the handles opened and closed.
+// These three calls are synchronous, so only an exact zero is a success. The close of the adapter handle has a
+// status of its own, because a failed close does not make the numbers wrong, and the handle stays open.
+// Each step has a code of its own, so that a status of one step cannot pass for the status of another.
+static constexpr NTSTATUS kBudgetOpenRefused=static_cast<NTSTATUS>(0xc000000du);   // STATUS_INVALID_PARAMETER
+static constexpr NTSTATUS kBudgetRefused=static_cast<NTSTATUS>(0xc0000022u);       // STATUS_ACCESS_DENIED
+static constexpr NTSTATUS kBudgetCloseRefused=static_cast<NTSTATUS>(0xc000009au);  // STATUS_INSUFFICIENT_RESOURCES
+static constexpr NTSTATUS kBudgetPending=0x103;                                    // STATUS_PENDING
+static constexpr D3DKMT_HANDLE kBudgetHandle=0x77;
+// budget_faults counts the calls that this kernel must never see: a query or a close on a handle it did not give.
+static unsigned budget_case,budget_opens,budget_queries,budget_closes,budget_live,budget_faults;
+static NTSTATUS APIENTRY budget_open(D3DKMT_OPENADAPTERFROMLUID *a) {
+    UINT64 luid=0; std::memcpy(&luid,&a->AdapterLuid,sizeof(luid)); require(luid==0x8582);
+    ++budget_opens;
+    if (budget_case==1) return kBudgetOpenRefused;
+    if (budget_case==2) return 0;                      // a success with no handle
+    if (budget_case==11) {                             // a refusal that still wrote a number into the field
+        a->hAdapter=kBudgetHandle;                     // the kernel gave no handle, so budget_live does not count it
+        return kBudgetOpenRefused;
+    }
+    a->hAdapter=kBudgetHandle; ++budget_live;
+    return budget_case==3 ? kBudgetPending : 0;
+}
+static NTSTATUS APIENTRY budget_query(D3DKMT_QUERYVIDEOMEMORYINFO *q) {
+    require(!q->hProcess && q->PhysicalAdapterIndex==0);
+    if (q->hAdapter!=kBudgetHandle) ++budget_faults;
+    const bool local=q->MemorySegmentGroup==D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
+    ++budget_queries;
+    if ((budget_case==4 && local) || (budget_case==5 && !local)) return kBudgetPending;
+    if ((budget_case==6 && local) || ((budget_case==7 || budget_case==10) && !local)) return kBudgetRefused;
+    q->CurrentUsage=local ? 18u : 3556u; q->Budget=local ? 7200u : 3560u; return 0;
+}
+static NTSTATUS APIENTRY budget_close(const D3DKMT_CLOSEADAPTER *c) {
+    if (c->hAdapter!=kBudgetHandle) ++budget_faults;
+    ++budget_closes;
+    if (budget_case==10) return kBudgetCloseRefused;   // apart from the read code of the same case
+    if (budget_case==8) return kBudgetRefused;
+    if (budget_case==9) return kBudgetPending;
+    --budget_live;
+    return 0;
+}
+static void test_memory_budgets() {
+    const MemoryBudgetKmt kmt{budget_open,budget_query,budget_close};
+    // An informational success of a synchronous call is a fault, and so is a success without a handle.
+    constexpr HRESULT openRefused=HRESULT_FROM_NT(kBudgetOpenRefused),refused=HRESULT_FROM_NT(kBudgetRefused),
+        closeRefused=HRESULT_FROM_NT(kBudgetCloseRefused),fault=E_UNEXPECTED;
+    struct Expect {
+        HRESULT status,close;
+        bool numbers;                                  // the two group numbers are in the answer
+        unsigned opens,queries,closes,live;            // kernel calls, and the handles the kernel still holds
+    };
+    // Case 0 is the complete answer. 1 to 7 refuse before the numbers are complete; 8 to 10 refuse the close;
+    // 11 refuses the open and writes a number into the handle field all the same.
+    static constexpr Expect expect[]={
+        {S_OK,       S_OK,        true, 1,2,1,0},
+        {openRefused,S_OK,        false,1,0,0,0},
+        {fault,      S_OK,        false,1,0,0,0},
+        {fault,      S_OK,        false,1,0,1,0},
+        {fault,      S_OK,        false,1,1,1,0},
+        {fault,      S_OK,        false,1,2,1,0},
+        {refused,    S_OK,        false,1,1,1,0},
+        {refused,    S_OK,        false,1,2,1,0},
+        {S_OK,       refused,     true, 1,2,1,1},
+        {S_OK,       fault,       true, 1,2,1,1},
+        {refused,    closeRefused,false,1,2,1,1},
+        {openRefused,S_OK,        false,1,0,0,0},
+    };
+    unsigned wrong=0;
+    for (budget_case=0;budget_case<sizeof(expect)/sizeof(*expect);++budget_case) {
+        budget_opens=budget_queries=budget_closes=budget_live=budget_faults=0;
+        const MemoryBudgets got=query_memory_budgets(0x8582,kmt);
+        const Expect &want=expect[budget_case];
+        const bool numbers=got.local.used==18 && got.local.budget==7200 && got.system.used==3556 &&
+            got.system.budget==3560;
+        const bool empty=!got.local.used && !got.local.budget && !got.system.used && !got.system.budget;
+        const D3DKMT_HANDLE unresolved=want.close ? kBudgetHandle : 0u;
+        const bool ok=got.status==want.status && got.close_status==want.close && got.unresolved==unresolved &&
+            (want.numbers ? numbers : empty) && budget_opens==want.opens && budget_queries==want.queries &&
+            budget_closes==want.closes && budget_live==want.live && !budget_faults;
+        if (!ok) ++wrong;
+        std::printf("%s budget case %2u status=%08lX close=%08lX unresolved=%u calls=%u/%u/%u kernel-live=%u "
+            "bad-handle-calls=%u usage=%llu/%llu\n",ok ? "ok  " : "FAIL",budget_case,
+            static_cast<unsigned long>(got.status),static_cast<unsigned long>(got.close_status),
+            unsigned(got.unresolved),budget_opens,budget_queries,budget_closes,budget_live,budget_faults,
+            got.local.used,got.system.used);
+        std::fflush(stdout);
+    }
+    require(!wrong);
+    // No adapter and no kernel entries: no call.
+    budget_case=0; budget_opens=budget_queries=budget_closes=0;
+    require(query_memory_budgets(0,kmt).status<0 && query_memory_budgets(0x8582,MemoryBudgetKmt{}).status<0);
+    require(!budget_opens && !budget_queries && !budget_closes);
+    // The real entries of this system exist.
+    const MemoryBudgetKmt &system=system_memory_budget_kmt();
+    require(system.open && system.query && system.close);
 }
 // BD-327: the host calls of an engine pipeline worker (EngineWorkerGate). The worker is outside the RuntimeDomain;
 // its device admits only driver-internal memory calls on it while the gate is open, and none after close revoked it.
@@ -932,6 +1029,7 @@ int main() {
     }
 
     test_adapter_presence();
+    test_memory_budgets();
     std::cout << "PASS runtime bridge: allocation outputs, context translation, submission, sparse update, mapped destroy to Deallocate, AssumeNotInUse to Deallocate2, worker denial, host-lost class, adapter check, teardown\n";
 }
 

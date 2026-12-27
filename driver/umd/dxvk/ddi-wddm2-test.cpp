@@ -19,12 +19,17 @@
 #include "ddi-resource.h"
 #include "ddi-map.h"
 #include "engine-abi.h"
+#include "log-lines-test.h"
+#include "memory-budget.h"
 #include "scanout-primary.h"
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <thread>
 using namespace bc250::umd;
 // The line is flushed before the abort: a redirected stdout is fully buffered, and a lost message
 // turns a one-line failure into a debugger session.
@@ -1923,6 +1928,98 @@ void create_resource_refused_diag() {
     // Process-wide budget was untouched by the local-budget checks above.
     CHECK(create_refused_note_budget().load()==16u);
 }
+// The scripted kernel of the memory budget line: it counts its calls, and its open waits a short time for a second
+// caller, so that two threads meet inside the query when the slot is taken too late.
+std::atomic_uint memoryOpens{0},memoryQueries{0},memoryCloses{0},memoryInOpen{0};
+NTSTATUS APIENTRY memory_budget_open(D3DKMT_OPENADAPTERFROMLUID *a) {
+    UINT64 luid=0; std::memcpy(&luid,&a->AdapterLuid,sizeof(luid));
+    CHECK(luid==0x4411);
+    ++memoryOpens;
+    memoryInOpen.fetch_add(1,std::memory_order_relaxed);
+    for (unsigned waited=0;waited<100 && memoryInOpen.load(std::memory_order_relaxed)<2;++waited)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    a->hAdapter=0x31;
+    return 0;
+}
+NTSTATUS APIENTRY memory_budget_query(D3DKMT_QUERYVIDEOMEMORYINFO *q) {
+    CHECK(q->hAdapter==0x31 && !q->hProcess && q->PhysicalAdapterIndex==0);
+    ++memoryQueries;
+    const bool local=q->MemorySegmentGroup==D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
+    q->CurrentUsage=local ? 18u : 3556u; q->Budget=local ? 7200u : 3560u;
+    return 0;
+}
+NTSTATUS APIENTRY memory_budget_close(const D3DKMT_CLOSEADAPTER *c) {
+    CHECK(c->hAdapter==0x31);
+    ++memoryCloses;
+    return 0;
+}
+// The entries are read once in the driver, from gdi32.dll, so this provider counts how often a note asks for them.
+std::atomic_uint memoryTables{0};
+const MemoryBudgetKmt &memory_budget_table() noexcept {
+    static const MemoryBudgetKmt kmt{memory_budget_open,memory_budget_query,memory_budget_close};
+    ++memoryTables;
+    return kmt;
+}
+void refused_memory_note_checks() {
+    std::atomic_uint notes{16};
+    HANDLE runtime=&adapterIdentity;
+    LogLines log("BC250: memory at a refused surface: ");
+    // 1. Only a refusal for lack of memory asks the kernel. No other status spends a line or reads the entries.
+    refused_memory_note(notes,0x4411,&memory_budget_table,"wait",S_OK,runtime);
+    refused_memory_note(notes,0x4411,&memory_budget_table,"adopt",E_INVALIDARG,runtime);
+    refused_memory_note(notes,0x4411,&memory_budget_table,"begin",D3DDDIERR_DEVICEREMOVED,runtime);
+    CHECK(notes.load()==16u && !memoryOpens && !memoryQueries && !memoryCloses && !memoryTables && !log.count());
+    // 2. The first refusal of memory: one line, with the two groups of this process and no fault of its own.
+    refused_memory_note(notes,0x4411,&memory_budget_table,"begin",E_OUTOFMEMORY,runtime);
+    char expect[512]{};
+    // The pointer is formatted here as well: its text has the width of the architecture.
+    std::snprintf(expect,sizeof(expect),"BC250: memory at a refused surface: step=begin failure=8007000E "
+        "runtime=%p local=18/7200 non-local=3556/3560 query=00000000 close=00000000 open-handle=0 tid=%lu\n",
+        runtime,static_cast<unsigned long>(GetCurrentThreadId()));
+    std::printf("memory note line: %s",log.last().c_str());
+    std::fflush(stdout);
+    CHECK(log.count()==1u && log.last()==expect);
+    CHECK(notes.load()==15u && memoryTables==1u && memoryOpens==1u && memoryQueries==2u && memoryCloses==1u);
+    // 3. Fourteen more refusals, one behind the other: one line and one complete query each.
+    for (unsigned i=0;i<14;++i) refused_memory_note(notes,0x4411,&memory_budget_table,"begin",E_OUTOFMEMORY,runtime);
+    CHECK(notes.load()==1u && memoryOpens==15u && memoryQueries==30u && memoryCloses==15u && log.count()==15u);
+    // 4. Two threads that arrive together take the last slot once: one line, and one query for it.
+    memoryInOpen.store(0,std::memory_order_relaxed);
+    std::atomic_uint ready{0};
+    const auto refuse=[&] {
+        ready.fetch_add(1,std::memory_order_relaxed);
+        while (ready.load(std::memory_order_relaxed)<2) std::this_thread::yield();
+        refused_memory_note(notes,0x4411,&memory_budget_table,"adopt",E_OUTOFMEMORY,runtime);
+    };
+    std::thread first(refuse),second(refuse);
+    first.join(); second.join();
+    // 5. The budget is spent, and every further refusal is silent, asks nothing and reads no entries.
+    for (unsigned i=0;i<32;++i) refused_memory_note(notes,0x4411,&memory_budget_table,"adopt",E_OUTOFMEMORY,runtime);
+    std::printf("memory note: lines=%u tables=%u opens=%u queries=%u closes=%u left=%u\n",log.count(),
+        memoryTables.load(),memoryOpens.load(),memoryQueries.load(),memoryCloses.load(),notes.load());
+    std::fflush(stdout);
+    CHECK(notes.load()==0u && log.count()==16u && memoryTables==16u && memoryOpens==16u && memoryQueries==32u &&
+          memoryCloses==16u);
+    // The last line is the one of the two threads: the same line, the step of its own call, and another thread.
+    char raceHead[512]{};
+    std::snprintf(raceHead,sizeof(raceHead),"BC250: memory at a refused surface: step=adopt failure=8007000E "
+        "runtime=%p local=18/7200 non-local=3556/3560 query=00000000 close=00000000 open-handle=0 tid=",runtime);
+    CHECK(log.last().rfind(raceHead,0)==0);
+    // 6. A note without entries writes nothing and spends nothing.
+    notes.store(4);
+    refused_memory_note(notes,0x4411,nullptr,"begin",E_OUTOFMEMORY,runtime);
+    CHECK(notes.load()==4u && log.count()==16u && memoryTables==16u);
+    // 7. The text of a refused query names the status of the query and of the close apart, and the open handle.
+    MemoryBudgets budgets{};
+    budgets.status=E_ACCESSDENIED;
+    budgets.close_status=E_UNEXPECTED;
+    budgets.unresolved=0x31;
+    char line[320]{};
+    const int n=format_refused_memory_note(line,sizeof(line),"bridge",E_OUTOFMEMORY,runtime,budgets,55ul);
+    std::snprintf(expect,sizeof(expect),"BC250: memory at a refused surface: step=bridge failure=8007000E "
+        "runtime=%p local=0/0 non-local=0/0 query=80070005 close=8000FFFF open-handle=49 tid=55\n",runtime);
+    CHECK(n>0 && std::strcmp(line,expect)==0);
+}
 void format_plane_count_checks() {
     // Compile-time and runtime verification of inline constexpr format_plane_count() (ddi-resource.h).
     static_assert(format_plane_count(DXGI_FORMAT_NV12)==2u);
@@ -1959,7 +2056,8 @@ void test_wddm2_0_ddi() {
     device_table();
     map_default_texture_ddi();
     create_resource_refused_diag();
+    refused_memory_note_checks();
     dxgi_table();
     adapter_policy();
-    std::cout << "PASS WDDM 2.0 DDI: negotiation, device and DXGI 1.4 tables, sparse policy gate, direct-flip rule, scan-out primary, plane views, plane from the view format, format plane count, map default texture, create-refused diagnostics, tiled entries (no GPU)\n";
+    std::cout << "PASS WDDM 2.0 DDI: negotiation, device and DXGI 1.4 tables, sparse policy gate, direct-flip rule, scan-out primary, plane views, plane from the view format, format plane count, map default texture, create-refused diagnostics, memory budget line, tiled entries (no GPU)\n";
 }

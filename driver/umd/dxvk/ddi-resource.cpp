@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-resource.h"
 #include "diagnostics.h"
+#include "memory-budget.h"
 #include "runtime-surface-format.h"
 #include <algorithm>
 #include <utility>
@@ -927,6 +928,31 @@ std::atomic_uint &create_refused_note_budget() noexcept {
     static std::atomic_uint notes{16};
     return notes;
 }
+int format_refused_memory_note(char *out,size_t outSize,const char *step,HRESULT hr,HANDLE runtime,
+    const MemoryBudgets &budgets,unsigned long tid) noexcept {
+    return std::snprintf(out,outSize,"BC250: memory at a refused surface: step=%s failure=%08X runtime=%p "
+        "local=%llu/%llu non-local=%llu/%llu query=%08X close=%08X open-handle=%u tid=%lu\n",step ? step : "-",
+        unsigned(hr),runtime,(unsigned long long)budgets.local.used,(unsigned long long)budgets.local.budget,
+        (unsigned long long)budgets.system.used,(unsigned long long)budgets.system.budget,
+        unsigned(budgets.status),unsigned(budgets.close_status),unsigned(budgets.unresolved),tid);
+}
+void refused_memory_note(std::atomic_uint &budget,UINT64 luid,const MemoryBudgetKmt &(*table)(),const char *step,
+    HRESULT hr,HANDLE runtime) noexcept {
+    // The slot comes before the kernel entries and before the kernel calls. A budget that two threads read first,
+    // and spend after their queries, lets them both pass the last slot: the kernel then does the work of one more
+    // line than the process writes. The entries of this system are read from gdi32.dll at the first call, so a
+    // refusal of another kind, and a spent budget, must not reach the table either.
+    if (hr!=E_OUTOFMEMORY || !table || !take_note_slot(budget)) return;
+    const MemoryBudgets now=query_memory_budgets(luid,table());
+    char text[320];
+    format_refused_memory_note(text,sizeof(text),step,hr,runtime,now,
+        static_cast<unsigned long>(GetCurrentThreadId()));
+    device_life_text(text);
+}
+std::atomic_uint &refused_memory_note_budget() noexcept {
+    static std::atomic_uint notes{16};
+    return notes;
+}
 namespace {
 // BD-168: one line for each OpenResource that this shell refuses, in both flavours, at most 16 for each process. Every
 // non-OOM, non-device-lost refusal reaches the runtime as D3DDDIERR_APPLICATIONERROR (unopenable_resource, BD-058),
@@ -946,6 +972,12 @@ void open_refused_note(const D3D10DDIARG_OPENRESOURCE &args,HANDLE runtime,const
         args.NumAllocations,unsigned(info.hAllocation),unsigned(args.hKMResource.handle),args.PrivateDriverDataSize,
         info.PrivateDriverDataSize,w[0],w[1],w[2],w[3],w[4],w[5],(unsigned long long)w[7]<<32|w[6],w[8],w[9],
         (unsigned long)GetCurrentThreadId());
+}
+// The second line of a surface that this device could not get for lack of memory: the budgets of the process on the
+// adapter of this device, at most 16 lines for each process. Create and Open report the same steps.
+void note_device_memory(DeviceOwner &owner,const char *step,HRESULT hr) noexcept {
+    refused_memory_note(refused_memory_note_budget(),owner.bridge().adapter_luid,&system_memory_budget_kmt,step,hr,
+        owner.runtime().hDevice);
 }
 // BD-168: one line for each runtime surface (a swap-chain buffer, a shared or displayable texture) whose creation
 // failed after its descriptor was admitted, in both flavours, at most 16 for each process: the step, the status, the
@@ -1145,6 +1177,7 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
             if (hr==S_OK && surface->cpu_bridge) { failedStep="bridge"; hr=setup_cross_adapter_bridge(owner,*surface); }
             if (hr!=S_OK) {
                 surface_failed_note(failedStep,hr,request,surface,owner.runtime().hDevice);
+                note_device_memory(owner,failedStep,hr);
                 if (surface) owner.release_surface_handle(*surface);
                 report_ddi_error(owner,FAILED(hr) ? create_refusal(*desc,hr) : D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported); return;
             }
@@ -1299,11 +1332,20 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
         RuntimeSurface *surface=nullptr;
         hr=owner.adopt_surface(allocation,metadata,desc,surface,nv12.Surface.Version ? &nv12 : nullptr,crossAdapter,
             resourceRecord.Magic ? &resourceRecord : nullptr,bareOpen);
-        if (FAILED(hr)) open_refused_note(*args,owner.runtime().hDevice,"adopt",hr);
+        if (FAILED(hr)) {
+            open_refused_note(*args,owner.runtime().hDevice,"adopt",hr);
+            note_device_memory(owner,"adopt",hr);
+        }
         if (SUCCEEDED(hr)) {
+            // The steps after the surface exists, as a create reports them: the status and the step of the failure
+            // are kept before the cleanup, which has a status of its own.
+            const char *failedStep="wait";
             hr=owner.wait_surface(*surface);
-            if (hr==S_OK && surface->cpu_bridge) hr=setup_cross_adapter_bridge(owner,*surface);
-            if (hr!=S_OK) open_refused_note(*args,owner.runtime().hDevice,"wait",FAILED(hr) ? hr : D3DDDIERR_DEVICEREMOVED);
+            if (hr==S_OK && surface->cpu_bridge) { failedStep="bridge"; hr=setup_cross_adapter_bridge(owner,*surface); }
+            if (hr!=S_OK) {
+                open_refused_note(*args,owner.runtime().hDevice,failedStep,FAILED(hr) ? hr : D3DDDIERR_DEVICEREMOVED);
+                note_device_memory(owner,failedStep,hr);
+            }
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
             else opened("done",hr);
 #endif

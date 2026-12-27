@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5840,
+  "ours": 5842,
   "mixed": 79,
   "foreign": 120
  },
@@ -11263,6 +11263,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/dxvk/input-layout.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/dxvk/log-lines-test.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/dxvk/memory-budget.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

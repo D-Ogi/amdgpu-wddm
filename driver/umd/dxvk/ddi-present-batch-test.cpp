@@ -10,6 +10,7 @@
 #include "ddi-buffer-binding.h"
 #include "ddi-transfer.h"
 #include "engine-abi.h"
+#include "log-lines-test.h"
 #include "../../contract/bc250_hosted_va.h"
 #include <cstdio>
 #include <cstdlib>
@@ -210,7 +211,12 @@ void test_present_batches(){
         static uintptr_t rriNextVk=0x1000;
         static unsigned rriRotateCalls=0, rriLastRotateCount=0;
         static int rriIdentity=0, rriPresentCtx=0, rriOpaque=0;
+        // A mapping that the kernel accepted but has not finished, and the status of the wait for it. The wait
+        // completes the fence, so that the close of the refused surface is an ordinary one.
+        static UINT64 rriPagingPending=0;
+        static HRESULT rriWaitStatus=S_OK;
         rriDev=dev; rriCtx=ctx; rriNextAlloc=201; rriPagingCpu=10; rriPresentCpu=0;
+        rriPagingPending=0; rriWaitStatus=S_OK;
         rriPresentedAlloc=0; rriPresentCallbacks=0; rriDeallocated.clear();
         rriLiveImages=0; rriLiveMemories=0; rriNextVk=0x1000; rriRotateCalls=0; rriLastRotateCount=0;
 
@@ -326,7 +332,7 @@ void test_present_batches(){
         };
         auto rriMapGpuVa=[](HANDLE,D3DDDI_MAPGPUVIRTUALADDRESS *m) -> HRESULT {
             m->VirtualAddress=BC250_HOSTED_VA_MIN+UINT64(m->hAllocation)*0x10000;
-            m->PagingFenceValue=rriPagingCpu;
+            m->PagingFenceValue=rriPagingCpu+rriPagingPending;
             return S_OK;
         };
         auto rriFreeGpuVa=[](HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS *) -> HRESULT { return S_OK; };
@@ -340,6 +346,7 @@ void test_present_batches(){
             rriPresentCpu=in->MonitoredFenceValueArray[0]; return S_OK;
         };
         auto rriWaitCpu=[](HANDLE,const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU *in) -> HRESULT {
+            if (rriWaitStatus!=S_OK) { rriPagingCpu+=rriPagingPending; return rriWaitStatus; }
             rriPresentCpu=in->FenceValueArray[0]; REQUIRE(SetEvent(in->hAsyncEvent)); return S_OK;
         };
         auto rriPresentCb=[](HANDLE,DXGIDDICB_PRESENT *in) -> HRESULT {
@@ -709,6 +716,42 @@ void test_present_batches(){
                 renderFuncs.pfnSoSetTargets(hDev,0,4,nullptr,nullptr);
                 REQUIRE(diagErrors==4);
                 devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&soSlot});
+            }
+
+            // A refused OpenResource reports the memory budgets at the same steps as a refused create. A paging
+            // wait that fails for lack of memory spends one line, and the status the runtime gets is unchanged.
+            {
+                const unsigned memoryBefore=refused_memory_note_budget().load();
+                const unsigned errorsBefore=diagErrors;
+                LogLines log("BC250: memory at a refused surface: ");
+                BC250_GDI_PRIVATE gdiWait{};
+                gdiWait.Surface={BC250_WDDM_ALLOCATION_PRIVATE_MAGIC,1,32,32,128,BC250_FORMAT_A2B10G10R10_XR_BIAS,4096};
+                gdiWait.Magic=BC250_GDI_PRIVATE_MAGIC;
+                gdiWait.Type=BC250_GDISURFACE_TEXTURE_CROSSADAPTER;
+                D3DDDI_OPENALLOCATIONINFO2 openWait{};
+                openWait.hAllocation=781;
+                openWait.pPrivateDriverData=&gdiWait;
+                openWait.PrivateDriverDataSize=sizeof(gdiWait);
+                D3D10DDIARG_OPENRESOURCE openWaitArgs{};
+                openWaitArgs.NumAllocations=1;
+                openWaitArgs.pOpenAllocationInfo2=&openWait;
+                int waitToken{}; DdiResource waitSlot{};
+                rriPagingPending=1; rriWaitStatus=E_OUTOFMEMORY;
+                devFuncs.pfnOpenResource(hDev,&openWaitArgs,D3D10DDI_HRESOURCE{&waitSlot},D3D10DDI_HRTRESOURCE{&waitToken});
+                rriPagingPending=0; rriWaitStatus=S_OK;
+                // The line of that refusal names the step of the DDI and the refusal the kernel gave. The two
+                // group numbers come from the adapter of this device, so only the head of the line is fixed.
+                char head[256]{};
+                std::snprintf(head,sizeof(head),"BC250: memory at a refused surface: step=wait failure=8007000E "
+                    "runtime=%p local=",owner2.runtime().hDevice);
+                std::printf("open wait refusal: object=%u errors=%u reported=%08X surfaces=%u memory-notes=%u\n%s",
+                    waitSlot.object ? 1u : 0u,diagErrors-errorsBefore,unsigned(diagLastHr),
+                    unsigned(owner2.surface_count()),memoryBefore-refused_memory_note_budget().load(),log.last().c_str());
+                std::fflush(stdout);
+                REQUIRE(!waitSlot.object && diagErrors==errorsBefore+1 && diagLastHr==E_OUTOFMEMORY &&
+                        owner2.surface_count()==0 && refused_memory_note_budget().load()==memoryBefore-1u);
+                REQUIRE(log.count()==1 && log.last().rfind(head,0)==0);
+                refused_memory_note_budget().store(memoryBefore);
             }
 
             create_refused_note_budget().store(noteBudgetBefore);

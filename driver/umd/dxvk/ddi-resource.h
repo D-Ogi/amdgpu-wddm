@@ -111,6 +111,23 @@ void create_refused_note(std::atomic_uint &budget,const char *step,HRESULT hr,HR
     const D3D11DDIARG_CREATERESOURCE &desc,const ResourceDescription *converted) noexcept;
 // Process-wide budget of non-shared CreateResource refusal lines (16 per process, exposed for host tests).
 std::atomic_uint &create_refused_note_budget() noexcept;
+struct MemoryBudgetKmt;   // memory-budget.h: the three kernel entries of the memory budget query
+struct MemoryBudgets;     // memory-budget.h: the answer of one such query
+// Formats the second line of a surface that the kernel refused for lack of memory: the step, the refusal itself,
+// what this process uses of the video memory (local) and of the system memory (non-local) with the budget of each
+// in bytes, and the status of the query and of the close of the adapter handle. The line of the refused call has a
+// budget of its own, so this line names the refusal as well: alone, a query status of zero must not read as a
+// successful allocation.
+int format_refused_memory_note(char *out,size_t outSize,const char *step,HRESULT hr,HANDLE runtime,
+    const MemoryBudgets &budgets,unsigned long tid) noexcept;
+// Emits that line for a refusal with E_OUTOFMEMORY, while budget > 0. The slot is taken before the kernel calls,
+// so two threads cannot both pass the last slot, and the kernel work has the same bound as the lines. `table` gives
+// the kernel entries and is called for an accepted line only, because the entries of this system are read from
+// gdi32.dll at the first call. A null table writes nothing and spends nothing.
+void refused_memory_note(std::atomic_uint &budget,UINT64 luid,const MemoryBudgetKmt &(*table)(),const char *step,
+    HRESULT hr,HANDLE runtime) noexcept;
+// Process-wide budget of these lines (16 per process, exposed for host tests).
+std::atomic_uint &refused_memory_note_budget() noexcept;
 // BD-058: the status that OpenResource reports on refusal (ddi_open_resource_status): preserves
 // D3DDDIERR_DEVICEREMOVED and real E_OUTOFMEMORY; maps all other refusals to D3DDDIERR_APPLICATIONERROR.
 HRESULT unopenable_resource(HRESULT hr);
