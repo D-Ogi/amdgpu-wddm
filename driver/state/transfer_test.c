@@ -51,7 +51,7 @@ static void ResetStore(void)
 // it, and Capture, Check, Find, MergeFinal and Apply must agree with the plan in each byte.
 typedef struct plan { unsigned int present,type,bytes,bad;unsigned char data[16]; } PLAN;
 static PLAN plan[512];
-static unsigned int seed=1,fault_index,fault_status;
+static unsigned int seed=1,fault_index=~0u,fault_status;
 static unsigned int Random(unsigned int n) { seed=seed*1103515245u+12345u;return (seed>>16)%n; }
 static void Number(unsigned char *p,unsigned int v)
 { p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);p[2]=(unsigned char)(v>>16);p[3]=(unsigned char)(v>>24); }
@@ -90,13 +90,15 @@ static void NewPlan(unsigned int bad_in)
     unsigned int i;memset(plan,0,sizeof(plan));
     for(i=0;i<AmdgpuStateCount();i++)if(Kept(i) && Random(2))Choose(i,bad_in && !Random(bad_in));
 }
+// The reader of the plan. The value at fault_index gives fault_status and nothing else, also when that is OK. A value
+// that is not there leaves junk in the type and in the length.
 static unsigned int PlanFetch(void *context,unsigned int source,const AMDGPU_STATE_SPEC *spec,
     AMDGPU_STATE_VALUE *value,void *data,unsigned int capacity)
 {
     unsigned int i=(unsigned int)(spec-AmdgpuStateAt(0));
     CHECK(context==plan && source==AMDGPU_STATE_OVERRIDE && Kept(i));
-    if(fault_status && i==fault_index)return fault_status;
-    if(!plan[i].present)return AMDGPU_STATE_ABSENT;
+    if(i==fault_index)return fault_status;
+    if(!plan[i].present) { value->type=AMDGPU_STATE_BINARY;value->bytes=~0u;return AMDGPU_STATE_ABSENT; }
     value->type=plan[i].type;value->bytes=plan[i].bytes;
     memcpy(data,plan[i].data,plan[i].bytes<capacity?plan[i].bytes:capacity);return AMDGPU_STATE_OK;
 }
@@ -189,27 +191,50 @@ static void CheckDocuments(AMDGPU_TRANSFER_HEADER h,unsigned char *p,unsigned ch
         memcpy(plan,before,sizeof(plan));
     }
 }
-// The same bytes in front of a page that nobody can read: a reader that goes past their end stops the test.
-static const unsigned char *AtEnd(const void *data,unsigned int bytes)
+// A room between two pages that nobody can read.
+static unsigned char *Room(void)
 {
-    static unsigned char *end;DWORD old;
-    if(!end) {
-        end=VirtualAlloc(NULL,AMDGPU_TRANSFER_MAX_BYTES+4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
-        if(!end || !VirtualProtect(end+AMDGPU_TRANSFER_MAX_BYTES,4096,PAGE_NOACCESS,&old))exit(2);
-        end+=AMDGPU_TRANSFER_MAX_BYTES;
+    static unsigned char *room;DWORD old;
+    if(!room) {
+        room=VirtualAlloc(NULL,4096+AMDGPU_TRANSFER_MAX_BYTES+4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+        if(!room || !VirtualProtect(room,4096,PAGE_NOACCESS,&old) ||
+           !VirtualProtect(room+4096+AMDGPU_TRANSFER_MAX_BYTES,4096,PAGE_NOACCESS,&old))exit(2);
+        room+=4096;
     }
-    memcpy(end-bytes,data,bytes);return end-bytes;
+    return room;
+}
+// The same bytes at the end of the room and at its start: a reader that leaves them stops the test.
+static const unsigned char *AtEnd(const void *data,unsigned int bytes)
+{ unsigned char *p=Room()+AMDGPU_TRANSFER_MAX_BYTES-bytes;memcpy(p,data,bytes);return p; }
+static const unsigned char *AtStart(const void *data,unsigned int bytes)
+{ memcpy(Room(),data,bytes);return Room(); }
+// A value that is too short for its type is refused before the first byte outside it is read, on either side.
+static void CheckShortValues(void)
+{
+    static const unsigned int types[5]={AMDGPU_STATE_DWORD,AMDGPU_STATE_QWORD,AMDGPU_STATE_SZ,AMDGPU_STATE_MULTI_SZ,AMDGPU_STATE_BINARY};
+    static const unsigned char nothing[8]={0};unsigned int t,bytes;AMDGPU_STATE_SPEC s;
+    memset(&s,0,sizeof(s));s.max_bytes=8;s.max=~0u;
+    for(t=0;t<5;t++)for(bytes=1;bytes<=8;bytes++) {
+        // Zeros are a legal number, one empty string, an empty list of strings, and any bytes.
+        unsigned int legal=t==0?bytes==4:t==1?bytes==8:t==2?bytes==2:t==3?bytes==4:1;
+        unsigned int want=legal?AMDGPU_STATE_OK:AMDGPU_STATE_TYPE;
+        s.type=types[t];
+        CHECK(AmdgpuStateValidate(&s,s.type,AtEnd(nothing,bytes),bytes)==want);
+        CHECK(AmdgpuStateValidate(&s,s.type,AtStart(nothing,bytes),bytes)==want);
+    }
 }
 // Damage with a correct checksum: the structure itself must refuse it.
 static void CheckDamage(AMDGPU_TRANSFER_HEADER h,unsigned char *p)
 {
-    unsigned int i,k,n,at,length,wrong=0;PLAN old;
+    unsigned int i,k,n,at,length,wrong=0;PLAN old;AMDGPU_TRANSFER_HEADER untouched;const AMDGPU_TRANSFER_HEADER start=h;
     static const unsigned int words[7]={0,4,8,12,16,20,24};
     h.origin=AMDGPU_TRANSFER_CURRENT;h.source_schema=AmdgpuStateSchema();h.source_generation[0]=1;
     NewPlan(0);Choose(LastKept(),0);n=Compose(&h,p);CHECK(AmdgpuTransferCheck(p,n,NULL)==0);
     CHECK(AmdgpuTransferCheck(NULL,n,NULL)==AMDGPU_STATE_SCHEMA);
     for(k=0;k<7;k++) { Compose(&h,p);p[words[k]]^=0x40;Seal(p,n);CHECK(AmdgpuTransferCheck(p,n,NULL)==AMDGPU_STATE_SCHEMA); }
-    Compose(&h,p);p[12]^=1;Seal(p,n);CHECK(AmdgpuTransferCheck(p,n,NULL)==AMDGPU_STATE_SCHEMA);
+    // The caller gets the header of a good document only.
+    Compose(&h,p);p[12]^=1;Seal(p,n);untouched=start;
+    CHECK(AmdgpuTransferCheck(p,n,&untouched)==AMDGPU_STATE_SCHEMA && !memcmp(&untouched,&start,sizeof(start)));
     for(i=0,at=sizeof(h);i<AmdgpuStateCount();i++)if(Kept(i)) {
         old=plan[i];
         for(k=0;k<7;k++) {
@@ -241,10 +266,21 @@ static void CheckDamage(AMDGPU_TRANSFER_HEADER h,unsigned char *p)
     }
     CHECK(!wrong);
     n=Compose(&h,p);memset(p+n,0,16);Number(p+8,n+16);Seal(p,n+16);CHECK(AmdgpuTransferCheck(p,n+16,NULL)==AMDGPU_STATE_SCHEMA);
+    // A length above the limit is refused before the bytes that it promises are read.
+    Compose(&h,p);Number(p+8,AMDGPU_TRANSFER_MAX_BYTES+1);
+    CHECK(AmdgpuTransferCheck(AtEnd(p,sizeof(h)),AMDGPU_TRANSFER_MAX_BYTES+1,NULL)==AMDGPU_STATE_SCHEMA);
+    // A header that is wrong is the answer, also when the document is cut as well.
+    h.reserved[0]=1;Compose(&h,p);h.reserved[0]=0;Number(p+8,sizeof(h)+8);Seal(p,sizeof(h)+8);
+    CHECK(AmdgpuTransferCheck(p,sizeof(h)+8,NULL)==AMDGPU_STATE_SCHEMA);
     // A first installation holds no value.
     h.origin=AMDGPU_TRANSFER_FRESH;h.source_schema=0;h.source_generation[0]=0;memset(h.source_version,0,32);
     n=Compose(&h,p);CHECK(AmdgpuTransferCheck(p,n,NULL)==AMDGPU_STATE_SCHEMA);
     memset(plan,0,sizeof(plan));n=Compose(&h,p);CHECK(AmdgpuTransferCheck(p,n,NULL)==0);
+    // It has no source version. Bytes behind the empty text are not nothing.
+    for(k=1;k<32;k++) {
+        h.source_version[k]='1';Compose(&h,p);h.source_version[k]=0;
+        CHECK(AmdgpuTransferCheck(p,n,NULL)==AMDGPU_STATE_SCHEMA);
+    }
 }
 static int LegalVersion(const char v[32],int may_be_empty)
 {
@@ -285,6 +321,7 @@ static void CheckHeaders(AMDGPU_TRANSFER_HEADER good)
 {
     static const struct { unsigned int schema,generation,boards,no_device; } rule[6]={{0,0,0,0},{0,0,3,1},{1,0,7,0},{2,1,7,0},{2,1,1,0},{0,0,0,0}};
     unsigned int origin,board,schema,bits,end,wrong=0,legal=0;
+    CHECK(AmdgpuStateSchema()==2);      // the table has the schemas of the contract
     for(end=0;end<2;end++)for(origin=0;origin<6;origin++)for(board=0;board<4;board++)for(schema=0;schema<4;schema++)for(bits=0;bits<512;bits++) {
         AMDGPU_TRANSFER_HEADER h=good;unsigned int b[9],i;int ok;
         for(i=0;i<9;i++)b[i]=bits>>i&1;
@@ -293,7 +330,7 @@ static void CheckHeaders(AMDGPU_TRANSFER_HEADER good)
         memset(h.board_record,0,88);memset(h.reserved,0,32);if(!b[4])memset(h.source_version,0,32);
         h.transaction[end*15]=(unsigned char)b[0];h.source_boot[end*15]=(unsigned char)b[1];h.device_hash[end*31]=(unsigned char)b[2];
         h.source_generation[end*15]=(unsigned char)b[3];if(!b[5])h.destination_version[1]=0;
-        h.board_record[end*87]=(unsigned char)b[6];h.reserved[end*7]=b[7];if(b[8])h.catalog[end*63]^=1;
+        h.board_record[end*87]=(unsigned char)b[6];h.reserved[end*7]=(unsigned char)b[7];if(b[8])h.catalog[end*63]^=1;
         ok=rule[origin].boards>>board&1 && schema==rule[origin].schema && b[3]==rule[origin].generation &&
             b[4]==(origin==AMDGPU_TRANSFER_FRESH?0u:1u) && (b[2] || (rule[origin].no_device && !board)) &&
             b[0] && b[1] && b[5] && (!b[6] || board==AMDGPU_BOARD_LEGACY) && !b[7] && !b[8];
@@ -303,7 +340,7 @@ static void CheckHeaders(AMDGPU_TRANSFER_HEADER good)
 }
 static void CheckArguments(AMDGPU_TRANSFER_HEADER h,unsigned char *p,unsigned char *q)
 {
-    unsigned char other[32],token[18];char version[32];unsigned int n,m,i,bytes,conflict,failed,result;SINK s;
+    unsigned char other[32],token[18];char version[32];unsigned int n,m,i,bytes,conflict,failed,result,wrong=0;SINK s;
     AMDGPU_STATE_VALUE v;const void *data;static const unsigned char want[17]={'W','I','N','B','O','O','T','2',0x5a,0xa5,0xc3,0x81,0,0,0,0,0xaa};
     memset(token,0xaa,sizeof(token));AmdgpuStateBootToken(0x81c3a55au,token);CHECK(!memcmp(token,want,17));
     // Bind compares each byte of what the caller expects.
@@ -325,6 +362,9 @@ static void CheckArguments(AMDGPU_TRANSFER_HEADER h,unsigned char *p,unsigned ch
     for(i=0;i<=strlen(h.destination_version);i++) {
         memcpy(version,h.destination_version,32);version[i]^=1;
         CHECK(AmdgpuTransferBind(&h,h.device_hash,h.transaction,q,version)==AMDGPU_STATE_SCHEMA);
+        // The start of the version is another version, and so is a longer one.
+        if(h.destination_version[i]) { version[i]=0;CHECK(AmdgpuTransferBind(&h,h.device_hash,h.transaction,q,version)==AMDGPU_STATE_SCHEMA); }
+        else { version[i]='1';version[i+1]=0;CHECK(AmdgpuTransferBind(&h,h.device_hash,h.transaction,q,version)==AMDGPU_STATE_SCHEMA); }
     }
     CHECK(AmdgpuTransferBind(NULL,h.device_hash,h.transaction,q,h.destination_version)==AMDGPU_STATE_INVALID_ARGUMENT);
     CHECK(AmdgpuTransferBind(&h,NULL,h.transaction,q,h.destination_version)==AMDGPU_STATE_INVALID_ARGUMENT);
@@ -340,9 +380,26 @@ static void CheckArguments(AMDGPU_TRANSFER_HEADER h,unsigned char *p,unsigned ch
     bytes=1;CHECK(AmdgpuTransferCapture(&h,NULL,plan,q,n,&bytes)==AMDGPU_STATE_INVALID_ARGUMENT && !bytes);
     bytes=1;CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,NULL,n,&bytes)==AMDGPU_STATE_INVALID_ARGUMENT && !bytes);
     bytes=1;CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,sizeof(h)-1,&bytes)==AMDGPU_STATE_INVALID_ARGUMENT && !bytes);
-    bytes=1;CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,sizeof(h),&bytes)==AMDGPU_STATE_BUFFER && !bytes);
     bytes=1;CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,AMDGPU_TRANSFER_MAX_BYTES+1,&bytes)==AMDGPU_STATE_INVALID_ARGUMENT && !bytes);
     CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,n,NULL)==AMDGPU_STATE_INVALID_ARGUMENT);
+    // A header that is wrong stops the capture before it writes into the buffer.
+    memset(q,0xaa,n);h.reserved[0]=1;bytes=1;
+    CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,n,&bytes)==AMDGPU_STATE_SCHEMA && !bytes);h.reserved[0]=0;
+    for(m=0;m<n;m++)wrong+=q[m]!=0xaa;
+    CHECK(!wrong);
+    // Each room up to the right one, in front of a page that nobody can write: the reader gets just the room that is left.
+    for(m=sizeof(h);m<=n;m++) {
+        unsigned int k,at=sizeof(h),expected=AMDGPU_STATE_OK,named=~0u;
+        for(k=0;k<AmdgpuStateCount() && !expected;k++)if(Kept(k)) {
+            if(m-at<16)expected=AMDGPU_STATE_BUFFER;
+            else if(plan[k].bytes>m-at-16) { expected=AMDGPU_STATE_RANGE;named=k; }
+            else at+=16+plan[k].bytes;
+        }
+        bytes=1;wrong+=AmdgpuTransferCapture(&h,PlanFetch,plan,(void*)AtEnd(q,m),m,&bytes)!=expected || bytes!=(expected?0:n);
+        bytes=conflict=1;wrong+=AmdgpuTransferMergeFinal(p,n,PlanFetch,plan,(void*)AtEnd(q,m),m,&bytes,&conflict)!=expected ||
+            bytes!=(expected?0:n) || conflict!=named;
+    }
+    CHECK(!wrong);
     for(m=0;m<AmdgpuStateCount();m++)if(Kept(m) && AmdgpuStateAt(m)->max_bytes<16) {
         PLAN old=plan[m];Choose(m,0);plan[m].bytes=0;
         CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,AMDGPU_TRANSFER_MAX_BYTES,&bytes)==AMDGPU_STATE_RANGE);
@@ -356,10 +413,12 @@ static void CheckArguments(AMDGPU_TRANSFER_HEADER h,unsigned char *p,unsigned ch
     CHECK(AmdgpuTransferFind(p,n,0,&v,NULL)==AMDGPU_STATE_INVALID_ARGUMENT);
     // Merge: a reader that fails names its value, and the output is not a document.
     for(m=0;m<AmdgpuStateCount();m++)if(Kept(m)) {
-        fault_index=m;fault_status=AMDGPU_STATE_ACCESS;bytes=conflict=1;
+        fault_index=m;fault_status=AMDGPU_STATE_OK;bytes=1;      // it says OK and gives nothing
+        CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,AMDGPU_TRANSFER_MAX_BYTES,&bytes)==AMDGPU_STATE_RANGE && !bytes);
+        fault_status=AMDGPU_STATE_ACCESS;bytes=conflict=1;
         CHECK(AmdgpuTransferMergeFinal(p,n,PlanFetch,plan,q,AMDGPU_TRANSFER_MAX_BYTES,&bytes,&conflict)==AMDGPU_STATE_ACCESS && !bytes && conflict==m);
     }
-    fault_status=0;
+    fault_index=~0u;
     if(!plan[i].present)Choose(i,0);
     n=Compose(&h,p);bytes=conflict=1;
     CHECK(AmdgpuTransferMergeFinal(p,n,PlanFetch,plan,q,n-1,&bytes,&conflict)==AMDGPU_STATE_RANGE && !bytes && conflict==i);
@@ -367,7 +426,12 @@ static void CheckArguments(AMDGPU_TRANSFER_HEADER h,unsigned char *p,unsigned ch
     CHECK(AmdgpuTransferMergeFinal(p,n,PlanFetch,plan,q,n,&bytes,NULL)==AMDGPU_STATE_INVALID_ARGUMENT);
     bytes=conflict=1;CHECK(AmdgpuTransferMergeFinal(p,n,NULL,plan,q,n,&bytes,&conflict)==AMDGPU_STATE_INVALID_ARGUMENT && !bytes && conflict==~0u);
     CHECK(AmdgpuTransferMergeFinal(p,n,PlanFetch,plan,NULL,n,&bytes,&conflict)==AMDGPU_STATE_INVALID_ARGUMENT);
+    // A wrong call is the answer, also when the document is damaged.
+    CHECK(AmdgpuTransferMergeFinal(p,n-1,PlanFetch,plan,NULL,n,&bytes,&conflict)==AMDGPU_STATE_INVALID_ARGUMENT);
+    CHECK(AmdgpuTransferMergeFinal(p,n-1,NULL,plan,q,n,&bytes,&conflict)==AMDGPU_STATE_INVALID_ARGUMENT);
     CHECK(AmdgpuTransferMergeFinal(p,n,PlanFetch,plan,p,n,&bytes,&conflict)==AMDGPU_STATE_INVALID_ARGUMENT && !AmdgpuTransferCheck(p,n,NULL));
+    // A good merge, and then the same document cut short: nothing of the first call answers for the second.
+    CHECK(AmdgpuTransferMergeFinal(p,n,PlanFetch,plan,q,n,&bytes,&conflict)==AMDGPU_STATE_OK && bytes==n);
     bytes=conflict=1;CHECK(AmdgpuTransferMergeFinal(p,n-1,PlanFetch,plan,q,n,&bytes,&conflict)==AMDGPU_STATE_SCHEMA && !bytes && conflict==~0u);
     // Apply: each step can fail. The first error is the result, just a value names its index, and the store is released once.
     for(i=0,m=0;i<AmdgpuStateCount();i++)m+=Kept(i)!=0;
@@ -386,7 +450,13 @@ static void CheckArguments(AMDGPU_TRANSFER_HEADER h,unsigned char *p,unsigned ch
     h.origin=AMDGPU_TRANSFER_FRESH;h.source_schema=0;h.source_generation[0]=0;memset(h.source_version,0,32);
     memset(plan,0,sizeof(plan));n=Compose(&h,p);
     CHECK(AmdgpuTransferMergeFinal(p,n,PlanFetch,plan,q,n,&bytes,&conflict)==AMDGPU_STATE_INVALID_ARGUMENT);
-}int main(void)
+    // A first installation refuses each value. A length that no reader may give is named first.
+    i=LastKept();Choose(i,0);
+    CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,AMDGPU_TRANSFER_MAX_BYTES,&bytes)==AMDGPU_STATE_SCHEMA && !bytes);
+    plan[i].bytes=0;
+    CHECK(AmdgpuTransferCapture(&h,PlanFetch,plan,q,AMDGPU_TRANSFER_MAX_BYTES,&bytes)==AMDGPU_STATE_RANGE && !bytes);
+}
+int main(void)
 {
     AMDGPU_TRANSFER_HEADER h={0},read;
     AMDGPU_STATE_VALUE value;const void *data;
@@ -483,7 +553,7 @@ static void CheckArguments(AMDGPU_TRANSFER_HEADER h,unsigned char *p,unsigned ch
     h.source_generation[0]=1;memcpy(h.catalog,AmdgpuStateCatalogId(),64);
     strcpy_s(h.source_version,32,"1.2.3.4");strcpy_s(h.destination_version,32,"5.6.7.8");
     CHECK(AmdgpuStateCount()<=512);
-    CheckVersions(h);CheckHeaders(h);CheckDocuments(h,p,copy);CheckDamage(h,p);CheckArguments(h,p,copy);
+    CheckShortValues();CheckVersions(h);CheckHeaders(h);CheckDocuments(h,p,copy);CheckDamage(h,p);CheckArguments(h,p,copy);
     free(copy);free(p);
     printf("%u transfer checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -34,15 +34,19 @@ static void RtlInitUnicodeString(UNICODE_STRING *out,PCWSTR in) {out->Buffer=(PW
 #define RtlZeroMemory(p,n) memset((p),0,(n))
 #define RtlCopyMemory(d,s,n) memcpy((d),(s),(n))
 #define RtlCompareMemory(a,b,n) (memcmp((a),(b),(n))?0:(n))
-#define RtlCreateSecurityDescriptor(s,r) (InitializeSecurityDescriptor(s,r)?0:STATUS_UNSUCCESSFUL)
-#define RtlCreateAcl(a,n,r) (InitializeAcl(a,n,r)?0:STATUS_UNSUCCESSFUL)
-#define RtlAddAccessAllowedAce(a,r,m,s) (AddAccessAllowedAce(a,r,m,s)?0:STATUS_UNSUCCESSFUL)
-#define RtlAddAccessAllowedAceEx(a,r,f,m,s) (AddAccessAllowedAceEx(a,r,f,m,s)?0:STATUS_UNSUCCESSFUL)
-#define RtlSetDaclSecurityDescriptor(s,p,a,d) (SetSecurityDescriptorDacl(s,p,a,d)?0:STATUS_UNSUCCESSFUL)
-#define RtlSetOwnerSecurityDescriptor(s,o,d) (SetSecurityDescriptorOwner(s,o,d)?0:STATUS_UNSUCCESSFUL)
+#define RtlCreateSecurityDescriptor(s,r) (Built(InitializeSecurityDescriptor(s,r))?0:STATUS_UNSUCCESSFUL)
+#define RtlCreateAcl(a,n,r) (Built(InitializeAcl(a,n,r))?0:STATUS_UNSUCCESSFUL)
+#define RtlAddAccessAllowedAceEx(a,r,f,m,s) (Built(AddAccessAllowedAceEx(a,r,f,m,s))?0:STATUS_UNSUCCESSFUL)
+#define RtlSetDaclSecurityDescriptor(s,p,a,d) (Built(SetSecurityDescriptorDacl(s,p,a,d))?0:STATUS_UNSUCCESSFUL)
+#define RtlSetOwnerSecurityDescriptor(s,o,d) (Built(SetSecurityDescriptorOwner(s,o,d))?0:STATUS_UNSUCCESSFUL)
 static unsigned int checks,failures,call,fail_at,irql,system_thread=1,thaw_before_activate,fail_active_flush;
 #define CHECK(x) do{++checks;if(!(x)){++failures;printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static int Fault(void) {return ++call==fail_at;}
+// Another writer moves the pointer: after the last data flush of a commit, or when the root is closed.
+static PCWSTR active_before_activate,active_after_close;
+// The steps that build a security descriptor have a count of their own.
+static unsigned int parts,fail_part;
+static int Built(BOOL done) {return ++parts!=fail_part && done;}
 static UCHAR KeGetCurrentIrql(void) {return (UCHAR)irql;}
 static PVOID PsGetCurrentThread(void) {return (PVOID)1;}
 static BOOLEAN PsIsSystemThread(PVOID thread) {(void)thread;return (BOOLEAN)system_thread;}
@@ -78,14 +82,15 @@ static unsigned Security(PSECURITY_DESCRIPTOR sd)
 static NTSTATUS ZwCreateKey(PHANDLE out,ACCESS_MASK access,OBJECT_ATTRIBUTES *oa,ULONG title,PUNICODE_STRING cls,ULONG options,PULONG disposition)
 {
     unsigned parent=Id(oa->Root),id;
-    (void)access;(void)title;(void)cls;(void)disposition;
+    (void)access;(void)cls;(void)disposition;CHECK(!title);
     CHECK(parent && parent<memory.keys_count);CHECK(options==REG_OPTION_NON_VOLATILE);
     CHECK(oa->Attributes==(OBJ_KERNEL_HANDLE|OBJ_CASE_INSENSITIVE));
     if(Fault())return STATUS_UNSUCCESSFUL;
     id=FindKey(parent,oa->Name->Buffer);
     if(!id){id=memory.keys_count++;CHECK(id<96);if(id>=96)return STATUS_UNSUCCESSFUL;
-        memory.keys[id].parent=parent;wcscpy_s(memory.keys[id].name,128,oa->Name->Buffer);}
-    if(oa->Security){memory.keys[id].hidden=Security(oa->Security);memory.keys[id].private_acl=1;}
+        memory.keys[id].parent=parent;wcscpy_s(memory.keys[id].name,128,oa->Name->Buffer);
+        // A key that is there already keeps its own security.
+        if(oa->Security){memory.keys[id].hidden=Security(oa->Security);memory.keys[id].private_acl=1;}}
     memory.keys[id].handles++;*out=(HANDLE)(uintptr_t)id;return 0;
 }
 static NTSTATUS ZwOpenKey(PHANDLE out,ACCESS_MASK access,OBJECT_ATTRIBUTES *oa)
@@ -95,10 +100,11 @@ static NTSTATUS ZwOpenKey(PHANDLE out,ACCESS_MASK access,OBJECT_ATTRIBUTES *oa)
     memory.keys[id].handles++;*out=(HANDLE)(uintptr_t)id;return 0;
 }
 static NTSTATUS ZwSetSecurityObject(HANDLE key,SECURITY_INFORMATION info,PSECURITY_DESCRIPTOR sd)
-{(void)info;if(Fault())return STATUS_UNSUCCESSFUL;memory.keys[Id(key)].hidden=Security(sd);memory.keys[Id(key)].private_acl=1;return 0;}
+{CHECK(info==(OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION));
+ if(Fault())return STATUS_UNSUCCESSFUL;memory.keys[Id(key)].hidden=Security(sd);memory.keys[Id(key)].private_acl=1;return 0;}
 static NTSTATUS ZwSetValueKey(HANDLE key,UNICODE_STRING *name,ULONG title,ULONG type,PVOID data,ULONG bytes)
 {
-    unsigned i; (void)title;if(Fault())return STATUS_UNSUCCESSFUL;
+    unsigned i;CHECK(!title);if(Fault())return STATUS_UNSUCCESSFUL;
     i=FindValue(Id(key),name->Buffer);
     if(!i){i=memory.values_count++;CHECK(i<96);if(i>=96)return STATUS_UNSUCCESSFUL;}
     CHECK(bytes<=512);if(bytes>512)return STATUS_UNSUCCESSFUL;
@@ -124,6 +130,9 @@ static NTSTATUS ZwFlushKey(HANDLE key)
         v=FindValue(root,L"Frozen");CHECK(v!=0);*(DWORD*)memory.values[v].data=0;thaw_before_activate=0;
     }
     v=FindValue(root,L"Active");
+    if(active_before_activate && FindValue(Id(key),L"Ready")) {
+        CHECK(v!=0);memcpy(memory.values[v].data,active_before_activate,33*sizeof(WCHAR));active_before_activate=NULL;
+    }
     if(fail_active_flush && Id(key)==root && v && ((WCHAR*)memory.values[v].data)[1]==L'2') {
         fail_active_flush=0;return STATUS_UNSUCCESSFUL;
     }
@@ -133,6 +142,10 @@ static NTSTATUS ZwFlushKey(HANDLE key)
 static NTSTATUS ZwClose(HANDLE key)
 {
     CHECK(memory.keys[Id(key)].handles);memory.keys[Id(key)].handles--;
+    if(active_after_close && Id(key)==FindKey(1,L"StateV2")) {
+        unsigned v=FindValue(Id(key),L"Active");
+        CHECK(v!=0);memcpy(memory.values[v].data,active_after_close,33*sizeof(WCHAR));active_after_close=NULL;
+    }
     return Fault()?STATUS_UNSUCCESSFUL:fail_at && call>fail_at?STATUS_DATA_ERROR:0;
 }
 /* ACTUAL_TRANSACTION */
@@ -148,7 +161,7 @@ static unsigned int Guarded(void *context,unsigned int source,const AMDGPU_STATE
     memcpy(data,&value,4);v->type=REG_DWORD;v->bytes=4;return AMDGPU_STATE_OK;
 }
 static void Reset(void)
-{ZeroMemory(&memory,sizeof(memory));memory.keys_count=2;memory.values_count=1;memory.keys[1].handles=1;durable=memory;call=fail_at=thaw_before_activate=fail_active_flush=0;}
+{active_before_activate=active_after_close=NULL;ZeroMemory(&memory,sizeof(memory));memory.keys_count=2;memory.values_count=1;memory.keys[1].handles=1;durable=memory;call=fail_at=thaw_before_activate=fail_active_flush=0;}
 static void Crash(void)
 {unsigned i;memory=durable;for(i=2;i<memory.keys_count;i++)memory.keys[i].handles=0;call=fail_at=0;}
 static void NoLeaks(void) {unsigned i;CHECK(memory.keys[1].handles==1);for(i=2;i<memory.keys_count;i++)CHECK(!memory.keys[i].handles);}
@@ -261,6 +274,20 @@ static void Refusals(const void *buffer,unsigned int bytes)
         static HIVE next;From(&updated);CHECK(Put(HANDLE_OF(root),L"Frozen",REG_DWORD,&one,4)==0);next=memory;
         Refused(&next,root,L"FrozenBy",REG_SZ,i?open:OTHER_ID,sizeof(open),buffer,bytes,STATUS_REVISION_MISMATCH);
     }
+    // Another writer moves the pointer while the data is written: to a third generation, or to this one, which it then
+    // thaws as well. The commit sees it before its own move and leaves the pointer alone.
+    for(i=0;i<2;i++) {
+        PCWSTR now=i?NEW_ID:OTHER_ID;
+        From(&update);active_before_activate=now;thaw_before_activate=i;
+        CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==STATUS_REVISION_MISMATCH);NoLeaks();
+        CHECK(!active_before_activate && !thaw_before_activate && Holds(root,L"Active",REG_SZ,now,sizeof(NEW_ID)));
+    }
+    // A damaged document is an error, and nothing is opened for it.
+    From(&update);CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes-1)==STATUS_DEVICE_CONFIGURATION_ERROR && !call);
+    // The pointer goes back to the old generation between the two looks of the end of an accepted transaction.
+    From(&updated);CHECK(Put(HANDLE_OF(root),L"Frozen",REG_DWORD,&one,4)==0);active_after_close=OLD_ID;
+    CHECK(DriverStateFinishAccepted((HANDLE)1,(const AMDGPU_TRANSFER_HEADER*)buffer)==STATUS_REVISION_MISMATCH);NoLeaks();
+    CHECK(!active_after_close && Holds(root,L"Active",REG_SZ,OLD_ID,sizeof(OLD_ID)));
     // The end of an accepted transaction: each failure is reported, and only for the generation that is active.
     From(&updated);CHECK(DriverStateFinishAccepted((HANDLE)1,buffer)==0);steps=call;
     for(i=1,damaged=0;i<=steps;i++) {
@@ -268,10 +295,14 @@ static void Refusals(const void *buffer,unsigned int bytes)
         if(got==STATUS_DEVICE_CONFIGURATION_ERROR)damaged++;else CHECK(got==STATUS_UNSUCCESSFUL);
     }
     CHECK(damaged==1);      // only a Ready mark that cannot be read counts as a damaged one
-    From(&updated);CHECK(Put(HANDLE_OF(root),L"Active",REG_SZ,OTHER_ID,sizeof(OTHER_ID))==0);
-    CHECK(DriverStateFinishAccepted((HANDLE)1,buffer)==STATUS_REVISION_MISMATCH);NoLeaks();
-    From(&updated);CHECK(Remove(HANDLE_OF(root),L"Active")==0);
-    CHECK(DriverStateFinishAccepted((HANDLE)1,buffer)==STATUS_REVISION_MISMATCH);NoLeaks();
+    // The pointer names another generation, or there is none. The last step is the close of the root: when it fails as
+    // well, the answer stays the same.
+    for(i=0;i<2;i++)for(steps=0;;steps=call) {
+        From(&updated);
+        CHECK((i?Remove(HANDLE_OF(root),L"Active"):Put(HANDLE_OF(root),L"Active",REG_SZ,OTHER_ID,sizeof(OTHER_ID)))==0);
+        fail_at=steps;CHECK(DriverStateFinishAccepted((HANDLE)1,buffer)==STATUS_REVISION_MISMATCH);NoLeaks();
+        if(steps) { CHECK(call==steps);break; }
+    }
 }
 // Each condition of the two entry points alone, before the first access to the registry.
 static void Admission(const void *buffer,unsigned int bytes)
@@ -291,7 +322,7 @@ static void Admission(const void *buffer,unsigned int bytes)
 static void Paths(void)
 {
     static const PCWSTR good[]={L"a",L"ab",L".a",L"a.",L"...",L"a\\b\\c"},bad[]={NULL,L"",L".",L"..",L"a\\.",L"a\\..\\b",L"a\\\\b",L"\\a",L"a\\"};
-    WCHAR name[97];HANDLE key;unsigned i;
+    static const unsigned long_name[]={95,96,400};WCHAR name[401];HANDLE key;unsigned i,n;
     for(i=0;i<RTL_NUMBER_OF(good);i++) {
         Reset();key=NULL;CHECK(DriverStateOpenRootPath((HANDLE)1,good[i],TRUE,&key)==0 && key);
         if(key){CHECK(ZwClose(key)==0);}
@@ -300,9 +331,18 @@ static void Paths(void)
     for(i=0;i<RTL_NUMBER_OF(bad);i++) {
         Reset();key=(HANDLE)5;CHECK(DriverStateOpenRootPath((HANDLE)1,bad[i],TRUE,&key)==STATUS_INVALID_PARAMETER && !key);NoLeaks();
     }
-    for(i=95;i<=96;i++) {
-        wmemset(name,L'n',i);name[i]=0;Reset();key=NULL;
-        CHECK(DriverStateOpenRootPath((HANDLE)1,name,TRUE,&key)==(i==95?0:(NTSTATUS)STATUS_INVALID_PARAMETER) && !key==(i==96));
+    Reset();key=(HANDLE)5;CHECK(DriverStateOpenRootPath(NULL,L"a",TRUE,&key)==STATUS_INVALID_PARAMETER && !key);
+    CHECK(DriverStateOpenRootPath((HANDLE)1,L"a",TRUE,NULL)==STATUS_INVALID_PARAMETER);NoLeaks();
+    // No key is made when a part of its security cannot be built.
+    parts=0;CHECK(DriverStateOpenRootPath((HANDLE)1,L"a",TRUE,&key)==0 && ZwClose(key)==0);n=parts;CHECK(n==7);
+    for(i=1;i<=n;i++) {
+        Reset();key=(HANDLE)5;parts=0;fail_part=i;
+        CHECK(DriverStateOpenRootPath((HANDLE)1,L"a",TRUE,&key)==STATUS_UNSUCCESSFUL && !key && !call && memory.keys_count==2);
+    }
+    fail_part=0;
+    for(i=0;i<RTL_NUMBER_OF(long_name);i++) {
+        wmemset(name,L'n',long_name[i]);name[long_name[i]]=0;Reset();key=NULL;
+        CHECK(DriverStateOpenRootPath((HANDLE)1,name,TRUE,&key)==(i?(NTSTATUS)STATUS_INVALID_PARAMETER:0) && !key==(i!=0));
         if(key){CHECK(FindKey(1,name)==Id(key));CHECK(ZwClose(key)==0);}
         NoLeaks();
     }
@@ -316,6 +356,9 @@ int main(void)
     CHECK(AmdgpuTransferCapture(&h,Empty,NULL,buffer,sizeof(buffer),&bytes)==0);
     memcpy(first,buffer,sizeof(first));first_bytes=bytes;
     Reset();CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);steps=call;NoLeaks();Access(OLD_ID);
+    // A root that somebody else made gets the security of the store.
+    Reset();memory.keys_count=3;memory.keys[2].parent=1;wcscpy_s(memory.keys[2].name,128,L"StateV2");durable=memory;
+    CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==0);NoLeaks();Access(OLD_ID);
     root=FindKey(1,L"StateV2");gens=FindKey(root,L"Generations");
     gen=FindKey(gens,L"01000000000000000000000000000000");data=FindKey(gen,L"Data");
     CHECK(Holds(gen,L"DeviceHash",REG_SZ,hash,sizeof(hash)));

@@ -45,8 +45,12 @@ static void CheckNumbers(void)
     s.min=0;s.max=~0u;s.allowed=listed;s.allowed_count=2;
     for(v=0;v<100;v++) { Put(p,v);wrong+=AmdgpuStateValidate(&s,AMDGPU_STATE_DWORD,p,4)!=(v==5?0u:(unsigned)AMDGPU_STATE_RANGE); }
     Put(p,listed[1]);CHECK(!wrong && AmdgpuStateValidate(&s,AMDGPU_STATE_DWORD,p,4)==0);
+    // The list does not make a number legal that lies outside the limits.
+    s.min=6;Put(p,5);CHECK(AmdgpuStateValidate(&s,AMDGPU_STATE_DWORD,p,4)==AMDGPU_STATE_RANGE);
+    s.min=0;Put(p,listed[1]);CHECK(AmdgpuStateValidate(&s,AMDGPU_STATE_DWORD,p,4)==0);
     CHECK(AmdgpuStateValidate(&s,AMDGPU_STATE_DWORD,p,0)==AMDGPU_STATE_RANGE);
-    CHECK(AmdgpuStateValidate(&s,AMDGPU_STATE_DWORD,p,5)==AMDGPU_STATE_RANGE);
+    for(i=1;i<=9;i++)
+        CHECK(AmdgpuStateValidate(&s,AMDGPU_STATE_DWORD,p,i)==(i==4?0u:i>4?(unsigned)AMDGPU_STATE_RANGE:(unsigned)AMDGPU_STATE_TYPE));
     CHECK(AmdgpuStateValidate(&s,AMDGPU_STATE_DWORD,NULL,4)==AMDGPU_STATE_RANGE);
     CHECK(AmdgpuStateValidate(NULL,AMDGPU_STATE_DWORD,p,4)==AMDGPU_STATE_UNKNOWN);
     s=Spec(AMDGPU_STATE_QWORD,8);
@@ -101,6 +105,8 @@ static unsigned int Read(void *context,unsigned int source,const AMDGPU_STATE_SP
 {
     const SOURCE *from=(const SOURCE*)context+(source==AMDGPU_STATE_FACTORY);
     (void)s;reads++;
+    // A reader starts with an empty value that names the source it is asked for.
+    CHECK(v->source==source && !v->type && !v->bytes && !v->os_error);
     if(from->silent)return from->result;
     v->type=from->type;v->bytes=from->bytes;memcpy(data,from->data,from->bytes<capacity?from->bytes:capacity);
     return from->result;
@@ -118,7 +124,8 @@ static unsigned int Ask(const AMDGPU_STATE_SPEC *s,unsigned int mode,SOURCE *fro
 }
 static void CheckQuery(void)
 {
-    SOURCE from[2]={{AMDGPU_STATE_ABSENT,0,4,4,{0}},{AMDGPU_STATE_OK,0,4,4,{0}}};
+    // The first reader has no value, and what it leaves in the type and in the length does not count.
+    SOURCE from[2]={{AMDGPU_STATE_ABSENT,0,AMDGPU_STATE_BINARY,9,{0}},{AMDGPU_STATE_OK,0,4,4,{0}}};
     AMDGPU_STATE_VALUE v;unsigned char out[8],want[4];unsigned int i;
     AMDGPU_STATE_SPEC s=Spec(AMDGPU_STATE_DWORD,4);
     Put(want,PATTERN);
@@ -140,8 +147,13 @@ static void CheckQuery(void)
     }
     from[1].result=AMDGPU_STATE_ACCESS;
     CHECK(Ask(&s,AMDGPU_STATE_QUERY_EFFECTIVE,from,&v,out,4)==AMDGPU_STATE_ACCESS && reads==2);
-    // An own value needs no default. A reader that says OK and gives nothing has no value.
-    from[0].result=AMDGPU_STATE_OK;Put(from[0].data,7);
+    from[1].result=AMDGPU_STATE_ABSENT;
+    CHECK(Ask(&s,AMDGPU_STATE_QUERY_EFFECTIVE,from,&v,out,4)==AMDGPU_STATE_INCOMPLETE && reads==2);
+    // A reader that says OK and gives nothing has no value.
+    from[1].result=AMDGPU_STATE_OK;from[1].silent=1;
+    CHECK(Ask(&s,AMDGPU_STATE_QUERY_EFFECTIVE,from,&v,out,4)==AMDGPU_STATE_RANGE && reads==2);
+    // An own value needs no default.
+    from[0].result=AMDGPU_STATE_OK;from[0].type=from[0].bytes=4;Put(from[0].data,7);
     CHECK(Ask(&s,AMDGPU_STATE_QUERY_EFFECTIVE,from,&v,out,4)==0 && out[0]==7 && !out[1] && reads==1 &&
           v.source==AMDGPU_STATE_OVERRIDE && v.type==AMDGPU_STATE_DWORD && v.bytes==4);
     CHECK(Ask(&s,AMDGPU_STATE_QUERY_EFFECTIVE,from,&v,out,3)==AMDGPU_STATE_BUFFER);
@@ -152,6 +164,8 @@ static void CheckQuery(void)
     CHECK(Ask(&s,AMDGPU_STATE_READ_RECORD+1,from,&v,out,4)==AMDGPU_STATE_INVALID_ARGUMENT && !reads);
     CHECK(Ask(&s,AMDGPU_STATE_QUERY_EFFECTIVE,NULL,&v,out,4)==AMDGPU_STATE_INVALID_ARGUMENT && !reads);
     CHECK(Ask(NULL,AMDGPU_STATE_QUERY_EFFECTIVE,from,&v,out,4)==AMDGPU_STATE_UNKNOWN && !reads);
+    // A name that is not in the catalog is the answer, whatever else is wrong with the call.
+    CHECK(Ask(NULL,AMDGPU_STATE_READ_RECORD+1,NULL,&v,out,0)==AMDGPU_STATE_UNKNOWN && !reads);
     CHECK(AmdgpuStateQuery(&s,AMDGPU_STATE_QUERY_EFFECTIVE,Read,from,&v,NULL,4)==AMDGPU_STATE_INVALID_ARGUMENT && !reads);
     CHECK(AmdgpuStateQuery(&s,AMDGPU_STATE_QUERY_EFFECTIVE,Read,from,NULL,out,4)==AMDGPU_STATE_INVALID_ARGUMENT && !reads);
 }
@@ -197,13 +211,18 @@ static void CheckPackage(const unsigned char *package,unsigned int bytes)
         if(result)CHECK(!v.bytes && !v.type && v.source==AMDGPU_STATE_NONE);
         else CHECK(v.bytes==4 && v.type==AMDGPU_STATE_DWORD && v.source==AMDGPU_STATE_FACTORY && !memcmp(out,want,4));
     }
-    memset(&v,0xaa,sizeof(v));
-    CHECK(AmdgpuStatePackageRead(package,bytes,&foreign,&v,out,4)==AMDGPU_STATE_INVALID_ARGUMENT && v.status==AMDGPU_STATE_INVALID_ARGUMENT);
-    CHECK(AmdgpuStatePackageRead(package,bytes,NULL,&v,out,4)==AMDGPU_STATE_INVALID_ARGUMENT);
-    CHECK(AmdgpuStatePackageRead(package,bytes,AmdgpuStateAt(0),&v,NULL,4)==AMDGPU_STATE_INVALID_ARGUMENT);
+    foreign.factory_present=1;
+    for(i=0;i<3;i++) {
+        memset(&v,0xaa,sizeof(v));memset(out,0xaa,5);
+        CHECK(AmdgpuStatePackageRead(package,bytes,i==0?&foreign:i==1?NULL:AmdgpuStateAt(0),&v,i==2?NULL:out,4)==AMDGPU_STATE_INVALID_ARGUMENT);
+        CHECK(v.status==AMDGPU_STATE_INVALID_ARGUMENT && !v.type && !v.bytes && v.source==AMDGPU_STATE_NONE && !memcmp(out,"\xaa\xaa\xaa\xaa",4));
+    }
     CHECK(AmdgpuStatePackageRead(package,bytes,AmdgpuStateAt(0),NULL,out,4)==AMDGPU_STATE_INVALID_ARGUMENT);
+    // A call without a descriptor says so, also when the file is damaged.
+    CHECK(AmdgpuStatePackageRead(package,bytes-1,NULL,&v,out,4)==AMDGPU_STATE_INVALID_ARGUMENT);
     v.status=0;CHECK(AmdgpuStatePackageRead(NULL,bytes,AmdgpuStateAt(0),&v,out,4)==AMDGPU_STATE_SCHEMA && v.status==AMDGPU_STATE_SCHEMA);
-}int main(int argc,char **argv)
+}
+int main(int argc,char **argv)
 {
     FIXTURE f={{AMDGPU_STATE_ABSENT,AMDGPU_STATE_OK},{4,4},{4,4},{0,1}};
     AMDGPU_STATE_VALUE v;
