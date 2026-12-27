@@ -887,6 +887,17 @@ static NTSTATUS CpuRestoreTo(BC250_DEVICE* Device, const struct bc250_cpu_settin
     return CpuApply(Device, &back, Why, NULL, TRUE);
 }
 
+// A trial is over: taken back, kept, or refused at the stop. The guided search walks inside one trial, so it is over
+// too. A search step after this would judge settings that the chip no longer has, and would send the next undervolt
+// with no deadline over it. What the search found stays for the reply. Under Lock and SnapLock.
+static void CpuTrialOver(BC250_CPU_STATE* S)
+{
+    S->OnTrial = FALSE;
+    S->TrialDeadline = 0;
+    S->TrialSerial++;
+    S->Search.running = 0;
+}
+
 // A revert does not fail halfway: it sends the plan back to the state before the trial and, when a step is
 // refused, says so loudly and stays owed. RevertOwed keeps the worker trying every BC250_CPU_REVERT_RETRY_MS,
 // because the one thing that must not happen is a trial nobody takes back: a hot part, a busy GPU and a mailbox
@@ -899,9 +910,7 @@ static void CpuRevert(BC250_DEVICE* Device, const char* Why)
     NTSTATUS status = CpuRestoreTo(Device, &s->TrialBefore, Why);
     KeAcquireSpinLock(&s->SnapLock, &irql);
     s->Snap.Reverts++;
-    s->OnTrial = FALSE;
-    s->TrialDeadline = 0;
-    s->TrialSerial++;
+    CpuTrialOver(s);
     s->RevertOwed = NT_SUCCESS(status) ? FALSE : TRUE;
     if (!NT_SUCCESS(status)) s->Snap.RevertFailures++;
     KeReleaseSpinLock(&s->SnapLock, irql);
@@ -1525,9 +1534,7 @@ void CpuStop(BC250_DEVICE* Device)
     if (labFault) {
         KeAcquireSpinLock(&s->SnapLock, &irql);
         if (onTrial) s->Snap.Reverts++;
-        s->OnTrial = FALSE;
-        s->TrialDeadline = 0;
-        s->TrialSerial++;
+        CpuTrialOver(s);
         s->RevertOwed = TRUE;
         s->Snap.RevertFailures++;
         KeReleaseSpinLock(&s->SnapLock, irql);
@@ -1787,9 +1794,7 @@ static NTSTATUS CpuKeepLocked(BC250_CPU_STATE* s)
     CpuStoreLogged(CPU_SETTING_REASON, NT_SUCCESS(status) ? CPU_REASON_OK : CPU_REASON_REGISTRY);
     if (!NT_SUCCESS(status)) return status;
     KeAcquireSpinLock(&s->SnapLock, &irql);
-    s->OnTrial = FALSE;
-    s->TrialDeadline = 0;
-    s->TrialSerial++;
+    CpuTrialOver(s);
     KeReleaseSpinLock(&s->SnapLock, irql);
     CpuLogSettings("kept", &s->Stored);
     GuardLog("cpu: the settings are kept, mark 0x%08X; the next start applies them again and marks them pending until "

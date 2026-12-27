@@ -27,7 +27,8 @@ param(
     [string]$KitVersion = '10.0.26100.0',
     [string]$Source = '',
     [ValidateSet('', 'store-unmarked', 'store-errors-ignored', 'keep-errors-ignored', 'mask-errors-ignored', 'mark-blessed',
-        'drop-not-said', 'mask-end-not-said', 'mask-drop-unmarked', 'refused-mask-stays', 'reply-outside-the-lock')]
+        'drop-not-said', 'mask-end-not-said', 'mask-drop-unmarked', 'refused-mask-stays', 'reply-outside-the-lock',
+        'search-outlives-its-trial')]
     [string]$Mutation = ''
 )
 
@@ -100,6 +101,7 @@ $mutations = @{
     'refused-mask-stays'   = @('cpu', 'if (!again) (void)CpuStoreStockMask(s);', '')
     # The reply of a write built after the lock goes, which is where a change of the worker's can cross it.
     'reply-outside-the-lock' = @('cpu', "        CpuReply(Device, &in, Data, status, error);`n        CpuUnlock(s);", "        CpuUnlock(s);`n        CpuReply(Device, &in, Data, status, error);")
+    'search-outlives-its-trial' = @('cpu', '    S->Search.running = 0;', '')
 }
 if ($Mutation) {
     $file, $live, $broken = $mutations[$Mutation]

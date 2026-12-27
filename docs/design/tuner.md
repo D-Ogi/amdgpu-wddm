@@ -318,6 +318,9 @@ and offers the deepest step that passed. It also stops when the voltage does not
 firmware is not taking the scale and a deeper step would say nothing. Nothing is persisted: a person presses
 Keep.
 
+All steps of a search run inside one trial. When that trial ends, the search ends with it: at its deadline, by CANCEL,
+by KEEP, or after a refused step. The driver then refuses the next SEARCH_STEP with `STATUS_INVALID_DEVICE_STATE`.
+
 ### The core mask
 
 The part is sold with six of its eight cores enabled. The stock mask is `0x77`. The route is queue 3 message

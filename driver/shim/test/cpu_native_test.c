@@ -1450,6 +1450,73 @@ static void test_the_reply_of_a_write_is_one_picture(void)
            d.Reverts);
 }
 
+/* ---- the guided undervolt search ----------------------------------------------------------------------------- */
+
+/* A loaded driver whose first search step is in the chip as a trial. The readback stands one step under the
+ * baseline, so a step that holds asks for the next one. */
+static void SearchBegin(BC250_ESCAPE_CPU *d)
+{
+    Boot();
+    Chip(1200u, 3500u);
+    Load();
+    CHECK(InterlockedCompareExchange(&device.Cpu.JointReady, 0, 0) == 1);
+    CpuEscape(d, BC250_CPU_OP_SEARCH_BEGIN, 0, 0, 0);
+    CHECK(d->Status == BC250_ESCAPE_STATUS_DONE);
+    CHECK((d->Flags & BC250_CPU_FLAG_SEARCHING) && (d->Flags & BC250_CPU_FLAG_ON_TRIAL) && d->SearchStep == 1u);
+    CHECK(native_firmware.scale != 0);
+    native_firmware.cpu_mv = 1299u;
+}
+
+static void SearchStep(BC250_ESCAPE_CPU *d, ULONG whea)
+{
+    D3DDDI_ESCAPEFLAGS flags;
+
+    memset(d, 0, sizeof(*d));
+    memset(&flags, 0, sizeof(flags));
+    flags.HardwareAccess = 1;
+    d->AbiVersion = BC250_CPU_ABI;
+    d->Op = BC250_CPU_OP_SEARCH_STEP;
+    d->WheaEvents = whea;
+    d->ExpectedGeneration = device.Cpu.Generation;
+    CpuRequest(&device, d, sizeof(*d), TRUE, flags.Value);
+}
+
+/* A search walks inside one trial: the kernel's deadline takes every one of its steps back. So a trial that ends
+ * ends the search too. A step after that end would judge settings that the chip no longer has, and would send the
+ * next undervolt with no deadline over it. It would also keep the joint power arm out until a reset. */
+static void test_a_search_ends_with_its_trial(void)
+{
+    static const char *const ends[] = { "cancel", "deadline", "keep", "refused step" };
+    BC250_ESCAPE_CPU d;
+    unsigned int end, scale;
+
+    for (end = 0; end < sizeof(ends) / sizeof(ends[0]); end++) {
+        SearchBegin(&d);
+        switch (end) {
+        case 0: CpuEscape(&d, BC250_CPU_OP_CANCEL, 0, 0, 0); break;
+        case 1: native_time = device.Cpu.TrialDeadline; break;
+        case 2: CpuEscape(&d, BC250_CPU_OP_KEEP, 0, 0, 0); break;
+        default:
+            native_firmware.accept_writes = 0;
+            SearchStep(&d, 0);
+            CHECK(d.Status == BC250_ESCAPE_STATUS_REFUSED);
+            native_firmware.accept_writes = 1;
+            break;
+        }
+        CpuThread(&device);                     /* the deadline, and the revert that a refused step owes */
+        scale = native_firmware.scale;
+        CpuEscape(&d, BC250_CPU_OP_READ, 0, 0, 0);
+        CHECK(!(d.Flags & (BC250_CPU_FLAG_SEARCHING | BC250_CPU_FLAG_ON_TRIAL | BC250_CPU_FLAG_REVERT_OWED)));
+        CHECK(InterlockedCompareExchange(&device.Cpu.JointReady, 0, 0) == 1);
+        SearchStep(&d, 0);
+        CHECK(d.Status == BC250_ESCAPE_STATUS_REFUSED && d.NtStatus == (ULONG)STATUS_INVALID_DEVICE_STATE);
+        CHECK(native_firmware.scale == scale);
+        printf("  %-31s after %s: scale %u, then %u\n", "search_ends_with_its_trial", ends[end], scale,
+               native_firmware.scale);
+        CpuStop(&device);
+    }
+}
+
 int main(void)
 {
     test_ramp();
@@ -1483,6 +1550,7 @@ int main(void)
     test_an_interrupted_drop_is_finished_by_the_next_start();
     test_a_mask_that_was_not_sent_never_comes_back();
     test_the_reply_of_a_write_is_one_picture();
+    test_a_search_ends_with_its_trial();
     printf("cpu native (the boost probe's sweep, the default cap, the boot record): %ld checks, %ld failures\n",
            native_checks, native_failures);
     return native_failures != 0 ? 1 : 0;
