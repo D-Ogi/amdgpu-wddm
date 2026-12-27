@@ -9,13 +9,18 @@ static int RouteQueuedVisit(const void* data,unsigned capacity,PAGING_ADDRESS st
  if(!valid)return 0;
  while(offset+PAGING_PRIVATE_HEADER_BYTES<=capacity) {
   const unsigned* r=(const unsigned*)((const unsigned char*)data+offset);
-  unsigned size,i;const unsigned char* slot;
+  unsigned size,i;const unsigned char* slot;int whole;PAGING_ADDRESS address;
   if(!r[0])break;
-  check(r[5]==PAGING_PRIVATE_QUEUED_DIRECT || r[5]==PAGING_PRIVATE_QUEUED_NATIVE,"every published record owns queue storage");
+  check(r[5]==PAGING_PRIVATE_QUEUED_DIRECT || r[5]==PAGING_PRIVATE_QUEUED_NATIVE ||
+        r[5]==PAGING_PRIVATE_QUEUED_DIRECT_WHOLE,"every published record owns queue storage");
   size=PagingPrivateQueuedSize(r[5],r[1]);
   check(size && size<=capacity-offset && !((size_t)r&7),"queued private extent and alignment");
   if(!size || size>capacity-offset)return 0;
-  slot=PagingPrivateQueueSlot((void*)r,size,r[2],r[1],0);
+  /* A whole-record slot is named by the GPU virtual address of its DMA range, a per-DWORD slot by the
+   * command offset alone (paging_private.c Walk). */
+  whole=r[5]==PAGING_PRIVATE_QUEUED_DIRECT_WHOLE;
+  address=whole?(((PAGING_ADDRESS)r[4]<<32)|r[3])+r[2]:r[2];
+  slot=PagingPrivateQueueSlot((void*)r,size,address,r[1],whole);
   check(slot!=NULL,"direct builder output exposes an actual queue slot");
   if(slot)for(i=0;i<PAGING_PRIVATE_JOB_BYTES;i++)check(!slot[i],"new queue ownership is clear");
   offset+=size;
@@ -39,6 +44,17 @@ static void SaveQueuedFixture(const char* name,const void* data,unsigned private
 }
 
 static PAGING_PT_SHADOW_SLOT route_shadow_slots[4];
+/* The bits that mark which table pages of the segment hold 64 KiB leaf entries, as a start allocates them. */
+static ULONG route_table64k_bits[1];
+static void* route_index_buckets[BC250_OBJECT_INDEX_BUCKETS];
+
+/* Put the table storage of the host test at one physical address. A case that builds the VidMm state by
+ * hand, instead of starting an adapter, must put the same address in both places: the state the extracted
+ * code reads, and the address MmGetPhysicalAddress gives back for a pointer into that storage. */
+static void route_storage_at(BC250_VIDMM* vm, ULONGLONG physical, ULONGLONG length)
+{
+ vm->SegmentPhysical=physical;vm->SegmentLength=length;storage_physical=physical;
+}
 
 static void case_kmd_routes(void)
 {
@@ -47,6 +63,8 @@ static void case_kmd_routes(void)
  BC250_GFX gfx={1,{0,0},&g_adev,0,NULL,0};BC250_PAGING_STREAM st;
  u32 buf[256];u64 out;unsigned written;static u64 scratch[16];
  struct amdgpu_vmhub*hub=&g_adev.vmhub[AMDGPU_GFXHUB(0)];
+ dev.Profile=&g_Bc250DeviceProfiles[0];
+ dev.VidMm=&g_VidMm;
  check(PagingWindowInit(0x300000000ull,512ull<<20,0x400000000ull,1ull<<20,&gfx.PagingWindow),"actual route window configured");
  memset(&st,0,sizeof(st));st.Device=&dev;st.Gfx=&gfx;st.Root=4096;st.Payload=buf;st.CommandOffset=128;
  hub->vmhub_funcs=&funcs;hub->vm_inv_eng0_req=TEST_REQ_ID;hub->vm_inv_eng0_ack=TEST_ACK_ID;
@@ -66,11 +84,11 @@ static void case_kmd_routes(void)
  check(!PagingResolve(&st,0,64,&out),"unrepresentable system page rejected instead of truncation");
  translated=0x12345000;gfx.PagingWindowReady=0;check(!PagingResolve(&st,0,64,&out),"unavailable aperture rejected");
  {
-  unsigned done=0,next,dw,totalDw=0,passes=0;int result;
+  PAGING_U64 done=0,next;unsigned dw,totalDw=0,passes=0;int result;
   gfx.PagingWindowReady=1;fragmented=1;isSystem=1;st.CommandOffset=0;st.Fill=0;
   do {
    st.Payload=buf;
-   result=PagingStreamBuild(&st,PagingResolve,PagingEmit,0,0x10000,0x30000,5*4096,done,buf,180,&dw,&next);
+   result=PagingStreamBuildEndpoints64(&st,PagingResolve,PagingResolve,PagingEmit,0,0x10000,0x30000,5*4096,done,buf,180,&dw,&next);
    check(result==PagingStreamMore || result==PagingStreamDone,"actual mapped page stream publishes valid partial batch");
    check(next>done && next<=5*4096 && dw==83*((next-done)/4096),"mapped multipass preserves data and command coordinates");
    if(dw==166) check(buf[8+3]==1 && buf[83+8+3]==250,"consecutive transactions use distinct command-position marker ranges");
@@ -89,6 +107,8 @@ static void case_kmd_flush(void)
  BC250_DEVICE dev={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};
  u32 buf[32];ULONG written;BC250_WDDM_PAGING_UNSUPPORTED unsupported;
  unsigned offset;NTSTATUS status;
+ dev.Profile=&g_Bc250DeviceProfiles[0];
+ dev.VidMm=&g_VidMm;
  dev.Gfx=&gfx;gfx.PagingReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;
  hub->vmhub_funcs=&funcs;hub->vm_inv_eng0_req=TEST_REQ_ID;hub->vm_inv_eng0_ack=TEST_ACK_ID;
@@ -104,41 +124,47 @@ static void case_kmd_flush(void)
   check(cap>=16 ? status==STATUS_SUCCESS && written==15 : status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && written==0,"flush accounts for earlier DMA commands and outer fence");
   if(cap<16)check(all_pattern(buf,32,0xCCCCCCCCu),"insufficient flush publishes no partial packet");
  }
- gfx.PagingReady=0;written=123;
+ written=123;
  memset(buf,0xCC,sizeof(buf));
  status=GfxPagingBuildFlush(&dev,0,buf,0,sizeof(buf),&written,&unsupported);
  check(status==STATUS_SUCCESS && written==15 && buf[12]==2 && buf[13]==2,"gate 0: an unresolved root still flushes VMID 1 alone");
  check(gfx.VmidFlushes==0 && gfx.VmidFlushVmids==0,"gate 0: the pool counters stay untouched");
+ gfx.PagingReady=0;written=123;
  check(GfxPagingBuildFlush(&dev,0x7000ull,buf,0,128,&written,&unsupported)==STATUS_DEVICE_NOT_READY && !written && unsupported==BC250PagingNotReady,"not-ready remains explicit helper failure");
  dev.Gfx=NULL;
  check(GfxPagingBuildFlush(&dev,0x7000ull,buf,0,128,&written,&unsupported)==STATUS_DEVICE_NOT_READY && !written,"missing engine refuses flush");
  check(GfxPagingBuildFlush(&dev,0x7000ull,buf,1,128,&written,&unsupported)==STATUS_INVALID_PARAMETER,"unaligned DMA offset rejected");
  dev.Gfx=&gfx;gfx.PagingReady=1;
  /* KMD214, EnableVmidPool 1: the fan-out. Pool {1,3,4}; VMID 3 holds the root, VMID 5 (IB_AT, outside the pool)
-  * holds it too, VMID 6 holds another root. Expected: every holder of any root and every member, ascending. */
+  * holds it too, VMID 6 holds another root. Expected: every holder of any root and every member, ascending.
+  * The fan-out is one bitmask packet: the request value is composed from each VMID of the mask in turn and the
+  * acknowledge waits for all of them. */
  {
   u32 big[128];unsigned k;
   static const unsigned expect[]={1,3,4,5,6};
+  const u32 members=(1u<<1)|(1u<<3)|(1u<<4),holders=members|(1u<<5)|(1u<<6);
   memset(&gfx.Vmid,0,sizeof(gfx.Vmid));
-  gfx.VmidPoolGate=1;gfx.VmidMembers=(1u<<1)|(1u<<3)|(1u<<4);
+  gfx.VmidPoolGate=1;gfx.VmidMembers=members;
   gfx.Vmid.Root[3]=0x7000ull;gfx.Vmid.Root[5]=0x7000ull;gfx.Vmid.Root[6]=0x9000ull;
   test_expected_vmid=TEST_ANY_VMID;test_seen_count=0;memset(big,0xCC,sizeof(big));
   status=GfxPagingBuildFlush(&dev,0x7000ull,big,0,sizeof(big),&written,&unsupported);
-  check(status==STATUS_SUCCESS && written==5*15 && test_seen_count==5,"pool: FLUSH_TLB invalidates five VMIDs back to back");
+  check(status==STATUS_SUCCESS && written==15 && test_seen_count==5,"pool: one FLUSH_TLB packet invalidates five VMIDs");
   for(k=0;k<5 && k<test_seen_count;k++)
-   check(test_seen_vmids[k]==expect[k] && big[15*k+12]==(1u<<expect[k]) && big[15*k+13]==(1u<<expect[k]),"pool: each packet requests and acknowledges its own VMID");
-  check(all_pattern(big+75,128-75,0xCCCCCCCCu),"pool: nothing written past the fan-out");
+   check(test_seen_vmids[k]==expect[k],"pool: the request value is composed from each VMID of the mask, ascending");
+  check(big[12]==holders && big[13]==holders,"pool: the packet acknowledges exactly every VMID of the fan-out");
+  check(all_pattern(big+15,128-15,0xCCCCCCCCu),"pool: nothing written past the fan-out");
   check(gfx.VmidFlushes==1 && gfx.VmidFlushVmids==5,"pool: the counters count the flush and its VMIDs");
   /* The recycle race the superset closes: the root is on no VMID when built (VMID 3 recycled to 0x9000), and the
    * buffer must still cover every VMID it could be claimed on before SDMA runs it: all members. */
-  gfx.Vmid.Root[3]=0x9000ull;gfx.Vmid.Root[5]=0;test_seen_count=0;
+  gfx.Vmid.Root[3]=0x9000ull;gfx.Vmid.Root[5]=0;test_seen_count=0;memset(big,0xCC,sizeof(big));
   status=GfxPagingBuildFlush(&dev,0x7000ull,big,0,sizeof(big),&written,&unsupported);
-  check(status==STATUS_SUCCESS && written==4*15 && test_seen_count==4 && test_seen_vmids[0]==1 && test_seen_vmids[1]==3 &&
+  check(status==STATUS_SUCCESS && written==15 && test_seen_count==4 && test_seen_vmids[0]==1 && test_seen_vmids[1]==3 &&
         test_seen_vmids[2]==4 && test_seen_vmids[3]==6,"pool: a root held by no VMID still flushes every member and every holder");
-  /* All or nothing: room for one packet (16 dwords) and not two. */
-  test_seen_count=0;
-  status=GfxPagingBuildFlush(&dev,0x7000ull,big,0,64,&written,&unsupported);
-  check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && written==0,"pool: a fan-out that does not fit publishes nothing");
+  check(big[12]==(members|(1u<<6)) && big[13]==(members|(1u<<6)),"pool: the recycled holder leaves the mask, the members stay");
+  /* All or nothing: room for 15 of the 16 dwords the aligned packet reserves. */
+  test_seen_count=0;memset(big,0xCC,sizeof(big));
+  status=GfxPagingBuildFlush(&dev,0x7000ull,big,0,60,&written,&unsupported);
+  check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && written==0 && all_pattern(big,128,0xCCCCCCCCu),"pool: a fan-out that does not fit publishes nothing");
   check(gfx.VmidFlushes==2 && gfx.VmidFlushVmids==9,"pool: an INSUFFICIENT build is not counted");
   /* Nothing held and no member (cannot happen: VMID 1 is always a member) still flushes VMID 1. */
   memset(&gfx.Vmid,0,sizeof(gfx.Vmid));gfx.VmidMembers=0;test_seen_count=0;
@@ -156,12 +182,14 @@ static void case_kmd_updates(void)
  DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE update={0};DXGK_PTE ptes[512];
  u32 buf[1056];ULONGLONG encoded[512],physical;static u64 scratch[16];
  ULONG written,next;unsigned i;BC250_WDDM_PAGING_UNSUPPORTED unsupported;NTSTATUS rc;
+ dev.Profile=&g_Bc250DeviceProfiles[0];
+ dev.VidMm=&g_VidMm;
  dev.VramPhysical.QuadPart=0x200000000ll;dev.VramMcBase=0x100000000ull;dev.VramLength=0x1000000;dev.Gfx=&gfx;
  gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;
  g_adev.sdma.fence_mem.cpu=scratch;g_adev.sdma.fence_mem.mc=0x300400000ull;
  memset(&g_VidMm,0,sizeof(g_VidMm));g_VidMm.SegmentMapping=(unsigned char*)cpu_storage;g_VidMm.Ready=1;g_VidMm.Write=1;
- (void)PagingPtShadowInit(&g_VidMm.Shadow,route_shadow_slots,4);g_VidMm.SegmentPhysical=0x200000000ull;g_VidMm.SegmentLength=0x1000000;
+ (void)PagingPtShadowInit(&g_VidMm.Shadow,route_shadow_slots,4);route_storage_at(&g_VidMm,0x200000000ull,0x1000000);
  g_VidMm.Pte.units=BC250_PTE_ADDR_PAGES;g_VidMm.Pte.aperture=BC250_PTE_VM;
  g_VidMm.Pte.system_segment=0;g_VidMm.Pte.vram_segment=1;
  g_VidMm.Pte.vram_base=g_VidMm.SegmentPhysical;g_VidMm.Pte.vram_size=g_VidMm.SegmentLength;
@@ -169,19 +197,19 @@ static void case_kmd_updates(void)
  update.PageTableAddress.GpuPhysical.SegmentId=1;update.PageTableAddress.GpuPhysical.SegmentOffset=4096;
  update.pPageTableEntries=ptes;
  for(i=0;i<512;i++){ptes[i].Flags=BC250_DXGK_PTE_VALID | (1ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);ptes[i].PageAddress=100+i;}
- check(VidMmEncodePageTable(&update,0,512,&physical,encoded) && physical==0x200001000ull,"actual encoder translates full PTE source and table physical address");
+ check(VidMmEncodePageTable(&dev,&update,0,512,&physical,encoded) && physical==0x200001000ull,"actual encoder translates full PTE source and table physical address");
  {
   DXGK_PTE saved=ptes[0];
   ptes[0].Flags=BC250_DXGK_PTE_VALID|BC250_DXGK_PTE_CACHECOHERENT;ptes[0].PageAddress=0x123;
-  check(VidMmEncodePageTable(&update,0,1,&physical,encoded) && g_VidMm.EncodedCoherent[0][0]==1 &&
+  check(VidMmEncodePageTable(&dev,&update,0,1,&physical,encoded) && g_VidMm.EncodedCoherent[0][0]==1 &&
         !g_VidMm.EncodedNoncoherent[0][0] && !g_VidMm.EncodedSnoopMismatch[0][0] && (encoded[0]&AMDGPU_PTE_SNOOPED),
         "actual encoder records coherent system leaf with matching snoop");
   ptes[0].Flags=BC250_DXGK_PTE_VALID;
-  check(VidMmEncodePageTable(&update,0,1,&physical,encoded) && g_VidMm.EncodedNoncoherent[0][0]==1 &&
+  check(VidMmEncodePageTable(&dev,&update,0,1,&physical,encoded) && g_VidMm.EncodedNoncoherent[0][0]==1 &&
         !g_VidMm.EncodedSnoopMismatch[0][0] && !(encoded[0]&AMDGPU_PTE_SNOOPED),
         "actual encoder records noncoherent system leaf without snoop");
   ptes[0]=saved;
-  check(VidMmEncodePageTable(&update,0,512,&physical,encoded),"restore local update oracle after coherency controls");
+  check(VidMmEncodePageTable(&dev,&update,0,512,&physical,encoded),"restore local update oracle after coherency controls");
  }
  memset(buf,0xCC,sizeof(buf));g_VidMm.GpuCalls=0;
  rc=GfxPagingBuildUpdate(&dev,&update,buf,0,65536,0,&written,&next,&unsupported);
@@ -207,9 +235,9 @@ static void case_kmd_updates(void)
  gfx.PagingCpuBootstrap=0;
  check(GfxPagingBuildUpdate(&dev,&update,buf,0,65536,0,&written,&next,&unsupported)==STATUS_DEVICE_NOT_READY && !written && !next && g_VidMm.GpuCalls==1,"after bootstrap close not-ready cannot fall back to CPU");
  update.StartIndex=1;
- check(!VidMmEncodePageTable(&update,0,1,&physical,encoded),"encoder rejects table extent overflow");
+ check(!VidMmEncodePageTable(&dev,&update,0,1,&physical,encoded),"encoder rejects table extent overflow");
  update.StartIndex=0;update.PageTableLevel=4;
- check(!VidMmEncodePageTable(&update,0,1,&physical,encoded),"encoder rejects invalid page-table level");
+ check(!VidMmEncodePageTable(&dev,&update,0,1,&physical,encoded),"encoder rejects invalid page-table level");
  check(!flush_lock_depth && !flush_region_depth,"PTE update exits balance lifetime locks");
 }
 
@@ -218,46 +246,56 @@ static void case_cpu_updates(void)
  DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE u={0};DXGK_PTE ptes[512];
  BC250_DEVICE dev={0};BC250_GFX gfx={0};u32 output[16];
  ULONGLONG encoded[512],physical;ULONG written,next;BC250_WDDM_PAGING_UNSUPPORTED unsupported;
- unsigned i;long long priorWritten;int maps;ULONGLONG shadowEntry;
+ unsigned i;long long priorWritten,priorEntries,priorRefused;int maps;ULONGLONG shadowEntry;
+ dev.Profile=&g_Bc250DeviceProfiles[0];
+ dev.VidMm=&g_VidMm;
  u.UpdateMode=DXGK_PAGETABLEUPDATE_GPU_PHYSICAL;u.PageTableAddress.GpuPhysical.SegmentId=1;
  u.PageTableAddress.GpuPhysical.SegmentOffset=4096;u.NumPageTableEntries=2;u.StartIndex=5;u.pPageTableEntries=ptes;
  for(i=0;i<512;i++){ptes[i].Flags=BC250_DXGK_PTE_VALID | (1ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);ptes[i].PageAddress=100+i;}
  memset(cpu_table,0xCC,4096);priorWritten=g_VidMm.Written;
- check(VidMmEncodePageTable(&u,0,2,&physical,encoded),"CPU control encoded");
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS && cpu_table[5]==encoded[0] && cpu_table[6]==encoded[1] && g_VidMm.Written==priorWritten+2,"actual CPU physical update writes requested entries");
+ check(VidMmEncodePageTable(&dev,&u,0,2,&physical,encoded),"CPU control encoded");
+ check(VidMmUpdatePageTable(&dev,&u)==STATUS_SUCCESS && cpu_table[5]==encoded[0] && cpu_table[6]==encoded[1] && g_VidMm.Written==priorWritten+2,"actual CPU physical update writes requested entries");
  check(cpu_table[4]==0xCCCCCCCCCCCCCCCCull && cpu_table[7]==0xCCCCCCCCCCCCCCCCull && !cpu_map_live,"CPU update bounds and lifetime preserved");
  memset(cpu_table,0xCC,4096);g_VidMm.SegmentMapping=NULL;priorWritten=g_VidMm.Written;
- check(VidMmUpdatePageTable(&u)==STATUS_DEVICE_NOT_READY && g_VidMm.Written==priorWritten && !cpu_map_live,"missing retained mapping refuses without write");
+ check(VidMmUpdatePageTable(&dev,&u)==STATUS_DEVICE_NOT_READY && g_VidMm.Written==priorWritten && !cpu_map_live,"missing retained mapping refuses without write");
  dev.Gfx=&gfx;gfx.PagingCpuBootstrap=1;
  check(GfxPagingBuildUpdate(&dev,&u,output,0,sizeof(output),0,&written,&next,&unsupported)==STATUS_DEVICE_NOT_READY && !written && !next,"bootstrap preserves zero progress after missing retained mapping");
  g_VidMm.SegmentMapping=(unsigned char*)cpu_storage;maps=cpu_map_calls;u.NumPageTableEntries=512;u.StartIndex=0;
  ptes[511].Flags=BC250_DXGK_PTE_VALID | (2ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
- check(VidMmUpdatePageTable(&u)==STATUS_INVALID_PARAMETER && cpu_map_calls==maps,"late invalid PTE rejected before destination mapping");
+ check(VidMmUpdatePageTable(&dev,&u)==STATUS_INVALID_PARAMETER && cpu_map_calls==maps,"late invalid PTE rejected before destination mapping");
  for(i=0;i<512;i++)if(cpu_table[i]!=0xCCCCCCCCCCCCCCCCull)break;
  check(i==512,"late invalid PTE leaves complete destination unchanged");
  ptes[511].Flags=ptes[0].Flags;u.NumPageTableEntries=3;u.StartIndex=9;u.Flags.Repeat=1;
  u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.PageTableAddress.CpuVirtual=cpu_table;
  cache_attribute_calls=0;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS && cpu_table[9]==encoded[0] && cpu_table[10]==encoded[0] && cpu_table[11]==encoded[0] && cpu_map_calls==maps && !cpu_map_live,"CPU_VIRTUAL Repeat uses provided pointer without map/unmap");
+ check(VidMmUpdatePageTable(&dev,&u)==STATUS_SUCCESS && cpu_table[9]==encoded[0] && cpu_table[10]==encoded[0] && cpu_table[11]==encoded[0] && cpu_map_calls==maps && !cpu_map_live,"CPU_VIRTUAL Repeat uses provided pointer without map/unmap");
  check(cache_attribute_calls==1 && cache_attribute_physical==g_VidMm.SegmentPhysical+4096,
        "borrowed table cache query uses validated physical identity, not CPU VA or MC address");
  check(PagingPtShadowRead(&g_VidMm.Shadow,g_VidMm.SegmentPhysical+4096,9,&shadowEntry)==PAGING_PT_OK && shadowEntry==encoded[0],"CPU_VIRTUAL initialization registers physical identity and encoded entry");
  check(PagingPtShadowRead(&g_VidMm.Shadow,g_VidMm.SegmentPhysical+4096,8,&shadowEntry)==PAGING_PT_MISSING,"partial initialization does not invent adjacent PTEs");
  u.UpdateMode=DXGK_PAGETABLEUPDATE_GPU_PHYSICAL;u.PageTableAddress.GpuPhysical.SegmentId=1;u.PageTableAddress.GpuPhysical.SegmentOffset=4096;
  ptes[0].PageAddress=77;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS && PagingPtShadowRead(&g_VidMm.Shadow,g_VidMm.SegmentPhysical+4096,9,&shadowEntry)==PAGING_PT_OK && shadowEntry==cpu_table[9],"immediate bootstrap updates known logical table with CPU table");
+ check(VidMmUpdatePageTable(&dev,&u)==STATUS_SUCCESS && PagingPtShadowRead(&g_VidMm.Shadow,g_VidMm.SegmentPhysical+4096,9,&shadowEntry)==PAGING_PT_OK && shadowEntry==cpu_table[9],"immediate bootstrap updates known logical table with CPU table");
  u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.PageTableAddress.CpuVirtual=cpu_table;
  // Fill registration capacity, then ensure a new physical table cannot be partly written.
  { unsigned slot;ULONGLONG value=0;
    for(slot=2;slot<=4;slot++)check(PagingPtShadowApply(&g_VidMm.Shadow,g_VidMm.SegmentPhysical+slot*4096,0,1,&value,1)==PAGING_PT_OK,"fill small host registration capacity");
    u.PageTableAddress.CpuVirtual=cpu_storage+5*512;cpu_storage[5*512+9]=0xCCCCCCCCCCCCCCCCull;
-   check(VidMmUpdatePageTable(&u)==STATUS_INSUFFICIENT_RESOURCES && cpu_storage[5*512+9]==0xCCCCCCCCCCCCCCCCull,"registration full refuses before CPU destination write");
+   check(VidMmUpdatePageTable(&dev,&u)==STATUS_INSUFFICIENT_RESOURCES && cpu_storage[5*512+9]==0xCCCCCCCCCCCCCCCCull,"registration full refuses before CPU destination write");
  }
  g_VidMm.Write=0;
- check(VidMmUpdatePageTable(&u)==STATUS_DEVICE_NOT_READY,"closed CPU write gate does not claim success");
+ check(VidMmUpdatePageTable(&dev,&u)==STATUS_DEVICE_NOT_READY,"closed CPU write gate does not claim success");
  g_VidMm.Write=1;u.Flags.Use64KBPages=1;
- check(VidMmUpdatePageTable(&u)==STATUS_INVALID_PARAMETER,"unsupported CPU large-page mode rejected");
- check(VidMmUpdatePageTable(NULL)==STATUS_INVALID_PARAMETER,"NULL CPU update refused");
+ check(VidMmUpdatePageTable(&dev,&u)==STATUS_INVALID_PARAMETER,"unsupported CPU large-page mode rejected");
+ /* A start that reports 64 KiB pages: one logical entry of the leaf table is then 16 hardware slots, so
+  * the table holds 32 entries and not 512. An index at or above them is refused, whatever the page holds. */
+ g_VidMm.Pte.system_64k=1;u.StartIndex=32;u.NumPageTableEntries=1;priorWritten=g_VidMm.Written;
+ priorEntries=g_VidMm.Entries[0];priorRefused=g_VidMm.Refused;
+ check(VidMmUpdatePageTable(&dev,&u)==STATUS_INVALID_PARAMETER && g_VidMm.Written==priorWritten &&
+       g_VidMm.Entries[0]==priorEntries && g_VidMm.Refused==priorRefused,
+       "a reported 64 KiB leaf table holds 32 entries of 16 slots, and a higher index is refused before any entry is encoded");
+ g_VidMm.Pte.system_64k=0;u.Flags.Use64KBPages=0;
+ check(VidMmUpdatePageTable(&dev,NULL)==STATUS_INVALID_PARAMETER,"NULL CPU update refused");
  check(!cpu_map_live && !cpu_lock_depth && !flush_lock_depth && !flush_region_depth,"failure paths release maps and snapshot/builder locks");
 }
 
@@ -266,10 +304,13 @@ static void case_cpu_updates(void)
 static void case_pte_observations(void)
 {
  DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE u={0};DXGK_PTE ptes[3];
+ BC250_DEVICE dev={0};
  ULONGLONG encoded[3],physical;unsigned level,kind,segment;
+ dev.Profile=&g_Bc250DeviceProfiles[0];
+ dev.VidMm=&g_VidMm;
  memset(&g_VidMm,0,sizeof(g_VidMm));memset(cpu_storage,0,sizeof(cpu_storage));
  g_VidMm.Ready=1;g_VidMm.Write=1;g_VidMm.SegmentMapping=(unsigned char*)cpu_storage;
- g_VidMm.SegmentPhysical=0x200100000ull;g_VidMm.SegmentLength=sizeof(cpu_storage);
+ route_storage_at(&g_VidMm,0x200100000ull,sizeof(cpu_storage));
  g_VidMm.Pte.units=BC250_PTE_ADDR_PAGES;g_VidMm.Pte.aperture=BC250_PTE_VM;
  g_VidMm.Pte.system_segment=0;g_VidMm.Pte.vram_segment=1;g_VidMm.Pte.table_segment=3;
  g_VidMm.Pte.vram_base=0x200000000ull;g_VidMm.Pte.vram_size=0x100000;
@@ -281,53 +322,60 @@ static void case_pte_observations(void)
   ptes[0].Flags=BC250_DXGK_PTE_VALID|BC250_DXGK_PTE_CACHECOHERENT|((u64)segment<<BC250_DXGK_PTE_SEGMENT_SHIFT);
   ptes[0].PageAddress=kind==0?0x123:0;
   ptes[1]=ptes[0];ptes[1].Flags&=~BC250_DXGK_PTE_CACHECOHERENT;
-  ptes[2].Flags=~BC250_DXGK_PTE_VALID;ptes[2].PageAddress=~0ull;
+  /* An ordinary invalid entry: every other field set, and the encoder must ignore all of them. Zero is
+   * clear as well, because a Zero entry is not an invalid entry but a terminal zero-resource mapping. */
+  ptes[2].Flags=~(BC250_DXGK_PTE_VALID|BC250_DXGK_PTE_ZERO);ptes[2].PageAddress=~0ull;
   u.UpdateMode=DXGK_PAGETABLEUPDATE_GPU_PHYSICAL;u.PageTableAddress.GpuPhysical.SegmentId=3;u.PageTableAddress.GpuPhysical.SegmentOffset=4096;
-  check(VidMmEncodePageTable(&u,0,3,&physical,encoded),"observation GPU encoding accepts local/system leaf/directory controls");
+  check(VidMmEncodePageTable(&dev,&u,0,3,&physical,encoded),"observation GPU encoding accepts local/system leaf/directory controls");
   check(g_VidMm.EncodedCoherent[level][kind]==1 && g_VidMm.EncodedNoncoherent[level][kind]==1 && !g_VidMm.EncodedSnoopMismatch[level][kind],"GPU observation preserves segment and level; invalid entry excluded");
   check((encoded[0]&AMDGPU_PTE_SNOOPED) && !(encoded[1]&AMDGPU_PTE_SNOOPED) && encoded[2]==0,"observations do not change requested snoop policy");
   u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.PageTableAddress.CpuVirtual=cpu_table;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"observation CPU initialization accepts same controls");
+  check(VidMmUpdatePageTable(&dev,&u)==STATUS_SUCCESS,"observation CPU initialization accepts same controls");
   check(g_VidMm.EncodedCoherent[level][kind]==2 && g_VidMm.EncodedNoncoherent[level][kind]==2 && !g_VidMm.EncodedSnoopMismatch[level][kind],"CPU observation includes borrowed local tables by input identity");
  }
  u.PageTableLevel=0;u.UpdateMode=DXGK_PAGETABLEUPDATE_GPU_PHYSICAL;u.PageTableAddress.GpuPhysical.SegmentId=3;u.PageTableAddress.GpuPhysical.SegmentOffset=4096;
- check(VidMmEncodePageTable(&u,1,1,&physical,encoded) && g_VidMm.EncodedCoherent[0][2]==2 && g_VidMm.EncodedNoncoherent[0][2]==3,"encoding slice counts only selected noncoherent table entry");
+ check(VidMmEncodePageTable(&dev,&u,1,1,&physical,encoded) && g_VidMm.EncodedCoherent[0][2]==2 && g_VidMm.EncodedNoncoherent[0][2]==3,"encoding slice counts only selected noncoherent table entry");
  u.Flags.Repeat=1;
- check(VidMmEncodePageTable(&u,1,2,&physical,encoded) && g_VidMm.EncodedCoherent[0][2]==4,"Repeat counts two selected output entries without indexing beyond source");
- encoded[0]^=AMDGPU_PTE_SNOOPED;VidMmCountEncoding(&u,1,2,encoded);
+ check(VidMmEncodePageTable(&dev,&u,1,2,&physical,encoded) && g_VidMm.EncodedCoherent[0][2]==4,"Repeat counts two selected output entries without indexing beyond source");
+ encoded[0]^=AMDGPU_PTE_SNOOPED;VidMmCountEncoding(&g_VidMm,&u,1,2,encoded,VidMmPageTableEntrySlots(&dev,&u));
  check(g_VidMm.EncodedSnoopMismatch[0][2]==1 && !g_VidMm.EncodedSnoopMismatch[0][0] && !g_VidMm.EncodedSnoopMismatch[0][1],"mismatched snoop witness is attributed to local table, not system/application");
 }
 
 static void case_retained_mapping(void)
 {
  BC250_DEVICE d={0};ULONGLONG pa,base=0x200000000ull;BOOLEAN system;int calls;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=1;d.VramEnabled=1;d.VramWriteEnabled=1;d.VramPhysical.QuadPart=(long long)base;d.VramLength=sizeof(cpu_storage);
  cpu_map_fail=0;cpu_write_setting=1;calls=cpu_map_calls;
- shadow_pool_fail=1;
- check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_INSUFFICIENT_RESOURCES && !g_VidMm.Ready && !shadow_pool_live && cpu_map_calls==calls,"shadow storage failure before mapping/readiness");
- shadow_pool_fail=0;
- check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_SUCCESS && g_VidMm.Ready && g_VidMm.Write && cpu_map_live==1 && cpu_map_calls==calls+1,"actual VidMm start acquires one retained segment mapping");
+ /* The adapter owns its VidMm state: the start allocates it first, then the table shadow. Each failure
+  * leaves the adapter with no state at all, and takes no mapping. */
+ shadow_pool_fail_at=shadow_pool_calls+1;
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_INSUFFICIENT_RESOURCES && d.VidMm==NULL && !shadow_pool_live && cpu_map_calls==calls,"adapter state failure before mapping/readiness");
+ shadow_pool_fail_at=shadow_pool_calls+2;
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_INSUFFICIENT_RESOURCES && d.VidMm==NULL && !shadow_pool_live && cpu_map_calls==calls,"shadow storage failure before mapping/readiness");
+ shadow_pool_fail_at=0;
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_SUCCESS && d.VidMm->Ready && d.VidMm->Write && cpu_map_live==1 && cpu_map_calls==calls+1,"actual VidMm start acquires one retained segment mapping");
  memset(cpu_storage,0,sizeof(cpu_storage));
  cpu_storage[512]=(base+8192)|7;cpu_storage[1024]=(base+12288)|7;cpu_storage[1536]=(base+16384)|7;
  cpu_storage[2048]=(base+24576)|bc250_pte_vm_flags(1,1,0,0);
  calls=cpu_map_calls;
- check(VidMmTranslateRetained(base+4096,0x123,&pa,&system) && pa==base+24576+0x123 && !system,"actual retained walk resolves local leaf and offset");
+ check(VidMmTranslateRetained(&d,base+4096,0x123,&pa,&system) && pa==base+24576+0x123 && !system,"actual retained walk resolves local leaf and offset");
  cpu_storage[2048]=0x100000|bc250_pte_vm_flags(1,1,1,1);
- check(VidMmTranslateRetained(base+4096,0x234,&pa,&system) && pa==0x100234 && system,"retained walk resolves system leaf without mapping host data");
+ check(VidMmTranslateRetained(&d,base+4096,0x234,&pa,&system) && pa==0x100234 && system,"retained walk resolves system leaf without mapping host data");
  cpu_storage[1024]=0;
- check(!VidMmTranslateRetained(base+4096,0,&pa,&system) && !pa,"retained walk refuses missing directory");
- check(!VidMmTranslateRetained(base+sizeof(cpu_storage),0,&pa,&system),"retained walk bounds root against segment");
+ check(!VidMmTranslateRetained(&d,base+4096,0,&pa,&system) && !pa,"retained walk refuses missing directory");
+ check(!VidMmTranslateRetained(&d,base+sizeof(cpu_storage),0,&pa,&system),"retained walk bounds root against segment");
  check(cpu_map_calls==calls && cpu_map_live==1,"walk performs no dynamic map/unmap");
- VidMmStop();
- check(!g_VidMm.SegmentMapping && !g_VidMm.Ready && !g_VidMm.Write && !cpu_map_live && !shadow_pool_live && !g_VidMm.Shadow.Slots,"stop drops retained mapping and shadow after drain");
- check(!VidMmTranslateRetained(base+4096,0,&pa,&system),"post-stop translation refused");
+ VidMmStop(&d);
+ check(d.VidMm==NULL && !cpu_map_live && !shadow_pool_live,"stop drops retained mapping, shadow and adapter state after drain");
+ check(!VidMmTranslateRetained(&d,base+4096,0,&pa,&system),"post-stop translation refused");
  cpu_map_fail=1;
- check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_INSUFFICIENT_RESOURCES && !g_VidMm.Ready && !g_VidMm.Write && !g_VidMm.SegmentMapping && !shadow_pool_live,"mapping resource failure occurs at start before readiness");
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_INSUFFICIENT_RESOURCES && d.VidMm==NULL && !shadow_pool_live,"mapping resource failure occurs at start before readiness");
  cpu_map_fail=0;calls=cpu_map_calls;
- check(VidMmStart(&d,4096,sizeof(cpu_storage),1)==STATUS_INVALID_PARAMETER && cpu_map_calls==calls,"invalid segment extent rejected before mapping");
+ check(VidMmStartLayout(&d,4096,sizeof(cpu_storage),1,4096,sizeof(cpu_storage),1)==STATUS_INVALID_PARAMETER && cpu_map_calls==calls,"invalid segment extent rejected before mapping");
  cpu_write_setting=0;
- check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_SUCCESS && !g_VidMm.SegmentMapping && !g_VidMm.Write,"closed write gate retains diagnostic start without mapping");
- VidMmStop();cpu_write_setting=1;
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_SUCCESS && !d.VidMm->SegmentMapping && !d.VidMm->Write,"closed write gate retains diagnostic start without mapping");
+ VidMmStop(&d);cpu_write_setting=1;
  check(!cpu_map_live && !cpu_lock_depth && !flush_lock_depth && !flush_region_depth,"mapping lifecycle balances ownership");
 }
 
@@ -340,20 +388,21 @@ static void case_queued_pte_ordering(void)
  __declspec(align(8)) u32 commands[1056],priv[PAGING_PRIVATE_BUFFER_BYTES/4],dma[1056];ULONGLONG base=0x200000000ull,pa,entry;BOOLEAN system;
  PAGING_U64 mc=0;ULONG written,next;unsigned i;
  BC250_WDDM_PAGING_UNSUPPORTED unsupported;static u64 scratch[16];
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=1;d.VramEnabled=1;d.VramWriteEnabled=1;d.VramPhysical.QuadPart=(long long)base;
  d.VramLength=sizeof(cpu_storage);d.VramMcBase=0x100000000ull;d.Gfx=&gfx;
  gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;
  g_adev.sdma.fence_mem.cpu=scratch;g_adev.sdma.fence_mem.mc=0x300400000ull;
  cpu_map_fail=0;cpu_write_setting=1;
- check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"ordering probe start");
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"ordering probe start");
  memset(cpu_storage,0,sizeof(cpu_storage));
  // Actual immediate CPU initialization registers all four pinned table identities.
  pte.Flags=BC250_DXGK_PTE_VALID | (1ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
  u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.NumPageTableEntries=1;u.pPageTableEntries=&pte;
  for(i=1;i<=4;i++) {
   u.PageTableLevel=4-i;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;pte.PageAddress=i==4?6:i+1;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"register initialized paging hierarchy");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"register initialized paging hierarchy");
  }
  stream.Device=&d;stream.Gfx=&gfx;stream.Root=base+4096;use_retained_walk=1;
  check(PagingResolve(&stream,0,4096,&mc) && mc==d.VramMcBase+24576,"positive control logical resolver sees initialized page6");
@@ -365,41 +414,41 @@ static void case_queued_pte_ordering(void)
  memset(dma,0xCC,sizeof(dma));
  build.pDmaBuffer=dma;build.pDmaBufferPrivateData=priv;build.DmaSize=sizeof(dma);
  build.DmaBufferPrivateDataSize=PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT,written*4)-1;build.UpdatePageTable=u;
- check(WddmPublishPagingRecord(&build,written,TRUE,0,next)==STATUS_INVALID_PARAMETER,"short private space refuses publication");
+ check(WddmPublishPagingRecord(&d,&build,written,TRUE,0,next)==STATUS_INVALID_PARAMETER,"short private space refuses publication");
  check(build.pDmaBuffer==dma && build.pDmaBufferPrivateData==priv && all_pattern(dma,1056,0xCCCCCCCCu) && PagingResolve(&stream,0,4096,&mc) && mc==d.VramMcBase+24576,"private refusal leaves DMA pointers, bytes and logical state untouched");
  build.DmaBufferPrivateDataSize=sizeof(priv);build.DmaSize=written*4-1;
- check(WddmPublishPagingRecord(&build,written,TRUE,0,next)==STATUS_INVALID_PARAMETER,"short DMA space refuses publication");
+ check(WddmPublishPagingRecord(&d,&build,written,TRUE,0,next)==STATUS_INVALID_PARAMETER,"short DMA space refuses publication");
  build.DmaSize=sizeof(dma);build.DmaBufferGpuVirtualAddress=~0ull-16;
- check(WddmPublishPagingRecord(&build,written,TRUE,0,next)==STATUS_INVALID_PARAMETER && PagingResolve(&stream,0,4096,&mc) && mc==d.VramMcBase+24576,"private address overflow cannot advance logical state");
+ check(WddmPublishPagingRecord(&d,&build,written,TRUE,0,next)==STATUS_INVALID_PARAMETER && PagingResolve(&stream,0,4096,&mc) && mc==d.VramMcBase+24576,"private address overflow cannot advance logical state");
  build.DmaBufferGpuVirtualAddress=0;
- check(WddmPublishPagingRecord(&build,written,TRUE,0,2)==STATUS_INVALID_PARAMETER && !priv[0] && PagingResolve(&stream,0,4096,&mc) && mc==d.VramMcBase+24576,"invalid logical batch invalidates candidate without advance");
- check(WddmPublishPagingRecord(&build,written,TRUE,0,next)==STATUS_SUCCESS,"actual publication helper commits valid batch");
+ check(WddmPublishPagingRecord(&d,&build,written,TRUE,0,2)==STATUS_INVALID_PARAMETER && !priv[0] && PagingResolve(&stream,0,4096,&mc) && mc==d.VramMcBase+24576,"invalid logical batch invalidates candidate without advance");
+ check(WddmPublishPagingRecord(&d,&build,written,TRUE,0,next)==STATUS_SUCCESS,"actual publication helper commits valid batch");
  check(build.pDmaBuffer==dma+written && build.DmaSize==sizeof(dma)-written*4 && build.pDmaBufferPrivateData==(unsigned char*)priv+PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT,written*4) && memcmp(dma,commands,written*4)==0,"publication copies exact command bytes and advances both capacities");
  check(PagingResolve(&stream,0,4096,&mc),"logical resolver accepts published update before GPU executes");
  printf("QUEUED_UPDATE: wanted MC=0x%llX, builder resolved MC=0x%llX\n",d.VramMcBase+28672,(unsigned long long)mc);
  check(mc==d.VramMcBase+28672,"REQUIRED: following transfer construction resolves queued page7");
- check(VidMmTranslateRetained(base+4096,0,&pa,&system) && pa==base+24576 && !system,"GPU-visible table remains page6 until GPU executes queued update");
+ check(VidMmTranslateRetained(&d,base+4096,0,&pa,&system) && pa==base+24576 && !system,"GPU-visible table remains page6 until GPU executes queued update");
  cpu_storage[2048]=(u64)commands[4]|((u64)commands[5]<<32);
- check(VidMmTranslateRetained(base+4096,0,&pa,&system) && pa==base+28672,"modeled GPU payload application catches up with construction view");
+ check(VidMmTranslateRetained(&d,base+4096,0,&pa,&system) && pa==base+28672,"modeled GPU payload application catches up with construction view");
  // Full update must expose only each accepted multipass prefix.
  for(i=0;i<512;i++){ptes[i].Flags=pte.Flags;ptes[i].PageAddress=6+(i&1);}
  u.NumPageTableEntries=512;u.pPageTableEntries=ptes;
  check(GfxPagingBuildUpdate(&d,&u,commands,0,sizeof(commands),0,&written,&next,&unsupported)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && next==480,"stage first480-entry logical batch");
  memcpy(priv+PAGING_PRIVATE_HEADER_BYTES/4,commands,written*4);
  build.pDmaBuffer=dma;build.pDmaBufferPrivateData=priv;build.DmaSize=sizeof(dma);build.DmaBufferPrivateDataSize=sizeof(priv);build.UpdatePageTable=u;
- check(WddmPublishPagingRecord(&build,written,TRUE,0,next)==STATUS_SUCCESS,"publish first multipass prefix");
- check(PagingPtShadowRead(&g_VidMm.Shadow,base+16384,479,&entry)==PAGING_PT_OK && PagingPtShadowRead(&g_VidMm.Shadow,base+16384,480,&entry)==PAGING_PT_MISSING,"first prefix cannot expose not-yet-built suffix");
+ check(WddmPublishPagingRecord(&d,&build,written,TRUE,0,next)==STATUS_SUCCESS,"publish first multipass prefix");
+ check(PagingPtShadowRead(&d.VidMm->Shadow,base+16384,479,&entry)==PAGING_PT_OK && PagingPtShadowRead(&d.VidMm->Shadow,base+16384,480,&entry)==PAGING_PT_MISSING,"first prefix cannot expose not-yet-built suffix");
  check(GfxPagingBuildUpdate(&d,&u,commands,0,sizeof(commands),480,&written,&next,&unsupported)==STATUS_SUCCESS && next==512,"stage remaining32-entry batch");
  memcpy(priv+PAGING_PRIVATE_HEADER_BYTES/4,commands,written*4);
  build.pDmaBuffer=dma;build.pDmaBufferPrivateData=priv;build.DmaSize=sizeof(dma);build.DmaBufferPrivateDataSize=sizeof(priv);
- check(WddmPublishPagingRecord(&build,written,TRUE,480,next)==STATUS_SUCCESS,"publish second multipass prefix");
+ check(WddmPublishPagingRecord(&d,&build,written,TRUE,480,next)==STATUS_SUCCESS,"publish second multipass prefix");
  for(i=0;i<512;i++)check(PagingResolve(&stream,(PAGING_U64)i*4096,4096,&mc) && mc==d.VramMcBase+(6+(i&1))*4096,"logical whole-table multipass translation");
  // An unregistered application page must not consume a pinned paging-table slot.
  u.NumPageTableEntries=1;u.pPageTableEntries=&pte;u.PageTableAddress.GpuPhysical.SegmentOffset=5*4096;
- i=g_VidMm.Shadow.Used;
- check(VidMmCommitPagingUpdate(&u,0,1)==STATUS_SUCCESS && g_VidMm.Shadow.Used==i,"ordinary application PTE updates do not register logical tables");
- check(!VidMmTranslateRetainedPaging(base+5*4096,0,&pa,&system),"unknown logical root never falls back to live VRAM");
- use_retained_walk=0;VidMmStop();
+ i=d.VidMm->Shadow.Used;
+ check(VidMmCommitPagingUpdate(&d,&u,0,1)==STATUS_SUCCESS && d.VidMm->Shadow.Used==i,"ordinary application PTE updates do not register logical tables");
+ check(!VidMmTranslateRetainedPaging(&d,base+5*4096,0,&pa,&system),"unknown logical root never falls back to live VRAM");
+ use_retained_walk=0;VidMmStop(&d);
  check(!cpu_map_live && !shadow_pool_live && !cpu_lock_depth && !flush_lock_depth && !flush_region_depth,"ordering probe cleans lifetime state");
 }
 
@@ -408,6 +457,8 @@ static void case_copy_range_builder(void)
  BC250_DEVICE d={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};static u64 scratch[16];
  DXGK_BUILDPAGINGBUFFER_COPY_RANGE range={0};BC250_WDDM_PAGING_UNSUPPORTED unsupported;
  u32 buf[64];ULONG written;ULONGLONG src,dst;unsigned cap;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.Gfx=&gfx;d.VramPhysical.QuadPart=0x200000000ll;d.VramMcBase=0x100000000ull;d.VramLength=0x100000;
  gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
  gfx.PagingCopyStaging.size=4096;gfx.PagingCopyStaging.mc=0x100080000ull;
@@ -429,7 +480,18 @@ static void case_copy_range_builder(void)
  check(GfxPagingBuildCopyRange(&d,1,&range,buf,3984,sizeof(buf),&written,&src,&dst,&unsupported)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written,"accumulated ring bytes plus outer fence bound copy range");
  range.SrcStartPteIndex=1;
  check(GfxPagingBuildCopyRange(&d,1,&range,buf,0,sizeof(buf),&written,&src,&dst,&unsupported)==STATUS_INVALID_PARAMETER,"source index plus count cannot exceed advertised table");
- range.SrcStartPteIndex=0;range.DstPageTableAddress++;
+ /* Both tables marked as 64 KiB: one logical entry is 16 hardware slots, so the table holds 32 entries.
+  * The builder bounds the range against those, and the accepted range keeps the 16-slot stride. */
+ g_VidMm.Pte.system_64k=1;g_VidMm.SegmentPhysical=translated;g_VidMm.SegmentLength=0x10000;
+ g_VidMm.Table64KBits=route_table64k_bits;RtlInitializeBitMap(&g_VidMm.Table64K,route_table64k_bits,16);
+ RtlSetBit(&g_VidMm.Table64K,0);
+ range.SrcStartPteIndex=32;range.DstStartPteIndex=0;range.NumPageTableEntries=1;
+ check(GfxPagingBuildCopyRange(&d,1,&range,buf,0,sizeof(buf),&written,&src,&dst,&unsupported)==STATUS_INVALID_PARAMETER && !written,"a 64 KiB table holds 32 entries, and the index behind them is refused");
+ range.NumPageTableEntries=1;range.SrcStartPteIndex=31;range.DstStartPteIndex=31;
+ check(GfxPagingBuildCopyRange(&d,1,&range,buf,0,sizeof(buf),&written,&src,&dst,&unsupported)==STATUS_SUCCESS && src==translated+31*16*8 && dst==src,"the last entry of a 64 KiB table copies at its own 16-slot stride");
+ g_VidMm.Pte.system_64k=0;g_VidMm.Table64KBits=NULL;
+ range.NumPageTableEntries=512;range.SrcStartPteIndex=0;range.DstStartPteIndex=0;
+ range.DstPageTableAddress++;
  check(GfxPagingBuildCopyRange(&d,1,&range,buf,0,sizeof(buf),&written,&src,&dst,&unsupported)==STATUS_INVALID_PARAMETER,"copy table GPU VA must have documented64KiB alignment");
  range.DstPageTableAddress--;translationOk=0;
  check(GfxPagingBuildCopyRange(&d,1,&range,buf,0,sizeof(buf),&written,&src,&dst,&unsupported)==STATUS_INVALID_PARAMETER && unsupported==BC250PagingNoTranslation,"missing logical translation refuses range");
@@ -444,6 +506,8 @@ static void case_copy_publication(void)
 {
  BC250_DEVICE d={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};static u64 scratch[16];
  DXGK_BUILDPAGINGBUFFER_COPY_RANGE ranges[40];DXGKARG_BUILDPAGINGBUFFER b={0};
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  __declspec(align(8)) u32 dma[1100],priv[PAGING_PRIVATE_BUFFER_BYTES/4];u64 values[41],entry;unsigned i,prior,passes=0;
  const u64 physical=0x200004000ull;
  d.Gfx=&gfx;d.VramPhysical.QuadPart=0x200000000ll;d.VramMcBase=0x100000000ull;d.VramLength=0x100000;
@@ -481,12 +545,12 @@ static void case_copy_publication(void)
   for(i=1;i<=40;i++)check(PagingPtShadowRead(&g_VidMm.Shadow,physical,i,&entry)==PAGING_PT_OK && entry==(i<=b.MultipassOffset?100:100+i),"dependent range sees prior accepted logical copy across buffer boundary");
  }
  check(b.MultipassOffset==40 && passes==2,"live ring limit forces list into two further buffers");
- check(VidMmCommitPagingCopy(physical+1,physical+8,1)==STATUS_INVALID_PARAMETER,"unaligned physical copy identity refused");
- check(VidMmCommitPagingCopy(physical+4088,physical+8,2)==STATUS_INVALID_PARAMETER,"logical copy cannot cross table boundary");
- check(VidMmCommitPagingCopy(physical+4096,physical+8,1)==STATUS_SUCCESS && PagingPtShadowRead(&g_VidMm.Shadow,physical,1,&entry)==PAGING_PT_MISSING,"unknown source clears registered destination knowledge");
- check(VidMmCommitPagingCopy(physical,physical+8192,1)==STATUS_SUCCESS && g_VidMm.Shadow.Used==1,"ordinary application destination never registered by copy");
+ check(VidMmCommitPagingCopy(&d,physical+1,physical+8,1)==STATUS_INVALID_PARAMETER,"unaligned physical copy identity refused");
+ check(VidMmCommitPagingCopy(&d,physical+4088,physical+8,2)==STATUS_INVALID_PARAMETER,"logical copy cannot cross table boundary");
+ check(VidMmCommitPagingCopy(&d,physical+4096,physical+8,1)==STATUS_SUCCESS && PagingPtShadowRead(&g_VidMm.Shadow,physical,1,&entry)==PAGING_PT_MISSING,"unknown source clears registered destination knowledge");
+ check(VidMmCommitPagingCopy(&d,physical,physical+8192,1)==STATUS_SUCCESS && g_VidMm.Shadow.Used==1,"ordinary application destination never registered by copy");
  g_VidMm.Ready=0;
- check(VidMmCommitPagingCopy(physical,physical+8,1)==STATUS_DEVICE_NOT_READY,"post-stop copy commit refuses");
+ check(VidMmCommitPagingCopy(&d,physical,physical+8,1)==STATUS_DEVICE_NOT_READY,"post-stop copy commit refuses");
  b.MultipassOffset=0;b.CopyPageTableEntries.NumRanges=1;
  b.pDmaBuffer=dma;b.DmaSize=sizeof(dma);b.pDmaBufferPrivateData=priv;b.DmaBufferPrivateDataSize=sizeof(priv);
  memset(dma,0xCC,sizeof(dma));
@@ -508,6 +572,7 @@ static void case_copy_real_walk(void)
  DXGK_BUILDPAGINGBUFFER_COPY_RANGE ranges[2]={{0}};DXGKARG_BUILDPAGINGBUFFER b={0};
  static u64 scratch[16];u64 staging[512],pa,expected;BOOLEAN system;
  __declspec(align(8)) u32 dma[256],priv[PAGING_PRIVATE_BUFFER_BYTES/4];unsigned i;const u64 base=0x200000000ull;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=1;d.VramEnabled=1;d.VramWriteEnabled=1;d.VramPhysical.QuadPart=(long long)base;
  d.VramLength=sizeof(cpu_storage);d.VramMcBase=0x100000000ull;d.Gfx=&gfx;
  gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
@@ -515,22 +580,22 @@ static void case_copy_real_walk(void)
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;
  g_adev.sdma.fence_mem.cpu=scratch;g_adev.sdma.fence_mem.mc=0x300400000ull;
  cpu_map_fail=0;cpu_write_setting=1;
- check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"real-copy walker startup");
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"real-copy walker startup");
  memset(cpu_storage,0,sizeof(cpu_storage));
  pte.Flags=BC250_DXGK_PTE_VALID | (1ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
  u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.NumPageTableEntries=1;u.pPageTableEntries=&pte;
  for(i=1;i<=7;i++) {
   u.PageTableLevel=i<4?4-i:0;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;
   pte.PageAddress=i<4?i+1:i==5?7:i==6?5:4;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"real-copy CPU initialization registers table identities");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"real-copy CPU initialization registers table identities");
  }
  u.PageTableAddress.CpuVirtual=cpu_storage+4*512;
  for(i=1;i<=3;i++) {
   u.StartIndex=i*16;pte.PageAddress=i+3;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"real-copy maps64KiB-aligned VAs to distinct tables");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"real-copy maps64KiB-aligned VAs to distinct tables");
  }
  expected=cpu_storage[7*512];use_retained_walk=1;
- check(VidMmTranslatePaging(base+4096,0x30000,&pa,&system) && pa==base+6*4096 && !system,"positive control source VA initially names physical page6");
+ check(VidMmTranslatePaging(&d,base+4096,0x30000,&pa,&system) && pa==base+6*4096 && !system,"positive control source VA initially names physical page6");
  ranges[0].NumPageTableEntries=1;ranges[0].SrcPageTableAddress=0x20000;
  ranges[0].DstPageTableAddress=0x10000;ranges[0].DstStartPteIndex=48;
  ranges[1].NumPageTableEntries=1;ranges[1].SrcPageTableAddress=0x30000;
@@ -540,9 +605,9 @@ static void case_copy_real_walk(void)
  check(WddmBuildPagingCopies(&d,base+4096,&b)==STATUS_SUCCESS && b.MultipassOffset==2,"actual list builder accepts two address-dependent copies");
  check(dma[3]==5*4096 && dma[22]==4*4096+48*8,"first command copies remap PTE into actual leaf table");
  check(dma[34+3]==7*4096 && dma[34+22]==5*4096+8,"second command resolves new source physical page7 through actual logical walker");
- check(VidMmTranslatePaging(base+4096,0x30000,&pa,&system) && pa==base+7*4096,"logical hierarchy reflects accepted remap before execution");
- check(PagingPtShadowRead(&g_VidMm.Shadow,base+5*4096,1,&pa)==PAGING_PT_OK && pa==expected,"second accepted copy metadata comes from newly mapped source page");
- check(VidMmTranslateRetained(base+4096,0x30000,&pa,&system) && pa==base+6*4096 && cpu_storage[5*512+1]==0,"live GPU tables unchanged by command construction");
+ check(VidMmTranslatePaging(&d,base+4096,0x30000,&pa,&system) && pa==base+7*4096,"logical hierarchy reflects accepted remap before execution");
+ check(PagingPtShadowRead(&d.VidMm->Shadow,base+5*4096,1,&pa)==PAGING_PT_OK && pa==expected,"second accepted copy metadata comes from newly mapped source page");
+ check(VidMmTranslateRetained(&d,base+4096,0x30000,&pa,&system) && pa==base+6*4096 && cpu_storage[5*512+1]==0,"live GPU tables unchanged by command construction");
  // Independent data execution model: decode the two COPY_LINEAR addresses per
  // transaction, using staging as a separate host allocation. Not a GPU emulator.
  for(i=0;i<2;i++) {
@@ -554,8 +619,8 @@ static void case_copy_real_walk(void)
    memcpy((unsigned char*)cpu_storage+(size_t)(destination-d.VramMcBase),staging,bytes);
   }
  }
- check(VidMmTranslateRetained(base+4096,0x30000,&pa,&system) && pa==base+7*4096 && cpu_storage[5*512+1]==expected,"modeled execution makes live tables agree with accepted construction state");
- VidMmStop();use_retained_walk=0;
+ check(VidMmTranslateRetained(&d,base+4096,0x30000,&pa,&system) && pa==base+7*4096 && cpu_storage[5*512+1]==expected,"modeled execution makes live tables agree with accepted construction state");
+ VidMmStop(&d);use_retained_walk=0;
  check(!cpu_map_live && !shadow_pool_live && !cpu_lock_depth && !flush_lock_depth && !flush_region_depth,"real-copy integration balances mapping and locks");
 }
 
@@ -564,37 +629,38 @@ static void case_separate_table_extent(void)
  BC250_DEVICE d={0};DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE u={0};DXGK_PTE pte={0};
  D3DGPU_PHYSICAL_ADDRESS address={0};u64 physical;BOOLEAN system;unsigned i;int calls;
  const u64 base=0x200000000ull,table=base+0x100000;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=d.VramEnabled=d.VramWriteEnabled=1;d.VramPhysical.QuadPart=(long long)base;d.VramLength=0x200000;
  cpu_map_fail=0;cpu_write_setting=1;
  check(VidMmStartLayout(&d,0,0x100000,1,0x100000,sizeof(cpu_storage),3)==STATUS_SUCCESS,"disjoint table layout starts");
- check(last_map_physical==table && last_map_bytes==sizeof(cpu_storage) && g_VidMm.SegmentLength==sizeof(cpu_storage),"retained CPU mapping covers only table storage");
+ check(last_map_physical==table && last_map_bytes==sizeof(cpu_storage) && d.VidMm->SegmentLength==sizeof(cpu_storage),"retained CPU mapping covers only table storage");
  memset(cpu_storage,0,sizeof(cpu_storage));u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.NumPageTableEntries=1;u.pPageTableEntries=&pte;
  for(i=1;i<=4;i++) {
   u.PageTableLevel=4-i;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;
   pte.Flags=BC250_DXGK_PTE_VALID | ((u64)(i<4?3:1)<<BC250_DXGK_PTE_SEGMENT_SHIFT);pte.PageAddress=i<4?i+1:7;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"separate hierarchy CPU initialization");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"separate hierarchy CPU initialization");
  }
- check(VidMmTranslateRetainedPaging(table+4096,0,&physical,&system) && physical==base+7*4096 && !system,"logical walker traverses table segment to application leaf");
- check(VidMmTranslateRetained(table+4096,0,&physical,&system) && physical==base+7*4096,"live walker traverses retained table map to application leaf");
+ check(VidMmTranslateRetainedPaging(&d,table+4096,0,&physical,&system) && physical==base+7*4096 && !system,"logical walker traverses table segment to application leaf");
+ check(VidMmTranslateRetained(&d,table+4096,0,&physical,&system) && physical==base+7*4096,"live walker traverses retained table map to application leaf");
  address.SegmentId=1;address.SegmentOffset=4096;
- check(!VidMmRootPhysical(&address,&physical),"application segment cannot be table root");
- address.SegmentId=3;check(VidMmRootPhysical(&address,&physical) && physical==table+4096,"table segment root uses independent origin");
+ check(!VidMmRootPhysical(&d,&address,&physical),"application segment cannot be table root");
+ address.SegmentId=3;check(VidMmRootPhysical(&d,&address,&physical) && physical==table+4096,"table segment root uses independent origin");
  u.UpdateMode=DXGK_PAGETABLEUPDATE_GPU_PHYSICAL;u.PageTableAddress.GpuPhysical=address;u.PageTableLevel=0;
- {u64 entry;check(VidMmEncodePageTable(&u,0,1,&physical,&entry) && physical==table+4096,"queued table destination uses table origin");}
+ {u64 entry;check(VidMmEncodePageTable(&d,&u,0,1,&physical,&entry) && physical==table+4096,"queued table destination uses table origin");}
  u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.PageTableAddress.CpuVirtual=cpu_storage+4*512;u.StartIndex=16;
  pte.Flags=BC250_DXGK_PTE_VALID | (3ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);pte.PageAddress=4;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS && VidMmTranslateRetainedPaging(table+4096,0x10000,&physical,&system) && physical==table+4*4096,"paging leaf can map table storage as data");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS && VidMmTranslateRetainedPaging(&d,table+4096,0x10000,&physical,&system) && physical==table+4*4096,"paging leaf can map table storage as data");
 
- {u64 before=cpu_storage[4*512+16];unsigned used=g_VidMm.Shadow.Used;
+ {u64 before=cpu_storage[4*512+16];unsigned used=d.VidMm->Shadow.Used;
   override_cpu_physical=base+4096;
-  check(VidMmUpdatePageTable(&u)==STATUS_INVALID_PARAMETER && cpu_storage[4*512+16]==before && g_VidMm.Shadow.Used==used,"CPU borrowed application page refused before write/registration");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_INVALID_PARAMETER && cpu_storage[4*512+16]==before && d.VidMm->Shadow.Used==used,"CPU borrowed application page refused before write/registration");
   override_cpu_physical=table+sizeof(cpu_storage);
-  check(VidMmUpdatePageTable(&u)==STATUS_INVALID_PARAMETER && cpu_storage[4*512+16]==before && g_VidMm.Shadow.Used==used,"CPU borrowed page at table end refused before write/registration");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_INVALID_PARAMETER && cpu_storage[4*512+16]==before && d.VidMm->Shadow.Used==used,"CPU borrowed page at table end refused before write/registration");
   override_cpu_physical=table+1;
-  check(VidMmUpdatePageTable(&u)==STATUS_INVALID_PARAMETER && cpu_storage[4*512+16]==before,"unaligned physical table identity refused");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_INVALID_PARAMETER && cpu_storage[4*512+16]==before,"unaligned physical table identity refused");
   override_cpu_physical=0;
  }
- VidMmStop();check(!cpu_map_live && !shadow_pool_live,"separate table stop releases retained resources");
+ VidMmStop(&d);check(!cpu_map_live && !shadow_pool_live,"separate table stop releases retained resources");
  calls=cpu_map_calls;
  check(VidMmStartLayout(&d,0,0x100000,1,0x80000,4096,3)==STATUS_INVALID_PARAMETER && cpu_map_calls==calls && !shadow_pool_live,"overlap refused before reservation");
  check(VidMmStartLayout(&d,0,0x100000,1,0x100000,4096,1)==STATUS_INVALID_PARAMETER && cpu_map_calls==calls,"same ID cannot describe distinct ranges");
@@ -606,34 +672,61 @@ static void case_separate_table_extent(void)
 // since M435. Its first64KiB stays outside application/table storage.
 static void prepare_layout_post(BC250_DEVICE* Device)
 {
- Device->Post.Pitch=4;Device->Post.Height=1;layout_fb_known=1;layout_fb_offset=0;
+ Device->DisplayStart=BC250_DISPLAY_START_INHERITED;
+ Device->Post.PhysicAddress.QuadPart=Device->VramPhysical.QuadPart;
+ Device->Post.Pitch=4;Device->Post.Height=1;
+}
+
+/* A start that the firmware handed no display: no POST buffer and, with no cold scan-out reserve, no
+ * firmware range at the bottom of VRAM. The layout then begins at offset 0, which is what the cases that
+ * place their own segments by hand need. */
+static void prepare_no_post(BC250_DEVICE* Device)
+{
+ Device->DisplayStart=BC250_DISPLAY_START_NO_POST;Device->ColdScanoutBytes=0;
 }
 
 static void case_wddm_memory_layout(void)
 {
  BC250_DEVICE d={0};u64 offset,length,tableOffset,tableLength;unsigned gib;
- d.VramEnabled=1;d.Post.Pitch=7680;d.Post.Height=1200;layout_fb_offset=0;layout_fb_known=1;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
+ d.VramEnabled=1;d.Post.Pitch=7680;d.Post.Height=1200;
+ d.DisplayStart=BC250_DISPLAY_START_INHERITED;d.Post.PhysicAddress.QuadPart=d.VramPhysical.QuadPart;
  for(gib=1;gib<=32;gib++) {
-  u64 available;
+  u64 available,budget;
   d.VramLength=(u64)gib<<30;
   check(WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength),"supported model VRAM yields table layout");
   check(offset>=7680ull*1200 && offset-7680ull*1200<65536,"whole framebuffer excluded with64KiB alignment");
   check(!(offset&65535) && !(length&65535) && !(tableOffset&65535) && !(tableLength&65535),"all advertised segment extents64KiB aligned");
   check(tableOffset==offset+length && tableOffset+tableLength==d.VramLength-BC250_VRAM_TOP_RESERVED,"application/table ranges disjoint and end before reserved tail");
   available=d.VramLength-BC250_VRAM_TOP_RESERVED-offset;
-  check(tableLength==((available/32)&~65535ull) && length+tableLength==available,"table capacity follows explicit1/32 budget without hidden overlap");
+  /* 1/32 of the usable bytes, rounded down to 64 KiB, capped at 64 MiB and never below the 4 MiB floor. */
+  budget=(available/32)&~65535ull;
+  if(budget>BC250_TABLE_BUDGET_CAP)budget=BC250_TABLE_BUDGET_CAP;
+  if(budget<4ull*1024*1024)budget=4ull*1024*1024;
+  check(tableLength==budget && length+tableLength==available,"table capacity follows explicit1/32 budget and its cap without hidden overlap");
  }
  d.VramEnabled=0;check(!WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength) && !offset && !length && !tableOffset && !tableLength,"closed gate publishes no layout");
  d.VramEnabled=1;d.VramLength=BC250_VRAM_TOP_RESERVED;check(!WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength),"no usable bytes refuses layout");
- d.VramLength=BC250_VRAM_TOP_RESERVED+16*1024*1024;layout_fb_known=0;
+ /* A POST address in neither of the two views vram.c knows: the layout cannot tell where the live
+  * scan-out is, so it offers nothing rather than allocate over it. */
+ d.VramLength=BC250_VRAM_TOP_RESERVED+16*1024*1024;d.Post.PhysicAddress.QuadPart=0x40000000ll;
  check(!WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength),"unknown POST refuses allocation over live scanout");
  prepare_layout_post(&d);d.VramLength+=65536;
  check(WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength) && tableLength==4*1024*1024 && length==12*1024*1024,"small layout uses explicit4MiB table minimum");
  d.VramLength=BC250_VRAM_TOP_RESERVED+4*1024*1024+65536;
  check(!WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength),"table minimum cannot consume application segment entirely");
- layout_fb_known=1;layout_fb_offset=~0ull-8;d.VramLength=8ull<<30;
- check(!WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength),"foreign framebuffer extent rejected without wrap");
- layout_fb_offset=0;
+ /* A POST buffer inside the reserved tail: the range is known but outside the usable bytes, and the
+  * layout refuses it before any rounding arithmetic. */
+ d.VramLength=8ull<<30;d.Post.PhysicAddress.QuadPart=(long long)(d.VramLength-4096);
+ check(!WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength),"framebuffer above the usable range refuses the layout");
+ /* A start that the firmware handed no display and that reserves no cold scan-out: nothing is carved out
+  * at the bottom of VRAM, so the application segment begins at offset zero and the two segments still
+  * cover every usable byte below the reserved tail. */
+ prepare_no_post(&d);
+ check(WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength) && offset==0 &&
+       tableOffset==length && tableOffset+tableLength==d.VramLength-BC250_VRAM_TOP_RESERVED,
+       "a start without a firmware display offers every usable byte from offset zero");
 }
 
 static void case_wddm_segment_queries(void)
@@ -642,9 +735,14 @@ static void case_wddm_segment_queries(void)
  DXGK_QUERYPAGETABLELEVELDESCIN in={0};DXGK_PAGE_TABLE_LEVEL_DESC level;
  enum {stride=sizeof(DXGK_SEGMENTDESCRIPTOR4)+16};u64 storage[(stride*3+7)/8];
  DXGK_SEGMENTDESCRIPTOR4 *app,*aperture,*tables;u64 offset,length,tableOffset,tableLength;unsigned i,j;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.VramEnabled=1;d.VramLength=8ull<<30;d.VramPhysical.QuadPart=0x200000000ll;d.VramMcBase=0x100000000ull;d.Post.Pitch=7680;d.Post.Height=1200;
- layout_fb_known=1;layout_fb_offset=0;q.OutputDataSize=sizeof(out);q.pOutputData=&out;out.PagingBufferSize=0xABCD;
- check(WddmQuerySegment4(&d,&q)==STATUS_DEVICE_NOT_READY && !g_ApertureOffered && !out.NbSegment,
+ d.DisplayStart=BC250_DISPLAY_START_INHERITED;d.Post.PhysicAddress.QuadPart=d.VramPhysical.QuadPart;
+ /* The size one start asks the GART capture for, as WddmStart latches it from its setting. */
+ d.WddmApertureRequest=PAGING_APERTURE_DEFAULT_BYTES;
+ q.OutputDataSize=sizeof(out);q.pOutputData=&out;out.PagingBufferSize=0xABCD;
+ check(WddmQuerySegment4(&d,&q)==STATUS_DEVICE_NOT_READY && !d.ApertureOffered && !out.NbSegment,
        "segment query cannot advertise unprepared aperture geometry");
  {
   struct amdgpu_bo bo={0};
@@ -671,15 +769,18 @@ static void case_wddm_segment_queries(void)
  }
  check(WddmQuerySegment4(&d,&q)==STATUS_SUCCESS && out.NbSegment==3 && out.PagingBufferSize==0xABCD,"count-only query advertises three segments without touching unrelated fields");
  memset(storage,0xCC,sizeof(storage));out.SegmentDescriptorStride=stride;out.pSegmentDescriptor=storage;
- check(WddmQuerySegment4(&d,&q)==STATUS_SUCCESS && g_ApertureOffered,"second query fills three descriptors");
+ check(WddmQuerySegment4(&d,&q)==STATUS_SUCCESS && d.ApertureOffered,"second query fills three descriptors");
  app=(DXGK_SEGMENTDESCRIPTOR4*)storage;aperture=(DXGK_SEGMENTDESCRIPTOR4*)((UCHAR*)storage+stride);tables=(DXGK_SEGMENTDESCRIPTOR4*)((UCHAR*)storage+2*stride);
  check(WddmMemoryLayout(&d,&offset,&length,&tableOffset,&tableLength),"query uses valid shared layout");
  check((u64)app->CpuTranslatedAddress.QuadPart==0x200000000ull+offset && (u64)app->BaseAddress.QuadPart==d.VramMcBase+offset && app->Size==length,"application descriptor addresses match shared layout");
+ /* What the segment is, not only where: local memory that the CPU can reach by physical address and that
+  * the driver scans out of. An aperture flag here would make dxgkrnl treat the carve-out as mapped pages. */
+ check(app->Flags.CpuVisible && app->Flags.LocalBudgetGroup && app->Flags.DirectFlip && !app->Flags.Aperture,"application descriptor is local, CPU visible and scanned out");
  check((u64)tables->CpuTranslatedAddress.QuadPart==0x200000000ull+tableOffset && tables->Size==tableLength && !tables->Flags.DirectFlip && !tables->Flags.Aperture && tables->Flags.CpuVisible,"table descriptor owns separate local non-scanout extent");
  check((u64)aperture->BaseAddress.QuadPart==0x304002000ull &&
        aperture->CommitLimit==d.WddmAperture.bytes,
        "advertised OS aperture uses captured nonzero GART base plus reserved offset");
- check(aperture->Flags.Aperture && aperture->Size==BC250_WDDM_APERTURE_BYTES && out.PagingBufferSegmentId==BC250_WDDM_SEGMENT_APERTURE,"OS paging DMA uses prepared aperture ID2");
+ check(aperture->Flags.Aperture && aperture->Size==PAGING_APERTURE_DEFAULT_BYTES && out.PagingBufferSegmentId==BC250_WDDM_SEGMENT_APERTURE,"OS paging DMA uses prepared aperture ID2");
  for(i=0;i<3;i++)for(j=sizeof(DXGK_SEGMENTDESCRIPTOR4);j<stride;j++)check(((UCHAR*)storage)[i*stride+j]==0xCC,"descriptor stride padding untouched");
  q.pInputData=&in;q.InputDataSize=sizeof(in);q.pOutputData=&level;q.OutputDataSize=sizeof(level);
  for(i=0;i<4;i++){in.LevelIndex=i;check(WddmPageTableLevelDesc(&d,&q)==STATUS_SUCCESS && level.PageTableSegmentId==3 && level.PagingProcessPageTableSegmentId==3 && level.PageTableSizeInBytes==4096,"all hierarchy levels use table segment3");}
@@ -688,34 +789,40 @@ static void case_wddm_segment_queries(void)
  out.NbSegment=3;out.SegmentDescriptorStride=sizeof(DXGK_SEGMENTDESCRIPTOR4)-1;
  check(WddmQuerySegment4(&d,&q)==STATUS_INVALID_PARAMETER,"short descriptor stride refused");
  d.VramEnabled=0;out.NbSegment=0;
- check(WddmQuerySegment4(&d,&q)==STATUS_SUCCESS && !out.NbSegment && !g_ApertureOffered,"closed VRAM gate advertises no segments");
+ check(WddmQuerySegment4(&d,&q)==STATUS_SUCCESS && !out.NbSegment && !d.ApertureOffered,"closed VRAM gate advertises no segments");
 }
 
 static void case_probe_physical_copy(void)
 {
  BC250_DEVICE d={0};DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE u={0};DXGK_PTE pte={0};
  ULONG words[BC250_IB_PROBE_DWORDS];u64 leaf,physical;BOOLEAN system;unsigned i;int maps,copies;
+ struct bc250_pte_fields fields;
  const u64 base=0x200000000ull;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=d.VramEnabled=d.VramWriteEnabled=1;d.VramPhysical.QuadPart=(long long)base;d.VramLength=sizeof(cpu_storage);cpu_write_setting=1;
- check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"probe initialization");
- memset(cpu_storage,0,sizeof(cpu_storage));g_VidMm.Pte.system_limit=0x1000000;
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"probe initialization");
+ memset(cpu_storage,0,sizeof(cpu_storage));d.VidMm->Pte.system_limit=0x1000000;
  u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.NumPageTableEntries=1;u.pPageTableEntries=&pte;
  for(i=1;i<=4;i++) {
   u.PageTableLevel=4-i;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;
   pte.Flags=BC250_DXGK_PTE_VALID | ((u64)(i<4?1:0)<<BC250_DXGK_PTE_SEGMENT_SHIFT);pte.PageAddress=i<4?i+1:0x123;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"probe hierarchy CPU initialized");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"probe hierarchy CPU initialized");
  }
  maps=cpu_map_calls;probe_copy_calls=probe_copy_fail=probe_copy_short=0;
- check(VidMmProbeIb(base+4096,16,&leaf,&physical,&system,words) && physical==0x123010 && system && leaf && probe_copy_address==physical && probe_copy_bytes==sizeof(words),"probe copies exact VA offset with OS physical-memory API");
+ check(VidMmProbeIb(&d,base+4096,16,&leaf,&physical,&system,words) && physical==0x123010 && system && leaf && probe_copy_address==physical && probe_copy_bytes==sizeof(words),"probe copies exact VA offset with OS physical-memory API");
  check(words[0]==0xABC00000u && words[239]==0xABC000EFu && cpu_map_calls==maps,"probe returns payload without extra physical mappings");
- check(VidMmProbeIb(base+4096,4092,&leaf,&physical,&system,words) && probe_copy_bytes==4 && words[0]==0xABC00000u && words[1]==0,"probe at page end copies only one DWORD");
+ /* The entry the probe hands back is the leaf of the walk, the one that maps this address: it decodes to
+  * the same page and the same domain that the probe reports, not to a directory above it. */
+ bc250_pte_decode(leaf,BC250_PTE_LEAF,&fields);
+ check(fields.valid && fields.system && fields.address==(physical&~4095ull),"probe returns the leaf entry that maps the probed address");
+ check(VidMmProbeIb(&d,base+4096,4092,&leaf,&physical,&system,words) && probe_copy_bytes==4 && words[0]==0xABC00000u && words[1]==0,"probe at page end copies only one DWORD");
  probe_copy_short=1;
- check(!VidMmProbeIb(base+4096,0,&leaf,&physical,&system,words) && !leaf && !physical && !system && words[0]==0 && words[239]==0,"short copy clears all partially returned data");
+ check(!VidMmProbeIb(&d,base+4096,0,&leaf,&physical,&system,words) && !leaf && !physical && !system && words[0]==0 && words[239]==0,"short copy clears all partially returned data");
  probe_copy_short=0;probe_copy_fail=1;
- check(!VidMmProbeIb(base+4096,0,&leaf,&physical,&system,words) && words[0]==0 && !physical,"failed OS copy cannot masquerade as valid zero snapshot");
+ check(!VidMmProbeIb(&d,base+4096,0,&leaf,&physical,&system,words) && words[0]==0 && !physical,"failed OS copy cannot masquerade as valid zero snapshot");
  probe_copy_fail=0;copies=probe_copy_calls;
- check(!VidMmProbeIb(base+4096,1,&leaf,&physical,&system,words) && probe_copy_calls==copies,"unaligned diagnostic address refuses before OS copy");
- VidMmStop();check(!VidMmProbeIb(base+4096,0,&leaf,&physical,&system,words) && probe_copy_calls==copies,"post-stop probe refuses before dereference/copy");
+ check(!VidMmProbeIb(&d,base+4096,1,&leaf,&physical,&system,words) && probe_copy_calls==copies,"unaligned diagnostic address refuses before OS copy");
+ VidMmStop(&d);check(!VidMmProbeIb(&d,base+4096,0,&leaf,&physical,&system,words) && probe_copy_calls==copies,"post-stop probe refuses before dereference/copy");
  check(!cpu_map_live && !shadow_pool_live && !flush_lock_depth && !flush_region_depth,"probe and stop release mapping and locks");
 }
 
@@ -757,6 +864,8 @@ static void case_physical_stream(void)
  BC250_PAGING_ENDPOINT local={NULL,0x100000200ull,3*4096,0};
  u32 buf[257];static u64 scratch[16];ULONG written;ULONGLONG next,done=0;
  unsigned i,pass=0;NTSTATUS status;
+ dev.Profile=&g_Bc250DeviceProfiles[0];
+ dev.VidMm=&g_VidMm;
  dev.Gfx=&gfx;dev.VramMcBase=0x100000000ull;dev.VramLength=0x100000;
  gfx.PagingReady=1;gfx.PagingWindowReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;
@@ -849,6 +958,8 @@ static void case_physical_fill_ddi(void)
  BC250_PAGING_ENDPOINT endpoint;DXGKARG_BUILDPAGINGBUFFER b={0};
  ULONGLONG app,appLength,table,tableLength,moved,total,done,address;
  ULONG token;unsigned mode,passes;__declspec(align(8)) u32 dma[32],priv[PAGING_PRIVATE_BUFFER_BYTES/4];NTSTATUS status;
+ dev.Profile=&g_Bc250DeviceProfiles[0];
+ dev.VidMm=&g_VidMm;
  dev.Gfx=&gfx;dev.VramMcBase=0x100000000ull;dev.VramLength=16ull<<30;dev.VramEnabled=1;
  gfx.PagingReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;
@@ -879,9 +990,14 @@ static void case_physical_fill_ddi(void)
    check((((u64)dma[2]<<32)|dma[1])==address+done && dma[3]==0xA5C31234 && dma[4]+1==expected,"published fill packet has independent expected address pattern and byte count");
    check(b.DmaSize==16*4-20 && b.pDmaBuffer==dma+5 && b.DmaBufferWriteOffset==128,"fill publication advances remaining DMA without changing input command offset");
    check(all_pattern(dma+5,27,0xCCCCCCCCu),"fill command tail canary intact");
-   check(PagingPrivateVisit(priv,(unsigned)(sizeof(priv)-b.DmaBufferPrivateDataSize),128,20,0,NULL,NULL),"fill private record covers exactly the published command");
+   /* The DMA buffer has a GPU virtual address, so the record is a whole-record slot: it is read at the
+    * virtual address of its range, and no part of it can be taken alone. */
+   check(PagingPrivateVisit(priv,(unsigned)(sizeof(priv)-b.DmaBufferPrivateDataSize),
+         b.DmaBufferGpuVirtualAddress+128,20,1,NULL,NULL),"fill private record covers exactly the published command");
+   check(!PagingPrivateVisit(priv,(unsigned)(sizeof(priv)-b.DmaBufferPrivateDataSize),
+         b.DmaBufferGpuVirtualAddress+132,16,1,NULL,NULL),"a whole-record slot refuses a partial span");
    if(!mode && !passes)SaveQueuedFixture("direct.bin",priv,(unsigned)(sizeof(priv)-b.DmaBufferPrivateDataSize),
-       128,20,0,dma[0]&255u);
+       b.DmaBufferGpuVirtualAddress+128,20,1,dma[0]&255u);
    done+=moved;token=b.MultipassOffset;passes++;
    check((status==STATUS_SUCCESS)==(done==total),"fill completion only after exact final byte");
   }while(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && passes<8);
@@ -891,7 +1007,7 @@ static void case_physical_fill_ddi(void)
  b.MultipassOffset=0;b.Fill.FillSize=64;b.Fill.Destination.SegmentId=3;
  b.Fill.Destination.SegmentAddress.QuadPart=(LONGLONG)(dev.VramMcBase+table+64);
  memset(&g_VidMm,0,sizeof(g_VidMm));g_VidMm.Ready=1;g_VidMm.Write=1;
- g_VidMm.SegmentPhysical=(u64)dev.VramPhysical.QuadPart+table;g_VidMm.SegmentLength=tableLength;
+ route_storage_at(&g_VidMm,(u64)dev.VramPhysical.QuadPart+table,tableLength);
  check(PagingPtShadowInit(&g_VidMm.Shadow,route_shadow_slots,4)==PAGING_PT_OK,"table fill shadow initialized");
  {
   u64 old=0x123456789ABCDEF0ull,read;
@@ -936,7 +1052,7 @@ static void case_physical_fill_ddi(void)
  check(WddmBuildPhysicalFill(&dev,&b,&moved)==STATUS_INVALID_PARAMETER && !moved,"fill token beyond final slice refuses");
  b.MultipassOffset=0;b.Fill.FillSize=65;
  check(WddmBuildPhysicalFill(&dev,&b,&moved)==STATUS_INVALID_PARAMETER && !moved,"non-DWORD fill refuses rather than truncates");
- layout_fb_known=1;
+ 
 }
 
 static void case_virtual_fill_publication(void)
@@ -945,13 +1061,15 @@ static void case_virtual_fill_publication(void)
  DXGKARG_BUILDPAGINGBUFFER b={0};__declspec(align(8)) u32 dma[256],priv[PAGING_PRIVATE_BUFFER_BYTES/4];
  u64 app,len,table,tableLen,moved,read,zero=0,physical;BOOLEAN system;
  ULONG written;NTSTATUS status;unsigned pass;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.Gfx=&gfx;d.VramEnabled=1;d.VramLength=16ull<<30;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramMcBase=0x100000000ull;
  gfx.PagingReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;prepare_layout_post(&d);
  check(WddmMemoryLayout(&d,&app,&len,&table,&tableLen),"virtual fill layout positive control");
  memset(&g_VidMm,0,sizeof(g_VidMm));g_VidMm.Ready=1;g_VidMm.Write=1;
- g_VidMm.SegmentPhysical=(u64)d.VramPhysical.QuadPart+table;g_VidMm.SegmentLength=tableLen;
+ route_storage_at(&g_VidMm,(u64)d.VramPhysical.QuadPart+table,tableLen);
  check(PagingPtShadowInit(&g_VidMm.Shadow,route_shadow_slots,4)==PAGING_PT_OK,"virtual fill logical storage ready");
  check(PagingPtShadowApply(&g_VidMm.Shadow,g_VidMm.SegmentPhysical,0,1,&zero,1)==PAGING_PT_OK,"virtual fill table identity registered");
  translated=g_VidMm.SegmentPhysical;translation_by_offset=1;isSystem=0;translationOk=1;
@@ -1005,7 +1123,7 @@ static void case_virtual_fill_publication(void)
         written==81 && physical==0x12345004 && system && dma[36]==0x11223344,"fill-page builder returns exact system identity with GART fill packets");
   memset(hub,0,sizeof(*hub));g_adev.sdma.fence_mem.cpu=NULL;isSystem=0;
  }
- translation_by_offset=0;layout_fb_known=1;memset(&g_VidMm,0,sizeof(g_VidMm));
+ translation_by_offset=0;memset(&g_VidMm,0,sizeof(g_VidMm));
 }
 
 static void case_virtual_fill_real_walk(void)
@@ -1015,6 +1133,7 @@ static void case_virtual_fill_real_walk(void)
  DXGKARG_BUILDPAGINGBUFFER b={0};__declspec(align(8)) u32 dma[64],priv[PAGING_PRIVATE_BUFFER_BYTES/4];
  u64 app,appLen,table,tableLen,base,root,pa,moved,encoded;BOOLEAN system;
  unsigned i;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=1;d.VramEnabled=1;d.VramWriteEnabled=1;d.VramLength=16ull<<30;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramMcBase=0x100000000ull;d.Gfx=&gfx;
  gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
@@ -1028,23 +1147,23 @@ static void case_virtual_fill_real_walk(void)
  u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.NumPageTableEntries=1;u.pPageTableEntries=&pte;
  for(i=1;i<4;i++) {
   u.PageTableLevel=4-i;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;pte.PageAddress=i+1;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"fill real-walker directory initialization");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"fill real-walker directory initialization");
  }
  u.PageTableLevel=0;u.PageTableAddress.CpuVirtual=cpu_storage+4*512;
  u.StartIndex=16;pte.PageAddress=4;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"fill first VA maps its own leaf table");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"fill first VA maps its own leaf table");
  u.StartIndex=17;pte.PageAddress=5;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"fill second VA initially maps another page");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"fill second VA initially maps another page");
  encoded=cpu_storage[4*512+17];use_retained_walk=1;
- check(VidMmTranslatePaging(root,0x10000,&pa,&system) && !system && pa==base+4*4096,"logical first destination positive control");
- check(VidMmTranslatePaging(root,0x11000,&pa,&system) && !system && pa==base+5*4096,"logical second destination positive control");
- check(VidMmTranslateRetained(root,0x11000,&pa,&system) && pa==base+5*4096,"live second destination positive control");
+ check(VidMmTranslatePaging(&d,root,0x10000,&pa,&system) && !system && pa==base+4*4096,"logical first destination positive control");
+ check(VidMmTranslatePaging(&d,root,0x11000,&pa,&system) && !system && pa==base+5*4096,"logical second destination positive control");
+ check(VidMmTranslateRetained(&d,root,0x11000,&pa,&system) && pa==base+5*4096,"live second destination positive control");
  b.FillVirtual.DestinationVirtualAddress=0x10000;b.FillVirtual.FillSizeInBytes=8192;b.FillVirtual.FillPattern=0;
  b.pDmaBuffer=dma;b.DmaSize=0;b.pDmaBufferPrivateData=priv;b.DmaBufferPrivateDataSize=sizeof(priv);b.DmaBufferWriteOffset=64;
  memset(dma,0xCC,sizeof(dma));
  check(WddmBuildVirtualFill(&d,root,&b,&moved)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !moved && !b.MultipassOffset,
        "no command capacity prevents self-table fill publication");
- check(VidMmTranslatePaging(root,0x11000,&pa,&system) && pa==base+5*4096 && all_pattern(dma,64,0xCCCCCCCCu),
+ check(VidMmTranslatePaging(&d,root,0x11000,&pa,&system) && pa==base+5*4096 && all_pattern(dma,64,0xCCCCCCCCu),
        "unpublished fill leaves actual logical mapping and DMA untouched");
  b.DmaSize=sizeof(dma);
  status=WddmBuildVirtualFill(&d,root,&b,&moved);
@@ -1056,8 +1175,8 @@ static void case_virtual_fill_real_walk(void)
        "self-table fill packet retains resolved first physical target");
  check(PagingPrivateVisit(priv,(unsigned)(sizeof(priv)-b.DmaBufferPrivateDataSize),64,20,0,NULL,NULL),
        "accepted self-table fill private record covers prefix exactly");
- check(!VidMmTranslatePaging(root,0x11000,&pa,&system),"actual logical walker sees accepted PTE invalidation");
- check(VidMmTranslateRetained(root,0x11000,&pa,&system) && pa==base+5*4096 && cpu_storage[4*512+17]==encoded,
+ check(!VidMmTranslatePaging(&d,root,0x11000,&pa,&system),"actual logical walker sees accepted PTE invalidation");
+ check(VidMmTranslateRetained(&d,root,0x11000,&pa,&system) && pa==base+5*4096 && cpu_storage[4*512+17]==encoded,
        "construction leaves live table unchanged before GPU execution");
  // Independent host application of the decoded first command, not GPU execution.
  {
@@ -1066,8 +1185,8 @@ static void case_virtual_fill_real_walk(void)
   check(offset==4*4096 && bytes==4096,"decoded self-table fill bounds fit host memory model");
   if(offset==4*4096 && bytes==4096)memset((unsigned char*)cpu_storage+(size_t)offset,0,bytes);
  }
- check(!VidMmTranslateRetained(root,0x11000,&pa,&system),"live walker observes invalidation after modeled fill execution");
- use_retained_walk=0;layout_fb_known=1;VidMmStop();
+ check(!VidMmTranslateRetained(&d,root,0x11000,&pa,&system),"live walker observes invalidation after modeled fill execution");
+ use_retained_walk=0;VidMmStop(&d);
  check(!cpu_map_live && !shadow_pool_live && !cpu_lock_depth && !flush_lock_depth && !flush_region_depth,
        "real-walker fill test drains storage and balances locks");
 }
@@ -1078,6 +1197,8 @@ static void case_prepare_transfer(void)
  struct {MDL mdl;PFN_NUMBER pages[4];} m={{4*4096,0},{0x123,0x789,0x456,0xABC}};
  struct {MDL mdl;PFN_NUMBER pages[4];} n={{4*4096,0},{0xFED,0x987,0x654,0x321}};
  u64 app,len,table,tableLen,progress,address;unsigned flag;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.VramEnabled=1;d.VramLength=16ull<<30;d.VramMcBase=0x100000000ull;prepare_layout_post(&d);
  check(WddmMemoryLayout(&d,&app,&len,&table,&tableLen),"Transfer preparation shared segment layout");
  b.Transfer.TransferSize=8192;b.Transfer.TransferOffset=28;b.Transfer.MdlOffset=1;
@@ -1118,7 +1239,7 @@ static void case_prepare_transfer(void)
  check(!WddmPreparePhysicalTransfer(&d,&b,&source,&destination,&progress),"NULL system MDL refuses rather than selecting local address zero");
  b.Transfer.Destination.pMdl=&n.mdl;b.MultipassOffset=100;
  check(!WddmPreparePhysicalTransfer(&d,&b,&source,&destination,&progress),"out-of-range Transfer slice token refuses");
- layout_fb_known=1;
+ 
 }
 
 static void case_copy_slice_identity(void)
@@ -1130,6 +1251,8 @@ static void case_copy_slice_identity(void)
  struct {MDL mdl;PFN_NUMBER pages[3];} m={{3*4096,0},{0x123,0x987,0x456}};
  struct {MDL mdl;PFN_NUMBER pages[3];} n={{3*4096,0},{0xABC,0xDEF,0x321}};
  u32 buffer[256];ULONG written;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.Gfx=&gfx;d.VramMcBase=0x100000000ull;d.VramPhysical.QuadPart=0x200000000ll;d.VramLength=1ull<<20;
  gfx.PagingReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;gfx.PagingWindowReady=1;
  gfx.PagingCopyStaging.mc=d.VramMcBase+0x80000;gfx.PagingCopyStaging.size=4096;
@@ -1138,38 +1261,38 @@ static void case_copy_slice_identity(void)
  g_adev.sdma.fence_mem.cpu=scratch;g_adev.sdma.fence_mem.mc=0x300400000ull;
  check(PagingWindowInit(0x300000000ull,512ull<<20,0x400000000ull,1ull<<20,&gfx.PagingWindow),"copy slice aperture initialized");
  src.Address=d.VramMcBase+1;src.Length=4096;dst.Address=d.VramMcBase+3;dst.Length=4096;
- status=GfxPagingBuildCopyPage(&d,&src,&dst,0,17,buffer,128,sizeof(buffer),&written,&slice);
+ status=GfxPagingBuildCopyPageEx(&d,&src,&dst,0,17,FALSE,buffer,128,sizeof(buffer),&written,&slice);
  check(status==STATUS_SUCCESS && written==34 && slice.Bytes==17 && !slice.SourceSystem && !slice.DestinationSystem &&
        slice.SourcePhysical==0x200000001ull && slice.DestinationPhysical==0x200000003ull,"local overlap slice returns identities used by staged packet");
  check(buffer[3]==1 && buffer[5]==0x80000 && buffer[20]==0x80000 && buffer[22]==3 && buffer[10]==97 && buffer[27]==98,
        "copy slice uses reserved stage and command-position markers");
  memset(buffer,0xCC,sizeof(buffer));
- check(GfxPagingBuildCopyPage(&d,&src,&dst,0,17,buffer,128,47*4,&written,&slice)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,0,17,FALSE,buffer,128,47*4,&written,&slice)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER &&
        !written && !slice.Bytes && !slice.SourcePhysical && !slice.DestinationPhysical && all_pattern(buffer,256,0xCCCCCCCCu),"short staged slice clears identities and emits nothing");
  gfx.PagingCopyStaging.size=0;
- check(GfxPagingBuildCopyPage(&d,&src,&dst,0,17,buffer,0,sizeof(buffer),&written,&slice)==STATUS_INVALID_PARAMETER && !slice.Bytes,"missing stage refuses overlap");
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,0,17,FALSE,buffer,0,sizeof(buffer),&written,&slice)==STATUS_INVALID_PARAMETER && !slice.Bytes,"missing stage refuses overlap");
  dst.Address=d.VramMcBase+8192;
- check(GfxPagingBuildCopyPage(&d,&src,&dst,4,17,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==7 &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,4,17,FALSE,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==7 &&
        slice.SourcePhysical==0x200000005ull && slice.DestinationPhysical==0x200002004ull,"disjoint local copy keeps direct path and progress-adjusted identities");
  src.Mdl=&m.mdl;src.FirstPage=1;src.Address=0;src.Length=8192;
- check(GfxPagingBuildCopyPage(&d,&src,&dst,4,17,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==83 &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,4,17,FALSE,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==83 &&
        slice.SourceSystem && !slice.DestinationSystem && slice.SourcePhysical==0x987004 && slice.DestinationPhysical==0x200002004ull,
        "MDL source identity reflects FirstPage plus byte progress");
  dst.Mdl=&n.mdl;dst.FirstPage=0;dst.Address=0;dst.Length=8192;
- check(GfxPagingBuildCopyPage(&d,&src,&dst,4096,17,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==83 &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,4096,17,FALSE,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==83 &&
        slice.SourceSystem && slice.DestinationSystem && slice.SourcePhysical==0x456000 && slice.DestinationPhysical==0xDEF000,
        "two fragmented MDLs return distinct captured PFNs at next page");
  src.Mdl=NULL;src.Address=d.VramMcBase+1;src.Length=8192;
- check(GfxPagingBuildCopyPage(&d,&src,&dst,4,17,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==83 &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,4,17,FALSE,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==83 &&
        !slice.SourceSystem && slice.DestinationSystem && slice.SourcePhysical==0x200000005ull && slice.DestinationPhysical==0xABC004,
        "local-to-MDL slice returns direct source and system destination identities");
  src.Mdl=&m.mdl;src.Address=0;
  n.pages[1]=m.pages[2];gfx.PagingCopyStaging.size=4096;memset(buffer,0xCC,sizeof(buffer));
- check(GfxPagingBuildCopyPage(&d,&src,&dst,4096,17,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==100 && slice.SourcePhysical==slice.DestinationPhysical &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,4096,17,FALSE,buffer,0,sizeof(buffer),&written,&slice)==STATUS_SUCCESS && written==100 && slice.SourcePhysical==slice.DestinationPhysical &&
        slice.SourceSystem && slice.DestinationSystem && buffer[38]==0x80000 && buffer[53]==0x80000,
        "physical system alias stages through private VRAM while GART mappings stay active");
- check(GfxPagingBuildCopyPage(&d,&src,&dst,4095,2,buffer,0,sizeof(buffer),&written,&slice)==STATUS_INVALID_PARAMETER && !written,"copy slice cannot cross either page boundary");
- check(GfxPagingBuildCopyPage(&d,&src,&dst,~0ull,2,buffer,0,sizeof(buffer),&written,&slice)==STATUS_INVALID_PARAMETER && !written,"copy slice byte-progress overflow refuses");
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,4095,2,FALSE,buffer,0,sizeof(buffer),&written,&slice)==STATUS_INVALID_PARAMETER && !written,"copy slice cannot cross either page boundary");
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,~0ull,2,FALSE,buffer,0,sizeof(buffer),&written,&slice)==STATUS_INVALID_PARAMETER && !written,"copy slice byte-progress overflow refuses");
  translationOk=1;translation_by_offset=1;translated=0x200000000ull;isSystem=0;fragmented=0;
  check(GfxPagingBuildVirtualCopyPage(&d,4096,0x40001,0x50003,17,FALSE,buffer,128,sizeof(buffer),&written,&slice)==STATUS_SUCCESS &&
        written==34 && slice.SourcePhysical==0x200000001ull && slice.DestinationPhysical==0x200000003ull &&
@@ -1213,6 +1336,8 @@ static void case_transfer_publication(void)
  static unsigned char memory[32768],expected[32768];
  u64 app,len,table,tableLen,moved,total=0,value=0x123456789ABCDEF0ull,zero=0,read;
  unsigned pass=0,i;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.Gfx=&gfx;d.VramEnabled=1;d.VramLength=16ull<<30;d.VramMcBase=0x100000000ull;d.VramPhysical.QuadPart=0x200000000ll;
  gfx.PagingReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
  gfx.PagingCopyStaging.mc=d.VramMcBase+24576;gfx.PagingCopyStaging.size=4096;
@@ -1243,7 +1368,7 @@ static void case_transfer_publication(void)
  }while(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && pass<5);
  check(total==8192 && pass==3 && memcmp(memory,expected,16384)==0,"decoded reverse multi-buffer Transfer matches whole-range memmove");
  memset(&g_VidMm,0,sizeof(g_VidMm));g_VidMm.Ready=1;g_VidMm.Write=1;
- g_VidMm.SegmentPhysical=(u64)d.VramPhysical.QuadPart+table;g_VidMm.SegmentLength=tableLen;
+ route_storage_at(&g_VidMm,(u64)d.VramPhysical.QuadPart+table,tableLen);
  check(PagingPtShadowInit(&g_VidMm.Shadow,route_shadow_slots,4)==PAGING_PT_OK,"Transfer table shadow ready");
  check(PagingPtShadowApply(&g_VidMm.Shadow,g_VidMm.SegmentPhysical,0,1,&value,1)==PAGING_PT_OK,"Transfer source metadata registered");
  check(PagingPtShadowApply(&g_VidMm.Shadow,g_VidMm.SegmentPhysical+4096,0,1,&zero,1)==PAGING_PT_OK,"Transfer destination metadata registered");
@@ -1307,7 +1432,7 @@ static void case_transfer_publication(void)
         "swapped physical-page cycle requests a larger buffer without emitting a prefix");
   memset(hub,0,sizeof(*hub));
  }
- memset(&g_VidMm,0,sizeof(g_VidMm));layout_fb_known=1;g_adev.sdma.fence_mem.cpu=NULL;
+ memset(&g_VidMm,0,sizeof(g_VidMm));g_adev.sdma.fence_mem.cpu=NULL;
 }
 
 static void case_virtual_transfer_real_walk(void)
@@ -1317,6 +1442,7 @@ static void case_virtual_transfer_real_walk(void)
  DXGKARG_BUILDPAGINGBUFFER b={0};__declspec(align(8)) u32 dma[128],priv[PAGING_PRIVATE_BUFFER_BYTES/4];static u64 scratch[16];
  u64 app,appLen,table,tableLen,base,root,pa,moved,encoded;BOOLEAN system;
  unsigned i;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=1;d.VramEnabled=1;d.VramWriteEnabled=1;d.VramLength=16ull<<30;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramMcBase=0x100000000ull;d.Gfx=&gfx;
  gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
@@ -1330,30 +1456,30 @@ static void case_virtual_transfer_real_walk(void)
  u.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;u.NumPageTableEntries=1;u.pPageTableEntries=&pte;
  for(i=1;i<4;i++) {
   u.PageTableLevel=4-i;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;pte.PageAddress=i+1;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"Transfer directory initialization");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"Transfer directory initialization");
  }
  u.PageTableLevel=0;u.PageTableAddress.CpuVirtual=cpu_storage+4*512;
  u.StartIndex=16;pte.PageAddress=4;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"Transfer first destination maps leaf table");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"Transfer first destination maps leaf table");
  u.StartIndex=17;pte.PageAddress=5;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"Transfer second destination maps data page");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"Transfer second destination maps data page");
  u.StartIndex=32;pte.PageAddress=6;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"Transfer source maps known zero page");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"Transfer source maps known zero page");
  u.StartIndex=33;pte.PageAddress=6;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"Transfer next source maps known zero page");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"Transfer next source maps known zero page");
  u.StartIndex=48;pte.PageAddress=5;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"Transfer multipass first destination");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"Transfer multipass first destination");
  u.StartIndex=49;pte.PageAddress=7;
- check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"Transfer multipass second destination");
+ check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"Transfer multipass second destination");
  u.StartIndex=0;u.NumPageTableEntries=512;u.pPageTableEntries=zeros;
  for(i=5;i<=7;i++) {
   u.PageTableAddress.CpuVirtual=cpu_storage+i*512;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"Transfer data page registered with known bytes");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"Transfer data page registered with known bytes");
  }
  encoded=cpu_storage[4*512+17];use_retained_walk=1;
- check(VidMmTranslatePaging(root,0x20000,&pa,&system) && !system && pa==base+6*4096,
+ check(VidMmTranslatePaging(&d,root,0x20000,&pa,&system) && !system && pa==base+6*4096,
        "Transfer source actual walker positive control");
- check(VidMmTranslatePaging(root,0x11000,&pa,&system) && !system && pa==base+5*4096,
+ check(VidMmTranslatePaging(&d,root,0x11000,&pa,&system) && !system && pa==base+5*4096,
        "Transfer destination actual walker positive control");
  b.TransferVirtual.SourceVirtualAddress=0x20000;b.TransferVirtual.DestinationVirtualAddress=0x30000;
  b.TransferVirtual.TransferSizeInBytes=8192;b.DmaBufferWriteOffset=64;
@@ -1374,11 +1500,11 @@ static void case_virtual_transfer_real_walk(void)
  memset(dma,0xCC,sizeof(dma));
  check(WddmBuildVirtualTransfer(&d,root,&b,&moved)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !moved && !b.MultipassOffset,
        "no capacity prevents virtual self-table copy");
- check(VidMmTranslatePaging(root,0x11000,&pa,&system) && pa==base+5*4096 && all_pattern(dma,128,0xCCCCCCCCu),
+ check(VidMmTranslatePaging(&d,root,0x11000,&pa,&system) && pa==base+5*4096 && all_pattern(dma,128,0xCCCCCCCCu),
        "unpublished copy preserves actual logical mapping and DMA");
  b.DmaSize=sizeof(dma);b.DmaBufferGpuVirtualAddress=~0ull-8;
  check(WddmBuildVirtualTransfer(&d,root,&b,&moved)==STATUS_INVALID_PARAMETER && !moved && !b.MultipassOffset &&
-       VidMmTranslatePaging(root,0x11000,&pa,&system) && pa==base+5*4096,
+       VidMmTranslatePaging(&d,root,0x11000,&pa,&system) && pa==base+5*4096,
        "private-header refusal precedes virtual table commit");
  b.DmaBufferGpuVirtualAddress=0;
  status=WddmBuildVirtualTransfer(&d,root,&b,&moved);
@@ -1387,8 +1513,8 @@ static void case_virtual_transfer_real_walk(void)
  check(b.pDmaBuffer==dma+7 && b.DmaSize==sizeof(dma)-28 && b.DmaBufferWriteOffset==64 &&
        PagingPrivateVisit(priv,(unsigned)(sizeof(priv)-b.DmaBufferPrivateDataSize),64,28,0,NULL,NULL),
        "later translation refusal preserves published copy and restores input offset");
- check(!VidMmTranslatePaging(root,0x11000,&pa,&system),"logical walker observes accepted copy before next construction");
- check(VidMmTranslateRetained(root,0x11000,&pa,&system) && pa==base+5*4096 && cpu_storage[4*512+17]==encoded,
+ check(!VidMmTranslatePaging(&d,root,0x11000,&pa,&system),"logical walker observes accepted copy before next construction");
+ check(VidMmTranslateRetained(&d,root,0x11000,&pa,&system) && pa==base+5*4096 && cpu_storage[4*512+17]==encoded,
        "copy construction leaves live table untouched");
  {
   u64 src=(((u64)dma[4]<<32)|dma[3])-d.VramMcBase-table;
@@ -1398,8 +1524,8 @@ static void case_virtual_transfer_real_walk(void)
   if(src==6*4096 && dst==4*4096 && bytes==4096)
    memcpy((unsigned char*)cpu_storage+(size_t)dst,(unsigned char*)cpu_storage+(size_t)src,bytes);
  }
- check(!VidMmTranslateRetained(root,0x11000,&pa,&system),"live walker observes copied invalidation after modeled execution");
- use_retained_walk=0;VidMmStop();
+ check(!VidMmTranslateRetained(&d,root,0x11000,&pa,&system),"live walker observes copied invalidation after modeled execution");
+ use_retained_walk=0;VidMmStop(&d);
  // Resume near the end of a wide request without simulating a4GiB GPU run.
  translated=(u64)d.VramPhysical.QuadPart+app;translation_by_offset=1;translationOk=1;isSystem=0;
  gfx.PagingCopyStaging.mc=d.VramMcBase+app+0x80000;gfx.PagingCopyStaging.size=4096;
@@ -1413,7 +1539,7 @@ static void case_virtual_transfer_real_walk(void)
        "virtual Transfer resumes beyond4GiB with exact staged tail");
  check(PagingPrivateVisit(priv,(unsigned)(sizeof(priv)-b.DmaBufferPrivateDataSize),128,136,0,NULL,NULL),
        "wide virtual Transfer tail has valid private coverage");
- translation_by_offset=0;layout_fb_known=1;g_adev.sdma.fence_mem.cpu=NULL;
+ translation_by_offset=0;g_adev.sdma.fence_mem.cpu=NULL;
  check(!cpu_map_live && !shadow_pool_live && !cpu_lock_depth && !flush_lock_depth && !flush_region_depth,
        "real-walker Transfer test drains storage and balances locks");
 }
@@ -1471,6 +1597,8 @@ static void case_aperture_ddi(void)
  DXGKARG_BUILDPAGINGBUFFER b={0};__declspec(align(8)) u32 dma[2048],priv[PAGING_PRIVATE_BUFFER_BYTES/4];static u64 scratch[16];
  static u64 logical[PAGING_APERTURE_MIN_BYTES/4096];
  u64 table,mc,value;unsigned i,pass,count,done;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.Gfx=&gfx;gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;
  hub->vmhub_funcs=&funcs;hub->vm_inv_eng0_req=TEST_REQ_ID;hub->vm_inv_eng0_ack=TEST_ACK_ID;
@@ -1549,7 +1677,7 @@ static void case_aperture_ddi(void)
   check(PagingApertureStateResolve(&g_VidMm.Aperture,d.WddmAperture.mc+13*4096,4,&before),"old mapping exists before publication refusal");
   m.pages[1]=0x77777;b.pDmaBuffer=dma;b.DmaSize=sizeof(dma);
   b.pDmaBufferPrivateData=priv;b.DmaBufferPrivateDataSize=0;
-  check(WddmPublishPagingRecord(&b,8,FALSE,0,1)==STATUS_INVALID_PARAMETER &&
+  check(WddmPublishPagingRecord(&d,&b,8,FALSE,0,1)==STATUS_INVALID_PARAMETER &&
         PagingApertureStateResolve(&g_VidMm.Aperture,d.WddmAperture.mc+13*4096,4,&after) && before==after,
         "private header refusal leaves aperture mapping unchanged");
   b.DmaBufferPrivateDataSize=sizeof(priv);
@@ -1581,17 +1709,19 @@ static void case_aperture_ddi(void)
 static void case_aperture_state_lifetime(void)
 {
  BC250_DEVICE d={0};int before=shadow_pool_live;u64 physical;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=d.VramEnabled=d.VramWriteEnabled=1;
  d.VramPhysical.QuadPart=0x200000000ull;d.VramLength=0x200000;
  cpu_map_fail=0;cpu_write_setting=1;
  check(PagingApertureInit(0x300000000ull,512ull<<20,0x400000000ull,1ull<<20,PAGING_APERTURE_MIN_BYTES,&d.WddmAperture),"lifetime aperture geometry");
  check(VidMmStartLayout(&d,0,0x100000,1,0x100000,sizeof(cpu_storage),3)==STATUS_SUCCESS,
        "actual VidMm start prepares table and aperture storage");
- check(shadow_pool_live==before+2 && g_VidMm.Aperture.count==65536 &&
-       !PagingApertureStateResolve(&g_VidMm.Aperture,d.WddmAperture.mc,4,&physical),
+ /* Three owned allocations: the adapter's own VidMm state, the table shadow and the aperture entries. */
+ check(shadow_pool_live==before+3 && d.VidMm->Aperture.count==65536 &&
+       !PagingApertureStateResolve(&d.VidMm->Aperture,d.WddmAperture.mc,4,&physical),
        "new aperture storage is owned and initially unmapped");
- VidMmStop();
- check(shadow_pool_live==before && !g_VidMm.Aperture.entries && !g_VidMm.Ready,
+ VidMmStop(&d);
+ check(shadow_pool_live==before && d.VidMm==NULL,
        "actual VidMm stop releases logical storage under its CPU-reader lock");
 }
 
@@ -1607,7 +1737,9 @@ static void case_indirect_multipass_bytes(void)
                         0x400ABC000ull,0x600DEF000ull,0x500321000ull};
  struct {MDL mdl;PFN_NUMBER pages[3];} source={{12288,0},{0}},destination={{12288,0},{0}};
  BC250_DEVICE d={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};
+  d.VidMm=&g_VidMm;
  unsigned mode,limit,i,j,pass;__declspec(align(8)) u32 dma[1024],priv[PAGING_PRIVATE_BUFFER_BYTES/4];
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.Gfx=&gfx;d.VramEnabled=1;d.VramMcBase=0x100000000ull;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramLength=8ull<<30;
  gfx.PagingReady=gfx.PagingWindowReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
@@ -1674,6 +1806,8 @@ static void case_aperture_transfer(void)
  BC250_PAGING_ENDPOINT src={0},dst={0};BC250_PAGING_COPY_SLICE slice;
  struct {MDL mdl;PFN_NUMBER pages[2];} m={{8192,0},{0x123,0x987}};
  DXGKARG_BUILDPAGINGBUFFER b={0};u64 pages[2]={0x123000,0x987000},progress,moved;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  __declspec(align(8)) u32 dma[2048],priv[PAGING_PRIVATE_BUFFER_BYTES/4];ULONG written;
  d.Gfx=&gfx;d.VramEnabled=1;d.VramMcBase=0x100000000ull;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramLength=8ull<<30;prepare_layout_post(&d);
@@ -1692,7 +1826,7 @@ static void case_aperture_transfer(void)
  b.Transfer.TransferSize=8192;
  check(WddmPreparePhysicalTransfer(&d,&b,&src,&dst,&progress) && src.Aperture && !src.Mdl && !dst.Aperture,
        "segment2 preflight chooses aperture rather than VRAM base");
- check(GfxPagingBuildCopyPage(&d,&src,&dst,4096,4096,dma,0,sizeof(dma),&written,&slice)==STATUS_SUCCESS &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,4096,4096,FALSE,dma,0,sizeof(dma),&written,&slice)==STATUS_SUCCESS &&
        slice.SourceSystem && slice.SourcePhysical==0x987000 && !slice.DestinationSystem,
        "fragmented second aperture page resolves to exact system physical identity");
  b.pDmaBuffer=dma;b.DmaSize=sizeof(dma);b.pDmaBufferPrivateData=priv;b.DmaBufferPrivateDataSize=sizeof(priv);
@@ -1726,11 +1860,11 @@ static void case_aperture_transfer(void)
  }
  src.Aperture=TRUE;src.Mdl=NULL;src.Address=d.WddmAperture.mc;src.Length=8192;
  dst.Aperture=FALSE;dst.Mdl=&m.mdl;dst.Address=0;dst.FirstPage=0;dst.Length=8192;
- check(GfxPagingBuildCopyPage(&d,&src,&dst,0,17,dma,0,sizeof(dma),&written,&slice)==STATUS_SUCCESS && written==100 &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,0,17,FALSE,dma,0,sizeof(dma),&written,&slice)==STATUS_SUCCESS && written==100 &&
        slice.SourceSystem && slice.DestinationSystem && slice.SourcePhysical==slice.DestinationPhysical,
        "aperture/MDL physical alias uses existing VRAM staging transaction");
  pages[0]=0x555000;check(PagingApertureStateMap(&g_VidMm.Aperture,0,1,pages,~4095ull),"publish planned remap");
- check(GfxPagingBuildCopyPage(&d,&src,&dst,0,17,dma,0,sizeof(dma),&written,&slice)==STATUS_SUCCESS &&
+ check(GfxPagingBuildCopyPageEx(&d,&src,&dst,0,17,FALSE,dma,0,sizeof(dma),&written,&slice)==STATUS_SUCCESS &&
        slice.SourcePhysical==0x555000 && slice.DestinationPhysical==0x123000 && written==83,
        "new planned identity used without reading unexecuted hardware GART");
  check(PagingApertureStateUnmap(&g_VidMm.Aperture,1,1),"remove second page");
@@ -1758,6 +1892,8 @@ static void case_permutation_packets(unsigned partial)
  BC250_DEVICE d={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};
  BC250_PAGING_ENDPOINT src={0},dst={0};
  unsigned mode,plan,i,j,k,nextPage;__declspec(align(8)) u32 dma[1024],priv[PAGING_PRIVATE_BUFFER_BYTES/4];ULONG written;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.Gfx=&gfx;d.VramEnabled=1;d.VramMcBase=0x100000000ull;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramLength=8ull<<30;
  gfx.PagingReady=gfx.PagingWindowReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
@@ -1789,7 +1925,9 @@ static void case_permutation_packets(unsigned partial)
   if(mode&2){dst.Aperture=TRUE;dst.Address=d.WddmAperture.mc+10*4096+start;}else dst.Mdl=&destination.mdl;
   if(actions) {
    memset(dma,0xCC,sizeof(dma));
-   status=GfxPagingBuildPageGraph(&d,&src,&dst,bytes,dma,128,83*4,0,&written,&nextPage);
+   /* FreshBytes as the DDI passes it: the queued direct record's own capacity. */
+   status=GfxPagingBuildPageGraph(&d,&src,&dst,bytes,dma,128,83*4,
+        PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,0),0,&written,&nextPage);
    check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !written && all_pattern(dma,1024,0xCCCCCCCCu),
          "whole cycle capacity preflight writes no prefix");
   }
@@ -1897,6 +2035,8 @@ static void case_permutation_multipass(unsigned longCycle)
  struct {MDL mdl;PFN_NUMBER pages[8];} source={{32768,0},{0}},destination={{32768,0},{0}};
  BC250_DEVICE d={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};
  unsigned mode,limit,i,j,k,pass;__declspec(align(8)) u32 dma[2048],priv[PAGING_PRIVATE_BUFFER_BYTES/4];
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  d.Gfx=&gfx;d.VramEnabled=1;d.VramMcBase=0x100000000ull;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramLength=8ull<<30;
  gfx.PagingReady=gfx.PagingWindowReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
@@ -1971,8 +2111,9 @@ static void case_virtual_alias_ordering(unsigned walkMode)
  const u64 physical[6]={0x100123000ull,0x300789000ull,0x200456000ull,
                        0x400abc000ull,0x500def000ull,0x600987000ull};
  BC250_DEVICE d={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};
- unsigned scenario,limit,i,j,k;__declspec(align(8)) u32 dma[1024],priv[PAGING_PRIVATE_BUFFER_BYTES/4];
+  unsigned scenario,limit,i,j,k;__declspec(align(8)) u32 dma[1024],priv[PAGING_PRIVATE_BUFFER_BYTES/4];
  u64 root=4096,app=0,appLength=0,table=0,tableLength=0;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.Gfx=&gfx;d.VramEnabled=1;d.VramMcBase=0x100000000ull;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramLength=8ull<<30;prepare_layout_post(&d);
  gfx.PagingReady=gfx.PagingWindowReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
@@ -2003,7 +2144,7 @@ static void case_virtual_alias_ordering(unsigned walkMode)
    pte.Flags=BC250_DXGK_PTE_VALID|(3ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
    for(i=1;i<4;i++) {
     u.PageTableLevel=4-i;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;pte.PageAddress=i+1;
-    check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"virtual graph initializes actual hierarchy directories");
+    check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"virtual graph initializes actual hierarchy directories");
    }
    for(i=0;i<6;i++) {
     leaves[i].Flags=BC250_DXGK_PTE_VALID|BC250_DXGK_PTE_CACHECOHERENT;
@@ -2011,7 +2152,7 @@ static void case_virtual_alias_ordering(unsigned walkMode)
    }
    u.PageTableLevel=0;u.PageTableAddress.CpuVirtual=cpu_storage+4*512;u.StartIndex=16;
    u.NumPageTableEntries=6;u.pPageTableEntries=leaves;
-   check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"virtual graph initializes actual system leaf PTEs");
+   check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"virtual graph initializes actual system leaf PTEs");
    if(walkMode==2) {
     __declspec(align(8)) u32 commands[128],updateDma[128],updatePrivate[PAGING_PRIVATE_BUFFER_BYTES/4];ULONG written=0,next=0;
     BC250_WDDM_PAGING_UNSUPPORTED unsupported;
@@ -2021,14 +2162,14 @@ static void case_virtual_alias_ordering(unsigned walkMode)
     u.PageTableAddress.GpuPhysical.SegmentId=3;u.PageTableAddress.GpuPhysical.SegmentOffset=4*4096;
     check(GfxPagingBuildUpdate(&d,&u,commands,0,sizeof(commands),0,&written,&next,&unsupported)==STATUS_SUCCESS && next==6,
           "virtual graph builds queued system PTE remap");
-    for(i=0;i<6;i++)check(VidMmTranslatePaging(root,(16ull+i)*4096,&pa,&system) && system && pa==physical[i],
+    for(i=0;i<6;i++)check(VidMmTranslatePaging(&d,root,(16ull+i)*4096,&pa,&system) && system && pa==physical[i],
                          "unpublished PTE remap leaves logical graph source unchanged");
     memcpy(updatePrivate+PAGING_PRIVATE_HEADER_BYTES/4,commands,written*4);
     update.UpdatePageTable=u;update.pDmaBuffer=updateDma;update.DmaSize=sizeof(updateDma);
     update.pDmaBufferPrivateData=updatePrivate;update.DmaBufferPrivateDataSize=sizeof(updatePrivate);
-    check(WddmPublishPagingRecord(&update,written,TRUE,0,next)==STATUS_SUCCESS,
+    check(WddmPublishPagingRecord(&d,&update,written,TRUE,0,next)==STATUS_SUCCESS,
           "virtual graph observes only accepted PTE remap publication");
-    for(i=0;i<6;i++)check(VidMmTranslateRetained(root,(16ull+i)*4096,&pa,&system) && system && pa==physical[i],
+    for(i=0;i<6;i++)check(VidMmTranslateRetained(&d,root,(16ull+i)*4096,&pa,&system) && system && pa==physical[i],
                          "live table still names pre-update pages until GPU execution");
    }
   }
@@ -2040,7 +2181,7 @@ static void case_virtual_alias_ordering(unsigned walkMode)
   }
   for(i=0;i<6;i++) {
    ULONGLONG pa=0;BOOLEAN system=FALSE;
-   check(VidMmTranslatePaging(root,(16ull+i)*4096+123,&pa,&system) && system &&
+   check(VidMmTranslatePaging(&d,root,(16ull+i)*4096+123,&pa,&system) && system &&
          pa==virtual_graph_pages[i]+123,"virtual graph translation positive control preserves page and offset");
   }
   b.TransferVirtual.SourceVirtualAddress=16*4096+start;b.TransferVirtual.DestinationVirtualAddress=19*4096+start;
@@ -2084,7 +2225,7 @@ static void case_virtual_alias_ordering(unsigned walkMode)
    check(WddmBuildVirtualTransfer(&d,root,&b,&moved)==STATUS_SUCCESS && !moved && b.pDmaBuffer==after && b.DmaSize==remaining,
          "virtual completed token does not emit duplicate work");}
  }
- if(walkMode){VidMmStop();check(!cpu_map_live && !shadow_pool_live,"virtual graph table lifetime fully released");}
+ if(walkMode){VidMmStop(&d);check(!cpu_map_live && !shadow_pool_live,"virtual graph table lifetime fully released");}
  use_retained_walk=0;virtual_graph_map=0;memset(hub,0,sizeof(*hub));g_adev.sdma.fence_mem.cpu=NULL;
  check(!flush_lock_depth && !flush_region_depth,"virtual graph releases engine lifetime ownership");
 }
@@ -2100,19 +2241,20 @@ static void case_graph_shadow_publication(void)
  unsigned char system[3]={0,0,0};u64 pages[3],base=0x200000000ull;
  static u64 memory[4][512],initial[3][512];
  __declspec(align(8)) u32 commands[128],dma[128],priv[PAGING_PRIVATE_BUFFER_BYTES/4];unsigned i,j,k,used=0;ULONG written;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=d.VramEnabled=d.VramWriteEnabled=1;d.VramPhysical.QuadPart=(LONGLONG)base;
  d.VramMcBase=0x100000000ull;d.VramLength=8ull<<30;d.Gfx=&gfx;
  gfx.PagingReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
  gfx.PagingCopyStaging.mc=d.VramMcBase+0x80000;gfx.PagingCopyStaging.size=4096;
  ring.funcs=bc250_sdma_ring_funcs();ring.max_dw=1024;
  cpu_map_fail=0;cpu_write_setting=1;override_cpu_physical=0;
- check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"graph publication reserves actual VidMm state");
+ check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"graph publication reserves actual VidMm state");
  for(i=0;i<3;i++) {
   pages[i]=base+(4ull+i)*4096;
   for(j=0;j<512;j++){entries[j].Flags=BC250_DXGK_PTE_VALID|BC250_DXGK_PTE_CACHECOHERENT;entries[j].PageAddress=0x100+i*512+j;}
   update.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;update.PageTableLevel=0;
   update.PageTableAddress.CpuVirtual=cpu_storage+(4+i)*512;update.NumPageTableEntries=512;update.pPageTableEntries=entries;
-  check(VidMmUpdatePageTable(&update)==STATUS_SUCCESS,"graph publication initializes source table bytes");
+  check(VidMmUpdatePageTable(&d,&update)==STATUS_SUCCESS,"graph publication initializes source table bytes");
   memcpy(initial[i],cpu_storage+(4+i)*512,4096);memcpy(memory[i],initial[i],4096);
  }
  check(PagingPageGraphPlan(source,destination,3,3,readers,writer,queue,forward,moves,9,9,&n) && n==4,
@@ -2121,7 +2263,7 @@ static void case_graph_shadow_publication(void)
  for(i=0;i<n;i++) {
   src.Address=moves[i].source==PAGING_PERMUTATION_SCRATCH?gfx.PagingCopyStaging.mc:pages[moves[i].source]-base+d.VramMcBase;
   dst.Address=moves[i].destination==PAGING_PERMUTATION_SCRATCH?gfx.PagingCopyStaging.mc:pages[moves[i].destination]-base+d.VramMcBase;
-  status=GfxPagingBuildCopyPage(&d,&src,&dst,0,4096,commands+used,64+used*4,sizeof(commands)-used*4,&written,
+  status=GfxPagingBuildCopyPageEx(&d,&src,&dst,0,4096,FALSE,commands+used,64+used*4,sizeof(commands)-used*4,&written,
                                &(BC250_PAGING_COPY_SLICE){0});
   check(status==STATUS_SUCCESS && written==7,"graph publication builds actual direct-copy packet per action");
   if(status!=STATUS_SUCCESS || written!=7)break;
@@ -2133,14 +2275,14 @@ static void case_graph_shadow_publication(void)
  for(i=0;i<2;i++) {
   build.DmaSize=i?sizeof(dma):used*4-1;
   build.DmaBufferPrivateDataSize=i?PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT,used*4)-1:sizeof(priv);
-  check(WddmPublishPagingRecordCore(&build,used,FALSE,0,0,0,0,0,0,0,0,NULL,&graph)==STATUS_INVALID_PARAMETER &&
+  check(WddmPublishPagingRecordCore(&d,&build,used,FALSE,0,0,0,0,0,0,0,0,NULL,&graph)==STATUS_INVALID_PARAMETER &&
         build.pDmaBuffer==dma && build.pDmaBufferPrivateData==priv && all_pattern(dma,128,0xCCCCCCCCu),
         "graph publication rejects short capacity before publishing commands");
-  for(j=0;j<3;j++)for(k=0;k<512;k++){u64 v=0;check(PagingPtShadowRead(&g_VidMm.Shadow,pages[j],k,&v)==PAGING_PT_OK && v==initial[j][k],
+  for(j=0;j<3;j++)for(k=0;k<512;k++){u64 v=0;check(PagingPtShadowRead(&d.VidMm->Shadow,pages[j],k,&v)==PAGING_PT_OK && v==initial[j][k],
         "capacity refusal leaves complete logical table snapshot unchanged");}
  }
  build.DmaSize=sizeof(dma);build.DmaBufferPrivateDataSize=sizeof(priv);
- check(WddmPublishPagingRecordCore(&build,used,FALSE,0,0,0,0,0,0,0,0,NULL,&graph)==STATUS_SUCCESS &&
+ check(WddmPublishPagingRecordCore(&d,&build,used,FALSE,0,0,0,0,0,0,0,0,NULL,&graph)==STATUS_SUCCESS &&
        build.pDmaBuffer==dma+used && build.DmaSize==sizeof(dma)-used*4 && !memcmp(dma,commands,used*4),
        "graph publication commits metadata and publishes identical accepted packet bytes");
  check(PagingPrivateVisit(priv,PagingPrivateQueuedSize(PAGING_PRIVATE_QUEUED_DIRECT,used*4),64,used*4,0,NULL,NULL),
@@ -2157,11 +2299,11 @@ static void case_graph_shadow_publication(void)
  }
  for(i=0;i<3;i++)for(j=0;j<512;j++) {
   u64 v=0;
-  check(PagingPtShadowRead(&g_VidMm.Shadow,pages[i],j,&v)==PAGING_PT_OK && v==initial[(i+2)%3][j] && v==memory[i][j],
+  check(PagingPtShadowRead(&d.VidMm->Shadow,pages[i],j,&v)==PAGING_PT_OK && v==initial[(i+2)%3][j] && v==memory[i][j],
         "published logical table cycle matches independently replayed GPU bytes");
   check(cpu_storage[(4+i)*512+j]==initial[i][j],"logical publication does not write live table backing");
  }
- VidMmStop();check(!cpu_map_live && !shadow_pool_live && !cpu_lock_depth,"graph publication lifetime and lock fully released");
+ VidMmStop(&d);check(!cpu_map_live && !shadow_pool_live && !cpu_lock_depth,"graph publication lifetime and lock fully released");
 }
 
 
@@ -2172,6 +2314,7 @@ static void case_retained_graph_capture(unsigned owned)
  static unsigned char memory[4][4096],expected[3][4096];
  BC250_DEVICE d={0};BC250_WDDM w={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};
  unsigned kind,partial,i,j,k,offset=owned==2?0:64;u64 root=4096,physical[3];__declspec(align(8)) u32 commands[1024],privateData[PAGING_PRIVATE_BUFFER_BYTES/4];ULONG written;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.Wddm=&w;d.Gfx=&gfx;d.VramEnabled=1;d.VramMcBase=0x100000000ull;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramLength=8ull<<30;
  gfx.PagingReady=gfx.PagingWindowReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
@@ -2182,7 +2325,7 @@ static void case_retained_graph_capture(unsigned owned)
  check(PagingWindowInit(0x300000000ull,512ull<<20,0x400000000ull,1ull<<20,&gfx.PagingWindow),"captured graph window");
  if(owned) {
   d.FullWddm=d.VramWriteEnabled=1;cpu_map_fail=0;cpu_write_setting=1;override_cpu_physical=0;
-  check(VidMmStart(&d,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"owned graph VidMm startup");
+  check(VidMmStartLayout(&d,0,sizeof(cpu_storage),1,0,sizeof(cpu_storage),1)==STATUS_SUCCESS,"owned graph VidMm startup");
  }
  if(owned==2){root=(u64)d.VramPhysical.QuadPart+4096;ring.max_dw=64;}
  for(kind=owned==2?2:0;kind<3;kind++)for(partial=0;partial<2;partial++) {
@@ -2201,7 +2344,7 @@ static void case_retained_graph_capture(unsigned owned)
    for(i=1;i<4;i++) {
     entries[0].Flags=BC250_DXGK_PTE_VALID|(1ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);entries[0].PageAddress=i+1;
     u.NumPageTableEntries=1;u.PageTableLevel=4-i;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;
-    check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"owned self-table hierarchy initialization");
+    check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"owned self-table hierarchy initialization");
    }
    for(i=0;i<3;i++) {
     physical[i]=(u64)d.VramPhysical.QuadPart+(4ull+i)*4096;
@@ -2211,11 +2354,11 @@ static void case_retained_graph_capture(unsigned owned)
     }
     if(!i)for(j=0;j<6;j++){entries[16+j].PageAddress=4+(j<3?j:(j-2)%3);entries[16+j].Flags=BC250_DXGK_PTE_VALID|(1ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);}
     u.NumPageTableEntries=512;u.PageTableLevel=0;u.StartIndex=0;u.PageTableAddress.CpuVirtual=cpu_storage+(4+i)*512;
-    check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"owned self-table leaf initialization");
+    check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"owned self-table leaf initialization");
    }
    for(i=0;i<6;i++) {
     u64 pa=0;BOOLEAN sys=TRUE;
-    check(VidMmTranslatePaging(root,(16ull+i)*4096,&pa,&sys) && !sys && pa==physical[i<3?i:(i-2)%3],
+    check(VidMmTranslatePaging(&d,root,(16ull+i)*4096,&pa,&sys) && !sys && pa==physical[i<3?i:(i-2)%3],
           "owned self-table real walk positive control");
    }
   }
@@ -2258,7 +2401,7 @@ static void case_retained_graph_capture(unsigned owned)
          "owned insufficient nonempty buffer retains capture without advancing");
    c=(PAGING_GRAPH_CAPTURE*)PagingCaptureFind(&owner,build.MultipassOffset);
   } else
-  check(GfxPagingCaptureVirtualGraph(&d,root,16*4096+start,19*4096+start,bytes,&c)==STATUS_SUCCESS && c,
+  check(GfxPagingCaptureVirtualGraph(&d,root,16*4096+start,19*4096+start,bytes,PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,0),&c)==STATUS_SUCCESS && c,
         "capture accepts system, mixed or local virtual cycle");
   if(!c)continue;
   if(!owned) {
@@ -2269,15 +2412,15 @@ static void case_retained_graph_capture(unsigned owned)
          GfxPagingCaptureStorageSize(~0ull,0,1)==0,"capture size rejects empty/overflowing ranges");
    check(GfxPagingCaptureStorageSize(0,0,1ull<<30)==sizeof(*c)+(SIZE_T)262144*84,
          "documented system paging VA bound has exact storage budget");
-   check(GfxPagingCaptureVirtualGraphInPlace(&d,root,16*4096+start,19*4096+start,bytes,c,needed-1,&again)==STATUS_INVALID_PARAMETER &&
+   check(GfxPagingCaptureVirtualGraphInPlace(&d,root,16*4096+start,19*4096+start,bytes,PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,0),c,needed-1,&again)==STATUS_INVALID_PARAMETER &&
          !again && c->Owner.Root==root,"short reservation preserves existing storage");
    memset(c,0xA5,needed);shadow_pool_fail=1;
-   check(GfxPagingCaptureVirtualGraphInPlace(&d,root,16*4096+start,19*4096+start,bytes,c,needed,&again)==STATUS_SUCCESS &&
+   check(GfxPagingCaptureVirtualGraphInPlace(&d,root,16*4096+start,19*4096+start,bytes,PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,0),c,needed,&again)==STATUS_SUCCESS &&
          again==c && shadow_pool_live==live && !c->Owner.Token && !c->Owner.Next,
          "poisoned reservation rebuilds without allocating or freeing");
    shadow_pool_fail=0;c->Owner.PoolTag=BC250_GFX_TAG;
   }
-  if(owned==3)check((void*)c==owner.Storage && !PagingCaptureIdleStorage(&owner),
+  if(owned==3)check((void*)c==owner.Storage && !PagingCaptureStorage(&owner,owner.StorageBytes),
                     "actual DDI retains reservation while allocation is unavailable");
   else check(shadow_pool_last_bytes==sizeof(*c)+(SIZE_T)c->PageCount*84,"capture allocation reuses dead normalization workspace");
   check(c->PageCount==3 && c->Identities==3 && c->Owner.Root==root && c->Owner.Bytes==bytes,
@@ -2286,12 +2429,12 @@ static void case_retained_graph_capture(unsigned owned)
        c->SystemPages[c->SourceIndex[i]]==(kind==0 || (kind==1 && i==0)),"capture preserves physical addresses and access domain");
   check((owned || PagingCaptureAttach(&owner,&c->Owner)) && PagingCaptureFind(&owner,c->Owner.Token)==&c->Owner,"context owns captured immutable arrays");
   if(owned) {
-   build.DmaSize=sizeof(commands);g_VidMm.Write=0;
+   build.DmaSize=sizeof(commands);d.VidMm->Write=0;
    check(WddmBuildCapturedVirtualTransfer(&d,root,&owner,&build,&moved)!=STATUS_SUCCESS &&
          !moved && !c->Owner.Band && !c->Owner.Action && build.pDmaBuffer==commands &&
          build.DmaSize==sizeof(commands) && build.pDmaBufferPrivateData==privateData && build.DmaBufferWriteOffset==offset,
          "refused logical publication preserves owner cursor and DMA progress");
-   g_VidMm.Write=1;
+   d.VidMm->Write=1;
   }
   // Every attempted VA lookup now fails. Batches must use captured identities.
   virtual_graph_map=0;translationOk=0;
@@ -2304,7 +2447,7 @@ static void case_retained_graph_capture(unsigned owned)
         !batch.Count && !nextBand && !nextAction && !c->Owner.Band && !c->Owner.Action,
         "capacity refusal leaves captured progress unchanged");
   memset(commands,0xCC,sizeof(commands));
-  check(GfxPagingEmitCapturedGraph(&d,c,0,0,commands,64,0,&written,&batch,&nextBand,&nextAction)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER &&
+  check(GfxPagingEmitCapturedGraph(&d,c,0,0,commands,64,0,PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,0),&written,&batch,&nextBand,&nextAction)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER &&
         !written && !batch.Count && !nextBand && !nextAction && all_pattern(commands,1024,0xCCCCCCCCu),
         "captured emitter refuses empty capacity without bytes or progress");
   planCalls=captured_graph_plan_calls;bandCount=c->BandCount;
@@ -2327,7 +2470,7 @@ static void case_retained_graph_capture(unsigned owned)
           "owned callback keeps opaque token until final release");
     if(!written || written>1024)break;
    } else {
-   status=GfxPagingEmitCapturedGraph(&d,c,band,action,commands,64,sizeof(commands),&written,&batch,&nextBand,&nextAction);
+   status=GfxPagingEmitCapturedGraph(&d,c,band,action,commands,64,sizeof(commands),PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,0),&written,&batch,&nextBand,&nextAction);
    result=nextBand==c->BandCount?PagingPermutationDone:PagingPermutationMore;
    check(status==STATUS_SUCCESS && batch.Count && written && written<=1024 &&
          (nextBand!=band || nextAction!=action) && !c->Owner.Band && !c->Owner.Action,
@@ -2371,12 +2514,12 @@ static void case_retained_graph_capture(unsigned owned)
    if(owned==2) {
     for(i=0;i<3;i++)for(j=0;j<512;j++) {
      u64 value=0,expectedValue;memcpy(&expectedValue,memory[i]+j*8,8);
-     check(PagingPtShadowRead(&g_VidMm.Shadow,physical[i],j,&value)==PAGING_PT_OK && value==expectedValue,
+     check(PagingPtShadowRead(&d.VidMm->Shadow,physical[i],j,&value)==PAGING_PT_OK && value==expectedValue,
            "owned self-table logical entries match independent packet replay per callback");
     }
     if(!partial && !passes) {
      u64 pa=0;BOOLEAN sys=TRUE;
-     check(!VidMmTranslatePaging(root,16*4096,&pa,&sys) || pa!=physical[0] || sys,
+     check(!VidMmTranslatePaging(&d,root,16*4096,&pa,&sys) || pa!=physical[0] || sys,
            "owned transfer actually changes its own source translation before resume");
      check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && owner.Head,
            "owned self-table transfer requires resume after translation changed");
@@ -2397,7 +2540,7 @@ static void case_retained_graph_capture(unsigned owned)
   translationOk=1;
   if(owned==3) {
    unsigned token=owner.LastId;int live=shadow_pool_live;
-   check(PagingCaptureIdleStorage(&owner)==owner.Storage,"completion returns reservation to context");
+   check(PagingCaptureStorage(&owner,owner.StorageBytes)==owner.Storage,"completion returns reservation to context");
    virtual_graph_map=1;
    for(i=0;i<3;i++){virtual_graph_pages[i]=physical[i];virtual_graph_pages[3+i]=physical[(i+1)%3];}
    build.MultipassOffset=0;build.DmaSize=1;build.pDmaBuffer=commands;
@@ -2412,7 +2555,7 @@ static void case_retained_graph_capture(unsigned owned)
    shadow_pool_fail=1;token=build.MultipassOffset;build.MultipassOffset=0;
    check(WddmBuildCapturedVirtualTransfer(&d,root,&owner,&build,&moved)==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER &&
          (void*)owner.Head!=owner.Storage && PagingCaptureFind(&owner,token)==owner.Storage &&
-         shadow_pool_live==live && owner.Head->ReservationBytes && !PagingCaptureIdleStorage(&owner),
+         shadow_pool_live==live && owner.Head->ReservationBytes && !PagingCaptureStorage(&owner,owner.StorageBytes),
          "interleaved operation uses a distinct arena span with pool allocation disabled");
    check(owner.ReservedCaptures==3 && !owner.HeapCaptures,"arena witness counts both pending plans without heap fallback");
    check(w.CaptureReservedTotal==reservedBefore+3 && w.CaptureHeapTotal==heapBefore,
@@ -2436,7 +2579,7 @@ static void case_retained_graph_capture(unsigned owned)
   }
  }
  use_retained_walk=0;virtual_graph_map=0;virtual_graph_local_mask=0;memset(hub,0,sizeof(*hub));g_adev.sdma.fence_mem.cpu=NULL;
- if(owned)VidMmStop();
+ if(owned)VidMmStop(&d);
  check(!shadow_pool_live && !flush_lock_depth && !flush_region_depth,"captured graph storage and engine readers released");
 }
 
@@ -2450,6 +2593,7 @@ static void case_unequal_virtual_alias_mode(unsigned overlap,unsigned captured,u
  unsigned dmaBytes=kind>=2?(overlap==1?48:16)*4:4096;
  unsigned tableCount=kind==4?3:6,tableFirst=kind==4?4:1;
  unsigned destinationIds[3],sourceIds[3]={0,1,2};u64 root=4096,physical[6];__declspec(align(8)) u32 commands[1024],privateData[PAGING_PRIVATE_BUFFER_BYTES/4];ULONG written;NTSTATUS status;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.Gfx=&gfx;d.VramEnabled=1;d.VramMcBase=0x100000000ull;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramLength=8ull<<30;prepare_layout_post(&d);
  gfx.PagingReady=gfx.PagingWindowReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
@@ -2474,7 +2618,7 @@ static void case_unequal_virtual_alias_mode(unsigned overlap,unsigned captured,u
    for(j=0;j<512;j++){entries[j].Flags=BC250_DXGK_PTE_VALID|BC250_DXGK_PTE_CACHECOHERENT;entries[j].PageAddress=0x100+i*512+j;}
    update.UpdateMode=DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;update.PageTableLevel=0;
    update.PageTableAddress.CpuVirtual=cpu_storage+(tableFirst+i)*512;update.NumPageTableEntries=512;update.pPageTableEntries=entries;
-   check(VidMmUpdatePageTable(&update)==STATUS_SUCCESS,"linear table fixture initializes actual known PTE bytes");
+   check(VidMmUpdatePageTable(&d,&update)==STATUS_SUCCESS,"linear table fixture initializes actual known PTE bytes");
   }
   if(kind==4) {
    root=(u64)d.VramPhysical.QuadPart+table+4096;
@@ -2482,12 +2626,12 @@ static void case_unequal_virtual_alias_mode(unsigned overlap,unsigned captured,u
    entries[0].Flags=BC250_DXGK_PTE_VALID|(3ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
    for(i=1;i<4;i++) {
     update.PageTableAddress.CpuVirtual=cpu_storage+i*512;update.PageTableLevel=4-i;entries[0].PageAddress=i+1;
-    check(VidMmUpdatePageTable(&update)==STATUS_SUCCESS,"linear self-table initializes actual hierarchy");
+    check(VidMmUpdatePageTable(&d,&update)==STATUS_SUCCESS,"linear self-table initializes actual hierarchy");
    }
    for(i=0;i<6;i++){entries[i].Flags=BC250_DXGK_PTE_VALID|(3ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);entries[i].PageAddress=4+i%3;}
    update.PageTableAddress.CpuVirtual=cpu_storage+4*512;update.PageTableLevel=0;update.StartIndex=16;
    update.NumPageTableEntries=6;
-   check(VidMmUpdatePageTable(&update)==STATUS_SUCCESS,"linear self-table initializes shared leaf mappings");
+   check(VidMmUpdatePageTable(&d,&update)==STATUS_SUCCESS,"linear self-table initializes shared leaf mappings");
   }
  }
  virtual_graph_map=1;virtual_graph_local_mask=0;
@@ -2497,7 +2641,7 @@ static void case_unequal_virtual_alias_mode(unsigned overlap,unsigned captured,u
  if(kind==4) {
   virtual_graph_map=0;use_retained_walk=1;
   for(i=0;i<6;i++){u64 pa=0;BOOLEAN system=TRUE;
-   check(VidMmTranslatePaging(root,(16ull+i)*4096,&pa,&system) && !system && pa==physical[i%3],
+   check(VidMmTranslatePaging(&d,root,(16ull+i)*4096,&pa,&system) && !system && pa==physical[i%3],
          "linear self-table actual walk positive control");}
  }
  for(i=0;i<7;i++)for(j=0;j<4096;j++)memory[i][j]=(unsigned char)(i*43+j*13+j/127);
@@ -2510,7 +2654,7 @@ static void case_unequal_virtual_alias_mode(unsigned overlap,unsigned captured,u
  if(captured==1) {
   PAGING_GRAPH_CAPTURE* c=NULL;u64 progress=0,next=0;BC250_PAGING_COPY_SLICE slice;
   check(GfxPagingCaptureVirtualGraph(&d,root,b.TransferVirtual.SourceVirtualAddress,
-        b.TransferVirtual.DestinationVirtualAddress,8192,&c)==STATUS_SUCCESS && c && c->Linear && c->Backward,
+        b.TransferVirtual.DestinationVirtualAddress,8192,PagingPrivateQueuedDirectCapacityFor(PAGING_PRIVATE_BUFFER_BYTES,b.DmaBufferGpuVirtualAddress),&c)==STATUS_SUCCESS && c && c->Linear && c->Backward,
         "unequal capture proves backward traversal using retained physical identities");
   if(!c)goto Cleanup;
   check(c->SourcePageCount==2 && c->DestinationPageCount==3,"unequal capture preserves distinct endpoint page counts");
@@ -2543,12 +2687,12 @@ static void case_unequal_virtual_alias_mode(unsigned overlap,unsigned captured,u
          "linear self-table captures valid actual mappings before publication gate test");
    b.DmaSize=dmaBytes;
   }
-  g_VidMm.Write=0;
+  d.VidMm->Write=0;
   check(WddmBuildCapturedVirtualTransfer(&d,root,&owner,&b,&moved)==STATUS_DEVICE_NOT_READY &&
         owner.Head && !((PAGING_GRAPH_CAPTURE*)owner.Head)->Progress && !moved &&
         b.pDmaBuffer==commands && b.pDmaBufferPrivateData==privateData && b.DmaSize==dmaBytes,
         "linear table publication refusal leaves capture and DMA progress unchanged");
-  g_VidMm.Write=1;
+  d.VidMm->Write=1;
  }
  do {
   b.pDmaBuffer=commands;b.DmaSize=dmaBytes;b.pDmaBufferPrivateData=privateData;b.DmaBufferPrivateDataSize=sizeof(privateData);
@@ -2610,13 +2754,13 @@ static void case_unequal_virtual_alias_mode(unsigned overlap,unsigned captured,u
                          "owned unequal transfer publishes exact private DMA coverage");
   if(kind>=3)for(i=0;i<tableCount;i++)for(j=0;j<512;j++) {
    u64 value=0,wanted;memcpy(&wanted,memory[i]+j*8,8);
-   check(PagingPtShadowRead(&g_VidMm.Shadow,physical[i],j,&value)==PAGING_PT_OK && value==wanted,
+   check(PagingPtShadowRead(&d.VidMm->Shadow,physical[i],j,&value)==PAGING_PT_OK && value==wanted,
          "linear table logical state matches independent DMA replay after each callback");
    check(!memcmp(cpu_storage+(tableFirst+i)*512+j,backing[i]+j*8,8),"linear table command construction preserves live backing bytes");
   }
   if(kind==4 && reverse && !pass) {
    u64 pa=0;BOOLEAN system=TRUE;
-   check(!VidMmTranslatePaging(root,16*4096,&pa,&system) || system || pa!=physical[0],
+   check(!VidMmTranslatePaging(&d,root,16*4096,&pa,&system) || system || pa!=physical[0],
          "linear first accepted buffer changes its own source mapping");
    check(status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && owner.Head,
          "linear self-table capture must resume after its address map changes");
@@ -2628,7 +2772,7 @@ static void case_unequal_virtual_alias_mode(unsigned overlap,unsigned captured,u
  if(captured==2)check(pass>1 && !owner.Head && b.MultipassOffset==PAGING_CAPTURE_COMPLETE,
                      "owned unequal transfer resumes then releases captured metadata");
 Cleanup:
- if(kind>=3){VidMmStop();check(!shadow_pool_live && !cpu_map_live,"linear table fixture releases capture and table resources");}
+ if(kind>=3){VidMmStop(&d);check(!shadow_pool_live && !cpu_map_live,"linear table fixture releases capture and table resources");}
  translationOk=1;use_retained_walk=0;virtual_graph_map=0;virtual_graph_local_mask=0;memset(hub,0,sizeof(*hub));g_adev.sdma.fence_mem.cpu=NULL;
 }
 
@@ -2720,15 +2864,21 @@ static void case_context_capture_admission(void)
   check(!PagingCaptureAttach(&o,again) && o.ActivePlans==3 && o.ReservedBytes==span*3,
         "duplicate attach cannot count the same plan twice");
   check(!PagingCaptureStorage(&o,0)&&!PagingCaptureStorage(&o,~0ull),"invalid span cannot wrap into live storage");
-  check(PagingCaptureTakeAll(&o)&&PagingCaptureIdleStorage(&o)==arena,
+  check(PagingCaptureTakeAll(&o)&&PagingCaptureStorage(&o,o.StorageBytes)==arena,
         "drain makes whole arena available without freeing interior pointers");
  }
 
  BC250_DEVICE d={0};BC250_WDDM w={0};BC250_WDDM_OBJECT* object;unsigned mode;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.Wddm=&w;
  for(mode=0;mode<5;mode++) {
   int live=shadow_pool_live;
   w.Objects.next=w.Objects.prev=&w.Objects;w.ObjectCount=0;w.Stopping=mode==4;
+  /* The object index of a started adapter: zeroed bucket heads and the offset of the chain link inside
+   * every object, as WddmStart prepares them. Each published object joins the index. */
+  memset(route_index_buckets,0,sizeof(route_index_buckets));
+  Bc250ObjectIndexInit(&w.ObjectIndex,route_index_buckets,
+                       (unsigned long)offsetof(BC250_WDDM_OBJECT,HashNext));
   context_publications=context_reserved_publications=0;shadow_pool_calls=0;
   shadow_pool_fail_at=mode==2?1:mode==3?2:0;
   object=WddmNewContext(&d,mode!=0);
@@ -2739,6 +2889,9 @@ static void case_context_capture_admission(void)
     check(context_reserved_publications==(mode==1) &&
           !!object->Captures.Storage==(mode==1) && shadow_pool_live==live+1+(mode==1),
           "only system context publishes with an already-owned reservation");
+    /* Leave the index as the object release does, so a later admission cannot find a freed object. */
+    check(Bc250ObjectIndexRemove(&w.ObjectIndex,object) && !w.ObjectIndex.Count && !w.ObjectIndex.Misses,
+          "a published context is in the object index until it is released");
     WddmReleaseCaptureOwner(&object->Captures);ExFreePoolWithTag(object,BC250_WDDM_TAG);
    }
   } else {
@@ -2753,6 +2906,8 @@ static void case_context_capture_admission(void)
 static void case_native_paging_packets(void)
 {
  BC250_DEVICE d={0};BC250_GFX gfx={0};struct amdgpu_ring ring={0};
+ d.Profile=&g_Bc250DeviceProfiles[0];
+ d.VidMm=&g_VidMm;
  __declspec(align(8)) u32 dma[1024],priv[PAGING_PRIVATE_BUFFER_BYTES/4];unsigned fill,offset,variant;
  static const unsigned rooms[]={224,256,1024,4096};
  d.Gfx=&gfx;gfx.PagingReady=1;gfx.PagingDevicePtr=&g_adev;gfx.PagingRing=&ring;
@@ -2804,6 +2959,14 @@ static void case_native_paging_packets(void)
   check(GfxPagingBuildNative(&d,TRUE,0,0x20000,4096,1,dma,0x400000,0,191,0,&b)==
         STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && !b.Bytes && !b.Moved && all_pattern(dma,1024,0xCDCDCDCD),
         "native too-small span leaves all bytes and progress untouched");
+  /* The IB is a stream of dwords: neither a command offset nor a DMA address that is not dword aligned
+   * names a command boundary, and the builder refuses both before it writes one byte. */
+  check(GfxPagingBuildNative(&d,TRUE,0,0x20000,4096,1,dma,0x400000,2,4096,0,&b)==STATUS_INVALID_PARAMETER &&
+        !b.Bytes && !b.Moved && all_pattern(dma,1024,0xCDCDCDCD),
+        "native build refuses a command offset that is not dword aligned");
+  check(GfxPagingBuildNative(&d,TRUE,0,0x20000,4096,1,dma,0x400002,0,4096,0,&b)==STATUS_INVALID_PARAMETER &&
+        !b.Bytes && !b.Moved && all_pattern(dma,1024,0xCDCDCDCD),
+        "native build refuses a DMA address that is not dword aligned");
  }
  check(!flush_lock_depth && !flush_region_depth,"native encoder balances lifetime lock");
 }
@@ -2814,6 +2977,7 @@ static void case_native_paging_real_mapping(void)
  DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE u={0};DXGK_PTE pte={0};
  DXGKARG_BUILDPAGINGBUFFER b={0};__declspec(align(8)) u32 priv[PAGING_PRIVATE_BUFFER_BYTES/4];u32* dma=(u32*)(cpu_storage+5*512);
  u64 app,len,table,tableLen,base,root,moved,pa;BOOLEAN system;unsigned i,variant;
+ d.Profile=&g_Bc250DeviceProfiles[0];
  d.FullWddm=1;d.VramEnabled=1;d.VramWriteEnabled=1;d.VramLength=16ull<<30;
  d.VramPhysical.QuadPart=0x200000000ll;d.VramMcBase=0x100000000ull;d.Gfx=&gfx;
  gfx.PagingReady=1;gfx.PagingRing=&ring;gfx.PagingDevicePtr=&g_adev;
@@ -2826,16 +2990,16 @@ static void case_native_paging_real_mapping(void)
  pte.Flags=BC250_DXGK_PTE_VALID|(3ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
  for(i=1;i<4;i++) {
   u.PageTableLevel=4-i;u.PageTableAddress.CpuVirtual=cpu_storage+i*512;pte.PageAddress=i+1;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"native directory initialized");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"native directory initialized");
  }
  u.PageTableLevel=0;u.PageTableAddress.CpuVirtual=cpu_storage+4*512;
  for(i=0;i<3;i++) {
   u.StartIndex=16+i;pte.Flags=BC250_DXGK_PTE_VALID|((i==2?3ull:1ull)<<BC250_DXGK_PTE_SEGMENT_SHIFT);
   pte.PageAddress=i==2?5:i;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"native data and DMA leaves initialized");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"native data and DMA leaves initialized");
  }
  use_retained_walk=1;
- check(VidMmTranslatePagingAccess(root,0x12000,TRUE,&pa,&system) && pa==base+5*4096,
+ check(VidMmTranslatePagingAccess(&d,root,0x12000,TRUE,&pa,&system) && pa==base+5*4096,
        "real access walker resolves CPU-identical writable DMA page");
  for(variant=0;variant<7;variant++) {
   NTSTATUS status;
@@ -2843,7 +3007,7 @@ static void case_native_paging_real_mapping(void)
   u.StartIndex=18;pte.Flags=BC250_DXGK_PTE_VALID|(3ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
   if(variant==1)pte.Flags|=BC250_DXGK_PTE_READONLY;
   pte.PageAddress=variant==2?6:5;
-  check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"native DMA mapping variant applied");
+  check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"native DMA mapping variant applied");
   memset(&b,0,sizeof(b));memset(priv,0xCD,sizeof(priv));memset(dma,0xCD,4096);
   b.DmaBufferGpuVirtualAddress=0x12000;b.pDmaBuffer=dma;b.DmaSize=4096;
   b.pDmaBufferPrivateData=priv;b.DmaBufferPrivateDataSize=sizeof(priv);
@@ -2868,8 +3032,8 @@ static void case_native_paging_real_mapping(void)
          b.pDmaBufferPrivateData==priv && all_pattern(priv,32,0xCDCDCDCD),
          "readonly/mismatched DMA, alias/table, short private buffer cannot publish native work");
   }
-  if(variant==1)check(VidMmTranslatePagingAccess(root,0x12000,FALSE,&pa,&system) &&
-         !VidMmTranslatePagingAccess(root,0x12000,TRUE,&pa,&system),
+  if(variant==1)check(VidMmTranslatePagingAccess(&d,root,0x12000,FALSE,&pa,&system) &&
+         !VidMmTranslatePagingAccess(&d,root,0x12000,TRUE,&pa,&system),
          "real readonly leaf permits IB reads but refuses CSA writes");
  }
  // DMA page lies in a physical hole of a fragmented system source.
@@ -2881,7 +3045,7 @@ static void case_native_paging_real_mapping(void)
    u.StartIndex=i<3?16+i:32+i-3;
    pte.Flags=BC250_DXGK_PTE_VALID|((i<3?0ull:1ull)<<BC250_DXGK_PTE_SEGMENT_SHIFT);
    pte.PageAddress=i==0?0x340:(i==1?((variant&1)?0x350:0x360):(i==2?0x350:i-3));
-   check(VidMmUpdatePageTable(&u)==STATUS_SUCCESS,"fragmented native source/DMA exact identity fixture");
+   check(VidMmUpdatePageTable(&d,&u)==STATUS_SUCCESS,"fragmented native source/DMA exact identity fixture");
   }
   override_cpu_physical=0x350000;
   memset(&b,0,sizeof(b));memset(priv,0xCD,sizeof(priv));memset(dma,0xCD,4096);
@@ -2898,7 +3062,7 @@ static void case_native_paging_real_mapping(void)
       all_pattern(priv,32,0xCDCDCDCD),"native copy rejects DMA truly sharing a data page");
  }
  override_cpu_physical=0;
- use_retained_walk=0;layout_fb_known=1;VidMmStop();
+ use_retained_walk=0;VidMmStop(&d);
  check(!cpu_map_live && !shadow_pool_live && !flush_lock_depth && !flush_region_depth,
        "native real mapping test drains resources");
 }

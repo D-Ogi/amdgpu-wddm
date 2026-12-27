@@ -10,8 +10,8 @@ def extract(path,marker):
   elif s[i]=='}':depth-=1
   i+=1
  return s[a:i]
-code=(e/'virtual-pte-route-prefix.c').read_text()
+code=(e/'virtual_pte_route_test_prefix.c').read_text()
 code+='\n'+extract('driver/kmd/gfx.c','NTSTATUS GfxPagingBuildVirtualPtes(')
 code+='\n'+extract('driver/kmd/wddm.c','static NTSTATUS WddmBuildNativePagingCopies(')
-code+='\n'+(e/'virtual-pte-route-suffix.c').read_text()
+code+='\n'+(e/'virtual_pte_route_test_suffix.c').read_text()
 out.write_text(code,newline='\n')

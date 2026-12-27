@@ -4722,6 +4722,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/generate_paging_route_test.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/generate_post_display_stop_test.py": {
    "state": "tracked",
    "class": "ours",
@@ -4768,6 +4773,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/generate_vidpn_flip_test.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/generate_virtual_pte_route_test.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5134,6 +5144,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/paging_pt_shadow_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/paging_route_test_prefix.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/paging_route_test_suffix.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -6219,6 +6239,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/vidpn_flip_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/virtual_pte_route_test_prefix.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/virtual_pte_route_test_suffix.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -12739,11 +12769,6 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "experiments/E27-m9-inference/generate-paging-route-test.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
   "experiments/E27-m9-inference/generate-post-cache-test.py": {
    "state": "tracked",
    "class": "ours",
@@ -13038,16 +13063,6 @@
    "reason": "no sign of content of another author"
   },
   "experiments/E27-m9-inference/paging-queue-test-suffix.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "experiments/E27-m9-inference/paging-route-test-prefix.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "experiments/E27-m9-inference/paging-route-test-suffix.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -13548,11 +13563,6 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "experiments/E33-m12-applications/generate_virtual_pte_route.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
   "experiments/E33-m12-applications/install-system-icd.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -13724,16 +13734,6 @@
    "reason": "no sign of content of another author"
   },
   "experiments/E33-m12-applications/test_sparse_reservation.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "experiments/E33-m12-applications/virtual-pte-route-prefix.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "experiments/E33-m12-applications/virtual-pte-route-suffix.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

@@ -4,7 +4,7 @@
 // PagingApertureInit and PagingApertureRange at every admitted size inside the 512 MiB GART that bc250_gmc.c
 // builds, and the logical aperture state (paging_aperture_state.c) at a size other than 256 MiB.
 // The 256 MiB results are the ones the fixed-size version produced (experiments/E27-m9-inference
-// paging-route-test-suffix.c case_aperture_partition), so the bisect value is checked byte for byte.
+// paging_route_test_suffix.c case_aperture_partition), so the bisect value is checked byte for byte.
 #include <stdio.h>
 #include <stdlib.h>
 #include "../paging_aperture_state.h"
