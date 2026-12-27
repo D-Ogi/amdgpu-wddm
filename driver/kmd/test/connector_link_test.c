@@ -160,6 +160,7 @@ static HDMI_LINK_CONTEXT inherited_hdmi;
 static unsigned inherited_restores,inherited_frees,nested_primary,hdmi_fail_once;
 
 static unsigned checks, failures, boundary_steps, fail_step, cancel_step, power_step, timeout_step;
+static unsigned cancel_after;       /* the sink goes away behind this step, and the step itself is good */
 static unsigned operation_locks, primary_locks, spin_locks, fp_saved, fp_saves, fp_restores;
 static unsigned primary_enters, primary_exits, audio_starts, audio_stops, plan_calls, logs;
 static unsigned primary_end_fail;
@@ -243,7 +244,8 @@ static unsigned hdr_meta_resets, vrr_state_resets, dp_info_writes, dp_info_stops
 static int dp_msa_ignore_last;
 static void ConnectorResetHdrMetaCache(BC250_DEVICE* d) { (void)d; ++hdr_meta_resets; }
 static void ConnectorResetVrrStateCache(BC250_DEVICE* d) { (void)d; ++vrr_state_resets; }
-static void ConnectorPrimeVrrStateCache(BC250_DEVICE* d, ULONG s, ULONG hz) { (void)d; (void)s; (void)hz; }
+static unsigned vrr_primes, msa_fail, drr_fail, hdmi_vrr_fail, drm_refuse;
+static void ConnectorPrimeVrrStateCache(BC250_DEVICE* d, ULONG s, ULONG hz) { CHECK(d==&device && s==BC250_VRR_STATE_INACTIVE && !hz);++vrr_primes; }
 static BOOLEAN ExAcquireRundownProtection(int* r)
 { CHECK(r==&device.StartHealth.Readers);if(rundown_fail)return FALSE;++rundown_refs;return TRUE; }
 static void ExReleaseRundownProtection(int* r)
@@ -313,6 +315,7 @@ static NTSTATUS DcnRuntimeSurface(BC250_DEVICE*,BOOLEAN);
 NTSTATUS ConnectorLinkRelease(BC250_DEVICE*);
 static NTSTATUS DcnRestorePostDisplay(BC250_DEVICE*);
 static long boundary_step(void*,const char*,int);
+static void tell(const char*,...);
 static BC250_LINK_SURFACE last_restored;
 static ULONG captured_visible;
 NTSTATUS DcnLinkSurfaceCapture(BC250_DEVICE* d,ULONG w,ULONG h,BC250_LINK_SURFACE* surface) {
@@ -463,18 +466,33 @@ static long boundary_step(void* context,const char* name,int needs_owner)
 {
     CONNECTOR_LINK* c=context;
     CHECK(c==&link && test_irql==0 && !spin_locks && !fp_saved);
-    CHECK(event_count<sizeof(events)/sizeof(events[0]));events[event_count++]=name;
+    CHECK(event_count<sizeof(events)/sizeof(events[0]));events[event_count++]=name;tell("%s ",name);
     ++boundary_steps;
     if(boundary_steps==cancel_step) { ++observed_generation;fault_triggered=1; }
     if(boundary_steps==power_step) { device.Mmio=NULL;fault_triggered=1; }
     if(boundary_steps==timeout_step) { clock_us=c->Deadline+1;fault_triggered=1; }
     if(needs_owner?!LinkOwned(c):(!device.Mmio || !device.DcnWriteEnabled))return STATUS_DEVICE_NOT_READY;
-    if(boundary_steps==fail_step) { fault_triggered=1;return STATUS_IO_DEVICE_ERROR; }
+    if(boundary_steps==fail_step) {
+        fault_triggered=1;c->IoOffset=boundary_steps*4u;
+        return c->IoStatus=STATUS_IO_DEVICE_ERROR;
+    }
     clock_us+=10;
+    if(boundary_steps==cancel_after)++observed_generation;
     return 0;
 }
 static long step(void* context,const char* name) { return boundary_step(context,name,1); }
 static long io_step(BC250_DISP_IO* io,const char* name) { return step(io->Context,name); }
+/* What a mode change asks for, as one text: the name of each hardware boundary, and before it the arguments that
+ * decide the picture. apply_sequence() compares it. */
+static int telling;
+static char told[2048];
+static void tell(const char* format,...)
+{
+    size_t used=strlen(told);va_list args;int n;
+    if(!telling)return;
+    va_start(args,format);n=vsnprintf(told+used,sizeof(told)-used,format,args);va_end(args);
+    CHECK(n>=0 && (size_t)n<sizeof(told)-used);
+}
 static int event_index(const char* s,unsigned start)
 { unsigned i;for(i=start;i<event_count;++i)if(!strcmp(events[i],s))return (int)i;return -1; }
 static unsigned event_total(const char* s)
@@ -554,6 +572,7 @@ BC250_ATOM_STATUS Bc250LinkAtomTransmitter(BC250_LINK_ATOM* a,enum bc250_link_tx
 {
     long s=step(a->Io.Context,action==BC250_LINK_TX_ON?"tx-on":action==BC250_LINK_TX_OFF?"tx-off":"tx-drive");
     CHECK(protocol==0 || protocol==2 || protocol==3);CHECK(khz && lanes && swing+pre<=3);
+    if(action!=BC250_LINK_TX_DRIVE)tell("(%u %u kHz x%u, drive %u.%u) ",protocol,khz,lanes,swing,pre);
     if(action==BC250_LINK_TX_ON)last_tx_on_khz=khz;
     if(action==BC250_LINK_TX_OFF) {tx_off_khz=khz;tx_off_lanes=lanes;}
     if(!s) {if(action==BC250_LINK_TX_ON){tx_enabled=1;hw_dig_mode=protocol;}else if(action==BC250_LINK_TX_OFF)tx_enabled=0;}
@@ -585,22 +604,23 @@ BC250_ATOM_STATUS Bc250LinkAtomClock(BC250_LINK_ATOM* a,unsigned protocol,unsign
     long status;CHECK(protocol==0 || protocol==2 || protocol==3);CHECK(khz);
     CHECK(psp_locks==1 && ((CONNECTOR_LINK*)a->Io.Context)->ClockSession);
     if(trace_recovery) {CHECK(clock_argument_count<4);if(clock_argument_count<4)clock_arguments[clock_argument_count++]=khz;}
-    status=step(a->Io.Context,"pixel-clock");
+    status=step(a->Io.Context,"pixel-clock");tell("(%u %u kHz) ",protocol,khz);
     if(trace_recovery && clock_failures) {--clock_failures;return BC250_ATOM_IO;}
     return status?BC250_ATOM_IO:BC250_ATOM_OK;
 }
 long Bc250OptcProgram(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t,const BC250_OPTC_SYNC* sync,int dp)
 {
     CHECK(t->HActive && sync->VReady==340 && (dp==0 || dp==1));CHECK(!crtc_enabled && plane_blank);
+    CHECK(sync->VStartup==20 && sync->VUpdateOffset==550 && sync->VUpdateWidth==255);
     if(trace_recovery) {timing_argument=*t;++timing_argument_count;}
-    return io_step(io,"otg-program");
+    tell(dp?"dp ":"tmds ");return io_step(io,"otg-program");
 }
 long Bc250Dcn201OutputProgram(BC250_DISP_IO* io,const BC250_DML201_PLAN* p)
 { long s=io_step(io,"output-program");CHECK(p->Valid && !crtc_enabled && plane_blank);if(!s)output_black=1;return s; }
 long Bc250ScalerProgramStopped(BC250_DISP_IO* io,const BC250_SCALER_PLAN* p,BC250_SCALER_RESULT* r)
 { CHECK(p->SourceWidth && plane_blank);memset(r,0,sizeof(*r));return io_step(io,"scaler"); }
 long Bc250Dcn201Route(BC250_DISP_IO* io,unsigned mode,int connect)
-{ CHECK(connect==1 && (mode==0 || mode==2 || mode==3));return io_step(io,"route"); }
+{ CHECK(connect==1 && (mode==0 || mode==2 || mode==3));tell("%u=",mode);return io_step(io,"route"); }
 long Bc250DpStreamProgram(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t)
 { CHECK(t->PixelClockKhz && plane_blank);if(dp_stream_active)return STATUS_DEVICE_BUSY;return io_step(io,"dp-program"); }
 long Bc250AuxOpenForDetection(BC250_AUX_SESSION* a,BC250_DISP_IO* io)
@@ -625,7 +645,7 @@ long Bc250AuxDpcdRead(BC250_AUX_SESSION* a,unsigned long address,unsigned char* 
     return io_step(a->Io,"aux-read");
 }
 long Bc250AuxDpcdSetIgnoreMsaTiming(BC250_AUX_SESSION* a,int enable)
-{ CHECK(a && aux_open); ++dp_msa_ignore_writes; dp_msa_ignore_last=enable?1:0; return 0; }
+{ CHECK(a && aux_open); ++dp_msa_ignore_writes; dp_msa_ignore_last=enable; tell("msa=%d ",enable); return msa_fail?STATUS_IO_DEVICE_ERROR:0; }
 long Bc250AuxTransfer(BC250_AUX_SESSION* a,unsigned long action,unsigned long address,unsigned char* data,unsigned long length,unsigned long* got)
 {
     CHECK(aux_open && action==BC250_AUX_DP_WRITE && address && data && length);
@@ -700,15 +720,16 @@ enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO* io,const uint8_
     r->Phase=3;return BC250_DP_TRAIN_OK;
 }
 BC250_ATOM_STATUS Bc250LinkAtomStream(BC250_LINK_ATOM* a,unsigned protocol,unsigned khz,unsigned lanes,unsigned rate)
-{ CHECK(khz && lanes==4 && (protocol==0?(rate==6 || rate==10 || rate==20 || rate==30):rate==0));return step(a->Io.Context,"atom-stream")?BC250_ATOM_IO:BC250_ATOM_OK; }
+{ CHECK(khz && lanes==4 && (protocol==0?(rate==6 || rate==10 || rate==20 || rate==30):rate==0));
+  tell("(%u kHz) %u=",khz,protocol);return step(a->Io.Context,"atom-stream")?BC250_ATOM_IO:BC250_ATOM_OK; }
 int Bc250HdmiStreamProgram(BC250_HDMI_LINK* h,const BC250_ATOM_CALLBACKS* io,uint32_t khz,unsigned w,unsigned height,unsigned ht,unsigned vt)
-{ long s;h->Io=*io;h->Dirty=1;CHECK(khz && w<ht && height<vt && !tx_enabled && !crtc_enabled);s=step(io->Context,"hdmi-program");return s?1:0; }
+{ long s;h->Io=*io;h->Dirty=1;CHECK(khz && w<ht && height<vt && !tx_enabled && !crtc_enabled);tell("(%u kHz %ux%u of %ux%u) ",khz,w,height,ht,vt);s=step(io->Context,"hdmi-program");return s?1:0; }
 long Bc250OptcEnable(BC250_DISP_IO* io)
 { long s=io_step(io,"otg-on");CHECK(plane_blank && output_black && tx_enabled);if(!s)crtc_enabled=1;return s; }
 long Bc250OptcSetDrr(BC250_DISP_IO* io,unsigned long minVt,unsigned long maxVt,unsigned long nomVt)
-{ CHECK(io && nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL && minVt>=nomVt && maxVt>=minVt && maxVt<=BC250_VRR_OPTC2_MAX_VTOTAL); ++optc_drr_sets; return 0; }
+{ CHECK(io && nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL && minVt>=nomVt && maxVt>=minVt && maxVt<=BC250_VRR_OPTC2_MAX_VTOTAL); ++optc_drr_sets; tell("drr=%lu..%lu ",minVt,maxVt); return drr_fail?STATUS_IO_DEVICE_ERROR:0; }
 long Bc250OptcDisableDrr(BC250_DISP_IO* io,unsigned long nomVt)
-{ CHECK(io && (nomVt==0ul || (nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL))); ++optc_drr_disables; return 0; }
+{ CHECK(io && (nomVt==0ul || (nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL))); ++optc_drr_disables; tell("drr-off=%lu ",nomVt); return 0; }
 static NTSTATUS DcnRuntimeSurface(BC250_DEVICE* d,BOOLEAN unblank)
 { long s=boundary_step(d->ConnectorLink,unblank?"surface":"suspend-surface",0);CHECK(primary_locks);if(unblank)CHECK(crtc_enabled && d->RuntimePostValid);
   CHECK(pipe_plans==pipe_programs);if(unblank)CHECK(pipe_programs);   /* BD-197: the plan before every surface write */
@@ -724,7 +745,7 @@ static NTSTATUS DcnRestorePostDisplay(BC250_DEVICE* d)
 long Bc250DpStreamUnblank(BC250_DISP_IO* io,unsigned khz,unsigned rate)
 { long s;CHECK(crtc_enabled && !plane_blank && khz && rate==link.Training.Rate && (rate==10 || rate==20 || rate==30));s=io_step(io,"dp-unblank");if(!s)dp_stream_active=1;return s; }
 long Bc250Dcn201OutputBlank(BC250_DISP_IO* io,unsigned w,unsigned h,int blank)
-{ long s=io_step(io,"output-video");CHECK(w && h && crtc_enabled && !plane_blank);if(!s)output_black=(unsigned)blank;return s; }
+{ long s=io_step(io,"output-video");tell("(%ux%u%s) ",w,h,blank?" black":"");CHECK(w && h && crtc_enabled && !plane_blank);if(!s)output_black=(unsigned)blank;return s; }
 int Bc250HdmiStreamMute(BC250_HDMI_LINK* h,int mute)
 { CHECK(!mute && tx_enabled && !plane_blank && (!output_black || !link.RecoveryVisible));return step(h->Io.Context,"hdmi-unmute")?1:0; }
 /* Wave D3 PCON protocol stubs (protocol state machine exercised in dp_pcon_test.c). */
@@ -735,9 +756,9 @@ static enum BC250_DP_PCON_STATUS pcon_check_status = BC250_DP_PCON_OK;
 static unsigned pcon_trained_gbps = 0u;
 enum BC250_DP_PCON_STATUS Bc250DpPconNegotiate(const BC250_DP_PCON_IO* io, const BC250_PCON_PLAN* plan, BC250_DP_PCON_RESULT* out)
 {
-    CHECK(io && io->Current && plan && out && aux_open);
+    CHECK(io && io->Context == &link && io->Current && io->Read && io->Write && io->NowUs && io->DelayUs && plan && out && aux_open);
     memset(out, 0, sizeof(*out));
-    ++pcon_neg_calls;
+    ++pcon_neg_calls; tell("frl ");
     if (plan->Mode != BC250_PCON_MODE_FRL) return BC250_DP_PCON_OK;
     out->TouchedConfig = plan->SourceCtl ? 1u : 0u;
     out->Status = (unsigned)pcon_neg_status;
@@ -750,8 +771,9 @@ enum BC250_DP_PCON_STATUS Bc250DpPconNegotiate(const BC250_DP_PCON_IO* io, const
     }
     return pcon_neg_status;
 }
+static enum BC250_DP_PCON_STATUS pcon_cc_status = BC250_DP_PCON_OK;
 enum BC250_DP_PCON_STATUS Bc250DpPconSetColorConv(const BC250_DP_PCON_IO* io, unsigned colorConv)
-{ CHECK(io && aux_open); ++pcon_cc_calls; pcon_cc_last = colorConv; return BC250_DP_PCON_OK; }
+{ CHECK(io && io->Context == &link && io->Current && aux_open); ++pcon_cc_calls; pcon_cc_last = colorConv; tell("color=%u ", colorConv); return pcon_cc_status; }
 enum BC250_DP_PCON_STATUS Bc250DpPconReset(const BC250_DP_PCON_IO* io, int resetFrl, int resetCc)
 { CHECK(io && aux_open && (resetFrl || resetCc)); ++pcon_reset_calls; if (resetCc) pcon_cc_last = BC250_PCON_COLOR_CONV_NONE; if(event_count<1024)events[event_count++]="pcon-reset"; return BC250_DP_PCON_OK; }
 enum BC250_DP_PCON_STATUS Bc250DpPconCheckActive(const BC250_DP_PCON_IO* io, unsigned minFrl, unsigned* outTrained)
@@ -771,29 +793,29 @@ enum BC250_DP_DSC_STATUS Bc250DpDscSetRxEnable(const BC250_DP_DSC_IO* io, unsign
 unsigned Bc250LinkAtomHdmiSymbolClock(unsigned khz,unsigned bpc)
 { if(khz<25000u)return 0u;if(bpc==8u)return khz<=300000u?khz:0u;if(bpc==10u)return khz<=240000u?(khz*5u)/4u:0u;return 0u; }
 BC250_ATOM_STATUS Bc250LinkAtomClockBpc(BC250_LINK_ATOM* a,unsigned p,unsigned khz,unsigned bpc)
-{ (void)bpc;return Bc250LinkAtomClock(a,p,khz); }
+{ tell("%u-bit ",bpc);return Bc250LinkAtomClock(a,p,khz); }
 BC250_ATOM_STATUS Bc250LinkAtomStreamBpc(BC250_LINK_ATOM* a,unsigned p,unsigned khz,unsigned lanes,unsigned rate,unsigned bpc)
-{ (void)bpc;return Bc250LinkAtomStream(a,p,khz,lanes,rate); }
+{ tell("%u-bit ",bpc);return Bc250LinkAtomStream(a,p,khz,lanes,rate); }
 long Bc250Dcn201PhyPllDeepColor(BC250_DISP_IO* io,unsigned mode,unsigned bpc)
-{ (void)mode;(void)bpc;return io_step(io,"phypll-dc"); }
+{ tell("%u-bit %u=",bpc,mode);return io_step(io,"phypll-dc"); }
 long Bc250Dcn201OutputProgramEx(BC250_DISP_IO* io,const BC250_DML201_PLAN* p,unsigned bpc,unsigned mode)
-{ (void)bpc;(void)mode;return Bc250Dcn201OutputProgram(io,p); }
+{ tell("%u-bit %u=",bpc,mode);return Bc250Dcn201OutputProgram(io,p); }
 long Bc250Dcn201ColorBypass(BC250_DISP_IO* io,unsigned pipe)
-{ (void)pipe;return io_step(io,"color-bypass"); }
+{ CHECK(!pipe);return io_step(io,"color-bypass"); }
 long Bc250Dcn201OutputBlankEx(BC250_DISP_IO* io,unsigned w,unsigned h,int blank,unsigned bpc)
-{ (void)bpc;return Bc250Dcn201OutputBlank(io,w,h,blank); }
+{ tell("%u-bit ",bpc);return Bc250Dcn201OutputBlank(io,w,h,blank); }
 long Bc250DpStreamProgramEx(BC250_DISP_IO* io,const BC250_TARGET_TIMING* t,unsigned bpc,int bt2020,int vsc)
-{ (void)bpc;(void)bt2020;(void)vsc;return Bc250DpStreamProgram(io,t); }
+{ tell("%u-bit bt2020=%d vsc=%d ",bpc,bt2020,vsc);return Bc250DpStreamProgram(io,t); }
 enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO* io,const uint8_t caps[16],uint32_t khz,unsigned bpc,BC250_DP_TRAIN_RESULT* r)
-{ (void)bpc;return Bc250DpTrain(io,caps,khz,r); }
+{ tell("%u-bit ",bpc);return Bc250DpTrain(io,caps,khz,r); }
 int Bc250HdmiStreamProgramEx(BC250_HDMI_LINK* h,const BC250_ATOM_CALLBACKS* io,uint32_t khz,unsigned w,unsigned height,unsigned ht,unsigned vt,unsigned bpc,int bt2020,const BC250_HDR_PACKET* drm)
-{ (void)bpc;(void)bt2020;(void)drm;return Bc250HdmiStreamProgram(h,io,khz,w,height,ht,vt); }
+{ tell("%u-bit bt2020=%d drm=%s ",bpc,bt2020,!drm?"none":drm->Payload[0]?"metadata":"plain");return Bc250HdmiStreamProgram(h,io,khz,w,height,ht,vt); }
 int Bc250HdrBuildDpVscSdp(unsigned bpc,unsigned col,int lim,BC250_HDR_PACKET* out)
-{ (void)bpc;(void)col;(void)lim;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
+{ if(!out)return 0;tell("vsc=%u-bit %u.%d ",bpc,col,lim);memset(out,0,sizeof(*out));return 1; }
 int Bc250HdrBuildDpDrmSdp(unsigned eotf,const BC250_HDR10_METADATA* m,BC250_HDR_PACKET* out)
-{ (void)eotf;(void)m;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
+{ (void)eotf;if(!out)return 0;tell("drm=%s ",m?"metadata":"plain");memset(out,0,sizeof(*out));return 1; }
 int Bc250HdrBuildHdmiDrmInfoFrame(unsigned eotf,const BC250_HDR10_METADATA* m,BC250_HDR_PACKET* out)
-{ (void)eotf;(void)m;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
+{ CHECK(eotf==BC250_HDR_EOTF_PQ);if(!out || drm_refuse)return 0;memset(out,0,sizeof(*out));out->Payload[0]=m!=NULL;return 1; }
 int Bc250HdmiStreamUpdateHdr(BC250_HDMI_LINK* h,const BC250_HDR_PACKET* drm)
 {
     CHECK(h && drm && spin_locks==1 && test_irql==2);
@@ -807,20 +829,19 @@ int Bc250HdmiStreamUpdateVrr(BC250_HDMI_LINK* h,unsigned slot,const BC250_HDR_PA
     CHECK(h && (slot==BC250_HDMI_SLOT_FREESYNC_SPD || slot==BC250_HDMI_SLOT_VTEM) && spin_locks==1 && test_irql==2);
     CHECK(h->Io.Owned && h->Io.Owned(h->Io.Context));
     CHECK(h->Io.Read && h->Io.Write && h->Io.DelayUs && h->Io.DelayUs(h->Io.Context, 10u) == 0);
-    (void)pkt;
-    ++hdmi_vrr_updates;
-    return 0;
+    ++hdmi_vrr_updates;tell("hdmi-vrr=%s ",pkt?"on":"off");
+    return hdmi_vrr_fail?1:0;
 }
 int Bc250VrrBuildFreeSyncSpd(int isDp,unsigned ver,unsigned state,unsigned minHz,unsigned maxHz,unsigned fixedHz,int sdp13,BC250_HDR_PACKET* out)
-{ (void)isDp;(void)ver;(void)state;(void)minHz;(void)maxHz;(void)fixedHz;(void)sdp13;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
+{ (void)ver;(void)minHz;(void)maxHz;(void)sdp13;if(!out)return 0;tell("spd=%d/%u/%u ",isDp,state,fixedHz);memset(out,0,sizeof(*out));return 1; }
 int Bc250VrrBuildDpAdaptiveSyncSdp(unsigned ver,uint32_t vt,BC250_HDR_PACKET* out)
 { (void)ver;(void)vt;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
 int Bc250VrrBuildHdmiVtem(int en,unsigned vf,unsigned baseHz,int rb,BC250_HDR_PACKET* out)
-{ (void)en;(void)vf;(void)baseHz;(void)rb;if(!out)return 0;memset(out,0,sizeof(*out));return 1; }
+{ (void)vf;(void)baseHz;(void)rb;if(!out)return 0;tell("vtem=%d ",en);memset(out,0,sizeof(*out));return 1; }
 long Bc250DpInfoPacketWrite(BC250_DISP_IO* io,unsigned slot,const BC250_HDR_PACKET* pkt)
-{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && pkt && spin_locks==1); ++dp_info_writes; dp_info_armed|=1u<<slot; return dp_info_writes==dp_info_fail_write?STATUS_IO_DEVICE_ERROR:0; }
+{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && pkt && spin_locks==1); ++dp_info_writes; dp_info_armed|=1u<<slot; tell("packet%u ",slot); return dp_info_writes==dp_info_fail_write?STATUS_IO_DEVICE_ERROR:0; }
 long Bc250DpInfoPacketsStop(BC250_DISP_IO* io,unsigned mask)
-{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && spin_locks==1); dp_info_armed&=~mask; ++dp_info_stops; return 0; }
+{ CHECK(io && io->Read && io->Write && io->Stall && io->BudgetUs>=1000u && spin_locks==1); dp_info_armed&=~mask; ++dp_info_stops; tell("stop=%X ",mask); return 0; }
 
 static void reset(unsigned kind)
 {
@@ -861,7 +882,8 @@ static void reset(unsigned kind)
     cold_allocations=cold_fail_allocation=cold_capture_fail=cold_identity_fail=0;
     cold_atom_fail=cold_refclk_fail=cold_live_writes=0;
     policy_mode=policy_address_refused=policy_read_refused=0;policy_before=policy_written=0;
-    boundary_steps=fail_step=cancel_step=power_step=timeout_step=0;
+    boundary_steps=fail_step=cancel_step=power_step=timeout_step=cancel_after=0;
+    msa_fail=drr_fail=hdmi_vrr_fail=drm_refuse=vrr_primes=0;telling=0;told[0]=0;
     operation_locks=primary_locks=spin_locks=fp_saved=fp_saves=fp_restores=0;
     primary_enters=primary_exits=audio_starts=audio_stops=plan_calls=logs=0;
     primary_end_fail=0;
@@ -2873,6 +2895,316 @@ static void pcon_lifecycle(void)
 #endif
 }
 
+/* A commit without its choice of a mode: the link goes off, then Apply puts m on it. mode_of() sets what Apply gets
+ * beside the mode to the values of an ordinary commit. */
+static struct {
+    const BC250_LINK_SURFACE* restore;
+    BOOLEAN blank_until,metadata,was_visible,was_active;
+    unsigned fail_at,gone_after;     /* numbers of steps inside Apply */
+} show;
+static LINK_MODE mode_of(unsigned kind,ULONG bpc,BOOLEAN hdr10)
+{
+    LINK_MODE m;
+    reset(kind);CHECK(commit()==STATUS_SUCCESS);
+    memset(&show,0,sizeof(show));show.was_visible=show.was_active=TRUE;
+    m=link.Current;m.WireBpc=bpc;m.Hdr10=hdr10;m.Rate=6;m.Lanes=1;m.Clocks.DpRefClockKhz=0;return m;
+}
+static NTSTATUS put_on(LINK_MODE* m)
+{
+    ULONG primary=0;NTSTATUS status;
+    CHECK(WddmPrimaryExclusiveBegin(&device,BC250_WRITER_LINK_COMMIT,&primary));Begin(&link,7,FALSE);
+    CHECK(ClockSessionEnter(&link)==STATUS_SUCCESS && DisableOwned(&link)==STATUS_SUCCESS);
+    link.Previous=*m;link.HdrMetaValid=show.metadata;
+    link.RecoveryVisible=show.was_visible;link.RecoveryModeActive=show.was_active;
+    memset(&link.Failure,0,sizeof(link.Failure));link.Failure.Recorded=!show.fail_at;   /* a record of an earlier try */
+    device.Modeset.SourceWidth=device.Modeset.SourceHeight=0;device.Modeset.Scaling=99;
+    device.RuntimePostValid=device.RuntimeDisplayChanged=device.CommitBlankPending=0;device.ModeActive=FALSE;
+    memset(&device.RuntimePost,0,sizeof(device.RuntimePost));device.Post.Pitch=4096;link.Lanes=9;
+    hdr_meta_resets=vrr_state_resets=vrr_primes=0;
+    boundary_steps=event_count=clock_reads=0;fail_step=show.fail_at;cancel_after=show.gone_after;told[0]=0;telling=1;
+    status=Apply(&link,m,snapshot.Sink.Dpcd,show.restore,show.blank_until);
+    telling=0;fail_step=cancel_after=0;
+    if(!NT_SUCCESS(status) && link.Aux.Open)CHECK(CloseAux(&link)==STATUS_SUCCESS);    /* the caller does it in DisableOwned */
+    ClockSessionLeave(&link);End(&link);CHECK(WddmPrimaryExclusiveEnd(&device,primary,TRUE)==STATUS_SUCCESS);
+    balanced();
+    if(NT_SUCCESS(status)) {
+        const BOOLEAN dp=m->Protocol==BC250_LINK_DP;
+        CHECK(link.Phase==6 && link.Active && link.Inherited==m->Inherited && !memcmp(&link.Current,m,sizeof(*m)));
+        CHECK(!memcmp(link.Caps,snapshot.Sink.Dpcd,sizeof(link.Caps)));
+        CHECK(link.Signal.PixelRate==(ULONGLONG)m->Timing.PixelClockKhz*1000u);
+        CHECK(m->Clocks.DpRefClockKhz==600000 && m->Lanes==(dp?4ul:1ul));
+        CHECK(m->Rate==(!dp?6ul:m->Timing.PixelClockKhz==600000?20ul:10ul));
+        CHECK(!link.Failure.Recorded==dp);       /* a trained link forgets the record */
+        CHECK(link.Lanes==m->Lanes && link.PixelKhz==m->Timing.PixelClockKhz && link.Protocol==m->Protocol);
+        CHECK(link.HdrMetaValid==(m->Hdr10 && show.metadata) && hdr_meta_resets==1 && vrr_state_resets==1);
+        CHECK(device.CommittedWireBpc==(m->WireBpc==10?10:8) && device.CommittedHdr10==(m->Hdr10?1:0));
+        CHECK(device.Modeset.SourceWidth==1920 && device.Modeset.SourceHeight==1080);
+        CHECK(device.Modeset.Scaling==BC250_SCALING_IDENTITY && device.CommitBlankPending==(LONG)show.blank_until);
+        CHECK(device.RuntimePost.Width==1920 && device.RuntimePost.Height==1080 && device.RuntimePost.Pitch==m->Pitch);
+        if(!dp)CHECK(link.NeedsDisable && link.TxKhz==last_tx_on_khz);
+        if(dp && link.UsedHdr10)CHECK(link.TrainBpc==(m->WireBpc==10?10u:8u));
+    } else {
+        CHECK(!link.Active && !device.ModeActive && !hdr_meta_resets);
+        /* The recovery takes a transmitter down with this record: it stands before the call that turns it on. */
+        if(m->Protocol!=BC250_LINK_DP)CHECK(link.NeedsDisable==(event_index("tx-on",0)>=0));
+        if(m->Protocol!=BC250_LINK_DP && link.NeedsDisable)CHECK(link.TxKhz==(m->Protocol==BC250_LINK_HDMI && m->WireBpc==10?185625u:148500u));
+    }
+    return status;
+}
+static void asked(unsigned line,const char* expected)
+{ ++checks;if(strcmp(told,expected)) {++failures;printf("FAIL line %u: the operations are\n  %s\nand not\n  %s\n",line,told,expected);} }
+#define ASKED(x) asked((unsigned)__LINE__,x)
+
+/* Every operation of a mode change with its arguments, in its order. */
+static void apply_sequence(void)
+{
+    LINK_MODE m=mode_of(BC250_SINK_DP,8,FALSE);
+    CHECK(put_on(&m)==STATUS_SUCCESS);
+    ASKED("otg-off clocks pipe pixel-clock (0 148500 kHz) dp otg-program output-program scaler 0=route dp-program "
+          "aux-open phy (148500 kHz) 0=atom-stream tx-on (0 270000 kHz x4, drive 0.0) 0=route aux-write pattern "
+          "tx-drive aux-read pattern pattern aux-close otg-on surface dp-unblank output-video (1920x1080) ");
+    m=mode_of(BC250_SINK_HDMI,8,FALSE);CHECK(put_on(&m)==STATUS_SUCCESS);
+    ASKED("otg-off clocks pipe pixel-clock (3 148500 kHz) tmds otg-program output-program scaler 3=route (148500 "
+          "kHz) 3=atom-stream (148500 kHz 1920x1080 of 2200x1125) hdmi-program tx-on (3 148500 kHz x4, drive 0.0) "
+          "3=route otg-on surface output-video (1920x1080) hdmi-unmute ");
+    m=mode_of(BC250_SINK_DVI,8,FALSE);CHECK(put_on(&m)==STATUS_SUCCESS);
+    ASKED("otg-off clocks pipe pixel-clock (2 148500 kHz) tmds otg-program output-program scaler 2=route (148500 "
+          "kHz) 2=atom-stream tx-on (2 148500 kHz x4, drive 0.0) 2=route otg-on surface output-video (1920x1080) ");
+    /* 10 bits and HDR10, with and without the metadata of the display. */
+    m=mode_of(BC250_SINK_DP,10,TRUE);show.metadata=TRUE;CHECK(put_on(&m)==STATUS_SUCCESS);
+    ASKED("otg-off clocks pipe 10-bit pixel-clock (0 148500 kHz) 10-bit 0=phypll-dc dp otg-program 10-bit "
+          "0=output-program color-bypass scaler 0=route 10-bit bt2020=1 vsc=1 dp-program aux-open 10-bit phy 10-bit "
+          "(148500 kHz) 0=atom-stream tx-on (0 270000 kHz x4, drive 0.0) 0=route aux-write pattern tx-drive aux-read "
+          "pattern pattern aux-close otg-on surface dp-unblank vsc=10-bit 1.0 drm=metadata packet0 packet3 10-bit "
+          "output-video (1920x1080) ");
+    CHECK(link.UsedDpHdrPackets);
+    m=mode_of(BC250_SINK_HDMI,10,TRUE);show.metadata=TRUE;CHECK(put_on(&m)==STATUS_SUCCESS);
+    ASKED("otg-off clocks pipe 10-bit pixel-clock (3 148500 kHz) 10-bit 3=phypll-dc tmds otg-program 10-bit "
+          "3=output-program color-bypass scaler 3=route 10-bit (148500 kHz) 3=atom-stream 10-bit bt2020=1 "
+          "drm=metadata (148500 kHz 1920x1080 of 2200x1125) hdmi-program tx-on (3 185625 kHz x4, drive 0.0) 3=route "
+          "otg-on surface 10-bit output-video (1920x1080) hdmi-unmute ");
+    m=mode_of(BC250_SINK_DP,10,TRUE);CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"drm=plain packet0 packet3 "));
+    m=mode_of(BC250_SINK_HDMI,10,TRUE);CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"bt2020=1 drm=plain "));
+    m=mode_of(BC250_SINK_DP,10,FALSE);show.metadata=TRUE;CHECK(put_on(&m)==STATUS_SUCCESS);
+    ASKED("otg-off clocks pipe 10-bit pixel-clock (0 148500 kHz) 10-bit 0=phypll-dc dp otg-program 10-bit "
+          "0=output-program color-bypass scaler 0=route 10-bit bt2020=0 vsc=0 dp-program aux-open 10-bit phy 10-bit "
+          "(148500 kHz) 0=atom-stream tx-on (0 270000 kHz x4, drive 0.0) 0=route aux-write pattern tx-drive aux-read "
+          "pattern pattern aux-close otg-on surface dp-unblank stop=1 stop=8 10-bit output-video (1920x1080) ");
+    CHECK(!link.UsedDpHdrPackets);
+    m=mode_of(BC250_SINK_HDMI,10,FALSE);CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"10-bit bt2020=0 drm=none "));
+    /* A link that had 10 bits writes the depth again when it goes back to 8, and HDR10 alone writes it too. */
+    m=mode_of(BC250_SINK_DVI,8,FALSE);link.UsedHdr10=TRUE;CHECK(put_on(&m)==STATUS_SUCCESS);
+    ASKED("otg-off clocks pipe 8-bit pixel-clock (2 148500 kHz) 8-bit 2=phypll-dc tmds otg-program 8-bit "
+          "2=output-program color-bypass scaler 2=route 8-bit (148500 kHz) 2=atom-stream tx-on (2 148500 kHz x4, "
+          "drive 0.0) 2=route otg-on surface 8-bit output-video (1920x1080) ");
+    m=mode_of(BC250_SINK_HDMI,8,TRUE);CHECK(put_on(&m)==STATUS_SUCCESS && link.UsedHdr10);
+    ASKED("otg-off clocks pipe 8-bit pixel-clock (3 148500 kHz) 8-bit 3=phypll-dc tmds otg-program 8-bit "
+          "3=output-program color-bypass scaler 3=route 8-bit (148500 kHz) 3=atom-stream 8-bit bt2020=1 drm=plain "
+          "(148500 kHz 1920x1080 of 2200x1125) hdmi-program tx-on (3 148500 kHz x4, drive 0.0) 3=route otg-on "
+          "surface 8-bit output-video (1920x1080) hdmi-unmute ");
+    /* No deep clock for this pixel clock: the transmitter gets the pixel clock. */
+    m=mode_of(BC250_SINK_HDMI,10,FALSE);m.Timing.PixelClockKhz=250000;
+    CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"tx-on (3 250000 kHz x4, drive 0.0) "));
+    m=mode_of(BC250_SINK_HDMI,10,TRUE);drm_refuse=1;
+    CHECK(put_on(&m)==STATUS_INVALID_PARAMETER && !strstr(told,"hdmi-program") && !strstr(told,"tx-on"));
+    /* The refresh is measured above the reference clock, not at it. */
+    m=mode_of(BC250_SINK_DP,8,FALSE);m.Timing.PixelClockKhz=600000;snapshot.Sink.Dpcd[1]=20;measure_calls=0;
+    CHECK(put_on(&m)==STATUS_SUCCESS && !measure_calls);
+    /* The clocks are not those of the plan. */
+    m=mode_of(BC250_SINK_DP,8,FALSE);m.Clocks.DchubRefClockKhz=47000;
+    CHECK(put_on(&m)==STATUS_DEVICE_DATA_ERROR);ASKED("otg-off clocks ");
+    m=mode_of(BC250_SINK_DP,8,FALSE);m.Clocks.DentistVcoKhz=2999000;
+    CHECK(put_on(&m)==STATUS_DEVICE_DATA_ERROR);ASKED("otg-off clocks ");
+}
+/* Each step of a mode change fails one time: the record names the step, and the phase says how far the link came. */
+static void apply_failures(void)
+{
+    static const struct { const char* name;ULONG step; } steps[]={
+        {"otg-off",BC250_LINK_OTG_DISABLE},{"clocks",BC250_LINK_CLOCK_READ},{"pipe",BC250_LINK_PIPE},
+        {"pixel-clock",BC250_LINK_PIXEL_CLOCK},{"phypll-dc",BC250_LINK_OUTPUT},{"otg-program",BC250_LINK_TIMING},
+        {"output-program",BC250_LINK_OUTPUT},{"color-bypass",BC250_LINK_OUTPUT},{"scaler",BC250_LINK_SCALER},
+        {"route",BC250_LINK_ROUTE},{"dp-program",BC250_LINK_STREAM},{"aux-open",BC250_LINK_AUX_OPEN},
+        {"aux-close",BC250_LINK_AUX_CLOSE},{"atom-stream",BC250_LINK_STREAM},{"hdmi-program",BC250_LINK_STREAM},
+        {"tx-on",BC250_LINK_TX_ENABLE},{"otg-on",BC250_LINK_OTG_ENABLE},{"surface",BC250_LINK_SURFACE_APPLY},
+        {"dp-unblank",BC250_LINK_UNBLANK},{"output-video",BC250_LINK_UNBLANK},{"hdmi-unmute",BC250_LINK_HDMI_MUTE}};
+    unsigned kind,depth,n,i,total;
+    for(kind=BC250_SINK_DP;kind<=BC250_SINK_DVI;++kind)for(depth=8;depth<=10;depth+=2) {
+        LINK_MODE m=mode_of(kind,depth,FALSE);
+        CHECK(put_on(&m)==STATUS_SUCCESS);total=boundary_steps;
+        for(n=1;n<=total;++n) {
+            const char* name;int pipe,route,opened;BOOLEAN training;ULONG phase;
+            m=mode_of(kind,depth,FALSE);show.fail_at=n;CHECK(!NT_SUCCESS(put_on(&m)));
+            name=events[n-1];pipe=event_index("pipe",0);route=event_index("route",0);opened=event_index("aux-open",0);
+            phase=pipe<0 || (int)n-1<=pipe?2u:route<0 || (int)n-1<=route?3u:event_index("otg-on",0)<0?4u:5u;
+            CHECK(link.Phase==phase && link.Failure.Recorded && link.Failure.Status==STATUS_IO_DEVICE_ERROR);
+            CHECK(link.Failure.IoOffset==n*4u && link.Failure.IoStatus==STATUS_IO_DEVICE_ERROR);
+            training=opened>=0 && (int)n-1>opened && phase==4u && strcmp(name,"aux-close");
+            for(i=0;i<sizeof(steps)/sizeof(steps[0]) && strcmp(steps[i].name,name);++i) {}
+            CHECK(training || i<sizeof(steps)/sizeof(steps[0]));
+            if(!training && i<sizeof(steps)/sizeof(steps[0]))CHECK(link.Failure.Step==steps[i].step);
+        }
+        /* The sink goes away behind the last step: the mode is on the screen and is not the current mode. */
+        m=mode_of(kind,depth,FALSE);show.gone_after=total;
+        CHECK(put_on(&m)==STATUS_RETRY && link.Phase==5);
+    }
+}
+/* The surface, the visibility and the flags of the device for each kind of commit and rollback. */
+static void apply_visibility(void)
+{
+    unsigned kind,n;
+    for(kind=BC250_SINK_DP;kind<=BC250_SINK_DVI;kind+=BC250_SINK_DVI-BC250_SINK_DP)for(n=0;n<128;++n) {
+        const BOOLEAN restored=n&1,seen=n>>1&1,until=n>>2&1,held=n>>3&1,was_visible=n>>4&1,was_active=n>>5&1;
+        const BOOLEAN black=restored && !seen && !until && !held;
+        BC250_LINK_SURFACE surface={0};LINK_MODE m=mode_of(kind,8,FALSE);
+        m.Inherited=n>>6&1;
+        surface.Physical=(ULONGLONG)device.RuntimeFramebufferPhysical.QuadPart;surface.Width=1920;surface.Height=1080;
+        surface.Pitch=m.Pitch;surface.Format=BC250_PLANE_FORMAT_ARGB8888;surface.Visible=captured_visible=seen;
+        show.restore=restored?&surface:NULL;show.blank_until=until;show.was_visible=was_visible;show.was_active=was_active;
+        device.StartVisibilityPending=held;
+        CHECK(put_on(&m)==STATUS_SUCCESS);
+        CHECK(event_total("restore-surface")+event_total("surface")+event_total("suspend-surface")==1);
+        CHECK(event_total(restored?"restore-surface":until?"suspend-surface":"surface")==1);
+        CHECK(output_black==(unsigned)black && !strstr(told," black")==!black);
+        CHECK(device.RuntimePostValid==!(restored && m.Inherited) &&
+              device.RuntimeDisplayChanged==!(restored && m.Inherited));
+        CHECK(device.SourceVisible==(!held && ((restored || until)?was_visible:TRUE)));
+        CHECK(device.ModeActive==(restored?was_active:TRUE));
+    }
+}
+/* The converter and the variable refresh rate. The release flavour has neither. */
+static void apply_converter(void)
+{
+    LINK_MODE m=mode_of(BC250_SINK_DP,8,FALSE);
+    m.PconPlan.Mode=BC250_PCON_MODE_FRL;m.PconPlan.SourceCtl=1;m.PconPlan.MinFrlGbps=24;m.PconPlan.MaxFrlGbps=48;
+    m.PconPlan.ColorConv=BC250_PCON_COLOR_CONV_BT709_420;
+    pcon_neg_status=pcon_cc_status=BC250_DP_PCON_OK;pcon_trained_gbps=0;
+#if !defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    CHECK(put_on(&m)==STATUS_SUCCESS && !strstr(told,"frl ") && !strstr(told,"color="));
+    CHECK(!link.UsedPconFrl && !link.UsedPconColorConv && !link.ActivePconFrlGbps);
+#else
+    {
+        const LINK_MODE source=m;
+        /* The source controls the converter: its HDMI side trains before the DP link. */
+        CHECK(put_on(&m)==STATUS_SUCCESS);
+        ASKED("otg-off clocks pipe pixel-clock (0 148500 kHz) dp otg-program output-program scaler 0=route "
+              "dp-program aux-open frl phy (148500 kHz) 0=atom-stream tx-on (0 270000 kHz x4, drive 0.0) 0=route "
+              "aux-write pattern tx-drive aux-read pattern pattern color=1 aux-close otg-on surface dp-unblank "
+              "output-video (1920x1080) ");
+        CHECK(link.UsedPconFrl && link.UsedPconColorConv && link.PconGeneration==7 && link.ActivePconFrlGbps==48);
+        /* The converter trains by itself: checked after the DP link, and there is nothing to take back. */
+        (void)mode_of(BC250_SINK_DP,8,FALSE);m=source;m.PconPlan.SourceCtl=0;m.PconPlan.ColorConv=BC250_PCON_COLOR_CONV_NONE;
+        CHECK(put_on(&m)==STATUS_SUCCESS);
+        ASKED("otg-off clocks pipe pixel-clock (0 148500 kHz) dp otg-program output-program scaler 0=route "
+              "dp-program aux-open phy (148500 kHz) 0=atom-stream tx-on (0 270000 kHz x4, drive 0.0) 0=route "
+              "aux-write pattern tx-drive aux-read pattern pattern frl aux-close otg-on surface dp-unblank "
+              "output-video (1920x1080) ");
+        CHECK(!link.UsedPconFrl && !link.UsedPconColorConv && !link.PconGeneration && link.ActivePconFrlGbps==48);
+        (void)mode_of(BC250_SINK_DP,8,FALSE);m=source;m.PconPlan.SourceCtl=0;train_fail=1;show.fail_at=999;
+        CHECK(put_on(&m)==STATUS_IO_DEVICE_ERROR && !strstr(told,"frl ") && !strstr(told,"color="));
+        CHECK(link.Failure.Step==BC250_LINK_TRAIN);
+        /* Only a colour conversion. */
+        (void)mode_of(BC250_SINK_DP,8,FALSE);m=source;m.PconPlan.Mode=BC250_PCON_MODE_TMDS;
+        CHECK(put_on(&m)==STATUS_SUCCESS && !strstr(told,"frl ") && strstr(told,"color=1 "));
+        CHECK(!link.UsedPconFrl && link.UsedPconColorConv && link.PconGeneration==7 && !link.ActivePconFrlGbps);
+        /* The fallback to TMDS keeps the mode. The converter still has the setup of the source. */
+        (void)mode_of(BC250_SINK_DP,8,FALSE);m=source;pcon_neg_status=BC250_DP_PCON_TMDS_FALLBACK;
+        CHECK(put_on(&m)==STATUS_SUCCESS && link.UsedPconFrl && !link.ActivePconFrlGbps);
+        /* A cancelled negotiation says nothing about the converter. Another failure lowers its limit. */
+        (void)mode_of(BC250_SINK_DP,8,FALSE);m=source;pcon_neg_status=BC250_DP_PCON_CANCELLED;show.fail_at=999;
+        CHECK(put_on(&m)==STATUS_IO_DEVICE_ERROR && link.Failure.Step==BC250_LINK_PCON && link.Failure.Recorded);
+        CHECK(!strstr(told,"phy ") && !strstr(told,"color=") && !link.UsedPconFrl && !link.ActivePconFrlGbps);
+        CHECK(!link.PconFrlLimitGbps && !link.PconFrlBlocked);
+        (void)mode_of(BC250_SINK_DP,8,FALSE);m=source;pcon_neg_status=BC250_DP_PCON_ACTIVE_TIMEOUT;
+        CHECK(put_on(&m)==STATUS_IO_DEVICE_ERROR && link.PconFrlLimitGbps==18 && !link.PconFrlBlocked);
+        /* A colour conversion that fails can be half written: the next disable takes it back. */
+        (void)mode_of(BC250_SINK_DP,8,FALSE);m=source;pcon_neg_status=BC250_DP_PCON_OK;pcon_cc_status=BC250_DP_PCON_IO_ERROR;
+        CHECK(put_on(&m)==STATUS_IO_DEVICE_ERROR && link.UsedPconColorConv && link.PconGeneration==7);
+        pcon_cc_status=BC250_DP_PCON_OK;pcon_reset_calls=0;CHECK(ConnectorLinkDisable(&device,7u)==STATUS_SUCCESS);
+        CHECK(pcon_reset_calls==1 && !link.UsedPconColorConv);
+    }
+#endif
+}
+static LINK_MODE vrr_mode(unsigned kind,unsigned protocol)
+{
+    LINK_MODE m=mode_of(kind,8,FALSE);
+    m.VrrEligible=TRUE;m.VrrRange.Protocol=protocol;m.VrrRange.FreeSyncVersion=2;
+    m.VrrRange.VTotalNominal=1125;m.VrrRange.VTotalMin=1130;m.VrrRange.VTotalMax=2700;return m;
+}
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+/* The disable of a link with a variable refresh rate. The timing generator goes back to the height of the armed mode,
+   or else to the one of the link. The two have their own vertical blank here. */
+static void vrr_off(unsigned line,unsigned kind,unsigned protocol,ULONG armed,ULONG current,const char* expected)
+{
+    LINK_MODE m=vrr_mode(kind,protocol);
+    CHECK(put_on(&m)==STATUS_SUCCESS && link.UsedVrr);
+    device.CommittedVrrTiming.VBlank=armed;link.Current.Timing.VBlank=current;link.Current.Valid=current!=0;
+    if(protocol==BC250_VRR_PROTO_HDMI_FREESYNC)link.Hdmi.Active=link.Hdmi.Packet4Dirty=1;
+    if(protocol==BC250_VRR_PROTO_HDMI_VTEM)link.Hdmi.Active=link.Hdmi.Packet6Dirty=1;
+    told[0]=0;telling=1;CHECK(ConnectorLinkDisable(&device,7u)==STATUS_SUCCESS);telling=0;balanced();
+    CHECK(!link.UsedVrr && !link.UsedDpVrrPackets && !link.UsedDpMsaIgnore && !device.CommittedVrrActive);
+    CHECK(!device.CommittedVrrTiming.VActive && !device.CommittedVrrMinVTotal);
+    asked(line,expected);
+}
+#endif
+static void apply_vrr(void)
+{
+    LINK_MODE m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);
+#if !defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    CHECK(put_on(&m)==STATUS_SUCCESS && !strstr(told,"msa=") && !strstr(told,"drr="));
+    CHECK(!link.UsedVrr && !link.UsedDpMsaIgnore && !device.CommittedVrrActive);
+#else
+    unsigned plain;
+    CHECK(put_on(&m)==STATUS_SUCCESS);
+    ASKED("otg-off clocks pipe pixel-clock (0 148500 kHz) dp otg-program output-program scaler 0=route dp-program "
+          "aux-open phy (148500 kHz) 0=atom-stream tx-on (0 270000 kHz x4, drive 0.0) 0=route aux-write pattern "
+          "tx-drive aux-read pattern pattern aux-close otg-on surface dp-unblank output-video (1920x1080) aux-open "
+          "msa=1 aux-close drr=1125..1125 spd=1/2/0 packet2 stop=20 ");
+    CHECK(link.UsedVrr && link.UsedDpMsaIgnore && link.UsedDpVrrPackets && vrr_primes==1);
+    CHECK(device.CommittedVrrActive==1 && device.CommittedVrrMinVTotal==1130 && device.CommittedVrrMaxVTotal==2700);
+    CHECK(device.LastProgrammedVTotalMin==1125 && device.LastProgrammedVTotalMax==1125);
+    CHECK(!memcmp(&device.CommittedVrrTiming,&m.Timing,sizeof(m.Timing)) &&
+          !memcmp(&device.CommittedVrrRange,&m.VrrRange,sizeof(m.VrrRange)));
+    plain=boundary_steps-2;                  /* the session for the MSA bit is the last one */
+    m.VrrEligible=FALSE;CHECK(put_on(&m)==STATUS_SUCCESS && !strstr(told,"msa=") && !strstr(told,"drr="));
+    CHECK(!device.CommittedVrrActive && boundary_steps==plain);
+    /* The disable clears the bit in a session of its own. */
+    m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);CHECK(put_on(&m)==STATUS_SUCCESS);
+    boundary_steps=event_count=0;CHECK(ConnectorLinkDisable(&device,7u)==STATUS_SUCCESS && !dp_msa_ignore_last);
+    balanced();
+    /* Each failure leaves the mode with its fixed rate, and the bit is off again. */
+    m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);drr_fail=1;
+    CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"aux-open msa=1 aux-close drr=1125..1125 aux-open msa=0 aux-close "));
+    CHECK(!link.UsedVrr && !link.UsedDpMsaIgnore && !link.UsedDpVrrPackets && !device.CommittedVrrActive && !vrr_primes);
+    m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);msa_fail=1;
+    CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"aux-open msa=1 aux-close ") && !strstr(told,"drr="));
+    CHECK(!link.UsedVrr && !link.UsedDpMsaIgnore && !device.CommittedVrrActive);
+    m=vrr_mode(BC250_SINK_DP,BC250_VRR_PROTO_DP);show.fail_at=plain+2;      /* the close: the next one ends the session */
+    CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"aux-open msa=1 aux-close msa=0 aux-close ") && !strstr(told,"drr="));
+    CHECK(!link.UsedVrr && !link.UsedDpMsaIgnore && !link.Aux.Open);
+    m=vrr_mode(BC250_SINK_HDMI,BC250_VRR_PROTO_HDMI_VTEM);
+    CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"hdmi-unmute drr=1125..1125 vtem=0 hdmi-vrr=on "));
+    CHECK(link.UsedVrr && device.CommittedVrrActive==1 && vrr_primes==1);
+    CHECK(ConnectorLinkDisable(&device,7u)==STATUS_SUCCESS && !link.UsedVrr && !dp_msa_ignore_writes);balanced();
+    m=vrr_mode(BC250_SINK_HDMI,BC250_VRR_PROTO_HDMI_VTEM);hdmi_vrr_fail=1;
+    CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"hdmi-unmute drr=1125..1125 vtem=0 hdmi-vrr=on drr-off=1125 "));
+    CHECK(!link.UsedVrr && !device.CommittedVrrActive && !vrr_primes);
+    m=vrr_mode(BC250_SINK_HDMI,BC250_VRR_PROTO_HDMI_FREESYNC);
+    CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"drr=1125..1125 spd=0/2/0 hdmi-vrr=on ") && link.UsedVrr);
+    m=vrr_mode(BC250_SINK_DVI,BC250_VRR_PROTO_NONE);
+    CHECK(put_on(&m)==STATUS_SUCCESS && strstr(told,"drr=1125..1125 ") && !strstr(told,"hdmi-vrr=") && link.UsedVrr);
+    vrr_off(__LINE__,BC250_SINK_DP,BC250_VRR_PROTO_DP,50,55,"plane-blank visibility-off stop=4 stop=20 aux-open msa=0 "
+            "aux-close drr-off=1130 dp-blank tx-off (0 270000 kHz x4, drive 0.0) ");
+    vrr_off(__LINE__,BC250_SINK_DP,BC250_VRR_PROTO_DP,0,55,"plane-blank visibility-off stop=4 stop=20 aux-open msa=0 "
+            "aux-close drr-off=1135 dp-blank tx-off (0 270000 kHz x4, drive 0.0) ");
+    vrr_off(__LINE__,BC250_SINK_DP,BC250_VRR_PROTO_DP,0,0,"plane-blank visibility-off stop=4 stop=20 aux-open msa=0 "
+            "aux-close drr-off=0 dp-blank tx-off (0 270000 kHz x4, drive 0.0) ");
+    vrr_off(__LINE__,BC250_SINK_HDMI,BC250_VRR_PROTO_HDMI_FREESYNC,50,55,"plane-blank visibility-off hdmi-vrr=off "
+            "drr-off=1130 dp-blank hdmi-restore tx-off (3 148500 kHz x1, drive 0.0) ");
+    vrr_off(__LINE__,BC250_SINK_HDMI,BC250_VRR_PROTO_HDMI_VTEM,50,55,"plane-blank visibility-off hdmi-vrr=off "
+            "drr-off=1130 dp-blank hdmi-restore tx-off (3 148500 kHz x1, drive 0.0) ");
+#endif
+}
+
 static void dsc_lifecycle(void)
 {
     LINK_MODE m;
@@ -3318,6 +3650,11 @@ int main(void)
     hdr10_lifecycle();
     vrr_lifecycle();
     pcon_lifecycle();
+    apply_sequence();
+    apply_failures();
+    apply_visibility();
+    apply_converter();
+    apply_vrr();
     dsc_lifecycle();
     cec_lifecycle();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
