@@ -2072,6 +2072,56 @@
         "host"
       ]
     },
+    "shim-paging-route": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-route-no-logical-commit": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-route-no-aperture-commit": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-route-no-native-write-permission": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-route-repeat-mdl-source-page": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-route-break-cycle-restore": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-route-force-graph-replan": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-route-force-forward-alias": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-route-single-capture-reservation": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "shim-paging-virtual-pte-route": {
+      "inputs": [
+        "host"
+      ]
+    },
     "sdma-copy": {
       "inputs": [
         "host"
