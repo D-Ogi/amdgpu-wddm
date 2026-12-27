@@ -82,7 +82,7 @@ function Get-Flag([string]$call, [string]$flag) {
 $calls = @(
     @{ name = 'the flavour selection'; tool = 'Get-SourceFlavourFailures'; verb = ''; flag = '-Manifest' }
     @{ name = 'the commit check';      tool = 'provenance.py';      verb = "'commits'"; flag = '--sources' }
-    @{ name = 'the ledger gate';       tool = '$ledgerTool';        verb = 'check';     flag = '--release-sources' }
+    @{ name = 'the ledger gate';       tool = '$ledgerChecker';     verb = 'check';     flag = '--release-sources' }
 )
 foreach ($c in $calls) {
     $call = Get-OneCall $c.tool $c.verb $c.flag

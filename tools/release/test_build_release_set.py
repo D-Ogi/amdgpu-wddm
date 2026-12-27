@@ -92,6 +92,16 @@ sys.exit(1 if over else 0)
 """
 
 
+# The work ledger tool is not in this repository: the set build reads it from the workspace, and an absent tool fails
+# the ledger gate. The stub answers the way a clean ledger does.
+LEDGER = b"""import sys
+print('ledger check: 0 entries')
+print('')
+print('0 error(s), 0 warning(s)')
+sys.exit(0)
+"""
+
+
 class Workspace:
     def __init__(self, base):
         self.base = Path(base)
@@ -121,6 +131,8 @@ class Workspace:
         self.guard_dir = self.base / "guard"
         self.guard_dir.mkdir()
         (self.guard_dir / "size-guard.py").write_bytes(GUARD)
+        self.ledger_tool = self.guard_dir / "ledger.py"
+        self.ledger_tool.write_bytes(LEDGER)
         self.set_disk(counted=0, warn=1000 * GB, free=1000 * GB, free_warn=0)
         self.out = self.root / "out"
         self.work = self.base / "bt"
@@ -213,7 +225,8 @@ class Workspace:
         r = subprocess.run(["pwsh", "-NoProfile", "-File", str(TOOL), "-Manifest", str(self.manifest_path),
                             "-Out", str(self.out), "-Root", str(self.root), "-Work", str(self.work),
                             "-ContextInputs", str(declarations),
-                            "-SizeGuard", str(self.guard_dir / "size-guard.py"), *extra],
+                            "-SizeGuard", str(self.guard_dir / "size-guard.py"),
+                            "-LedgerTool", str(self.ledger_tool), *extra],
                            capture_output=True, text=True, timeout=timeout, env=self.child_environment())
         return r.returncode, r.stdout + r.stderr
 
@@ -433,7 +446,7 @@ class ReleaseSetPlanAndGates(unittest.TestCase):
         # The set script writes the file with this verb and gives exactly that file to the ledger check.
         src = (HERE / "build-release-set.ps1").read_text(encoding="utf-8")
         self.assertRegex(src, r"\$buildReleaseSet ledger-pins --manifest \$Manifest --write \$ledgerPins")
-        self.assertRegex(src, r"\$ledgerTool --root \$Root check --release \$planData\.version --release-sources \$ledgerPins")
+        self.assertRegex(src, r"\$ledgerChecker --root \$Root check --release \$planData\.version --release-sources \$ledgerPins")
         out = Path(self.tmp) / "pins.json"
         done = subprocess.run([sys.executable, str(HERE / "build_release_set.py"), "ledger-pins", "--manifest",
                                str(self.ws.write(manifest)), "--write", str(out)], capture_output=True, text=True)
@@ -1549,6 +1562,24 @@ class ReleaseSetRuns(unittest.TestCase):
         self.assertFalse((self.ws.out / "release-report.json").exists())
         self.assertFalse(self.ws.work.exists())
         self.assertTreesGone()
+
+    def test_an_absent_work_ledger_tool_refuses_the_set(self):
+        """The ledger gate is in the plan even when the tool is not in the workspace. Until 2026-12-28 the whole gate
+        sat inside a test of the tool's path, so a workspace without the tool planned with one gate fewer, every
+        remaining gate PASS and exit 0, and said nothing about the gate that did not run."""
+        rows = [self.ws.row("a")]
+        self.ws.ledger_tool.unlink()
+        code, out = self.ws.run(self.ws.manifest(rows), "-Plan")
+        self.assertEqual(code, 1, out)
+        self.assertIn("gate ledger: FAIL", out)
+        self.assertIn(str(self.ws.ledger_tool), out)
+        self.assertIn("-Plan, nothing built; gates FAIL", out)
+        self.assertFalse(self.ws.events.exists())
+        # The control: the same plan with the tool back in place passes, so only the absent tool stopped it.
+        self.ws.ledger_tool.write_bytes(LEDGER)
+        code, out = self.ws.run(self.ws.manifest(rows), "-Plan")
+        self.assertEqual(code, 0, out)
+        self.assertIn("gate ledger: PASS", out)
 
     def test_the_gates_refuse_before_any_build(self):
         unpushed = self.ws.commit("work that is not pushed")

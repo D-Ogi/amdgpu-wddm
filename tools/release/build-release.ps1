@@ -23,7 +23,8 @@
 # manifest.json lists every file of the package with its SHA256, and every installed component with its role,
 # install location, file version and SHA256 (the control application reads it from the install root).
 # Gates: the work ledger (every check rule, plus no finished but unlanded work for a component of this release;
-# override with -AllowLedgerDebt -LedgerDebtReason, or -NoLedger -NoLedgerReason in a workspace without the
+# the tool is -LedgerTool, or the tool directory of the workspace; override with -AllowLedgerDebt
+# -LedgerDebtReason, or -NoLedger -NoLedgerReason in a workspace without the
 # ledger; manifest.json records which of the three happened), every source hash, the provenance of every payload file
 # (provenance.py: a published commit and a recipe, or a download record; -RebuildCheck also rebuilds the files with
 # rebuild-check.ps1 and compares the bytes; -NoProvenance -NoProvenanceReason builds a lab candidate from a work tree
@@ -54,6 +55,7 @@ param(
     [string]$SetupApp,                           # required: the built setup window (build.ps1 output), copied to the top folder as setup.exe
     [switch]$AllowLedgerDebt,                    # build although finished work for a release component is unlanded
     [string]$LedgerDebtReason,                   # required with -AllowLedgerDebt: recorded in the build log and manifest
+    [string]$LedgerTool,                         # the work ledger tool of this workspace; absent: the tool directory of the workspace (LedgerGate.psm1)
     [switch]$NoLedger,                           # build in a workspace that has no work ledger at all
     [string]$NoLedgerReason,                     # required with -NoLedger: recorded in the build log and manifest
     [switch]$NoProvenance,                       # lab candidate: build although the payload commits are not published yet
@@ -270,13 +272,17 @@ if ($r.code -ne 0) { throw 'a fork of this package is not classified at the comm
 # The gate is never skipped silently: without the checker the build stops unless -NoLedger
 # states why, and a failing gate needs -AllowLedgerDebt with a reason. manifest.json records
 # which of the three happened, so the package itself says whether it was gated.
-$ledgerTool = Join-Path $Root 'scratch\ledger\ledger.py'
+# The path comes from the one place that answers the question for the set build, its package round and this script
+# (LedgerGate.psm1), so that -LedgerTool reaches every gate of a release and no script writes the path again.
+Import-Module (Join-Path $PSScriptRoot 'LedgerGate.psm1') -Force
+$ledgerChecker = Resolve-LedgerTool -Root $Root -Tool $LedgerTool
 $script:ledgerGate = 'enforced'
 $script:ledgerGateReason = ''
-if (-not (Test-Path -LiteralPath $ledgerTool)) {
+if (-not (Test-Path -LiteralPath $ledgerChecker)) {
     if (-not $NoLedger) {
-        throw ("work ledger: no $ledgerTool in this workspace (BC250_ROOT=$Root). The gate is " +
-               "required: point -Root at the workspace, or build with -NoLedger -NoLedgerReason '<why>'.")
+        throw ("work ledger: no $ledgerChecker in this workspace (BC250_ROOT=$Root). The gate is " +
+               "required: point -Root at the workspace, give -LedgerTool <path>, or build with " +
+               "-NoLedger -NoLedgerReason '<why>'.")
     }
     if (-not $NoLedgerReason) { throw '-NoLedger needs -NoLedgerReason "<why this build has no ledger>"' }
     $script:ledgerGate = 'absent'
@@ -290,7 +296,7 @@ if (-not (Test-Path -LiteralPath $ledgerTool)) {
     # train (BD-049, the draw path, the async engine) stays unlanded and the build refuses for the wrong reason.
     # The whole manifest, not the flavour's subset: both flavours ship from this one source line, and an entry
     # whose pin sits in the other flavour's rows is landed all the same.
-    $ledgerOut = & python $ledgerTool --root $Root check --release $Version --release-sources $manifestPath 2>&1
+    $ledgerOut = & python $ledgerChecker --root $Root check --release $Version --release-sources $manifestPath 2>&1
     $ledgerExit = $LASTEXITCODE
     $ledgerOut | ForEach-Object { "  $_" }
     if ($ledgerExit -gt 1) {

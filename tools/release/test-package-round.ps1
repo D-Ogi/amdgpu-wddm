@@ -71,7 +71,7 @@ Assert (Test-Path (Join-Path $from 'rounds\r7\setup\release\amdgpu_wddm_setup.ex
 $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release-set.ps1') -Raw
 $at = $text.IndexOf('Get-PackageRoundOutputs $From')
 Assert ($at -gt 0) 'build-release-set.ps1 calls Get-PackageRoundOutputs'
-foreach ($later in "scratch\ledger\ledger.py", 'check_source_versions.py', 'amdgpu_wddm_setup\build.ps1', 'git -C $repo worktree add') {
+foreach ($later in 'Resolve-LedgerTool -Root $Root -Tool $LedgerTool', 'check_source_versions.py', 'amdgpu_wddm_setup\build.ps1', 'git -C $repo worktree add') {
     $i = $text.LastIndexOf($later)
     Assert ($i -gt $at) "the check comes before $later"
 }
@@ -81,7 +81,7 @@ foreach ($later in "scratch\ledger\ledger.py", 'check_source_versions.py', 'amdg
 $guardAt = $text.IndexOf("Test-Guard 'the package round'")
 Assert ($guardAt -gt $at) 'build-release-set.ps1 asks the size guard at the start of the round'
 Assert ($text.IndexOf('function Test-Guard') -lt $guardAt) 'the guard function is defined before its first call'
-foreach ($later in "scratch\ledger\ledger.py", 'check_source_versions.py', 'third_party_doc.py', 'amdgpu_wddm_setup\build.ps1') {
+foreach ($later in 'Resolve-LedgerTool -Root $Root -Tool $LedgerTool', 'check_source_versions.py', 'third_party_doc.py', 'amdgpu_wddm_setup\build.ps1') {
     $i = $text.IndexOf($later, $at)
     Assert ($i -gt $guardAt) "the size guard comes before $later"
 }

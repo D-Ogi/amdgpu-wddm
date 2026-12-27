@@ -3,7 +3,8 @@
 #Requires -Version 7.0
 # Host test of LedgerGate.psm1 (BD-334): the work ledger gate of a release set build is PASS on a clean ledger, FAIL
 # on open work of the release without -LedgerDebtReason, DEBT with it (every ERROR line kept, then the reason), and
-# FAIL with or without a reason when the checker does not finish. The real checker runs on a small ledger under -Out.
+# FAIL with or without a reason when the checker does not finish. An absent checker is also FAIL, never a gate that
+# is left out of the plan. The real checker runs on a small ledger under -Out.
 #   pwsh -File tools\release\test-ledger-gate.ps1 -Out <dir> [-Ledger <scratch\ledger\ledger.py>]
 #   (the 'ledger-gate' gate of quick.ps1)
 param([Parameter(Mandatory)][string]$Out, [string]$Ledger = '')
@@ -147,5 +148,40 @@ $filesOnly = Join-Path $root 'pins-files-only.json'
 $g = Get-PinGate @($filesOnly)
 Assert ($g.status -eq 'FAIL' -and @($g.lines | Where-Object { $_ -like 'ERROR*dx-fix*' }).Count -eq 1 -and
     -not @($g.lines | Where-Object { $_ -like 'ERROR*vk-fix*' }).Count) "without the repositories table only the submodule landing is refused: $($g.lines -join ' | ')"
+# 4. The tool itself is absent. A workspace without the tool must not plan with one gate fewer: the gate is there,
+# it is FAIL, and its line names the path and the way out.
+$absent = Join-Path $root 'no-such-place\ledger.py'
+$g = Get-LedgerToolGate -Tool $absent
+Assert ($null -ne $g) 'an absent work ledger tool gives a gate, not nothing'
+Assert ($g.name -eq 'ledger' -and $g.status -eq 'FAIL') "an absent tool is a FAIL gate named ledger, not $($g.name)/$($g.status)"
+Assert (@($g.lines | Where-Object { $_ -like "*$absent*" }).Count -eq 1) "the line names the path it looked at: $($g.lines -join ' | ')"
+Assert (@($g.lines | Where-Object { $_ -like '*-LedgerTool*' }).Count -eq 1) "the line names the way out: $($g.lines -join ' | ')"
+Assert ($null -eq (Get-LedgerToolGate -Tool $Ledger)) 'a tool that is there gives no gate of its own'
+Assert ($text -match 'Get-LedgerToolGate -Tool \$ledgerChecker') 'the set build asks the module about the tool'
+Assert ($text -notmatch 'if \(Test-Path -LiteralPath \$ledgerChecker\) \{') 'the set gate is not inside a test of the tool path'
+Assert ($text -match '\[string\]\$LedgerTool') 'the set build takes -LedgerTool, the way out the gate line names'
+
+# 5. One source for the tool path, and the option reaches every gate of a release. The gate line of section 4 names
+# -LedgerTool as the way out, so a workspace that keeps the tool outside the scratch directory must get through the
+# plan, the package round and each flavour package with it. Until 2026-12-28 the option stopped at the plan: the
+# package round and build-release.ps1 each wrote the scratch path again, and the round stopped with the message that
+# named the option it had just been given.
+$fakeRoot = Join-Path $root 'workspace'
+$fakeTool = Join-Path $root 'tools\ledger.py'
+Assert ((Resolve-LedgerTool -Root $fakeRoot -Tool $fakeTool) -eq $fakeTool) 'the given tool wins'
+Assert ((Resolve-LedgerTool -Root $fakeRoot) -eq (Join-Path $fakeRoot 'scratch\ledger\ledger.py')) 'without the option the tool directory of the workspace answers'
+Assert ((Resolve-LedgerTool -Root $fakeRoot -Tool '') -eq (Resolve-LedgerTool -Root $fakeRoot)) 'an empty option is no option'
+Assert (@([regex]::Matches($text, "Resolve-LedgerTool -Root \`$Root -Tool \`$LedgerTool")).Count -eq 2) `
+    'the plan and the package round of the set build both ask the one place'
+Assert ($text -notmatch "Join-Path \`$Root 'scratch\\\\ledger\\\\ledger\.py'") 'the set build writes the tool path nowhere'
+Assert ($text -match "\`$childArgs \+= @\('-LedgerTool', \`$LedgerTool\)") 'the set build gives its package child the tool'
+Assert ($text -match "\`$packageArgs \+= @\('-LedgerTool', \`$LedgerTool\)") 'the set build gives build-release.ps1 the tool'
+$releaseScript = Join-Path $PSScriptRoot 'build-release.ps1'
+$releaseText = Get-Content -Raw -LiteralPath $releaseScript
+Assert ($releaseText -match '\[string\]\$LedgerTool') 'build-release.ps1 takes -LedgerTool'
+Assert ($releaseText -match 'Resolve-LedgerTool -Root \$Root -Tool \$LedgerTool') 'build-release.ps1 asks the one place'
+Assert ($releaseText -notmatch "Join-Path \`$Root 'scratch\\\\ledger\\\\ledger\.py'") 'build-release.ps1 holds no tool path of its own'
+Assert ($releaseText -match '-LedgerTool <path>') 'the refusal of build-release.ps1 names the option as a way out'
+
 Remove-Item -LiteralPath $root -Recurse -Force
-Write-Host "PASS: $passed checks (the ledger gate: PASS, FAIL, DEBT, and FAIL when the checker does not finish; a fork landing at a manifest pin and at a submodule pin)"
+Write-Host "PASS: $passed checks (the ledger gate: PASS, FAIL, DEBT, FAIL when the checker does not finish, and FAIL when the tool itself is absent; a fork landing at a manifest pin and at a submodule pin; one source for the tool path, given to the package round and to build-release.ps1)"

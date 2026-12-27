@@ -61,7 +61,8 @@ class Checkpoints(unittest.TestCase):
             "pwsh", "-NoProfile", "-File", str(entry), "-Manifest", str(self.ws.manifest_path),
             "-Out", str(self.ws.out), "-Root", str(self.ws.root), "-Work", str(self.ws.work),
             "-ContextInputs", str(self.ws.context_inputs(manifest)),
-            "-SizeGuard", str(self.ws.guard_dir / "size-guard.py"), "-MaxParallel", "1"],
+            "-SizeGuard", str(self.ws.guard_dir / "size-guard.py"), "-LedgerTool", str(self.ws.ledger_tool),
+            "-MaxParallel", "1"],
             stdout=self.log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
             env=self.ws.child_environment())
 

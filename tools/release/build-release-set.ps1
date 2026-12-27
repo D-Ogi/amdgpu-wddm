@@ -29,7 +29,8 @@
 #                 the row's commit, and each history file is named by its catalog identity
 #                 (tools/state/check_history.py): else the worker moves the removal record of that release aside;
 #    size         the size guard (scratch\cleanup-250\size-guard.py) says the workspace is under its warning lines.
-#    ledger       the work ledger (scratch\ledger\ledger.py check --release <version>) has no open or deferred work that
+#    ledger       the work ledger (scratch\ledger\ledger.py, or -LedgerTool; an absent tool is a FAIL, never a
+#                 skipped gate) has no open or deferred work that
 #                 serves this release. -LedgerDebtReason <text> records a known debt: the gate is DEBT, not FAIL, with
 #                 each error line and the reason, and the report keeps the reason (ledger_debt_reason). A release
 #                 candidate needs it while later work of the same release is open. -Package checks the ledger again
@@ -132,6 +133,8 @@ param(
     [Parameter(ParameterSetName = 'Set')][string]$ContextInputs = (Join-Path $PSScriptRoot 'build-context-inputs.json'),
     [Parameter(ParameterSetName = 'Set')][string]$PackageCache,
     [Parameter(ParameterSetName = 'Set')][string]$SizeGuard,
+    # The work ledger tool of the workspace. An absent tool fails the ledger gate; it never skips it.
+    [Parameter(ParameterSetName = 'Set')][Parameter(ParameterSetName = 'Package')][string]$LedgerTool,
     # A size guard record younger than this many seconds is used as it is; an older one is measured again.
     [Parameter(ParameterSetName = 'Set')][int]$GuardMaxAge = 600,
     [Parameter(ParameterSetName = 'Set')][int]$BuildTimeout = 7200,
@@ -618,9 +621,14 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     "$(Get-Utc) package: $($rowsDoc.files.Count) rows registered at $($head.Substring(0, 8)), version $setVersion"
     # The work ledger gate of build-release.ps1, run here first with the same arguments: it refuses in seconds,
     # before the setup window and the package steps of each flavour spend about 10 minutes.
-    $ledgerTool = Join-Path $Root 'scratch\ledger\ledger.py'
-    if (Test-Path -LiteralPath $ledgerTool) {
-        $ledgerOut = & $python $ledgerTool --root $Root check --release $setVersion --release-sources (Join-Path $PSScriptRoot 'release-sources.json') 2>&1
+    # An absent tool stops the package round. A gate that cannot run is not a gate that passed.
+    Import-Module (Join-Path $PSScriptRoot 'LedgerGate.psm1') -Force
+    $ledgerChecker = Resolve-LedgerTool -Root $Root -Tool $LedgerTool
+    if (-not (Test-Path -LiteralPath $ledgerChecker)) {
+        Stop-Package "the work ledger tool is absent: $ledgerChecker. Put the tool at that path, or give -LedgerTool."
+    }
+    else {
+        $ledgerOut = & $python $ledgerChecker --root $Root check --release $setVersion --release-sources (Join-Path $PSScriptRoot 'release-sources.json') 2>&1
         $ledgerExit = $LASTEXITCODE
         if ($ledgerExit -gt 1) { Stop-Package "the work ledger checker failed with exit $ledgerExit (a malformed or missing LEDGER.json)" }
         if ($ledgerExit -ne 0 -and -not $LedgerDebtReason) {
@@ -731,6 +739,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
                                '-From', $From, '-Flavours', $pkgFlavour, '-UmdSource', $env:BC250_UMD_SOURCE, '-UmdBuild', $env:BC250_UMD_BUILD,
                                '-PackageRoot', $Root, '-PackageGuard', $PackageGuard, '-FlavourReport', $childReport)
                 if ($LedgerDebtReason) { $childArgs += @('-LedgerDebtReason', $LedgerDebtReason) }
+                # The child runs the ledger gate of the package round itself, so it needs the same tool path.
+                if ($LedgerTool) { $childArgs += @('-LedgerTool', $LedgerTool) }
                 if ($NoHardwareSmoke) { $childArgs += @('-NoHardwareSmoke', $NoHardwareSmoke) }
                 if ($AllowUnpushed) { $childArgs += '-AllowUnpushed' }
                 if ($EfiKitDir) { $childArgs += @('-EfiKitDir', $EfiKitDir) }
@@ -805,6 +815,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
             $packageArgs += @('-SubmissionCab', $cab)
         }
         if ($LedgerDebtReason) { $packageArgs += @('-AllowLedgerDebt', '-LedgerDebtReason', $LedgerDebtReason) }
+        # build-release.ps1 runs the ledger gate of this package, so the option reaches the last link of the chain.
+        if ($LedgerTool) { $packageArgs += @('-LedgerTool', $LedgerTool) }
         if ($AllowUnpushed) { $packageArgs += @('-NoProvenance', '-NoProvenanceReason', 'build-release-set -Package -AllowUnpushed (local candidate before remote push)') }
         if ($EfiKitDir) { $packageArgs += @('-EfiKitDir', $EfiKitDir) }
         "$(Get-Utc) package $pkgFlavour (log $logs\build-release.log)"
@@ -1037,17 +1049,22 @@ if ($kmdRows.Count) {
 }
 # The work ledger gate that -Package runs, in release mode, before the first build: work deferred to this very release
 # or unlanded work that serves it refuses the package, and tester.37 found that only after its 78-minute set build.
-$ledgerTool = Join-Path $Root 'scratch\ledger\ledger.py'
-if (Test-Path -LiteralPath $ledgerTool) {
+# An absent tool is a FAIL, not a skipped gate. Until 2026-12-28 this block was inside "if (Test-Path $ledgerChecker)",
+# so a workspace without the tool planned with one gate fewer and said nothing: ten gates, every one PASS, exit 0.
+# -LedgerDebtReason turns a refusal into DEBT (BD-334, LedgerGate.psm1); -Package checks the ledger again.
+Import-Module (Join-Path $PSScriptRoot 'LedgerGate.psm1') -Force
+$ledgerChecker = Resolve-LedgerTool -Root $Root -Tool $LedgerTool
+$ledgerToolGate = Get-LedgerToolGate -Tool $ledgerChecker
+if ($ledgerToolGate) {
+    $gateList.Add($ledgerToolGate)
+} else {
     # BD-326 (b): before -Register the row pins of this release are only in its manifest. The gate reads them from a
     # pins file under <Out>, so a fork landing in a commit that this release builds counts.
     $ledgerPins = Join-Path $Out 'ledger-manifest-pins.json'
     $pinsOut = @(& $python $buildReleaseSet ledger-pins --manifest $Manifest --write $ledgerPins 2>&1 | ForEach-Object { [string]$_ })
     if ($LASTEXITCODE -ne 0) { $pinsOut | ForEach-Object { "  $_" }; throw "build_release_set.py ledger-pins failed with exit $LASTEXITCODE" }
-    $ledgerOut = @(& $python $ledgerTool --root $Root check --release $planData.version --release-sources $ledgerPins 2>&1 | ForEach-Object { [string]$_ })
+    $ledgerOut = @(& $python $ledgerChecker --root $Root check --release $planData.version --release-sources $ledgerPins 2>&1 | ForEach-Object { [string]$_ })
     $ledgerExit = $LASTEXITCODE
-    # -LedgerDebtReason turns a refusal into DEBT (BD-334, LedgerGate.psm1); -Package checks the ledger again.
-    Import-Module (Join-Path $PSScriptRoot 'LedgerGate.psm1') -Force
     $gateList.Add((Get-LedgerGate -ExitCode $ledgerExit -Output $ledgerOut -Version $planData.version -DebtReason $LedgerDebtReason))
 }
 foreach ($g in @($gateList | Select-Object -Skip $gates.gates.Count)) {
