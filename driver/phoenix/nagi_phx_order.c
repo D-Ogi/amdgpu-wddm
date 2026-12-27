@@ -670,36 +670,72 @@ static int phx_vcn_start_step(NagiPhxAdapter *adapter)
                    : rc;
     }
 
-    /* 2. Stock AMD hot-swap dirty-state check (UVD_STATUS != 0 or UVD_PG_MODE armed). */
-    uvd_status = RREG32_SOC15(VCN, 0, regUVD_STATUS);
-    if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
-        nagi_phx_quarantine_vcn_dma(adapter);
-        return nagi_phx_first_or_last_error(adapter);
-    }
+    /* 2. Stock AMD hot-swap state check.
+     * Read always-on regUVD_POWER_STATUS and regUVD_PGFSM_STATUS alongside regUVD_STATUS:
+     * when all PGFSM tiles are already OFF (0x2A2AAAAA), reading gated regUVD_STATUS returns
+     * 0xdeadbeef (verified live on Legion Go Phoenix silicon 40.7.216.152). Never use
+     * UVD_POWER_STATUS & 0x3 == 1 alone as a tiles-off heuristic because DPG mode also sets
+     * bit 0 while VCN tiles are powered ON and running (vcn_v4_0_start_dpg_mode). */
     uvd_pwr_status = RREG32_SOC15(VCN, 0, regUVD_POWER_STATUS);
     if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         nagi_phx_quarantine_vcn_dma(adapter);
         return nagi_phx_first_or_last_error(adapter);
     }
-    if (uvd_status != 0u || (uvd_pwr_status & UVD_POWER_STATUS__UVD_PG_MODE_MASK) != 0u) {
-        (void)snprintf(msg, sizeof(msg),
-                       "vcn: hotswap dirty st=0x%x pwr=0x%x, quiescing",
-                       (unsigned)uvd_status, (unsigned)uvd_pwr_status);
-        nagi_phx_log(adapter, 1u, msg);
+    uvd_status = RREG32_SOC15(VCN, 0, regUVD_STATUS);
+    if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        nagi_phx_quarantine_vcn_dma(adapter);
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    if (uvd_status != 0u ||
+        (uvd_pwr_status & UVD_POWER_STATUS__UVD_PG_MODE_MASK) != 0u ||
+        (uvd_pwr_status & UVD_POWER_STATUS__UVD_POWER_STATUS_MASK) == 1u) {
+        const uint32_t pgfsm_off = (2u << UVD_PGFSM_STATUS__UVDM_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDS_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDF_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDTC_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDB_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDTA_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDLM_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDTD_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDTE_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDE_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDAB_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDTB_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDNA_PWR_STATUS__SHIFT) |
+                                   (2u << UVD_PGFSM_STATUS__UVDNB_PWR_STATUS__SHIFT);
+        uint32_t pgfsm_st;
+        int all_pgfsm_off;
+        int tiles_off;
         if ((uvd_pwr_status & UVD_POWER_STATUS__UVD_PG_MODE_MASK) != 0u) {
-            /* Disarm Stock AMD DPG mode cleanly before checking live VCPU state. */
+            /* Disarm Stock AMD DPG mode cleanly before checking live VCPU/PGFSM state. */
             (void)SOC15_WAIT_ON_RREG(VCN, 0, regUVD_POWER_STATUS, 1u,
                                      UVD_POWER_STATUS__UVD_POWER_STATUS_MASK);
             WREG32_P(SOC15_REG_OFFSET(VCN, 0, regUVD_POWER_STATUS), 0u,
                      ~UVD_POWER_STATUS__UVD_PG_MODE_MASK);
+            uvd_pwr_status = RREG32_SOC15(VCN, 0, regUVD_POWER_STATUS);
+            if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+                nagi_phx_quarantine_vcn_dma(adapter);
+                return nagi_phx_first_or_last_error(adapter);
+            }
             uvd_status = RREG32_SOC15(VCN, 0, regUVD_STATUS);
             if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
                 nagi_phx_quarantine_vcn_dma(adapter);
                 return nagi_phx_first_or_last_error(adapter);
             }
         }
-        if (uvd_status != 0u) {
-            /* Active VCPU left running by prior driver: full static stop + PowerDownVcn (0x06). */
+        pgfsm_st = RREG32_SOC15(VCN, 0, regUVD_PGFSM_STATUS);
+        if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            nagi_phx_quarantine_vcn_dma(adapter);
+            return nagi_phx_first_or_last_error(adapter);
+        }
+        (void)snprintf(msg, sizeof(msg),
+                       "vcn: hotswap state st=0x%x pwr=0x%x pgfsm=0x%x",
+                       (unsigned)uvd_status, (unsigned)uvd_pwr_status, (unsigned)pgfsm_st);
+        nagi_phx_log(adapter, 1u, msg);
+        all_pgfsm_off = ((pgfsm_st & 0x3F3FFFFFu) == pgfsm_off);
+        tiles_off = all_pgfsm_off || (uvd_status == 0u);
+        if (!tiles_off) {
+            /* Active/powered VCN tiles left by prior driver: full static stop + PowerDownVcn (0x06). */
             vinst->cur_state = AMD_PG_STATE_UNGATE;
             rc = vinst->set_pg_state(vinst, AMD_PG_STATE_GATE);
             if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
@@ -716,29 +752,10 @@ static int phx_vcn_start_step(NagiPhxAdapter *adapter)
                            : rc;
             }
         } else {
-            /* Stock AMD left VCN DPG-gated idle (UVD_STATUS == 0): VCPU is not running so
-             * do not call non-DPG vcn_v4_0_stop() expecting UVD_STATUS == IDLE (2). Instead
-             * confirm PGFSM tiles are OFF before vcn_v4_0_hw_init() runs fresh static start. */
-            uint32_t pgfsm_off = (2u << UVD_PGFSM_STATUS__UVDM_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDS_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDF_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDTC_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDB_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDTA_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDLM_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDTD_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDTE_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDE_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDAB_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDTB_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDNA_PWR_STATUS__SHIFT) |
-                                 (2u << UVD_PGFSM_STATUS__UVDNB_PWR_STATUS__SHIFT);
-            uint32_t pgfsm_st = RREG32_SOC15(VCN, 0, regUVD_PGFSM_STATUS);
-            if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
-                nagi_phx_quarantine_vcn_dma(adapter);
-                return nagi_phx_first_or_last_error(adapter);
-            }
-            if ((pgfsm_st & 0x3F3FFFFFu) != pgfsm_off) {
+            /* All PGFSM tiles already OFF (all_pgfsm_off) or idle VCPU (uvd_status == 0):
+             * do not call non-DPG vcn_v4_0_stop() expecting UVD_STATUS == IDLE (2).
+             * Only write PGFSM_CONFIG when !all_pgfsm_off (uvd_status == 0 with tiles not yet OFF). */
+            if (!all_pgfsm_off) {
                 WREG32_SOC15(VCN, 0, regUVD_PGFSM_CONFIG, pgfsm_off);
                 rc = (int)SOC15_WAIT_ON_RREG(VCN, 0, regUVD_PGFSM_STATUS, pgfsm_off, 0x3F3FFFFFu);
                 if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {

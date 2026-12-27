@@ -1734,7 +1734,7 @@ static void m5_log_msg(void *ctx, uint32_t level, const char *msg)
             h->saw_overlong_dpm_log = true;
         }
         snprintf(h->last_dpm_dpp_log, sizeof(h->last_dpm_dpp_log), "%s", msg);
-    } else if (strncmp(msg, "vcn: hotswap dirty", 18u) == 0) {
+    } else if (strncmp(msg, "vcn: hotswap state", 18u) == 0) {
         h->vcn_saw_hotswap_log = true;
     } else if (strcmp(msg, "vcn: ib test enc_rc=0 dec_rc=0") == 0) {
         h->vcn_saw_ib_test_pass_log = true;
@@ -6218,6 +6218,68 @@ static void test_m5_phoenix_vcn_v1a(void)
         EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 1u, "VCN_H3_DPG_IDLE_STOP_OK");
         nagi_phx_adapter_destroy(a);
         EXPECT(host_has_zero_leaks(h), "VCN_H3_DPG_IDLE_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 10b. Live Legion Go Stock AMD hot-swap state (UVD_POWER_STATUS=0x1 TILES_OFF,
+     * UVD_STATUS=0xdeadbeef gated-tile sentinel, UVD_PGFSM_STATUS=0x2A2AAAAA):
+     * Must verify PGFSM tiles OFF without calling non-DPG stop, then start cleanly! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        EXPECT(h != NULL, "VCN_TILES_OFF_HOST_ALLOC");
+        init_m5_host(h, &ops, 260u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_STATUS] = 0xdeadbeefu;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x1u; /* UVD_POWER_STATUS_TILES_OFF */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] = 0x2A2AAAAAu;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_TILES_OFF_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               h->vcn_saw_hotswap_log &&
+               h->vcn_saw_ib_test_pass_log &&
+               !h->vcn_saw_stop_pgfsm_write &&
+               h->vcn_powerdown_count == 0u,
+               "VCN_TILES_OFF_DEADBEEF_CLEAN_BRINGUP");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 1u, "VCN_TILES_OFF_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_TILES_OFF_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 10c. Active/busy VCPU with UVD_POWER_STATUS=0x1 (DPG anti-hang bit set while tiles ON)
+     * and UVD_PGFSM_STATUS=0x0 (all tiles ON): MUST NOT skip static stop or slam PGFSM_CONFIG!
+     * Must run full vcn_v4_0_stop() + PowerDownVcn(0x06) + re-PowerUpVcn(0x07). */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        EXPECT(h != NULL, "VCN_BUSY_PWR1_HOST_ALLOC");
+        init_m5_host(h, &ops, 261u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_STATUS] = 0x2u;         /* UVD_STATUS__IDLE (non-zero live VCPU) */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x1u;   /* bit 0 set while tiles ON */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] = 0x0u;   /* all tiles ON */
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_BUSY_PWR1_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               h->vcn_saw_hotswap_log &&
+               h->vcn_saw_ib_test_pass_log &&
+               h->vcn_powerdown_count == 1u &&
+               h->vcn_powerup_count >= 2u,
+               "VCN_BUSY_PWR1_FULL_STOP_BEFORE_START");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 2u, "VCN_BUSY_PWR1_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_BUSY_PWR1_ZERO_LEAKS");
         free(h);
     }
 
