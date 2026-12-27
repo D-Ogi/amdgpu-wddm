@@ -656,6 +656,22 @@ static void Store(const struct choice *want, BC250_ESCAPE_FAN *f)
     Ask(f, want->op, TRUE);
 }
 
+/* What a store can meet from write n on. */
+static const struct { const char *name; NTSTATUS status; BOOLEAN applies, lasts; } faults[] = {
+    { "one write refused", STATUS_ACCESS_DENIED, FALSE, FALSE },
+    { "one write not flushed", STATUS_ACCESS_DENIED, TRUE, FALSE },
+    { "every write refused", STATUS_ACCESS_DENIED, FALSE, TRUE },
+    { "every write not flushed", STATUS_ACCESS_DENIED, TRUE, TRUE },
+};
+
+static void Break(ULONG fault, ULONG write)
+{
+    native_fault.From = write;
+    native_fault.Until = faults[fault].lasts ? 0xFFFFFFFFu : write;
+    native_fault.Applies = faults[fault].applies;
+    native_fault.Status = faults[fault].status;
+}
+
 /* Does the driver run this choice now? */
 static int Runs(const struct choice *want)
 {
@@ -725,12 +741,6 @@ static void Told(const BC250_ESCAPE_FAN *f)
  * reports an error changes nothing in this start, and the reply says what the registry holds. */
 static void interrupted_store(void)
 {
-    static const struct { const char *name; NTSTATUS status; BOOLEAN applies, lasts; } faults[] = {
-        { "one write refused", STATUS_ACCESS_DENIED, FALSE, FALSE },
-        { "one write not flushed", STATUS_ACCESS_DENIED, TRUE, FALSE },
-        { "every write refused", STATUS_ACCESS_DENIED, FALSE, TRUE },
-        { "every write not flushed", STATUS_ACCESS_DENIED, TRUE, TRUE },
-    };
     const struct choice *standard = &choices[1], *running;
     BC250_ESCAPE_FAN f;
     ULONG a, b, k, n, m, writes, cases = 0, cuts = 0, reads = 0;
@@ -759,12 +769,7 @@ static void interrupted_store(void)
                             ULONG count;
 
                             running = Prepare(h, old);
-                            if (fault) {
-                                native_fault.From = n;
-                                native_fault.Until = faults[k].lasts ? 0xFFFFFFFFu : n;
-                                native_fault.Applies = faults[k].applies;
-                                native_fault.Status = faults[k].status;
-                            }
+                            if (fault) Break(k, n);
                             native_fault.Cut = m;
                             Store(new, &f);
                             count = native_fault.Count;
@@ -826,6 +831,50 @@ static void interrupted_store(void)
     Restart();
     CHECK(Runs(&choices[2]));
     printf("  interrupted stores: %lu failed writes, %lu power cuts, %lu failed reads\n", cases, cuts, reads);
+}
+
+/* Quiet is stored, and then the board's own curve. The board's mode ignores the profile, so Quiet is still in the
+ * registry behind it. A store of Performance then stops at each of its writes. The next start runs the board's curve or
+ * Performance. The new mode with the profile behind the old one is Quiet, which nobody asked for this time. */
+static void a_profile_behind_the_board(void)
+{
+    static const struct choice quiet = { BC250_FAN_OP_CURVE, BC250_FAN_PROFILE_QUIET };
+    static const struct choice performance = { BC250_FAN_OP_CURVE, BC250_FAN_PROFILE_PERFORMANCE };
+    const struct choice *board = &choices[0];
+    BC250_ESCAPE_FAN f;
+    ULONG k, n, value, writes = 1, cases = 0;
+
+    /* The pass before the first fault has none, and it counts the writes of the store. */
+    for (k = 0; k <= ARRAYSIZE(faults) + 1u; k++)
+        for (n = 1; n <= writes; n++, cases++) {
+            const BOOLEAN whole = k == 0u, fault = !whole && k <= ARRAYSIZE(faults);
+
+            Fresh(1);
+            Start();
+            Store(&quiet, &f);
+            Second(70000);
+            CHECK(f.Status == BC250_ESCAPE_STATUS_DONE && Runs(&quiet));
+            Store(board, &f);
+            Second(70000);
+            CHECK(f.Status == BC250_ESCAPE_STATUS_DONE && Runs(board) && AtRest());
+            CHECK(NT_SUCCESS(GuardQuerySetting(L"FanMode", &value)) && value == BC250_FAN_MODE_BOARD);
+            CHECK(NT_SUCCESS(GuardQuerySetting(L"FanProfile", &value)) && value == BC250_FAN_PROFILE_QUIET);
+
+            if (fault) Break(k - 1u, n);
+            else if (!whole) native_fault.Cut = n;
+            Store(&performance, &f);
+            CHECK((f.Status == BC250_ESCAPE_STATUS_DONE) == !fault);
+            Second(70000);
+            CHECK(Runs(fault ? board : &performance));
+            if (whole) writes = native_fault.Count;
+            Restart();
+            CHECK(whole ? Runs(&performance) : Runs(board) || Runs(&performance));
+            CHECK(!fault || faults[k - 1u].lasts || Runs(board));       /* one bad write: the old choice is back */
+            if (whole || fault) Told(&f);
+            if (whole) break;
+        }
+    CHECK(writes >= 2u);                                                /* the mode and the profile */
+    printf("  a profile behind the board's mode: %lu interrupted stores of %lu writes\n", cases, writes);
 }
 
 /* ---- the restore debt ---------------------------------------------------------------------------------- */
@@ -1066,6 +1115,7 @@ int main(void)
     exit_paths();
     escape();
     interrupted_store();
+    a_profile_behind_the_board();
     restore_debt();
     load_boost();
     telemetry_width();
