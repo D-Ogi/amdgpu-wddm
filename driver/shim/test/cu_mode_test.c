@@ -57,6 +57,7 @@ static struct {
 	unsigned int cc[SA], user[SA], spi[SA];
 	unsigned int pg_cntl, aon;
 	unsigned int stuck_spi_sa;	/* SA + 1 whose SPI ignores writes, 0 = none */
+	unsigned int stuck_cc_sa;	/* the same for CC */
 	unsigned int drop_after;	/* CC/SPI writes after this many are dropped, 0 = never */
 	unsigned int banked_writes;	/* CC/SPI writes that reached the model */
 	unsigned int refused;		/* accesses outside the Gfx allow table */
@@ -86,7 +87,7 @@ static int allowed(unsigned int dword_index)
 	return 0;
 }
 
-/* The SAs a GRBM_GFX_INDEX value addresses: one, or all of them for a broadcast. */
+/* The SAs a GRBM_GFX_INDEX value addresses: one, or all of them for a broadcast. Every access is for all instances. */
 static unsigned int selected(unsigned int *list)
 {
 	unsigned int se_bc = REG_GET_FIELD(m.grbm, GRBM_GFX_INDEX, SE_BROADCAST_WRITES);
@@ -95,6 +96,7 @@ static unsigned int selected(unsigned int *list)
 	unsigned int sh = REG_GET_FIELD(m.grbm, GRBM_GFX_INDEX, SA_INDEX);
 	unsigned int i, j, n = 0;
 
+	CHECK(REG_GET_FIELD(m.grbm, GRBM_GFX_INDEX, INSTANCE_BROADCAST_WRITES) == 1u);
 	for (i = 0; i < 2u; i++)
 		for (j = 0; j < 2u; j++)
 			if ((se_bc || i == se) && (sa_bc || j == sh))
@@ -143,9 +145,10 @@ void bc250_shim_wreg(struct amdgpu_device *adev, unsigned int dword_index, unsig
 		return;
 	n = selected(list);
 	for (k = 0; k < n; k++) {
-		if (dword_index == g_idx_cc)
-			m.cc[list[k]] = value;
-		else if (m.stuck_spi_sa != list[k] + 1u)
+		if (dword_index == g_idx_cc) {
+			if (m.stuck_cc_sa != list[k] + 1u)
+				m.cc[list[k]] = value;
+		} else if (m.stuck_spi_sa != list[k] + 1u)
 			m.spi[list[k]] = value;
 	}
 }
@@ -422,6 +425,60 @@ static void test_decide_closed_record(void)
 	CHECK(d.clear_closed && d.closed_reason == 0u);
 }
 
+/* The driver reads each field of a decision, so each start writes all of them, and a start at 24 names no mask. */
+static void test_decide_writes_all(void)
+{
+	static const unsigned int modes[] = { 0, 24, 32, 40 };
+	unsigned int c, i;
+
+	for (c = 0; c < 4u * 64u; c++) {
+		struct bc250_cu_request r = request((c & 4u) != 0, modes[c & 3u]);
+		struct bc250_cu_decision zeros, ones;
+
+		r.pending = (c & 8u) ? 40 : 0;
+		r.confirmed = (c & 16u) ? 40 : 0;
+		r.closed_present = (c & 32u) != 0;
+		r.closed = 7;
+		r.disable_present = (c & 64u) != 0;
+		r.disable = 0x210u;		/* WGP 4 of SA 0 and SA 1 */
+		if (c & 128u)
+			r.sa_count = 0;
+		memset(&zeros, 0, sizeof(zeros));
+		memset(&ones, 0xFF, sizeof(ones));
+		bc250_cu_decide(&r, &zeros);
+		bc250_cu_decide(&r, &ones);
+		CHECK(memcmp(&zeros, &ones, sizeof(zeros)) == 0);
+		if (zeros.mode == 40) {
+			CHECK_EQ(zeros.disable, r.disable_present ? r.disable : 0u);
+			CHECK_EQ(zeros.encoded, 40u | zeros.disable << 8);
+		} else {
+			CHECK(zeros.disable == 0 && zeros.encoded == 0);
+		}
+		if (!r.closed_present)
+			CHECK(zeros.closed_reason == 0 || zeros.force_stock);
+	}
+	/* Each bit of the mask belongs to one WGP of one SA, and only a WGP that the part has can be named. */
+	for (c = 0; c < 6u * 7u; c++) {
+		const unsigned int sas = c % 6u, wgps = c / 6u;
+
+		for (i = 0; i < 32u; i++) {
+			struct bc250_cu_request r = request(1, 40);
+			struct bc250_cu_decision d;
+
+			r.sa_count = sas;
+			r.wgps_per_sa = wgps;
+			r.disable_present = 1;
+			r.disable = 1u << i;
+			bc250_cu_decide(&r, &d);
+			if (sas < 1u || sas > 4u || wgps < 1u || wgps > 5u)
+				CHECK_EQ(d.reason, BC250_CU_REASON_TOPOLOGY);
+			else
+				CHECK_EQ(d.reason, i / 5u < sas && i % 5u < wgps ? BC250_CU_REASON_NONE :
+						   BC250_CU_REASON_INVALID_DISABLE);
+		}
+	}
+}
+
 static void test_targets(void)
 {
 	unsigned int cc, spi;
@@ -447,6 +504,13 @@ static void test_targets(void)
 	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, 0x27, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
 	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, 0xffff0000u, 0x0, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
 	CHECK_EQ(bc250_cu_targets_ex(33, 0, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_INVALID_SETTING);
+	/* An SPI policy that this code does not know accepts no state. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_RESET_HI + 1, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
+	/* One WGP is the smallest SA, five the largest. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 0, BC250_CU_SPI_ZERO_HI, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_TOPOLOGY);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 1, BC250_CU_SPI_ZERO_HI, 0xfffe0000u, 0x1, &cc, &spi), BC250_CU_REASON_NONE);
+	CHECK_EQ(cc, 0xfffe0000u); CHECK_EQ(spi, 0x1u);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 6, BC250_CU_SPI_ZERO_HI, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_TOPOLOGY);
 }
 
 static void test_info(void)
@@ -469,6 +533,31 @@ static void test_info(void)
 	CHECK_EQ(info.bitmap[0][0], 0x3FF); CHECK_EQ(info.bitmap[1][1], 0x3FF); CHECK_EQ(info.ao_bitmap[1][0], 0x3FF);
 	bc250_cu_info_from_wgps(mixed, 2, 2, 10, &info);
 	CHECK_EQ(info.active, 38); CHECK_EQ(info.bitmap[0][1], 0xFF);
+
+	/* Another WGP in each SA: each SA has its own byte of the mask. Bits past the SA's WGPs count for nothing. */
+	{
+		const unsigned int one[SA] = { 0x01, 0x02, 0x04, 0xFFE8 };
+
+		bc250_cu_info_from_wgps(one, 2, 2, 8, &info);
+		CHECK_EQ(info.active, 8); CHECK_EQ(info.ao_mask, 0xC0300C03u);
+		CHECK_EQ(info.bitmap[1][1], 0xC0); CHECK_EQ(info.ao_bitmap[1][1], 0xC0);
+	}
+	/* More SEs and SAs than the mask has bytes for: they count, and only the first two of each are in the mask. A fifth
+	 * one has no place in the result. */
+	{
+		unsigned int all[9];
+
+		for (i = 0; i < 9; i++)
+			all[i] = 0x8;		/* CU 6 and 7, which the first two SAs of an SE do not have here */
+		all[0] = all[1] = all[3] = all[4] = 0x1;
+		bc250_cu_info_from_wgps(all, 3, 3, 10, &info);
+		CHECK_EQ(info.active, 18); CHECK_EQ(info.ao_mask, 0x03030303u);
+		CHECK_EQ(info.bitmap[2][2], 0xC0); CHECK_EQ(info.ao_bitmap[0][2], 0xC0);
+		bc250_cu_info_from_wgps(all, 5, 1, 10, &info);
+		CHECK_EQ(info.active, 8);
+		bc250_cu_info_from_wgps(all, 1, 5, 10, &info);
+		CHECK_EQ(info.active, 8);
+	}
 }
 
 static void check_broadcast_left(void)
@@ -661,6 +750,65 @@ static void test_apply(void)
 	CHECK(!hw.ran); CHECK_EQ(hw.reason, BC250_CU_REASON_TOPOLOGY); CHECK_EQ(m.banked_writes, 0);
 }
 
+/* What the last start left in the record never becomes a part of this start's report. */
+static void test_apply_record(void)
+{
+	static const unsigned int bad[][3] = {	/* SEs, SAs per SE, CUs per SA */
+		{ 0, 2, 10 }, { 2, 0, 10 }, { 3, 2, 10 }, { 2, 2, 0 }, { 2, 2, 1 }, { 2, 2, 9 }, { 2, 2, 12 },
+	};
+	struct bc250_cu_mode_hw hw;
+	unsigned int stock_cc[SA], stock_spi[SA], c, k;
+
+	for (c = 0; c < sizeof(bad) / sizeof(bad[0]); c++) {
+		model_reset(STOCK_CC, STOCK_SPI);
+		m.pg_cntl = 0x123;
+		m.grbm = 0x5A5A;
+		memset(&hw, 0, sizeof(hw));
+		hw.mode = 40;
+		hw.max_cu_per_sh = bad[c][2];
+		hw.ran = 1; hw.wrote = 1; hw.applied = 40; hw.consistent = 1; hw.after_rlc_ran = 1; hw.rlc_pg_cntl_after = 8;
+		g_adev->gfx.config.max_shader_engines = bad[c][0];
+		g_adev->gfx.config.max_sh_per_se = bad[c][1];
+		bc250_cu_mode_apply(g_adev, &hw, select_se_sh);
+		CHECK_EQ(hw.reason, BC250_CU_REASON_TOPOLOGY);
+		CHECK(!hw.ran && !hw.wrote && !hw.applied && !hw.consistent && !hw.after_rlc_ran && !hw.rlc_pg_cntl_after);
+		CHECK(hw.rlc_pg_cntl == 0 && m.grbm == 0x5A5A && m.banked_writes == 0);	/* no register was touched */
+	}
+	g_adev->gfx.config.max_shader_engines = 2;
+	g_adev->gfx.config.max_sh_per_se = 2;
+
+	/* No record or no bank select: no access. */
+	model_reset(STOCK_CC, STOCK_SPI);
+	m.grbm = 0x5A5A;
+	memset(&hw, 0, sizeof(hw));
+	hw.mode = 40; hw.max_cu_per_sh = 10;
+	bc250_cu_mode_apply(g_adev, NULL, select_se_sh);
+	bc250_cu_mode_apply(g_adev, &hw, NULL);
+	bc250_cu_mode_after_rlc(g_adev, NULL, select_se_sh);
+	bc250_cu_mode_after_rlc(g_adev, &hw, NULL);
+	CHECK(!hw.ran && !hw.after_rlc_ran && m.grbm == 0x5A5A);
+
+	model_reset(STOCK_CC, STOCK_SPI);
+	m.aon = 0x55;
+	run(&hw, 24, 0, NULL, NULL);
+	CHECK_EQ(hw.rlc_aon_wgp_mask, 0x55u);
+
+	/* SA 1's CC does not take the write, its SPI does. The way back must then look at the SPI too. */
+	model_reset(STOCK_CC, STOCK_SPI);
+	m.stuck_cc_sa = 2;
+	run(&hw, 40, 0, NULL, NULL);
+	CHECK_EQ(hw.applied, 24); CHECK_EQ(hw.reason, BC250_CU_REASON_READBACK); CHECK(hw.consistent);
+	check_registers(STOCK_CC, STOCK_SPI);
+
+	/* 24 over the 40 of the last start, and one SA does not take it: unknown, not 24. */
+	for (k = 0; k < SA; k++) { stock_cc[k] = STOCK_CC; stock_spi[k] = STOCK_SPI; }
+	model_reset(FULL_CC, FULL_SPI);
+	m.stuck_spi_sa = 4;
+	run(&hw, 24, 0, stock_cc, stock_spi);
+	CHECK_EQ(hw.applied, 0); CHECK_EQ(hw.reason, BC250_CU_REASON_RESTORE_FAILED); CHECK(!hw.consistent);
+	check_broadcast_left();
+}
+
 static void test_targets_spi_zero_hi_strict(void)
 {
 	unsigned int cc = 0, spi = 0;
@@ -744,6 +892,16 @@ static void test_apply_oberon_36_to_40_and_restore(void)
 	bc250_cu_info_from_wgps(hw.active_wgps, hw.se_count, hw.sh_per_se, hw.max_cu_per_sh, &info);
 	CHECK_EQ(info.active, 40);
 	check_broadcast_left();
+
+	/* Power gating stays on after the RLC stage: back to stock, and only SA2 and SA3 are written, because SA0 and SA1
+	 * are at stock already. */
+	m.banked_writes = 0;
+	m.pg_cntl = 0x1;
+	bc250_cu_mode_after_rlc(g_adev, &hw, select_se_sh);
+	CHECK_EQ(hw.applied, 24); CHECK_EQ(hw.reason, BC250_CU_REASON_POWER_GATING); CHECK_EQ(m.banked_writes, 4);
+	for (k = 0; k < SA; k++) { CHECK_EQ(m.cc[k], oberon_cc[k]); CHECK_EQ(m.spi[k], oberon_spi[k]); }
+	for (k = 0; k < SA; k++) { m.cc[k] = 0xFFE00000u; m.spi[k] = 0xFFFFu; }
+	m.pg_cntl = 0;
 
 	/* Warm restart back to stock (mode 24, have_stock = 1): restores exact 0xFFEF on SA2/SA3, leaves SA0/SA1 at 0xFFFF -> 36 CUs. */
 	m.banked_writes = 0;
@@ -854,12 +1012,14 @@ int main(void)
 	      allowed(g_idx_pg) && allowed(g_idx_aon));
 
 	test_decide();
+	test_decide_writes_all();
 	test_confirmed_survives_headless_starts();
 	test_targets();
 	test_targets_spi_zero_hi_strict();
 	test_targets_spi_reset_hi_oberon();
 	test_info();
 	test_apply();
+	test_apply_record();
 	test_apply_oberon_36_to_40_and_restore();
 	free(g_adev);
 	if (g_failures == 0) {
