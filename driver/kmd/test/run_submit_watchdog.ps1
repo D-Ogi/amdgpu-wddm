@@ -55,8 +55,8 @@ function Ordered([string]$body,[string]$what,[string[]]$steps){
 }
 $dpc=Body $wddm 'static void WddmSubmitDpcCheck('
 if($RearmOutsideLock){
-    # Move the re-arm's KeSetTimer out of the critical section, by swapping it with the release that follows it.
-    $set='KeSetTimer(&wddm->SubmitTimer, due, &wddm->SubmitDpc);'
+    # Move the re-arm out of the critical section, by swapping it with the release that follows it.
+    $set='WddmRingTimerArmLocked(wddm, &wddm->Gfx);'
     $rel='KeReleaseSpinLock(&wddm->Lock, irql);'
     $iSet=$dpc.LastIndexOf($set);$iRel=$dpc.IndexOf($rel,$iSet)
     if($iSet -lt 0 -or $iRel -lt 0){throw 'negative control: the re-arm or the lock release moved'}
@@ -71,13 +71,21 @@ $flat=Get-ChildItem "$repo\driver\kmd\*" -Recurse -File | Where-Object { $_.Exte
     Select-String -SimpleMatch 'BC250_WDDM_SUBMIT_TIMEOUT_MS'
 if($flat){Write-Output "FAIL source check: BC250_WDDM_SUBMIT_TIMEOUT_MS is back in $($flat[0].Path) (BD-114 7.1)";Write-Output 'test-end: source checks exit 1';exit 1}
 # 7.3: the stamp, the window and the first look all happen when the job becomes the head.
-Ordered (Body $wddm 'static void WddmGfxHeadLocked(') 'WddmGfxHeadLocked' @(
+# The head step, the node-0 stamp it calls and the arm helper the stamp is followed by. Three bodies since the two
+# nodes share one head step, and the order across them is pinned by the call sites in WddmRingHeadLocked.
+Ordered (Body $wddm 'static void WddmRingHeadLocked(') 'WddmRingHeadLocked' @(
     'Bc250SubmitWatchdogIdle(&Wddm->SubmitWatchdog);',
-    'if (job->Deadline == 0ull)',
-    'job->HeadSince = now;',
-    'Bc250SubmitHeadDeadline(job->Deadline, now, Wddm->SubmitBudgetMs)',
-    'Bc250SubmitWatchdogArm(&Wddm->SubmitWatchdog, now);',
-    'KeSetTimer(&Wddm->SubmitTimer, due, &Wddm->SubmitDpc);')
+    'if (watchdog) WddmGfxHeadStampLocked(Wddm, job);',
+    'WddmRingTimerArmLocked(Wddm, ring);')
+Ordered (Body $wddm 'static void WddmGfxHeadStampLocked(') 'WddmGfxHeadStampLocked' @(
+    'if (Job->Deadline == 0ull)',
+    'Job->HeadSince = now;',
+    'Bc250SubmitHeadDeadline(Job->Deadline, now, Wddm->SubmitBudgetMs)',
+    'Bc250SubmitWatchdogArm(&Wddm->SubmitWatchdog, now);')
+Ordered (Body $wddm 'static void WddmRingTimerArmLocked(') 'WddmRingTimerArmLocked' @(
+    'if (Ring->TimerArmed || Wddm->Stopping) return;',
+    'Ring->TimerArmed = TRUE;',
+    'KeSetTimer(&Ring->Timer, due, &Ring->Dpc);')
 # 7.2 and the lock: the token is read, the window judges, and the re-arm is INSIDE the critical section. A
 # KeSetTimer after the release can arm a timer that WddmStop has already cancelled and is about to free.
 Ordered $dpc 'the submit watchdog DPC' @(
@@ -91,7 +99,7 @@ Ordered $dpc 'the submit watchdog DPC' @(
     'case BC250_SUBMIT_OBSERVATION_GAP_RESET: wddm->SubmitGapResets++; break;',
     'if (stale && head != NULL && now >= head->Deadline)',
     'wddm->SubmitRearms++;',
-    'KeSetTimer(&wddm->SubmitTimer, due, &wddm->SubmitDpc);',
+    'WddmRingTimerArmLocked(wddm, &wddm->Gfx);',
     'KeReleaseSpinLock(&wddm->Lock, irql);')
 # 7.7: the timeout line carries the measured numbers.
 if($wddm -notmatch 'timeout measured: head %lu ms, queued %lu ms, stale %lu ms, budget %lu ms'){Write-Output 'FAIL source check: the timeout line does not report the measured times (BD-114 7.7)';Write-Output 'test-end: source checks exit 1';exit 1}

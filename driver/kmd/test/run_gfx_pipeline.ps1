@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\gfx-submit-pipeline\tests",[switch]$WithoutCapacity,[switch]$WithoutBoundaryPad,[switch]$WithoutPadCapacity,[switch]$EqualityFence,[switch]$SerializeGather,[switch]$IdleOnlyPresent,[switch]$KmdOnly,[string]$SourceRoot='',[string]$MesaSource=$(if ($env:BC250_RADV_SOURCE) { $env:BC250_RADV_SOURCE } else { '' }))
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\gfx-submit-pipeline\tests",[switch]$WithoutCapacity,[switch]$WithoutBoundaryPad,[switch]$WithoutPadCapacity,[switch]$EqualityFence,[switch]$SerializeGather,[switch]$IdleOnlyPresent,[switch]$SharedRefusalCounter,[switch]$ComputeTakesWatchdog,[switch]$KmdOnly,[string]$SourceRoot='',[string]$MesaSource=$(if ($env:BC250_RADV_SOURCE) { $env:BC250_RADV_SOURCE } else { '' }))
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp'; $env:TMP=$env:TEMP
@@ -20,6 +20,23 @@ if($IdleOnlyPresent){
     $try='= WddmRingSubmitIbs(Device,'
     if(($actual.Substring($at) -split [regex]::Escape($try)).Count -ne 3){throw 'the two tries of the held submission moved'}
     $actual=$actual.Substring(0,$at)+$actual.Substring($at).Replace($try,'= completed!=mock_seq ? STATUS_DEVICE_BUSY : WddmRingSubmitIbs(Device,')
+    [IO.File]::WriteAllText("$Out\gfx_pipeline_actual.inc",$actual)
+}
+# The refusal counter of a ring write that failed for a reason other than pressure belongs to the node that wrote.
+# This control sends node 2's refusal to node 0's counter, which is what one shared submit path makes possible.
+if($SharedRefusalCounter){
+    $actual=Get-Content "$Out\gfx_pipeline_actual.inc" -Raw
+    $anchor='InterlockedIncrement(&ring->Refused)'
+    if((([regex]::Matches($actual,[regex]::Escape($anchor))).Count) -ne 1){throw 'the refusal counter of the ring write moved'}
+    $actual=$actual.Replace($anchor,'InterlockedIncrement(&Wddm->Gfx.Refused)')
+    [IO.File]::WriteAllText("$Out\gfx_pipeline_actual.inc",$actual)
+}
+# The submit watchdog belongs to node 0. This control gives it to the head of each ring.
+if($ComputeTakesWatchdog){
+    $actual=Get-Content "$Out\gfx_pipeline_actual.inc" -Raw
+    $anchor='const BOOLEAN watchdog = (Node != BC250_WDDM_NODE_COMPUTE);'
+    if((([regex]::Matches($actual,[regex]::Escape($anchor))).Count) -ne 1){throw 'the watchdog rule of the head step moved'}
+    $actual=$actual.Replace($anchor,'const BOOLEAN watchdog = TRUE;')
     [IO.File]::WriteAllText("$Out\gfx_pipeline_actual.inc",$actual)
 }
 if($SerializeGather){
@@ -80,10 +97,10 @@ if(!$KmdOnly){
 # positive run (MinChecks), so that a program that stops early is not a result. SerializeGather pins no count: it needs
 # a Mesa tree (not -KmdOnly) and a failure of the gather test alone, with the ring and pipeline tests clean.
 . "$PSScriptRoot\host_native.ps1"
-$controls=[ordered]@{WithoutCapacity=@(3,0);WithoutBoundaryPad=@(15,0);WithoutPadCapacity=@(4,0);EqualityFence=@(2,132);IdleOnlyPresent=@(0,146);SerializeGather=@(0,0)}
-# The checks of the positive run (with BC250_GFX_PENDING_MAX=32 and node 2 cases): ring 10070, pipeline 4114. A control
-# may run more (a failing wait loops longer: EqualityFence 209109, IdleOnlyPresent 132318 pipeline checks), never fewer.
-$minChecks=@{Ring=10070;Pipeline=4114}
+$controls=[ordered]@{WithoutCapacity=@(3,0);WithoutBoundaryPad=@(15,0);WithoutPadCapacity=@(4,0);EqualityFence=@(2,132);IdleOnlyPresent=@(0,146);SharedRefusalCounter=@(0,1);ComputeTakesWatchdog=@(0,1);SerializeGather=@(0,0)}
+# The checks of the positive run (with BC250_GFX_PENDING_MAX=32 and node 2 cases): ring 10070, pipeline 4122. A control
+# may run more (a failing wait loops longer: EqualityFence 209139, IdleOnlyPresent 132348 pipeline checks), never fewer.
+$minChecks=@{Ring=10070;Pipeline=4122}
 $chosen=@($controls.Keys | Where-Object { $PSBoundParameters.ContainsKey($_) })
 if($chosen.Count -gt 1){throw "one negative control at a time: $($chosen -join ', ')"}
 $ring=Invoke-HostTest "$Out\ring_test.exe" "$Out\ring_test.log" '^GFX ring capacity/fence order: (?<checks>\d+) checks, (?<failures>\d+) failures$'

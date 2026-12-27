@@ -537,6 +537,29 @@ typedef struct _BC250_PAGING_JOB {
 } BC250_PAGING_JOB;
 C_ASSERT(sizeof(BC250_PAGING_JOB)<=PAGING_PRIVATE_JOB_BYTES);
 
+// The channel of one WDDM node that runs indirect buffers: node 0 (gfx) and node 2 (compute,
+// docs/design/compute-node.md). The two nodes keep the same rules - a completion queue in submit order, a
+// completion of fence N retires every fence up to N, and a software completion that arrives while a job is on the
+// ring waits for it - so they share this structure and the functions below take the node number and select the
+// instance (WddmRing). Node 1 (paging) is a different mechanism and keeps its own fields.
+//
+// Lock: Pending, HeadSeq, DeferredValid, DeferredFence and TimerArmed are written under BC250_WDDM::Lock, and
+// SubmitMutex is held across a submission (submit mutex first, then Lock). The three counters are interlocked.
+typedef struct _BC250_WDDM_RING {
+    FAST_MUTEX SubmitMutex;
+    BC250_GFX_COMPLETION_QUEUE Pending;
+    volatile LONG HeadSeq;              // 0 when Pending is empty, else head->Seq. The lockless fence peek
+                                        // reads it; valid in-flight sequences are never 0 (gfx.c).
+    BOOLEAN DeferredValid;              // a software fence held back while a job is on this ring
+    UINT DeferredFence;
+    BOOLEAN TimerArmed;                 // avoids a redundant KeSetTimer/KeCancelTimer spinlock on every submit
+    KTIMER Timer;                       // there is no GPU reset on this part (facts M53): a fence that does not
+    KDPC Dpc;                           // arrive is completed in software and the ring is left alone from then on
+    volatile LONG Submitted;
+    volatile LONG Completed;
+    volatile LONG Refused;
+} BC250_WDDM_RING;
+
 // M15.14 increment 2: the E26R resource record a CreateAllocation arrived with, as a counter index.
 // Version 0 is a call with no record, including standard allocations and the compositor's own primary.
 // Versions 1 to 3 keep their original buckets. The v4 private GPU-only group uses OTHER; the separate
@@ -833,23 +856,18 @@ typedef struct _BC250_WDDM {
     volatile LONG64 PagingNativePtes;
     volatile LONG64 PagingNativeTransfers, PagingNativeFills, PagingNativeBytes, PagingDmaGapProofs;
 
-    // Stage C: a DMA buffer with bytes in it goes down the gfx ring (gfx.c, one in flight at most) and its fence is
-    // reported when the hardware's arrives - from the IH DPC, from the submit itself if the interrupt won the race,
-    // or from the watchdog. Software completions that come while one is in flight are held back and published
-    // with it: a completion of fence N retires every fence up to N, so N + 1 must not be reported first.
-    // All of it under Lock.
-    FAST_MUTEX GfxSubmitMutex;
-    BC250_GFX_COMPLETION_QUEUE GfxPending;
-    BOOLEAN HwPending;
-    volatile LONG GfxHeadSeq;           // Wave 8C: 0 when GfxPending empty, else head->Seq (written under Lock)
+    // Stage C: a DMA buffer with bytes in it goes down the ring of its node (gfx.c, one in flight at most) and its
+    // fence is reported when the hardware's arrives - from the IH DPC, from the submit itself if the interrupt won
+    // the race, or from the node's timer. The two rings of the IB nodes, both as BC250_WDDM_RING above.
+    //
+    // Everything that belongs to node 0 alone follows them: the diagnostic watchdog and its numbers. Node 2 has no
+    // watchdog at all; its Timer only polls the fence while a job is at the head, so that a lost end-of-pipe
+    // interrupt cannot leave a finished job unreported.
+    BC250_WDDM_RING Gfx;
+    BC250_WDDM_RING Compute;
     ULONG HwSeq;                        // gfx.c's sequence number of the submission in flight
     UINT HwFence;
     UINT HwNode;
-    BOOLEAN DeferredValid;
-    UINT DeferredFence;
-    BOOLEAN SubmitTimerArmed;           // Wave 7A: under Lock, avoids redundant KeSetTimer/KeCancelTimer spinlocks
-    KTIMER SubmitTimer;                 // there is no GPU reset on this part (facts M53): a fence that does not
-    KDPC SubmitDpc;                     // arrive is completed in software and the ring is left alone from then on
     // BD-114, latched at WddmStart and read everywhere the watchdog's budget is needed. SubmitBudgetMs is the
     // budget of one head job, SubmitTickMs how often the DPC looks for progress inside it, SubmitWatchdog the
     // staleness window of node 0 (under Lock, like the queue it watches).
@@ -864,25 +882,8 @@ typedef struct _BC250_WDDM {
     volatile LONG SubmitChecks;         // checks the DPC made at all
     volatile LONG SubmitHeadMaxMs;      // sampled software-head age high water, not GPU execution time
     volatile LONG SubmitQueueMaxMs;     // the longest a job waited in the queue before it became the head
-    volatile LONG HwSubmitted;
-    volatile LONG HwCompleted;
     volatile LONG HwTimeouts;
-    volatile LONG HwRefused;
-    // WDDM node 2 (docs/design/compute-node.md): the compute ring's channel, node 0's shape, under Lock as well.
-    // ComputeTimer polls the fence while a job is at the head; there is no diagnostic watchdog for node 2.
-    FAST_MUTEX ComputeSubmitMutex;
-    BC250_GFX_COMPLETION_QUEUE ComputePending;
-    BOOLEAN ComputeHwPending;
-    volatile LONG ComputeHeadSeq;       // Wave 8C: 0 when ComputePending empty, else head->Seq (written under Lock)
-    BOOLEAN ComputeDeferredValid;
-    UINT ComputeDeferredFence;
-    BOOLEAN ComputeTimerArmed;          // Wave 7A: under Lock, avoids redundant KeSetTimer/KeCancelTimer spinlocks
-    KTIMER ComputeTimer;
-    KDPC ComputeDpc;
-    volatile LONG ComputeHwSubmitted;
-    volatile LONG ComputeHwCompleted;
-    volatile LONG ComputeHwRefused;
-    volatile LONG ComputePolls;
+    volatile LONG ComputePolls;         // node 2's poll timer, the only counter of node 2 that node 0 has not got
     // M8: contract blobs (umd_blob.c). Alloc refusals and submits that did not reach the ring are counted
     // separately from the GDI path, so a desktop present cannot spend the evidence.
     volatile LONG UmdAllocs;
@@ -2030,10 +2031,38 @@ void WddmKickPhoenixPendingReports(_Inout_ BC250_DEVICE *Device, ULONG NodeMask)
 }
 #endif
 
-// Caller holds Lock. Is a job of this IB node (0 or 2) on its ring?
+// The ring of an IB node: node 2 (compute) has one, every other node reads node 0's. One selector, so that the
+// node number is compared in one place. Callers pass node 0 or node 2; node 1 has its own mechanism.
+static const BC250_WDDM_RING* WddmRingRead(_In_ const BC250_WDDM* Wddm, UINT Node)
+{
+    return Node == BC250_WDDM_NODE_COMPUTE ? &Wddm->Compute : &Wddm->Gfx;
+}
+
+// The same ring to write. The cast is the only way C has to share one selector between a reader and a writer;
+// the caller's own Wddm is not const, so no constant object is written through it.
+static BC250_WDDM_RING* WddmRing(_Inout_ BC250_WDDM* Wddm, UINT Node)
+{
+    return (BC250_WDDM_RING*)WddmRingRead(Wddm, Node);
+}
+
+// Caller owns Lock.
+static BC250_GFX_COMPLETION_QUEUE* WddmRingQueue(_Inout_ BC250_WDDM* Wddm, UINT Node)
+{
+    return &WddmRing(Wddm, Node)->Pending;
+}
+
+// Is a job of this IB node (0 or 2) on its ring? The queue is the answer: a job is on the ring from the push that
+// follows the ring write until the pop that its fence causes, and WddmRingHeadLocked derives the head state from
+// the same count. Until this function read the queue, a BOOLEAN beside it said the same thing and went stale
+// between WddmAdapterReset, which empties both queues, and RestartFromTimeout, which calls WddmRingHeadLocked.
+//
+// Every caller but one holds Lock. The exception is the drain of WddmStop, which read the old BOOLEAN without the
+// lock for the same reason: Count is one naturally aligned 32-bit word, and only a holder of Lock writes it, so a
+// read returns the value before or after one push or one pop and never a mix of the two. The drain polls the
+// fence itself before every read, so a value one step out of date costs one more 10 ms step and no correctness.
 static BOOLEAN WddmRingPendingLocked(_In_ const BC250_WDDM* Wddm, UINT Node)
 {
-    return Node == BC250_WDDM_NODE_COMPUTE ? Wddm->ComputeHwPending : Wddm->HwPending;
+    return WddmRingRead(Wddm, Node)->Pending.Count != 0u;
 }
 
 // Same for a preemption. The DDI may not report inline either, and the fence it wants to name as last completed
@@ -2129,9 +2158,12 @@ static void WddmCompleteSoftware(_Inout_ BC250_DEVICE* Device, UINT FenceId, UIN
     }
     // Node 1 returned above: its software fence goes through the paging FIFO (WddmSubmitPagingHardware).
     deferred = WddmRingPendingLocked(wddm, NodeOrdinal);
-    if (deferred && NodeOrdinal == BC250_WDDM_NODE_COMPUTE)
-    { wddm->ComputeDeferredValid = TRUE; wddm->ComputeDeferredFence = FenceId; }
-    else if (deferred) { wddm->DeferredValid = TRUE; wddm->DeferredFence = FenceId; }
+    if (deferred)
+    {
+        BC250_WDDM_RING* ring = WddmRing(wddm, NodeOrdinal);
+        ring->DeferredValid = TRUE;
+        ring->DeferredFence = FenceId;
+    }
     else WddmRecordCompletionLocked(wddm, FenceId, NodeOrdinal);
     KeReleaseSpinLock(&wddm->Lock, irql);
     if (!deferred) WddmQueueReport(wddm);
@@ -2152,8 +2184,7 @@ static void WddmFailSubmission(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT 
     first=!wddm->RefusalPending[Node];
     wddm->RefusalPending[Node]=TRUE;
     wddm->WatchdogFaulted[Node]=TRUE;
-    if (Node==BC250_WDDM_NODE_COMPUTE) wddm->ComputeDeferredValid=FALSE;
-    else if (Node!=BC250_WDDM_NODE_COPY) wddm->DeferredValid=FALSE;
+    if (Node!=BC250_WDDM_NODE_COPY) WddmRing(wddm,Node)->DeferredValid=FALSE;   // node 1 has no ring of its own
     if (Node==BC250_WDDM_NODE_COPY) GfxPagingSubmitFail(Device);
     else if (Node==BC250_WDDM_NODE_COMPUTE) GfxComputeClose(Device);     // node 2 does not witness the start
     else GfxSubmitFail(Device);
@@ -2183,8 +2214,9 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
     first=!wddm->WatchdogFaulted[node];
     wddm->RefusalPending[node]=TRUE;
     wddm->WatchdogFaulted[node]=TRUE;
-    if (node==BC250_WDDM_NODE_COMPUTE) { wddm->ComputeDeferredValid=FALSE; GfxComputeClose(device); }
-    else { wddm->DeferredValid=FALSE; GfxSubmitFail(device); }
+    WddmRing(wddm,node)->DeferredValid=FALSE;
+    if (node==BC250_WDDM_NODE_COMPUTE) GfxComputeClose(device);
+    else GfxSubmitFail(device);
     KeReleaseSpinLock(&wddm->Lock,irql);
     if (first) GuardLog("wddm: gfx engine fault (%s); node %u closed, QueryEngineStatus unresponsive, recovery required",
                         Why, node);
@@ -2210,8 +2242,7 @@ void WddmReportPhoenixNodeFault(_Inout_ BC250_DEVICE *Device, ULONG NodeMask, _I
             if (!wddm->WatchdogFaulted[n]) firstMask |= (1u << n);
             wddm->RefusalPending[n] = TRUE;
             wddm->WatchdogFaulted[n] = TRUE;
-            if (n == BC250_WDDM_NODE_COMPUTE) wddm->ComputeDeferredValid = FALSE;
-            else if (n == BC250_WDDM_NODE_3D) wddm->DeferredValid = FALSE;
+            if (n != BC250_WDDM_NODE_COPY) WddmRing(wddm, n)->DeferredValid = FALSE;
         }
     }
     KeReleaseSpinLock(&wddm->Lock, irql);
@@ -2351,7 +2382,7 @@ static BOOLEAN WddmSubmitProgress(_Inout_ BC250_DEVICE* Device, _Out_ ULONGLONG*
 // 300 us definition, this is where the two edges are.
 //
 // Each edge exists in exactly one place, and both already run under Lock:
-//   node 0: WddmGfxHeadLocked below. The gfx completion queue going empty is the ring going idle; a submit
+//   node 0: WddmRingHeadLocked below. The gfx completion queue going empty is the ring going idle; a submit
 //           pushing onto an empty queue is the ring going busy. A retirement that leaves other jobs queued is
 //           neither edge, and a second call while the ring is already idle must not restart the clock, which is
 //           what Bc250RingGapOpen refuses.
@@ -2383,109 +2414,174 @@ static void WddmRingGapVsync(_Inout_ BC250_WDDM* Wddm)
     InterlockedIncrement(&Wddm->RingGapVsyncStampsHw);   // so a vsync-ended count of 0 can be told from no stamp
 }
 
-// Caller owns Lock. BD-114 (ANALYSIS.md 7.3): the budget belongs to the job AT THE HEAD and is stamped when it
-// gets there, not when it was written to the ring. Until 0.7.216.27 the stamp was the ring write, so a packet
-// behind six others on this seven-deep queue could have its whole budget spent queueing - which is the half of
-// the defect the q27 dump needed (the g12 dump's queue held exactly one job, so it needed 7.1 and 7.2 instead).
+// Caller owns Lock. Arm a ring's one-shot timer for the next look, unless it is already armed or the device is
+// stopping. Wave 7A: arming only on idle->active (or after the DPC fired) keeps every submit behind an armed head
+// off the global kernel timer wheel.
+//
+// UNDER THE LOCK, and this is not a style choice. WddmSuspendRetained sets Stopping and cancels this timer in one
+// critical section; WddmStop sets Stopping under the lock and cancels after releasing it (step 1 of its own
+// comment). Either shape is safe only for an arm that holds the same lock: such an arm is either before the
+// Stopping store, and is then taken back by the cancel, the KeRemoveQueueDpc and the KeFlushQueuedDpcs that
+// follow it, or after it, and then reads Stopping as TRUE and does not arm at all. An arm outside the lock has
+// neither guarantee: it can read Stopping as FALSE and still call KeSetTimer after the cancel, the
+// KeRemoveQueueDpc and the KeFlushQueuedDpcs - on a KTIMER and a KDPC that live inside the BC250_WDDM allocation
+// WddmStop then frees. KeSetTimer and KeCancelTimer both run at IRQL <= DISPATCH_LEVEL, which is where this lock
+// is held, so the invariant costs nothing.
+static void WddmRingTimerArmLocked(_Inout_ BC250_WDDM* Wddm, _Inout_ BC250_WDDM_RING* Ring)
+{
+    LARGE_INTEGER due;
+    ULONG tick;
+
+    if (Ring->TimerArmed || Wddm->Stopping) return;
+    tick = Wddm->SubmitTickMs != 0ul ? Wddm->SubmitTickMs : 1ul;
+    due.QuadPart = -10000ll * (LONGLONG)tick;
+    Ring->TimerArmed = TRUE;
+    KeSetTimer(&Ring->Timer, due, &Ring->Dpc);
+}
+
+// Caller owns Lock. The undo of the arm above: the flag and the timer always move together, so that no path
+// leaves the flag set over a cancelled timer and refuses the next arm.
+static void WddmRingTimerCancelLocked(_Inout_ BC250_WDDM_RING* Ring)
+{
+    Ring->TimerArmed = FALSE;
+    KeCancelTimer(&Ring->Timer);
+}
+
+// Caller owns Lock. Node 0 alone. BD-114 (ANALYSIS.md 7.3): the budget belongs to the job AT THE HEAD and is
+// stamped when it gets there, not when it was written to the ring. Until 0.7.216.27 the stamp was the ring write,
+// so a packet behind six others on this seven-deep queue could have its whole budget spent queueing - which is the
+// half of the defect the q27 dump needed (the g12 dump's queue held exactly one job, so it needed 7.1 and 7.2
+// instead).
 //
 // A job that already carries a deadline keeps it, which is the rule this function has always stated - appending
 // work must not extend a hung job's watchdog - and is now also what stops a queued job from being charged for
 // its wait. What a push behind a running head MAY move is the moment the watchdog next looks, because the look is
 // a fixed cadence and not a fresh budget: the deadline is absolute and the staleness window keeps accumulating
 // across a deferred check, so the cost of a deferral is one tick of detection latency, and the queue is
-// BC250_GFX_PENDING_MAX deep, so it is bounded. In exchange this function keeps the property it
+// BC250_GFX_PENDING_MAX deep, so it is bounded. In exchange the head step keeps the property it
 // had before BD-114 - it leaves the timer armed whenever a head exists - instead of making the watchdog depend on
 // an unbroken chain of DPC self-re-arms.
-static void WddmGfxHeadLocked(BC250_WDDM* Wddm)
+static void WddmGfxHeadStampLocked(_Inout_ BC250_WDDM* Wddm, _Inout_ BC250_GFX_COMPLETION* Job)
 {
-    BC250_GFX_COMPLETION* job = Bc250GfxQueueHead(&Wddm->GfxPending);
-    LARGE_INTEGER due;
     ULONGLONG now;
-    ULONG tick;
-    WddmRingGapEdgeLocked(Wddm, BC250_WDDM_NODE_3D, job != NULL);
-    Wddm->HwPending = job != NULL;
-    if (!job)
-    {
-        WriteRelease(&Wddm->GfxHeadSeq, 0);
-        Wddm->SubmitTimerArmed = FALSE;
-        KeCancelTimer(&Wddm->SubmitTimer);
-        Bc250SubmitWatchdogIdle(&Wddm->SubmitWatchdog);     // no head: no window to judge
-        return;
-    }
-    WriteRelease(&Wddm->GfxHeadSeq, (LONG)job->Seq);
-    Wddm->HwSeq = job->Seq;
-    Wddm->HwFence = job->Fence;
-    Wddm->HwNode = job->Node;
+
+    Wddm->HwSeq = Job->Seq;
+    Wddm->HwFence = Job->Fence;
+    Wddm->HwNode = Job->Node;
     now = KeQueryInterruptTime();
-    if (job->Deadline == 0ull)
+    if (Job->Deadline == 0ull)
     {
         // A NEW head. One moment supplies 7.3's stamp, 7.2's window and the queue-wait measurement, so the three
         // can never disagree about when this job started running.
-        job->HeadSince = now;
-        job->Deadline = Bc250SubmitHeadDeadline(job->Deadline, now, Wddm->SubmitBudgetMs);
+        Job->HeadSince = now;
+        Job->Deadline = Bc250SubmitHeadDeadline(Job->Deadline, now, Wddm->SubmitBudgetMs);
         // What the job spent waiting, measured: the term section 4.2 of the analysis could not separate.
-        if (job->Submitted != 0ull && now > job->Submitted)
+        if (Job->Submitted != 0ull && now > Job->Submitted)
         {
-            LONG queued = (LONG)Bc250SubmitElapsedMs(job->Submitted, now);
+            LONG queued = (LONG)Bc250SubmitElapsedMs(Job->Submitted, now);
             if (queued > Wddm->SubmitQueueMaxMs) Wddm->SubmitQueueMaxMs = queued;
         }
         Bc250SubmitWatchdogArm(&Wddm->SubmitWatchdog, now);
     }
-    // Wave 7A: only arm SubmitTimer on idle->active (or after DPC fired), avoiding global kernel timer-wheel
-    // contention on every submit while a head is already armed.
-    if (!Wddm->SubmitTimerArmed && !Wddm->Stopping)
-    {
-        tick = Wddm->SubmitTickMs != 0ul ? Wddm->SubmitTickMs : 1ul;
-        due.QuadPart = -10000ll * (LONGLONG)tick;
-        Wddm->SubmitTimerArmed = TRUE;
-        KeSetTimer(&Wddm->SubmitTimer, due, &Wddm->SubmitDpc);
-    }
 }
 
-static void WddmGpuFenceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueReport)
+// Caller owns Lock. The head of a ring's queue decides the ring-gap edge, the head sequence of the lockless fence
+// peek and the timer. Node 0 adds the watchdog stamp above; node 2 has no watchdog, only the poll timer, so it
+// stamps nothing but the moment the job reached the head (docs/design/compute-node.md).
+static void WddmRingHeadLocked(_Inout_ BC250_WDDM* Wddm, UINT Node)
+{
+    BC250_WDDM_RING* ring = WddmRing(Wddm, Node);
+    BC250_GFX_COMPLETION* job = Bc250GfxQueueHead(&ring->Pending);
+    const BOOLEAN watchdog = (Node != BC250_WDDM_NODE_COMPUTE);
+
+    WddmRingGapEdgeLocked(Wddm, Node, job != NULL);
+    if (!job)
+    {
+        WriteRelease(&ring->HeadSeq, 0);
+        WddmRingTimerCancelLocked(ring);
+        if (watchdog) Bc250SubmitWatchdogIdle(&Wddm->SubmitWatchdog);    // no head: no window to judge
+        return;
+    }
+    WriteRelease(&ring->HeadSeq, (LONG)job->Seq);
+    if (watchdog) WddmGfxHeadStampLocked(Wddm, job);
+    else if (job->HeadSince == 0ull) job->HeadSince = KeQueryInterruptTime();
+    WddmRingTimerArmLocked(Wddm, ring);
+}
+
+// Has the fence of a ring's head arrived, on its own fence slot? Node 2 reads the compute slot (gfx.c slot 11).
+static BOOLEAN WddmRingFenceArrived(_Inout_ BC250_DEVICE* Device, UINT Node, ULONG Seq)
+{
+    return Node == BC250_WDDM_NODE_COMPUTE ? GfxComputeFenceArrived(Device, Seq) : GfxFenceArrived(Device, Seq);
+}
+
+// Retire every job of one ring whose fence has arrived, oldest first, and publish the newest fence they retire.
+// Called from the IH DPC (pnp.c), from the submit itself and from the ring's own timer, at <= DISPATCH_LEVEL.
+static void WddmRingFenceCore(_Inout_ BC250_DEVICE* Device, UINT Node, BOOLEAN QueueReport)
 {
     BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+    BC250_WDDM_RING* ring;
     BOOLEAN done = FALSE;
     UINT fence = 0, node = 0;
     KIRQL irql;
     BC250_GFX_COMPLETION* job;
     ULONG headSeq;
+
     if (wddm == NULL) return;
-    // Wave 8C: skip wddm->Lock when the GFX queue is empty or the head fence has not arrived yet.
-    // GfxHeadSeq is written under Lock in WddmGfxHeadLocked (and cleared in WddmAdapterReset);
-    // valid in-flight sequences are always non-zero (gfx.c).
-    headSeq = (ULONG)ReadAcquire(&wddm->GfxHeadSeq);
-    if (headSeq == 0 || !GfxFenceArrived(Device, headSeq)) return;
+    // Node 2 exists only where the gates opened it; without it there is no compute ring to read.
+    if (Node == BC250_WDDM_NODE_COMPUTE && wddm->NodeCount <= BC250_WDDM_NODE_COMPUTE) return;
+    ring = WddmRing(wddm, Node);
+    // Wave 8C: skip wddm->Lock when the queue is empty or the head fence has not arrived yet. HeadSeq is written
+    // under Lock in WddmRingHeadLocked (and cleared in WddmAdapterReset); valid in-flight sequences are always
+    // non-zero (gfx.c).
+    headSeq = (ULONG)ReadAcquire(&ring->HeadSeq);
+    if (headSeq == 0 || !WddmRingFenceArrived(Device, Node, headSeq)) return;
     KeAcquireSpinLock(&wddm->Lock, &irql);
-    while (!wddm->Recovery[BC250_WDDM_NODE_3D].ResetActive &&
-           (job = Bc250GfxQueueHead(&wddm->GfxPending)) != NULL &&
-           GfxFenceArrived(Device, job->Seq))
+    while (!wddm->Recovery[Node].ResetActive &&
+           (job = Bc250GfxQueueHead(&ring->Pending)) != NULL &&
+           WddmRingFenceArrived(Device, Node, job->Seq))
     {
         done = TRUE;
         node = job->Node;
         fence = job->ReportFence;
         HipJournalComplete(job->HipJournalId);
-        Bc250GfxQueuePop(&wddm->GfxPending);
-        if (!wddm->GfxPending.Count && wddm->DeferredValid) {
-            fence = wddm->DeferredFence;
-            wddm->DeferredValid = FALSE;
+        Bc250GfxQueuePop(&ring->Pending);
+        if (!ring->Pending.Count && ring->DeferredValid) {
+            fence = ring->DeferredFence;
+            ring->DeferredValid = FALSE;
         }
         WddmRecordCompletionLocked(wddm, fence, node);
     }
-    if (done) WddmGfxHeadLocked(wddm);
+    if (done) WddmRingHeadLocked(wddm, Node);
     KeReleaseSpinLock(&wddm->Lock, irql);
     if (!done) return;
     // KMD196: a completion-queue slot was freed, which is the other thing a held submission can be waiting for
-    // (BC250_GFX_PENDING_MAX in WddmSubmitHardware). gfx.c signals the fence itself; this signals the queue.
+    // (BC250_GFX_PENDING_MAX in WddmRingSubmitIbs). gfx.c signals the fence itself; this signals the queue.
     GfxRetireSignal(Device);
-    if (Bc250LogFirst(InterlockedIncrement(&wddm->HwCompleted), BC250_WDDM_LOG_CALLS))
-        GuardLog("wddm: hardware fence arrived, reporting fence %u", fence);
+    if (Bc250LogFirst(InterlockedIncrement(&ring->Completed), BC250_WDDM_LOG_CALLS))
+    {
+        if (Node == BC250_WDDM_NODE_COMPUTE)
+            GuardLog("wddm: compute fence arrived, reporting fence %u node %u", fence, node);
+        else
+            GuardLog("wddm: hardware fence arrived, reporting fence %u", fence);
+    }
     if (QueueReport) WddmQueueReport(wddm);
 }
 
 void WddmGpuFence(_Inout_ BC250_DEVICE* Device)
 {
-    WddmGpuFenceCore(Device, TRUE);
+    WddmRingFenceCore(Device, BC250_WDDM_NODE_3D, TRUE);
+}
+
+void WddmGpuFenceCompute(_Inout_ BC250_DEVICE* Device)
+{
+    WddmRingFenceCore(Device, BC250_WDDM_NODE_COMPUTE, TRUE);
+}
+
+// The ring channel of a node that runs IBs. Used where the two paths are otherwise one: the UMD submit with its
+// hold, ResetEngine and the adapter reset.
+static void WddmRingFence(_Inout_ BC250_DEVICE* Device, UINT Node)
+{
+    WddmRingFenceCore(Device, Node, TRUE);
 }
 
 // Caller holds Lock. Latch one observation per head in the current recovery
@@ -2508,7 +2604,7 @@ static void WddmSubmitDpcCheck(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ 
     BOOLEAN timedOut = FALSE, rearm = FALSE, progressAvailable;
     UINT fence = 0, node = 0;
     ULONG seq = 0, process = 0, contextFlags = 0, vmid = 0;
-    ULONG headMs = 0, queuedMs = 0, staleMs = 0, budgetMs = 0, tick = 0;
+    ULONG headMs = 0, queuedMs = 0, staleMs = 0, budgetMs = 0;
     ULONGLONG context = 0, now, progress, age = 0, epoch;
     ULONG sampledSeq;
     KIRQL irql;
@@ -2517,9 +2613,9 @@ static void WddmSubmitDpcCheck(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ 
     UNREFERENCED_PARAMETER(Arg1);
     UNREFERENCED_PARAMETER(Arg2);
     if (device == NULL || (wddm = (BC250_WDDM*)device->Wddm) == NULL) return;
-    // The one-shot SubmitTimer just fired, so clear SubmitTimerArmed before polling fences.
+    // The one-shot timer of node 0 just fired, so clear its armed flag before polling fences.
     KeAcquireSpinLock(&wddm->Lock, &irql);
-    wddm->SubmitTimerArmed = FALSE;
+    wddm->Gfx.TimerArmed = FALSE;
     KeReleaseSpinLock(&wddm->Lock, irql);
     WddmGpuFence(device);               // late is still arrived
     KeAcquireSpinLock(&wddm->Lock, &irql);
@@ -2540,21 +2636,16 @@ static void WddmSubmitDpcCheck(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ 
     KeAcquireSpinLock(&wddm->Lock, &irql);
     if (wddm->Stopping || sampledSeq != wddm->HwSeq ||
         !Bc250HangTimeoutCurrent(&wddm->Recovery[BC250_WDDM_NODE_3D], epoch)) {
-        if (!wddm->Stopping && wddm->HwPending && !wddm->SubmitTimerArmed &&
-            !wddm->Recovery[BC250_WDDM_NODE_3D].ResetActive) {
-            LARGE_INTEGER due;
-            tick = wddm->SubmitTickMs != 0ul ? wddm->SubmitTickMs : 1ul;
-            due.QuadPart = -10000ll * (LONGLONG)tick;
-            wddm->SubmitTimerArmed = TRUE;
-            KeSetTimer(&wddm->SubmitTimer, due, &wddm->SubmitDpc);
-        }
+        if (WddmRingPendingLocked(wddm, BC250_WDDM_NODE_3D) &&
+            !wddm->Recovery[BC250_WDDM_NODE_3D].ResetActive)
+            WddmRingTimerArmLocked(wddm, &wddm->Gfx);
         KeReleaseSpinLock(&wddm->Lock, irql);
         return;
     }
     budgetMs = wddm->SubmitBudgetMs;
-    if (wddm->HwPending && !wddm->WatchdogFaulted[wddm->HwNode])
+    if (WddmRingPendingLocked(wddm, BC250_WDDM_NODE_3D) && !wddm->WatchdogFaulted[wddm->HwNode])
     {
-        const BC250_GFX_COMPLETION* head = Bc250GfxQueueHead(&wddm->GfxPending);
+        const BC250_GFX_COMPLETION* head = Bc250GfxQueueHead(&wddm->Gfx.Pending);
         int stale = 0;
         if (progressAvailable) {
             stale = Bc250SubmitWatchdogCheck(&wddm->SubmitWatchdog, progress, now,
@@ -2582,7 +2673,7 @@ static void WddmSubmitDpcCheck(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ 
             headMs = Bc250SubmitElapsedMs(head->HeadSince, now);
             queuedMs = head->Submitted != 0ull ? Bc250SubmitElapsedMs(head->Submitted, head->HeadSince) : 0ul;
             staleMs = (ULONG)(age / 10000ull);
-            // Preserve HwPending: timeout is not a hardware completion.
+            // The job stays on the queue: a timeout is not a hardware completion.
         }
         if (head != NULL)
         {
@@ -2596,26 +2687,13 @@ static void WddmSubmitDpcCheck(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ 
             }
         }
     }
-    // UNDER THE LOCK, and this is not a style choice. WddmSuspendRetained sets Stopping and cancels this timer in
-    // one critical section; WddmStop sets Stopping under the lock and cancels after releasing it (step 1 of its
-    // own comment). Either shape is safe only for a re-arm that holds the same lock: such a re-arm is either
-    // before the Stopping store, and is then taken back by the cancel, the KeRemoveQueueDpc and the
-    // KeFlushQueuedDpcs that follow it, or after it, and then reads Stopping as TRUE and does not arm at all. A
-    // re-arm outside the lock has neither guarantee: it can read Stopping as FALSE and still call KeSetTimer
-    // after the cancel, the KeRemoveQueueDpc and the KeFlushQueuedDpcs - on a KTIMER and a KDPC that live inside
-    // the BC250_WDDM allocation WddmStop then frees. KeSetTimer and
-    // KeCancelTimer both run at IRQL <= DISPATCH_LEVEL, which is where this lock is held, so the invariant costs
-    // nothing. WddmGfxHeadLocked arms the same timer the same way, under the same lock.
-    if (rearm && !wddm->SubmitTimerArmed)
+    // The re-arm is INSIDE the critical section, and WddmRingTimerArmLocked says why. The DPC owns its own cadence
+    // inside a head's budget: a head change re-arms it from the new stamp (WddmRingHeadLocked), an empty queue
+    // cancels it.
+    if (rearm && !wddm->Gfx.TimerArmed)
     {
-        LARGE_INTEGER due;
-        // The DPC owns its own cadence inside a head's budget. A head change re-arms it from the new stamp
-        // (WddmGfxHeadLocked); an empty queue cancels it.
-        tick = wddm->SubmitTickMs != 0ul ? wddm->SubmitTickMs : 1ul;
-        due.QuadPart = -10000ll * (LONGLONG)tick;
         wddm->SubmitRearms++;                   // under the lock, like the two high-water marks beside it
-        wddm->SubmitTimerArmed = TRUE;
-        KeSetTimer(&wddm->SubmitTimer, due, &wddm->SubmitDpc);
+        WddmRingTimerArmLocked(wddm, &wddm->Gfx);
     }
     wddm->SubmitChecks++;
     KeReleaseSpinLock(&wddm->Lock, irql);
@@ -2667,68 +2745,89 @@ static BC250_GFX_SUBMIT_IDENTITY WddmSubmitIdentity(_In_ const BC250_WDDM_OBJECT
     return identity;
 }
 
-// PASSIVE_LEVEL (SubmitCommandVirtual). The answers of gfx.c's submit functions, and the same for the queue here:
+// The ring write of one IB node, on its own ring, queue, mutex and fence (gfx.c GfxSubmitIbs for node 0,
+// GfxSubmitComputeIbs for node 2, slot 11). PASSIVE_LEVEL (SubmitCommandVirtual). The answers of gfx.c's submit
+// functions, and the same for the queue here:
 //   STATUS_SUCCESS       the job is on the ring and its completion comes by itself.
 //   STATUS_DEVICE_BUSY   work in flight holds the ring, the VMIDs or the completion queue: a later try can succeed.
 //   any other status     the ring is closed or the job is wrong: a later try does not help.
-static NTSTATUS WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
-                                      _In_ const BC250_WDDM_OBJECT* Context,
-                                      _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
-                                      UINT FenceId, UINT Node, ULONGLONG HipId)
+//
+// Node 0 asks for BC250_VMID_AUTO and lets gfx.c choose (KMD214, vmid_pool.h); node 2's own submit always does.
+static NTSTATUS WddmRingSubmitIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                  _In_ const BC250_WDDM_OBJECT* Context,
+                                  _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
+                                  UINT FenceId, UINT Node, ULONGLONG HipId)
 {
+    BC250_WDDM_RING* ring = WddmRing(Wddm, Node);
+    const BOOLEAN compute = (Node == BC250_WDDM_NODE_COMPUTE);
     ULONG seq = 0, vmid = 0;
     NTSTATUS status;
     KIRQL irql;
-    BC250_GFX_COMPLETION job;
     BC250_GFX_SUBMIT_IDENTITY identity;
+
     if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
     identity = WddmSubmitIdentity(Context, FenceId, Node);
-    ExAcquireFastMutex(&Wddm->GfxSubmitMutex);
-    WddmGpuFence(Device);
+    ExAcquireFastMutex(&ring->SubmitMutex);
+    WddmRingFence(Device, Node);
     KeAcquireSpinLock(&Wddm->Lock, &irql);
     if (Wddm->Stopping || Wddm->WatchdogFaulted[Node]) status = STATUS_DEVICE_NOT_READY;
-    else status = Wddm->GfxPending.Count < BC250_GFX_PENDING_MAX ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
-    job.Epoch = 0; //151 baseline has adapter-lifetime ownership, no recovery ledger
+    else status = ring->Pending.Count < BC250_GFX_PENDING_MAX ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
     KeReleaseSpinLock(&Wddm->Lock, irql);
-    if (!NT_SUCCESS(status)) { ExReleaseFastMutex(&Wddm->GfxSubmitMutex); return status; }
-    status = GfxSubmitIbs(Device, BC250_VMID_AUTO, Context->RootPhysical, Ibs, NumIbs, &identity, &seq, &vmid);
+    if (!NT_SUCCESS(status)) { ExReleaseFastMutex(&ring->SubmitMutex); return status; }
+    status = compute ? GfxSubmitComputeIbs(Device, Context->RootPhysical, Ibs, NumIbs, &identity, &seq, &vmid)
+                     : GfxSubmitIbs(Device, BC250_VMID_AUTO, Context->RootPhysical, Ibs, NumIbs, &identity, &seq,
+                                    &vmid);
     if (!NT_SUCCESS(status))
     {
-        ExReleaseFastMutex(&Wddm->GfxSubmitMutex);
-        if (status != STATUS_DEVICE_BUSY && Bc250LogFirst(InterlockedIncrement(&Wddm->HwRefused), BC250_WDDM_LOG_CALLS))
-            GuardLog("wddm: ring refused 0x%08X (fence %u, va 0x%llX, %u bytes, %u ibs): NOT completed", status,
-                     FenceId, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
+        ExReleaseFastMutex(&ring->SubmitMutex);
+        if (status != STATUS_DEVICE_BUSY && Bc250LogFirst(InterlockedIncrement(&ring->Refused), BC250_WDDM_LOG_CALLS))
+        {
+            if (compute)
+                GuardLog("wddm: compute ring refused 0x%08X (fence %u, va 0x%llX, %u bytes, %u ibs): NOT completed",
+                         status, FenceId, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
+            else
+                GuardLog("wddm: ring refused 0x%08X (fence %u, va 0x%llX, %u bytes, %u ibs): NOT completed", status,
+                         FenceId, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
+        }
         return status;
     }
-    job.Seq = seq;
-    job.Fence = job.ReportFence = FenceId;
-    job.Node = Node;
-    job.Context = identity.Context;
-    job.ProcessId = identity.ProcessId;
-    job.ContextFlags = identity.ContextFlags;
-    job.Vmid = vmid;
-    job.HipJournalId = HipId;
     HipJournalSubmitted(HipId, seq, vmid, Context->RootPhysical);
-    // BD-114 (ANALYSIS.md 7.3): the ring write is recorded, not charged. WddmGfxHeadLocked stamps the deadline
-    // when this job reaches the head, so the budget pays for execution and not for the queue.
-    job.Submitted = KeQueryInterruptTime();
-    job.Deadline = 0ull;
-    job.HeadSince = 0ull;
+    // BD-114 (ANALYSIS.md 7.3): the ring write is recorded, not charged. WddmGfxHeadStampLocked stamps the
+    // deadline when this job reaches the head, so the budget pays for execution and not for the queue. Until then
+    // Deadline and HeadSince are 0, as each field that this list does not name.
+    const BC250_GFX_COMPLETION job = {
+        .Seq = seq,
+        .Fence = FenceId,
+        .ReportFence = FenceId,
+        .Node = Node,
+        .Context = identity.Context,
+        .ProcessId = identity.ProcessId,
+        .ContextFlags = identity.ContextFlags,
+        .Vmid = vmid,
+        .HipJournalId = HipId,
+        .Submitted = KeQueryInterruptTime(),
+    };
     KeAcquireSpinLock(&Wddm->Lock, &irql);
     // A software-only fence between two HW jobs belongs to the older tail,
     // never to the new job or to the oldest unrelated completion.
-    if (Wddm->DeferredValid && Wddm->GfxPending.Count) {
-        Bc250GfxQueueTail(&Wddm->GfxPending)->ReportFence = Wddm->DeferredFence;
-        Wddm->DeferredValid = FALSE;
+    if (ring->DeferredValid && ring->Pending.Count) {
+        Bc250GfxQueueTail(&ring->Pending)->ReportFence = ring->DeferredFence;
+        ring->DeferredValid = FALSE;
     }
-    (void)Bc250GfxQueuePush(&Wddm->GfxPending, job); // reserved by GfxSubmitMutex
-    WddmGfxHeadLocked(Wddm);
+    (void)Bc250GfxQueuePush(&ring->Pending, job);   // reserved by the ring's own submit mutex
+    WddmRingHeadLocked(Wddm, Node);
     KeReleaseSpinLock(&Wddm->Lock, irql);
-    ExReleaseFastMutex(&Wddm->GfxSubmitMutex);
-    if (Bc250LogFirst(InterlockedIncrement(&Wddm->HwSubmitted), BC250_WDDM_LOG_CALLS))
-        GuardLog("wddm: fence %u on gfx ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
-                 FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
-    WddmGpuFence(Device);
+    ExReleaseFastMutex(&ring->SubmitMutex);
+    if (Bc250LogFirst(InterlockedIncrement(&ring->Submitted), BC250_WDDM_LOG_CALLS))
+    {
+        if (compute)
+            GuardLog("wddm: fence %u on compute ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
+                     FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
+        else
+            GuardLog("wddm: fence %u on gfx ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
+                     FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
+    }
+    WddmRingFence(Device, Node);
     return STATUS_SUCCESS;
 }
 
@@ -2826,7 +2925,7 @@ static void WddmHoldBegin(_Out_ BC250_WDDM_HOLD* Hold, LONG Generation)
 // already bumped the generation, so this returns at once rather than waiting for a fence that has arrived; and
 // a concurrent waiter's clear cannot swallow this one's wake, because the generation it reads has moved too.
 // The event is a NotificationEvent on purpose: one retirement releases every held submission, and they then
-// compete for GfxSubmitMutex exactly as they competed for the ring before.
+// compete for the ring's submit mutex exactly as they competed for the ring before.
 static BOOLEAN WddmHoldWait(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_WDDM* Wddm, _Inout_ BC250_WDDM_HOLD* Hold)
 {
     LARGE_INTEGER timeout;
@@ -2904,94 +3003,18 @@ static void WddmHoldReport(_In_opt_ BC250_WDDM* Wddm, _In_ const BC250_WDDM_HOLD
              What, FenceId, held, Hold->Spins, Hold->EventWakes, Hold->TimeoutWakes);
 }
 
-// ---- WDDM node 2: the compute ring's channel (docs/design/compute-node.md) ------------------------------------
+// ---- WDDM node 2: the poll timer of the compute ring (docs/design/compute-node.md) ---------------------------
 //
-// Node 0's channel above, on its own queue, mutex and fence (gfx.c GfxSubmitComputeIbs, slot 11), under the same Lock.
-// It keeps node 0's rules: the completion queue is in submit order, a completion of fence N retires every fence up
-// to N, and a software completion that comes while a job is on the ring waits for it (ComputeDeferredValid). Two
-// things are left out on purpose. There is no diagnostic watchdog: a hang is the OS TDR's (BD-152), and
-// ResetEngine node 2 is the recovery. ComputeTimer only polls the fence while a job is at the head, so that a lost
-// end-of-pipe interrupt cannot leave a finished job unreported.
-
-// Caller owns Lock. The head of node 2's queue decides ComputeHwPending and the poll timer.
-static void WddmComputeHeadLocked(BC250_WDDM* Wddm)
-{
-    BC250_GFX_COMPLETION* job = Bc250GfxQueueHead(&Wddm->ComputePending);
-    LARGE_INTEGER due;
-    ULONG tick;
-
-    WddmRingGapEdgeLocked(Wddm, BC250_WDDM_NODE_COMPUTE, job != NULL);
-    Wddm->ComputeHwPending = job != NULL;
-    if (!job)
-    {
-        WriteRelease(&Wddm->ComputeHeadSeq, 0);
-        Wddm->ComputeTimerArmed = FALSE;
-        KeCancelTimer(&Wddm->ComputeTimer);
-        return;
-    }
-    WriteRelease(&Wddm->ComputeHeadSeq, (LONG)job->Seq);
-    if (job->HeadSince == 0ull) job->HeadSince = KeQueryInterruptTime();
-    // Under the lock, for the reason WddmSubmitDpcCheck states for SubmitTimer: Stopping is read under it.
-    if (!Wddm->ComputeTimerArmed && !Wddm->Stopping)
-    {
-        tick = Wddm->SubmitTickMs != 0ul ? Wddm->SubmitTickMs : 1ul;
-        due.QuadPart = -10000ll * (LONGLONG)tick;
-        Wddm->ComputeTimerArmed = TRUE;
-        KeSetTimer(&Wddm->ComputeTimer, due, &Wddm->ComputeDpc);
-    }
-}
-
-// WddmGpuFence for node 2: from the IH DPC (pnp.c), from the submit and from the poll timer, at <= DISPATCH_LEVEL.
-static void WddmGpuFenceComputeCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueReport)
-{
-    BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
-    BOOLEAN done = FALSE;
-    UINT fence = 0, node = BC250_WDDM_NODE_COMPUTE;
-    KIRQL irql;
-    BC250_GFX_COMPLETION* job;
-    ULONG headSeq;
-
-    if (wddm == NULL || wddm->NodeCount <= BC250_WDDM_NODE_COMPUTE) return;
-    // Wave 8C: skip wddm->Lock when the compute queue is empty or its head fence has not arrived yet.
-    headSeq = (ULONG)ReadAcquire(&wddm->ComputeHeadSeq);
-    if (headSeq == 0 || !GfxComputeFenceArrived(Device, headSeq)) return;
-    KeAcquireSpinLock(&wddm->Lock, &irql);
-    while (!wddm->Recovery[BC250_WDDM_NODE_COMPUTE].ResetActive &&
-           (job = Bc250GfxQueueHead(&wddm->ComputePending)) != NULL &&
-           GfxComputeFenceArrived(Device, job->Seq))
-    {
-        done = TRUE;
-        node = job->Node;
-        fence = job->ReportFence;
-        HipJournalComplete(job->HipJournalId);
-        Bc250GfxQueuePop(&wddm->ComputePending);
-        if (!wddm->ComputePending.Count && wddm->ComputeDeferredValid) {
-            fence = wddm->ComputeDeferredFence;
-            wddm->ComputeDeferredValid = FALSE;
-        }
-        WddmRecordCompletionLocked(wddm, fence, node);
-    }
-    if (done) WddmComputeHeadLocked(wddm);
-    KeReleaseSpinLock(&wddm->Lock, irql);
-    if (!done) return;
-    GfxRetireSignal(Device);            // a queue slot was freed, as in WddmGpuFence
-    if (Bc250LogFirst(InterlockedIncrement(&wddm->ComputeHwCompleted), BC250_WDDM_LOG_CALLS))
-        GuardLog("wddm: compute fence arrived, reporting fence %u node %u", fence, node);
-    if (QueueReport) WddmQueueReport(wddm);
-}
-
-void WddmGpuFenceCompute(_Inout_ BC250_DEVICE* Device)
-{
-    WddmGpuFenceComputeCore(Device, TRUE);
-}
+// Node 2 keeps node 0's channel above, on its own ring, queue, mutex and fence, and two things are left out on
+// purpose. There is no diagnostic watchdog: a hang is the OS TDR's (BD-152), and ResetEngine node 2 is the
+// recovery. Its timer only polls the fence while a job is at the head, so that a lost end-of-pipe interrupt
+// cannot leave a finished job unreported.
 
 static KDEFERRED_ROUTINE WddmComputeDpcRoutine;
 static void WddmComputeDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PVOID Arg1, _In_opt_ PVOID Arg2)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)Context;
     BC250_WDDM* wddm;
-    LARGE_INTEGER due;
-    ULONG tick;
     KIRQL irql;
 
     UNREFERENCED_PARAMETER(Dpc);
@@ -2999,97 +3022,16 @@ static void WddmComputeDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_op
     UNREFERENCED_PARAMETER(Arg2);
     if (device == NULL || (wddm = (BC250_WDDM*)device->Wddm) == NULL) return;
     KeAcquireSpinLock(&wddm->Lock, &irql);
-    wddm->ComputeTimerArmed = FALSE;
+    wddm->Compute.TimerArmed = FALSE;
     KeReleaseSpinLock(&wddm->Lock, irql);
     WddmGpuFenceCompute(device);
     KeAcquireSpinLock(&wddm->Lock, &irql);
-    // A reset in progress ends with WddmComputeHeadLocked, which arms the timer again if a head is left.
-    if (!wddm->Stopping && wddm->ComputeHwPending && !wddm->ComputeTimerArmed &&
+    // A reset in progress ends with WddmRingHeadLocked, which arms the timer again if a head is left.
+    if (WddmRingPendingLocked(wddm, BC250_WDDM_NODE_COMPUTE) &&
         !wddm->Recovery[BC250_WDDM_NODE_COMPUTE].ResetActive)
-    {
-        tick = wddm->SubmitTickMs != 0ul ? wddm->SubmitTickMs : 1ul;
-        due.QuadPart = -10000ll * (LONGLONG)tick;
-        wddm->ComputeTimerArmed = TRUE;
-        KeSetTimer(&wddm->ComputeTimer, due, &wddm->ComputeDpc);
-    }
+        WddmRingTimerArmLocked(wddm, &wddm->Compute);
     wddm->ComputePolls++;
     KeReleaseSpinLock(&wddm->Lock, irql);
-}
-
-// WddmSubmitHardwareIbs for node 2, with the same answers. PASSIVE_LEVEL (SubmitCommandVirtual).
-static NTSTATUS WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
-                                             _In_ const BC250_WDDM_OBJECT* Context,
-                                             _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
-                                             UINT FenceId, UINT Node, ULONGLONG HipId)
-{
-    ULONG seq = 0, vmid = 0;
-    NTSTATUS status;
-    KIRQL irql;
-    BC250_GFX_COMPLETION job;
-    BC250_GFX_SUBMIT_IDENTITY identity;
-
-    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
-    identity = WddmSubmitIdentity(Context, FenceId, Node);
-    ExAcquireFastMutex(&Wddm->ComputeSubmitMutex);
-    WddmGpuFenceCompute(Device);
-    KeAcquireSpinLock(&Wddm->Lock, &irql);
-    if (Wddm->Stopping || Wddm->WatchdogFaulted[Node]) status = STATUS_DEVICE_NOT_READY;
-    else status = Wddm->ComputePending.Count < BC250_GFX_PENDING_MAX ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
-    KeReleaseSpinLock(&Wddm->Lock, irql);
-    if (!NT_SUCCESS(status)) { ExReleaseFastMutex(&Wddm->ComputeSubmitMutex); return status; }
-    status = GfxSubmitComputeIbs(Device, Context->RootPhysical, Ibs, NumIbs, &identity, &seq, &vmid);
-    if (!NT_SUCCESS(status))
-    {
-        ExReleaseFastMutex(&Wddm->ComputeSubmitMutex);
-        if (status != STATUS_DEVICE_BUSY && Bc250LogFirst(InterlockedIncrement(&Wddm->ComputeHwRefused), BC250_WDDM_LOG_CALLS))
-            GuardLog("wddm: compute ring refused 0x%08X (fence %u, va 0x%llX, %u bytes, %u ibs): NOT completed", status,
-                     FenceId, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
-        return status;
-    }
-    RtlZeroMemory(&job, sizeof(job));
-    job.Seq = seq;
-    job.Fence = job.ReportFence = FenceId;
-    job.Node = Node;
-    job.Context = identity.Context;
-    job.ProcessId = identity.ProcessId;
-    job.ContextFlags = identity.ContextFlags;
-    job.Vmid = vmid;
-    job.HipJournalId = HipId;
-    HipJournalSubmitted(HipId, seq, vmid, Context->RootPhysical);
-    job.Submitted = KeQueryInterruptTime();
-    KeAcquireSpinLock(&Wddm->Lock, &irql);
-    // The rule of WddmSubmitHardware: a software fence between two jobs belongs to the older one.
-    if (Wddm->ComputeDeferredValid && Wddm->ComputePending.Count) {
-        Bc250GfxQueueTail(&Wddm->ComputePending)->ReportFence = Wddm->ComputeDeferredFence;
-        Wddm->ComputeDeferredValid = FALSE;
-    }
-    (void)Bc250GfxQueuePush(&Wddm->ComputePending, job);    // reserved by ComputeSubmitMutex
-    WddmComputeHeadLocked(Wddm);
-    KeReleaseSpinLock(&Wddm->Lock, irql);
-    ExReleaseFastMutex(&Wddm->ComputeSubmitMutex);
-    if (Bc250LogFirst(InterlockedIncrement(&Wddm->ComputeHwSubmitted), BC250_WDDM_LOG_CALLS))
-        GuardLog("wddm: fence %u on compute ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
-                 FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
-    WddmGpuFenceCompute(Device);
-    return STATUS_SUCCESS;
-}
-
-// The ring channel of a node that runs IBs: node 0 (gfx) or node 2 (compute). Used where the two paths are
-// otherwise one: the UMD submit with its hold, and ResetEngine.
-static void WddmRingFence(_Inout_ BC250_DEVICE* Device, UINT Node)
-{
-    if (Node == BC250_WDDM_NODE_COMPUTE) WddmGpuFenceCompute(Device);
-    else WddmGpuFence(Device);
-}
-
-static NTSTATUS WddmRingSubmitIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
-                                  _In_ const BC250_WDDM_OBJECT* Context,
-                                  _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs, UINT FenceId,
-                                  UINT Node, ULONGLONG HipId)
-{
-    if (Node == BC250_WDDM_NODE_COMPUTE)
-        return WddmSubmitComputeHardwareIbs(Device, Wddm, Context, Ibs, NumIbs, FenceId, Node, HipId);
-    return WddmSubmitHardwareIbs(Device, Wddm, Context, Ibs, NumIbs, FenceId, Node, HipId);
 }
 
 // Submits, and waits out pressure up to the hold's deadline. APC_LEVEL or below. What names the caller in the
@@ -3129,18 +3071,6 @@ static BOOLEAN WddmSubmitHeldHardware(_Inout_ BC250_DEVICE* Device, _In_ const B
     ib.GpuAddress = GpuVa;
     ib.SizeBytes = Bytes;
     return NT_SUCCESS(WddmSubmitHeld(Device, Context, &ib, 1u, FenceId, Node, 0, What));
-}
-
-// Caller owns Lock.
-static BC250_GFX_COMPLETION_QUEUE* WddmRingQueue(_In_ BC250_WDDM* Wddm, UINT Node)
-{
-    return Node == BC250_WDDM_NODE_COMPUTE ? &Wddm->ComputePending : &Wddm->GfxPending;
-}
-
-static void WddmRingHeadLocked(_Inout_ BC250_WDDM* Wddm, UINT Node)
-{
-    if (Node == BC250_WDDM_NODE_COMPUTE) WddmComputeHeadLocked(Wddm);
-    else WddmGfxHeadLocked(Wddm);
 }
 
 // ---- ADR 0008 stage D: node 1's own hardware channel ------------------------------------------------------------
@@ -3292,9 +3222,9 @@ void WddmGpuFencesFromDpc(_Inout_ BC250_DEVICE* Device)
     // When NotifyDpcInReport is enabled (default), WddmDpc publishes completions inline in this same DPC pass,
     // so skip queueing a redundant ReportDpc hop; when disabled (rollback switch), preserve ReportDpc queueing.
     BOOLEAN queueReport = (wddm == NULL || !wddm->NotifyDpcInReport);
-    WddmGpuFenceCore(Device, queueReport);
+    WddmRingFenceCore(Device, BC250_WDDM_NODE_3D, queueReport);
     WddmGpuFencePagingCore(Device, queueReport);
-    WddmGpuFenceComputeCore(Device, queueReport);
+    WddmRingFenceCore(Device, BC250_WDDM_NODE_COMPUTE, queueReport);
 }
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -3615,7 +3545,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
 
         // DMA-buffer-boundary preemption cannot be acknowledged while that buffer is
         // executing or while its completion has yet to reach dxgkrnl. ActiveSubmissions
-        // also covers GfxSubmitIbs before it installs HwPending. Completion and submit
+        // also covers GfxSubmitIbs before the job reaches the completion queue. Completion and submit
         // exit requeue this DPC, so no spinning or timer is needed while we defer.
         KeAcquireSpinLock(&wddm->Lock, &irql);
         if (wddm->Recovery[node].ResetActive) {
@@ -3722,7 +3652,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
     // cannot deadlock on it. It is after ReportActive has been cleared, so a report queued from inside the call
     // runs as an ordinary new pass rather than being folded into this one. And the submit path it can reach runs
     // at PASSIVE_LEVEL from SubmitCommandVirtual (node 0) or takes no fast mutex at all (node 1), so a
-    // DISPATCH_LEVEL caller here cannot end up acquiring GfxSubmitMutex.
+    // DISPATCH_LEVEL caller here cannot end up acquiring a ring's submit mutex.
     //
     // WddmReport did not queue the dxgkrnl DPC for these reports, so whenever this pass does not make the call
     // after all - the stop began between the report and here - the DPC is asked for instead. A report that reached
@@ -4178,7 +4108,7 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->Calls[WddmDdiSubmitCommand], Wddm->Calls[WddmDdiSubmitCommandVirtual],
              Wddm->Calls[WddmDdiPreemptCommand], Wddm->LastCompletedFence);
     GuardLog("wddm summary: node 0 hardware: %ld submitted, %ld completed, %ld timeouts, %ld refused, %ld soft-recovered",
-             Wddm->HwSubmitted, Wddm->HwCompleted, Wddm->HwTimeouts, Wddm->HwRefused, Wddm->SoftRecoveries);
+             Wddm->Gfx.Submitted, Wddm->Gfx.Completed, Wddm->HwTimeouts, Wddm->Gfx.Refused, Wddm->SoftRecoveries);
     // Timer rearming is not activity. Head age is sampled software residence, not
     // a retirement timestamp or GPU execution duration.
     GuardLog("wddm summary: submit diagnostic v2 %lu ms (OS TdrDelay unavailable), %ld checks, %ld re-armed",
@@ -4364,8 +4294,8 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->NodeCount > BC250_WDDM_NODE_COPY ? "open" : "closed", Wddm->PagingHwSubmitted,
              Wddm->PagingHwCompleted, Wddm->PagingHwTimeouts, Wddm->PagingHwRefused);
     GuardLog("wddm summary: node 2 (compute, %s): %ld hardware submitted, %ld completed, %ld refused, %ld polls",
-             Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE ? "open" : "closed", Wddm->ComputeHwSubmitted,
-             Wddm->ComputeHwCompleted, Wddm->ComputeHwRefused, Wddm->ComputePolls);
+             Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE ? "open" : "closed", Wddm->Compute.Submitted,
+             Wddm->Compute.Completed, Wddm->Compute.Refused, Wddm->ComputePolls);
     GuardLog("wddm: paging OS-private queue admissions=%ld (no submit allocation)",Wddm->PagingQueueBorrowed);
     // Which node SubmitCommandVirtual was called on, and how the node-1 ones were resolved against the paging
     // buffers. Run 006 had to infer the node-1 count by subtracting presents from submissions (facts M110);
@@ -5094,8 +5024,8 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     (void)KeQueryPerformanceCounter(&wddm->UmdProfileFrequency);
     ExInitializePushLock(&wddm->PagingBuildLock);
     KeInitializeSpinLock(&wddm->Lock);
-    ExInitializeFastMutex(&wddm->GfxSubmitMutex);
-    ExInitializeFastMutex(&wddm->ComputeSubmitMutex);
+    ExInitializeFastMutex(&wddm->Gfx.SubmitMutex);
+    ExInitializeFastMutex(&wddm->Compute.SubmitMutex);
     InitializeListHead(&wddm->Objects);
     KeInitializeDpc(&wddm->ReportDpc, WddmReportDpcRoutine, Device);
     KeInitializeDpc(&wddm->VSyncDpc, WddmVSyncDpcRoutine, Device);
@@ -5325,10 +5255,10 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
                  invalid ? "invalid, diagnostic default" : (requested == 0 ? "default" : "configured"),
                  wddm->SubmitTickMs);
     }
-    KeInitializeDpc(&wddm->SubmitDpc, WddmSubmitDpcRoutine, Device);
-    KeInitializeTimer(&wddm->SubmitTimer);
-    KeInitializeDpc(&wddm->ComputeDpc, WddmComputeDpcRoutine, Device);
-    KeInitializeTimer(&wddm->ComputeTimer);
+    KeInitializeDpc(&wddm->Gfx.Dpc, WddmSubmitDpcRoutine, Device);
+    KeInitializeTimer(&wddm->Gfx.Timer);
+    KeInitializeDpc(&wddm->Compute.Dpc, WddmComputeDpcRoutine, Device);
+    KeInitializeTimer(&wddm->Compute.Timer);
     // ADR 0008 stage D. Read once, like EnableGpuSubmit's own read in gfx.c: node 1's
     // existence for this whole device start is decided here. gfx.c's own gate (GfxStart) decides separately
     // whether GfxSubmitPaging itself may ever run; this one decides whether the table admits the node at all.
@@ -5548,10 +5478,10 @@ static ULONG WddmPowerBusyLocked(const BC250_WDDM* Wddm)
 {
     UINT node;
     ULONG busy=0;
-    if (Wddm->HwPending) busy|=BC250_POWER_BUSY_GFX_HW;
-    if (Wddm->DeferredValid) busy|=BC250_POWER_BUSY_GFX_DEFERRED;
-    if (Wddm->ComputeHwPending) busy|=BC250_POWER_BUSY_COMPUTE_HW;
-    if (Wddm->ComputeDeferredValid) busy|=BC250_POWER_BUSY_COMPUTE_DEFER;
+    if (WddmRingPendingLocked(Wddm,BC250_WDDM_NODE_3D)) busy|=BC250_POWER_BUSY_GFX_HW;
+    if (Wddm->Gfx.DeferredValid) busy|=BC250_POWER_BUSY_GFX_DEFERRED;
+    if (WddmRingPendingLocked(Wddm,BC250_WDDM_NODE_COMPUTE)) busy|=BC250_POWER_BUSY_COMPUTE_HW;
+    if (Wddm->Compute.DeferredValid) busy|=BC250_POWER_BUSY_COMPUTE_DEFER;
     if (Wddm->PagingHwPending) busy|=BC250_POWER_BUSY_PAGING_HW;
     if (Wddm->PagingHead || Wddm->PagingTail) busy|=BC250_POWER_BUSY_PAGING_QUEUED;
     if (Wddm->ReportActive || Wddm->ReportAgain) busy|=BC250_POWER_BUSY_REPORT;
@@ -5575,15 +5505,13 @@ static void WddmRetainedPauseTail(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WD
     // write the format, whatever it is, and keeps the CPU blit off the plane until then (dcn.c).
     if (Device->DcnPlaneFormats) Device->DcnPlaneFormat=BC250_PLANE_FORMAT_NONE;
     KeCancelTimer(&wddm->VSyncTimer);
-    wddm->SubmitTimerArmed = FALSE;
-    KeCancelTimer(&wddm->SubmitTimer);
+    WddmRingTimerCancelLocked(&wddm->Gfx);
     KeCancelTimer(&wddm->PagingSubmitTimer);
     KeCancelTimer(&wddm->PagingDrainTimer);  // the normal pause: no queued paging job; the forced one requeues at D0
-    wddm->ComputeTimerArmed = FALSE;
-    KeCancelTimer(&wddm->ComputeTimer);
+    WddmRingTimerCancelLocked(&wddm->Compute);
     KeReleaseSpinLock(&wddm->Lock,irql);
-    KeRemoveQueueDpc(&wddm->SubmitDpc);
-    KeRemoveQueueDpc(&wddm->ComputeDpc);
+    KeRemoveQueueDpc(&wddm->Gfx.Dpc);
+    KeRemoveQueueDpc(&wddm->Compute.Dpc);
     KeRemoveQueueDpc(&wddm->PagingSubmitDpc);
     KeRemoveQueueDpc(&wddm->PagingDrainDpc);
     KeRemoveQueueDpc(&wddm->VSyncDpc);
@@ -5663,7 +5591,7 @@ void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device)
     for (node=0;node<BC250_WDDM_NODE_COUNT_MAX;node++) {
         wddm->PowerLostSeq[node]=0;
         if (node!=BC250_WDDM_NODE_3D && node!=BC250_WDDM_NODE_COMPUTE) continue;
-        tail=WddmRingPendingLocked(wddm,node) ? Bc250GfxQueueTail(WddmRingQueue(wddm,node)) : NULL;
+        tail=Bc250GfxQueueTail(WddmRingQueue(wddm,node));    // NULL on an empty queue, which is an idle ring
         if (tail!=NULL) wddm->PowerLostSeq[node]=tail->Seq;
     }
     wddm->Stopping=TRUE;
@@ -5750,13 +5678,15 @@ void WddmStop(_Inout_ BC250_DEVICE* Device)
         LARGE_INTEGER tick;
         ULONG waited;
 
+        // Each loop reads its node's pending state without the lock, as they always have: see WddmRingPendingLocked.
         tick.QuadPart = -10000ll * 10;
-        for (waited = 0; waited < BC250_WDDM_STOP_DRAIN_MS && wddm->HwPending; waited += 10)
+        for (waited = 0; waited < BC250_WDDM_STOP_DRAIN_MS && WddmRingPendingLocked(wddm, BC250_WDDM_NODE_3D); waited += 10)
         {
             WddmGpuFence(Device);
-            if (wddm->HwPending) KeDelayExecutionThread(KernelMode, FALSE, &tick);
+            if (WddmRingPendingLocked(wddm, BC250_WDDM_NODE_3D)) KeDelayExecutionThread(KernelMode, FALSE, &tick);
         }
-        if (waited != 0) GuardLog("wddm: stop waited %u ms for the packet in flight (%s)", waited, wddm->HwPending ? "STILL PENDING" : "done");
+        if (waited != 0) GuardLog("wddm: stop waited %u ms for the packet in flight (%s)", waited,
+                                  WddmRingPendingLocked(wddm, BC250_WDDM_NODE_3D) ? "STILL PENDING" : "done");
 
         // ADR 0008 stage D: node 1's own packet in flight, waited for independently - it may still be on SDMA0's
         // ring after node 0's has long finished (design note section 5).
@@ -5775,13 +5705,13 @@ void WddmStop(_Inout_ BC250_DEVICE* Device)
             GuardLog("wddm: stop leaves a node 1 job queued and not dispatched");
 
         // Node 2's job in flight, on its own ring and its own bound.
-        for (waited = 0; waited < BC250_WDDM_STOP_DRAIN_MS && wddm->ComputeHwPending; waited += 10)
+        for (waited = 0; waited < BC250_WDDM_STOP_DRAIN_MS && WddmRingPendingLocked(wddm, BC250_WDDM_NODE_COMPUTE); waited += 10)
         {
             WddmGpuFenceCompute(Device);
-            if (wddm->ComputeHwPending) KeDelayExecutionThread(KernelMode, FALSE, &tick);
+            if (WddmRingPendingLocked(wddm, BC250_WDDM_NODE_COMPUTE)) KeDelayExecutionThread(KernelMode, FALSE, &tick);
         }
         if (waited != 0) GuardLog("wddm: stop waited %u ms for node 2's job in flight (%s)", waited,
-                                  wddm->ComputeHwPending ? "STILL PENDING" : "done");
+                                  WddmRingPendingLocked(wddm, BC250_WDDM_NODE_COMPUTE) ? "STILL PENDING" : "done");
     }
 
     // Order matters, and this is the order:
@@ -5804,10 +5734,8 @@ void WddmStop(_Inout_ BC250_DEVICE* Device)
     KeAcquireSpinLock(&wddm->Lock, &irql);
     wddm->Stopping = TRUE;
     if (wddm->VSyncArmed) { wddm->VSyncArmed = FALSE; KeCancelTimer(&wddm->VSyncTimer); }
-    wddm->SubmitTimerArmed = FALSE;
-    KeCancelTimer(&wddm->SubmitTimer);
-    wddm->ComputeTimerArmed = FALSE;
-    KeCancelTimer(&wddm->ComputeTimer);
+    WddmRingTimerCancelLocked(&wddm->Gfx);
+    WddmRingTimerCancelLocked(&wddm->Compute);
     if (Device->DcnVsyncArmed != 0) (void)DcnVsyncEnable(Device, FALSE);
     KeReleaseSpinLock(&wddm->Lock, irql);
     // KMD196: after Stopping, before anything is freed. A held submission wakes, sees Stopping and drops its own
@@ -5817,14 +5745,14 @@ void WddmStop(_Inout_ BC250_DEVICE* Device)
     GfxRetireSignal(Device);
 
     KeCancelTimer(&wddm->VSyncTimer);   // again, unconditionally: cheap, and it cannot be armed any more
-    KeCancelTimer(&wddm->SubmitTimer);
+    KeCancelTimer(&wddm->Gfx.Timer);
     KeCancelTimer(&wddm->PagingSubmitTimer);
     KeCancelTimer(&wddm->PagingDrainTimer);
-    KeCancelTimer(&wddm->ComputeTimer);
-    KeRemoveQueueDpc(&wddm->SubmitDpc);
+    KeCancelTimer(&wddm->Compute.Timer);
+    KeRemoveQueueDpc(&wddm->Gfx.Dpc);
     KeRemoveQueueDpc(&wddm->PagingSubmitDpc);
     KeRemoveQueueDpc(&wddm->PagingDrainDpc);
-    KeRemoveQueueDpc(&wddm->ComputeDpc);
+    KeRemoveQueueDpc(&wddm->Compute.Dpc);
     KeRemoveQueueDpc(&wddm->VSyncDpc);
     KeRemoveQueueDpc(&wddm->ReportDpc);
     InterlockedExchangePointer(&Device->Wddm, NULL);
@@ -10310,10 +10238,8 @@ static BOOLEAN WddmAdapterReset(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM
     //    refusal that closed it first (the refusal tail below) is adopted: this close takes the mark for it.
     KeAcquireSpinLock(&Wddm->Lock, &irql);
     for (n = 0; n < nodeCount; n++) Wddm->WatchdogFaulted[n] = TRUE;
-    Wddm->SubmitTimerArmed = FALSE;
-    KeCancelTimer(&Wddm->SubmitTimer);
-    Wddm->ComputeTimerArmed = FALSE;
-    KeCancelTimer(&Wddm->ComputeTimer);
+    WddmRingTimerCancelLocked(&Wddm->Gfx);
+    WddmRingTimerCancelLocked(&Wddm->Compute);
     KeCancelTimer(&Wddm->PagingSubmitTimer);
     StartHealthFaultPendingReset(Device);
     KeReleaseSpinLock(&Wddm->Lock, irql);
@@ -10334,7 +10260,7 @@ static BOOLEAN WddmAdapterReset(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM
         if (Wddm->AdapterResetWindow) busy |= BC250_ADAPTER_BUSY_WINDOW;
         if (busy == 0) busy = Bc250AdapterResetBeginAll(Wddm->Recovery, Wddm->ActiveSubmissions, nodeCount);
         if (busy == 0) {
-            job = Bc250GfxQueueTail(&Wddm->GfxPending);
+            job = Bc250GfxQueueTail(&Wddm->Gfx.Pending);
             seq = job != NULL ? job->Seq : 0;
             KeReleaseSpinLock(&Wddm->Lock, irql);
             begun = TRUE;
@@ -10395,16 +10321,18 @@ static BOOLEAN WddmAdapterReset(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM
         begun = FALSE;
         goto refuse;
     }
-    while ((job = Bc250GfxQueueHead(&Wddm->GfxPending)) != NULL) {
+    // Both IB rings, emptied the same way. The timers are already cancelled (step 1) and step 8's
+    // RestartFromTimeout calls WddmRingHeadLocked for each node, so this does not go through the head step here.
+    while ((job = Bc250GfxQueueHead(&Wddm->Gfx.Pending)) != NULL) {
         HipJournalReset(job->HipJournalId, FALSE);  // an adapter reset replays nothing
-        Bc250GfxQueuePop(&Wddm->GfxPending);
+        Bc250GfxQueuePop(&Wddm->Gfx.Pending);
     }
-    WriteRelease(&Wddm->GfxHeadSeq, 0);
-    while ((job = Bc250GfxQueueHead(&Wddm->ComputePending)) != NULL) {
+    WriteRelease(&Wddm->Gfx.HeadSeq, 0);
+    while ((job = Bc250GfxQueueHead(&Wddm->Compute.Pending)) != NULL) {
         HipJournalReset(job->HipJournalId, FALSE);
-        Bc250GfxQueuePop(&Wddm->ComputePending);
+        Bc250GfxQueuePop(&Wddm->Compute.Pending);
     }
-    WriteRelease(&Wddm->ComputeHeadSeq, 0);
+    WriteRelease(&Wddm->Compute.HeadSeq, 0);
     // The queued paging jobs: our borrowed links only, as for a preemption (WddmReleasePreemptedPagingLocked). The
     // fence advance below covers them; no completion is reported for them on their own.
     for (pagingJob = Wddm->PagingHead; pagingJob != NULL; pagingJob = pagingJob->Next) pagingReleased++;
@@ -10433,8 +10361,8 @@ static BOOLEAN WddmAdapterReset(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM
         Wddm->PowerLostSeq[n] = 0;     // BD-188 D-2: the fence advance covers the jobs that the power took
         Bc250AdapterResetCommitNode(&Wddm->Recovery[n], known[n], fence[n]);
     }
-    Wddm->DeferredValid = FALSE;
-    Wddm->ComputeDeferredValid = FALSE;
+    Wddm->Gfx.DeferredValid = FALSE;
+    Wddm->Compute.DeferredValid = FALSE;
     // The paging node opens again now, for VidMm's cleanup (see the head of this section). Its ring is idle by the
     // witnesses, so GfxPagingReopenAfterReset only clears the flags of the close in step 1.
     pagingOpen = GfxPagingReopenAfterReset(Device);
@@ -10520,8 +10448,8 @@ static NTSTATUS Bc250WddmResetFromTimeout(_In_ const HANDLE hAdapter)
                 wddm->Recovery[n].ResetActive = 1;
                 Bc250AdapterResetCommitNode(&wddm->Recovery[n], known, fence);
             }
-            wddm->DeferredValid = FALSE;
-            wddm->ComputeDeferredValid = FALSE;
+            wddm->Gfx.DeferredValid = FALSE;
+            wddm->Compute.DeferredValid = FALSE;
             InterlockedExchange(&wddm->AdapterResetWindow, 1);
             InterlockedExchange(&wddm->WindowDdiCalls, 0);
             KeReleaseSpinLock(&wddm->Lock, irql);
@@ -10747,8 +10675,9 @@ static ULONG WddmResetAdmit(BC250_DEVICE* Device, BC250_WDDM* Wddm, UINT Node, K
             // Same lock and conditions as the mask, so ResetBegin must succeed.
             (void)Bc250HangResetBegin(&Wddm->Recovery[Node], 0);
             Wddm->WatchdogFaulted[Node] = TRUE;
-            if (Node == BC250_WDDM_NODE_COMPUTE) { GfxComputeClose(Device); Wddm->ComputeTimerArmed = FALSE; KeCancelTimer(&Wddm->ComputeTimer); }
-            else { GfxSubmitClose(Device); Wddm->SubmitTimerArmed = FALSE; KeCancelTimer(&Wddm->SubmitTimer); }
+            if (Node == BC250_WDDM_NODE_COMPUTE) GfxComputeClose(Device);
+            else GfxSubmitClose(Device);
+            WddmRingTimerCancelLocked(WddmRing(Wddm, Node));
             return 0;
         }
         KeReleaseSpinLock(&Wddm->Lock, *Irql);
@@ -10907,8 +10836,7 @@ BOOLEAN WddmPhoenixResetCommit(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, U
     wddm->RejectedPending[NodeOrdinal] = FALSE;
     wddm->CompletionPending[NodeOrdinal] = 0;
     wddm->CompletionRetries[NodeOrdinal] = 0;
-    if (NodeOrdinal == BC250_WDDM_NODE_COMPUTE) wddm->ComputeDeferredValid = FALSE;
-    else if (NodeOrdinal == BC250_WDDM_NODE_3D) wddm->DeferredValid = FALSE;
+    if (NodeOrdinal != BC250_WDDM_NODE_COPY) WddmRing(wddm, NodeOrdinal)->DeferredValid = FALSE;
     wddm->PreemptionPending[NodeOrdinal] = 0;
     wddm->SubmittedFence[NodeOrdinal] = (LONG)aborted;
     Bc250HangResetEnd(&wddm->Recovery[NodeOrdinal], TRUE, aborted);
@@ -11110,8 +11038,7 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
             wddm->RejectedPending[node] = FALSE;
             wddm->CompletionPending[node] = 0;
             wddm->CompletionRetries[node] = 0;        // 0.7.210: a fresh retry budget for the next pass
-            if (node == BC250_WDDM_NODE_COMPUTE) wddm->ComputeDeferredValid = FALSE;
-            else wddm->DeferredValid = FALSE;
+            WddmRing(wddm, node)->DeferredValid = FALSE;
             // The TDR issues a preempt request before ResetEngine, so PreemptionPending[0] is almost always set
             // here. The reset subsumes it: clear it so the DPC does not later report a stale DMA_PREEMPTED for a
             // preemption the aborted fence has already superseded.
@@ -11131,8 +11058,9 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
             // recovery.
             // Node 2 does not witness the start (gfx.c GfxComputeClose), so its reset has nothing to reopen there.
             if (node == BC250_WDDM_NODE_3D) witness = StartHealthRecovered(device, &witnessEpoch);
-            // Last, with the queue already empty: it clears HwPending, cancels the submit watchdog and closes the
-            // ring-gap edge, which a hand-written HwPending = FALSE would have left open (0.7.210's histogram).
+            // Last, with the queue already empty: it clears the head sequence, cancels the timer and the submit
+            // watchdog, and closes the ring-gap edge that a hand-written flag would have left open (0.7.210's
+            // histogram).
             WddmRingHeadLocked(wddm, node);
             KeReleaseSpinLock(&wddm->Lock, irql);
             // Only now: the node is open again in BOTH files. GfxReopenAfterAbort deliberately leaves the wake to

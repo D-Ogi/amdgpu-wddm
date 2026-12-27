@@ -1520,6 +1520,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='gfx-pipeline-equal-fence';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-EqualityFence')}
   @{n='gfx-pipeline-no-boundary-pad';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-WithoutBoundaryPad')}
   @{n='gfx-pipeline-no-pad-capacity';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-WithoutPadCapacity')}
+  @{n='gfx-pipeline-shared-refusal';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-SharedRefusalCounter')}
+  @{n='gfx-pipeline-compute-watchdog';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-ComputeTakesWatchdog')}
   @{n='gfx-execute-rules';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace)}
   @{n='gfx-execute-rules-suspended-state';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','suspended-state');Fails=$true}
   @{n='gfx-execute-rules-stage-zero';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','stage-zero');Fails=$true}

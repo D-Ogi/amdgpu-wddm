@@ -105,9 +105,15 @@ static void WddmPairingReport(BC250_WDDM* w, BOOLEAN v) { (void)w; (void)v; }
 static void GuardLog(const char* fmt, ...) { (void)fmt; }
 static unsigned long long GuardLogMilliseconds(void) { return 0; }
 
-static void WddmGpuFenceCore(BC250_DEVICE* d, BOOLEAN q) { (void)d; gfx_polls++; if (q) gfx_queue_flags++; }
+/* The two IB nodes read their fences through one function now, so this counts per node and a pass that asked the
+ * wrong node for its fence is a wrong count here. */
+static void WddmRingFenceCore(BC250_DEVICE* d, UINT node, BOOLEAN q)
+{
+    (void)d;
+    if (node == BC250_WDDM_NODE_COMPUTE) { compute_polls++; if (q) compute_queue_flags++; }
+    else { gfx_polls++; if (q) gfx_queue_flags++; }
+}
 static void WddmGpuFencePagingCore(BC250_DEVICE* d, BOOLEAN q) { (void)d; paging_polls++; if (q) paging_queue_flags++; }
-static void WddmGpuFenceComputeCore(BC250_DEVICE* d, BOOLEAN q) { (void)d; compute_polls++; if (q) compute_queue_flags++; }
 
 static BOOLEAN WddmReport(BC250_DEVICE* d, const DXGKARGCB_NOTIFY_INTERRUPT_DATA* data, BOOLEAN pairInPass)
 {
