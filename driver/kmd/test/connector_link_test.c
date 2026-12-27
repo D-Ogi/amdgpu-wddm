@@ -227,7 +227,7 @@ static void ConnectorOperationAcquire(BC250_DEVICE* d)
 static void ConnectorOperationRelease(BC250_DEVICE* d)
 { CHECK(d==&device && operation_locks==1);--operation_locks; }
 static int scanout_object=1,last_invalidate;
-static int WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG k,ULONG* g)
+static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG k,ULONG* g)
 { CHECK(d==&device && k>BC250_WRITER_NONE && k<BC250_WRITER_KINDS);if(primary_locks){++nested_primary;return 0;}if(acquire_fail)return 0;*g=77;++primary_locks;++primary_enters;scanned_surface=2;return 1; }
 static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG g,BOOLEAN changed)
 {
@@ -513,7 +513,7 @@ int Bc250Dml201Plan(const BC250_DML201_INPUT* in,void* w,size_t size,BC250_DML20
           (in->HActive==1366 || in->PitchPixels==in->HActive));
     if(wide)++plan64_calls;
     plan_last_pitch=in->PitchPixels;
-    CHECK(in->DchubRefClockKhz==48000 && in->DentistVcoKhz==3000000);
+    CHECK(in->DchubRefClockKhz==48000 && (in->DentistVcoKhz==3000000 || bad_clocks==2));
     CHECK((in->CursorWidth==0 || in->CursorWidth==cursor_width) && in->AudioSampleRateKhz==192);
     CHECK(in->Output==(unsigned)(snapshot.Sink.Kind==BC250_SINK_DP?BC250_DML201_DP:BC250_DML201_HDMI));
     memset(p,0,sizeof(*p));if(plan_fail || (plan_fail_cursor && in->CursorWidth))return -1;
@@ -544,7 +544,9 @@ long Bc250Dcn201ReadClocks(BC250_DISP_IO* io,unsigned crystal,BC250_DCN201_CLOCK
 {
     long s=io_step(io,"clocks");++clock_reads;if(s)return s;CHECK(crystal==27000);
     memset(c,0,sizeof(*c));c->CrystalClockKhz=crystal;c->DchubRefClockKhz=48000;c->DpRefClockKhz=600000;
-    c->DentistVcoKhz=(bad_clocks && clock_reads==2)?2999000:3000000;return 0;
+    c->DentistVcoKhz=(bad_clocks==1 && clock_reads==2)?2999000:3000000;
+    if(bad_clocks==2)c->DentistVcoKhz-=1000*clock_reads;   /* no two reads agree */
+    return 0;
 }
 long Bc250Dcn201PlaneBlank(BC250_DISP_IO* io,int blank)
 { long s=io_step(io,"plane-blank");CHECK(blank==1 && primary_locks==1);if(!s)plane_blank=1;return s; }
@@ -2508,6 +2510,247 @@ static void blank_until_plane(void)
         CHECK(otg_blank && !output_black && device.SourceVisible && device.CommitBlankPending==1);balanced();
     }
 }
+/* An external bridge owns the output: a commit and a disable go to its two callbacks inside the primary transaction,
+ * and the link of the DCN stays as it is. */
+static struct { unsigned commits,blanks;NTSTATUS answer;D3DKMDT_VIDEO_SIGNAL_INFO signal; } bridge;
+static NTSTATUS BridgeCommitMode(BC250_DEVICE* d,PVOID context,const D3DKMDT_VIDEO_SIGNAL_INFO* s)
+{ CHECK(d==&device && context==&bridge && operation_locks==1 && primary_locks==1);++bridge.commits;bridge.signal=*s;return bridge.answer; }
+static NTSTATUS BridgeBlankOutput(BC250_DEVICE* d,PVOID context,BOOLEAN blank)
+{ CHECK(d==&device && context==&bridge && primary_locks==1 && blank==TRUE);++bridge.blanks;return bridge.answer; }
+static void bridge_reset(const BC250_DISPLAY_BRIDGE_OPS* ops,NTSTATUS answer)
+{ reset(BC250_SINK_HDMI);memset(&bridge,0,sizeof(bridge));bridge.answer=answer;device.DisplayBridgeOps=ops;device.DisplayBridgeContext=&bridge; }
+/* One commit through the bridge, or a detach with attach==0. */
+static void bridge_commit(unsigned attach,NTSTATUS status,BC250_PATH_OUTCOME outcome,BC250_PATH_PICTURE picture)
+{
+    const BC250_TARGET_TIMING* t=&snapshot.Sink.Targets[0];BC250_PATH_RESULT r;CONNECTOR_LINK before=link;
+    device.ModeActive=!attach;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,attach?t:NULL,1280,720,3,BC250_PATH_ACTIVE,&r)==status);
+    CHECK(r.Status==status && r.Owner==BC250_PATH_OWNER_CONNECTOR && r.Outcome==outcome && r.Picture==picture);
+    CHECK(r.PrimaryPipes==(outcome==BC250_PATH_TIMING?1ul:0ul) && !r.SinkChanged && !r.PlanesChanged);
+    CHECK(!operation_locks && !boundary_steps && !audio_starts && !memcmp(&before,&link,sizeof(link)));
+}
+static void bridge_path(void)
+{
+    static const BC250_DISPLAY_BRIDGE_OPS both={.CommitMode=BridgeCommitMode,.BlankOutput=BridgeBlankOutput},none={0};
+    unsigned attach;
+    bridge_reset(&both,STATUS_SUCCESS);bridge_commit(1,STATUS_SUCCESS,BC250_PATH_TIMING,BC250_PATH_PICTURE_DRIVER);balanced();
+    CHECK(bridge.commits==1 && !bridge.blanks && last_invalidate==1 && device.ModeActive && device.SourceVisible);
+    CHECK(device.Modeset.SourceWidth==1280 && device.Modeset.SourceHeight==720 && device.Modeset.Scaling==3);
+    CHECK(bridge.signal.PixelRate==148500000 && bridge.signal.ActiveSize.cx==1920 && bridge.signal.TotalSize.cy==1125);
+    bridge_reset(&both,STATUS_SUCCESS);bridge_commit(0,STATUS_SUCCESS,BC250_PATH_OFF,BC250_PATH_PICTURE_OFF);balanced();
+    CHECK(!bridge.commits && bridge.blanks==1 && last_invalidate==1 && !device.ModeActive && !device.SourceVisible);
+    /* The bridge refuses: a mode leaves the state of before the call, and a detach still ends the picture for Windows. */
+    bridge_reset(&both,STATUS_IO_DEVICE_ERROR);bridge_commit(1,STATUS_IO_DEVICE_ERROR,BC250_PATH_REFUSED,BC250_PATH_PICTURE_KEPT);balanced();
+    CHECK(bridge.commits==1 && !device.ModeActive && !device.Modeset.SourceWidth && !device.Modeset.SourceHeight && !device.Modeset.Scaling);
+    bridge_reset(&both,STATUS_IO_DEVICE_ERROR);bridge_commit(0,STATUS_IO_DEVICE_ERROR,BC250_PATH_DARK,BC250_PATH_PICTURE_UNKNOWN);balanced();
+    CHECK(bridge.blanks==1 && !device.ModeActive && !device.SourceVisible);
+    /* A bridge without the callback. */
+    bridge_reset(&none,STATUS_SUCCESS);bridge_commit(1,STATUS_NOT_SUPPORTED,BC250_PATH_REFUSED,BC250_PATH_PICTURE_KEPT);balanced();
+    CHECK(!device.ModeActive);
+    bridge_reset(&none,STATUS_SUCCESS);bridge_commit(0,STATUS_SUCCESS,BC250_PATH_OFF,BC250_PATH_PICTURE_OFF);balanced();
+    CHECK(!device.ModeActive && !device.SourceVisible);
+    for(attach=0;attach<2;++attach) {
+        /* The primary transaction does not begin, or does not end. */
+        bridge_reset(&both,STATUS_SUCCESS);acquire_fail=1;
+        bridge_commit(attach,STATUS_DEVICE_BUSY,BC250_PATH_REFUSED,BC250_PATH_PICTURE_KEPT);balanced();
+        CHECK(!bridge.commits && !bridge.blanks && device.ModeActive==!attach && device.SourceVisible);
+        bridge_reset(&both,STATUS_SUCCESS);primary_end_fail=1;{
+            const BC250_TARGET_TIMING* t=attach?&snapshot.Sink.Targets[0]:NULL;BC250_PATH_RESULT r;
+            CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_IO_DEVICE_ERROR);
+            CHECK(r.Status==STATUS_IO_DEVICE_ERROR && r.Outcome==BC250_PATH_INCOMPLETE && !operation_locks);
+            CHECK(r.Picture==(attach?BC250_PATH_PICTURE_DRIVER:BC250_PATH_PICTURE_OFF));}
+        bridge_reset(&both,STATUS_NOT_SUPPORTED);primary_end_fail=1;
+        bridge_commit(attach,STATUS_IO_DEVICE_ERROR,BC250_PATH_REFUSED,BC250_PATH_PICTURE_UNKNOWN);
+        /* Callbacks without a context, or a context without callbacks: the link of the DCN has the output. */
+        bridge_reset(attach?&both:NULL,STATUS_SUCCESS);if(attach)device.DisplayBridgeContext=NULL;
+        CHECK(commit()==STATUS_SUCCESS && link.Active && !bridge.commits);balanced();
+        CHECK(ConnectorLinkDisable(&device,7)==STATUS_SUCCESS && !link.Active && !bridge.blanks);balanced();
+    }
+    /* A hot unplug. */
+    bridge_reset(&both,STATUS_SUCCESS);CHECK(ConnectorLinkDisable(&device,7)==STATUS_SUCCESS);balanced();
+    CHECK(bridge.blanks==1 && audio_stops==1 && cursor_gone==1 && last_invalidate==1 && !boundary_steps);
+    CHECK(!device.ModeActive && !device.SourceVisible);
+    bridge_reset(&none,STATUS_SUCCESS);CHECK(ConnectorLinkDisable(&device,7)==STATUS_SUCCESS);balanced();
+    CHECK(!device.ModeActive && !device.SourceVisible);
+    bridge_reset(&both,STATUS_NOT_SUPPORTED);CHECK(ConnectorLinkDisable(&device,7)==STATUS_NOT_SUPPORTED);balanced();
+    CHECK(!device.ModeActive && !device.SourceVisible);
+    bridge_reset(&both,STATUS_SUCCESS);audio_debt=1;CHECK(ConnectorLinkDisable(&device,7)==STATUS_DEVICE_NOT_READY);balanced();
+    CHECK(!bridge.blanks && device.ModeActive && device.SourceVisible);
+    bridge_reset(&both,STATUS_SUCCESS);acquire_fail=1;CHECK(ConnectorLinkDisable(&device,7)==STATUS_DEVICE_BUSY);balanced();
+    CHECK(!bridge.blanks && device.ModeActive && device.SourceVisible);
+    bridge_reset(&both,STATUS_SUCCESS);primary_end_fail=1;CHECK(ConnectorLinkDisable(&device,7)==STATUS_IO_DEVICE_ERROR);
+    reset(BC250_SINK_HDMI);
+}
+/* Each way that takes the mode away leaves the device with 8 bits, no metadata and no refresh range. */
+static void mode_taken_away(void)
+{
+    unsigned way;
+    for(way=0;way<5;++way) {
+        BC250_PATH_RESULT r;BC250_TARGET_TIMING other;
+        const BC250_TARGET_TIMING* t=&snapshot.Sink.Targets[0];
+        reset(BC250_SINK_HDMI);CHECK(commit()==STATUS_SUCCESS);balanced();
+        device.CommittedWireBpc=10;device.CommittedHdr10=1;device.CommittedVrrActive=1;device.CommitBlankPending=1;
+        device.DpAudio.PortId=1;device.DpAudio.OsManufacturer=2;device.DpAudio.OsProduct=3;
+        link.HdrMetaValid=TRUE;hdr_meta_resets=vrr_state_resets=0;device.RuntimeDisplayChanged=0;
+        if(way==0) {
+            CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS);
+            CHECK(r.Status==STATUS_SUCCESS && !link.Current.Valid && !link.Previous.Valid && link.Detached.Valid);
+        } else if(way==1) {
+            CHECK(ConnectorLinkDisable(&device,7)==STATUS_SUCCESS);
+            CHECK(!link.Current.Valid && !link.Previous.Valid && !link.Detached.Valid);
+        } else if(way==2) {
+            /* The clocks are wrong for the new mode and for the old one: the link stays dark. */
+            other=*t;other.PixelClockKhz=148510;snapshot.Sink.Targets[1]=other;snapshot.Sink.TargetCount=2;bad_clocks=2;
+            CHECK(ConnectorLinkCommitResult(&device,&snapshot,&other,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_DATA_ERROR);
+            CHECK(r.Status==STATUS_DEVICE_DATA_ERROR && r.Outcome==BC250_PATH_DARK && plane_blank);
+        } else if(way==3) {
+            CHECK(ConnectorLinkSuspend(&device)==STATUS_SUCCESS);bad_clocks=2;
+            CHECK(ConnectorLinkResume(&device,7)==STATUS_DEVICE_DATA_ERROR);
+        } else CHECK(ConnectorLinkRelease(&device)==STATUS_SUCCESS);
+        CHECK(device.CommittedWireBpc==8 && !device.CommittedHdr10 && !device.CommittedVrrActive);
+        CHECK(hdr_meta_resets>=1 && vrr_state_resets>=1);
+        if(way<4)CHECK(!link.HdrMetaValid && !link.Active && !device.SourceVisible && !device.RuntimePostValid);
+        if(way<3)CHECK(!device.CommitBlankPending && !device.ModeActive && device.RuntimeDisplayChanged);
+        if(way<2)CHECK(!device.DpAudio.PortId && !device.DpAudio.OsManufacturer && !device.DpAudio.OsProduct);
+    }
+}
+/* A commit that changes nothing: the answer, the step that the failure record names, and the state of before it. */
+static void commit_refused(void)
+{
+    static const struct { ULONG step;NTSTATUS status;BC250_PATH_PICTURE picture; } answer[]={
+        {BC250_LINK_GENERATION,STATUS_RETRY,BC250_PATH_PICTURE_KEPT},           /* the sink has gone */
+        {BC250_LINK_GENERATION,STATUS_RETRY,BC250_PATH_PICTURE_KEPT},           /* no registers, the sink is there */
+        {BC250_LINK_GENERATION,STATUS_GRAPHICS_INVALID_VIDPN,BC250_PATH_PICTURE_KEPT},   /* another source width */
+        {BC250_LINK_GENERATION,STATUS_GRAPHICS_INVALID_VIDPN,BC250_PATH_PICTURE_KEPT},   /* another source height */
+        {BC250_LINK_GENERATION,STATUS_GRAPHICS_INVALID_VIDPN,BC250_PATH_PICTURE_KEPT},   /* another scaling */
+        {BC250_LINK_GENERATION,STATUS_GRAPHICS_INVALID_VIDPN,BC250_PATH_PICTURE_KEPT},   /* HDR10 with 8 bits */
+        {BC250_LINK_GENERATION,STATUS_GRAPHICS_INVALID_VIDPN,BC250_PATH_PICTURE_KEPT},   /* behind the last target */
+        {BC250_LINK_PLAN,STATUS_NOT_SUPPORTED,BC250_PATH_PICTURE_KEPT},                  /* no plan */
+        {BC250_LINK_PLAN,STATUS_DEVICE_BUSY,BC250_PATH_PICTURE_UNKNOWN},                 /* no primary transaction */
+        {BC250_LINK_SURFACE_CAPTURE,STATUS_IO_DEVICE_ERROR,BC250_PATH_PICTURE_KEPT},
+        {BC250_LINK_AUDIO,STATUS_DEVICE_BUSY,BC250_PATH_PICTURE_KEPT},                   /* no clock session */
+        {BC250_LINK_AUDIO,STATUS_DEVICE_NOT_READY,BC250_PATH_PICTURE_KEPT},              /* the audio does not stop */
+        {BC250_LINK_VISIBILITY,STATUS_IO_DEVICE_ERROR,BC250_PATH_PICTURE_UNKNOWN},       /* the blank of the old mode */
+        {BC250_LINK_GENERATION,STATUS_DEVICE_BUSY,BC250_PATH_PICTURE_UNKNOWN},           /* the same, no transaction */
+        {BC250_LINK_GENERATION,STATUS_GRAPHICS_INVALID_VIDPN,BC250_PATH_PICTURE_KEPT},   /* a timing that no target has */
+        {BC250_LINK_PLAN,STATUS_NOT_SUPPORTED,BC250_PATH_PICTURE_KEPT}};                 /* nothing to recover to */
+    unsigned n,end;
+    for(end=0;end<2;++end)for(n=0;n<sizeof(answer)/sizeof(answer[0]);++n) {
+        BC250_PATH_RESULT r;BC250_TARGET_TIMING t;ULONG width=1920,height=1080,flags=BC250_PATH_ACTIVE,starts,completed;
+        const unsigned before=failures;D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling=D3DKMDT_VPPS_IDENTITY;
+        reset(BC250_SINK_HDMI);CHECK(commit()==STATUS_SUCCESS);balanced();starts=audio_starts;completed=link.Completed;
+        t=snapshot.Sink.Targets[0];
+        if(n<12 || n==15) {t.PixelClockKhz=148510;snapshot.Sink.Targets[1]=t;snapshot.Sink.TargetCount=n==6?1:2;}
+        if(n==14)t.PixelClockKhz=148530;
+        if(n==15)link.Current.Valid=FALSE;
+        device.CommitBlankPending=end && n>=9 && n<=11;     /* a refusal leaves the blank of an earlier commit */
+        if(n==0)observed_generation=8;
+        if(n==1)device.Mmio=NULL;
+        if(n==2)width=1280;
+        if(n==3)height=720;
+        if(n==4)scaling=3;
+        if(n==5)flags|=BC250_PATH_WIRE_HDR10;
+        if(n==7)plan_fail=1;
+        if(n==8 || n==13)acquire_fail=1;
+        if(n==9 || n==12)fail_step=boundary_steps+(n==9?2:1);   /* the plan reads the clocks first */
+        if(n==10)psp_wait_fail=1;
+        if(n==11)audio_debt=1;
+        if(n==12 || n==13)flags|=BC250_PATH_BLANK_UNTIL_PLANE;
+        if(end && (n<9 || n>12))continue;     /* these do not hold the primary transaction */
+        primary_end_fail=end;link.Step=BC250_LINK_STREAM;link.TrainingCleanup.Recorded=1;memset(&r,0xFF,sizeof(r));
+        CHECK(ConnectorLinkCommitResult(&device,&snapshot,&t,width,height,scaling,flags,&r)==(end?STATUS_IO_DEVICE_ERROR:answer[n].status));
+        CHECK(r.Status==(end?STATUS_IO_DEVICE_ERROR:answer[n].status) && r.Outcome==BC250_PATH_REFUSED);
+        CHECK(r.Picture==(end?BC250_PATH_PICTURE_UNKNOWN:answer[n].picture) && !r.PrimaryPipes && !r.PlanesChanged && r.SinkChanged==(n==0));
+        CHECK(link.Failure.Recorded && link.Failure.Step==answer[n].step && link.Failure.Status==answer[n].status);
+        CHECK(!memcmp(&device.Connector.FirstFailure,&link.Failure,sizeof(link.Failure)) && !link.TrainingCleanup.Recorded);
+        CHECK(logged("failure admission") && !logged("failure original"));
+        CHECK(link.Refused==1 && link.Completed==completed && audio_starts==starts && !link.Phase);
+        CHECK(link.Active && link.Current.Timing.PixelClockKhz==148500 && device.CommitBlankPending==(end && n>=9 && n<=11) && !otg_blank);
+        CHECK(device.ModeActive && device.SourceVisible && device.RuntimePostValid && !link.ClockSession && !link.Owner);
+        if(!end)balanced();
+        if(failures!=before)printf("  refusal %u, end %u\n",n,end);
+    }
+    /* No snapshot and no link: the answer has the status too. */
+    {BC250_PATH_RESULT r;const BC250_TARGET_TIMING* t=&snapshot.Sink.Targets[0];
+    reset(BC250_SINK_HDMI);CHECK(ConnectorLinkCommitResult(&device,NULL,t,1920,1080,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_INVALID_PARAMETER);
+    CHECK(r.Status==STATUS_INVALID_PARAMETER && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);
+    device.ConnectorLink=NULL;CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,1920,1080,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_DEVICE_NOT_READY);
+    CHECK(r.Status==STATUS_DEVICE_NOT_READY && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT && !operation_locks);}
+    /* The wire of a detach: a read that fails, and an owner that must still disable an output that is off. */
+    {BC250_PATH_RESULT r;
+    reset(BC250_SINK_HDMI);link.NeedsDisable=0;policy_read_refused=1;
+    CHECK(!NT_SUCCESS(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)) && r.Outcome==BC250_PATH_REFUSED);balanced();
+    reset(BC250_SINK_HDMI);tx_enabled=crtc_enabled=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS && r.Outcome==BC250_PATH_OFF);
+    CHECK(primary_enters==1 && !link.NeedsDisable);balanced();
+    device.CommitBlankPending=1;device.SourceVisible=device.ModeActive=TRUE;link.Previous.Valid=TRUE;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,NULL,0,0,D3DKMDT_VPPS_IDENTITY,0,&r)==STATUS_SUCCESS && r.Outcome==BC250_PATH_UNCHANGED);
+    CHECK(primary_enters==1 && !device.CommitBlankPending && !device.SourceVisible && !device.ModeActive && !link.Previous.Valid);balanced();}
+    /* The depth is a part of the mode: the same timing with 10 bits is not the mode of the link. */
+    {BC250_PATH_RESULT r;const BC250_TARGET_TIMING* t=&snapshot.Sink.Targets[0];
+    reset(BC250_SINK_HDMI);snapshot.Sink.Info.Hdmi=1;snapshot.Sink.Info.HdmiDc30bit=1;CHECK(commit()==STATUS_SUCCESS);
+#if !defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_WIRE_10BPC,&r)==STATUS_NOT_SUPPORTED);
+    CHECK(r.Outcome==BC250_PATH_REFUSED && link.Failure.Step==BC250_LINK_PLAN);balanced();
+#else
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_WIRE_10BPC,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && device.CommittedWireBpc==10);balanced();
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE|BC250_PATH_WIRE_10BPC,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_UNCHANGED);balanced();
+#endif
+    }
+}
+/* A change that fails: what the records name, what comes back, and what the next commit may bring back. */
+static void commit_recovery(void)
+{
+    BC250_PATH_RESULT r;BC250_TARGET_TIMING next;unsigned seen,held;
+    /* The surface of the old mode: visible or not, and held blank until the first plane or not. */
+    for(seen=0;seen<2;++seen)for(held=0;held<2;++held) {
+        reset(BC250_SINK_HDMI);CHECK(commit()==STATUS_SUCCESS);
+        next=snapshot.Sink.Targets[0];next.PixelClockKhz=148510;snapshot.Sink.Targets[1]=next;snapshot.Sink.TargetCount=2;
+        otg_blank=!seen;device.CommitBlankPending=held;device.SourceVisible=(BOOLEAN)(seen || held);fail_step=boundary_steps+12;fault_triggered=0;
+        CHECK(ConnectorLinkCommitResult(&device,&snapshot,&next,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_IO_DEVICE_ERROR);
+        CHECK(fault_triggered && r.Status==STATUS_IO_DEVICE_ERROR && r.Outcome==BC250_PATH_RECOVERED);balanced();
+        CHECK(device.CommitBlankPending==(held && !seen) && output_black==(unsigned)(!held && !seen));
+        CHECK(link.Current.Timing.PixelClockKhz==148500 && !link.Failure.Recorded);
+        CHECK(device.Connector.FirstFailure.Target.PixelKhz==148510 && device.Connector.FirstRecovery.PreviousTarget.PixelKhz==148500);
+        CHECK(device.Connector.FirstRecovery.ReplayAttempted && device.Connector.FirstRecovery.Status==STATUS_SUCCESS);
+    }
+    /* The end of the primary transaction fails too: the outcome stays that of the link. */
+    reset(BC250_SINK_HDMI);CHECK(commit()==STATUS_SUCCESS);
+    next=snapshot.Sink.Targets[0];next.PixelClockKhz=148510;snapshot.Sink.Targets[1]=next;snapshot.Sink.TargetCount=2;
+    fail_step=boundary_steps+12;primary_end_fail=1;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&next,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_IO_DEVICE_ERROR);
+    CHECK(r.Outcome==BC250_PATH_RECOVERED && r.Picture==BC250_PATH_PICTURE_SYNC_LOST && r.PrimaryPipes==1 && audio_starts==1);
+    /* The inherited HDMI state does not go back: the change has begun, and the record names that step. */
+    reset(BC250_SINK_HDMI);device.HdmiLinkContext=&inherited_hdmi;hdmi_stop_fail=1;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&snapshot.Sink.Targets[0],1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_DATA_ERROR);
+    CHECK(r.Outcome==BC250_PATH_DARK && device.Connector.FirstFailure.Step==BC250_LINK_HDMI_HANDOFF && plane_blank);balanced();
+    CHECK(logged("failure original") && logged("failure recovery") && !logged("failure admission"));
+    CHECK(device.Connector.FirstRecovery.Failure.Step==BC250_LINK_HDMI_HANDOFF && !device.Connector.FirstRecovery.ReplayAttempted);
+    /* A dark link has no mode to bring back, also when its last plan is still in the record. */
+    reset(BC250_SINK_HDMI);CHECK(commit()==STATUS_SUCCESS);
+    next=snapshot.Sink.Targets[0];next.PixelClockKhz=148510;snapshot.Sink.Targets[1]=next;snapshot.Sink.TargetCount=2;bad_clocks=2;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&next,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_DATA_ERROR);
+    CHECK(r.Outcome==BC250_PATH_DARK && !link.Active);balanced();event_count=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&next,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_DATA_ERROR);
+    CHECK(r.Outcome==BC250_PATH_DARK && !link.Previous.Valid && !event_total("capture-surface") && event_total("clocks")==2);balanced();   /* the plan and the new mode */
+    bad_clocks=0;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&next,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && link.Active && !link.Failure.Recorded);balanced();
+    /* The timing of the last mode is in the record of a dark link too. It is not on the wire: the commit sets it again. */
+    bad_clocks=2;CHECK(commit()==STATUS_DEVICE_DATA_ERROR && !link.Active && link.Current.Valid);bad_clocks=0;
+    CHECK(Bc250TargetTimingEqual(&next,&link.Current.Timing));
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&next,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS);
+    CHECK(r.Outcome==BC250_PATH_TIMING && link.Active);balanced();
+    /* The sink goes away inside the change: the old mode does not come back for the next sink. */
+    reset(BC250_SINK_HDMI);CHECK(commit()==STATUS_SUCCESS);
+    next=snapshot.Sink.Targets[0];next.PixelClockKhz=148510;snapshot.Sink.Targets[1]=next;snapshot.Sink.TargetCount=2;
+    cancel_after=boundary_steps+12;
+    CHECK(ConnectorLinkCommitResult(&device,&snapshot,&next,1920,1080,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_DEVICE_NOT_READY);
+    CHECK(observed_generation==8 && r.Outcome==BC250_PATH_DARK && !link.Active);balanced();
+    CHECK(!device.Connector.FirstRecovery.ReplayAttempted && logged("recovery unavailable"));
+}
 static void s4_inactive_dp_stream_blank(void)
 {
     /* S4 wake with an inactive link (Active == 0, NeedsDisable == 0) where
@@ -2584,6 +2827,14 @@ static void hdr10_lifecycle(void)
     balanced();
     CHECK(device.CommittedWireBpc == 10 && device.CommittedHdr10 == 1);
     CHECK(link.UsedHdr10 && link.UsedDpHdrPackets && dp_info_writes == 2u && dp_info_stops == 0u);
+    /* HDR10 is a part of the mode: the same timing and depth without it is a change, and back again. */
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_WIRE_10BPC, &r) == STATUS_SUCCESS);
+    CHECK(r.Outcome == BC250_PATH_TIMING && device.CommittedWireBpc == 10 && !device.CommittedHdr10 && dp_info_writes == 2u);
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_SUCCESS);
+    CHECK(r.Outcome == BC250_PATH_TIMING && device.CommittedHdr10 == 1); balanced();
+    dp_info_writes = 2u; dp_info_stops = 0u;
     /* Live metadata update (HDR10 data, then revert to NONE) on active DP HDR10 link. */
     CHECK(ConnectorLinkUpdateHdrMeta(&device, 7u, TRUE, &meta) == STATUS_SUCCESS);
     CHECK(link.HdrMetaValid && link.HdrMeta.MaxMasteringLuminance == 1000u && dp_info_writes == 4u);
@@ -2849,6 +3100,22 @@ static void pcon_lifecycle(void)
         D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_SUCCESS);
     balanced();
     CHECK(link.UsedPconFrl && link.PconGeneration == 7u && pcon_reset_calls == 0u);
+    /* The colour conversion of the converter is a part of the mode: the same one keeps the mode, another one does not,
+     * and a converter that cannot carry the mode any more gets a refusal and not the mode of before. */
+    link.UsedPconColorConv = TRUE;
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_SUCCESS);
+    CHECK(r.Outcome == BC250_PATH_UNCHANGED); balanced();
+    link.PconFrlBlocked = TRUE;
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_NOT_SUPPORTED);
+    CHECK(r.Outcome == BC250_PATH_REFUSED); balanced();
+    link.PconFrlBlocked = FALSE;
+    ++link.Current.PconPlan.ColorConv;
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_SUCCESS);
+    CHECK(r.Outcome == BC250_PATH_TIMING && link.UsedPconFrl && link.PconGeneration == 7u); balanced();
+    pcon_reset_calls = 0u;
     observed_generation = 8u; /* Sink A unplugged, Sink B plugged at generation 8 */
     CHECK(ConnectorLinkDisable(&device, 8u) == STATUS_SUCCESS);
     balanced();
@@ -2879,6 +3146,9 @@ static void pcon_lifecycle(void)
         D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE, &r) == STATUS_SUCCESS);
     balanced();
     CHECK(link.UsedPconColorConv && pcon_cc_last == BC250_PCON_COLOR_CONV_BT709_420);
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE, &r) == STATUS_SUCCESS);
+    CHECK(r.Outcome == BC250_PATH_UNCHANGED); balanced();
     CHECK(ConnectorLinkHandoff(&device, &h) == STATUS_SUCCESS);
     balanced();
     CHECK(!link.UsedPconColorConv && pcon_cc_last == BC250_PCON_COLOR_CONV_NONE && link.Current.Timing.HActive == 1920ul);
@@ -3609,6 +3879,14 @@ static void cec_lifecycle(void)
     CHECK(cec_ctrl_writes >= 1u && cec_dpcd[0x01] == 0u && cec_last_la == 0u);
     CHECK(device.Connector.Cec.Connected == 0u && device.Connector.Cec.Enabled == 0u &&
           device.Connector.Cec.PhysAddr == BC250_DP_CEC_PHYS_INVALID);
+    /* A hot unplug takes the adapter away too. */
+    reset(BC250_SINK_DP);
+    CHECK(commit() == STATUS_SUCCESS);
+    cec_setup_connected(observed_generation, BC250_DP_CEC_CAP_TUNNELING, 0x2000u);
+    CHECK(device.Connector.Cec.Connected == 1u);
+    CHECK(ConnectorLinkDisable(&device, 7u) == STATUS_SUCCESS);
+    balanced();
+    CHECK(device.Connector.Cec.Connected == 0u && device.Connector.Cec.PhysAddr == BC250_DP_CEC_PHYS_INVALID);
     cec_mock_enabled = 0;
 }
 
@@ -3651,6 +3929,10 @@ int main(void)
     commit_result_outcomes();
     preserve_inherited_compare();
     blank_until_plane();
+    bridge_path();
+    mode_taken_away();
+    commit_refused();
+    commit_recovery();
     s4_inactive_dp_stream_blank();
     hdr10_lifecycle();
     vrr_lifecycle();
