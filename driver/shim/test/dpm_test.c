@@ -5270,8 +5270,146 @@ static void test_power_cap_and_wide_curve(void)
 	CHECK(j.cap_mhz == 3300u && j.engages == 1u);
 }
 
+/*
+ * The order of the rules inside one step.
+ *
+ * The step is a chain of rules whose later members read what the earlier ones wrote. Two rules that
+ * change places can leave the clock of the tick exactly where it was and still change what the governor
+ * remembers, or the reason it reports. Each case below is the shortest input that tells one pair apart,
+ * and takes its expected value from that pair's own rule in docs/design/dpm.md. Each was proved by an
+ * exchange of the two, calls or arms of one chain, in a copy of bc250_dpm.c and a run of the whole suite
+ * against it: the pair's own case fails every time. Two of the four swaps break nothing else in the suite's 312 million checks; the
+ * high-clock swap also breaks the six burst cases, and the load swap much of the load suite.
+ */
+static void test_rule_order(void)
+{
+	struct bc250_dpm_governor g;
+	struct bc250_dpm_tune t;
+	struct bc250_dpm_input in;
+	unsigned int i, level, steps, rnd = 12345u;
+	int mc = 70000, dir = 1;
+
+	/* The recall ages before the thermal chain. "A thermal cap below the recalled level ... puts the
+	 * running level in its place" (docs/design/dpm.md, the recall of the ramp), and the cap that rule
+	 * reads is the one in force when the tick begins. Here 2000 MHz is the confirmed level, the clock runs
+	 * at the lab floor, and the tick is at 88 C, where the backstop takes the cap to one level under the
+	 * running clock in this same tick (a fresh governor holds no hot step back). At the head of the tick
+	 * the cap was still the ceiling, which is not below the recalled level, so the recall keeps 2000 MHz
+	 * and its window ages by the tick. With the chain first the cap would already be under the recalled
+	 * level, and the recall would fall back to the running level with its window at zero. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_commit(&g, BC250_DPM_FLOOR_LEVEL);
+	bc250_dpm_recall_confirm(&g, BC250_DPM_TOP_LEVEL, 0);
+	in = tick(900u, 88, 25u);
+	in.ring_busy = 1;
+	(void)bc250_dpm_step(&g, &in);
+	CHECK(g.thermal_cap == BC250_DPM_FLOOR_LEVEL - 1u);
+	CHECK(g.recall_valid && g.recall_level == BC250_DPM_TOP_LEVEL);
+	CHECK(g.recall_ms == 25u);
+
+	/* Inside the chain under the hot threshold, the high-clock zone's step stands before the band that
+	 * holds a release. The zone "lowers a cap above DpmThermalHighZoneMHz by one level at once, and then
+	 * by one level each 1500 ms" (docs/design/dpm.md, the rate rule and the high-clock zone), while the
+	 * band starts one degree under the zone's own threshold and so is true from the threshold up as well.
+	 * With the zone at 1800 MHz and the cap at 1950 MHz, one tick at the threshold of 80 C must take a
+	 * level off the cap, because a fresh governor holds no zone step back. With the two arms the other way
+	 * round the band would hold the cap where it is, which is the case the zone exists for. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC,
+				     BC250_DPM_HIGH_ZONE_MC, 1800u) == BC250_DPM_BURST_OK);
+	bc250_dpm_commit(&g, BC250_DPM_FLOOR_LEVEL);
+	g.thermal_cap = BC250_DPM_TOP_LEVEL - 1u;
+	in = tick(900u, 80, 25u);
+	in.ring_busy = 1;
+	(void)bc250_dpm_step(&g, &in);
+	CHECK(g.high_steps == 1u && g.high_holds == 0u);
+	CHECK(g.thermal_cap == BC250_DPM_TOP_LEVEL - 2u);
+
+	/* The rate rule runs after the thermal chain. It "starts from the lower of the cap and the clock"
+	 * (docs/design/dpm.md, the rate rule), which is the cap the chain has already set in this tick, and it
+	 * names the reason of the tick last. The ramp below rises 100 mC a tick (4 C/s) from 83 C, so the fit
+	 * is over its threshold from the fortieth tick and confirmed 500 ms later, by which time the reading
+	 * is above 87 C and the backstop runs in the same tick. The backstop calls such a tick a soft thermal
+	 * hold. From the hot threshold up to the critical one no other rule reports the zone reason, so a tick
+	 * that reports the zone is the rate rule acting after the backstop. The step's own counter is the
+	 * levels it took off the cap it found. With the two the other way round the backstop's reason would
+	 * stand. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC,
+				     BC250_DPM_HIGH_ZONE_MC, BC250_DPM_HIGH_ZONE_MHZ) == BC250_DPM_BURST_OK);
+	bc250_dpm_commit(&g, BC250_DPM_TOP_LEVEL);
+	for (i = 0; i < 200u && g.rate_steps == 0u; i++) {
+		in = tick(900u, 0, 25u);
+		in.temperature_mc = 83000 + (int)(i * 100u);
+		in.ring_busy = 1;
+		level = bc250_dpm_step(&g, &in);
+		bc250_dpm_commit(&g, level);
+	}
+	CHECK(g.rate_steps == 1u);
+	CHECK(in.temperature_mc >= BC250_DPM_HOT_MC && in.temperature_mc < BC250_DPM_CRITICAL_MC);
+	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_ZONE);
+	CHECK(g.rate_cap_from > g.thermal_cap);
+	CHECK(g.rate_levels == g.rate_cap_from - g.thermal_cap);
+
+	/* The limits run after the load, so want stays the load's own answer and the clock alone is
+	 * bounded. */
+	init_old(&g, BC250_DPM_TOP_LEVEL);
+	bc250_dpm_commit(&g, BC250_DPM_FLOOR_LEVEL);
+	g.thermal_cap = BC250_DPM_FLOOR_LEVEL;
+	in = tick(1000u, 60, 25u);
+	level = bc250_dpm_step(&g, &in);
+	CHECK(g.want > BC250_DPM_FLOOR_LEVEL);
+	CHECK(level == BC250_DPM_FLOOR_LEVEL);
+	CHECK(g.throttle == BC250_DPM_THROTTLE_THERMAL_SOFT);
+
+	/* A deterministic thermal walk between 50 and 92 C under a heavy load, with the default rules on and
+	 * the burst rules configured, so the soft zone, the backstop, the release rules and the rate rule all
+	 * act, and often in the same tick. A sensor gap every 64th tick exercises the blind arm. The walk is
+	 * not an order case: it is here so that the chain runs together over a long input, and it asserts the
+	 * relations its own counters must keep, not the values of one recorded run. Its ceiling is 2000 MHz,
+	 * so the high-clock zone (which acts above that clock) cannot act in it; the case above covers that
+	 * rule, test_zone the zone's own step and test_soft_release the soft release. */
+	bc250_dpm_init(&g, BC250_DPM_TOP_LEVEL);
+	t = g.tune;
+	CHECK(bc250_dpm_set_tune(&g, &t) == BC250_DPM_TUNE_OK);
+	CHECK(bc250_dpm_burst_config(&g, BC250_DPM_RATE_MC_PER_S, BC250_DPM_RATE_FROM_MC,
+				     BC250_DPM_HIGH_ZONE_MC, BC250_DPM_HIGH_ZONE_MHZ) == BC250_DPM_BURST_OK);
+	bc250_dpm_commit(&g, BC250_DPM_TOP_LEVEL);
+	for (i = 0; i < 20000u; i++) {
+		rnd = rnd * 1103515245u + 12345u;
+		mc += dir * (int)((rnd >> 16) % 400u);
+		if (mc > 92000) dir = -1;
+		if (mc < 50000) dir = 1;
+		in = tick(850u + ((rnd >> 8) % 160u), 0, 25u);
+		in.temperature_mc = mc;
+		in.temperature_valid = ((rnd >> 4) % 64u) != 0u;
+		in.ring_busy = 1;
+		steps = g.rate_steps;
+		level = bc250_dpm_step(&g, &in);
+		/* In the tick of a rate step the cap stands under the one that the step found. A later release
+		 * may take it over that one again. */
+		if (g.rate_steps != steps) CHECK(g.rate_cap_from > g.thermal_cap);
+		bc250_dpm_commit(&g, level);
+	}
+	printf("rule order: cap %u, rate %u steps %u levels from %u, zone %u steps %u ticks, "
+	       "events %u, warm %u, ramp %u\n",
+	       g.thermal_cap, g.rate_steps, g.rate_levels, g.rate_cap_from, g.zone_steps, g.zone_ticks,
+	       g.thermal_events, g.warm_holds, g.ramp_holds);
+	/* Every rule the walk is built to reach acted at least once. */
+	CHECK(g.rate_steps > 0u && g.thermal_events > 0u && g.zone_ticks > 0u);
+	CHECK(g.warm_holds > 0u && g.ramp_holds > 0u);
+	/* A rate step takes at least one level off the cap it found, and the zone steps only on a tick it
+	 * counts, so neither counter can run ahead of the other. */
+	CHECK(g.rate_levels >= g.rate_steps);
+	CHECK(g.zone_ticks >= g.zone_steps);
+	/* No rule takes the cap under its own bottom or over the ceiling, and a rate step finds a cap that it
+	 * can lower. */
+	CHECK(g.rate_cap_from > BC250_DPM_FLOOR_LEVEL && g.rate_cap_from <= g.max_level);
+	CHECK(g.thermal_cap >= cap_bottom(&g) && g.thermal_cap <= g.max_level);
+}
 int main(void)
 {
+	test_rule_order();
 	test_table();
 	test_allowlist();
 	test_decide();

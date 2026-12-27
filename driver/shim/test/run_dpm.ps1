@@ -12,7 +12,10 @@
 
 #
 # Negative controls (BD-329), each must make the test fail. The policy source is copied under -Out and the copy is
-# changed, never the tree:
+# changed, never the tree. Each control first counts its own line in the source and stops the run when the count is
+# not one, because a rule that moved or was rewritten makes the control test nothing; and the run counts only when
+# the test program reached its summary line, so a mutant that does not compile, crashes or hangs is a failed
+# control and not a passed one.
 #   -NoSustain       the sustained raise chooses nothing (the single-tick rule of the releases before BD-329)
 #   -NoSustainGuard  the sustained raise ignores its landing guard and may land at or under the lowering threshold
 #   -NoRampFast      the thermal ramp's fast lane chooses nothing (the one-level ramp of rc3)
@@ -28,7 +31,8 @@ param(
     [switch]$NoRampFast,
     [switch]$RampFastUnbounded,
     [switch]$RampFastIgnoreTarget,
-    [switch]$ExpectFailure          # a negative control: exit 0 only when the test fails
+    [switch]$ExpectFailure,         # a negative control: exit 0 only when the test ran and failed a check
+    [int]$TimeoutSeconds = 600
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,13 +67,13 @@ $sources = @('bc250_dpm.c', 'bc250_clock.c') | ForEach-Object { Join-Path $shim 
 if ($NoSustain -or $NoSustainGuard -or $NoRampFast -or $RampFastUnbounded -or $RampFastIgnoreTarget) {
     $policy = [IO.File]::ReadAllText((Join-Path $shim 'bc250_dpm.c'))
     if ($NoSustain) {
-        $live = 'want = next;'
+        $live = 'k->want = next;'
         if (([regex]::Matches($policy, [regex]::Escape($live))).Count -ne 1) { throw 'negative control: the sustained raise moved' }
         $policy = $policy.Replace($live, '(void)next;')
     }
     if ($NoSustainGuard) {
-        $live = '(unsigned long long)t->down_permille * bc250_dpm_level_mhz(next) <'
-        if (-not $policy.Contains($live)) { throw 'negative control: the sustained raise guard moved' }
+        $live = '(unsigned long long)k->t->down_permille * bc250_dpm_level_mhz(next) <'
+        if (([regex]::Matches($policy, [regex]::Escape($live))).Count -ne 1) { throw 'negative control: the sustained raise guard moved' }
         $policy = $policy.Replace($live, '0ull * bc250_dpm_level_mhz(next) <')
     }
     if ($NoRampFast) {
@@ -78,7 +82,7 @@ if ($NoSustain -or $NoSustainGuard -or $NoRampFast -or $RampFastUnbounded -or $R
         $policy = $policy.Replace($live, '(void)fast;')
     }
     if ($RampFastIgnoreTarget) {
-        $live = 'unsigned int fast = target < lane_top ? target : lane_top;'
+        $live = 'unsigned int fast = k->target < lane_top ? k->target : lane_top;'
         if (([regex]::Matches($policy, [regex]::Escape($live))).Count -ne 1) { throw 'negative control: the fast lane target moved' }
         $policy = $policy.Replace($live, 'unsigned int fast = g->want < lane_top ? g->want : lane_top;')
     }
@@ -113,12 +117,16 @@ Invoke-Tool (Join-Path $bin 'link.exe') (@('/nologo', '/DEBUG', '/MACHINE:X64', 
         "/OUT:$Out\dpm_test.exe", "/PDB:$Out\dpm_test.pdb") + (Get-ChildItem "$objUser\*.obj").FullName)
 
 Write-Host 'run'
-& "$Out\dpm_test.exe"
-$code = $LASTEXITCODE
-Write-Host "dpm_test.exe exit code $code"
+# The bounded native step of driver\kmd\test\host_native.ps1. It counts a run only with exactly one summary line
+# whose FAIL lines match its failure count and whose exit code matches both, so a mutant that crashes, hangs or
+# stops before the summary can never be read as "the control failed as expected" (BD-237).
+. (Join-Path $repo 'driver\kmd\test\host_native.ps1')
+$run = Invoke-HostTest "$Out\dpm_test.exe" "$Out\dpm_test.log" `
+    '^dpm policy: (?<checks>\d+) checks, (?<failures>\d+) failures$' $TimeoutSeconds
 if ($ExpectFailure) {
-    if ($code -eq 0) { Write-Host 'negative control: the test passed against the mutant'; exit 1 }
-    Write-Host 'negative control: the test failed against the mutant, as it must'
+    if ($run.Failures -eq 0) { Write-Host 'negative control: the test passed against the mutant'; exit 1 }
+    Write-Host "negative control: the test failed against the mutant, as it must ($($run.Failures) failures)"
     exit 0
 }
-exit $code
+if ($run.Failures -ne 0) { throw "dpm_test.exe: $($run.Failures) failures" }
+exit 0

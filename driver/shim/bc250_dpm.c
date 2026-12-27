@@ -67,6 +67,17 @@ static unsigned int thermal_floor(const struct bc250_dpm_governor *g)
 	return g->subfloor_ok ? BC250_DPM_THERMAL_FLOOR_LEVEL : BC250_DPM_FLOOR_LEVEL;
 }
 
+/* The clock a load could be running at now: the running clock, never from under the cap's own bottom
+ * (0.7.207). The idle point is not a load level, and a step measured from it would hold a loaded GPU at
+ * 500 MHz until the release below 82 C, a point nothing has measured under load. With the clock at or
+ * above the thermal floor this is the running clock itself, exactly as in 0.7.205. The rules that step the
+ * thermal cap down by a level measure from here. The socket power cap does not: its bottom is always the lab
+ * floor (gov_power_over_step). */
+static unsigned int load_base(const struct bc250_dpm_governor *g, unsigned int cur)
+{
+	return cur > thermal_floor(g) ? cur : thermal_floor(g);
+}
+
 /* Where a raise from cur goes: the lowest level at which the tick's work (busy x clock) would fill target
  * permille, at least one level up, and never below the lab floor (the load's own lowest level).
  * bc250_dpm_step and invariant 2 of bc250_dpm_tune_check share it. top is load_top() of the start's ceiling. */
@@ -962,594 +973,775 @@ static int ramp_fast(const struct bc250_dpm_governor *g, const struct bc250_dpm_
 	       !high_band(g, t, teff);
 }
 
-unsigned int bc250_dpm_step(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in)
+/*
+ * The facts of one tick of the scalar governor.
+ *
+ * The first group is derived once, before any rule runs; the second is what the rules decide, in the
+ * order of the chain. Nothing here outlives the tick. t points either at g->tune or at compute_tune
+ * inside this same structure, so it stays valid for the whole tick.
+ *
+ * The step clears the whole structure before the first rule, and three fields depend on it: lead_ok
+ * stays clear on a tick with no reading, idle_exit on every tick that does not return from under the
+ * floor, and high_zone on every tick the high-clock zone does not act in. A reader who replaces that
+ * clear with an initializer of the named fields alone, or drops it as work a 25 ms tick does not need,
+ * changes what those three report.
+ */
+struct gov_tick {
+	unsigned int	dt;		/* dt_ms, clamped to BC250_DPM_MAX_DT_MS */
+	unsigned int	busy;		/* busy_permille, clamped to 1000 */
+	unsigned int	cur;		/* the running level, clamped to the table */
+	unsigned int	floor;		/* the runtime floor, bounded by the ceiling */
+	const struct bc250_dpm_tune *t;		/* the tune in force */
+	struct bc250_dpm_tune compute_tune;	/* the compute threshold set of this tick */
+	int		compute;	/* the compute set governs this tick */
+	int		compute_was;	/* and governed the one before it */
+	int		lead_ok;	/* the zone's lead reading is valid */
+	int		lead_mc;	/* and its value */
+	int		teff;		/* the reading the soft rules are judged on */
+
+	unsigned int	want;		/* what the load asked for */
+	unsigned int	limit;		/* the tighter of the thermal and the power ceiling */
+	unsigned int	target;		/* the level this tick requests */
+	unsigned int	thermal;	/* the reason the thermal chain named */
+	int		idle_exit;	/* this tick returns from under the floor */
+	int		high_zone;	/* BD-281: the high-clock zone acted in this tick */
+};
+
+/* The clamped inputs, the runtime floor and the lead reading. */
+static void gov_derive(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+		       struct gov_tick *k)
 {
-	unsigned int dt = in->dt_ms > BC250_DPM_MAX_DT_MS ? BC250_DPM_MAX_DT_MS : in->dt_ms;
-	unsigned int busy = in->busy_permille > 1000u ? 1000u : in->busy_permille;
-	unsigned int cur = g->level > BC250_DPM_OC_TOP_LEVEL ? BC250_DPM_OC_TOP_LEVEL : g->level;
-	unsigned int want = cur, limit, target;
-	unsigned int thermal = BC250_DPM_THROTTLE_NONE;
-	int left = 0, idle_exit = 0;	/* the idle state ended in this tick / this tick returns from under the floor */
-	int high_zone = 0;		/* BD-281: the high-clock zone acted in this tick */
-	const struct bc250_dpm_tune *t = &g->tune;
+	k->dt = in->dt_ms > BC250_DPM_MAX_DT_MS ? BC250_DPM_MAX_DT_MS : in->dt_ms;
+	k->busy = in->busy_permille > 1000u ? 1000u : in->busy_permille;
+	k->cur = g->level > BC250_DPM_OC_TOP_LEVEL ? BC250_DPM_OC_TOP_LEVEL : g->level;
+	k->want = k->cur;
+	k->thermal = BC250_DPM_THROTTLE_NONE;
+	k->t = &g->tune;
 	/* The compute threshold set of this tick (BD-127): the tune in force with the three load thresholds
 	 * replaced, selected below. Every initializer in this block that reads t reads a field the set leaves
 	 * alone (the runtime floor and the zone's lead), so the copy is made before the selection without
 	 * changing either one. */
-	struct bc250_dpm_tune compute_tune = g->tune;
-	int compute = g->compute.on && in->compute_contexts != 0u;
-	int compute_was = g->compute_set;	/* BD-228: a change of the threshold set ends the recall */
+	k->compute_tune = g->tune;
+	k->compute = g->compute.on && in->compute_contexts != 0u;
+	k->compute_was = g->compute_set;	/* BD-228: a change of the threshold set ends the recall */
 	/* bc250_dpm_set_tune admits no floor above the ceiling; a caller that wrote g->tune itself gets it clamped. */
-	unsigned int floor = t->floor_level < g->max_level ? t->floor_level : g->max_level;
+	k->floor = k->t->floor_level < g->max_level ? k->t->floor_level : g->max_level;
 	/* The reading the soft rules are judged on (0.7.213): this tick's, or its straight-line extrapolation over
 	 * zone_lead_ms when the die is rising, whichever is higher. HOT_MC and CRITICAL_MC below read in->temperature_mc
 	 * itself. The lead is computed before this tick's reading enters the ring, so it measures a whole window. */
-	int lead_ok = 0;
-	int lead_mc = in->temperature_valid ? zone_lead_mc(g, t->zone_lead_ms, &lead_ok) : 0;
-	int teff = in->temperature_mc + lead_mc;
+	k->lead_mc = in->temperature_valid ? zone_lead_mc(g, k->t->zone_lead_ms, &k->lead_ok) : 0;
+	k->teff = in->temperature_mc + k->lead_mc;
+}
 
-	/* The compute set (BD-127). It replaces the three load thresholds of this tick and nothing else: the
-	 * thermal rules, the runtime floor, SetStablePowerState, the ceiling and the idle state below all read
-	 * the values they always read, so a hot part is held by the cap and a quiet GPU still reaches the idle
-	 * point while a compute process keeps a context open. */
+/* The compute set (BD-127). It replaces the three load thresholds of this tick and nothing else: the
+ * thermal rules, the runtime floor, SetStablePowerState, the ceiling and the idle state below all read
+ * the values they always read, so a hot part is held by the cap and a quiet GPU still reaches the idle
+ * point while a compute process keeps a context open. */
+static void gov_compute_set(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			    struct gov_tick *k)
+{
 	g->compute_contexts = in->compute_contexts;
-	if (compute) {
-		compute_tune.up_permille = g->compute.up_permille;
-		compute_tune.target_permille = g->compute.target_permille;
-		compute_tune.down_permille = g->compute.down_permille;
-		t = &compute_tune;
+	if (k->compute) {
+		k->compute_tune.up_permille = g->compute.up_permille;
+		k->compute_tune.target_permille = g->compute.target_permille;
+		k->compute_tune.down_permille = g->compute.down_permille;
+		k->t = &k->compute_tune;
 		if (!g->compute_set) g->compute_entries++;
 		g->compute_ticks++;
 	}
-	g->compute_set = compute;
-	g->zone_lead_mc = lead_mc;
-	g->zone_lead_ok = lead_ok;
-	if (t->zone_delta_mc && t->zone_lead_ms && !lead_ok) g->zone_lead_gaps++;
-	zone_slope_sample(g, in, dt);
+	g->compute_set = k->compute;
+}
+
+/* The published lead, the two sample rings, the busy average, and how long the GPU has had nothing to
+ * do, for the zone's own gate (zone_may_act). The three signals are the ones the idle state reads, and
+ * the share has to beat a single desktop frame of a 25 ms tick.
+ *
+ * A tick whose dt_ms had to be clamped is counted as a whole quiet window, not as the clamp: the time that really
+ * passed is unknown and at least BC250_DPM_MAX_DT_MS, and this tick's own signals are the only ones that say
+ * anything about it. Adding the clamp instead let a 60 s stall with no work buy the zone a step on the far side
+ * (0.7.213 safety review, second round), the same way the clamp inflated the lead in finding 3. Work in the stalled tick
+ * itself still says the GPU is busy and clears the timer. */
+static void gov_sample(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in, struct gov_tick *k)
+{
+	g->zone_lead_mc = k->lead_mc;
+	g->zone_lead_ok = k->lead_ok;
+	if (k->t->zone_delta_mc && k->t->zone_lead_ms && !k->lead_ok) g->zone_lead_gaps++;
+	zone_slope_sample(g, in, k->dt);
 	rate_sample(g, in);		/* BD-281 */
-	g->avg_permille = (g->avg_permille * 3u + busy + 2u) / 4u;
-	/* How long the GPU has had nothing to do, for the zone's own gate (zone_may_act). The three signals are the ones
-	 * the idle state reads, and the share has to beat a single desktop frame of a 25 ms tick.
-	 *
-	 * A tick whose dt_ms had to be clamped is counted as a whole quiet window, not as the clamp: the time that really
-	 * passed is unknown and at least BC250_DPM_MAX_DT_MS, and this tick's own signals are the only ones that say
-	 * anything about it. Adding the clamp instead let a 60 s stall with no work buy the zone a step on the far side
-	 * (0.7.213 safety review, second round), the same way the clamp inflated the lead in finding 3. Work in the stalled tick
-	 * itself still says the GPU is busy and clears the timer. */
-	if (in->ring_busy || busy >= BC250_DPM_ZONE_WORK_PERMILLE ||
+	g->avg_permille = (g->avg_permille * 3u + k->busy + 2u) / 4u;
+	if (in->ring_busy || k->busy >= BC250_DPM_ZONE_WORK_PERMILLE ||
 	    in->sdma_permille >= BC250_DPM_ZONE_WORK_PERMILLE)
 		g->zone_quiet_ms = 0;
 	else if (in->dt_ms > BC250_DPM_MAX_DT_MS) g->zone_quiet_ms = BC250_DPM_CAP_MS_MAX;
-	else g->zone_quiet_ms = add_ms(g->zone_quiet_ms, dt);
+	else g->zone_quiet_ms = add_ms(g->zone_quiet_ms, k->dt);
+}
 
-	/* Thermal first: it bounds whatever the load asks for. cap_ms is the time since the cap last moved the clock's
-	 * bound, and the spacing of a hot re-entry's step is measured from it. Two changes deliberately leave it running:
-	 * the hot entry's clamp to the running clock, which lowers nothing, and the soft zone's own step down, which does
-	 * lower the bound but keeps its time in zone_ms instead - cap_ms spaces the first step of the 87 C backstop, and a
-	 * zone step 100 ms before the die crossed 87 C used to defer that step by a whole hot step (0.7.213 safety review,
-	 * finding 7). So cap_ms measures the changes the hot, critical and release rules make, not every change of
-	 * thermal_cap. */
-	g->cap_ms = g->cap_ms > BC250_DPM_CAP_MS_MAX - dt ? BC250_DPM_CAP_MS_MAX : g->cap_ms + dt;
-	g->raise_ms = g->raise_ms > BC250_DPM_CAP_MS_MAX - dt ? BC250_DPM_CAP_MS_MAX : g->raise_ms + dt;
-	g->rate_ms = add_ms(g->rate_ms, dt);	/* BD-281 */
-	g->high_ms = add_ms(g->high_ms, dt);
-	/* BD-228, the recall. Only bc250_dpm_recall_confirm sets a level; here the governor ages it and ends it. Each of
-	 * these ends it: another curve serial (the voltage the level ran with is not the one a return would get), a
-	 * running level above the confirmed one (the caller wrote g->level without a transaction, as a readback or the
-	 * unknown-clock sentinel does), a change of the threshold set (a compute load is not the load that held the
-	 * level), and a tick whose dt_ms had to be clamped (the time that really passed is unknown, the rule of
-	 * zone_quiet_ms). While the clock runs at the confirmed level the window starts again. A thermal cap under it,
-	 * and the end of the window, put the running level in its place: a clock the cap took down follows the released
-	 * cap at the pace of the ramp as before, and only a drop of the load itself (a stall, a loading screen) comes
-	 * back at once. */
+/* Thermal first: it bounds whatever the load asks for. cap_ms is the time since the cap last moved the clock's
+ * bound, and the spacing of a hot re-entry's step is measured from it. Two changes deliberately leave it running:
+ * the hot entry's clamp to the running clock, which lowers nothing, and the soft zone's own step down, which does
+ * lower the bound but keeps its time in zone_ms instead - cap_ms spaces the first step of the 87 C backstop, and a
+ * zone step 100 ms before the die crossed 87 C used to defer that step by a whole hot step (0.7.213 safety review,
+ * finding 7). So cap_ms measures the changes the hot, critical and release rules make, not every change of
+ * thermal_cap. */
+static void gov_timers(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	g->cap_ms = g->cap_ms > BC250_DPM_CAP_MS_MAX - k->dt ? BC250_DPM_CAP_MS_MAX : g->cap_ms + k->dt;
+	g->raise_ms = g->raise_ms > BC250_DPM_CAP_MS_MAX - k->dt ? BC250_DPM_CAP_MS_MAX : g->raise_ms + k->dt;
+	g->rate_ms = add_ms(g->rate_ms, k->dt);	/* BD-281 */
+	g->high_ms = add_ms(g->high_ms, k->dt);
+}
+
+/* BD-228, the recall. Only bc250_dpm_recall_confirm sets a level; here the governor ages it and ends it. Each of
+ * these ends it: another curve serial (the voltage the level ran with is not the one a return would get), a
+ * running level above the confirmed one (the caller wrote g->level without a transaction, as a readback or the
+ * unknown-clock sentinel does), a change of the threshold set (a compute load is not the load that held the
+ * level), and a tick whose dt_ms had to be clamped (the time that really passed is unknown, the rule of
+ * zone_quiet_ms). While the clock runs at the confirmed level the window starts again. A thermal cap under it,
+ * and the end of the window, put the running level in its place: a clock the cap took down follows the released
+ * cap at the pace of the ramp as before, and only a drop of the load itself (a stall, a loading screen) comes
+ * back at once. */
+static void gov_recall_age(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			   struct gov_tick *k)
+{
 	g->recall_used = 0;
 	g->ramp_fast_used = 0;	/* BD-329 */
-	if (g->recall_valid && (in->curve_serial != g->recall_serial || cur > g->recall_level || compute != compute_was ||
-				in->dt_ms > BC250_DPM_MAX_DT_MS))
+	if (g->recall_valid && (in->curve_serial != g->recall_serial || k->cur > g->recall_level ||
+				k->compute != k->compute_was || in->dt_ms > BC250_DPM_MAX_DT_MS))
 		bc250_dpm_recall_forget(g);
 	if (g->recall_valid) {
-		if (g->thermal_cap < g->recall_level) g->recall_level = cur;
-		if (cur == g->recall_level) g->recall_ms = 0;
-		else g->recall_ms = add_ms(g->recall_ms, dt);
+		if (g->thermal_cap < g->recall_level) g->recall_level = k->cur;
+		if (k->cur == g->recall_level) g->recall_ms = 0;
+		else g->recall_ms = add_ms(g->recall_ms, k->dt);
 		if (g->recall_ms >= BC250_DPM_RAMP_RECALL_MS) {
-			g->recall_level = cur;
+			g->recall_level = k->cur;
 			g->recall_ms = 0;
 		}
 	}
-	if (!in->temperature_valid || in->temperature_mc >= BC250_DPM_CRITICAL_MC) {
-		/* Critical goes to the lowest level the cap may use (800 MHz since 0.7.205). A missing reading goes
-		 * to the lab floor instead: blind, the driver owns the one point this part is known to run at. That
-		 * rule is a clamp and never a raise: a cap already below the floor stays where it is. Up to 0.7.204
-		 * the cap could not be below the floor, so this was always a lowering; with the two thermal-only
-		 * points a bare "go to the floor" would let one blind tick undo every hot step the governor had
-		 * taken (the release rule, RELEASE_MC, is the only sanctioned way back up), and a flaky sensor would
-		 * walk the clock up and down through the warm zone. The stale reading the KMD leaves in the tick
-		 * when SmuReadTemperature fails may sit between RELEASE_MC and HOT_MC, where neither the warm zone
-		 * nor the clock transaction's own gate refuses a raise. */
-		unsigned int bottom = in->temperature_valid ? thermal_floor(g)
-				    : (g->thermal_cap < BC250_DPM_FLOOR_LEVEL ? g->thermal_cap : BC250_DPM_FLOOR_LEVEL);
-		if (g->thermal_cap != bottom || !g->hot) g->thermal_events++;
-		if (g->thermal_cap != bottom) g->cap_ms = 0;
-		g->thermal_cap = bottom;
+}
+
+/* Critical goes to the lowest level the cap may use (800 MHz since 0.7.205). A missing reading goes
+ * to the lab floor instead: blind, the driver owns the one point this part is known to run at. That
+ * rule is a clamp and never a raise: a cap already below the floor stays where it is. Up to 0.7.204
+ * the cap could not be below the floor, so this was always a lowering; with the two thermal-only
+ * points a bare "go to the floor" would let one blind tick undo every hot step the governor had
+ * taken (the release rule, RELEASE_MC, is the only sanctioned way back up), and a flaky sensor would
+ * walk the clock up and down through the warm zone. The stale reading the KMD leaves in the tick
+ * when SmuReadTemperature fails may sit between RELEASE_MC and HOT_MC, where neither the warm zone
+ * nor the clock transaction's own gate refuses a raise. */
+static void gov_thermal_critical(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+				 struct gov_tick *k)
+{
+	unsigned int bottom = in->temperature_valid ? thermal_floor(g)
+			    : (g->thermal_cap < BC250_DPM_FLOOR_LEVEL ? g->thermal_cap : BC250_DPM_FLOOR_LEVEL);
+
+	if (g->thermal_cap != bottom || !g->hot) g->thermal_events++;
+	if (g->thermal_cap != bottom) g->cap_ms = 0;
+	g->thermal_cap = bottom;
+	g->hot = 1;
+	g->hot_ms = 0;
+	g->release_ms = 0;
+	g->soft_ms = 0;
+	g->zone_ms = 0;
+	/* A reading at or above CRITICAL_MC is inside the zone by definition, so the episode holds and no later
+	 * tick clamps the cap to a clock a lull left. A missing reading says nothing about the die: the episode
+	 * ends, and the clamp a later episode makes can lower nothing anyway, because this branch has already
+	 * taken the cap to the lab floor or below. */
+	g->zone = in->temperature_valid;
+	k->thermal = in->temperature_valid ? BC250_DPM_THROTTLE_THERMAL_HARD : BC250_DPM_THROTTLE_SENSOR;
+}
+
+/* The 87 C backstop. */
+static void gov_thermal_hot(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	if (!g->hot) {
+		/* One step below where the clock is now, whatever the load: at once when the cap last changed at
+		 * least a hot step ago. A temperature hovering at 87 C enters again and again, and stepped once per
+		 * crossing before 0.7.197 (BD-055); a re-entry inside the hot step only stops raises (the cap down
+		 * to the clock, which lowers nothing) and its step follows a hot step after the last change.
+		 *
+		 * The step is measured from the clock a load could be running at (load_base), never from below
+		 * the cap's own bottom. */
+		unsigned int base = load_base(g, k->cur);
 		g->hot = 1;
 		g->hot_ms = 0;
-		g->release_ms = 0;
-		g->soft_ms = 0;
-		g->zone_ms = 0;
-		/* A reading at or above CRITICAL_MC is inside the zone by definition, so the episode holds and no later
-		 * tick clamps the cap to a clock a lull left. A missing reading says nothing about the die: the episode
-		 * ends, and the clamp a later episode makes can lower nothing anyway, because this branch has already
-		 * taken the cap to the lab floor or below. */
-		g->zone = in->temperature_valid;
-		thermal = in->temperature_valid ? BC250_DPM_THROTTLE_THERMAL_HARD : BC250_DPM_THROTTLE_SENSOR;
-	} else if (in->temperature_mc >= BC250_DPM_HOT_MC) {
-		if (!g->hot) {
-			/* One step below where the clock is now, whatever the load: at once when the cap last changed at
-			 * least a hot step ago. A temperature hovering at 87 C enters again and again, and stepped once per
-			 * crossing before 0.7.197 (BD-055); a re-entry inside the hot step only stops raises (the cap down
-			 * to the clock, which lowers nothing) and its step follows a hot step after the last change.
-			 *
-			 * The step is measured from the clock a load could be running at, never from below the cap's own
-			 * bottom (0.7.207): the idle point is not a load level, and a cap set to it would hold a loaded
-			 * GPU at 500 MHz until the release below 82 C - a point nothing has measured under load. With the
-			 * clock at or above the thermal floor this is cur, exactly as in 0.7.205. */
-			unsigned int base = cur > thermal_floor(g) ? cur : thermal_floor(g);
-			g->hot = 1;
-			g->hot_ms = 0;
-			g->thermal_events++;
-			if (g->thermal_cap >= base) {
-				if (g->cap_ms >= t->hot_step_ms) {
-					g->thermal_cap = base > thermal_floor(g) ? base - 1u : thermal_floor(g);
-					g->cap_ms = 0;
-				} else {
-					g->thermal_cap = base;
-					g->hot_ms = g->cap_ms;
-				}
-			}
-		} else {
-			g->hot_ms += dt;
-			if (g->hot_ms >= t->hot_step_ms) {
-				g->hot_ms = 0;
-				if (g->thermal_cap > thermal_floor(g)) {
-					/* One level per hot step, down to 800 MHz since 0.7.205 (the last two
-					 * levels are below the lab floor). */
-					g->thermal_cap--;
-					g->cap_ms = 0;
-				}
+		g->thermal_events++;
+		if (g->thermal_cap >= base) {
+			if (g->cap_ms >= k->t->hot_step_ms) {
+				g->thermal_cap = base > thermal_floor(g) ? base - 1u : thermal_floor(g);
+				g->cap_ms = 0;
+			} else {
+				g->thermal_cap = base;
+				g->hot_ms = g->cap_ms;
 			}
 		}
-		g->release_ms = 0;
-		g->soft_ms = 0;
-		g->zone_ms = 0;
-		g->zone = 1;			/* above HOT_MC is inside the zone: the episode holds under it */
-		thermal = BC250_DPM_THROTTLE_THERMAL_SOFT;
-	} else if (t->zone_delta_mc && teff >= bc250_dpm_zone_mc(t) && zone_may_act(g)) {
-		/* The soft zone (0.7.213, BD-087, after session 436): the hot branch's shape at a lower threshold, on its own
-		 * timer, and on the lead reading. Entry and continue are split as they are there, and for a stronger reason
-		 * (0.7.213 safety review, finding 1).
-		 *
-		 * At entry the cap comes down once to the clock the GPU is running at, which lowers no clock. After that the
-		 * zone steps the CAP, one level per zone_step_ms, and never looks at cur again. A clamp written every tick
-		 * followed the load instead of the die: one lull inside the zone drops cur to the lab floor, the cap followed
-		 * it to 1000 and then stepped to 800, and nothing between the two thresholds raises the cap again, so the
-		 * lull cost the rest of the load every level it had won.
-		 *
-		 * The episode ends under the soft-release threshold, not under the zone's own (see the else branch). Entering
-		 * again at every excursion over 86.0 C would clamp the cap to whatever clock the lull had left, which is the
-		 * same defect by another path.
-		 *
-		 * The step is measured from a clock a load could run at, never from under the cap's own bottom, for the same
-		 * reason as the hot branch (0.7.207): the idle point is not a load level.
-		 *
-		 * cap_ms is left alone, by both the clamp and the step: it spaces the hot branch's own first step, and a zone
-		 * step 100 ms before the die crossed 87 C used to defer that step by a whole hot step (finding 7). The zone
-		 * keeps its time in zone_ms; the backstop keeps its own. */
-		unsigned int base = cur > thermal_floor(g) ? cur : thermal_floor(g);
-		g->hot = 0;
-		g->hot_ms = 0;
-		g->zone_ticks++;
-		if (!g->zone) {
-			g->zone = 1;
-			g->zone_ms = 0;
-			if (g->thermal_cap > base) g->thermal_cap = base;
-		} else {
-			g->zone_ms += dt;
-			if (g->zone_ms >= t->zone_step_ms) {
-				g->zone_ms = 0;
-				if (g->thermal_cap > thermal_floor(g)) {
-					g->thermal_cap--;
-					g->zone_steps++;
-				}
-			}
-		}
-		g->release_ms = 0;
-		g->soft_ms = 0;
-		thermal = BC250_DPM_THROTTLE_THERMAL_ZONE;
 	} else {
-		g->hot = 0;
-		g->hot_ms = 0;
-		/* The zone's episode ends where the cap may rise again (bc250_dpm_warm_mc), not at the zone's own threshold:
-		 * between the two the cap holds, and the episode holds with it, so an excursion back over the threshold
-		 * continues the same episode instead of clamping the cap to the clock a lull left (finding 1). The step timer
-		 * keeps its value across the hold band - a reading that dips under the threshold for one tick must neither
-		 * advance it nor start it again - and only an ended episode clears it.
-		 * A tick in which the zone's threshold is met but the GPU is idle lands here too (zone_may_act): the cap
-		 * holds, which is what the zone would do with nothing to take out. */
-		if (!t->zone_delta_mc || teff < bc250_dpm_warm_mc(t)) {
-			g->zone = 0;
-			g->zone_ms = 0;
-		} else if (t->zone_delta_mc && teff >= bc250_dpm_zone_mc(t)) g->zone_idle_holds++;
-		/* BD-281, the high-clock zone: under the soft zone's threshold, but with the cap above high_level. It steps the
-		 * cap toward high_level on its own timer, the first step at once, and holds the release rules while the lead
-		 * reading is in its band. Under high_level, and under the band, the rules below run as before. */
-		if (high_on(g, t) && g->thermal_cap > g->high_level && teff >= (int)g->high_mc && zone_may_act(g)) {
-			if (g->high_ms >= t->zone_step_ms) {
-				g->high_ms = 0;
+		g->hot_ms += k->dt;
+		if (g->hot_ms >= k->t->hot_step_ms) {
+			g->hot_ms = 0;
+			if (g->thermal_cap > thermal_floor(g)) {
+				/* One level per hot step, down to 800 MHz since 0.7.205 (the last two
+				 * levels are below the lab floor). */
 				g->thermal_cap--;
-				g->high_steps++;
-			}
-			g->release_ms = 0;
-			g->soft_ms = 0;
-			high_zone = 1;
-		} else if (g->thermal_cap >= g->high_level && g->thermal_cap < g->max_level && high_band(g, t, teff)) {
-			/* The band: a release would take the cap above high_level, so it waits. */
-			g->release_ms = 0;
-			g->soft_ms = 0;
-			g->high_holds++;
-		} else
-		/* The release rules read the lead temperature too (0.7.213): a cap that rises while the die is already climbing
-		 * towards the zone is the one thing the search found no threshold can repair afterwards. */
-		if (teff < BC250_DPM_RELEASE_MC && g->thermal_cap < g->max_level) {
-			g->soft_ms = 0;
-			g->release_ms += dt;
-			if (g->release_ms >= BC250_DPM_RELEASE_STEP_MS) {
-				g->release_ms = 0;
-				g->thermal_cap++;
 				g->cap_ms = 0;
 			}
-		} else if (t->soft_delta_mc && g->thermal_cap < g->max_level &&
-			   teff < BC250_DPM_HOT_MC - (int)t->soft_delta_mc) {
-			/* The soft release: held below the soft threshold for a whole step without a break, one level. A
-			 * thermal change resets the hold (no step down happens below HOT_MC, and the paths above clear
-			 * soft_ms), so a soft raise is at least soft_step_ms after any change of the cap. */
-			g->release_ms = 0;
-			g->soft_ms += dt;
-			if (g->soft_ms >= t->soft_step_ms) {
-				g->soft_ms = 0;
-				g->thermal_cap++;
-				g->cap_ms = 0;
-				g->soft_releases++;
-			}
-		} else {
-			g->release_ms = 0;
-			g->soft_ms = 0;
 		}
-		/* Between the release threshold in force and HOT the cap holds; it still names what holds the clock. */
-		if (g->thermal_cap < g->max_level) thermal = BC250_DPM_THROTTLE_THERMAL_SOFT;
-		if (high_zone) thermal = BC250_DPM_THROTTLE_THERMAL_ZONE;
 	}
-	/* BD-281, the rate rule: after the branches above, so it acts at any reading from rate_from_mc up to the critical
-	 * rule, which has already put the cap at its bottom. It measures the raw readings, because a fast rise is in the
-	 * readings themselves; the lead extrapolates a slow one. It lowers the cap from the lower of the cap and the running
-	 * clock (never from under the thermal floor, as the hot rule), RATE_LEVELS at once, and not under the lab floor:
-	 * under it the 87 C backstop decides on the real reading. cap_ms stays as it is (finding 7 of the soft zone), and
-	 * the release timers start again, so no release follows a rate step in the same second. */
+	g->release_ms = 0;
+	g->soft_ms = 0;
+	g->zone_ms = 0;
+	g->zone = 1;			/* above HOT_MC is inside the zone: the episode holds under it */
+	k->thermal = BC250_DPM_THROTTLE_THERMAL_SOFT;
+}
+
+/* The soft zone (0.7.213, BD-087, after session 436): the hot branch's shape at a lower threshold, on its own
+ * timer, and on the lead reading. Entry and continue are split as they are there, and for a stronger reason
+ * (0.7.213 safety review, finding 1).
+ *
+ * At entry the cap comes down once to the clock the GPU is running at, which lowers no clock. After that the
+ * zone steps the CAP, one level per zone_step_ms, and never looks at cur again. A clamp written every tick
+ * followed the load instead of the die: one lull inside the zone drops cur to the lab floor, the cap followed
+ * it to 1000 and then stepped to 800, and nothing between the two thresholds raises the cap again, so the
+ * lull cost the rest of the load every level it had won.
+ *
+ * The episode ends under the soft-release threshold, not under the zone's own (see gov_zone_off). Entering
+ * again at every excursion over 86.0 C would clamp the cap to whatever clock the lull had left, which is the
+ * same defect by another path.
+ *
+ * The step is measured from a clock a load could run at (load_base), never from under the cap's own bottom,
+ * for the same reason as the hot branch.
+ *
+ * cap_ms is left alone, by both the clamp and the step: it spaces the hot branch's own first step, and a zone
+ * step 100 ms before the die crossed 87 C used to defer that step by a whole hot step (finding 7). The zone
+ * keeps its time in zone_ms; the backstop keeps its own. */
+static void gov_zone_step(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	unsigned int base = load_base(g, k->cur);
+
+	g->hot = 0;
+	g->hot_ms = 0;
+	g->zone_ticks++;
+	if (!g->zone) {
+		g->zone = 1;
+		g->zone_ms = 0;
+		if (g->thermal_cap > base) g->thermal_cap = base;
+	} else {
+		g->zone_ms += k->dt;
+		if (g->zone_ms >= k->t->zone_step_ms) {
+			g->zone_ms = 0;
+			if (g->thermal_cap > thermal_floor(g)) {
+				g->thermal_cap--;
+				g->zone_steps++;
+			}
+		}
+	}
+	g->release_ms = 0;
+	g->soft_ms = 0;
+	k->thermal = BC250_DPM_THROTTLE_THERMAL_ZONE;
+}
+
+/* Under every threshold that lowers the cap: the high-clock zone, then the two release rules. Exactly
+ * one arm runs, and each arm that holds the cap clears the other arm's timer. */
+static void gov_release_chain(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	/* BD-281, the high-clock zone: under the soft zone's threshold, but with the cap above high_level. It steps the
+	 * cap toward high_level on its own timer, the first step at once, and holds the release rules while the lead
+	 * reading is in its band. Under high_level, and under the band, the rules below run as before. */
+	if (high_on(g, k->t) && g->thermal_cap > g->high_level && k->teff >= (int)g->high_mc &&
+	    zone_may_act(g)) {
+		if (g->high_ms >= k->t->zone_step_ms) {
+			g->high_ms = 0;
+			g->thermal_cap--;
+			g->high_steps++;
+		}
+		g->release_ms = 0;
+		g->soft_ms = 0;
+		k->high_zone = 1;
+	} else if (g->thermal_cap >= g->high_level && g->thermal_cap < g->max_level &&
+		   high_band(g, k->t, k->teff)) {
+		/* The band: a release would take the cap above high_level, so it waits. */
+		g->release_ms = 0;
+		g->soft_ms = 0;
+		g->high_holds++;
+	} else if (k->teff < BC250_DPM_RELEASE_MC && g->thermal_cap < g->max_level) {
+		/* The release rules read the lead temperature too (0.7.213): a cap that rises while the die is
+		 * already climbing towards the zone is the one thing the search found no threshold can repair
+		 * afterwards. */
+		g->soft_ms = 0;
+		g->release_ms += k->dt;
+		if (g->release_ms >= BC250_DPM_RELEASE_STEP_MS) {
+			g->release_ms = 0;
+			g->thermal_cap++;
+			g->cap_ms = 0;
+		}
+	} else if (k->t->soft_delta_mc && g->thermal_cap < g->max_level &&
+		   k->teff < BC250_DPM_HOT_MC - (int)k->t->soft_delta_mc) {
+		/* The soft release: held below the soft threshold for a whole step without a break, one level. A
+		 * thermal change resets the hold (no step down happens below HOT_MC, and the paths above clear
+		 * soft_ms), so a soft raise is at least soft_step_ms after any change of the cap. */
+		g->release_ms = 0;
+		g->soft_ms += k->dt;
+		if (g->soft_ms >= k->t->soft_step_ms) {
+			g->soft_ms = 0;
+			g->thermal_cap++;
+			g->cap_ms = 0;
+			g->soft_releases++;
+		}
+	} else {
+		g->release_ms = 0;
+		g->soft_ms = 0;
+	}
+}
+
+/* Under the soft zone's threshold: the episode may end, and the cap may rise again.
+ *
+ * The zone's episode ends where the cap may rise again (bc250_dpm_warm_mc), not at the zone's own threshold:
+ * between the two the cap holds, and the episode holds with it, so an excursion back over the threshold
+ * continues the same episode instead of clamping the cap to the clock a lull left (finding 1). The step timer
+ * keeps its value across the hold band - a reading that dips under the threshold for one tick must neither
+ * advance it nor start it again - and only an ended episode clears it.
+ * A tick in which the zone's threshold is met but the GPU is idle lands here too (zone_may_act): the cap
+ * holds, which is what the zone would do with nothing to take out. */
+static void gov_zone_off(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	g->hot = 0;
+	g->hot_ms = 0;
+	if (!k->t->zone_delta_mc || k->teff < bc250_dpm_warm_mc(k->t)) {
+		g->zone = 0;
+		g->zone_ms = 0;
+	} else if (k->t->zone_delta_mc && k->teff >= bc250_dpm_zone_mc(k->t)) g->zone_idle_holds++;
+	gov_release_chain(g, k);
+	/* Between the release threshold in force and HOT the cap holds; it still names what holds the clock. */
+	if (g->thermal_cap < g->max_level) k->thermal = BC250_DPM_THROTTLE_THERMAL_SOFT;
+	if (k->high_zone) k->thermal = BC250_DPM_THROTTLE_THERMAL_ZONE;
+}
+
+/* The thermal chain, in the order the contract fixes. */
+static void gov_thermal(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			struct gov_tick *k)
+{
+	if (!in->temperature_valid || in->temperature_mc >= BC250_DPM_CRITICAL_MC)
+		gov_thermal_critical(g, in, k);
+	else if (in->temperature_mc >= BC250_DPM_HOT_MC)
+		gov_thermal_hot(g, k);
+	else if (k->t->zone_delta_mc && k->teff >= bc250_dpm_zone_mc(k->t) && zone_may_act(g))
+		gov_zone_step(g, k);
+	else
+		gov_zone_off(g, k);
+}
+
+/* One confirmed rate step: from the lower of the cap and the running clock, RATE_LEVELS at once. */
+static void gov_rate_step(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	unsigned int base = load_base(g, k->cur);
+	unsigned int from = g->thermal_cap < base ? g->thermal_cap : base;
+
+	if (from > BC250_DPM_FLOOR_LEVEL) {
+		unsigned int to = from > BC250_DPM_FLOOR_LEVEL + BC250_DPM_RATE_LEVELS ?
+				  from - BC250_DPM_RATE_LEVELS : BC250_DPM_FLOOR_LEVEL;
+		g->rate_cap_from = g->thermal_cap;
+		g->rate_levels += g->thermal_cap - to;
+		g->thermal_cap = to;
+		g->rate_steps++;
+		g->rate_ms = 0;
+		g->release_ms = 0;
+		g->soft_ms = 0;
+		k->thermal = BC250_DPM_THROTTLE_THERMAL_ZONE;
+	}
+}
+
+/* BD-281, the rate rule: after the thermal chain, so it acts at any reading from rate_from_mc up to the critical
+ * rule, which has already put the cap at its bottom. It measures the raw readings, because a fast rise is in the
+ * readings themselves; the lead extrapolates a slow one. It lowers the cap from the lower of the cap and the running
+ * clock (never from under the thermal floor, as the hot rule), RATE_LEVELS at once, and not under the lab floor:
+ * under it the 87 C backstop decides on the real reading. cap_ms stays as it is (finding 7 of the soft zone), and
+ * the release timers start again, so no release follows a rate step in the same second. */
+static void gov_rate_rule(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			  struct gov_tick *k)
+{
 	g->rate_last_mc_per_s = 0;
-	if (rate_on(g, t) && in->temperature_valid && in->temperature_mc < BC250_DPM_CRITICAL_MC &&
+	if (rate_on(g, k->t) && in->temperature_valid && in->temperature_mc < BC250_DPM_CRITICAL_MC &&
 	    in->temperature_mc >= (int)g->rate_from_mc && zone_may_act(g)) {
 		int rate_ok = 0;
 		int rate = bc250_dpm_rate_mc_per_s(g, &rate_ok);
 		g->rate_last_mc_per_s = rate_ok ? rate : 0;
 		/* The rate has to hold for CONFIRM_MS without a break: a jump of one reading passes the threshold only while it
 		 * sits near the middle of the window. */
-		if (rate_ok && rate >= (int)g->rate_mc_per_s) g->rate_over_ms = add_ms(g->rate_over_ms, dt);
+		if (rate_ok && rate >= (int)g->rate_mc_per_s) g->rate_over_ms = add_ms(g->rate_over_ms, k->dt);
 		else g->rate_over_ms = 0;
-		if (g->rate_over_ms >= BC250_DPM_RATE_CONFIRM_MS && g->rate_ms >= BC250_DPM_RATE_STEP_MS) {
-			unsigned int base = cur > thermal_floor(g) ? cur : thermal_floor(g);
-			unsigned int from = g->thermal_cap < base ? g->thermal_cap : base;
-			if (from > BC250_DPM_FLOOR_LEVEL) {
-				unsigned int to = from > BC250_DPM_FLOOR_LEVEL + BC250_DPM_RATE_LEVELS ?
-						  from - BC250_DPM_RATE_LEVELS : BC250_DPM_FLOOR_LEVEL;
-				g->rate_cap_from = g->thermal_cap;
-				g->rate_levels += g->thermal_cap - to;
-				g->thermal_cap = to;
-				g->rate_steps++;
-				g->rate_ms = 0;
-				g->release_ms = 0;
-				g->soft_ms = 0;
-				thermal = BC250_DPM_THROTTLE_THERMAL_ZONE;
-			}
-		}
+		if (g->rate_over_ms >= BC250_DPM_RATE_CONFIRM_MS && g->rate_ms >= BC250_DPM_RATE_STEP_MS)
+			gov_rate_step(g, k);
 	} else g->rate_over_ms = 0;
+}
 
-	/* Opt-in software socket-power ceiling (Issue #48): tracks the 1 Hz SMU metrics table when tune.power_cap_w
-	 * is non-zero (60..150 W). Thermal rules remain independent and always take precedence when equal or tighter.
-	 * Stale/0 mW readings and clamped resume ticks hold the current cap cleanly without releasing or ratcheting. */
-	if (t->power_cap_w == 0u) {
+/* Two levels at once, over the sharp threshold. */
+static void gov_power_sharp_step(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	unsigned int bottom = thermal_floor(g);
+	unsigned int base = load_base(g, k->cur);
+	unsigned int from = g->power_cap_level < base ? g->power_cap_level : base;
+	unsigned int next = from > bottom + 2u ? from - 2u : bottom;
+
+	g->power_sharp_ms = 0;
+	if (next < g->power_cap_level) {
+		g->power_cap_level = next;
+		g->power_steps++;
+	}
+}
+
+/* One level at a time, over the ceiling itself, and never under the lab floor. */
+static void gov_power_over_step(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	unsigned int base = k->cur > BC250_DPM_FLOOR_LEVEL ? k->cur : BC250_DPM_FLOOR_LEVEL;
+	unsigned int from = g->power_cap_level < base ? g->power_cap_level : base;
+
+	g->power_over_ms = 0;
+	if (from > BC250_DPM_FLOOR_LEVEL) {
+		unsigned int next = from - 1u;
+		if (next < g->power_cap_level) {
+			g->power_cap_level = next;
+			g->power_steps++;
+		}
+	}
+}
+
+/* The ceiling's answer to one fresh metrics reading: sharp over, over, release, or hold. */
+static void gov_power_window(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			     struct gov_tick *k)
+{
+	unsigned int p_mw = in->socket_power_avg_mw > in->socket_power_mw ? in->socket_power_avg_mw
+									 : in->socket_power_mw;
+	unsigned int cap_mw = k->t->power_cap_w * 1000u;
+	unsigned int sharp_mw = cap_mw + BC250_DPM_POWER_CAP_SHARP_W * 1000u;
+	unsigned int rel_mw = cap_mw > BC250_DPM_POWER_CAP_HYST_W * 1000u
+				      ? cap_mw - BC250_DPM_POWER_CAP_HYST_W * 1000u
+				      : 0u;
+
+	if (p_mw > sharp_mw) {
+		g->power_release_ms = 0;
+		g->power_over_ms = 0;
+		if (!g->idle) {
+			g->power_sharp_ms = add_ms(g->power_sharp_ms, k->dt);
+			if (g->power_sharp_ms >= BC250_DPM_POWER_CAP_SHARP_STEP_MS)
+				gov_power_sharp_step(g, k);
+		} else g->power_sharp_ms = 0;
+	} else if (p_mw > cap_mw) {
+		g->power_release_ms = 0;
+		g->power_sharp_ms = 0;
+		if (!g->idle) {
+			g->power_over_ms = add_ms(g->power_over_ms, k->dt);
+			if (g->power_over_ms >= BC250_DPM_POWER_CAP_STEP_MS)
+				gov_power_over_step(g, k);
+		} else g->power_over_ms = 0;
+	} else if (p_mw <= rel_mw) {
+		g->power_over_ms = 0;
+		g->power_sharp_ms = 0;
+		if (g->power_cap_level < g->max_level) {
+			g->power_release_ms = add_ms(g->power_release_ms, k->dt);
+			if (g->power_release_ms >= BC250_DPM_POWER_CAP_RELEASE_MS) {
+				g->power_release_ms = 0;
+				g->power_cap_level++;
+				g->power_releases++;
+			}
+		} else g->power_release_ms = 0;
+	} else {
+		g->power_over_ms = 0;
+		g->power_sharp_ms = 0;
+		g->power_release_ms = 0;
+	}
+}
+
+/* Opt-in software socket-power ceiling (Issue #48): tracks the 1 Hz SMU metrics table when tune.power_cap_w
+ * is non-zero (60..150 W). Thermal rules remain independent and always take precedence when equal or tighter.
+ * Stale/0 mW readings and clamped resume ticks hold the current cap cleanly without releasing or ratcheting. */
+static void gov_power_cap(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			  struct gov_tick *k)
+{
+	if (k->t->power_cap_w == 0u) {
 		g->power_cap_level = g->max_level;
 		g->power_over_ms = 0;
 		g->power_sharp_ms = 0;
 		g->power_release_ms = 0;
 		g->power_active = 0;
-	} else {
-		if (g->power_cap_level > g->max_level) g->power_cap_level = g->max_level;
-		if (in->dt_ms > BC250_DPM_MAX_DT_MS || !in->power_valid ||
-		    (in->socket_power_mw == 0u && in->socket_power_avg_mw == 0u)) {
-			g->power_over_ms = 0;
-			g->power_sharp_ms = 0;
-			g->power_release_ms = 0;
-		} else {
-			unsigned int p_mw = in->socket_power_avg_mw > in->socket_power_mw ? in->socket_power_avg_mw
-											  : in->socket_power_mw;
-			unsigned int cap_mw = t->power_cap_w * 1000u;
-			unsigned int sharp_mw = cap_mw + BC250_DPM_POWER_CAP_SHARP_W * 1000u;
-			unsigned int rel_mw = cap_mw > BC250_DPM_POWER_CAP_HYST_W * 1000u
-						      ? cap_mw - BC250_DPM_POWER_CAP_HYST_W * 1000u
-						      : 0u;
-			if (p_mw > sharp_mw) {
-				g->power_release_ms = 0;
-				g->power_over_ms = 0;
-				if (!g->idle) {
-					g->power_sharp_ms = add_ms(g->power_sharp_ms, dt);
-					if (g->power_sharp_ms >= BC250_DPM_POWER_CAP_SHARP_STEP_MS) {
-						unsigned int bottom = thermal_floor(g);
-						unsigned int base = cur > bottom ? cur : bottom;
-						unsigned int from = g->power_cap_level < base ? g->power_cap_level : base;
-						unsigned int next = from > bottom + 2u ? from - 2u : bottom;
-						g->power_sharp_ms = 0;
-						if (next < g->power_cap_level) {
-							g->power_cap_level = next;
-							g->power_steps++;
-						}
-					}
-				} else g->power_sharp_ms = 0;
-			} else if (p_mw > cap_mw) {
-				g->power_release_ms = 0;
-				g->power_sharp_ms = 0;
-				if (!g->idle) {
-					g->power_over_ms = add_ms(g->power_over_ms, dt);
-					if (g->power_over_ms >= BC250_DPM_POWER_CAP_STEP_MS) {
-						unsigned int base = cur > BC250_DPM_FLOOR_LEVEL ? cur : BC250_DPM_FLOOR_LEVEL;
-						unsigned int from = g->power_cap_level < base ? g->power_cap_level : base;
-						g->power_over_ms = 0;
-						if (from > BC250_DPM_FLOOR_LEVEL) {
-							unsigned int next = from - 1u;
-							if (next < g->power_cap_level) {
-								g->power_cap_level = next;
-								g->power_steps++;
-							}
-						}
-					}
-				} else g->power_over_ms = 0;
-			} else if (p_mw <= rel_mw) {
-				g->power_over_ms = 0;
-				g->power_sharp_ms = 0;
-				if (g->power_cap_level < g->max_level) {
-					g->power_release_ms = add_ms(g->power_release_ms, dt);
-					if (g->power_release_ms >= BC250_DPM_POWER_CAP_RELEASE_MS) {
-						g->power_release_ms = 0;
-						g->power_cap_level++;
-						g->power_releases++;
-					}
-				} else g->power_release_ms = 0;
-			} else {
-				g->power_over_ms = 0;
-				g->power_sharp_ms = 0;
-				g->power_release_ms = 0;
-			}
-		}
-		g->power_active = g->power_cap_level < g->max_level ? 1 : 0;
-		if (g->recall_valid && g->power_active && g->power_cap_level < g->recall_level)
-			g->recall_level = cur;
+		return;
 	}
+	if (g->power_cap_level > g->max_level) g->power_cap_level = g->max_level;
+	if (in->dt_ms > BC250_DPM_MAX_DT_MS || !in->power_valid ||
+	    (in->socket_power_mw == 0u && in->socket_power_avg_mw == 0u)) {
+		g->power_over_ms = 0;
+		g->power_sharp_ms = 0;
+		g->power_release_ms = 0;
+	} else {
+		gov_power_window(g, in, k);
+	}
+	g->power_active = g->power_cap_level < g->max_level ? 1 : 0;
+	if (g->recall_valid && g->power_active && g->power_cap_level < g->recall_level)
+		g->recall_level = k->cur;
+}
 
-	/* The load. */
+/* BD-329, the sustained raise (bc250_dpm.h): the band between the lowering threshold and up_permille holds a
+ * level for ever when the load sits at the target share. The rule reads the mean busy share of a whole window
+ * at one clock, not the average above: with ticks that swing by 100 permille around the mean, the average
+ * dips under the target often enough that a hold on it rarely runs out. The window starts again at every
+ * change of the clock, so it measures the load at the clock it would be raised from. The guard is the
+ * lowering rule's own arithmetic: a raise whose landing share would be at or under down_permille is refused,
+ * so the two cannot chase each other for any tune.
+ *
+ * The hold time is also the divisor of the window's mean, so the rule starts with the test that a hold
+ * time of zero turns it off: that is the state of every governor until bc250_dpm_sustain_config sets one,
+ * and of every governor whose caller refused a value. */
+static void gov_sustain(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	unsigned int mean, next;
+
+	if (!g->sustain_hold_ms) return;
+	if (k->cur != g->sustain_level) {
+		g->sustain_level = k->cur;
+		g->sustain_ms = 0;
+		g->sustain_acc = 0;
+	}
+	g->sustain_ms = add_ms(g->sustain_ms, k->dt);
+	g->sustain_acc = add_ms(g->sustain_acc, k->busy * k->dt);
+	if (g->sustain_ms < g->sustain_hold_ms) return;
+	mean = g->sustain_acc / g->sustain_ms;
+	g->sustain_ms = 0;
+	g->sustain_acc = 0;
+	if (mean < k->t->target_permille) return;
+	next = raise_level(k->cur, mean, k->t->target_permille, load_top(g->max_level));
+	if (next <= k->cur) return;
+	if ((unsigned long long)k->t->down_permille * bc250_dpm_level_mhz(next) <
+	    (unsigned long long)mean * bc250_dpm_level_mhz(k->cur)) {
+		k->want = next;
+		g->sustain_raises++;
+		g->sustain_used = 1;
+	} else g->sustain_refusals++;
+}
+
+/* Above the thermal-ramp knee (70 C), non-fast-lane raises are rate-limited to RAMP_MIN_MS..RAMP_MAX_MS
+ * (500..2000 ms per 50 MHz step) while down_hold_ms defaults to 200 ms. For an actively loaded GPU (at or above the
+ * configured idle-leave threshold), scale the load-driven downshift hold to the ramp
+ * interval (500..2000 ms) so brief CPU stalls do not ratchet the clock down faster than the ramp can recover
+ * (and micro-dips in the 70..78 C fast-lane band do not churn SMU writes either). Dipping below
+ * idle_leave_permille(g) restores t->down_hold_ms immediately on that tick so genuine idle
+ * transitions remain fast and thermally conservative, and every thermal cap still acts with zero
+ * added delay. */
+static void gov_down_step(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			  struct gov_tick *k)
+{
+	unsigned int down_hold = k->t->down_hold_ms;
+
+	if (in->temperature_valid && in->temperature_mc >= BC250_DPM_RAMP_KNEE_MC &&
+	    g->avg_permille >= idle_leave_permille(g)) {
+		unsigned int ramp_hold = bc250_dpm_ramp_interval_ms(in->temperature_mc);
+		if (ramp_hold > down_hold) down_hold = ramp_hold;
+	}
+	g->down_ms += k->dt;
+	if (g->down_ms >= down_hold) {
+		g->down_ms = 0;
+		if (k->cur > BC250_DPM_FLOOR_LEVEL) k->want = k->cur - 1u;
+	}
+}
+
+/* The load. */
+static void gov_load(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in, struct gov_tick *k)
+{
 	g->sustain_used = 0;
-	if (busy >= t->up_permille) {
-		want = raise_level(cur, busy, t->target_permille, load_top(g->max_level));
+	if (k->busy >= k->t->up_permille) {
+		k->want = raise_level(k->cur, k->busy, k->t->target_permille, load_top(g->max_level));
 		g->down_ms = 0;
 	} else {
-		/* BD-329, the sustained raise (bc250_dpm.h): the band between the lowering threshold and up_permille holds a
-		 * level for ever when the load sits at the target share. The rule reads the mean busy share of a whole window
-		 * at one clock, not the average above: with ticks that swing by 100 permille around the mean, the average
-		 * dips under the target often enough that a hold on it rarely runs out. The window starts again at every
-		 * change of the clock, so it measures the load at the clock it would be raised from. The guard is the
-		 * lowering rule's own arithmetic: a raise whose landing share would be at or under down_permille is refused,
-		 * so the two cannot chase each other for any tune. */
-		if (g->sustain_hold_ms) {
-			if (cur != g->sustain_level) {
-				g->sustain_level = cur;
-				g->sustain_ms = 0;
-				g->sustain_acc = 0;
-			}
-			g->sustain_ms = add_ms(g->sustain_ms, dt);
-			g->sustain_acc = add_ms(g->sustain_acc, busy * dt);
-			if (g->sustain_ms >= g->sustain_hold_ms) {
-				unsigned int mean = g->sustain_acc / g->sustain_ms;
-				g->sustain_ms = 0;
-				g->sustain_acc = 0;
-				if (mean >= t->target_permille) {
-					unsigned int next = raise_level(cur, mean, t->target_permille, load_top(g->max_level));
-					if (next > cur) {
-						if ((unsigned long long)t->down_permille * bc250_dpm_level_mhz(next) <
-						    (unsigned long long)mean * bc250_dpm_level_mhz(cur)) {
-							want = next;
-							g->sustain_raises++;
-							g->sustain_used = 1;
-						} else g->sustain_refusals++;
-					}
-				}
-			}
-		}
-		if (want == cur && g->avg_permille < t->down_permille) {
-			/* Above the thermal-ramp knee (70 C), non-fast-lane raises are rate-limited to RAMP_MIN_MS..RAMP_MAX_MS
-			 * (500..2000 ms per 50 MHz step) while down_hold_ms defaults to 200 ms. For an actively loaded GPU (at or above the
-			 * configured idle-leave threshold), scale the load-driven downshift hold to the ramp
-			 * interval (500..2000 ms) so brief CPU stalls do not ratchet the clock down faster than the ramp can recover
-			 * (and micro-dips in the 70..78 C fast-lane band do not churn SMU writes either). Dipping below
-			 * idle_leave_permille(g) restores t->down_hold_ms immediately on that tick so genuine idle
-			 * transitions remain fast and thermally conservative, and every thermal cap still acts with zero
-			 * added delay. */
-			unsigned int down_hold = t->down_hold_ms;
-			if (in->temperature_valid && in->temperature_mc >= BC250_DPM_RAMP_KNEE_MC &&
-			    g->avg_permille >= idle_leave_permille(g)) {
-				unsigned int ramp_hold = bc250_dpm_ramp_interval_ms(in->temperature_mc);
-				if (ramp_hold > down_hold) down_hold = ramp_hold;
-			}
-			g->down_ms += dt;
-			if (g->down_ms >= down_hold) {
-				g->down_ms = 0;
-				if (cur > BC250_DPM_FLOOR_LEVEL) want = cur - 1u;
-			}
-		} else g->down_ms = 0;
+		gov_sustain(g, k);
+		if (k->want == k->cur && g->avg_permille < k->t->down_permille)
+			gov_down_step(g, in, k);
+		else g->down_ms = 0;
 	}
 	/* The load's own answer never goes under the lab floor: the two levels below it are the thermal cap's
 	 * alone (0.7.205). cur is below the floor only while that cap holds it there, and the cap is applied
 	 * further down anyway, so this changes nothing but what the telemetry calls the load's demand. */
-	if (want < BC250_DPM_FLOOR_LEVEL) want = BC250_DPM_FLOOR_LEVEL;
-	g->want = want;
+	if (k->want < BC250_DPM_FLOOR_LEVEL) k->want = BC250_DPM_FLOOR_LEVEL;
+	g->want = k->want;
+}
+
+/* The limits, in the order that names the reason. SetStablePowerState asks for the lab floor, and since
+ * 0.7.205 a thermal cap below it still wins (a profiler's request for one steady clock is no reason to
+ * raise a hot part); up to 0.7.204 the cap could not be lower, so this changes nothing else.
+ * When the opt-in software socket-power ceiling is active, eff_cap = min(thermal_limit, power_limit)
+ * and thermal always wins attribution on ties or when hard/sensor clamps apply. */
+static void gov_limits(struct bc250_dpm_governor *g, struct gov_tick *k)
+{
+	unsigned int thermal_limit = g->thermal_cap < g->max_level ? g->thermal_cap : g->max_level;
+	unsigned int power_limit = g->power_active ? g->power_cap_level : g->max_level;
 
 	/* The runtime floor lifts what the load asks for; the limits below still bound it. want stays the
 	 * load's own answer, so the telemetry shows what the governor would do without the floor. */
-	target = want;
-	if (target < floor) {
-		target = floor;
+	k->target = k->want;
+	if (k->target < k->floor) {
+		k->target = k->floor;
 		g->floor_ticks++;
 	}
 
-	/* The limits, in the order that names the reason. SetStablePowerState asks for the lab floor, and since
-	 * 0.7.205 a thermal cap below it still wins (a profiler's request for one steady clock is no reason to
-	 * raise a hot part); up to 0.7.204 the cap could not be lower, so this changes nothing else.
-	 * When the opt-in software socket-power ceiling is active, eff_cap = min(thermal_limit, power_limit)
-	 * and thermal always wins attribution on ties or when hard/sensor clamps apply. */
 	g->throttle = BC250_DPM_THROTTLE_NONE;
-	{
-		unsigned int thermal_limit = g->thermal_cap < g->max_level ? g->thermal_cap : g->max_level;
-		unsigned int power_limit = g->power_active ? g->power_cap_level : g->max_level;
-		limit = thermal_limit <= power_limit ? thermal_limit : power_limit;
-		if (g->stable) {
-			target = BC250_DPM_FLOOR_LEVEL;
-			g->throttle = BC250_DPM_THROTTLE_STABLE;
+	k->limit = thermal_limit <= power_limit ? thermal_limit : power_limit;
+	if (g->stable) {
+		k->target = BC250_DPM_FLOOR_LEVEL;
+		g->throttle = BC250_DPM_THROTTLE_STABLE;
+	}
+	if (k->target > k->limit) {
+		/* Thermal always wins attribution when tighter or tied, or when the sensor is gone / critical. */
+		if (thermal_limit <= power_limit || k->thermal == BC250_DPM_THROTTLE_THERMAL_HARD ||
+		    k->thermal == BC250_DPM_THROTTLE_SENSOR) {
+			if (g->thermal_cap < g->max_level || k->thermal == BC250_DPM_THROTTLE_THERMAL_HARD ||
+			    k->thermal == BC250_DPM_THROTTLE_SENSOR)
+				g->throttle = k->thermal != BC250_DPM_THROTTLE_NONE ? k->thermal
+										   : BC250_DPM_THROTTLE_THERMAL_SOFT;
+			else g->throttle = BC250_DPM_THROTTLE_MAX_SETTING;
+		} else {
+			g->throttle = BC250_DPM_THROTTLE_POWER_CAP;
 		}
-		if (target > limit) {
-			/* Thermal always wins attribution when tighter or tied, or when the sensor is gone / critical. */
-			if (thermal_limit <= power_limit || thermal == BC250_DPM_THROTTLE_THERMAL_HARD ||
-			    thermal == BC250_DPM_THROTTLE_SENSOR) {
-				if (g->thermal_cap < g->max_level || thermal == BC250_DPM_THROTTLE_THERMAL_HARD ||
-				    thermal == BC250_DPM_THROTTLE_SENSOR)
-					g->throttle = thermal != BC250_DPM_THROTTLE_NONE ? thermal : BC250_DPM_THROTTLE_THERMAL_SOFT;
-				else g->throttle = BC250_DPM_THROTTLE_MAX_SETTING;
-			} else {
-				g->throttle = BC250_DPM_THROTTLE_POWER_CAP;
-			}
-			target = limit;
+		k->target = k->limit;
+	}
+}
+
+/* The thermal ramp (RAMP_KNEE_MC up to WARM_MC, 0.7.203): a raise goes one level at most, and only a ramp interval
+ * after the last raise. Like the warm zone it bounds every raise (load, runtime floor, the clock following a released
+ * cap) and lowers nothing. A step that returned a raise starts the interval again, also when the caller's
+ * transaction then failed: the retry waits, which is the safe side. Below the knee raise_ms still counts, so a raise
+ * at 74.9 C spaces the next one at 75 C. A stalled tick counts as MAX_DT_MS, as everywhere. */
+static void gov_ramp(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in, struct gov_tick *k)
+{
+	unsigned int ramp = g->raise_ms >= bc250_dpm_ramp_interval_ms(in->temperature_mc) ? k->cur + 1u
+											  : k->cur;
+	/* BD-329, the fast lane (bc250_dpm.h): under the BD-281 rules' own thresholds a raise goes to high_level at
+	 * once. target is already bounded by the cap, the ceiling, the warm zone and the high-clock band. */
+	unsigned int lane_top = ramp_fast_top(g);
+
+	if (ramp_fast(g, k->t, in, k->teff) && k->cur < lane_top) {
+		unsigned int fast = k->target < lane_top ? k->target : lane_top;
+		if (fast > ramp) {
+			ramp = fast;
+			g->ramp_fast_raises++;
+			g->ramp_fast_used = 1;
 		}
 	}
-	/* The idle state (0.7.207: 500 MHz while the lab does not work). It is a
-	 * lowering below the lab floor, so it comes after the limits and replaces the warm zone and the ramp,
-	 * which bound raises only. Three outcomes:
-	 *   in idle          the idle point, whatever the load wanted, and never above the limits
-	 *   leaving idle     at least the lab floor (bounded by the limits), this tick, not one level at a time
-	 *   neither          the warm zone and the ramp as before
-	 * The exit is not bounded by the warm zone or the ramp on purpose: every point under the lab floor is
-	 * 820 mV, so the return raises no voltage, and the lab floor is the one operating point this part is known
-	 * to run at, so the rules that keep a hot part from gaining voltage have nothing to refuse here. The
-	 * condition is "the state held this clock", not "the clock is under the thermal floor": the idle point can
-	 * be the thermal floor itself (a configured DpmIdleMHz, or the fallback after the firmware refused 500 MHz),
-	 * and the thermal cap can hold the clock at the same level, where the ramp's bound must stay. cur under the
-	 * cap's own bottom belongs to no cap, so the floor goes in there whether or not an episode just ended: an
-	 * administrator's own request, or a point the cap lost (bc250_dpm_subfloor_refused), does not walk back up
-	 * through 600 and 700 MHz one ramp interval at a time.
-	 *
-	 * Exit latency: this tick's detection plus the caller's SMU transaction. The tick is
-	 * BC250_DPM_TICK_MS (25 ms) and the transaction's two messages measure in single milliseconds, so the first
-	 * work of a burst runs some 25 to 35 ms at the idle point. Neither figure is a bound: the governor's thread
-	 * is an ordinary system thread, the period is relative to the end of the previous tick, DpmPause holds its
-	 * lock across a power transition, and a raise re-reads the clock up to BC250_CLOCK_SETTLE_READS times with
-	 * BC250_CLOCK_SETTLE_US between the reads (50 ms if the firmware reports the clock on its way). Nothing has
-	 * measured the figure on the hardware yet; BC250_DPM_MAX_DT_MS is the clamp this policy puts on dt_ms and
-	 * says nothing about the real period. */
-	if (idle_step(g, in, busy, dt, &left)) {
+	/* BD-228: a return to the level held within the recall window is free; a raise above it keeps the ramp.
+	 * The warm zone, which runs before this rule, has already held any raise at or above its threshold, and
+	 * target is bounded by the thermal cap and the ceiling, so this widens nothing that those rules refuse. */
+	if (g->recall_valid && g->recall_ms < BC250_DPM_RAMP_RECALL_MS && g->recall_level > ramp) {
+		unsigned int back = k->target < g->recall_level ? k->target : g->recall_level;
+		if (back > ramp) {
+			g->recall_ramp = ramp;
+			ramp = back;
+			g->recall_raises++;
+			g->recall_used = 1;
+		}
+	}
+	if (k->target > ramp) {
+		k->target = ramp;
+		g->throttle = BC250_DPM_THROTTLE_THERMAL_RAMP;
+		g->ramp_holds++;
+	}
+}
+
+/* The warm zone (from WARM_MC, 0.7.200; 87 C = HOT_MC since 0.7.204): no raise of clock or voltage, the level holds;
+ * a lowering, and the paths above, act as below it. It comes last, so it bounds a raise from the load and from the
+ * runtime floor alike, and it names the reason when it is what holds the level. From HOT_MC up the hot cap already
+ * holds the target at or below the running level (a step down, or the clamp of a re-entry), so there the rule is a
+ * backstop that never fires; before 0.7.204 it ended at HOT_MC. The soft release threshold (HOT_MC minus 0.5 to
+ * 4.5 C) now always lies under WARM_MC, so a released cap is followed at the ramp's pace. The cap's timing (cap_ms,
+ * soft_ms) does not depend on this zone.
+ * Since 0.7.213 the threshold is bc250_dpm_warm_mc(): HOT_MC with the soft zone off, and the soft-release
+ * threshold (83.0 C by default) with it on, read with the zone's lead. So the clock stops rising exactly where
+ * the cap stops rising, and from the zone's own threshold up it has been held for 3 C already. */
+static void gov_warm_and_ramp(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			      struct gov_tick *k)
+{
+	if (k->teff >= bc250_dpm_warm_mc(k->t) && k->target > k->cur) {
+		k->target = k->cur;
+		g->throttle = BC250_DPM_THROTTLE_THERMAL_WARM;
+		g->warm_holds++;
+	}
+	/* BD-281: in the high-clock zone's band the clock does not rise above high_level, as the cap does not. A cap at
+	 * the ceiling with the die at 79.5 C would otherwise let the load raise to 2000 MHz for the zone to take back at
+	 * 80 C. A raise up to high_level, and every lowering, stay as they are. */
+	if (k->target > k->cur && k->target > g->high_level && high_band(g, k->t, k->teff)) {
+		k->target = k->cur > g->high_level ? k->cur : g->high_level;
+		g->throttle = BC250_DPM_THROTTLE_THERMAL_WARM;
+		g->high_holds++;
+	}
+	if (k->target > k->cur && in->temperature_mc >= BC250_DPM_RAMP_KNEE_MC)
+		gov_ramp(g, in, k);
+}
+
+/* The idle state (0.7.207: 500 MHz while the lab does not work). It is a
+ * lowering below the lab floor, so it comes after the limits and replaces the warm zone and the ramp,
+ * which bound raises only. Three outcomes:
+ *   in idle          the idle point, whatever the load wanted, and never above the limits
+ *   leaving idle     at least the lab floor (bounded by the limits), this tick, not one level at a time
+ *   neither          the warm zone and the ramp as before
+ * The exit is not bounded by the warm zone or the ramp on purpose: every point under the lab floor is
+ * 820 mV, so the return raises no voltage, and the lab floor is the one operating point this part is known
+ * to run at, so the rules that keep a hot part from gaining voltage have nothing to refuse here. The
+ * condition is "the state held this clock", not "the clock is under the thermal floor": the idle point can
+ * be the thermal floor itself (a configured DpmIdleMHz, or the fallback after the firmware refused 500 MHz),
+ * and the thermal cap can hold the clock at the same level, where the ramp's bound must stay. cur under the
+ * cap's own bottom belongs to no cap, so the floor goes in there whether or not an episode just ended: an
+ * administrator's own request, or a point the cap lost (bc250_dpm_subfloor_refused), does not walk back up
+ * through 600 and 700 MHz one ramp interval at a time.
+ *
+ * Exit latency: this tick's detection plus the caller's SMU transaction. The tick is
+ * BC250_DPM_TICK_MS (25 ms) and the transaction's two messages measure in single milliseconds, so the first
+ * work of a burst runs some 25 to 35 ms at the idle point. Neither figure is a bound: the governor's thread
+ * is an ordinary system thread, the period is relative to the end of the previous tick, DpmPause holds its
+ * lock across a power transition, and a raise re-reads the clock up to BC250_CLOCK_SETTLE_READS times with
+ * BC250_CLOCK_SETTLE_US between the reads (50 ms if the firmware reports the clock on its way). Nothing has
+ * measured the figure on the hardware yet; BC250_DPM_MAX_DT_MS is the clamp this policy puts on dt_ms and
+ * says nothing about the real period. */
+static void gov_idle_or_ramp(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in,
+			     struct gov_tick *k)
+{
+	int left = 0;			/* the idle state ended in this tick; this rule alone reads it */
+
+	if (idle_step(g, in, k->busy, k->dt, &left)) {
 		/* Never above the limits: the thermal cap's lowest level is the thermal floor, so a cap holding a hot
 		 * part at 800 MHz wins over a configured idle point of 900. */
-		target = g->idle_level < limit ? g->idle_level : limit;
+		k->target = g->idle_level < k->limit ? g->idle_level : k->limit;
 		g->throttle = BC250_DPM_THROTTLE_IDLE;
-	} else if (cur < BC250_DPM_FLOOR_LEVEL && (left || cur < thermal_floor(g))) {
+	} else if (k->cur < BC250_DPM_FLOOR_LEVEL && (left || k->cur < thermal_floor(g))) {
 		/* The hardware sits below the lab floor and no rule claims the point any more: the lab floor, or the
 		 * limits when they are lower (a critical reading caps at 800 MHz). The governor goes on from there at
 		 * the next tick, where cur is the floor and every rule reads as it always did. */
-		idle_exit = 1;
-		target = BC250_DPM_FLOOR_LEVEL < limit ? BC250_DPM_FLOOR_LEVEL : limit;
-		if (target < g->want && g->throttle == BC250_DPM_THROTTLE_NONE)
+		k->idle_exit = 1;
+		k->target = BC250_DPM_FLOOR_LEVEL < k->limit ? BC250_DPM_FLOOR_LEVEL : k->limit;
+		if (k->target < g->want && g->throttle == BC250_DPM_THROTTLE_NONE)
 			g->throttle = BC250_DPM_THROTTLE_IDLE;
 	} else {
-		/* The warm zone (from WARM_MC, 0.7.200; 87 C = HOT_MC since 0.7.204): no raise of clock or voltage, the level holds;
-		 * a lowering, and the paths above, act as below it. It comes last, so it bounds a raise from the load and from the
-		 * runtime floor alike, and it names the reason when it is what holds the level. From HOT_MC up the hot cap already
-		 * holds the target at or below the running level (a step down, or the clamp of a re-entry), so there the rule is a
-		 * backstop that never fires; before 0.7.204 it ended at HOT_MC. The soft release threshold (HOT_MC minus 0.5 to
-		 * 4.5 C) now always lies under WARM_MC, so a released cap is followed at the ramp's pace. The cap's timing (cap_ms,
-		 * soft_ms) does not depend on this zone.
-		 * Since 0.7.213 the threshold is bc250_dpm_warm_mc(): HOT_MC with the soft zone off, and the soft-release
-		 * threshold (83.0 C by default) with it on, read with the zone's lead. So the clock stops rising exactly where
-		 * the cap stops rising, and from the zone's own threshold up it has been held for 3 C already. */
-		if (teff >= bc250_dpm_warm_mc(t) && target > cur) {
-			target = cur;
-			g->throttle = BC250_DPM_THROTTLE_THERMAL_WARM;
-			g->warm_holds++;
-		}
-		/* BD-281: in the high-clock zone's band the clock does not rise above high_level, as the cap does not. A cap at
-		 * the ceiling with the die at 79.5 C would otherwise let the load raise to 2000 MHz for the zone to take back at
-		 * 80 C. A raise up to high_level, and every lowering, stay as they are. */
-		if (target > cur && target > g->high_level && high_band(g, t, teff)) {
-			target = cur > g->high_level ? cur : g->high_level;
-			g->throttle = BC250_DPM_THROTTLE_THERMAL_WARM;
-			g->high_holds++;
-		}
-		/* The thermal ramp (RAMP_KNEE_MC up to WARM_MC, 0.7.203): a raise goes one level at most, and only a ramp interval
-		 * after the last raise. Like the warm zone it bounds every raise (load, runtime floor, the clock following a released
-		 * cap) and lowers nothing. A step that returned a raise starts the interval again, also when the caller's
-		 * transaction then failed: the retry waits, which is the safe side. Below the knee raise_ms still counts, so a raise
-		 * at 74.9 C spaces the next one at 75 C. A stalled tick counts as MAX_DT_MS, as everywhere. */
-		if (target > cur && in->temperature_mc >= BC250_DPM_RAMP_KNEE_MC) {
-			unsigned int ramp = g->raise_ms >= bc250_dpm_ramp_interval_ms(in->temperature_mc) ? cur + 1u : cur;
-			/* BD-329, the fast lane (bc250_dpm.h): under the BD-281 rules' own thresholds a raise goes to high_level at
-			 * once. target is already bounded by the cap, the ceiling, the warm zone and the high-clock band. */
-			unsigned int lane_top = ramp_fast_top(g);
-			if (ramp_fast(g, t, in, teff) && cur < lane_top) {
-				unsigned int fast = target < lane_top ? target : lane_top;
-				if (fast > ramp) {
-					ramp = fast;
-					g->ramp_fast_raises++;
-					g->ramp_fast_used = 1;
-				}
-			}
-			/* BD-228: a return to the level held within the recall window is free; a raise above it keeps the ramp.
-			 * The warm zone above has already held any raise at or above its threshold, and target is already
-			 * bounded by the thermal cap and the ceiling, so this widens nothing that those rules refuse. */
-			if (g->recall_valid && g->recall_ms < BC250_DPM_RAMP_RECALL_MS && g->recall_level > ramp) {
-				unsigned int back = target < g->recall_level ? target : g->recall_level;
-				if (back > ramp) {
-					g->recall_ramp = ramp;
-					ramp = back;
-					g->recall_raises++;
-					g->recall_used = 1;
-				}
-			}
-			if (target > ramp) {
-				target = ramp;
-				g->throttle = BC250_DPM_THROTTLE_THERMAL_RAMP;
-				g->ramp_holds++;
-			}
-		}
+		gov_warm_and_ramp(g, in, k);
 	}
+}
+
+unsigned int bc250_dpm_step(struct bc250_dpm_governor *g, const struct bc250_dpm_input *in)
+{
+	struct gov_tick tick;
+	struct gov_tick *k = &tick;
+
+	memset(k, 0, sizeof(*k));
+	gov_derive(g, in, k);
+	gov_compute_set(g, in, k);
+	gov_sample(g, in, k);
+	gov_timers(g, k);
+	gov_recall_age(g, in, k);
+	gov_thermal(g, in, k);
+	gov_rate_rule(g, in, k);
+	gov_power_cap(g, in, k);
+	gov_load(g, in, k);
+	gov_limits(g, k);
+	gov_idle_or_ramp(g, in, k);
 	/* A return from a point below the lab floor to the floor does not start the ramp's interval again: it adds
 	 * no voltage, and treating it as a raise would make the first real raise after every idle episode wait a
 	 * ramp interval above the knee. Same condition as the branch above, so a cap-driven 800 or 900 MHz keeps
 	 * the ramp's timing. */
-	if (target > cur && !(idle_exit && target <= BC250_DPM_FLOOR_LEVEL))
+	if (k->target > k->cur && !(k->idle_exit && k->target <= BC250_DPM_FLOOR_LEVEL))
 		g->raise_ms = 0;
-	return target;
+	return k->target;
 }
 
 void bc250_dpm_commit(struct bc250_dpm_governor *g, unsigned int level)
