@@ -132,11 +132,17 @@ cases=['case_kmd_routes()','case_kmd_flush()','case_kmd_updates()','case_cpu_upd
        'case_monotone_alias_direction()','case_unequal_virtual_alias(0,1)','case_unequal_virtual_alias(1,1)',
        'case_unequal_virtual_alias(0,2)','case_unequal_virtual_alias(1,2)','case_unequal_virtual_alias(2,2)',
        'case_unequal_virtual_alias(3,2)','case_unequal_virtual_alias(4,2)']
+# Each case runs under a fault handler. A pool overrun faults on the guard page behind the block, and
+# the run must name the case and keep its own verdict instead of ending with a bare exception code.
+def guarded(call):
+ return '\t__try { %s;RoutePoolIntact(); } __except(RouteFault("%s",GetExceptionCode())) { }\n'%(call,call)
+
+
 if '--trace-cases' in sys.argv:
  # Name each case on stderr before it runs, to place a crash inside the route.
- body=''.join('\tfprintf(stderr,"[%s]\\n");%s;\n'%(c,c) for c in cases)
+ body=''.join('\tfprintf(stderr,"[%s]\\n");%s'%(c,guarded(c)) for c in cases)
 else:
- body=''.join('\t%s;\n'%c for c in cases)
+ body=''.join(guarded(c) for c in cases)
 if template.count('\tcase_mapped_copy();\n')!=1:raise SystemExit('main() must call case_mapped_copy once')
 template=template.replace('\tcase_mapped_copy();\n','\tcase_mapped_copy();\n'+body)
 template=template.replace('\tcase_transfer_three_pages();', '\tfor (i=1;i<argc;i++) if (strcmp(argv[i], "--queued-pte-ordering")==0) { case_queued_pte_ordering(); printf("queued PTE ordering: %u checks, %u failures\\n",g_checks,g_failures); return g_failures ? 1 : 0; }\n\tcase_transfer_three_pages();')

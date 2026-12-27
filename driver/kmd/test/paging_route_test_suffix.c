@@ -1,5 +1,15 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* A read or a write behind the end of a guarded pool block, or any other processor fault inside a case,
+ * is a failure of that case and not a reason to lose the result of the run. The filter below reports it
+ * and the handler lets the next case start. An exit code alone cannot name the case that faulted. */
+static int RouteFault(const char* name,unsigned long code)
+{
+ g_checks++;g_failures++;
+ printf("    FAIL  %s faulted with exception 0x%08lX\n",name,code);
+ return 1; /* EXCEPTION_EXECUTE_HANDLER */
+}
+
 // Exercise the new format on every accepted builder range, not just constructors.
 static int RouteQueuedVisit(const void* data,unsigned capacity,PAGING_ADDRESS start,
  unsigned bytes,int va,PAGING_PRIVATE_VISITOR visitor,void* context)

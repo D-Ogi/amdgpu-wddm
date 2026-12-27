@@ -180,10 +180,82 @@ static unsigned cpu_write_setting=1;
 static unsigned GuardReadSetting(const wchar_t*name,unsigned def){(void)name;(void)def;return cpu_write_setting;}
 static ULONGLONG VidMmSystemLimit(void){return 0;}
 
+/* Guarded pool blocks. Each allocation ends at the last byte of a committed page, and the page behind
+ * it is reserved only. One byte of read or write past the end of a pool block therefore faults, and the
+ * fault handler of the run reports it as a failed check. A size that is not a multiple of eight keeps
+ * up to seven unused bytes at its end, because the start keeps the eight-byte alignment of the pool.
+ * In front of the block are the bytes that round its size up to a whole page, and a second page with no
+ * access. The front bytes hold a pattern that the release checks, so a write before the start of a block
+ * either faults or fails that check. The page allocator is declared here: windows.h and the kernel names
+ * of this harness cannot share one translation unit. */
+#pragma comment(lib,"kernel32.lib")
+#define ROUTE_MEM_COMMIT 0x00001000ul
+#define ROUTE_MEM_RESERVE 0x00002000ul
+#define ROUTE_MEM_RELEASE 0x00008000ul
+#define ROUTE_PAGE_READWRITE 0x04ul
+__declspec(dllimport) void* __stdcall VirtualAlloc(void*,SIZE_T,unsigned long,unsigned long);
+__declspec(dllimport) int __stdcall VirtualFree(void*,SIZE_T,unsigned long);
+#define ROUTE_POOL_SLOTS 256
+#define ROUTE_POOL_FRONT 0xA5u
+static struct {unsigned char* block;unsigned char* base;SIZE_T front,bytes,tail;} route_pool[ROUTE_POOL_SLOTS];
+static int RoutePoolSlotIntact(int slot)
+{
+ SIZE_T j;
+ for(j=0;j<route_pool[slot].front;j++)
+  if(route_pool[slot].base[PAGE_SIZE+j]!=ROUTE_POOL_FRONT)return 0;
+ for(j=0;j<route_pool[slot].tail;j++)
+  if(route_pool[slot].block[route_pool[slot].bytes+j]!=ROUTE_POOL_FRONT)return 0;
+ return 1;
+}
 static int shadow_pool_fail,shadow_pool_live,shadow_pool_calls,shadow_pool_fail_at;
 static SIZE_T shadow_pool_last_bytes;
-static void*ExAllocatePool2(unsigned flags,SIZE_T bytes,unsigned tag){void*p;(void)flags;(void)tag;if(++shadow_pool_calls==shadow_pool_fail_at || shadow_pool_fail)return NULL;p=calloc(1,bytes);if(p){shadow_pool_live++;shadow_pool_last_bytes=bytes;}return p;}
-static void ExFreePoolWithTag(void*p,unsigned tag){(void)tag;free(p);shadow_pool_live--;}
+static void*ExAllocatePool2(unsigned flags,SIZE_T bytes,unsigned tag)
+{
+ SIZE_T padded=(bytes+7u)&~(SIZE_T)7u,pages=(padded+PAGE_SIZE-1)/PAGE_SIZE,front;
+ unsigned char* base;unsigned char* p;int i;
+ (void)flags;(void)tag;
+ if(++shadow_pool_calls==shadow_pool_fail_at || shadow_pool_fail)return NULL;
+ if(!pages)pages=1;
+ base=(unsigned char*)VirtualAlloc(NULL,(pages+2)*PAGE_SIZE,ROUTE_MEM_RESERVE,ROUTE_PAGE_READWRITE);
+ if(!base)return NULL;
+ if(!VirtualAlloc(base+PAGE_SIZE,pages*PAGE_SIZE,ROUTE_MEM_COMMIT,ROUTE_PAGE_READWRITE)) {
+  VirtualFree(base,0,ROUTE_MEM_RELEASE);return NULL;
+ }
+ front=pages*PAGE_SIZE-padded;
+ p=base+PAGE_SIZE+front;
+ memset(base+PAGE_SIZE,ROUTE_POOL_FRONT,front);
+ memset(p+bytes,ROUTE_POOL_FRONT,padded-bytes);
+ for(i=0;i<ROUTE_POOL_SLOTS && route_pool[i].block;i++);
+ check(i<ROUTE_POOL_SLOTS,"guarded pool table holds every live block");
+ if(i==ROUTE_POOL_SLOTS){VirtualFree(base,0,ROUTE_MEM_RELEASE);return NULL;}
+ route_pool[i].block=p;route_pool[i].base=base;route_pool[i].front=front;
+ route_pool[i].bytes=bytes;route_pool[i].tail=padded-bytes;
+ shadow_pool_live++;shadow_pool_last_bytes=bytes;
+ return p;
+}
+static void ExFreePoolWithTag(void*p,unsigned tag)
+{
+ int i;(void)tag;
+ for(i=0;i<ROUTE_POOL_SLOTS && route_pool[i].block!=(unsigned char*)p;i++);
+ check(i<ROUTE_POOL_SLOTS,"a released block is a block this pool gave out");
+ if(i<ROUTE_POOL_SLOTS) {
+  check(RoutePoolSlotIntact(i),"a released pool block kept the bytes in front of it and behind it");
+  VirtualFree(route_pool[i].base,0,ROUTE_MEM_RELEASE);
+  route_pool[i].block=NULL;route_pool[i].base=NULL;
+  route_pool[i].front=route_pool[i].bytes=route_pool[i].tail=0;
+ }
+ shadow_pool_live--;
+}
+
+/* A write that misses the guard page by fewer than eight bytes lands in the padding of the block. Run
+ * this after each case, so that such a write is a failure of the case and not of a later one. */
+static void RoutePoolIntact(void)
+{
+ int i,bad=0;
+ for(i=0;i<ROUTE_POOL_SLOTS;i++)
+  if(route_pool[i].block && !RoutePoolSlotIntact(i))bad++;
+ check(!bad,"every live pool block kept the bytes in front of it and behind it");
+}
 static ULONGLONG override_cpu_physical;
 static PHYSICAL_ADDRESS MmGetPhysicalAddress(void*p){PHYSICAL_ADDRESS a;a.QuadPart=(long long)(override_cpu_physical ? override_cpu_physical : storage_physical+(ULONGLONG)((unsigned char*)p-(unsigned char*)cpu_storage));return a;}
 typedef enum {MmNonCached=0,MmCached=1,MmWriteCombined=2,MmMaximumCacheType=6} MEMORY_CACHING_TYPE;
