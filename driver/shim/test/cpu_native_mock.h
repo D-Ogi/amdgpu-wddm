@@ -114,6 +114,7 @@ static struct {
     int accept_writes;                      /* 1: a setter is taken (the start and reset arms), 0: refused */
     int drop_cap_writes;                    /* 1: 0x8B answers OK and the cap does not change (BD-321) */
     int refuse_cap_reads;                   /* 1: 0x40 is refused, the other getters answer (BD-321) */
+    unsigned int refuse_setter;             /* the number of one setter that is refused, 0 for none */
     /* The chip's state, which outlives a driver stop and start as the real one does (BD-295): the clock limit of
      * message 0x8F (0 for none, as after a cold boot) holds every core reply under it; 0x50's curve scale. */
     unsigned int limit_mhz, scale;
@@ -710,7 +711,7 @@ static NTSTATUS SmuCpuMessage(BC250_SMU_OWNER_NATIVE *owner, ULONG queue, ULONG 
             native_firmware.set[native_firmware.writes].parameter = parameter;
         }
         native_firmware.writes++;
-        if (!native_firmware.accept_writes) return STATUS_NOT_SUPPORTED;
+        if (!native_firmware.accept_writes || message == native_firmware.refuse_setter) return STATUS_NOT_SUPPORTED;
         if (queue == BC250_CPU_QUEUE_CPU && message == BC250_CPU_MSG_SET_CAP_C && !native_firmware.drop_cap_writes)
             native_firmware.cap_c = parameter;
         if (queue == BC250_CPU_QUEUE_CPU && message == BC250_CPU_MSG_SET_MAX_MHZ) native_firmware.limit_mhz = parameter;
