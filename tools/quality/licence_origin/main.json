@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5825,
+  "ours": 5827,
   "mixed": 79,
   "foreign": 120
  },
@@ -5248,6 +5248,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/private_data_random_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/ps5_bridge_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5914,6 +5919,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_present_contextless.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_private_data_random.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
