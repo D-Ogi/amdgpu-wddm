@@ -808,6 +808,7 @@ graphics.cpu.revert-owed|mt|7214cad3|ドライバーは以前のプロセッサ�
 graphics.tuning.not-applied|mt|24166ef8|ドライバーはまだこの設定を使用していません。少し待ってから保存してください。
 tuner.curve.error.untried|mt|6ae732ce|ドライバーはまだこの設定を使用していません。少し待ってからもう一度お試しください。
 tuner.refuse.curve-not-applied|mt|28020c45|ドライバーはまだテスト中の設定を使用していません。少し待ってからもう一度お試しください。
+tuner.refuse.other-trial|mt|f7c74a34|画面に表示されているテストとは別のテストが実行中です。値をもう一度読み取ってから、そのテストを保持してください。
 tuner.curve.preview.standard|mt|0c38511f|すべての速度で標準の電圧に戻ります
 tuner.note.curve-risk|mt|28bb65b2|電圧を下げると、同じ速度でもグラフィックスチップの温度が下がり静かになります。下げすぎるとメッセージではなくゲームや画面のフリーズとして現れ、テストが終わると設定は自動的に戻ります。
 tuner.note.cpu-risk|mt|4827c2b4|速度が高すぎたり電圧が低すぎたりすると、コンピューターのフリーズとして現れます。アプリは電圧を下げるだけで、変更のたびに読み戻します。

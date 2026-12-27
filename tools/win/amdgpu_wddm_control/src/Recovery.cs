@@ -2034,6 +2034,10 @@ namespace AmdgpuWddmControl
             // clock, undervolt steps, temperature cap and core count.
             public string Curve;
             public uint? Window, CpuClock, CpuUv, CpuTemp, Cores;
+            // tune-keep and cpu-keep: the trial that the window drew, as the start and the serial inside it
+            // (TrialId), so that the keep stores the settings a person saw and no others. Null: the caller names no
+            // trial, and the helper takes the trial of its own reading. A value that names no trial is refused.
+            public TrialId? Trial;
             // tdr-delay: the waiting time in seconds that the person chose (TdrSetting.Choices).
             public uint? Tdr;
             // oc-tier and cpu-clock: the cooling type the person chose (OcUnlock.None, Air, Liquid).

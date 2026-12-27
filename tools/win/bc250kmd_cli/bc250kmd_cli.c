@@ -693,8 +693,33 @@ typedef struct _BC250_CPU_REQUEST {
     // error is a sign no kernel reading of this surface carries.
     ULONG WheaEvents, ChecksumErrors;       // SET and SEARCH_STEP: the caller's counts since the trial began
     ULONG Loaded;                           // SET and SEARCH_STEP: 1 while the caller loads the processor
+    // KEEP: the serial of the READ whose settings the caller showed a person, or 0 to name no trial. It goes last,
+    // in the four bytes of padding that the released layout already left before ExpectedGeneration, so every field
+    // of that layout keeps its offset and the structure keeps its 56 bytes. A caller that zeroes the structure
+    // sends 0 here and keeps the behaviour it had. CpuRequestLayoutCheck below holds the released offsets.
+    ULONG Serial;
     ULONGLONG ExpectedGeneration;           // every operation but READ
 } BC250_CPU_REQUEST; // 56 bytes on Windows
+
+// The released layout of BC250_CPU_REQUEST. Source: this structure in the header of the last release, where its
+// last change was the Loaded group of 0.7.211. A new field takes padding and nothing else, because the DLL and its
+// callers are released apart: an older caller writes the fields where it learned them, and a moved field makes the
+// DLL read one field as another. Every offset below is a fact of the released bytes, not of this text, so none of
+// them may change. The build stops here when one moves.
+typedef char CpuRequestLayoutCheck[
+    (sizeof(BC250_CPU_REQUEST) == 56
+     && offsetof(BC250_CPU_REQUEST, Size) == 0
+     && offsetof(BC250_CPU_REQUEST, Op) == 4
+     && offsetof(BC250_CPU_REQUEST, Given) == 8
+     && offsetof(BC250_CPU_REQUEST, MaxMHz) == 12
+     && offsetof(BC250_CPU_REQUEST, UvSteps) == 16
+     && offsetof(BC250_CPU_REQUEST, TempC) == 20
+     && offsetof(BC250_CPU_REQUEST, TrialMs) == 24
+     && offsetof(BC250_CPU_REQUEST, CoreMask) == 28
+     && offsetof(BC250_CPU_REQUEST, WheaEvents) == 32
+     && offsetof(BC250_CPU_REQUEST, ChecksumErrors) == 36
+     && offsetof(BC250_CPU_REQUEST, Loaded) == 40
+     && offsetof(BC250_CPU_REQUEST, ExpectedGeneration) == 48) ? 1 : -1];
 
 // What a caller asks the case fan control for (Bc250Fan). Size is sizeof(BC250_FAN_REQUEST), for the same reason as
 // BC250_CPU_REQUEST. tools/win/amdgpu_wddm_control mirrors it in src/KmdRequests.cs and its unit tests check the
@@ -1253,9 +1278,19 @@ BC250_CONTROL_API LONG WINAPI Bc250CuMode(ULONG op, ULONGLONG expectedGeneration
 // of the same start, which is how a stale window cannot change a curve it has not seen.
 //
 // mv/points carry the candidate of a SET, so a caller never has to know where CandidateMv lies in the structure;
-// every other operation ignores them. windowMs is the trial window of a SET (0: the driver's own 25 s).
-BC250_CONTROL_API LONG WINAPI Bc250DpmCurve(ULONG op, ULONGLONG expectedGeneration, const ULONG *mv, ULONG points,
-                                            ULONG windowMs, BC250_ESCAPE_DPM_CURVE *data, ULONG bytes)
+// every other operation ignores them. windowMs is the trial window of a SET (0: the driver's own 25 s). serial is
+// the trial that a KEEP names: the serial of the READ whose curve the caller showed a person, or 0 for none.
+//
+// The name carries the Ex because the serial made the argument list longer. The serial could have travelled in the
+// reply buffer instead, read out of *data before the memset below, which would have kept the name and the five
+// arguments and asked nothing of the callers that send no serial. The argument is the choice here for one reason:
+// a caller of this export never has to know where a word lies inside the structure, which is what mv/points are
+// for as well, and the application reaches the buffer only as bytes. The cost of the choice is the new name. An
+// older application next to this DLL, and this application next to an older DLL, then both get
+// EntryPointNotFoundException, which the application turns into a text that names the mismatched pair - instead of
+// a call that binds by position and reads one argument past the end of the other side's list.
+BC250_CONTROL_API LONG WINAPI Bc250DpmCurveEx(ULONG op, ULONGLONG expectedGeneration, const ULONG *mv, ULONG points,
+                                              ULONG windowMs, ULONG serial, BC250_ESCAPE_DPM_CURVE *data, ULONG bytes)
 {
     NTSTATUS status;
     ULONG i;
@@ -1275,6 +1310,8 @@ BC250_CONTROL_API LONG WINAPI Bc250DpmCurve(ULONG op, ULONGLONG expectedGenerati
         for (i = 0; i < BC250_DPM_CURVE_POINTS; i++) data->CandidateMv[i] = mv[i];
         data->TrialMs = windowMs;
     }
+    // KEEP names the trial it keeps, so that the driver refuses a keep of a curve another writer replaced.
+    if (op == BC250_DPM_CURVE_OP_KEEP) data->Serial = serial;
     status = TelemetryEscape(data, sizeof(*data));
     if (!NT_SUCCESS(status)) return status;          // a KMD before 0.7.213 refuses the command: DEVICE_NOT_READY
     if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
@@ -1326,6 +1363,8 @@ BC250_CONTROL_API LONG WINAPI Bc250Cpu(const BC250_CPU_REQUEST *request, BC250_E
     }
     if (op == BC250_CPU_OP_CORES) data->CoreMask = request->CoreMask;
     if (op == BC250_CPU_OP_SET || op == BC250_CPU_OP_SEARCH_BEGIN) data->TrialMs = request->TrialMs;
+    // KEEP names the trial it keeps, so that the driver refuses a keep of settings another writer replaced.
+    if (op == BC250_CPU_OP_KEEP) data->Serial = request->Serial;
     sent = *data;                                   // the request as built, for the retry below
     // KEEP sends no mailbox message, so it goes with the software flag word. A driver up to 0.7.212 refuses that
     // word at its gate (cpu.c: Status REFUSED, NtStatus STATUS_INVALID_PARAMETER, Version written first), so the
@@ -1351,6 +1390,63 @@ BC250_CONTROL_API LONG WINAPI Bc250Cpu(const BC250_CPU_REQUEST *request, BC250_E
         data->AbiVersion != BC250_CPU_ABI || data->Op != op)
         return (LONG)0xC000000D;
     return 0;
+}
+
+// Which of two refusals STATUS_RETRY is. The driver answers STATUS_RETRY at two gates of the same request: the
+// start of the read is not the start that runs now (Generation), and a keep names a trial that is not the trial
+// that runs now (Serial). The driver gives one status for both, and a caller holds both numbers of both gates, so
+// the caller says which gate it was and says it with the two numbers of that gate.
+//
+// Both replies carry the generation of the start that runs and the serial of the trial that runs, on a refusal as
+// well, so neither gate needs a second read. The generation only grows, so a refusal at the start gate always
+// leaves two numbers that differ. UNKNOWN is the case that neither gate explains, and one driver gives it: a
+// driver whose curve reply carries the generation of the governor's last published snapshot in place of the live
+// one. A refusal during a start that is still in progress then arrives with two equal generations. This driver
+// answers the live generation on both surfaces.
+//
+// It is here, with the exports it belongs to, and the host test of those exports holds it to the table of cases.
+#define BC250_RETRY_UNKNOWN 0
+#define BC250_RETRY_START 1
+#define BC250_RETRY_TRIAL 2
+#define BC250_RETRY_NOTE_BYTES 240
+static int TelemetryRetryReason(ULONGLONG askedGeneration, ULONGLONG nowGeneration,
+                                ULONG askedSerial, ULONG nowSerial)
+{
+    if (askedGeneration != nowGeneration) return BC250_RETRY_START;
+    if (askedSerial != 0 && askedSerial != nowSerial) return BC250_RETRY_TRIAL;
+    return BC250_RETRY_UNKNOWN;
+}
+
+// The note that a STATUS_RETRY earns, as text. The numbers of both gates are then a tested contract, and not a
+// choice that each caller makes again: a note that says "trial 11" while printing the trial that runs sends a
+// person back to the wrong reading. askedGeneration and askedSerial are what the read showed, and a serial of 0
+// says the request named no trial. extra is one clause of the surface, or NULL.
+static void TelemetryRetryNote(char *out, size_t bytes, ULONGLONG askedGeneration, ULONGLONG nowGeneration,
+                               ULONG askedSerial, ULONG nowSerial, const char *extra)
+{
+    switch (TelemetryRetryReason(askedGeneration, nowGeneration, askedSerial, nowSerial)) {
+    case BC250_RETRY_START:
+        snprintf(out, bytes, "this start is not the start of the read: the read saw generation %llu and generation "
+                 "%llu runs now. Read again and act on the new reading", askedGeneration, nowGeneration);
+        break;
+    case BC250_RETRY_TRIAL:
+        snprintf(out, bytes, "the keep names trial %lu and trial %lu runs now%s. Read again and keep the trial of "
+                 "that reading", askedSerial, nowSerial, extra != NULL ? extra : "");
+        break;
+    default:
+        // Neither gate explains this answer, so the note states the numbers and names no cause. It names the trial
+        // of the read only when the request named one: every operation but a keep names none, and there is then no
+        // trial "of the read" to print.
+        if (askedSerial != 0)
+            snprintf(out, bytes, "the start (generation %llu) and the trial (serial %lu) that the read showed are "
+                     "the ones that run now, so neither gate of STATUS_RETRY explains this answer. Read again and "
+                     "act on the new reading", nowGeneration, askedSerial);
+        else
+            snprintf(out, bytes, "the start (generation %llu) that the read showed is the start that runs now, and "
+                     "this request names no trial, so neither gate of STATUS_RETRY explains this answer. Read again "
+                     "and act on the new reading", nowGeneration);
+        break;
+    }
 }
 
 // Any adapter by hardware id prefix (NULL or empty: the BC-250), so the same code has a positive control on a
@@ -3901,6 +3997,9 @@ static int CurveWrite(unsigned long op, const unsigned long *mv, unsigned long w
     memset(&c, 0, sizeof(c));
     if (mv != NULL) for (i = 0; i < BC250_DPM_CURVE_POINTS; i++) c.CandidateMv[i] = mv[i];
     c.TrialMs = windowMs;
+    // A keep names the trial of the read that this command printed, and of no other: a second writer between the
+    // two requests gets STATUS_RETRY instead of a stored curve that nobody saw.
+    if (op == BC250_DPM_CURVE_OP_KEEP) c.Serial = before.Serial;
     if (CurveQuery(&c, op, before.Generation, 0)) return 1;
     if (c.Status != BC250_ESCAPE_STATUS_DONE) {
         printf("%s: refused, status %lu NTSTATUS 0x%08lX, error %s", name, c.Status, c.NtStatus,
@@ -3918,6 +4017,12 @@ static int CurveWrite(unsigned long op, const unsigned long *mv, unsigned long w
         if (c.NtStatus == 0xC0000184ul)
             printf("# STATUS_INVALID_DEVICE_STATE: a curve needs a DPM start whose governor runs, and a keep or a "
                    "cancel needs a trial in flight (bc250kmd_cli dpm)\n");
+        if (c.NtStatus == 0xC000022Dul) {
+            char note[BC250_RETRY_NOTE_BYTES];
+            TelemetryRetryNote(note, sizeof(note), before.Generation, c.Generation,
+                               op == BC250_DPM_CURVE_OP_KEEP ? before.Serial : 0, c.Serial, NULL);
+            printf("# STATUS_RETRY: %s\n", note);
+        }
         CurvePrint(&before);
         return 1;
     }
@@ -4156,6 +4261,8 @@ static int CpuWrite(unsigned long op, const BC250_ESCAPE_CPU *in, const char *na
     if (status < 0) { PrintStatus("board CPU capability", status); return 1; }
     if (CpuRead(&before, 0)) return 1;
     c = *in;
+    // A keep names the trial of the read that this command printed, and of no other (see CurveWrite).
+    if (op == BC250_CPU_OP_KEEP) c.Serial = before.Serial;
     if (CpuQuery(&c, op, before.Generation, 0)) return 1;
     if (c.Status != BC250_ESCAPE_STATUS_DONE) {
         printf("%s: refused, status %lu NTSTATUS 0x%08lX, error %s\n", name, c.Status, c.NtStatus,
@@ -4172,6 +4279,13 @@ static int CpuWrite(unsigned long op, const BC250_ESCAPE_CPU *in, const char *na
         else if (c.NtStatus == 0xC0000184ul)
             printf("# STATUS_INVALID_DEVICE_STATE: the effective CpuTune setting must be 1, and a keep or "
                    "a cancel needs a trial in flight\n");
+        if (c.NtStatus == 0xC000022Dul) {
+            char note[BC250_RETRY_NOTE_BYTES];
+            TelemetryRetryNote(note, sizeof(note), before.Generation, c.Generation,
+                               op == BC250_CPU_OP_KEEP ? before.Serial : 0, c.Serial,
+                               " (a second writer, or a step of the guided search)");
+            printf("# STATUS_RETRY: %s\n", note);
+        }
         if (c.NtStatus == 0xC00000A3ul)
             printf("# STATUS_DEVICE_NOT_READY: the read stage has not answered yet. Run `bc250kmd_cli cpu readback` "
                    "first; it is what admits every setter of this start\n");

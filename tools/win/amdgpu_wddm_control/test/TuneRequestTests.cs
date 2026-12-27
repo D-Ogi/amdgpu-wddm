@@ -14,11 +14,13 @@ using AmdgpuWddmControl;
 static partial class UnitTests
 {
     const ulong AskedGeneration = 77;
+    static readonly TrialId Ninth = new TrialId(41, 9);
 
     static void TuneRequestTests(string root, string header)
     {
         Strings.Language = "en";
         RequestLayouts(root, header);
+        ReleasedLayouts();
         RequestsThatCannotBe();
         RequestsKeepTheirArrays();
         CurveFields();
@@ -82,6 +84,31 @@ static partial class UnitTests
         Equal(bytes, Marshal.SizeOf(type), type.Name + " has the size of " + name);
     }
 
+    // The released layout of the request structures, as numbers of this test and not of any source that the
+    // application and the DLL share. Source: the structures in the header of the last release, where the last change
+    // of BC250_CPU_REQUEST was the Loaded group of 0.7.211. RequestLayouts above compares the application with the
+    // text of the DLL, so a field that moves in both at the same time passes it. These bytes are what an installed
+    // application of an earlier release writes and what a newer DLL reads, so no released field may move. A new
+    // field takes padding, or the structure grows and the export takes a new name.
+    static void ReleasedLayouts()
+    {
+        Released(typeof(Kmd.CpuRequest), 56, "Size@0 Op@4 Given@8 MaxMHz@12 UvSteps@16 TempC@20 TrialMs@24 "
+            + "CoreMask@28 WheaEvents@32 ChecksumErrors@36 Loaded@40 ExpectedGeneration@48");
+    }
+
+    static void Released(Type type, int bytes, string layout)
+    {
+        foreach (var field in layout.Split(' '))
+        {
+            var parts = field.Split('@');
+            Check(type.GetField(parts[0]) != null, type.Name + " keeps the released field " + parts[0]);
+            if (type.GetField(parts[0]) == null) continue;
+            Equal(int.Parse(parts[1]), (int)Marshal.OffsetOf(type, parts[0]),
+                "the released offset of " + type.Name + "." + parts[0]);
+        }
+        Equal(bytes, Marshal.SizeOf(type), "the released size of " + type.Name);
+    }
+
     static void Operations(string header, string prefix, Dictionary<string, uint> mine)
     {
         var theirs = Regex.Matches(header, @"#define " + prefix + @"(?<name>\w+) (?<value>\d+)u\b").Cast<Match>()
@@ -143,31 +170,40 @@ static partial class UnitTests
         Check(test.Details.EndsWith("curve 40:30,80:100", StringComparison.Ordinal), "the way back of a test is the curve that it was made with");
     }
 
-    static string Sent(Kmd.CurveRequest r) { return r.Op + " mv " + (r.Mv == null ? "-" : TunerPlan.CurveText(r.Mv)) + " window " + r.WindowMs + " gen " + r.ExpectedGeneration; }
+    static string Sent(Kmd.CurveRequest r) { return r.Op + " mv " + (r.Mv == null ? "-" : TunerPlan.CurveText(r.Mv)) + " window " + r.WindowMs + " trial " + r.Serial + " gen " + r.ExpectedGeneration; }
 
     static void CurveFields()
     {
         var mv = Tuner.Table();
-        Equal("1 mv " + TunerPlan.CurveText(mv) + " window 45000 gen 77", Sent(new CurveTrial(mv, 45000).Request(AskedGeneration)), "the curve trial");
-        Equal("2 mv - window 0 gen 77", Sent(new CurveKeep().Request(AskedGeneration)), "the curve keep");
-        Equal("3 mv - window 0 gen 77", Sent(new CurveStop().Request(AskedGeneration)), "the curve stop");
-        Equal("4 mv - window 0 gen 77", Sent(new CurveReset().Request(AskedGeneration)), "the curve reset");
+        Equal("1 mv " + TunerPlan.CurveText(mv) + " window 45000 trial 0 gen 77", Sent(new CurveTrial(mv, 45000).Request(AskedGeneration)), "the curve trial");
+        Equal("2 mv - window 0 trial 0 gen 77", Sent(new CurveKeep().Request(AskedGeneration)), "the curve keep");
+        Equal("3 mv - window 0 trial 0 gen 77", Sent(new CurveStop().Request(AskedGeneration)), "the curve stop");
+        Equal("4 mv - window 0 trial 0 gen 77", Sent(new CurveReset().Request(AskedGeneration)), "the curve reset");
+        // A keep names the trial that it keeps, and the name reaches the request. No other operation carries one.
+        // The start and the serial of a named trial leave together. The start of the reading at the time of sending does not
+        // replace the start of the trial: that pair would belong to no reading.
+        Equal("2 mv - window 0 trial 9 gen 41", Sent(new CurveKeep(Ninth).Request(AskedGeneration)), "the curve keep of trial 9 of start 41");
+        Equal(", trial 9", new CurveKeep(Ninth).Details, "and the plan text names it");
+        Equal("", new CurveKeep().Details, "a keep that names no trial says nothing about one");
     }
 
     static string Sent(Kmd.CpuRequest r)
     {
-        return r.Op + " given " + r.Given + ": " + r.MaxMHz + "/" + r.UvSteps + "/" + r.TempC + " window " + r.TrialMs + " mask " + r.CoreMask +
+        return r.Op + " given " + r.Given + ": " + r.MaxMHz + "/" + r.UvSteps + "/" + r.TempC + " window " + r.TrialMs + " trial " + r.Serial + " mask " + r.CoreMask +
             " load " + r.WheaEvents + "/" + r.ChecksumErrors + "/" + r.Loaded + " gen " + r.ExpectedGeneration;
     }
 
     static void CpuFields()
     {
         const string end = " load 0/0/0 gen 77";
-        Equal("1 given 0: 0/0/0 window 0 mask 0" + end, Sent(new CpuReadback().Request(AskedGeneration)), "the processor reading");
-        Equal("3 given 0: 0/0/0 window 0 mask 0" + end, Sent(new CpuKeep().Request(AskedGeneration)), "the processor keep");
-        Equal("4 given 0: 0/0/0 window 0 mask 0" + end, Sent(new CpuStop().Request(AskedGeneration)), "the processor stop");
-        Equal("5 given 0: 0/0/0 window 0 mask 0" + end, Sent(new CpuReset().Request(AskedGeneration)), "the processor reset");
-        Equal("6 given 0: 0/0/0 window 0 mask 255" + end, Sent(new CoreMaskChoice(255).Request(AskedGeneration)), "the core count");
+        Equal("1 given 0: 0/0/0 window 0 trial 0 mask 0" + end, Sent(new CpuReadback().Request(AskedGeneration)), "the processor reading");
+        Equal("3 given 0: 0/0/0 window 0 trial 0 mask 0" + end, Sent(new CpuKeep().Request(AskedGeneration)), "the processor keep");
+        Equal("4 given 0: 0/0/0 window 0 trial 0 mask 0" + end, Sent(new CpuStop().Request(AskedGeneration)), "the processor stop");
+        Equal("5 given 0: 0/0/0 window 0 trial 0 mask 0" + end, Sent(new CpuReset().Request(AskedGeneration)), "the processor reset");
+        Equal("6 given 0: 0/0/0 window 0 trial 0 mask 255" + end, Sent(new CoreMaskChoice(255).Request(AskedGeneration)), "the core count");
+        Equal("3 given 0: 0/0/0 window 0 trial 9 mask 0" + end.Replace("gen 77", "gen 41"), Sent(new CpuKeep(Ninth).Request(AskedGeneration)),
+            "the processor keep of trial 9 of start 41");
+        Equal(", trial 9", new CpuKeep(Ninth).Details, "and the plan text names it");
         // Every set of values that a trial can carry. A value that is not given is not marked, and a given 0 is marked.
         var trials = new Dictionary<string, CpuTrial>
         {
@@ -176,7 +212,7 @@ static partial class UnitTests
             { "5: 3400/0/90", new CpuTrial(3400, null, 90, 45000) }, { "6: 0/8/90", new CpuTrial(null, 8, 90, 45000) },
             { "7: 3400/8/90", new CpuTrial(3400, 8, 90, 45000) }, { "2: 0/0/0", new CpuTrial(null, 0, null, 45000) },
         };
-        foreach (var t in trials) Equal("2 given " + t.Key + " window 45000 mask 0" + end, Sent(t.Value.Request(AskedGeneration)), "the processor trial " + t.Key);
+        foreach (var t in trials) Equal("2 given " + t.Key + " window 45000 trial 0 mask 0" + end, Sent(t.Value.Request(AskedGeneration)), "the processor trial " + t.Key);
     }
 
     static string Sent(Kmd.FanRequest r)

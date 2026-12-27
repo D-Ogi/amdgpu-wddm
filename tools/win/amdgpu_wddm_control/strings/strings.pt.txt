@@ -825,6 +825,7 @@ graphics.cpu.revert-owed|mt|7214cad3|O driver não conseguiu restaurar as config
 graphics.tuning.not-applied|mt|24166ef8|O driver ainda não usou esta configuração. Aguarde um momento e depois mantenha-a.
 tuner.curve.error.untried|mt|6ae732ce|O driver ainda não usou esta configuração. Aguarde um momento e tente de novo.
 tuner.refuse.curve-not-applied|mt|28020c45|O driver ainda não usou a configuração em teste. Aguarde um momento e tente de novo.
+tuner.refuse.other-trial|mt|f7c74a34|Agora está em andamento um teste diferente do que está na tela. Leia os valores de novo e depois mantenha esse teste.
 tuner.curve.preview.standard|mt|0c38511f|a tensão padrão volta em todas as velocidades
 tuner.note.curve-risk|mt|28bb65b2|Menos tensão deixa o chip gráfico mais frio e silencioso na mesma velocidade. Tensão de menos aparece como um jogo ou a tela travando, não como uma mensagem, e a configuração volta sozinha quando o teste termina.
 tuner.note.cpu-risk|mt|4827c2b4|Uma velocidade alta demais ou uma tensão baixa demais aparece como o computador travando. O aplicativo só reduz a tensão e a lê de volta depois de cada alteração.

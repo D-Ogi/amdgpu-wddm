@@ -867,6 +867,7 @@ namespace AmdgpuWddmControl
             {
                 string a = args[i];
                 uint n;
+                TrialId trial;
                 if (a == "--dry-run") o.DryRun = true;
                 else if (a == "--accept-bd060") o.AcceptBd060 = true;
                 else if (i + 1 >= args.Length) return null;
@@ -894,6 +895,11 @@ namespace AmdgpuWddmControl
                 else if (a == "--cpu-uv" && uint.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out n)) { o.More.CpuUv = n; i++; }
                 else if (a == "--cpu-temp" && uint.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out n)) { o.More.CpuTemp = n; i++; }
                 else if (a == "--cores" && uint.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out n)) { o.More.Cores = n; i++; }
+                // --trial is the trial that the caller shows a person, as "<generation>:<serial>": the start of the
+                // driver and the serial inside it. A serial alone would not name one trial, because every start
+                // begins the curve serials again at 1 (TrialId). Any other text is no trial at all and refuses the
+                // whole command line, as every other number of this parser does.
+                else if (a == "--trial" && TrialId.TryParse(args[i + 1], out trial)) { o.More.Trial = trial; i++; }
                 else if (a == "--fan-profile" && FanPlan.ValidProfileName(args[i + 1])) o.More.FanProfile = args[++i];
                 else if (a == "--fan-curve") o.More.FanCurve = args[++i];
                 else if (a == "--fan-test-pct" && uint.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out n)) { o.More.FanTestPct = n; i++; }
@@ -922,6 +928,8 @@ namespace AmdgpuWddmControl
             if (o.More.CpuClock != null && o.Action != "cpu-trial" && !speed || speed && o.More.CpuClock == null) return null;
             if ((o.More.CpuUv != null || o.More.CpuTemp != null) && o.Action != "cpu-trial") return null;
             if ((o.More.Cores != null) != (o.Action == "core-mask")) return null;
+            // The trial that a keep names belongs to the two keeps, and to nothing else.
+            if (o.More.Trial != null && o.Action != "tune-keep" && o.Action != "cpu-keep") return null;
             // The fan card: a profile for fan-curve only, and a curve only with the custom profile.
             if ((o.More.FanProfile != null) != (o.Action == "fan-curve")) return null;
             if ((o.More.FanCurve != null) != (o.More.FanProfile == "custom")) return null;
@@ -950,6 +958,7 @@ namespace AmdgpuWddmControl
                 Console.Error.WriteLine("       --action game-profile --image <name.exe> [--value <switches or \"\">] [--gfx <settings>] ...   --action game-undo|game-redo --image <name.exe> ...");
                 Console.Error.WriteLine("       --action graphics-defaults --gfx <settings> ...   (settings: Name=value,... or Name=unset, for example FrameRateLimit=60,VSync=unset)");
                 Console.Error.WriteLine("       --action tune-trial --curve <11 values in mV> [--window ms] ...   --action tune-keep|tune-stop|tune-reset ...");
+                Console.Error.WriteLine("       --action tune-keep|cpu-keep [--trial <start>:<serial of the reading shown>]   (without it the keep takes the trial of its own reading)");
                 Console.Error.WriteLine("       --action cpu-trial [--cpu-clock MHz] [--cpu-uv steps] [--cpu-temp C] [--window ms] ...   --action core-mask --cores 6|8 ...");
                 Console.Error.WriteLine("       --action cpu-clock --cpu-clock MHz [--oc-tier 1|2] [--window ms] ...   (one speed with its own undervolt)");
                 Console.Error.WriteLine("       --action fan-auto ...   --action fan-curve --fan-profile standard|quiet|performance|custom [--fan-curve C:pct,...] ...");
@@ -1433,6 +1442,9 @@ namespace AmdgpuWddmControl
             Log("curve before: " + CurveLine(before.Value));
             var r = t.Request(before.Value.Generation);
             if (r.Mv != null) Log("curve trial: " + TunerPlan.CurveText(r.Mv) + ", window " + r.WindowMs + " ms, generation " + r.ExpectedGeneration);
+            // A keep names the trial that it keeps: the window's own reading, or this reading when a person asked for
+            // the keep on the command line and named none. The driver refuses a keep of any other trial.
+            if (t is CurveKeep) Log("curve keep: trial " + r.Serial);
             var sent = Kmd.CurveRequestOp(r);
             if (sent.Value == null) { Log("result: failed: the driver did not take the voltage change: " + sent.Error); return Failed; }
             Log("curve after: " + CurveLine(sent.Value));
@@ -1451,6 +1463,7 @@ namespace AmdgpuWddmControl
             var r = t.Request(before.Value.Generation);
             if (r.Given != 0) Log("processor trial: given " + r.Given + ", " + r.MaxMHz + " MHz, " + r.UvSteps + " steps, " + r.TempC +
                 " C, window " + r.TrialMs + " ms, generation " + r.ExpectedGeneration);
+            if (t is CpuKeep) Log("processor keep: trial " + r.Serial);
             var sent = Kmd.CpuRequestOp(r);
             if (sent.Value == null) { Log("result: failed: the driver did not take the processor request: " + sent.Error); return Failed; }
             Log("processor after: " + CpuLine(sent.Value));

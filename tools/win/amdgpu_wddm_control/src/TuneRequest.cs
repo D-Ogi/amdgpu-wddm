@@ -10,9 +10,66 @@
 // stay in the plans (TunerPlan.cs, FanPlan.cs), because a plan can give the person a reason.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace AmdgpuWddmControl
 {
+    // Which trial a keep names: the start it belongs to, and its serial inside that start. Both halves together are
+    // the name, because a serial alone is not unique over time: every start of the driver begins the curve serials
+    // again at 1 (DpmInstallCurve calls bc250_dpm_curve_init, which zeroes the curve state), so the first trial of
+    // one start and the first trial of the next carry the same number. A window that showed a person the first trial
+    // of one start and compared the serial alone with a reading of the next start would keep a trial that nobody
+    // saw. The processor serial grows across the starts of one device object, so the pair is a tighter rule there
+    // and never a wrong one. Serial 0 is "no trial" and generation 0 is "no start", so a value that holds either is
+    // not the name of a trial.
+    public struct TrialId : IEquatable<TrialId>
+    {
+        readonly ulong _generation;
+        readonly uint _serial;
+
+        public TrialId(ulong generation, uint serial) { _generation = generation; _serial = serial; }
+
+        public ulong Generation { get { return _generation; } }
+        public uint Serial { get { return _serial; } }
+        public bool Names { get { return _generation != 0 && _serial != 0; } }
+
+        // The start that a request for this trial must name. A value that names no trial takes the start of the reading.
+        public ulong StartOr(ulong generation) { return Names ? _generation : generation; }
+
+        public static TrialId Of(CurveState c) { return c == null ? default(TrialId) : new TrialId(c.Generation, c.Serial); }
+        public static TrialId Of(CpuState u) { return u == null ? default(TrialId) : new TrialId(u.Generation, u.Serial); }
+
+        public bool Equals(TrialId other) { return _generation == other._generation && _serial == other._serial; }
+        public override bool Equals(object other) { return other is TrialId && Equals((TrialId)other); }
+        public override int GetHashCode() { return _generation.GetHashCode() ^ (int)_serial; }
+        public static bool operator ==(TrialId a, TrialId b) { return a.Equals(b); }
+        public static bool operator !=(TrialId a, TrialId b) { return !a.Equals(b); }
+
+        // The one text form, which the window puts on the command line of its elevated helper and the helper reads
+        // back: "<generation>:<serial>", decimal, no sign and no spaces. TryParse takes that form and nothing else,
+        // so a half of it, an older form of one number, or any other text is not a trial and never reads as one.
+        public override string ToString()
+        {
+            return _generation.ToString(CultureInfo.InvariantCulture) + ":" + _serial.ToString(CultureInfo.InvariantCulture);
+        }
+
+        public static bool TryParse(string text, out TrialId id)
+        {
+            id = default(TrialId);
+            if (text == null) return false;
+            int at = text.IndexOf(':');
+            if (at <= 0 || at != text.LastIndexOf(':')) return false;
+            ulong generation;
+            uint serial;
+            if (!ulong.TryParse(text.Substring(0, at), NumberStyles.None, CultureInfo.InvariantCulture, out generation)) return false;
+            if (!uint.TryParse(text.Substring(at + 1), NumberStyles.None, CultureInfo.InvariantCulture, out serial)) return false;
+            var parsed = new TrialId(generation, serial);
+            if (!parsed.Names) return false;
+            id = parsed;
+            return true;
+        }
+    }
+
     public abstract class TuneRequest
     {
         private protected TuneRequest(string kind, string part) { Kind = kind; Part = part; }
@@ -68,9 +125,23 @@ namespace AmdgpuWddmControl
         }
     }
 
+    // A keep names the trial that it keeps: the start and the serial of the reading whose curve a person saw. Both
+    // go out as one pair, and the driver compares each under its lock: it refuses the keep when it started again or
+    // another trial runs by then (STATUS_RETRY). So a second writer cannot make this application store a curve that
+    // nobody agreed to. A caller that has no trial to name sends serial 0 and the start of its newest reading.
     public sealed class CurveKeep : CurveCommand
     {
-        public CurveKeep() : base("curve-keep", Kmd.CurveOpKeep) { }
+        public CurveKeep(TrialId trial = default(TrialId)) : base("curve-keep", Kmd.CurveOpKeep) { Trial = trial; }
+
+        public TrialId Trial { get; }
+        public override string Details { get { return Trial.Serial != 0 ? ", trial " + Trial.Serial : ""; } }
+
+        public override Kmd.CurveRequest Request(ulong generation)
+        {
+            var r = base.Request(Trial.StartOr(generation));
+            r.Serial = Trial.Serial;
+            return r;
+        }
 
         // driver/kmd/dpm.c clears FlagStored when the kept curve equals the default table line (FlagDefault), so a keep
         // accepts FlagDefault as well as FlagStored, provided that Keeps advanced.
@@ -155,9 +226,22 @@ namespace AmdgpuWddmControl
         public override string Wrong(CpuState after) { return after.Has(CpuState.FlagOnTrial) ? null : "no trial is running after the request"; }
     }
 
+    // The same rule as CurveKeep: the trial that a person saw is the trial that the keep stores. A step of the guided
+    // search also moves the serial, so a keep of the step before it is refused.
     public sealed class CpuKeep : CpuCommand
     {
-        public CpuKeep() : base("cpu-keep", Kmd.CpuOpKeep) { }
+        public CpuKeep(TrialId trial = default(TrialId)) : base("cpu-keep", Kmd.CpuOpKeep) { Trial = trial; }
+
+        public TrialId Trial { get; }
+        public override string Details { get { return Trial.Serial != 0 ? ", trial " + Trial.Serial : ""; } }
+
+        public override Kmd.CpuRequest Request(ulong generation)
+        {
+            var r = base.Request(Trial.StartOr(generation));
+            r.Serial = Trial.Serial;
+            return r;
+        }
+
         public override string Wrong(CpuState after)
         {
             return !after.Has(CpuState.FlagOnTrial) && after.Has(CpuState.FlagStored) ? null : "the processor settings were not stored";

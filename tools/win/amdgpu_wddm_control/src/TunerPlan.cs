@@ -64,6 +64,32 @@ namespace AmdgpuWddmControl
             return english;
         }
 
+        // The one comparison of both keeps: the keep stores the trial that a person saw, or it does not happen. The
+        // window sends the trial of the reading it drew (TrialId: the start and the serial inside it); this plan is
+        // made from a newer reading of the helper's own, so a trial that differs means one of two things, and the
+        // log says which. A caller that names no trial at all keeps the behaviour it had and names the trial of this
+        // reading. The plain text is the same sentence for a person in every refusing case: another test runs than
+        // the one on the screen, read the values again. The request carries both numbers of that one trial, and the
+        // driver compares them once more under its lock, which is the only comparison that cannot be raced.
+        static string KeepsTheTrialShown(ActionPlan p, Recovery.PlanArgs more, TrialId now, string readAgain, out TrialId trial)
+        {
+            trial = now;
+            if (more == null || more.Trial == null) return null;
+            TrialId shown = more.Trial.Value;
+            if (!shown.Names)
+                return No(p, "This keep names no trial (" + shown + "), so there is nothing to compare with the trial "
+                    + "that runs. " + readAgain, "tuner.refuse.other-trial");
+            if (shown.Generation != now.Generation)
+                return No(p, "The driver started again after that reading: start " + now.Generation + " runs and the "
+                    + "trial shown belongs to start " + shown.Generation + ", whose trials are over. A serial alone "
+                    + "would have matched, because every start begins them again at 1. " + readAgain,
+                    "tuner.refuse.other-trial");
+            if (shown.Serial != now.Serial)
+                return No(p, "Another trial is running than the one shown: trial " + now.Serial + " and not "
+                    + shown.Serial + ". " + readAgain, "tuner.refuse.other-trial");
+            return null;
+        }
+
         static uint Seconds(uint ms) { return (ms + 999) / 1000; }
 
         // Fills the plan for one of these actions. The return value is the refusal, or null when the plan stands.
@@ -153,7 +179,11 @@ namespace AmdgpuWddmControl
                     // it at every later start. The driver refuses the same case with CurveError.Untried.
                     if (!c.Has(CurveState.FlagApplied))
                         return No(p, "The governor has not applied the candidate yet.", "tuner.refuse.curve-not-applied");
-                    p.Tune = new CurveKeep();
+                    // A keep keeps the trial that the person saw, and nothing else (KeepsTheTrialShown).
+                    TrialId keepTrial;
+                    string otherTrial = KeepsTheTrialShown(p, more, TrialId.Of(c), "Read the curve again.", out keepTrial);
+                    if (otherTrial != null) return otherTrial;
+                    p.Tune = new CurveKeep(keepTrial);
                     p.Change = "the curve on trial is stored and used at every start";
                     p.Preview.Add(Summary(c.Candidate, c.Default));
                     p.Preview.Add(Strings.T("tuner.curve.preview.keep"));
@@ -303,7 +333,13 @@ namespace AmdgpuWddmControl
                     break;
                 case "cpu-keep":
                     if (!u.Has(CpuState.FlagOnTrial)) return No(p, "No processor trial is running.", "tuner.refuse.no-trial");
-                    p.Tune = new CpuKeep();
+                    // The same rule as the curve keep above, by the same function: the trial that was shown is the
+                    // trial that is stored. A step of the guided search moves the serial as well, so a keep of the
+                    // step before it is refused.
+                    TrialId keepTrial;
+                    string otherTrial = KeepsTheTrialShown(p, more, TrialId.Of(u), "Read the processor again.", out keepTrial);
+                    if (otherTrial != null) return otherTrial;
+                    p.Tune = new CpuKeep(keepTrial);
                     p.Change = "the processor settings on trial are stored and applied at every start";
                     p.Preview.Add(Strings.T("tuner.cpu.preview.keep"));
                     p.Notes.Add("The next start marks the settings pending, and the start after it confirms. "
@@ -453,6 +489,9 @@ namespace AmdgpuWddmControl
             if (more.CpuUv != null) { v.Add("--cpu-uv"); v.Add(more.CpuUv.Value.ToString(CultureInfo.InvariantCulture)); }
             if (more.CpuTemp != null) { v.Add("--cpu-temp"); v.Add(more.CpuTemp.Value.ToString(CultureInfo.InvariantCulture)); }
             if (more.Cores != null) { v.Add("--cores"); v.Add(more.Cores.Value.ToString(CultureInfo.InvariantCulture)); }
+            // The trial that the window drew, for a keep: the start and the serial inside it, written by TrialId and
+            // read back by TrialId.TryParse. The helper refuses when its own reading names another one.
+            if (more.Trial != null) { v.Add("--trial"); v.Add(more.Trial.Value.ToString()); }
             return v;
         }
     }

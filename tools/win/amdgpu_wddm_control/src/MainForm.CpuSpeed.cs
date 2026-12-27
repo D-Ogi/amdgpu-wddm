@@ -61,7 +61,8 @@ namespace AmdgpuWddmControl
             var row = Ui.WrapRow(card.Inner);
             if (v.OnTrial)
             {
-                var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, SpeedDone, "cpu-speed"), true);
+                var uNow = CpuNow;
+                var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", Trial(uNow), null, null, false, SpeedDone, "cpu-speed"), true);
                 keep.Enabled = v.KeepEnabled && !ReadOnlyProbe;
                 row.Controls.Add(keep);
                 var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false,

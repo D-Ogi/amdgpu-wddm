@@ -826,6 +826,7 @@ graphics.cpu.revert-owed|src|-|The driver could not put the old processor settin
 graphics.tuning.not-applied|src|-|The driver has not used this setting yet. Wait a moment, then keep it.
 tuner.curve.error.untried|src|-|The driver has not used this setting yet. Wait a moment and try again.
 tuner.refuse.curve-not-applied|src|-|The driver has not used the setting under test yet. Wait a moment and try again.
+tuner.refuse.other-trial|src|-|Another test is running now, not the one on the screen. Read the values again, then keep that test.
 tuner.curve.preview.standard|src|-|the standard voltage comes back at every speed
 tuner.note.curve-risk|src|-|Less voltage makes the graphics chip cooler and quieter at the same speed. Too little shows up as a game or the screen freezing, not as a message, and the setting goes back by itself when the test ends.
 tuner.note.cpu-risk|src|-|A speed that is too high or a voltage that is too low shows up as the computer freezing. The app only lowers the voltage and reads it back after every change.

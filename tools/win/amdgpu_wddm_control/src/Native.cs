@@ -105,11 +105,13 @@ namespace AmdgpuWddmControl
         [DllImport(Dll, ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
         static extern int Bc250CuMode(uint op, ulong expectedGeneration, [Out] byte[] data, uint bytes);
         // Added to bc250control.dll with KMD 0.7.213.1. A deployed DLL without it throws
-        // EntryPointNotFoundException, which Call() turns into "bc250control.dll is too old for this application".
+        // EntryPointNotFoundException, which Call() turns into the text that names the pair.
         [DllImport(Dll, ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
         static extern int Bc250Hwmon([Out] byte[] data, uint bytes);
         [DllImport(Dll, ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
-        static extern int Bc250DpmCurve(uint op, ulong expectedGeneration, uint[] mv, uint points, uint windowMs, [Out] byte[] data, uint bytes);
+        // The Ex name came with the serial of the trial that a KEEP names (KMD 0.7.216): the argument list grew, so a
+        // new name is what makes a mismatched pair of application and DLL say so instead of binding by position.
+        static extern int Bc250DpmCurveEx(uint op, ulong expectedGeneration, uint[] mv, uint points, uint windowMs, uint serial, [Out] byte[] data, uint bytes);
         [DllImport(Dll, ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
         static extern int Bc250Cpu(ref CpuRequest request, [Out] byte[] data, uint bytes);
 
@@ -140,7 +142,9 @@ namespace AmdgpuWddmControl
                 result.Value = parse(buffer);
             }
             catch (DllNotFoundException) { result.Status = unchecked((int)0xC0000135); result.Error = "bc250control.dll is missing next to the application"; }
-            catch (EntryPointNotFoundException) { result.Status = unchecked((int)0xC0000139); result.Error = "bc250control.dll is too old for this application"; }
+            // Either side can be the older one: a DLL without an export this application calls, and from 0.7.216 a
+            // DLL whose export this application knows under its earlier name. The text names the pair, not an age.
+            catch (EntryPointNotFoundException) { result.Status = unchecked((int)0xC0000139); result.Error = "bc250control.dll and this application are not from the same release"; }
             catch (FormatException e) { result.Status = unchecked((int)0xC000000D); result.Error = "Unexpected driver reply: " + e.Message; }
             return result;
         }
@@ -204,7 +208,7 @@ namespace AmdgpuWddmControl
         // a read of the same start, so the window reads, then acts on what it read.
         public static KmdResult<CurveState> Curve()
         {
-            return Call(KmdReply.CurveBytes, b => Bc250DpmCurve(CurveOpRead, 0, null, 0, 0, b, (uint)b.Length), KmdReply.ParseCurve);
+            return Call(KmdReply.CurveBytes, b => Bc250DpmCurveEx(CurveOpRead, 0, null, 0, 0, 0, b, (uint)b.Length), KmdReply.ParseCurve);
         }
 
         // The driver reverts a trial when its window passes without a Keep, so a window that closes, a crash and a
@@ -212,7 +216,7 @@ namespace AmdgpuWddmControl
         public static KmdResult<CurveState> CurveRequestOp(CurveRequest r)
         {
             uint points = r.Mv == null ? 0 : (uint)r.Mv.Length;
-            return Call(KmdReply.CurveBytes, b => Bc250DpmCurve(r.Op, r.ExpectedGeneration, r.Mv, points, r.WindowMs, b, (uint)b.Length), KmdReply.ParseCurve);
+            return Call(KmdReply.CurveBytes, b => Bc250DpmCurveEx(r.Op, r.ExpectedGeneration, r.Mv, points, r.WindowMs, r.Serial, b, (uint)b.Length), KmdReply.ParseCurve);
         }
 
         // The processor surface. READ is a software snapshot, and so is KEEP from 0.7.213 (it writes the registry

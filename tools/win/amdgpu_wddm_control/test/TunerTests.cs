@@ -348,6 +348,61 @@ static partial class UnitTests
         Equal("curve-stop", TunePlan("tune-stop", t).Tune.Kind, "stop ends the trial");
         Equal("curve-reset", TunePlan("tune-reset", t).Tune.Kind, "reset removes the stored curve");
 
+        // A keep names the trial that it keeps, and a trial is named by two numbers: the start it belongs to and its
+        // serial inside that start. The window gives the trial of the reading that it drew; this plan is made from a
+        // newer reading, so a trial that differs means that a second writer put another candidate on trial.
+        onTrial.Serial = 7;
+        var named = Tuned(onTrial);
+        var shownTrial = TrialId.Of(onTrial);
+        Equal(7u, ((CurveCommand)TunePlan("tune-keep", named).Tune).Request(5).Serial, "a keep names the trial of its own reading");
+        Equal(7u, ((CurveCommand)TunePlan("tune-keep", named, new Recovery.PlanArgs { Trial = shownTrial }).Tune).Request(5).Serial,
+            "and the trial that the window drew");
+        Refused(TunePlan("tune-keep", named, new Recovery.PlanArgs { Trial = new TrialId(onTrial.Generation, 6) }),
+            "Another trial is running", "a keep of a trial that another writer replaced");
+        Check(TunerPlan.Arguments(new Recovery.PlanArgs { Trial = shownTrial }).SequenceEqual(new[] { "--trial", "5:7" }),
+            "the helper gets that trial on its command line");
+
+        // The sequence that a serial alone cannot refuse: a person sees the first trial of one start and presses
+        // Keep, the device starts again while the prompt of the elevated helper waits, and another writer puts its
+        // own candidate on trial. That trial is the first of the new start, so it carries serial 1 as well, because
+        // every start begins the curve serials again (bc250_dpm_curve_init zeroes the curve state). The keep must
+        // not happen, and no request may go out.
+        var shownStart = CurveFixture(CurveState.FlagValid | CurveState.FlagGoverning | CurveState.FlagOnTrial | CurveState.FlagApplied);
+        shownStart.Candidate = mild; shownStart.Active = mild; shownStart.TrialRemainingMs = 30000;
+        shownStart.Serial = 1; shownStart.Generation = 41;
+        var otherStart = CurveFixture(CurveState.FlagValid | CurveState.FlagGoverning | CurveState.FlagOnTrial | CurveState.FlagApplied);
+        var deeper = Tuner.Preset("deep", Tuner.Table(), Tuner.Floors());
+        otherStart.Candidate = deeper; otherStart.Active = deeper; otherStart.TrialRemainingMs = 30000;
+        otherStart.Serial = 1; otherStart.Generation = 42;
+        Check(!mild.SequenceEqual(deeper), "the trial shown and the trial that runs are different curves");
+        var acrossStarts = TunePlan("tune-keep", Tuned(otherStart), new Recovery.PlanArgs { Trial = TrialId.Of(shownStart) });
+        Refused(acrossStarts, "started again after that reading", "a keep of a trial of the start before this one");
+        Check(acrossStarts.Tune == null, "a keep across two starts sends no request");
+        // The same restart one step later: the plan is made in the start of the trial, and the reading before the
+        // request already belongs to the next start. The request names the start of the plan, so the driver refuses it.
+        var plannedBefore = ((CurveCommand)TunePlan("tune-keep", Tuned(shownStart),
+            new Recovery.PlanArgs { Trial = TrialId.Of(shownStart) }).Tune).Request(otherStart.Generation);
+        Check(plannedBefore.ExpectedGeneration == 41 && plannedBefore.Serial == 1, "a restart after the plan does not move the keep to the next start");
+
+        // Half a name is no name: a value that carries no start, or no serial, is refused as well. A keep must never
+        // fall back to the trial that happens to run.
+        foreach (var half in new[] { new TrialId(0, 7), new TrialId(5, 0), default(TrialId) })
+        {
+            var halfPlan = TunePlan("tune-keep", named, new Recovery.PlanArgs { Trial = half });
+            Refused(halfPlan, "names no trial", "a keep that names " + half);
+            Check(halfPlan.Tune == null, "and it sends no request");
+        }
+
+        // The one text form of that name, written by the window and read by the helper: "<start>:<serial>", decimal.
+        TrialId parsed;
+        Check(TrialId.TryParse("42:1", out parsed) && parsed == new TrialId(42, 1), "the helper reads the pair back");
+        Check(TrialId.TryParse(shownTrial.ToString(), out parsed) && parsed == shownTrial, "a trial survives the round trip");
+        Check(new TrialId(42, 1) != new TrialId(41, 1) && new TrialId(42, 1) != new TrialId(42, 2),
+            "two trials are the same only when both numbers are");
+        foreach (var bad in new[] { "1", "42", "42:", ":1", "42:1:2", ":", "", " 42:1", "42: 1", "0:1", "42:0", "-1:1",
+                                    "0x2a:1", "42:1 ", "four:1", null })
+            Check(!TrialId.TryParse(bad, out parsed) && !parsed.Names, "no trial reads out of " + (bad ?? "nothing"));
+
         // The processor. Nothing reaches its mailbox queue before a readback of this start has answered.
         var unproven = Tuned(null, CpuFixture(CpuState.FlagValid | CpuState.FlagTuneOn));
         Refused(TunePlan("cpu-trial", unproven, new Recovery.PlanArgs { CpuUv = 4 }), "has not answered a readback", "a write before a readback");
@@ -375,6 +430,33 @@ static partial class UnitTests
         var ct = Tuned(null, cpuTrial);
         foreach (var a in new[] { "cpu-keep", "cpu-stop", "cpu-reset" })
             Check(!TunePlan(a, ct).Refused, a + " during a processor trial is planned");
+
+        // The same rule for the processor: a step of the guided search moves the serial as well, so a keep of the step
+        // before it names a trial that is over.
+        cpuTrial.Serial = 4;
+        var cpuNamed = Tuned(null, cpuTrial);
+        Equal(4u, ((CpuCommand)TunePlan("cpu-keep", cpuNamed).Tune).Request(5).Serial, "a processor keep names the trial of its own reading");
+        Equal(4u, ((CpuCommand)TunePlan("cpu-keep", cpuNamed, new Recovery.PlanArgs { Trial = TrialId.Of(cpuTrial) }).Tune).Request(5).Serial,
+            "and the trial that the window drew");
+        Refused(TunePlan("cpu-keep", cpuNamed, new Recovery.PlanArgs { Trial = new TrialId(cpuTrial.Generation, 3) }),
+            "Another trial is running", "a processor keep of the step before this one");
+        // The processor serial grows across the starts of one device object, so this sequence cannot store another
+        // start's settings. The rule is the same one all the same, by the same function, and it holds the window to
+        // the start it drew: a keep whose start is not the start that runs sends nothing.
+        var cpuBefore = CpuFixture(CpuState.FlagValid | CpuState.FlagTuneOn | CpuState.FlagQueue3Proven | CpuState.FlagOnTrial);
+        cpuBefore.AppliedUvSteps = 8; cpuBefore.TrialRemainingMs = 45000; cpuBefore.Serial = 4; cpuBefore.Generation = 41;
+        var cpuAcross = TunePlan("cpu-keep", cpuNamed, new Recovery.PlanArgs { Trial = TrialId.Of(cpuBefore) });
+        Refused(cpuAcross, "started again after that reading", "a processor keep of a trial of the start before this one");
+        Check(cpuAcross.Tune == null, "and it sends no request");
+        var cpuPlannedBefore = ((CpuCommand)TunePlan("cpu-keep", Tuned(null, cpuBefore),
+            new Recovery.PlanArgs { Trial = TrialId.Of(cpuBefore) }).Tune).Request(42);
+        Check(cpuPlannedBefore.ExpectedGeneration == 41 && cpuPlannedBefore.Serial == 4, "nor does the processor keep move");
+        foreach (var half in new[] { new TrialId(0, 4), new TrialId(5, 0) })
+        {
+            var halfPlan = TunePlan("cpu-keep", cpuNamed, new Recovery.PlanArgs { Trial = half });
+            Refused(halfPlan, "names no trial", "a processor keep that names " + half);
+            Check(halfPlan.Tune == null, "and it sends no request");
+        }
 
         // The core count: a restart applies it, and the dialog says so.
         var cores = TunePlan("core-mask", s, new Recovery.PlanArgs { Cores = 8 });

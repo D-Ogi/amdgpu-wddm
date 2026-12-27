@@ -402,9 +402,18 @@ an older tool sends 0 and keeps the behaviour it had. A step of the search is a 
 step before it is refused. Without that rule the chip holds the step the search went on to, while the person agreed
 to the one before it.
 
-The application sends the serial of the reading the window drew, over `--trial` to its elevated helper. The helper
-plans from a reading of its own, so it refuses with a plain text when another trial runs by then, before any request
-goes out. `bc250kmd_cli` sends the serial of the read that it printed. No structure changed size and no field moved,
+A serial names one trial inside one start. The curve serials count from 1 again in each start, because each start
+builds the curve state new, so the first trial of one start and the first trial of the next carry the same number.
+The trial of the processor is different: its serial grows across the starts of one device object.
+
+The application therefore names a trial by two numbers, the start and the serial inside it. It sends the pair of
+the reading the window drew, over `--trial <start>:<serial>` to its elevated helper. The helper plans from a
+reading of its own, so it refuses with a plain text, before any request goes out, when the start is not the start
+that runs or when another trial runs in it. A half of that pair names no trial and is refused as well. The request
+carries both numbers of that one trial, not the start of a later reading. So a restart between the plan and the request
+stores nothing: the driver compares both numbers under its lock and refuses the older start. The
+`bc250kmd_cli` keep sends the serial of the read that it printed, and the driver's generation gate holds that read
+to one start. No structure changed size and no field moved,
 so ABI 1 stays. The request structure of the control library keeps every released field at its offset as well, and
 takes the new word from the padding it already had. A driver before this one clears the word. A refusal names both
 numbers, the trial of the read and the trial that runs, and says which of the two gates of `STATUS_RETRY` it was.

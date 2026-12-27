@@ -520,7 +520,7 @@ def client_flag_problems(display_source, cli_source):
         "Bc250StartHealth": (r"SendEscapeFlags\(BC250_DEFAULT_HWID,data,sizeof\(\*data\),1,", "BC250_ESCAPE_RUN_START_HEALTH", 1),
         "Bc250Hwmon": (r"TelemetryEscape\(data, sizeof\(\*data\)\)", "BC250_ESCAPE_RUN_HWMON", 1),
         "Bc250Fan": (r"TelemetryEscape\(data, sizeof\(\*data\)\)", "BC250_ESCAPE_RUN_FAN", 1),
-        "Bc250DpmCurve": (r"TelemetryEscape\(data, sizeof\(\*data\)\)", "BC250_ESCAPE_RUN_DPM_CURVE", 2),
+        "Bc250DpmCurveEx": (r"TelemetryEscape\(data, sizeof\(\*data\)\)", "BC250_ESCAPE_RUN_DPM_CURVE", 2),
         "CurveQuery": (r"SendEscapeFlags\(BC250_DEFAULT_HWID, c, sizeof\(\*c\), 1,", "BC250_ESCAPE_RUN_DPM_CURVE", 2),
         "Bc250Cpu": (r"TelemetryEscapeFlags\(data, sizeof\(\*data\),\s*op != BC250_CPU_OP_READ "
                      r"&& op != BC250_CPU_OP_KEEP\)", "BC250_ESCAPE_RUN_CPU", 2),
@@ -543,6 +543,87 @@ def client_flag_problems(display_source, cli_source):
             if not re.search(retry, body, re.S):
                 found.append(f"bc250kmd_cli.c: {name} has no {what} for a driver of 0.7.212 or older")
     return found
+
+
+# ---- the two numbers that a STATUS_RETRY note prints ------------------------------------------------------------
+#
+# The driver answers STATUS_RETRY at two gates of the same request, and the note that the tool prints must name the
+# gate with the numbers of that gate: the generation and the serial that the read showed, against the ones the reply
+# carries. TelemetryRetryNote builds the text and the host test of the exports holds it to its table of cases, but
+# the host test cannot reach the two commands that call it (they are outside the block it compiles), so this test
+# reads the call sites out of the source. A call that hands the reply's serial in place of the read's one prints the
+# trial that runs as the trial a person showed, which sends that person back to the wrong reading.
+RETRY_NOTE_CALLERS = (("CurveWrite", "BC250_DPM_CURVE_OP_KEEP"), ("CpuWrite", "BC250_CPU_OP_KEEP"))
+RETRY_NOTE_PRINT = 'printf("# STATUS_RETRY: %s\\n", note);'
+
+
+def retry_note_problems(cli_source):
+    """The STATUS_RETRY note: one builder, and both call sites hand it the numbers of the read. Returns a list of
+    sentences, empty when that holds."""
+    found = []
+    builder = function_body(cli_source, "TelemetryRetryReason")
+    if builder is None:
+        found.append("bc250kmd_cli.c: TelemetryRetryReason not found")
+    elif not re.search(r"if\s*\(askedGeneration\s*!=\s*nowGeneration\)\s*return\s*BC250_RETRY_START\s*;\s*"
+                       r"if\s*\(askedSerial\s*!=\s*0\s*&&\s*askedSerial\s*!=\s*nowSerial\)\s*"
+                       r"return\s*BC250_RETRY_TRIAL\s*;", builder):
+        found.append("bc250kmd_cli.c: TelemetryRetryReason no longer answers the start gate before the trial gate")
+    calls = len(re.findall(r"\bTelemetryRetryNote\s*\(", cli_source))
+    if calls != len(RETRY_NOTE_CALLERS) + 1:        # the definition and one call for each surface
+        found.append(f"bc250kmd_cli.c: {calls - 1} calls of TelemetryRetryNote, expected {len(RETRY_NOTE_CALLERS)}")
+    for name, keep in RETRY_NOTE_CALLERS:
+        body = function_body(cli_source, name)
+        if body is None:
+            found.append(f"bc250kmd_cli.c: {name} not found")
+            continue
+        if not re.search(r"TelemetryRetryNote\(note,\s*sizeof\(note\),\s*before\.Generation,\s*c\.Generation,\s*"
+                         r"op\s*==\s*" + keep + r"\s*\?\s*before\.Serial\s*:\s*0,\s*c\.Serial,", body):
+            found.append(f"bc250kmd_cli.c: {name} does not hand the note the numbers of the read and of the reply")
+        if not re.search(r"if\s*\(c\.NtStatus\s*==\s*0xC000022Dul\)\s*\{", body):
+            found.append(f"bc250kmd_cli.c: {name} prints the note for an answer that is not STATUS_RETRY")
+        if not re.search(r"\bTelemetryRetryNote\s*\([^;]*;\s*" + re.escape(RETRY_NOTE_PRINT), body):
+            found.append(f"bc250kmd_cli.c: {name} does not print the note that it built")
+    return found
+
+
+class RetryNoteTest(unittest.TestCase):
+    def test_the_call_sites(self):
+        self.assertEqual(retry_note_problems(read(CLI)), [])
+
+    def test_negative_controls(self):
+        cli = read(CLI)
+        mutations = [
+            # The reply's serial handed in as the serial of the read: the note then prints the trial that runs as
+            # the one the person showed, and the sentence sends them back to the reading they already have.
+            cli.replace("op == BC250_DPM_CURVE_OP_KEEP ? before.Serial : 0", "c.Serial", 1),
+            cli.replace("op == BC250_CPU_OP_KEEP ? before.Serial : 0", "c.Serial", 1),
+            # The generation of the read dropped, so every refusal reads as the trial gate or as neither.
+            cli.replace("before.Generation, c.Generation,\n                               "
+                        "op == BC250_DPM_CURVE_OP_KEEP", "c.Generation, c.Generation,\n"
+                        "                               op == BC250_DPM_CURVE_OP_KEEP", 1),
+            # A keep that names no trial, which answers UNKNOWN for a trial that another writer took over.
+            cli.replace("op == BC250_DPM_CURVE_OP_KEEP ? before.Serial : 0", "0", 1),
+            # The trial gate asked first: a keep of another trial during a start would name the trial and not the
+            # start, and the caller would keep the same trial again against the same new start.
+            cli.replace("    if (askedGeneration != nowGeneration) return BC250_RETRY_START;\n"
+                        "    if (askedSerial != 0 && askedSerial != nowSerial) return BC250_RETRY_TRIAL;",
+                        "    if (askedSerial != 0 && askedSerial != nowSerial) return BC250_RETRY_TRIAL;\n"
+                        "    if (askedGeneration != nowGeneration) return BC250_RETRY_START;", 1),
+            # A third caller, which no rule here would cover.
+            cli.replace("static int CurveWrite(", "static void CurveStray(void)\n{\n"
+                        "    char note[BC250_RETRY_NOTE_BYTES];\n"
+                        "    TelemetryRetryNote(note, sizeof(note), 0, 0, 0, 0, NULL);\n}\n"
+                        "static int CurveWrite(", 1),
+            # The note printed for every refusal, STATUS_RETRY or not.
+            cli.replace("        if (c.NtStatus == 0xC000022Dul) {", "        if (1) {", 1),
+            # The note built and then not printed, in the first command and in the last one.
+            cli.replace(RETRY_NOTE_PRINT, "(void)note;", 1),
+            "(void)note;".join(cli.rsplit(RETRY_NOTE_PRINT, 1)),
+        ]
+        for i, mutant in enumerate(mutations):
+            with self.subTest(mutation=i):
+                self.assertNotEqual(mutant, cli, "mutation did not apply")
+                self.assertTrue(retry_note_problems(mutant))
 
 
 class FlagContractTest(unittest.TestCase):

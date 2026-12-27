@@ -28,6 +28,7 @@ static partial class UnitTests
         RebuiltPageFocus(root);
         RebuiltPagePlace(root);
         AntiCheatWarning(root);
+        KeepButtonsNameTheirTrial(root);
         Caches();
         SensorRows();
         GroupsAndOrigins();
@@ -541,6 +542,19 @@ static partial class UnitTests
             Check(Regex.IsMatch(stage, "RunEfiStageAction\\(\"" + verb + "\", \"[a-z.-]+\", true\\)"), "anti-cheat: " + verb + " is an action with consent");
         Equal(3, Regex.Matches(stage, @"ConfirmDialog\.Ask\(").Count, "anti-cheat: each confirmation of this file is in the checks above");
         Check(code("MainForm.NagiUsb.cs").Contains("ConfirmDialog.Ask(this, plan, Hints.AntiCheat())"), "anti-cheat: a new USB drive with Nagi EFI warns");
+    }
+
+    // Each keep button hands over the trial of the reading that it drew. A keep without a trial stores the trial that
+    // the helper reads by itself, and nothing in the request says so, so a lost argument would turn the rule off.
+    static void KeepButtonsNameTheirTrial(string root)
+    {
+        var dir = Path.Combine(root, @"tools\win\amdgpu_wddm_control\src");
+        var source = string.Join("\n", Directory.GetFiles(dir, "MainForm*.cs").OrderBy(f => f, StringComparer.Ordinal)
+            .Select(f => Regex.Replace(File.ReadAllText(f), @"//[^\n]*", "")));
+        var keeps = Regex.Matches(source, "\"(tune|cpu)-keep\"").Count;
+        var named = Regex.Matches(source, "RunAction\\(\"(tune|cpu)-keep\", Trial\\(\\w+\\),").Count;
+        Equal(4, keeps, "the window has four keep buttons: the curve, the processor, its limit and its speed");
+        Equal(keeps, named, "each keep button names the trial of the reading that it drew");
     }
 
     // F-CACHE: the D3D12 and D3D11 engine caches and the Mesa cache counted from their directories.

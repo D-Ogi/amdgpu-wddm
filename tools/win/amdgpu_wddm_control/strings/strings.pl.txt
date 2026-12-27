@@ -810,6 +810,7 @@ graphics.cpu.revert-owed|rev|7214cad3|Sterownik nie mógł przywrócić poprzedn
 graphics.tuning.not-applied|rev|24166ef8|Sterownik jeszcze nie użył tego ustawienia. Odczekaj chwilę i zachowaj je.
 tuner.curve.error.untried|rev|6ae732ce|Sterownik jeszcze nie użył tego ustawienia. Odczekaj chwilę i spróbuj ponownie.
 tuner.refuse.curve-not-applied|rev|28020c45|Sterownik jeszcze nie użył testowanego ustawienia. Odczekaj chwilę i spróbuj ponownie.
+tuner.refuse.other-trial|mt|f7c74a34|Teraz trwa inny test niż ten na ekranie. Odczytaj wartości ponownie, a potem zachowaj ten test.
 tuner.curve.preview.standard|rev|0c38511f|przy każdym taktowaniu wraca standardowe napięcie
 tuner.note.curve-risk|rev|28bb65b2|Mniejsze napięcie sprawia, że układ graficzny jest przy tym samym taktowaniu chłodniejszy i cichszy. Zbyt niskie objawia się zawieszeniem gry lub obrazu, a nie komunikatem; po zakończeniu testu ustawienie wraca samo.
 tuner.note.cpu-risk|rev|4827c2b4|Zbyt wysokie taktowanie lub zbyt niskie napięcie objawia się zawieszeniem komputera. Aplikacja tylko obniża napięcie i po każdej zmianie odczytuje je ponownie.

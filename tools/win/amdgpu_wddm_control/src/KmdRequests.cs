@@ -13,6 +13,7 @@ namespace AmdgpuWddmControl
         {
             public uint Op, WindowMs;
             public uint[] Mv;
+            public uint Serial;                     // KEEP: the trial that the caller shows; 0 names none
             public ulong ExpectedGeneration;
         }
 
@@ -23,8 +24,12 @@ namespace AmdgpuWddmControl
         [StructLayout(LayoutKind.Sequential, Pack = 8)]
         public struct CpuRequest
         {
-            public uint Size, Op, Given, MaxMHz, UvSteps, TempC, TrialMs, CoreMask;
+            public uint Size, Op, Given, MaxMHz, UvSteps, TempC, TrialMs;
+            public uint CoreMask;
             public uint WheaEvents, ChecksumErrors, Loaded;
+            // KEEP: the trial that the caller shows; 0 names none. It goes last, in the four bytes of padding that
+            // the released layout left before ExpectedGeneration, so no released field moves.
+            public uint Serial;
             public ulong ExpectedGeneration;
         }
 

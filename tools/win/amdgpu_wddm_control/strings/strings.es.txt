@@ -825,6 +825,7 @@ graphics.cpu.revert-owed|mt|7214cad3|El controlador no pudo restaurar la configu
 graphics.tuning.not-applied|mt|24166ef8|El controlador todavía no usó esta configuración. Espere un momento y luego consérvela.
 tuner.curve.error.untried|mt|6ae732ce|El controlador todavía no usó esta configuración. Espere un momento e intente de nuevo.
 tuner.refuse.curve-not-applied|mt|28020c45|El controlador todavía no usó la configuración en prueba. Espere un momento e intente de nuevo.
+tuner.refuse.other-trial|mt|f7c74a34|Ahora hay en curso una prueba distinta de la que está en la pantalla. Lea los valores de nuevo y después conserve esa prueba.
 tuner.curve.preview.standard|mt|0c38511f|el voltaje estándar vuelve en cada velocidad
 tuner.note.curve-risk|mt|28bb65b2|Menos voltaje hace que el chip gráfico esté más frío y silencioso a la misma velocidad. Si es demasiado bajo, se nota porque un juego o la pantalla se congelan, no con un mensaje, y la configuración se revierte sola al terminar la prueba.
 tuner.note.cpu-risk|mt|4827c2b4|Una velocidad demasiado alta o un voltaje demasiado bajo se nota porque el equipo se congela. La aplicación solo reduce el voltaje y lo vuelve a leer después de cada cambio.

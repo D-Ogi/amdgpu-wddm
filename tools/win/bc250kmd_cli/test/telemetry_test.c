@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the monitor's and the application's exports (Bc250Dpm, Bc250VideoMemory, from 0.7.210
-// Bc250DpmCurve and Bc250Cpu, and Bc250Fan for the case fan control). test-telemetry.ps1 pastes the real block from bc250kmd_cli.c where the marker
+// Bc250DpmCurveEx and Bc250Cpu, and Bc250Fan for the case fan control). test-telemetry.ps1 pastes the real block from bc250kmd_cli.c where the marker
 // below stands; the adapter-access helpers below replace the D3DKMT calls, so nothing here opens an
 // adapter or sends an escape. What the two new exports must get right and this test holds them to: the escape
 // flag per operation (a software snapshot for the curve and for a CPU READ, HardwareAccess for a CPU write), the
@@ -298,7 +298,7 @@ int main(int argc, char **argv)
         { BC250_CPU_REQUEST cpu = {0}; BC250_ESCAPE_CPU reply; BC250_ESCAPE_DPM_CURVE curve;
           BC250_ESCAPE_CU_MODE cu; cpu.Size=sizeof(cpu); cpu.Op=BC250_CPU_OP_RESET;
           CHECK(Bc250Cpu(&cpu, &reply, sizeof(reply)) < 0 && escapeCalls == before);
-          CHECK(Bc250DpmCurve(BC250_DPM_CURVE_OP_RESET,0,NULL,0,0,&curve,sizeof(curve)) < 0 && escapeCalls == before);
+          CHECK(Bc250DpmCurveEx(BC250_DPM_CURVE_OP_RESET,0,NULL,0,0,0,&curve,sizeof(curve)) < 0 && escapeCalls == before);
           CHECK(Bc250CuMode(BC250_CU_MODE_OP_CONFIRM,0,&cu,sizeof(cu)) < 0 && escapeCalls == before);
         }
 
@@ -416,35 +416,44 @@ int main(int argc, char **argv)
         escapeCalls = 0; escapeHardware = -1;
         /* Refused in the DLL, before any escape: no buffer, a wrong size, an operation that does not exist, and a
          * SET without the 11 values. */
-        CHECK(Bc250DpmCurve(0, 0, NULL, 0, 0, NULL, sizeof(c)) == (LONG)0xC000000D);
-        CHECK(Bc250DpmCurve(0, 0, NULL, 0, 0, &c, 359) == (LONG)0xC000000D);
-        CHECK(Bc250DpmCurve(9, 0, NULL, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
-        CHECK(Bc250DpmCurve(BC250_DPM_CURVE_OP_SET, 7, NULL, BC250_DPM_CURVE_POINTS, 0, &c, sizeof(c)) == (LONG)0xC000000D);
-        CHECK(Bc250DpmCurve(BC250_DPM_CURVE_OP_SET, 7, mv, 10, 0, &c, sizeof(c)) == (LONG)0xC000000D);
+        CHECK(Bc250DpmCurveEx(0, 0, NULL, 0, 0, 0, NULL, sizeof(c)) == (LONG)0xC000000D);
+        CHECK(Bc250DpmCurveEx(0, 0, NULL, 0, 0, 0, &c, 359) == (LONG)0xC000000D);
+        CHECK(Bc250DpmCurveEx(9, 0, NULL, 0, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
+        CHECK(Bc250DpmCurveEx(BC250_DPM_CURVE_OP_SET, 7, NULL, BC250_DPM_CURVE_POINTS, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
+        CHECK(Bc250DpmCurveEx(BC250_DPM_CURVE_OP_SET, 7, mv, 10, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
         CHECK(escapeCalls == 0 && escapeHardware == -1);
         /* A READ: software state, no generation, and the reply's own fields. */
-        CHECK(Bc250DpmCurve(BC250_DPM_CURVE_OP_READ, 99, NULL, 0, 0, &c, sizeof(c)) == 0);
+        CHECK(Bc250DpmCurveEx(BC250_DPM_CURVE_OP_READ, 99, NULL, 0, 0, 7, &c, sizeof(c)) == 0);
         CHECK(escapeCalls == 1 && escapeHardware == 0 && escapeSize == sizeof(c));
         CHECK(sentCurve.Magic == BC250_ESCAPE_MAGIC && sentCurve.Command == BC250_ESCAPE_RUN_DPM_CURVE);
         CHECK(sentCurve.AbiVersion == BC250_DPM_CURVE_ABI && sentCurve.Op == BC250_DPM_CURVE_OP_READ);
+        /* Serial is an input of KEEP alone: a READ that carries one sends 0, so no other operation can be judged
+           against a trial that the caller named by accident. */
         CHECK(sentCurve.ExpectedGeneration == 0 && sentCurve.TrialMs == 0 && sentCurve.CandidateMv[0] == 0);
+        CHECK(sentCurve.Serial == 0);
         CHECK(sentCurve.Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND && !sentCurve.Reserved[0] && !sentCurve.Reserved[1]);
         CHECK(c.Points == BC250_DPM_CURVE_POINTS && c.ActiveMv[0] == 820 && c.ActiveMv[10] == 920 && c.Serial == 3);
         /* A SET: the candidate and the window travel, and the generation of the read it is built on. */
-        CHECK(Bc250DpmCurve(BC250_DPM_CURVE_OP_SET, 4242, mv, BC250_DPM_CURVE_POINTS, 30000, &c, sizeof(c)) == 0);
+        CHECK(Bc250DpmCurveEx(BC250_DPM_CURVE_OP_SET, 4242, mv, BC250_DPM_CURVE_POINTS, 30000, 0, &c, sizeof(c)) == 0);
         CHECK(escapeCalls == 2 && escapeHardware == 0 && sentCurve.Op == BC250_DPM_CURVE_OP_SET);
         CHECK(sentCurve.ExpectedGeneration == 4242 && sentCurve.TrialMs == 30000);
         CHECK(sentCurve.CandidateMv[0] == 820 && sentCurve.CandidateMv[10] == 820 + 120);
         /* KEEP, CANCEL and RESET carry the generation and no candidate. */
-        CHECK(Bc250DpmCurve(BC250_DPM_CURVE_OP_KEEP, 4242, mv, BC250_DPM_CURVE_POINTS, 30000, &c, sizeof(c)) == 0);
+        CHECK(Bc250DpmCurveEx(BC250_DPM_CURVE_OP_KEEP, 4242, mv, BC250_DPM_CURVE_POINTS, 30000, 0, &c, sizeof(c)) == 0);
         CHECK(sentCurve.Op == BC250_DPM_CURVE_OP_KEEP && sentCurve.ExpectedGeneration == 4242);
-        CHECK(sentCurve.CandidateMv[0] == 0 && sentCurve.TrialMs == 0);
-        curveMode = 1; CHECK(Bc250DpmCurve(0, 0, NULL, 0, 0, &c, sizeof(c)) == (LONG)0xC00000A3);
-        curveMode = 2; CHECK(Bc250DpmCurve(0, 0, NULL, 0, 0, &c, sizeof(c)) == (LONG)0xC00000BB);
-        curveMode = 3; CHECK(Bc250DpmCurve(0, 0, NULL, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
-        curveMode = 4; CHECK(Bc250DpmCurve(0, 0, NULL, 0, 0, &c, sizeof(c)) == (LONG)0xC00000A3);
-        curveMode = 5; CHECK(Bc250DpmCurve(0, 0, NULL, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
-        curveMode = 6; CHECK(Bc250DpmCurve(0, 0, NULL, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
+        CHECK(sentCurve.CandidateMv[0] == 0 && sentCurve.TrialMs == 0 && sentCurve.Serial == 0);
+        /* A KEEP that names its trial sends the serial, so that the driver can refuse a keep of a curve that
+           another writer put on trial after the read the caller showed. */
+        CHECK(Bc250DpmCurveEx(BC250_DPM_CURVE_OP_KEEP, 4242, NULL, 0, 0, 11, &c, sizeof(c)) == 0);
+        CHECK(sentCurve.Op == BC250_DPM_CURVE_OP_KEEP && sentCurve.Serial == 11);
+        CHECK(Bc250DpmCurveEx(BC250_DPM_CURVE_OP_CANCEL, 4242, NULL, 0, 0, 11, &c, sizeof(c)) == 0);
+        CHECK(sentCurve.Op == BC250_DPM_CURVE_OP_CANCEL && sentCurve.Serial == 0);
+        curveMode = 1; CHECK(Bc250DpmCurveEx(0, 0, NULL, 0, 0, 0, &c, sizeof(c)) == (LONG)0xC00000A3);
+        curveMode = 2; CHECK(Bc250DpmCurveEx(0, 0, NULL, 0, 0, 0, &c, sizeof(c)) == (LONG)0xC00000BB);
+        curveMode = 3; CHECK(Bc250DpmCurveEx(0, 0, NULL, 0, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
+        curveMode = 4; CHECK(Bc250DpmCurveEx(0, 0, NULL, 0, 0, 0, &c, sizeof(c)) == (LONG)0xC00000A3);
+        curveMode = 5; CHECK(Bc250DpmCurveEx(0, 0, NULL, 0, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
+        curveMode = 6; CHECK(Bc250DpmCurveEx(0, 0, NULL, 0, 0, 0, &c, sizeof(c)) == (LONG)0xC000000D);
         curveMode = 0;
 
         memset(&r, 0, sizeof(r));
@@ -483,6 +492,15 @@ int main(int argc, char **argv)
         CHECK(Bc250Cpu(&r, &u, sizeof(u)) == 0 && escapeHardware == 0 &&
               sentCpu.Given == 0 && sentCpu.MaxMHz == 0 && sentCpu.TrialMs == 0);
         CHECK(sentCpu.WheaEvents == 0 && sentCpu.ChecksumErrors == 0 && sentCpu.Loaded == 0);
+        /* Serial is an input of KEEP alone here too: the trial whose settings the caller showed a person. Every
+           other operation sends 0, so none of them can be judged against a trial named by accident. */
+        r.Serial = 11;
+        CHECK(Bc250Cpu(&r, &u, sizeof(u)) == 0 && sentCpu.Op == BC250_CPU_OP_KEEP && sentCpu.Serial == 11);
+        r.Op = BC250_CPU_OP_CANCEL;
+        CHECK(Bc250Cpu(&r, &u, sizeof(u)) == 0 && sentCpu.Serial == 0);
+        r.Op = BC250_CPU_OP_SET;
+        CHECK(Bc250Cpu(&r, &u, sizeof(u)) == 0 && sentCpu.Serial == 0);
+        r.Serial = 0;
         r.Op = BC250_CPU_OP_SEARCH_BEGIN;
         CHECK(Bc250Cpu(&r, &u, sizeof(u)) == 0 && sentCpu.UvSteps == 6 && sentCpu.TrialMs == 40000 && sentCpu.Given == 0);
         CHECK(sentCpu.WheaEvents == 0 && sentCpu.Loaded == 0);
@@ -503,6 +521,37 @@ int main(int argc, char **argv)
         CHECK(Bc250Cpu(&r, &u, sizeof(u)) == 0 && escapeHardware == 1 && escapeCalls == 1);
         cpuMode = 0; r.Op = BC250_CPU_OP_READ; escapeCalls = 0;
         CHECK(Bc250Cpu(&r, &u, sizeof(u)) == 0 && escapeHardware == 0 && escapeCalls == 1);
+    }
+    {
+        /* Which refusal STATUS_RETRY is. The driver answers the same status at two gates of one request, and a
+           caller holds the numbers of both gates: the generation of its read against the generation that answered,
+           and the trial it named against the trial that runs. One case per gate, and the case that is neither. */
+        CHECK(TelemetryRetryReason(5, 6, 11, 11) == BC250_RETRY_START);     /* the device restarted */
+        CHECK(TelemetryRetryReason(5, 6, 11, 12) == BC250_RETRY_START);     /* a new start brought a new trial */
+        CHECK(TelemetryRetryReason(5, 5, 11, 12) == BC250_RETRY_TRIAL);     /* the same start, another trial */
+        CHECK(TelemetryRetryReason(5, 5, 11, 11) == BC250_RETRY_UNKNOWN);   /* the same start, the same trial */
+        CHECK(TelemetryRetryReason(5, 5, 0, 12) == BC250_RETRY_UNKNOWN);    /* a request that names no trial */
+        CHECK(TelemetryRetryReason(0, 0, 0, 0) == BC250_RETRY_UNKNOWN);
+        /* The note of each case, with the numbers of that case and of no other: the trial of the read and the trial
+           that runs now are two numbers, and a note that prints one of them twice sends a person to a reading that
+           is not there. */
+        {
+            char note[BC250_RETRY_NOTE_BYTES];
+            TelemetryRetryNote(note, sizeof(note), 5, 6, 11, 12, NULL);
+            CHECK(strstr(note, "generation 5 and generation 6") != NULL && strstr(note, "trial") == NULL);
+            TelemetryRetryNote(note, sizeof(note), 5, 5, 11, 12, NULL);
+            CHECK(strstr(note, "names trial 11 and trial 12 runs now.") != NULL);
+            TelemetryRetryNote(note, sizeof(note), 5, 5, 11, 12, " (a search step)");
+            CHECK(strstr(note, "names trial 11 and trial 12 runs now (a search step).") != NULL);
+            TelemetryRetryNote(note, sizeof(note), 5, 5, 11, 11, NULL);
+            CHECK(strstr(note, "generation 5") != NULL && strstr(note, "serial 11") != NULL);
+            /* The case that neither gate explains, for a request that names no trial, which is every operation but
+               a keep. There is then no trial of the read, so the note names none: a reply that carries the trial
+               which runs must not be printed as the one the caller showed. */
+            TelemetryRetryNote(note, sizeof(note), 5, 5, 0, 12, NULL);
+            CHECK(strstr(note, "generation 5") != NULL && strstr(note, "names no trial") != NULL);
+            CHECK(strstr(note, "12") == NULL);
+        }
     }
     {
         /* The fan control (0.7.2xx, RUN_FAN): every operation is a software request, a write carries the generation
