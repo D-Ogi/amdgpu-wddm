@@ -1503,6 +1503,18 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='gfx-pipeline-equal-fence';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-EqualityFence')}
   @{n='gfx-pipeline-no-boundary-pad';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-WithoutBoundaryPad')}
   @{n='gfx-pipeline-no-pad-capacity';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly','-WithoutPadCapacity')}
+  @{n='gfx-execute-rules';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace)}
+  @{n='gfx-execute-rules-suspended-state';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','suspended-state');Fails=$true}
+  @{n='gfx-execute-rules-stage-zero';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','stage-zero');Fails=$true}
+  @{n='gfx-execute-rules-cpstep-order';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','cpstep-order');Fails=$true}
+  @{n='gfx-execute-rules-cpstep-bootstrap';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','cpstep-bootstrap');Fails=$true}
+  @{n='gfx-execute-rules-pending-step';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','pending-step');Fails=$true}
+  @{n='gfx-execute-rules-not-ready';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','not-ready');Fails=$true}
+  @{n='gfx-execute-rules-plan-touched';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','plan-touched');Fails=$true}
+  @{n='gfx-execute-rules-run-failed';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','run-failed');Fails=$true}
+  @{n='gfx-execute-rules-run-done';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','run-done');Fails=$true}
+  @{n='gfx-execute-rules-run-no-ih';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','run-no-ih');Fails=$true}
+  @{n='gfx-execute-rules-fini-empty';s='driver\kmd\test\run_gfx_execute_rules.ps1';a=@('-Root',$Workspace,'-Mutation','fini-empty');Fails=$true}
   @{n='dpc-report-coalesce';s='driver\kmd\test\run_dpc_report_coalesce.ps1';a=@('-Root',$Workspace)}
   @{n='vm-flush-elide';s='driver\kmd\test\run_vm_flush_elide.ps1';a=@()}
   # -Root as well: this runner puts the compiler's TEMP under it, and a worktree's parent has no scratch\tmp.

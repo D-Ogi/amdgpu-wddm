@@ -4787,6 +4787,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/gfx_execute_rules_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/gfx_gather_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5614,6 +5619,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_gfx_copy.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_gfx_execute_rules.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
