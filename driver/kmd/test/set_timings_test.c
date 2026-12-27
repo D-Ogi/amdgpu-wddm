@@ -291,12 +291,12 @@ int main(void)
     /* ---- ConnectionStatusChanges: monitor changes only, not link changes ----------------------------------------- */
     before = q.MonitorQueued;
     a = path(&q, WDDM_PATH_UPDATE_MODIFIED, 1, 1, 0, outcome(WDDM_TIMING_WRITTEN));
-    CHECK(!WddmTimingStatusChanges(&q, before));
+    CHECK(q.MonitorQueued == before);
     CHECK(WddmConnectionAppendMonitor(&q, TARGET, 1, TECH_HDMI, &m) == WDDM_CONNECTION_QUEUED);
-    CHECK(WddmTimingStatusChanges(&q, before));
+    CHECK(q.MonitorQueued == before + 1);
     before = q.MonitorQueued;
     CHECK(WddmConnectionAppendMonitor(&q, TARGET, 1, TECH_HDMI, &m) == WDDM_CONNECTION_EQUAL);
-    CHECK(!WddmTimingStatusChanges(&q, before));
+    CHECK(q.MonitorQueued == before);
 
     printf("set_timings: %lu checks, %lu failures\n", checks, failures);
     return failures ? 1 : 0;

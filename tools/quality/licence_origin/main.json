@@ -4062,11 +4062,6 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "driver/kmd/table_budget.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
   "driver/kmd/test/access_record_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -6184,11 +6179,6 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/submit_watchdog_test.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/kmd/test/table_budget_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22496,11 +22486,6 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/spawn_loop_lint.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/quality/table_budget.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

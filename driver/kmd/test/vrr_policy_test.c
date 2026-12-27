@@ -172,37 +172,10 @@ static void TestComputeRangeAndDuration(void)
     CHECK(r.Protocol == BC250_VRR_PROTO_HDMI_VTEM && r.VTotalMin == 1125u && r.VTotalMax == 1406u);
 }
 
-static void TestScanLineExtendedVBlank(void)
-{
-    int inBlank = -1;
-    unsigned scan = 999u;
-
-    // Active line (< 1080)
-    CHECK(Bc250VrrScanLineInBlank(500u, 1080u, 1125u, 3333u, &inBlank, &scan));
-    CHECK(inBlank == 0 && scan == 500u);
-
-    // Normal VBlank (1080..1124)
-    CHECK(Bc250VrrScanLineInBlank(1080u, 1080u, 1125u, 3333u, &inBlank, &scan));
-    CHECK(inBlank == 1 && scan == 0u);
-
-    // VRR extended front porch (1125..3332) MUST succeed as InBlank=1, ScanLine=0
-    CHECK(Bc250VrrScanLineInBlank(1125u, 1080u, 1125u, 3333u, &inBlank, &scan));
-    CHECK(inBlank == 1 && scan == 0u);
-    CHECK(Bc250VrrScanLineInBlank(3332u, 1080u, 1125u, 3333u, &inBlank, &scan));
-    CHECK(inBlank == 1 && scan == 0u);
-
-    // Beyond VrrMaxTotal (>= 3333) -> refused
-    CHECK(!Bc250VrrScanLineInBlank(3333u, 1080u, 1125u, 3333u, &inBlank, &scan));
-
-    // Non-VRR (VrrMaxTotal == 0): 1125 refused as before
-    CHECK(!Bc250VrrScanLineInBlank(1125u, 1080u, 1125u, 0u, &inBlank, &scan));
-}
-
 int main(void)
 {
     TestSinkAdmission();
     TestComputeRangeAndDuration();
-    TestScanLineExtendedVBlank();
     printf("vrr_policy_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

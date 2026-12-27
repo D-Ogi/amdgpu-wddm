@@ -326,24 +326,4 @@ static __inline int Bc250VrrComputeVTotalForDuration(const BC250_VRR_RANGE* Rang
     return 1;
 }
 
-// Classifies a raw OTG vertical counter (Line) during normal or VRR-extended VBlank.
-// Returns 1 on valid line (writing OutInBlank and OutScanLine), 0 if Line exceeds the ceiling.
-static __inline int Bc250VrrScanLineInBlank(unsigned Line, unsigned Active,
-    unsigned NominalTotal, unsigned VrrMaxTotal, int* OutInBlank, unsigned* OutScanLine)
-{
-    unsigned limit;
-    if (!OutInBlank || !OutScanLine) return 0;
-    if (Active == 0u || NominalTotal <= Active) return 0;
-    limit = (VrrMaxTotal > NominalTotal) ? VrrMaxTotal : NominalTotal;
-    if (Line >= limit) return 0;
-    if (Line < Active) {
-        *OutInBlank = 0;
-        *OutScanLine = Line;
-    } else {
-        *OutInBlank = 1;
-        *OutScanLine = 0u;
-    }
-    return 1;
-}
-
 #endif // BC250_VRR_POLICY_H

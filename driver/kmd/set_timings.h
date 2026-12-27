@@ -175,13 +175,6 @@ static __inline unsigned long WddmTimingRecheckMpo(const WDDM_TIMING_OUTCOME* Ou
     return Outcome->PlaneCapsChanged ? 1ul : 0ul;
 }
 
-/* pResultsFlags->ConnectionStatusChanges of the call: a monitor change was queued since MonitorQueuedBefore, the
- * value of Queue->MonitorQueued at the start of the call. Link changes do not count. */
-static __inline int WddmTimingStatusChanges(const WDDM_CONNECTION_QUEUE* Queue, unsigned long MonitorQueuedBefore)
-{
-    return Queue->MonitorQueued != MonitorQueuedBefore;
-}
-
 /* The checks of dxgkrnl on TargetState after a successful call, and the target of the path. The adapter checks each
  * state before it returns, so that a defect gives a log line and not a forced 13 with 0xC0000183. */
 static __inline int WddmTimingStateValid(unsigned long Update, unsigned long PathTargetId,

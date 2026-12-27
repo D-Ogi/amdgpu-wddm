@@ -233,11 +233,11 @@
                                             // then not made - one dxgkrnl device DPC per completion fewer.
                                             // Until now the DPC-level notification a completion report owes
                                             // arrived only with that next dxgkrnl DPC: a 12 to 20 us hop at the
-                                            // 187 completions a second session 418 retired, about 0.03 ms of a
+                                            // 187 completions a second session 418 retired, 0.03 to 0.05 ms of a
                                             // 70 Hz frame. It is NOT what holds the ring for 8 ms; C48 died on
                                             // its own clause 1 and notify_pairing.h carries the evidence. The
-                                            // DDI asks for the pairing (d3dkmddi.md:2392); notify_pairing.h is
-                                            // the model of both shapes and the host test drives it. The value 0
+                                            // DDI asks for the pairing (d3dkmddi.md:2392); notify_pairing.h
+                                            // describes both shapes and holds their counters. The value 0
                                             // restores 0.7.208.1 exactly, which is how the lab prices it.
                                             //
                                             // Third, HotSubmitLog (default 0) takes the three per-submit guard
