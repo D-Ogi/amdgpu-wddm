@@ -488,6 +488,7 @@ _Static_assert(GFX_FW_TYPE_RLC_IRAM == 26, "RLC_IRAM must be 26");
 _Static_assert(GFX_FW_TYPE_RLC_DRAM_BOOT == 48, "RLC_DRAM_BOOT must be 48");
 _Static_assert(GFX_FW_TYPE_RLC_G == 8, "RLC_G must be 8");
 _Static_assert(GFX_FW_TYPE_VCN == 13, "VCN must be 13");
+_Static_assert(GFX_FW_TYPE_VCN0_RAM == 49, "VCN0_RAM must be 49");
 
 static void psp_record_load(NagiPhxAdapter *a, uint32_t fw_type)
 {
@@ -956,18 +957,22 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
     if (rc != 0) {
         goto err_fail;
     }
+    nagi_phx_mutex_lock_for(a, &a->psp_cmd_mutex);
     memset(cmd, 0, sizeof(*cmd));
     cmd->cmd_id = GFX_CMD_ID_LOAD_TOC;
     cmd->cmd.cmd_load_toc.toc_phy_addr_lo = lower_32_bits(psp->fw_pri_mc_addr);
     cmd->cmd.cmd_load_toc.toc_phy_addr_hi = upper_32_bits(psp->fw_pri_mc_addr);
     cmd->cmd.cmd_load_toc.toc_size = psp->toc.size_bytes;
     rc = psp_submit_cmd(a, cmd, NULL);
+    if (rc == 0) {
+        tmr_size = __atomic_load_n(&psp->cmd_buf_mem->resp.tmr_size, __ATOMIC_ACQUIRE);
+    }
+    nagi_phx_mutex_unlock_for(a, &a->psp_cmd_mutex);
     if (rc != 0) {
         goto err_fail;
     }
     /* scope psp_load_log strictly to GFX_CMD_ID_LOAD_IP_FW numeric fw_type values
      * (never record LOAD_TOC / SETUP_TMR / AUTOLOAD_RLC in the LOAD_IP_FW trace!). */
-    tmr_size = __atomic_load_n(&psp->cmd_buf_mem->resp.tmr_size, __ATOMIC_ACQUIRE);
     if (tmr_size < PAGE_SIZE || tmr_size > 0x4000000u) {
         dev_printk_("e", a, "psp load_toc bad tmr_size=0x%x", tmr_size);
         rc = -EIO;
@@ -986,11 +991,6 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
     }
     {
         uint64_t tmr_pa = 0ULL;
-        memset(cmd, 0, sizeof(*cmd));
-        cmd->cmd_id = GFX_CMD_ID_SETUP_TMR;
-        cmd->cmd.cmd_setup_tmr.buf_phy_addr_lo = lower_32_bits(psp->tmr_mc_addr);
-        cmd->cmd.cmd_setup_tmr.buf_phy_addr_hi = upper_32_bits(psp->tmr_mc_addr);
-        cmd->cmd.cmd_setup_tmr.buf_size = tmr_size;
         if (a->inv.is_apu) {
             if (psp->tmr_mc_addr < adev->gmc.vram_start ||
                 (psp->tmr_mc_addr - adev->gmc.vram_start) > (UINT64_MAX - adev->vm_manager.vram_base_offset)) {
@@ -998,11 +998,20 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
                 goto err_fail;
             }
             tmr_pa = (psp->tmr_mc_addr - adev->gmc.vram_start) + adev->vm_manager.vram_base_offset;
+        }
+        nagi_phx_mutex_lock_for(a, &a->psp_cmd_mutex);
+        memset(cmd, 0, sizeof(*cmd));
+        cmd->cmd_id = GFX_CMD_ID_SETUP_TMR;
+        cmd->cmd.cmd_setup_tmr.buf_phy_addr_lo = lower_32_bits(psp->tmr_mc_addr);
+        cmd->cmd.cmd_setup_tmr.buf_phy_addr_hi = upper_32_bits(psp->tmr_mc_addr);
+        cmd->cmd.cmd_setup_tmr.buf_size = tmr_size;
+        if (a->inv.is_apu) {
             cmd->cmd.cmd_setup_tmr.bitfield.virt_phy_addr = 1u;
             cmd->cmd.cmd_setup_tmr.system_phy_addr_lo = lower_32_bits(tmr_pa);
             cmd->cmd.cmd_setup_tmr.system_phy_addr_hi = upper_32_bits(tmr_pa);
         }
         rc = psp_submit_cmd(a, cmd, NULL);
+        nagi_phx_mutex_unlock_for(a, &a->psp_cmd_mutex);
         if (rc != 0) {
             goto err_fail;
         }
@@ -1059,6 +1068,7 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
         if (rc != 0) {
             goto err_fail;
         }
+        nagi_phx_mutex_lock_for(a, &a->psp_cmd_mutex);
         memset(cmd, 0, sizeof(*cmd));
         cmd->cmd_id = GFX_CMD_ID_LOAD_IP_FW;
         cmd->cmd.cmd_load_ip_fw.fw_phy_addr_lo = lower_32_bits(psp->fw_pri_mc_addr);
@@ -1066,6 +1076,7 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
         cmd->cmd.cmd_load_ip_fw.fw_size = fw_sz;
         cmd->cmd.cmd_load_ip_fw.fw_type = fw_type;
         rc = psp_submit_cmd(a, cmd, &adev->firmware.ucode[uid]);
+        nagi_phx_mutex_unlock_for(a, &a->psp_cmd_mutex);
         if (rc != 0) {
             goto err_fail;
         }
@@ -1095,9 +1106,11 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
     }
 
     /* 7. AUTOLOAD_RLC (only after MES0/1 + RLC_G are authenticated into TMR). */
+    nagi_phx_mutex_lock_for(a, &a->psp_cmd_mutex);
     memset(cmd, 0, sizeof(*cmd));
     cmd->cmd_id = GFX_CMD_ID_AUTOLOAD_RLC;
     rc = psp_submit_cmd(a, cmd, NULL);
+    nagi_phx_mutex_unlock_for(a, &a->psp_cmd_mutex);
     if (rc != 0) {
         goto err_fail;
     }
@@ -1258,8 +1271,16 @@ int psp_execute_ip_fw_load(struct psp_context *psp, struct amdgpu_firmware_info 
     } else {
         return -EINVAL;
     }
-    if (ucode->mc_addr == 0ULL || ucode->ucode_size == 0u || ucode->ucode_size > PAGE_SIZE) {
-        return -EINVAL;
+    {
+        uint32_t max_sz = 512u; /* AMDGPU_VCN_DPG_SRAM_SIZE = 64 * 2 * sizeof(u32) = 512 B */
+        struct amdgpu_bo *sram_bo = a->adev.vcn.inst[0].dpg_sram_bo;
+        if (sram_bo && sram_bo->tbo.base.size > 0u && sram_bo->tbo.base.size < max_sz) {
+            max_sz = (uint32_t)sram_bo->tbo.base.size;
+        }
+        if (ucode->mc_addr == 0ULL || ucode->ucode_size == 0u ||
+            ucode->ucode_size > max_sz || (ucode->ucode_size & 7u) != 0u) {
+            return -EINVAL;
+        }
     }
 
     /* Flush CPU writes to the DPG SRAM BO before PSP DMA reads ucode->mc_addr. */

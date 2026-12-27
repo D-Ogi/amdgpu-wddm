@@ -82,6 +82,7 @@
 #define REG_VCN_UVD_PGFSM_CONFIG        0x0000u /* VCN base 1 */
 #define REG_VCN_UVD_PGFSM_STATUS        0x0001u /* VCN base 1 */
 #define REG_VCN_UVD_POWER_STATUS        0x0002u /* VCN base 1 */
+#define REG_VCN_UVD_DPG_PAUSE           0x0014u /* VCN base 1 */
 #define REG_VCN_UVD_RB_RPTR             0x00ACu /* VCN base 1 */
 #define REG_VCN_UVD_RB_WPTR             0x00ADu /* VCN base 1 */
 #define REG_VCN_UVD_RB_BASE_LO          0x00EAu /* VCN base 1 */
@@ -322,10 +323,15 @@ typedef struct M5Host {
     bool      vcn_saw_powerdown_after_smu_unload;
     bool      vcn_saw_powerdown_after_psp_destroy;
     bool      vcn_saw_stop_pgfsm_write;
+    bool      vcn_saw_static_pgfsm_off_write;
+    bool      vcn_saw_dpg_unpause_write;
+    uint32_t  vcn_pgfsm_at_first_powerdown;
+    bool      vcn_fail_step2b_tlb;
     bool      vcn_saw_hotswap_log;
     bool      vcn_saw_ib_test_pass_log;
     bool      psp_saw_vcn_sram_load;
     uint32_t  psp_vcn_sram_bytes;
+    uint32_t  psp_vcn_sram_pairs;
     bool      psp_fail_vcn_sram;
     bool      vcn_pgfsm_stop_timeout;
     bool      vcn_ring_test_timeout;
@@ -643,8 +649,22 @@ static void m5_process_psp_ring(M5Host *h, uint32_t wptr_dw)
                         wr32_le(cmd_cpu + 864u + 12u, 0x000000F4u); /* resp.fw_addr_hi */
                     }
                 } else if (fw_type == PSP_FW_VCN0_RAM) {
+                    uint64_t fw_mc = (uint64_t)rd32_le(cmd_cpu + 28u) |
+                                     ((uint64_t)rd32_le(cmd_cpu + 32u) << 32);
                     h->psp_saw_vcn_sram_load = true;
                     h->psp_vcn_sram_bytes = fw_sz;
+                    h->psp_vcn_sram_pairs = 0u;
+                    if (fw_sz >= 8u && (fw_sz & 7u) == 0u && fw_sz <= 512u) {
+                        uint8_t *sram_cpu = dma_mc_to_cpu(h, fw_mc, fw_sz);
+                        if (sram_cpu) {
+                            for (uint32_t off = 0u; off + 8u <= fw_sz; off += 8u) {
+                                uint32_t reg_addr = rd32_le(sram_cpu + off);
+                                if (reg_addr != 0u) {
+                                    h->psp_vcn_sram_pairs++;
+                                }
+                            }
+                        }
+                    }
                     if (h->psp_fail_vcn_sram) {
                         status = 0x300u;
                     }
@@ -1301,15 +1321,28 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
     }
     /* VCN 4.0.2 DPG / PGFSM power-gating handshake, VCPU start -> IDLE, and unified ring base tracking. */
     if (h->vcn_base1 != 0u) {
-        if (dword_off == (h->vcn_base1 + REG_VCN_UVD_POWER_STATUS)) {
+        if (dword_off == (h->vcn_base1 + REG_VCN_UVD_DPG_PAUSE)) {
             if ((prev_val & 0x4u) != 0u && (val & 0x4u) == 0u) {
-                /* Falling edge of UVD_PG_MODE marks clean DPG stop completion before PowerDownVcn (0x06). */
-                h->vcn_saw_stop_pgfsm_write = true;
+                /* Unpausing DPG clears ACK (bit 3) and transitions UVD_POWER_STATUS to 1 (idle). */
+                h->vcn_saw_dpg_unpause_write = true;
+                h->regs[h->vcn_base1 + REG_VCN_UVD_DPG_PAUSE] = val & ~0x8u;
+                h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] =
+                    (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & ~0x3u) | 1u;
+            }
+        } else if (dword_off == (h->vcn_base1 + REG_VCN_UVD_POWER_STATUS)) {
+            if ((prev_val & 0x4u) != 0u && (val & 0x4u) == 0u) {
+                /* Falling edge of UVD_PG_MODE only marks clean DPG stop when VCN tiles are not
+                 * statically powered ON (PGFSM == 0x0 with live UVD_STATUS != 0 requires static stop). */
+                uint32_t pgfsm_now = h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] & 0x3F3FFFFFu;
+                if (pgfsm_now == 0x2A2AAAAAu || h->regs[h->vcn_base1 + REG_VCN_UVD_STATUS] == 0u) {
+                    h->vcn_saw_stop_pgfsm_write = true;
+                }
             }
         } else if (dword_off == (h->vcn_base1 + REG_VCN_UVD_PGFSM_CONFIG)) {
             uint32_t target_status = (val & 0xAAAAAAAAu) & 0x3F3FFFFFu;
             if ((val & 0x3u) == 2u) {
                 h->vcn_saw_stop_pgfsm_write = true;
+                h->vcn_saw_static_pgfsm_off_write = true;
                 if (!h->vcn_pgfsm_stop_timeout) {
                     h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] = target_status;
                 }
@@ -1356,7 +1389,16 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
                 h->vcn_powerup_count++;
                 h->vcn_powered_in_mock = true;
                 h->vcn_saw_stop_pgfsm_write = false;
+                if (h->vcn_fail_step2b_tlb) {
+                    h->withhold_gmc_tlb_sem = true;
+                }
             } else if (val == PPSMC_MSG_POWER_DOWN_VCN) {
+                if (h->vcn_fail_step2b_tlb) {
+                    h->withhold_gmc_tlb_sem = false;
+                }
+                if (h->vcn_powerdown_count == 0u && h->vcn_base1 != 0u) {
+                    h->vcn_pgfsm_at_first_powerdown = h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS];
+                }
                 h->vcn_powerdown_count++;
                 h->vcn_powered_in_mock = false;
                 if (!h->vcn_saw_stop_pgfsm_write) {
@@ -5910,6 +5952,8 @@ static void test_m5_phoenix_vcn_v1a(void)
                h->psp_saw_vcn_sram_load &&
                h->psp_vcn_sram_bytes > 0u &&
                h->psp_vcn_sram_bytes <= 512u &&
+               (h->psp_vcn_sram_bytes & 7u) == 0u &&
+               h->psp_vcn_sram_pairs >= 4u &&
                nagi_phx_check_m5_runtime(a, "get_vcn_state", 0u, 0u, &tmr_lo) == NAGI_PHX_OK &&
                nagi_phx_check_m5_runtime(a, "get_vcn_state", 1u, 0u, &tmr_hi) == NAGI_PHX_OK &&
                tmr_lo == 0x12340000u && tmr_hi == 0x000000F4u,
@@ -5967,7 +6011,8 @@ static void test_m5_phoenix_vcn_v1a(void)
         free(h);
     }
 
-    /* 3. Stock AMD hot-swap dirty state (UVD_STATUS != 0 and UVD_PG_MODE armed) -> clean quiesce. */
+    /* 3. Stock AMD hot-swap dirty state (UVD_STATUS != 0, DPG paused & UVD_PG_MODE armed, tiles ON) ->
+     *    must unpause UVD_DPG_PAUSE, disarm DPG, run full static stop (PGFSM OFF = 0x2A2AAAAA) before 0x06! */
     {
         M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
         NagiPhxHostOps ops;
@@ -5977,15 +6022,20 @@ static void test_m5_phoenix_vcn_v1a(void)
         init_m5_host(h, &ops, 252u, 0u);
         make_m5_inventory(&inv, 0u);
         inv.enable_vcn = true;
-        /* Simulate dirty Stock AMD VCN registers left powered/armed on hot-swap! */
+        /* Simulate dirty Stock AMD VCN registers left powered/paused/armed on hot-swap! */
         h->regs[h->vcn_base1 + REG_VCN_UVD_STATUS] = 0x2u;       /* UVD_STATUS__IDLE (non-zero) */
-        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x5u; /* UVD_PG_MODE (0x4) | UVD_POWER_STATUS (0x1) */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x6u; /* UVD_PG_MODE (0x4) | UVD_POWER_STATUS=2 (paused) */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_DPG_PAUSE] = 0xCu;    /* NJ_PAUSE_DPG_REQ (0x4) | ACK (0x8) */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] = 0x0u; /* all tiles ON */
 
         EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_HOTSWAP_CREATE");
         h->self_adapter = a;
         EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
                h->trap_calls == 0u &&
                h->vcn_saw_hotswap_log &&
+               h->vcn_saw_dpg_unpause_write &&
+               h->vcn_saw_static_pgfsm_off_write &&
+               (h->vcn_pgfsm_at_first_powerdown & 0x3F3FFFFFu) == 0x2A2AAAAAu &&
                h->vcn_powerup_count >= 2u &&
                h->vcn_powerdown_count == 1u &&
                h->vcn_mmio_before_powerup == 0u &&
@@ -6303,12 +6353,52 @@ static void test_m5_phoenix_vcn_v1a(void)
                h->trap_calls == 0u &&
                h->vcn_saw_hotswap_log &&
                h->vcn_saw_ib_test_pass_log &&
+               h->vcn_saw_static_pgfsm_off_write &&
+               (h->vcn_pgfsm_at_first_powerdown & 0x3F3FFFFFu) == 0x2A2AAAAAu &&
+               !h->vcn_saw_powerdown_before_stop &&
                h->vcn_powerdown_count == 1u &&
                h->vcn_powerup_count >= 2u,
                "VCN_BUSY_PWR1_FULL_STOP_BEFORE_START");
         EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 2u, "VCN_BUSY_PWR1_STOP_OK");
         nagi_phx_adapter_destroy(a);
         EXPECT(host_has_zero_leaks(h), "VCN_BUSY_PWR1_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 10d. [H1] Cold-boot Step 2b MMHUB TLB flush failure before vcn_v4_0_hw_init:
+     * must cleanly send PowerDownVcn (0x06) directly with ZERO quarantine and ZERO rebind poison. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+        uint32_t qbos = 99u;
+
+        EXPECT(h != NULL, "VCN_STEP2B_TLB_HOST_ALLOC");
+        init_m5_host(h, &ops, 267u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        h->vcn_fail_step2b_tlb = true;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_STATUS] = 0x0u;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x0u;
+        h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] = 0x2A2AAAAAu;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_STEP2B_TLB_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) != NAGI_PHX_OK &&
+               h->vcn_powerup_count == 1u &&
+               h->vcn_powerdown_count == 1u &&
+               !h->vcn_powered_in_mock &&
+               nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.failed_step == (int32_t)NAGI_PHX_STEP_VCN &&
+               j.unwind_failed_mask == 0u &&
+               !j.same_boot_rebind_forbidden &&
+               nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK &&
+               qbos == 0u,
+               "VCN_STEP2B_TLB_FAIL_CLEAN_POWERDOWN_ZERO_QUARANTINE");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_STEP2B_TLB_ZERO_LEAKS");
         free(h);
     }
 
