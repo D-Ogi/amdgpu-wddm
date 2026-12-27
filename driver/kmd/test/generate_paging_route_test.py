@@ -41,18 +41,99 @@ def fill(text,marker,content):
  return text.replace(marker,content)
 
 
-FIELD=re.compile(r'([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*[;,]')
+class FieldForm(Exception):
+ """A declaration of a structure that the field reader does not understand."""
 
 
-def same_fields(model,first,last,actual,where):
- """Every field a model of the harness declares must be declared in the production structure as well. A WDK
- structure stays a model, because the KMD build checks those against the real headers; a structure of ours that
- the harness cannot compile whole still states only what the tree states."""
- body=between(model,first,last,where)
+# One declarator: a pointer to a function, or a plain name with array bounds, a bit width, or neither.
+HOOK=re.compile(r'\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\([^()]*\)\s*$')
+PLAIN=re.compile(r'([A-Za-z_]\w*)(?:\s*\[[^\[\]]*\])*(?:\s*:\s*\d+)?\s*$')
+# What may stand in front of a declarator: a type for the first one of a declaration, stars alone for the rest.
+HEAD=re.compile(r'^[\sA-Za-z_0-9*]*$')
+STARS=re.compile(r'^[\s*]*$')
+# The lines of the preprocessor that declare no field. Every other directive stops the reader.
+BRANCH=re.compile(r'^\s*#\s*(?:if|ifdef|ifndef|else|elif|endif)\b')
+
+
+def outside(text,separator):
+ """text cut at each separator that is outside () and [], so a comma inside array bounds holds together."""
+ parts=[''];depth=0
+ for ch in text:
+  if ch in '([':depth+=1
+  elif ch in ')]':depth-=1
+  if ch==separator and depth==0:parts.append('')
+  else:parts[-1]+=ch
+ return parts
+
+
+def declared_fields(text,first,last,where):
+ """The names that one structure declares, read out of the tree or out of a model with the same rule.
+
+ The comments go first, because a name in a comment declares nothing, and so do the branch lines of the
+ preprocessor. What is left is cut at each ';' and then at each ',', and each declarator is a pointer to a
+ function, an array, a bit field or a plain name, with a type in front of the first one and stars in front of
+ the rest. Every other form raises FieldForm: a declaration that this reader was never taught stops the
+ generator instead of passing unseen."""
+ body=between(text,first,last,where)
  body=body[body.index('{')+1:body.rindex('}')]
- for name in FIELD.findall(body):
-  if not re.search(r'\b'+re.escape(name)+r'\s*(?:\[[^\]]*\])?\s*[;,]',actual):
-   raise SystemExit('%s of %s declares %s, which the production structure does not'%(first,where,name))
+ body=re.sub(r'/\*.*?\*/','',body,flags=re.S)
+ body=re.sub(r'//[^\n]*','',body)
+ kept=[]
+ for line in body.split('\n'):
+  if BRANCH.match(line):continue
+  if line.lstrip().startswith('#'):raise FieldForm('%s: %s'%(where,line.strip()))
+  kept.append(line)
+ names=set()
+ for declaration in outside('\n'.join(kept),';'):
+  if not declaration.strip():continue
+  for index,part in enumerate(outside(declaration,',')):
+   match=HOOK.search(part) or PLAIN.search(part)
+   head=part[:match.start()] if match else ''
+   if (match is None or not HEAD.match(head) or
+       (re.search(r'[A-Za-z_]',head) is None if index==0 else not STARS.match(head))):
+    raise FieldForm('%s: %s'%(where,declaration.strip()))
+   names.add(match.group(1))
+ return names
+
+
+def field_difference(model,first,last,production,where):
+ """Why the model declares a field that the production structure does not, or None when it declares none."""
+ try:
+  mine=declared_fields(model,first,last,where)
+ except FieldForm as reason:
+  return 'a declaration in a form that the field reader does not understand (%s)'%reason
+ extra=sorted(mine-production)
+ if extra:
+  return '%s of %s declares %s, which the production structure does not'%(first,where,', '.join(extra))
+ return None
+
+
+# Negative controls of the rule above: one added field each, in the forms that a harness model can take. The
+# rule must refuse every one of them, or the comment beside the model is not true. The first control is the
+# field that this suite once modelled and the driver never had.
+FIELD_CONTROLS=[
+ ('a field the driver does not declare','unsigned VmidMembers;'),
+ ('a name that only a comment of the driver holds','unsigned GfxSubmitIbs;'),
+ ('a bit field','unsigned NoSuchBit:1;'),
+ ('a pointer to a function','void (*NoSuchHook)(void);'),
+ ('an array','ULONG NoSuchArray[4];'),
+ ('a nested structure','struct {ULONG NoSuchInner;} NoSuchNest;'),
+ ('a line of the preprocessor','\n#define NO_SUCH_MACRO 1\n'),
+]
+
+
+def same_fields(model,first,last,production,where):
+ """Every field that the model declares must be declared in the production structure as well.
+
+ A structure of the WDK stays a model, because the KMD build checks those against the real headers. A
+ structure of ours that the harness cannot compile whole states only what the tree states."""
+ problem=field_difference(model,first,last,production,where)
+ if problem:raise SystemExit(problem)
+ opening=model.index('{',model.index(first))
+ for title,added in FIELD_CONTROLS:
+  grown=model[:opening+1]+added+model[opening+1:]
+  if field_difference(grown,first,last,production,where) is None:
+   raise SystemExit('the field rule accepts %s ("%s"): it no longer holds the model to the tree'%(title,added.strip()))
 
 
 root=Path(sys.argv[1]);out=Path(sys.argv[2]);here=Path(__file__).resolve().parent
@@ -122,7 +203,7 @@ generation='\n'.join([function(header,'static FORCEINLINE LONG64 VidMmBumpPteGen
 template=(root/'driver/shim/test/paging_packets.c').read_text()
 prefix=(here/'paging_route_test_prefix.c').read_text()
 same_fields(prefix,'/* GFX_MODEL_BEGIN */','/* GFX_MODEL_END */',
-            between(s,'typedef struct _BC250_GFX {','} BC250_GFX;','gfx.c'),'the harness')
+            declared_fields(s,'typedef struct _BC250_GFX {','} BC250_GFX;','gfx.c'),'the harness')
 prefix=fill(prefix,'/* VIDMM_STATE */',state)
 prefix=fill(prefix,'/* PTE_GENERATION */',generation)
 prefix=fill(prefix,'/* WDDM_XFER_KINDS */',xfer)
