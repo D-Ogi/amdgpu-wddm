@@ -3057,6 +3057,37 @@ static void test_m5_d3_zero_mmio_and_idempotent(void)
     free(h);
 }
 
+/* A later caps refusal cannot undo the work of starting two queues. */
+static void test_m5_live_address_config(void)
+{
+    for (uint32_t i = 0; i <= 8u; ++i) {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j = {0};
+        NagiPhxStatus status = {0};
+        const uint32_t raw = i == 0u ? 0u : i == 8u ? 0xffffffffu : (0x242u | (i << 3u));
+        EXPECT(h != NULL, "M5_GB_HOST");
+        if (!h) return;
+        init_m5_host(h, &ops, 70u, 0u);
+        make_m5_inventory(&inv, 0u);
+        h->regs[h->gc_base0 + REG_GC_GB_ADDR_CONFIG] = raw;
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_GB_CREATE");
+        if (a) {
+            EXPECT(nagi_phx_order_start(a) < 0, "M5_GB_REFUSED");
+            EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+                   j.failed_step == (int32_t)NAGI_PHX_STEP_GFX &&
+                   !(j.acquired_mask & (1u << NAGI_PHX_STEP_GFX)), "M5_GB_FAIL_AT_GFX");
+            EXPECT(nagi_phx_get_status(a, &status) == NAGI_PHX_OK && !status.started, "M5_GB_NOT_STARTED");
+            EXPECT(count_mes_opcode(h, MES_OP_ADD_QUEUE) == 0u, "M5_GB_NO_ADD_QUEUE");
+            nagi_phx_adapter_destroy(a);
+        }
+        EXPECT(host_has_zero_leaks(h), "M5_GB_NO_LEAK");
+        free(h);
+    }
+}
+
 /* Test 6: Targeted Negative & Boundary Suite ---- */
 static void test_m5_safety_hardening_suite(void)
 {
@@ -7033,6 +7064,7 @@ int main(void)
     test_m5_per_step_fault_injection();
     test_m5_d3_zero_mmio_and_idempotent();
     test_m5_two_concurrent_adapters();
+    test_m5_live_address_config();
     test_m5_safety_hardening_suite();
     test_m5_real_legion_go_512k_bar5_nbio_smn();
     test_m5_m4_live_silicon_regressions();

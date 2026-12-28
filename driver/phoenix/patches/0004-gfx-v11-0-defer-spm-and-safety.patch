@@ -6,7 +6,7 @@
 #    so ZERO GC MMIO occurs on failed power request or unpowered core.
 # 3. Fail closed in gfx_v11_0_sw_init() when cleaner shader is required by firmware
 #    file versions (PFP>=102, MEC>=66, MES[0]>=128) and BO allocation fails.
-# 4. Reject live regGB_ADDR_CONFIG == 0 in gfx_v11_0_hw_init() instead of only warning.
+# 4. Reject zero, all ones or a non-256-byte pipe interleave before GFX starts.
 # 5. Avoid duplicate gfxhub gart_enable(), clear tlb_flush_err before GFXHUB enable,
 #    and fail closed on GFXHUB VMID0 TLB flush timeout BEFORE CP start.
 # 6. Propagate KGQ/KCQ unmap failures out of gfx_v11_0_hw_fini() (never swallow to 0).
@@ -64,7 +64,11 @@
  
  	return 0;
  }
-@@ -4975,8 +4980,11 @@
+@@ -4816,1 +4821,2 @@
+-	if (gb_addr_config == 0)
++	if (!gb_addr_config || gb_addr_config == 0xffffffffu ||
++	    REG_GET_FIELD(gb_addr_config, GB_ADDR_CONFIG, PIPE_INTERLEAVE_SIZE))
+@@ -4975,8 +4981,11 @@
  	adev->gfx.is_poweron = true;
  
 -	if(get_gb_addr_config(adev))
@@ -77,7 +81,7 @@
  
  	if (adev->firmware.load_type == AMDGPU_FW_LOAD_PSP &&
  	    adev->gfx.rs64_enable)
-@@ -4985,6 +4993,12 @@
+@@ -4985,6 +4994,12 @@
  	if (r)
  		return r;
  
@@ -90,7 +94,7 @@
  	if (!amdgpu_emu_mode)
  		gfx_v11_0_init_golden_registers(adev);
  
-@@ -5056,6 +5070,7 @@
+@@ -5056,6 +5071,7 @@
  static int gfx_v11_0_hw_fini(struct amdgpu_ip_block *ip_block)
  {
  	struct amdgpu_device *adev = ip_block->adev;
@@ -98,7 +102,7 @@
  
  	cancel_delayed_work_sync(&adev->gfx.idle_work);
  
-@@ -5067,12 +5082,18 @@
+@@ -5067,12 +5083,18 @@
  	if (!adev->no_hw_access) {
  		if (amdgpu_async_gfx_ring &&
  		    !adev->gfx.disable_kq) {
@@ -121,7 +125,7 @@
  
  		amdgpu_mes_kiq_hw_fini(adev, 0);
  	}
-@@ -5089,10 +5110,12 @@
+@@ -5089,10 +5111,12 @@
  	gfx_v11_0_enable_gui_idle_interrupt(adev, false);
  
  	adev->gfxhub.funcs->gart_disable(adev);
@@ -135,7 +139,7 @@
  }
  
  static int gfx_v11_0_suspend(struct amdgpu_ip_block *ip_block)
-@@ -5451,6 +5474,8 @@
+@@ -5451,6 +5475,8 @@
  	uint32_t data;
  	unsigned i;
  
@@ -144,7 +148,7 @@
  	data = RLC_SAFE_MODE__CMD_MASK;
  	data |= (1 << RLC_SAFE_MODE__MESSAGE__SHIFT);
  
-@@ -5463,6 +5488,8 @@
+@@ -5463,6 +5489,8 @@
  			break;
  		udelay(1);
  	}
@@ -153,7 +157,7 @@
  }
  
  static void gfx_v11_0_unset_safe_mode(struct amdgpu_device *adev, int xcc_id)
-@@ -5693,7 +5720,9 @@
+@@ -5693,7 +5721,9 @@
  static int gfx_v11_0_update_gfx_clock_gating(struct amdgpu_device *adev,
  					    bool enable)
  {
@@ -163,7 +167,7 @@
  
  	gfx_v11_0_update_coarse_grain_clock_gating(adev, enable);
  
-@@ -5724,6 +5753,9 @@
+@@ -5724,6 +5754,9 @@
  	u32 reg, pre_data, data;
  
  	amdgpu_gfx_off_ctrl(adev, false);
@@ -173,7 +177,7 @@
  	reg = SOC15_REG_OFFSET(GC, 0, regRLC_SPM_MC_CNTL);
  	if (amdgpu_sriov_is_pp_one_vf(adev) && !amdgpu_sriov_runtime(adev))
  		pre_data = RREG32_NO_KIQ(reg);
-@@ -5799,7 +5831,9 @@
+@@ -5799,7 +5832,9 @@
  static void gfx_v11_cntl_pg(struct amdgpu_device *adev, bool enable)
  {
  	amdgpu_gfx_rlc_enter_safe_mode(adev, 0);
