@@ -94,6 +94,12 @@ static enum BC250_DP_TRAIN_STATUS trainBpc(MOCK *m,uint8_t caps[16],uint32_t pix
     BC250_DP_TRAIN_IO io={m,Current,Read,Write,Enable,Pattern,Drive,Disable,Now,Delay};
     return Bc250DpTrainBpc(&io,caps,pixel,bpc,r);
 }
+static int PrepareFec(void *context)
+{
+    MOCK *m=context;
+    CHECK(m->enabled && m->writes==1 && m->clock>=1000 && !m->starts && !m->drives);
+    return step(m);
+}
 static void test_train(void)
 {
     MOCK m;
@@ -107,20 +113,22 @@ static void test_train(void)
     caps[0]=0x14;
     caps[1]=30;
     caps[3]=0x80;
-    CHECK(Bc250DpTrainDsc(&io,caps,&chosen,&r)==BC250_DP_TRAIN_OK);
+    CHECK(Bc250DpTrainDsc(&io,caps,&chosen,NULL,&r)==BC250_DP_TRAIN_ARGUMENT);
+    CHECK(!m.calls && !r.Attempts);
+    CHECK(Bc250DpTrainDsc(&io,caps,&chosen,PrepareFec,&r)==BC250_DP_TRAIN_OK);
     CHECK(m.enabled && m.rate==10 && m.lanes==2 && r.FirstRate==10 && r.Attempts==1);
     ops=m.calls;
     for(i=1;i<=ops;++i) {
         init(&m,caps);caps[0]=0x14;m.failAt=i;
-        CHECK(Bc250DpTrainDsc(&io,caps,&chosen,&r)==BC250_DP_TRAIN_IO_ERROR);
+        CHECK(Bc250DpTrainDsc(&io,caps,&chosen,PrepareFec,&r)==BC250_DP_TRAIN_IO_ERROR);
         CHECK(r.Attempts==1 && !m.enabled && m.disables==1);
         init(&m,caps);caps[0]=0x14;m.cancelAt=i;
-        CHECK(Bc250DpTrainDsc(&io,caps,&chosen,&r)==BC250_DP_TRAIN_CANCELLED);
+        CHECK(Bc250DpTrainDsc(&io,caps,&chosen,PrepareFec,&r)==BC250_DP_TRAIN_CANCELLED);
         CHECK(r.Attempts==1 && !m.enabled && m.disables==1);
     }
     init(&m,caps);caps[0]=0x14;
 #define DECLINE(expr) do { x=chosen; expr; \
-    CHECK(Bc250DpTrainDsc(&io,caps,&x,&r)!=BC250_DP_TRAIN_OK); \
+    CHECK(Bc250DpTrainDsc(&io,caps,&x,PrepareFec,&r)!=BC250_DP_TRAIN_OK); \
     CHECK(!r.Attempts && !m.calls); } while(0)
     DECLINE(x.Lanes=3);
     DECLINE(x.Rate=6);
@@ -136,24 +144,24 @@ static void test_train(void)
 #undef DECLINE
     x=chosen;
     x.PayloadKbps=x.BudgetKbps;
-    CHECK(Bc250DpTrainDsc(&io,caps,&x,&r)==BC250_DP_TRAIN_OK);
+    CHECK(Bc250DpTrainDsc(&io,caps,&x,PrepareFec,&r)==BC250_DP_TRAIN_OK);
     init(&m,caps);caps[0]=0x14;
     x.ZeroDownspread=1;
     x.PayloadKbps=x.BudgetKbps=4216320;
-    CHECK(Bc250DpTrainDsc(&io,caps,&x,&r)==BC250_DP_TRAIN_OK);
+    CHECK(Bc250DpTrainDsc(&io,caps,&x,PrepareFec,&r)==BC250_DP_TRAIN_OK);
     // Even when a lower rate would fit, do not train it with stale source settings.
     init(&m,caps);caps[0]=0x14;caps[1]=30;caps[3]=0x80;m.failCrRate=30;
     x.Rate=30;x.Lanes=1;x.PayloadKbps=2000000;x.BudgetKbps=6324480;
-    CHECK(Bc250DpTrainDsc(&io,caps,&x,&r)==BC250_DP_TRAIN_CR_FAILED);
+    CHECK(Bc250DpTrainDsc(&io,caps,&x,PrepareFec,&r)==BC250_DP_TRAIN_CR_FAILED);
     CHECK(!m.enabled && m.disables==1 && r.Attempts==1 && r.FirstRate==30 && r.Rate==30);
     init(&m,caps);caps[0]=0x14;caps[1]=30;caps[3]=0x80;m.failEq=1;
-    CHECK(Bc250DpTrainDsc(&io,caps,&x,&r)==BC250_DP_TRAIN_EQ_FAILED);
+    CHECK(Bc250DpTrainDsc(&io,caps,&x,PrepareFec,&r)==BC250_DP_TRAIN_EQ_FAILED);
     CHECK(!m.enabled && m.disables==1 && r.Attempts==1 && r.EqPattern==4);
     init(&m,caps);caps[0]=0x14;m.failCr=2;m.failDisable=1;
-    CHECK(Bc250DpTrainDsc(&io,caps,&chosen,&r)==BC250_DP_TRAIN_IO_ERROR);
+    CHECK(Bc250DpTrainDsc(&io,caps,&chosen,PrepareFec,&r)==BC250_DP_TRAIN_IO_ERROR);
     CHECK(r.CleanupFailed && r.Attempts==1 && m.disables==1);
     init(&m,caps);caps[0]=0x14;m.active=0;
-    CHECK(Bc250DpTrainDsc(&io,caps,&chosen,&r)==BC250_DP_TRAIN_CANCELLED);
+    CHECK(Bc250DpTrainDsc(&io,caps,&chosen,PrepareFec,&r)==BC250_DP_TRAIN_CANCELLED);
     CHECK(!m.calls && !m.disables);
 }
 

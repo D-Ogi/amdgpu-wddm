@@ -156,7 +156,10 @@ typedef struct BC250_DP_DSC_TRAIN {
 // Host tests only. No driver caller until the engine, power, reset, running clock and
 // receiver are proven and the complete modeset and rollback pass independent review.
 // Train one validated external SST transport. The caller owns an unchanged attachment,
-// blank video, the configured source and FEC readiness on both ends. Failure requires
+// blank video and source configuration. PrepareFec runs once after D0 and its delay.
+// Return zero only after confirming FEC READY at the sink and then the source.
+// The caller owns cleanup of attempted FEC changes even on failure. Failure requires
 // teardown before a new plan. Success only indicates CR and EQ at these exact settings.
 enum BC250_DP_TRAIN_STATUS Bc250DpTrainDsc(const BC250_DP_TRAIN_IO *Io,
-    const uint8_t Caps[16], const BC250_DP_DSC_TRAIN *Plan, BC250_DP_TRAIN_RESULT *Result);
+    const uint8_t Caps[16], const BC250_DP_DSC_TRAIN *Plan,
+    int (*PrepareFec)(void *Context), BC250_DP_TRAIN_RESULT *Result);

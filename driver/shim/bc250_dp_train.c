@@ -416,7 +416,7 @@ static int cleanup(struct dc_link *l)
     l->r->CleanupFailed|=(unsigned)rc;return rc;
 }
 static enum BC250_DP_TRAIN_STATUS trainRates(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
-    unsigned lanes,unsigned rate,unsigned last,BC250_DP_TRAIN_RESULT *r)
+    unsigned lanes,unsigned rate,unsigned last,int (*prepareFec)(void *),BC250_DP_TRAIN_RESULT *r)
 {
     struct shim_dc dc={0};struct shim_ctx ctx={&dc};struct dc_link l={&ctx,io,r,0};
     struct link_resource resource={0};struct link_training_settings s;
@@ -444,6 +444,8 @@ static enum BC250_DP_TRAIN_STATUS trainRates(const BC250_DP_TRAIN_IO *io,const u
             b[0]=DP_SET_POWER_D0;if(!wr(&l,DP_SET_POWER,b,1)) break;
             dp_wait_for_training_aux_rd_interval(&l,1000);
         }
+        // A power transition can lose receiver settings. Confirm both ends after the D0 wait.
+        if(prepareFec && (!current(&l) || !checked(&l,prepareFec(io->Context))))break;
         b[0]=(uint8_t)rate;b[1]=(uint8_t)(lanes|(r->Enhanced?DP_LANE_COUNT_ENHANCED_FRAME_EN:0));
         if(!wr(&l,DP_LINK_BW_SET,b,2)) break;
         b[0]=0;b[1]=DP_SET_ANSI_8B10B;
@@ -485,16 +487,16 @@ enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO *io,const uin
     lanes=caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK;
     // The first rate is already the lowest that fits, except when HBR can fall back to RBR.
     last=pixel<=capacityBpc(LINK_RATE_LOW,lanes,bpc)?LINK_RATE_LOW:first;
-    return trainRates(io,caps,lanes,first,last,r);
+    return trainRates(io,caps,lanes,first,last,NULL,r);
 }
 
 enum BC250_DP_TRAIN_STATUS Bc250DpTrainDsc(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
-    const BC250_DP_DSC_TRAIN *plan,BC250_DP_TRAIN_RESULT *r)
+    const BC250_DP_DSC_TRAIN *plan,int (*prepareFec)(void *),BC250_DP_TRAIN_RESULT *r)
 {
     uint64_t budget;
     if(!r) return BC250_DP_TRAIN_ARGUMENT;
     memset(r,0,sizeof(*r));
-    if(!trainIoValid(io) || !caps || !plan || !plan->PayloadKbps || plan->ZeroDownspread>1u)
+    if(!trainIoValid(io) || !caps || !prepareFec || !plan || !plan->PayloadKbps || plan->ZeroDownspread>1u)
         return r->Status=BC250_DP_TRAIN_ARGUMENT;
     budget=Bc250DpFecBudgetKbps(plan->Rate,plan->Lanes,plan->ZeroDownspread);
     if(!budget || plan->Rate<LINK_RATE_HIGH || plan->Rate>maxRate(caps) ||
@@ -503,7 +505,7 @@ enum BC250_DP_TRAIN_STATUS Bc250DpTrainDsc(const BC250_DP_TRAIN_IO *io,const uin
         plan->BudgetKbps!=budget || plan->PayloadKbps>budget)
         return r->Status=BC250_DP_TRAIN_UNSUPPORTED;
     // Changing the rate can change the PPS and the timing model. Return to the caller first.
-    return trainRates(io,caps,plan->Lanes,plan->Rate,plan->Rate,r);
+    return trainRates(io,caps,plan->Lanes,plan->Rate,plan->Rate,prepareFec,r);
 }
 
 enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
