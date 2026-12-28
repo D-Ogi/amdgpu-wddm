@@ -27,6 +27,11 @@ if ($OmitProcessCheck) {
     $source = $source.Replace('owner->Process == Process', 'Process != NULL')
 }
 [IO.File]::WriteAllText((Join-Path $Out 'hip_journal_production.inc'), $source)
+# Exercise the adapter cleanup call in the production reset path.
+$phx = [IO.File]::ReadAllText((Join-Path $kmd 'phoenix_kmd.c'))
+$reset = [regex]::Matches($phx, '(?ms)^static __declspec\(noinline\) void\s+PhoenixResetNodeBridge\([^;{]+\)\s*\{.*?^\}')
+if ($reset.Count -ne 1) { throw 'Expected one Phoenix bridge reset definition' }
+[IO.File]::WriteAllText((Join-Path $Out 'phoenix_reset_production.inc'), $reset[0].Value)
 $env:INCLUDE = ''; $env:LIB = ''
 $args = @('/nologo','/TC','/std:c11','/W4','/WX','/wd4127','/Od','/Zi','/Zp8', '/DNTDDI_VERSION=0x0A00000C',
     "/I$Out", "/I$kmd", "/I$($msvc.FullName)\include", "/I$sdk\Include\$KitVersion\ucrt",

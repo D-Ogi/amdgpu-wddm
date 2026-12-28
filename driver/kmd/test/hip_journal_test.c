@@ -396,9 +396,49 @@ static void TestNonHipFastPath(void)
     CHECK(HipJournalBind(&gfxOwner, 0x4000010000ull, 0x4000030000ull, 2, 2, 4096, &id) == STATUS_INVALID_DEVICE_STATE);
     CHECK(id == 0 && spinAcquires == before + 1);
 }
+#undef NT_ASSERT
+#define NT_ASSERT CHECK
+#include "../phoenix_hip.h"
+typedef struct {
+    PVOID Device, Adapter;
+    KSPIN_LOCK BridgeLock;
+    BC250_PHX_QUEUE_BRIDGE NodeBridges[3];
+    PHOENIX_HIP_RECOVERY HipRecovery[3];
+    ULONG UnreportedCompletions[3];
+    BOOLEAN BridgeResetFrozen[3];
+} PHOENIX_KMD_STATE;
+#include "phoenix_reset_production.inc"
+
+static void TestAdapterHalt(void)
+{
+    PHOENIX_KMD_STATE state = {0};
+    ULONGLONG id, fresh;
+    UINT node;
+    Reset();
+    /* The journal owner uses the WDDM device, not the library adapter. */
+    state.Device = owner.Adapter;
+    state.Adapter = &state;
+    CHECK(state.Device != state.Adapter);
+    KeInitializeSpinLock(&state.BridgeLock);
+    for (node = 0; node < 3; ++node)
+        CHECK(Bc250PhxBridgeInit(&state.NodeBridges[node], 1, node, 0) == BC250_PHX_BRIDGE_OK);
+    id = Upload(1);
+    fresh = Upload(2);
+    CHECK(Bind(1, 21) == id);
+    HipJournalSubmitted(id, 1, 1, 4096);
+    HipJournalReset(id, TRUE);
+    PhoenixResetNodeBridge(&state, BC250_PHX_NODE_GFX);
+    CHECK(HipFindId(id)->ReplayPending && Cancel(id) == STATUS_DEVICE_BUSY);
+    PhoenixResetNodeBridge(&state, BC250_PHX_NODE_COMPUTE);
+    CHECK(!HipFindId(id)->ReplayPending && HipFindId(id)->State == BC250_HIP_SLOT_FAILED);
+    CHECK(HipFindId(id)->Status == STATUS_CANCELLED);
+    CHECK(Cancel(fresh) == STATUS_SUCCESS);
+}
+
 int main(void)
 {
     currentProcess = &processA;
+    TestAdapterHalt();
     TestShape(); TestOwnershipAndState(); TestPinsAndWrap(); TestPublicationRace();
     TestResetReplay(); TestConcurrentPublication(); TestNonHipFastPath();
     HipJournalOwnerDestroy(&owner);
