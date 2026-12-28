@@ -24,16 +24,17 @@
  * refusal). It takes placement and the CPU view from the BC2A blob. driver/contract/test/shared-resource-test.cpp
  * holds these statements to the kernel driver's own readers.
  *
- * Textures of this form are LINEAR. The record carries the whole VkImageCreateInfo that the creator's engine gave
+ * Versions 1 and 2 use LINEAR textures. The record carries the whole VkImageCreateInfo that the creator's engine gave
  * and a hash of the layout of every subresource. The opener makes its own record from its own engine for the same
  * description and compares the two with Bc250SharedResourceMatchWhy, the one match rule of both shells. The rule
  * compares the layout, not the engine: two engines (DXVK for D3D11, vkd3d-proton for D3D12) give different usage,
  * flags and view formats for one description, and these do not change a LINEAR layout. A LINEAR image has no
- * metadata, so an opener that creates an image of the same layout on the same memory reads the same texels. An
- * OPTIMAL image can have DCC metadata that an opener's engine initializes again
- * when it first uses the image, which would destroy the creator's content; a later version of this record can add
- * OPTIMAL with explicit metadata handling (for example a DRM format modifier without DCC); the Tiling field is
- * there for it.
+ * metadata, so an opener that creates an image of the same layout on the same memory reads the same texels. Version 3 is an
+ * opt-in reader for a GPU-only, single-level, single-layer composed window image. The layout build ID
+ * names a shared source and settings manifest, including the no-metadata external image policy. Its
+ * issuer must first establish the same tiling for both architectures on this adapter. An artifact file
+ * hash or the driver UUID alone cannot do this. Require a compatible reader before creating the image.
+ * No writer selects this version yet. Do not query linear subresource pitches for OPTIMAL.
  *
  * The rules of which descriptions may have this form follow D3D11 shared resources (direct3d-11-1-features.md,
  * "Extended support for shared Texture2D resources", plus WDDM 2.0 map-on-default textures): DEFAULT usage,
@@ -53,8 +54,9 @@ extern "C" {
 
 #define BC250_SHARED_RESOURCE_MAGIC    0x52363253u /* "S26R" little endian */
 /* Version 2: version 1's bytes with CreatorApi in place of Reserved0, and the match rule
- * Bc250SharedResourceMatchWhy. A writer writes version 2; a reader accepts versions 1 and 2. */
+ * Bc250SharedResourceMatchWhy. Default writers and readers stay on versions 1 and 2. */
 #define BC250_SHARED_RESOURCE_VERSION    2u
+#define BC250_SHARED_RESOURCE_OPTIMAL    3u
 #define BC250_SHARED_RESOURCE_VERSION_1  1u
 #define BC250_SHARED_RESOURCE_BYTES      240u
 
@@ -122,6 +124,7 @@ extern "C" {
 
 /* Vulkan wire numbers (vulkan_core.h). */
 #define BC250_SR_VK_IMAGE_TYPE_2D        1u
+#define BC250_SR_VK_TILING_OPTIMAL       0u
 #define BC250_SR_VK_TILING_LINEAR        1u
 #define BC250_SR_VK_SAMPLE_COUNT_1       1u
 #define BC250_SR_VK_SHARING_EXCLUSIVE    0u
@@ -152,6 +155,7 @@ extern "C" {
 #define BC250_SR_WHY_VK_FORMAT          "record vulkan format"
 #define BC250_SR_WHY_DESCRIPTION        "record description"
 #define BC250_SR_WHY_LAYOUT             "record layout"
+#define BC250_SR_WHY_BUILD              "record layout build"
 #define BC250_SR_WHY_IDENTITY           "record identity"
 #define BC250_SR_WHY_ALLOCATION_LENGTH  "allocation length"
 #define BC250_SR_WHY_ALLOCATION_RECORD  "allocation record"
@@ -187,12 +191,13 @@ typedef struct _BC250_SHARED_RESOURCE {
     /* FNV-1a 64 of four fields of the VkSubresourceLayout of every subresource (not size): start at
      * BC250_SR_FNV_BASIS, then Bc250SharedResourceLayoutAdd for each subresource, layer-major then mip (for each
      * layer, every mip from 0).
-     * 0 for a buffer. */
+     * 0 for a buffer, heap or OPTIMAL texture. */
     unsigned long long LayoutHash;
 
     /* VkPhysicalDeviceIDProperties of the creator's device. DeviceUuid is the same-adapter check of the match rule.
-     * DriverUuid is for diagnostics only: RADV gives one constant driverUUID for every build, so it does not
-     * identify a build. LayoutHash, VkFormat and the memory fit are the proof that two builds are compatible. */
+     * In versions 1 and 2 DriverUuid is for diagnostics only: RADV gives one constant driverUUID for every build, so it does not
+     * identify a build. LayoutHash, VkFormat and the memory fit are the proof that two builds are compatible.
+     * Version 3 uses those 16 diagnostic bytes for the nonzero layout build ID instead. */
     unsigned char DriverUuid[16], DeviceUuid[16];
 } BC250_SHARED_RESOURCE;
 
@@ -301,6 +306,55 @@ static __inline const char *Bc250SharedResourceDescWhy(const BC250_SHARED_RESOUR
     return BC250_SR_WHY_OK;
 }
 
+static __inline int Bc250SharedResourceIdPresent(const unsigned char *Id)
+{
+    unsigned int i;
+    for (i = 0; i < 16; ++i)
+        if (Id[i]) return 1;
+    return 0;
+}
+
+/* Only the two confirmed window view families. No list, one base format,
+ * or exactly the base and its sRGB view in either order. */
+static __inline const char *Bc250SharedOptimalViewsWhy(const BC250_SHARED_RESOURCE *R)
+{
+    const unsigned int base = R->VkFormat;
+    const unsigned int srgb = base == 37 ? 43u : 50u;
+    if (!R->ViewFormatCount) return BC250_SR_WHY_OK;
+    if (R->ViewFormatCount == 1)
+        return R->ViewFormats[0] == base ? BC250_SR_WHY_OK : BC250_SR_WHY_VIEW_FORMATS;
+    if (!(R->CreateFlags & 0x8u)) return BC250_SR_WHY_CREATE_INFO;
+    if (R->ViewFormatCount == 2 &&
+        ((R->ViewFormats[0] == base && R->ViewFormats[1] == srgb) ||
+         (R->ViewFormats[0] == srgb && R->ViewFormats[1] == base)))
+        return BC250_SR_WHY_OK;
+    return BC250_SR_WHY_VIEW_FORMATS;
+}
+
+/* Version 3 has no row pitch and cannot be a scan-out allocation. The opener checks
+ * the accompanying GPU-only allocation with Bc250SharedResourceAllocWhy. */
+static __inline const char *Bc250SharedOptimalWhy(const BC250_SHARED_RESOURCE *R)
+{
+    if (R->CpuAccessFlags) return BC250_SR_WHY_USAGE;
+    if (R->MipLevels != 1 || R->ArraySize != 1) return BC250_SR_WHY_SUBRESOURCES;
+    if (R->MiscFlags) return BC250_SR_WHY_MISC;
+    if (!(R->BindFlags & BC250_SR_BIND_RENDER_TARGET) ||
+        (R->BindFlags & ~(BC250_SR_BIND_SHADER_RESOURCE | BC250_SR_BIND_RENDER_TARGET)))
+        return BC250_SR_WHY_BIND;
+    /* RGBA8 and BGRA8 UNORM. The engines may add compatible views. */
+    if (!((R->Format == 28 && R->VkFormat == 37) || (R->Format == 87 && R->VkFormat == 44)))
+        return BC250_SR_WHY_VK_FORMAT;
+    /* Mutable format and extended usage only. No sparse or protected images.
+     * Require a color attachment, with optional transfer and sampling uses. */
+    if ((R->CreateFlags & ~0x108u) || !(R->CreateUsage & 0x10u) || (R->CreateUsage & ~0x17u))
+        return BC250_SR_WHY_CREATE_INFO;
+    if (R->MemorySize < 4ull * R->Width * R->Height) return BC250_SR_WHY_MEMORY;
+    if (R->LayoutHash) return BC250_SR_WHY_LAYOUT;
+    if (!Bc250SharedResourceIdPresent(R->DriverUuid)) return BC250_SR_WHY_BUILD;
+    if (!Bc250SharedResourceIdPresent(R->DeviceUuid)) return BC250_SR_WHY_IDENTITY;
+    return Bc250SharedOptimalViewsWhy(R);
+}
+
 /* The shape rule of a whole record: the header, the description (Bc250SharedResourceDescWhy), and an engine
  * create info and memory that this form can carry. It does not compare the record with any engine; that is the
  * opener's work. */
@@ -310,7 +364,10 @@ static __inline const char *Bc250SharedResourceRecordWhy(const BC250_SHARED_RESO
     unsigned int i;
     if (!R) return BC250_SR_WHY_ARGUMENTS;
     if (R->Magic != BC250_SHARED_RESOURCE_MAGIC) return BC250_SR_WHY_MAGIC;
-    if (R->Version != BC250_SHARED_RESOURCE_VERSION && R->Version != BC250_SHARED_RESOURCE_VERSION_1)
+    if (R->Version == BC250_SHARED_RESOURCE_OPTIMAL) {
+        if (R->Dimension != BC250_SHARED_RESOURCE_TEXTURE2D || R->Tiling != BC250_SR_VK_TILING_OPTIMAL)
+            return BC250_SR_WHY_VERSION;
+    } else if (R->Version != BC250_SHARED_RESOURCE_VERSION && R->Version != BC250_SHARED_RESOURCE_VERSION_1)
         return BC250_SR_WHY_VERSION;
     if (R->Bytes != BC250_SHARED_RESOURCE_BYTES) return BC250_SR_WHY_LENGTH;
     why = Bc250SharedResourceDescWhy(R);
@@ -333,8 +390,12 @@ static __inline const char *Bc250SharedResourceRecordWhy(const BC250_SHARED_RESO
         if (R->ImageType != BC250_SR_VK_IMAGE_TYPE_2D || !R->VkFormat || R->ExtentWidth != R->Width ||
             R->ExtentHeight != R->Height || R->ExtentDepth != 1 || R->VkMipLevels != R->MipLevels ||
             R->VkArrayLayers != R->ArraySize || R->VkSamples != BC250_SR_VK_SAMPLE_COUNT_1 ||
-            R->Tiling != BC250_SR_VK_TILING_LINEAR || R->InitialLayout != BC250_SR_VK_LAYOUT_UNDEFINED ||
+            R->InitialLayout != BC250_SR_VK_LAYOUT_UNDEFINED ||
             R->BufferSize) return BC250_SR_WHY_CREATE_INFO;
+        if (R->Version == BC250_SHARED_RESOURCE_OPTIMAL) {
+            why = Bc250SharedOptimalWhy(R);
+            if (!Bc250SharedResourceWhyOk(why)) return why;
+        } else if (R->Tiling != BC250_SR_VK_TILING_LINEAR) return BC250_SR_WHY_CREATE_INFO;
         if (R->ViewFormatCount > BC250_SHARED_RESOURCE_VIEW_FORMATS) return BC250_SR_WHY_VIEW_FORMATS;
     }
     for (i = R->ViewFormatCount; i < BC250_SHARED_RESOURCE_VIEW_FORMATS; ++i)
@@ -355,10 +416,10 @@ static __inline const char *Bc250SharedResourceRecordWhy(const BC250_SHARED_RESO
     return BC250_SR_WHY_OK;
 }
 
-/* Reads a received record: exactly BC250_SHARED_RESOURCE_BYTES bytes that pass Bc250SharedResourceRecordWhy.
+/* Reads an unaligned record. Only opt in after the layout build is qualified. Require exactly BC250_SHARED_RESOURCE_BYTES bytes that pass Bc250SharedResourceRecordWhy.
  * *Out is written only on BC250_SR_WHY_OK. Data may be unaligned. */
-static __inline const char *Bc250SharedResourceDecodeWhy(const void *Data, unsigned int Bytes,
-                                                        BC250_SHARED_RESOURCE *Out)
+static __inline const char *Bc250SharedResourceDecodeVersionWhy(const void *Data, unsigned int Bytes,
+                                                               BC250_SHARED_RESOURCE *Out, int AllowOptimal)
 {
     BC250_SHARED_RESOURCE r;
     const unsigned char *s = (const unsigned char *)Data;
@@ -368,9 +429,37 @@ static __inline const char *Bc250SharedResourceDecodeWhy(const void *Data, unsig
     if (!Data || !Out) return BC250_SR_WHY_ARGUMENTS;
     if (Bytes != BC250_SHARED_RESOURCE_BYTES) return BC250_SR_WHY_LENGTH;
     for (i = 0; i < BC250_SHARED_RESOURCE_BYTES; ++i) d[i] = s[i];
+    if (!AllowOptimal && r.Magic == BC250_SHARED_RESOURCE_MAGIC && r.Version == BC250_SHARED_RESOURCE_OPTIMAL)
+        return BC250_SR_WHY_VERSION;
     why = Bc250SharedResourceRecordWhy(&r);
     if (Bc250SharedResourceWhyOk(why)) *Out = r;
     return why;
+}
+
+/* The existing shell entry point remains LINEAR only. */
+static __inline const char *Bc250SharedResourceDecodeWhy(const void *Data, unsigned int Bytes,
+                                                        BC250_SHARED_RESOURCE *Out)
+{
+    return Bc250SharedResourceDecodeVersionWhy(Data, Bytes, Out, 0);
+}
+
+/* Both records already passed the common checks. For OPTIMAL also require
+ * equal create fields, ordered formats, layout build and memory requirements. */
+static __inline const char *Bc250SharedOptimalMatchWhy(const BC250_SHARED_RESOURCE *A,
+                                                      const BC250_SHARED_RESOURCE *B)
+{
+    unsigned int i;
+    if (A->CreateFlags != B->CreateFlags || A->CreateUsage != B->CreateUsage)
+        return BC250_SR_WHY_CREATE_INFO;
+    if (A->ViewFormatCount > BC250_SHARED_RESOURCE_VIEW_FORMATS || A->ViewFormatCount != B->ViewFormatCount)
+        return BC250_SR_WHY_VIEW_FORMATS;
+    for (i = 0; i < A->ViewFormatCount; ++i)
+        if (A->ViewFormats[i] != B->ViewFormats[i]) return BC250_SR_WHY_VIEW_FORMATS;
+    if (A->MemorySize != B->MemorySize || A->MemoryAlignment != B->MemoryAlignment ||
+        A->MemoryTypeBits != B->MemoryTypeBits) return BC250_SR_WHY_MEMORY;
+    for (i = 0; i < 16; ++i)
+        if (A->DriverUuid[i] != B->DriverUuid[i]) return BC250_SR_WHY_BUILD;
+    return BC250_SR_WHY_OK;
 }
 
 /* THE match rule of the ENGINE LAYOUT form, for every opener of every shell. Received is the decoded record of the
@@ -383,7 +472,7 @@ static __inline const char *Bc250SharedResourceDecodeWhy(const void *Data, unsig
  * mips, layers, samples and tiling; LayoutHash; the fit of the opener's memory (own MemorySize <= AllocBytes; own
  * MemoryAlignment <= BC250_SHARED_RESOURCE_MAX_ALIGNMENT, from Bc250SharedResourceRecordWhy, and the opener maps the
  * allocation at an address of its own alignment); DeviceUuid.
- * Not compared: CreateFlags, CreateUsage, ViewFormatCount and ViewFormats, BufferSize, MemorySize and MemoryAlignment
+ * For versions 1 and 2 only, not compared: CreateFlags, CreateUsage, ViewFormatCount and ViewFormats, BufferSize, MemorySize and MemoryAlignment
  * of the creator, MemoryTypeBits, DriverUuid and CreatorApi. They belong to each engine's own image or buffer and do
  * not change a LINEAR layout; a change that does changes LayoutHash or the opener's memory size, which the rule
  * compares. A buffer has no layout: both buffers hold at least Width bytes (Bc250SharedResourceRecordWhy), and the
@@ -413,6 +502,7 @@ static __inline const char *Bc250SharedResourceMatchWhy(const BC250_SHARED_RESOU
     if (!AllocBytes || b->MemorySize > AllocBytes) return BC250_SR_WHY_MEMORY;
     for (i = 0; i < 16; ++i)
         if (a->DeviceUuid[i] != b->DeviceUuid[i]) return BC250_SR_WHY_IDENTITY;
+    if (a->Version == BC250_SHARED_RESOURCE_OPTIMAL) return Bc250SharedOptimalMatchWhy(a, b);
     return BC250_SR_WHY_OK;
 }
 
