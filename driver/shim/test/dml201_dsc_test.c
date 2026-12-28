@@ -5,10 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../kmd/dsc_policy.h"
-// Check that a zero link budget stops the search before it reaches the solver.
+// Count only the direct solver call in dsc_dml201.h. Calls in dsc_policy.h are outside this macro.
 // The later DML input check rejects the same invalid spread independently.
-static unsigned solverCalls;
-#define Bc250DscSolveTarget(...) (++solverCalls, Bc250DscSolveTarget(__VA_ARGS__))
+static unsigned directDml201SolverCalls;
+#define Bc250DscSolveTarget(...) (++directDml201SolverCalls, Bc250DscSolveTarget(__VA_ARGS__))
 #include "../../kmd/dsc_dml201.h"
 #undef Bc250DscSolveTarget
 // Only count the capability check in the SST selector.
@@ -745,14 +745,14 @@ static void test_verify(void)
     CHECK(link.PayloadKbps==4194048 && link.BudgetKbps==4203671);
     base=f;
     f.request.Pipe.ZeroDownspread=2u;
-    solverCalls=0;
+    directDml201SolverCalls=0;
     CHECK(!plan());
-    CHECK(solverCalls==0);
+    CHECK(directDml201SolverCalls==0);
     CHECK(memcmp(&out,&empty,sizeof(out))==0);
     f=base;
-    solverCalls=0;
+    directDml201SolverCalls=0;
     CHECK(plan());
-    CHECK(solverCalls==1);
+    CHECK(directDml201SolverCalls==1);
 #define REFUSE(change) do { f=base; memset(&link,0xa5,sizeof(link)); change; \
     CHECK(!VERIFY() && !memcmp(&link,&zero,sizeof(link))); } while(0)
     REFUSE(f.caps=Bc250DcnCaps201);

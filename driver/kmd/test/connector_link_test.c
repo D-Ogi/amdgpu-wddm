@@ -695,6 +695,7 @@ long Bc250AuxDpcdRead(BC250_AUX_SESSION* a,unsigned long address,unsigned char* 
     CHECK(aux_open && address && length);
     memset(data,0,length);
     if(cec_mock_enabled && ((address>=0x3000ul && address<0x3030ul) || address==(unsigned long)DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1)) {
+        if(drain_test)CHECK(device.Connector.Running);
         if(cec_mock_fail_aux) return STATUS_IO_DEVICE_ERROR;
         if(address==(unsigned long)DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1 && length==1ul) {
             data[0]=cec_esi_irq;
@@ -708,12 +709,13 @@ long Bc250AuxDpcdRead(BC250_AUX_SESSION* a,unsigned long address,unsigned char* 
     return io_step(a->Io,"aux-read");
 }
 long Bc250AuxDpcdSetIgnoreMsaTiming(BC250_AUX_SESSION* a,int enable)
-{ CHECK(a && aux_open); ++dp_msa_ignore_writes; dp_msa_ignore_last=enable; tell("msa=%d ",enable); return msa_fail?STATUS_IO_DEVICE_ERROR:0; }
+{ CHECK(a && aux_open); if(drain_test)CHECK(device.Connector.Running); ++dp_msa_ignore_writes; dp_msa_ignore_last=enable; tell("msa=%d ",enable); return msa_fail?STATUS_IO_DEVICE_ERROR:0; }
 long Bc250AuxTransfer(BC250_AUX_SESSION* a,unsigned long action,unsigned long address,unsigned char* data,unsigned long length,unsigned long* got)
 {
     CHECK(aux_open && action==BC250_AUX_DP_WRITE && address && data && length);
     *got=length;
     if(cec_mock_enabled && ((address>=0x3000ul && address<0x3030ul) || address==(unsigned long)DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1)) {
+        if(drain_test)CHECK(device.Connector.Running);
         if(cec_mock_fail_aux) return STATUS_IO_DEVICE_ERROR;
         if(address==(unsigned long)DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1 && length==1ul) {
             cec_esi_irq=(unsigned char)(cec_esi_irq & ~data[0]);
@@ -792,7 +794,7 @@ long Bc250OptcEnable(BC250_DISP_IO* io)
 long Bc250OptcSetDrr(BC250_DISP_IO* io,unsigned long minVt,unsigned long maxVt,unsigned long nomVt)
 { CHECK(io && nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL && minVt>=nomVt && maxVt>=minVt && maxVt<=BC250_VRR_OPTC2_MAX_VTOTAL); ++optc_drr_sets; tell("drr=%lu..%lu ",minVt,maxVt); return drr_fail?STATUS_IO_DEVICE_ERROR:0; }
 long Bc250OptcDisableDrr(BC250_DISP_IO* io,unsigned long nomVt)
-{ CHECK(io && (nomVt==0ul || (nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL))); ++optc_drr_disables; tell("drr-off=%lu ",nomVt); return 0; }
+{ CHECK(io && (nomVt==0ul || (nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL))); if(drain_test)CHECK(device.Connector.Running); ++optc_drr_disables; tell("drr-off=%lu ",nomVt); return 0; }
 static NTSTATUS DcnRuntimeSurface(BC250_DEVICE* d,BOOLEAN unblank)
 { long s=boundary_step(d->ConnectorLink,unblank?"surface":"suspend-surface",0);CHECK(primary_locks);if(unblank)CHECK(crtc_enabled && d->RuntimePostValid);
   CHECK(pipe_plans==pipe_programs);if(unblank)CHECK(pipe_programs);   /* BD-197: the plan before every surface write */
@@ -3544,6 +3546,64 @@ static void apply_vrr(void)
 #endif
 }
 
+static void cec_setup_connected(ULONG generation, uint8_t caps, uint16_t phys);
+
+/* Exercise each suspend decision without a preceding full power-down.
+ * In the local path the previous owner already stopped audio. */
+static void dsc_suspend_guards(void)
+{
+    unsigned scenario;
+    for(scenario=0;scenario<5;++scenario) {
+        unsigned gone,stops;
+        NTSTATUS status;
+        reset(BC250_SINK_DP);
+        CHECK(commit()==STATUS_SUCCESS && link.Current.Valid && audio_stops);
+        link.UsedDsc=TRUE;
+        link.DscGeneration=observed_generation;
+        gone=cursor_gone;
+        stops=audio_stops;
+        event_count=boundary_steps=0;
+        if(scenario==0) {
+            /* The full suspend must retain the mode if audio is busy. */
+            audio_debt=1;
+            CHECK(ConnectorLinkSuspend(&device)==STATUS_DEVICE_NOT_READY);
+            CHECK(link.Current.Valid && link.UsedDsc);
+            CHECK(cursor_gone==gone+1 && audio_stops==stops+1);
+            balanced();
+            continue;
+        }
+        if(scenario==1) {
+            /* The local drain revokes the mode before it checks audio. */
+            audio_debt=1;
+            status=ConnectorLinkSuspendLocal(&device);
+            CHECK(status==STATUS_DEVICE_NOT_READY && !link.Current.Valid);
+        } else if(scenario==2) {
+            /* A detached link with pending DSC still needs the writer. */
+            link.Active=FALSE;
+            acquire_fail=1;
+            status=ConnectorLinkSuspendLocal(&device);
+            CHECK(status==STATUS_DEVICE_BUSY && !link.Suspended && link.UsedDsc);
+        } else if(scenario==3) {
+            fail_step=1;
+            CHECK(!link.Failure.Recorded);
+            status=ConnectorLinkSuspendLocal(&device);
+            CHECK(status==STATUS_IO_DEVICE_ERROR && event_index("dp-blank",0)==0);
+            CHECK(!link.Failure.Recorded && !link.Current.Valid && link.UsedDsc);
+        } else {
+            /* The detached fast path also drops CEC without a bus call. */
+            link.Active=link.UsedDsc=FALSE;
+            cec_setup_connected(observed_generation,BC250_DP_CEC_CAP_TUNNELING,0x2000u);
+            device.Connector.Cec.Enabled=1u;
+            cec_dpcd[1]=DP_CEC_TUNNELING_ENABLE;
+            status=ConnectorLinkSuspendLocal(&device);
+            CHECK(status==STATUS_SUCCESS && link.Suspended);
+            CHECK(!cec_ctrl_writes && event_index("aux-open",0)<0);
+        }
+        CHECK(cursor_gone==gone && audio_stops==stops);
+        balanced();
+    }
+}
+
 static void dsc_power_down(void)
 {
     BC250_DCN_CAPS caps=Bc250DcnCaps201;
@@ -3553,6 +3613,7 @@ static void dsc_power_down(void)
     for(variant=0;variant<13;++variant) {
         ULONGLONG start;
         int localBlank, idle, save;
+        unsigned goneBefore, stopsBefore;
         const char* surface = variant==7 ? "original-surface" : "suspend-surface";
         reset(BC250_SINK_DP);
         CHECK(commit()==STATUS_SUCCESS);
@@ -3561,6 +3622,19 @@ static void dsc_power_down(void)
             link.UsedDsc=TRUE;
             link.DscGeneration=observed_generation;
         }
+        /* Variant 2 proves the controls reach the bus before retirement.
+         * Variant 11 denies the early owner and permits only local cleanup after idle. */
+        if(variant==2 || variant==11) {
+            cec_setup_connected(observed_generation,BC250_DP_CEC_CAP_TUNNELING,0x2000u);
+            device.Connector.Cec.Enabled=1u;
+            cec_dpcd[1]=DP_CEC_TUNNELING_ENABLE;
+            link.UsedVrr=link.UsedDpMsaIgnore=TRUE;
+            CHECK(device.Connector.Cec.Supported && device.Connector.Cec.Connected &&
+                device.Connector.Cec.Generation==observed_generation);
+            CHECK(!cec_ctrl_writes && !dp_msa_ignore_writes && !optc_drr_disables);
+        }
+        goneBefore=cursor_gone;
+        stopsBefore=audio_stops;
         drain_test=1;
         device.Connector.Running=1;
         device.Connector.Enabled=1;
@@ -3600,6 +3674,15 @@ static void dsc_power_down(void)
             (variant==2 || variant==11)?1u:2u));
         CHECK(!pcon_reset_calls && idle>0 && save>idle);
         if(variant<3)CHECK(display_failure==STATUS_SUCCESS && !local_errors);
+        if(variant==2 || variant==11) {
+            unsigned early=variant==2?1u:0u;
+            CHECK(cursor_gone==goneBefore+2u && audio_stops==stopsBefore+1u);
+            CHECK(cec_ctrl_writes==early);
+            CHECK(cec_dpcd[1]==(early?0u:DP_CEC_TUNNELING_ENABLE));
+            CHECK(dp_msa_ignore_writes==early);
+            CHECK(optc_drr_disables==early);
+            CHECK(event_index("aux-open",(unsigned)(event_index("retire",0)+1))<0);
+        }
         if(variant==2)before("visibility-off","retire");
         before("retire","wait-idle");
         before("wait-idle","save-engines");
@@ -4177,7 +4260,7 @@ int main(void)
     apply_visibility();
     apply_converter();
     apply_vrr();
-    dsc_lifecycle();dsc_power_down();
+    dsc_lifecycle();dsc_suspend_guards();dsc_power_down();
     cec_lifecycle();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
