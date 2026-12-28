@@ -116,8 +116,9 @@ static inline int Bc250DscPlanDml201(const BC250_DCN_CAPS *caps, const BC250_SIN
     // Bound the solver before it chooses bpp. Require byte-aligned
     // chunks so no additional rounded payload can escape the budget.
     t=&out->Transport;
-    out->BudgetKbps=Bc250DscDpFecAvailKbps(request->LinkRateCode,request->Pipe.DpLanes);
-    if (!request->Pipe.ZeroDownspread) out->BudgetKbps=out->BudgetKbps*997ull/1000ull;
+    out->BudgetKbps=Bc250DpFecBudgetKbps(request->LinkRateCode,request->Pipe.DpLanes,
+        request->Pipe.ZeroDownspread);
+    if (!out->BudgetKbps) goto refuse;
     if (!Bc250DscSolveTarget(caps,&common,timing,request->Pipe.OutputBpc,
             request->LinkRateCode,request->Pipe.DpLanes,out->BudgetKbps,
             BC250_DSC_PLAN_DP_SST,BC250_DP_DSC_RX_DECOMPRESS,0,t) ||
@@ -134,4 +135,27 @@ static inline int Bc250DscPlanDml201(const BC250_DCN_CAPS *caps, const BC250_SIN
 refuse:
     memset(out,0,sizeof(*out));
     return 0;
+}
+
+// Re-evaluate the exact timing against the current receiver before source setup.
+// The caller owns the connection generation and the workspace. Keep both plan
+// buffers off the kernel stack. Compare all fields, including the PPS and DLG.
+// Bc250DscPlanDml201 clears both the structure and its padding before use.
+static inline int Bc250DscDml201Training(const BC250_DCN_CAPS *caps, const BC250_SINK *sink,
+    const BC250_DSC_DML201_REQUEST *request, const BC250_DSC_DML201_PLAN *selected,
+    void *workspace, size_t bytes, BC250_DSC_DML201_PLAN *current, BC250_DP_DSC_TRAIN *out)
+{
+    const BC250_DSC_PLAN *t;
+    if (!out) return 0;
+    memset(out,0,sizeof(*out));
+    if (!selected || !current || current==selected ||
+        !Bc250DscPlanDml201(caps,sink,request,workspace,bytes,current) ||
+        memcmp(selected,current,sizeof(*current))) return 0;
+    t=&current->Transport;
+    out->Rate=t->LinkRateCode;
+    out->Lanes=t->Lanes;
+    out->ZeroDownspread=request->Pipe.ZeroDownspread;
+    out->PayloadKbps=t->CompressedKbps;
+    out->BudgetKbps=current->BudgetKbps;
+    return 1;
 }

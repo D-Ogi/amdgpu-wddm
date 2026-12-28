@@ -136,3 +136,27 @@ enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *Io,
     const uint8_t Caps[16], uint32_t PixelKHz, BC250_DP_TRAIN_RESULT *Result);
 enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO *Io,
     const uint8_t Caps[16], uint32_t PixelKHz, unsigned Bpc, BC250_DP_TRAIN_RESULT *Result);
+
+// DP 1.x SST payload after the 8b/10b code, 2.4 percent FEC reserve and optional 0.3 percent spread.
+// Round down at each step. The same calculation applies before planning and before training.
+static inline uint64_t Bc250DpFecBudgetKbps(unsigned rate,unsigned lanes,unsigned zeroDownspread)
+{
+    uint64_t kbps;
+    if((rate!=6u && rate!=10u && rate!=20u && rate!=30u) ||
+       (lanes!=1u && lanes!=2u && lanes!=4u) || zeroDownspread>1u) return 0;
+    kbps=(uint64_t)rate*27000u*8u*lanes*976u/1000u;
+    return zeroDownspread?kbps:kbps*997u/1000u;
+}
+
+typedef struct BC250_DP_DSC_TRAIN {
+    unsigned Rate, Lanes, ZeroDownspread;
+    uint64_t PayloadKbps, BudgetKbps;
+} BC250_DP_DSC_TRAIN;
+
+// Host tests only. No driver caller until the engine, power, reset, running clock and
+// receiver are proven and the complete modeset and rollback pass independent review.
+// Train one validated external SST transport. The caller owns an unchanged attachment,
+// blank video, the configured source and FEC readiness on both ends. Failure requires
+// teardown before a new plan. Success only indicates CR and EQ at these exact settings.
+enum BC250_DP_TRAIN_STATUS Bc250DpTrainDsc(const BC250_DP_TRAIN_IO *Io,
+    const uint8_t Caps[16], const BC250_DP_DSC_TRAIN *Plan, BC250_DP_TRAIN_RESULT *Result);

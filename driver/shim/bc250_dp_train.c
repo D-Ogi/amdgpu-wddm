@@ -222,6 +222,8 @@ unsigned Bc250DpFirstRate(const uint8_t caps[16],uint32_t pixel)
 {
     return Bc250DpFirstRateBpc(caps,pixel,8u);
 }
+typedef char fecBudgetRateCodes[(LINK_RATE_LOW==6 && LINK_RATE_HIGH==10 &&
+    LINK_RATE_HIGH2==20 && LINK_RATE_HIGH3==30)?1:-1];
 typedef char downstreamPortAddress[BC250_DP_DOWNSTREAM_PORT_DPCD==DP_DOWNSTREAM_PORT_0?1:-1];
 int Bc250DpDownstreamPortReadable(const uint8_t caps[16])
 {
@@ -413,26 +415,18 @@ static int cleanup(struct dc_link *l)
     if(l->io->Disable(l->io->Context)) rc=1;
     l->r->CleanupFailed|=(unsigned)rc;return rc;
 }
-enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
-    uint32_t pixel,unsigned bpc,BC250_DP_TRAIN_RESULT *r)
+static enum BC250_DP_TRAIN_STATUS trainRates(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
+    unsigned lanes,unsigned rate,unsigned last,BC250_DP_TRAIN_RESULT *r)
 {
     struct shim_dc dc={0};struct shim_ctx ctx={&dc};struct dc_link l={&ctx,io,r,0};
     struct link_resource resource={0};struct link_training_settings s;
-    enum link_training_result result;unsigned rate,next,interval,lanes;
+    enum link_training_result result;unsigned next,interval;
     BC250_DP_TRAIN_ATTEMPT *tried;
     uint8_t b[2];int touched=0;
-    if(!r) return BC250_DP_TRAIN_ARGUMENT;
-    memset(r,0,sizeof(*r));
-    if(!io || !caps || !pixel || (bpc!=8u && bpc!=10u) ||
-        !io->Current || !io->Read || !io->Write || !io->Enable ||
-        !io->Pattern || !io->Drive || !io->Disable || !io->NowUs || !io->DelayUs) return r->Status=BC250_DP_TRAIN_ARGUMENT;
-    rate=maxRate(caps);
-    if(!rate || pixel>Bc250DpMaxPixelClockBpc(caps,bpc)) return r->Status=BC250_DP_TRAIN_UNSUPPORTED;
-    lanes=caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK;
     interval=caps[DP_TRAINING_AUX_RD_INTERVAL]&DP_TRAINING_AUX_RD_MASK;
     l.began=io->NowUs(io->Context);
     r->Lanes=lanes;r->Enhanced=(caps[DP_MAX_LANE_COUNT]&DP_ENHANCED_FRAME_CAP)!=0;
-    rate=firstRate(rate,lanes,pixel,bpc);r->FirstRate=rate;
+    r->FirstRate=rate;
     // Rates only go down, so there are at most four attempts and each has its own record.
     for(;;) {
         r->Rate=rate;tried=&r->Tried[r->Attempts++&3u];
@@ -465,16 +459,53 @@ enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO *io,const uin
         }
         if(cleanup(&l)) { r->Status=BC250_DP_TRAIN_IO_ERROR;touched=0;break; }
         touched=0;
-        // The next lower rate is tried while it still carries the mode: HBR to RBR as before BD-139. A first rate
-        // above HBR was chosen because HBR does not carry the mode, so its failure ends here; the connector then
-        // keeps this sink below it (connector_link.c).
         next=lowerRate(rate);
-        if(next && pixel<=capacityBpc(next,lanes,bpc)) { rate=next;continue; }
+        if(next>=last) { rate=next;continue; }
         r->Status=r->Phase==1?BC250_DP_TRAIN_CR_FAILED:BC250_DP_TRAIN_EQ_FAILED;break;
     }
     if(touched) (void)cleanup(&l);
     r->ElapsedUs=io->NowUs(io->Context)-l.began;return r->Status;
 }
+static int trainIoValid(const BC250_DP_TRAIN_IO *io)
+{
+    return io && io->Current && io->Read && io->Write && io->Enable &&
+        io->Pattern && io->Drive && io->Disable && io->NowUs && io->DelayUs;
+}
+
+enum BC250_DP_TRAIN_STATUS Bc250DpTrainBpc(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
+    uint32_t pixel,unsigned bpc,BC250_DP_TRAIN_RESULT *r)
+{
+    unsigned first,last,lanes;
+    if(!r) return BC250_DP_TRAIN_ARGUMENT;
+    memset(r,0,sizeof(*r));
+    if(!trainIoValid(io) || !caps || !pixel || (bpc!=8u && bpc!=10u))
+        return r->Status=BC250_DP_TRAIN_ARGUMENT;
+    first=Bc250DpFirstRateBpc(caps,pixel,bpc);
+    if(!first) return r->Status=BC250_DP_TRAIN_UNSUPPORTED;
+    lanes=caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK;
+    // The first rate is already the lowest that fits, except when HBR can fall back to RBR.
+    last=pixel<=capacityBpc(LINK_RATE_LOW,lanes,bpc)?LINK_RATE_LOW:first;
+    return trainRates(io,caps,lanes,first,last,r);
+}
+
+enum BC250_DP_TRAIN_STATUS Bc250DpTrainDsc(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
+    const BC250_DP_DSC_TRAIN *plan,BC250_DP_TRAIN_RESULT *r)
+{
+    uint64_t budget;
+    if(!r) return BC250_DP_TRAIN_ARGUMENT;
+    memset(r,0,sizeof(*r));
+    if(!trainIoValid(io) || !caps || !plan || !plan->PayloadKbps || plan->ZeroDownspread>1u)
+        return r->Status=BC250_DP_TRAIN_ARGUMENT;
+    budget=Bc250DpFecBudgetKbps(plan->Rate,plan->Lanes,plan->ZeroDownspread);
+    if(!budget || plan->Rate<LINK_RATE_HIGH || plan->Rate>maxRate(caps) ||
+        plan->Lanes>(unsigned)(caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK) ||
+        caps[DP_DPCD_REV]!=DP_DPCD_REV_14 || Bc250DpDownstreamPortReadable(caps) ||
+        plan->BudgetKbps!=budget || plan->PayloadKbps>budget)
+        return r->Status=BC250_DP_TRAIN_UNSUPPORTED;
+    // Changing the rate can change the PPS and the timing model. Return to the caller first.
+    return trainRates(io,caps,plan->Lanes,plan->Rate,plan->Rate,r);
+}
+
 enum BC250_DP_TRAIN_STATUS Bc250DpTrain(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
     uint32_t pixel,BC250_DP_TRAIN_RESULT *r)
 {

@@ -4,7 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../kmd/dsc_policy.h"
+// Check that a zero link budget stops the search before it reaches the solver.
+// The later DML input check rejects the same invalid spread independently.
+static unsigned solverCalls;
+#define Bc250DscSolveTarget(...) (++solverCalls, Bc250DscSolveTarget(__VA_ARGS__))
 #include "../../kmd/dsc_dml201.h"
+#undef Bc250DscSolveTarget
 
 typedef struct {
     BC250_DCN_CAPS caps;
@@ -314,6 +320,58 @@ static void hbr3(void)
     CHECK(out.Display.DscClockKhz == 250753 && out.Display.DelayPixels == 3798);
 }
 
+static void test_verify(void)
+{
+    BC250_DP_DSC_TRAIN link,zero;
+    const BC250_DSC_DML201_PLAN *selected=&saved;
+    memset(&zero,0,sizeof(zero));
+    fixture(516000,8,2,2);
+    CHECK(plan());
+    memcpy(&saved,&out,sizeof(saved));
+#define VERIFY() Bc250DscDml201Training(&f.caps,&f.sink,&f.request,selected,workspace,bytes,&out,&link)
+    CHECK(VERIFY());
+    CHECK(link.Rate==10 && link.Lanes==2 && !link.ZeroDownspread);
+    CHECK(link.PayloadKbps==4194048 && link.BudgetKbps==4203671);
+    base=f;
+    f.request.Pipe.ZeroDownspread=2u;
+    solverCalls=0;
+    CHECK(!plan());
+    CHECK(solverCalls==0);
+    CHECK(memcmp(&out,&empty,sizeof(out))==0);
+    f=base;
+    solverCalls=0;
+    CHECK(plan());
+    CHECK(solverCalls==1);
+#define REFUSE(change) do { f=base; memset(&link,0xa5,sizeof(link)); change; \
+    CHECK(!VERIFY() && !memcmp(&link,&zero,sizeof(link))); } while(0)
+    REFUSE(f.caps=Bc250DcnCaps201);
+    REFUSE(f.request.LinkRateCode=20);
+    REFUSE(f.request.Pipe.DpLanes=1);
+    REFUSE(f.request.Pipe.ZeroDownspread=1);
+    REFUSE(f.sink.ExtCaps.FecCapable=0);
+    REFUSE(f.sink.DscDpcdRead=0);
+    REFUSE(f.sink.Dpcd[5]=1);
+    REFUSE(saved.Packet.Payload[5]^=1);saved.Packet.Payload[5]^=1;
+    REFUSE(saved.Display.DelayPixels++);
+    --saved.Display.DelayPixels;
+    REFUSE(saved.Transport.RequireFec=0);saved.Transport.RequireFec=1;
+    REFUSE(saved.BudgetKbps++);--saved.BudgetKbps;
+    REFUSE(selected=&out);selected=&saved;
+    f=base;
+    CHECK(VERIFY());
+    fixture(750000,8,4,1);
+    f.sink.Dpcd[1]=30;
+    f.request.LinkRateCode=30;
+    CHECK(plan());
+    memcpy(&saved,&out,sizeof(saved));
+    CHECK(VERIFY());
+    CHECK(link.Rate==30 && link.Lanes==1 && link.PayloadKbps==6192000 && link.BudgetKbps==6305506);
+    f.request.LinkRateCode=20;
+    CHECK(!VERIFY() && !memcmp(&link,&zero,sizeof(link)));
+#undef REFUSE
+#undef VERIFY
+}
+
 int main(void)
 {
     bytes = Bc250Dml201WorkspaceSize();
@@ -328,6 +386,7 @@ int main(void)
     capacityLimits();
     clockLimits();
     hbr3();
+    test_verify();
     free(workspace);
     printf("DML201 DSC: %u checks, %u errors\n", checks, errors);
     return errors ? 1 : 0;

@@ -7,6 +7,7 @@
 #include "dcn_caps.h"
 #include "pcon_policy.h"
 #include "../shim/bc250_dp_dsc.h"
+#include "../shim/bc250_dp_train.h"
 #include "../shim/bc250_dsc_pps.h"
 #include <string.h>
 
@@ -63,10 +64,7 @@ static inline int Bc250DscTimingValid(const BC250_TARGET_TIMING *t)
 // Conservative DP 1.4 8b/10b effective payload capacity in kbps with 2.4% FEC overhead (976/1000).
 static inline uint64_t Bc250DscDpFecAvailKbps(uint32_t RateCode, uint32_t Lanes)
 {
-    uint64_t rawKbps;
-    if (!Bc250DscRateValid(RateCode) || !Bc250DscLanesValid(Lanes)) return 0ull;
-    rawKbps = (uint64_t)RateCode * 27000ull * 8ull * (uint64_t)Lanes;
-    return (rawKbps * 976ull) / 1000ull;
+    return Bc250DpFecBudgetKbps(RateCode,Lanes,1u);
 }
 
 // DP 1.4 DSC per-slice EOC/padding overhead in kbps: ceil(NumSlicesH * 256 * PixelClockKhz / HTotal).
