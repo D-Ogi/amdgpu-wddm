@@ -2803,13 +2803,20 @@ PhxOpReleaseFirmware(void *ctx, const uint8_t *data)
 static int
 PhxOpReadVfct(void *ctx, uint8_t *out_buf, size_t buf_len, size_t *out_len)
 {
-    UNREFERENCED_PARAMETER(ctx);
-    UNREFERENCED_PARAMETER(out_buf);
-    UNREFERENCED_PARAMETER(buf_len);
-    if (out_len != NULL) {
-        *out_len = 0u;
-    }
-    return NAGI_PHX_ERR_NOTSUPP;
+    const PHOENIX_KMD_STATE *state = (const PHOENIX_KMD_STATE *)ctx;
+    const BC250_ATOM_IMAGE *rom;
+
+    if (!out_len) return NAGI_PHX_ERR_INVALID;
+    *out_len = 0u;
+    if (!state || !out_buf) return NAGI_PHX_ERR_INVALID;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return NAGI_PHX_ERR_IRQL;
+    /* The consumer requests the selected PCI ROM, not the ACPI envelope. */
+    rom = &state->DisplayRom.Image;
+    if (!rom->Bytes || !rom->Length) return NAGI_PHX_ERR_NOTSUPP;
+    if (buf_len < rom->Length) return NAGI_PHX_ERR_NOSPC;
+    RtlCopyMemory(out_buf, rom->Bytes, rom->Length);
+    *out_len = rom->Length;
+    return NAGI_PHX_OK;
 }
 
 /* ---- Logging & Trap Notification --------------------------------------------------------------------------- */

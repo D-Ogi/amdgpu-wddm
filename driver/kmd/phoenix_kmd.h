@@ -14,6 +14,8 @@
 #include "bc250kmd.h"
 #include "phoenix_dcn314_scanout.h"
 #include "phoenix_dcn314.h"
+#include "atom_firmware.h"
+#include "phoenix_ports.h"
 #include "phoenix_host_ops_bridge.h"
 #include "phoenix_inventory_bridge.h"
 #include "phoenix_uma_probe_bridge.h"
@@ -72,6 +74,10 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG VramMib;
 
     BC250_IP_TABLE CapturedTable;
+    /* Set once before the adapter starts. The host callback borrows the image. */
+    BC250_ATOM_FIRMWARE DisplayRom;
+    PHX_PORTS DisplayPorts;
+    BC250_ATOM_STATUS DisplayPortsStatus;
     NagiPhxInventory Inventory;
     NagiPhxAdapter *Adapter;
     NagiPhxHostOps Ops;

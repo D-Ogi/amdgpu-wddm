@@ -3068,6 +3068,23 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
+/* Inventory is optional. Losing a port description does not disable the boot panel.
+ * No ACPI VFCT buffer or borrowed table pointers survive the capture. */
+_IRQL_requires_(PASSIVE_LEVEL)
+static void PhoenixReadDisplayPorts(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    BC250_ATOM_STATUS reason;
+    NTSTATUS status = AtomFirmwareCapture(State->Device, &State->DisplayRom, &reason);
+    if (NT_SUCCESS(status)) {
+        reason = PhxPortsRead(&State->DisplayRom.Image, &State->DisplayPorts);
+    }
+    if (reason != BC250_ATOM_OK && State->DisplayRom.Storage) {
+        AtomFirmwareRelease(&State->DisplayRom);
+    }
+    State->DisplayPortsStatus = reason;
+    GuardLog("phx: display inventory status=%u paths=%u", (unsigned)reason, State->DisplayPorts.Count);
+}
+
 NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
 {
     PHOENIX_KMD_STATE *state;
@@ -3173,6 +3190,11 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     status = PhoenixExtractIpBases(state);
     if (!NT_SUCCESS(status)) {
         goto fail;
+    }
+
+    state->DisplayPortsStatus = BC250_ATOM_NOT_FOUND;
+    if (liveWddm) {
+        PhoenixReadDisplayPorts(state);
     }
 
     /* Step D: Read MMHUB 3.0.1 FB regs + NBIF seg2 MEMSIZE & validate Stage 1 UMA geometry. */
@@ -3372,6 +3394,9 @@ fail:
     } else {
         PhoenixSetPhase(state, PHOENIX_PHASE_FAILED);
         PhoenixHostDrainWork(state);
+        if (state->DisplayRom.Storage) {
+            AtomFirmwareRelease(&state->DisplayRom);
+        }
         PhoenixHostReleaseTrackedBos(state, TRUE);
         RtlZeroMemory(&state->GfxTestIbBo, sizeof(state->GfxTestIbBo));
         PhoenixUnmapBars(Device, state);
@@ -3543,6 +3568,9 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     if (state->Adapter != NULL) {
         nagi_phx_adapter_destroy(state->Adapter);
         state->Adapter = NULL;
+    }
+    if (state->DisplayRom.Storage) {
+        AtomFirmwareRelease(&state->DisplayRom);
     }
 
     if (Device->GpuStopUnconfirmed) {
