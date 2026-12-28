@@ -14,10 +14,17 @@ typedef unsigned long ULONG;
 typedef unsigned UINT;
 typedef uint64_t ULONGLONG;
 typedef int64_t LONGLONG;
+typedef long long LONG64;
 typedef unsigned char BOOLEAN;
 typedef void* HANDLE;
+typedef UINT D3DDDI_VIDEO_PRESENT_TARGET_ID;
 typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 typedef LARGE_INTEGER PHYSICAL_ADDRESS;
+static long InterlockedCompareExchange(volatile long* p,long v,long expected){long o=*p;if(o==expected)*p=v;return o;}
+static long InterlockedExchange(volatile long* p,long v){long o=*p;*p=v;return o;}
+#define TRUE 1
+#define FALSE 0
+#include "otg_vsync.h"
 typedef struct { UINT VSyncTargetId; LARGE_INTEGER VSyncLast; } BC250_WDDM;
 typedef struct {
     void *Mmio;
@@ -27,13 +34,12 @@ typedef struct {
     struct { UINT Height; } Post,RuntimePost;
     BOOLEAN RuntimePostValid;
     volatile long CommittedVrrActive, CommittedVrrMaxVTotal;
+    volatile LONG OtgActiveMask;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     BC250_DISPLAY_BACKEND DisplayBackend;
     BC250_WDDM *Wddm;
 } BC250_DEVICE;
-static long InterlockedCompareExchange(volatile long* p,long v,long expected){long o=*p;if(o==expected)*p=v;return o;}
 typedef struct { UINT VidPnTargetId; BOOLEAN InVerticalBlank; UINT ScanLine; } DXGKARG_GETSCANLINE;
-#define TRUE 1
-#define FALSE 0
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3u)
 #define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBu)
@@ -76,6 +82,7 @@ int main(void)
     BC250_WDDM w={0};BC250_DEVICE d={0};DXGKARG_GETSCANLINE line={0};
     ULONGLONG observed,old,next;unsigned phase,i;
     w.VSyncTargetId=0;d.Wddm=&w;d.Post.Height=1200;d.VidPnFlipEnabled=1;d.VramEnabled=1;d.Mmio=&model;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+    Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0u,0u);
     // Exercise 8 and 12 GiB geometry and a high-dword address transition.
     d.VramPhysical.QuadPart=0x400000000ull;d.VramMcBase=0x800000000ull;
     for(i=0;i<2;i++){
@@ -149,6 +156,27 @@ int main(void)
     CHECK(!line.InVerticalBlank && line.ScanLine==1080 && d.Post.Height==1200);
     d.RuntimePostValid=FALSE;
     CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && line.ScanLine==600);
+    // Per-OTG GetScanLine: two targets carry independent software phases; unknown/unbound targets fail closed;
+    // on hardware path OTG > 0 fails closed with STATUS_NOT_SUPPORTED until multi-pipe MMIO is wired.
+    {
+        DXGKARG_GETSCANLINE l0={0}, l1={0}, bad={0};
+        Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0x250001u,0u);
+        Bc250OtgBind(d.Otg,&d.OtgActiveMask,1u,0x250002u,1u);
+        d.Otg[0].SoftwareLastQpc.QuadPart=1000000000-4000;  // 1/4 frame -> line 300
+        d.Otg[1].SoftwareLastQpc.QuadPart=1000000000-15600; // > 31/32 frame -> in vertical blank
+        l0.VidPnTargetId=0x250001u; l1.VidPnTargetId=0x250002u; bad.VidPnTargetId=0x250099u;
+        CHECK(Bc250WddmGetScanLine(&d,&l0)==STATUS_SUCCESS && !l0.InVerticalBlank && l0.ScanLine==300);
+        CHECK(Bc250WddmGetScanLine(&d,&l1)==STATUS_SUCCESS && l1.InVerticalBlank);
+        CHECK(Bc250WddmGetScanLine(&d,&bad)==STATUS_INVALID_PARAMETER);
+        d.VidPnFlipEnabled=1;
+        CHECK(Bc250WddmGetScanLine(&d,&l1)==STATUS_NOT_SUPPORTED);
+        CHECK(DcnReadScanLineForOtg(&d,BC250_OTG_COUNT,&l1.InVerticalBlank,&l1.ScanLine)==STATUS_INVALID_PARAMETER);
+        Bc250OtgUnbind(d.Otg,&d.OtgActiveMask,1u);
+        CHECK(Bc250WddmGetScanLine(&d,&l1)==STATUS_INVALID_PARAMETER);
+        d.VidPnFlipEnabled=0;
+        Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0u,0u);
+        line.VidPnTargetId=0u;
+    }
     // Non-DCN-2.01 display backends fail closed with STATUS_NOT_SUPPORTED and zero MMIO reads.
     {
         unsigned reads_before = model.reads, clock_before = clock_queries;

@@ -4135,8 +4135,8 @@ PhxDcnAdmitDisplay(_Inout_ BC250_DEVICE *Device,
     Dcn->Blanked = Device->DcnBlanked;
 
     InterlockedExchange(&Dcn->VsyncArmed, 0L);
-    InterlockedExchange(&Dcn->VsyncGen, 0L);
     InterlockedExchange(&Dcn->Generation, 1L);
+    Bc250OtgInvalidateEpoch(Device->Otg, 0u);
     Dcn->GopRestoreStatus = STATUS_DEVICE_NOT_READY;
     Dcn->Initialized = TRUE;
     Dcn->Admitted = TRUE;
@@ -5098,7 +5098,6 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
     PHOENIX_DCN314_STATE *dcn;
     ULONG gss;
     ULONG ackVal;
-    LONG gen;
 
     if (Device == NULL) {
         return FALSE;
@@ -5123,6 +5122,12 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
     }
 
     gss = 0u;
+    if (((ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0) & 1u) == 0u ||
+        !Device->Otg[0].Bound) {
+        InterlockedIncrement(&Device->DcnVsyncNoEvent);
+        return FALSE;
+    }
+
     if (!NT_SUCCESS(PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS, &gss))) {
         InterlockedIncrement(&Device->DcnVsyncReadFailed);
         InterlockedIncrement(&Device->DcnVsyncRefused);
@@ -5142,12 +5147,12 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
         return FALSE;
     }
 
-    gen = InterlockedCompareExchange(&dcn->Generation, 0L, 0L);
-    InterlockedExchange(&dcn->VsyncGen, gen);
+    if (!Bc250OtgAckIsr(&Device->Otg[0])) {
+        return FALSE;
+    }
     InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
     InterlockedIncrement(&dcn->VsyncCount);
     InterlockedIncrement(&Device->DcnVsyncTicks);
-    InterlockedIncrement(&Device->DcnVsyncAcked);
     if (Device->Dxgk.DxgkCbQueueDpc != NULL) {
         Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
     }
@@ -5533,8 +5538,9 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
     if (dcn->HwAccessLost) {
         InterlockedExchange(&dcn->VsyncArmed, 0L);
         InterlockedExchange(&Device->DcnVsyncArmed, 0L);
-        InterlockedExchange(&Device->DcnVsyncAcked, 0L);
         InterlockedIncrement(&dcn->Generation);
+        if (!Serialized) WddmOtgInvalidateEpoch(Device, 0u);
+        else Bc250OtgInvalidateEpoch(Device->Otg, 0u);
         return STATUS_DEVICE_NOT_READY;
     }
 
@@ -5551,7 +5557,8 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
         KeFlushQueuedDpcs();
     }
     InterlockedIncrement(&dcn->Generation);
-    InterlockedExchange(&Device->DcnVsyncAcked, 0L);
+    if (!Serialized) WddmOtgInvalidateEpoch(Device, 0u);
+    else Bc250OtgInvalidateEpoch(Device->Otg, 0u);
 
     /* 5. Restore the firmware scanout, timing and backlight independently. */
     status = PhxDcnRestoreGopSurface(Device, kmd, dcn);
@@ -5650,6 +5657,7 @@ PhoenixDcn314MarkAccessLost(_Inout_ BC250_DEVICE *Device)
     InterlockedExchange(&dcn->VsyncArmed, 0L);
     InterlockedExchange(&Device->DcnVsyncArmed, 0L);
     InterlockedIncrement(&dcn->Generation);
+    WddmOtgInvalidateEpoch(Device, 0u);
 }
 
 BOOLEAN
@@ -5872,28 +5880,6 @@ PhoenixDcn314WriterBridgeRetire(_Inout_ BC250_DEVICE *Device,
                                               : 50));
     }
     return STATUS_IO_TIMEOUT;
-}
-
-BOOLEAN
-PhoenixDcn314ConsumeVsync(_Inout_ BC250_DEVICE *Device)
-{
-    PHOENIX_DCN314_STATE *dcn;
-    LONG curGen;
-    LONG ackGen;
-
-    if (Device == NULL || Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-        return FALSE;
-    }
-    if (InterlockedExchange(&Device->DcnVsyncAcked, 0L) == 0L) {
-        return FALSE;
-    }
-    dcn = PhxDcnState(Device);
-    if (dcn == NULL || !dcn->Admitted || dcn->HwAccessLost) {
-        return FALSE;
-    }
-    curGen = InterlockedCompareExchange(&dcn->Generation, 0L, 0L);
-    ackGen = InterlockedCompareExchange(&dcn->VsyncGen, 0L, 0L);
-    return (curGen > 0L && ackGen == curGen) ? TRUE : FALSE;
 }
 
 /* ============================================================================

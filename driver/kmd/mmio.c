@@ -179,7 +179,7 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
     Device->DcnVsyncNoEvent = Device->DcnVsyncReadFailed = Device->DcnVsyncAckFailed = 0;
     Device->DcnVsyncLastStatus = 0;
     Device->DcnVsyncArmed = 0;
-    Device->DcnVsyncAcked = 0;
+    Device->DcnVsyncStaleEpoch = 0;
     Device->DcnVsyncTicks = 0;
     Device->DcnVsyncRefused = 0;
     Device->DcnVsyncDeferred = 0;

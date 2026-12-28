@@ -57,7 +57,10 @@ param(
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
                  'group-post-ignored', 'group-source-ignored',
                  'source-notify-wrong-slot', 'source-destroy-only-zero', 'source-destroy-scan-only-zero',
-                 'source-wu-ignores-id', 'source-mpo3-id-dropped', 'source-late-vsync-same-addr')][string]$Mutation = '',
+                 'source-wu-ignores-id', 'source-mpo3-id-dropped', 'source-late-vsync-same-addr',
+                 'otg-skip-notify-route-check', 'otg-skip-hw-active-check', 'otg-only-zero-dpc',
+                 'otg-skip-dpc-epoch-check', 'otg-no-clear-pending-ack',
+                 'otg-sw-timer-blocked-by-hw-active', 'otg-detach-wddm-leaks-vsync')][string]$Mutation = '',
     [switch]$Lab,
     [ValidateRange(0, 32)][int]$MaxParallel = 0
 )
@@ -288,6 +291,27 @@ $mutations = [ordered]@{
     'source-late-vsync-same-addr' = @{ find = 'if (notify->CheckSequence && (ULONG)source->PrimarySequence != notify->Sequence &&'
         with = 'if (((void)notify->CheckSequence, 0) && (ULONG)source->PrimarySequence != notify->Sequence &&'
         why = 'a late VSync sampled before detach retires a newly flipped surface at the same address' }
+    'otg-skip-notify-route-check' = @{ find = 'notify->Otg->RouteGen != notify->RouteGen ||'
+        with = '0 ||'
+        why = 'WddmNotifyRoutine ignores OTG RouteGen change after DPC sample with unchanged SourceId and PrimarySequence' }
+    'otg-skip-hw-active-check' = @{ find = '(notify->CheckHardwareActive && !WddmOtgHardwareActive(notify->Device))'
+        with = '0'
+        why = 'WddmNotifyRoutine ignores Phoenix Admitted/HwAccessLost inside L on a hardware ACK' }
+    'otg-sw-timer-blocked-by-hw-active' = @{ find = '(notify->CheckHardwareActive && !WddmOtgHardwareActive(notify->Device))'
+        with = '!WddmOtgHardwareActive(notify->Device)'
+        why = 'WddmNotifyRoutine blocks Phoenix inherited-GOP software timer VSync when hardware flips are not admitted' }
+    'otg-only-zero-dpc' = @{ find = "    if (active == 0u) return;`n    for (k = 0u; k < BC250_OTG_COUNT; k++)"
+        with = "    if (active == 0u) return;`n    for (k = 0u; k < 1u; k++)"
+        why = 'WddmDcnVsync consumes only OTG 0 and drops simultaneous OTG 1 VSync' }
+    'otg-no-clear-pending-ack' = @{ find = 'ackGen = InterlockedExchange(&Device->Otg[k].PendingAckGen, 0);'
+        with = 'ackGen = InterlockedCompareExchange(&Device->Otg[k].PendingAckGen, 0, 0);'
+        why = 'WddmDcnVsync reads PendingAckGen without atomically clearing it, causing double delivery' }
+    'otg-skip-dpc-epoch-check' = @{ find = 'if (!otg->Bound || ReadAcquire(&otg->RouteGen) != AckGen || !WddmOtgHardwareActive(Device))'
+        with = 'if (!otg->Bound || ((void)AckGen, 0))'
+        why = 'WddmDcnVsyncOtg skips the pre-sample OTG epoch check and leaks stale ACKs' }
+    'otg-detach-wddm-leaks-vsync' = @{ find = "    if (notify->Otg != NULL && wddm == NULL)`n    {`n        notify->Suppressed = TRUE;`n        return TRUE;`n    }"
+        with = '    (void)0;'
+        why = 'WddmNotifyRoutine emits a stale OTG VSync after WddmStop detaches Device->Wddm' }
     'mpo3-gpu-clock-no-ip' = @{ find = 'Device->Mmio != NULL && Device->ClockTsc.MmioValid != 0 &&'
         with = 'Device->Mmio != NULL &&'
         why = 'WddmReadGpuClockDirql ignores ClockTsc.MmioValid and reads MMIO when no TSC descriptor is valid' }

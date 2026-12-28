@@ -13,7 +13,8 @@ def function(s, signature):
     return s[start:s.index('\n}\n',start)+3]
 dcn=a.dcn.read_text();wddm=a.wddm.read_text()
 body='\n'.join(function(dcn,x) for x in (
-    'static NTSTATUS DcnReadScanoutPhysical(', 'NTSTATUS DcnReadScanoutAddress(', 'BOOLEAN DcnFlipPending(', 'NTSTATUS DcnReadScanLine('))
+    'static NTSTATUS DcnReadScanoutPhysical(', 'NTSTATUS DcnReadScanoutAddress(', 'BOOLEAN DcnFlipPending(',
+    'NTSTATUS DcnReadScanLineForOtg(', 'NTSTATUS DcnReadScanLine('))
 body+='\n'+function(wddm,'static NTSTATUS Bc250WddmGetScanLine(')
 fixture=Path(__file__).with_name('dcn_observation_test.c').read_text()
 assert fixture.count('/* ACTUAL_SOURCE */')==1

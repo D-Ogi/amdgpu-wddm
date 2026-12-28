@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5862,
+  "ours": 5863,
   "mixed": 79,
   "foreign": 120
  },
@@ -3605,6 +3605,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/opm_policy.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/otg_vsync.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

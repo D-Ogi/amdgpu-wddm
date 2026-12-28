@@ -1125,7 +1125,7 @@ void Bc250DpcRoutine(_In_ const PVOID MiniportDeviceContext)
     // Wave 7A: poll GFX, Paging, and Compute fences without queueing a second ReportDpc; WddmDpc below publishes
     // pending completions inline and pairs them with a single DxgkCbNotifyDpc in this same DPC pass.
     WddmGpuFencesFromDpc((BC250_DEVICE*)MiniportDeviceContext);
-    // ADR 0011 point 3 step 3: the hardware vsync's own report, same shape - a no-op unless Device->DcnVsyncAcked
+    // ADR 0011 point 3 step 3: the hardware vsync's own report, same shape - a no-op unless Otg[k].PendingAckGen
     // says an interrupt found a real VUPDATE_NO_LOCK event since the last time this ran.
     if (Bc250DisplayBackendAllowsDcn201(((BC250_DEVICE*)MiniportDeviceContext)->DisplayBackend)) {
         if (IhTakeVsync((BC250_DEVICE*)MiniportDeviceContext))

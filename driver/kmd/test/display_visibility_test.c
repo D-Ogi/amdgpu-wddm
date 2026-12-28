@@ -19,6 +19,13 @@ typedef int KIRQL;
 typedef int64_t LONGLONG;
 typedef int64_t LONG64;
 typedef struct {LONGLONG QuadPart;} LARGE_INTEGER;
+typedef unsigned int D3DDDI_VIDEO_PRESENT_TARGET_ID;
+#define TRUE 1
+#define FALSE 0
+static long InterlockedExchange(volatile long*p,long v){long old=*p;*p=v;return old;}
+static long InterlockedCompareExchange(volatile long*p,long v,long expected){long old=*p;if(old==expected)*p=v;return old;}
+static long InterlockedIncrement(volatile long*p){return ++*p;}
+#include "otg_vsync.h"
 typedef struct {int Lock,Stopping,VSyncArmed,VSyncTimer,VSyncDpc;long VSyncTicks;volatile long VSyncEnabled;} BC250_WDDM;
 /* d3dkmddi.h values, SDK 10.0.26100.0: the only two types the DDI answers, plus one it must refuse. */
 typedef enum {DXGK_INTERRUPT_DMA_COMPLETED=1,DXGK_INTERRUPT_CRTC_VSYNC=3,
@@ -58,7 +65,9 @@ typedef struct {
     ULONG VisibilityTrueCalls,VisibilityFalseCalls,VisibilityFailures;
     NTSTATUS VisibilityFirstTrueStatus,VisibilityLastTrueStatus;
     BC250_VISIBILITY_EVENT VisibilityHistory[BC250_VISIBILITY_HISTORY_COUNT];
-    volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks,DcnVsyncAcked;
+    volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks;
+    volatile LONG OtgActiveMask;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     volatile LONG64 DcnVsyncEntryTime,DcnVsyncAckTime;
     volatile LONG DcnVsyncNoMmio,DcnVsyncFlipDisabled,DcnVsyncUnarmed;
     volatile LONG DcnVsyncNoEvent,DcnVsyncReadFailed,DcnVsyncAckFailed,DcnVsyncLastStatus;
@@ -70,8 +79,6 @@ typedef struct {
 } BC250_DEVICE;
 #define BC250_WDDM_VSYNC_MS 16
 #define GuardLog(...) ((void)0)
-#define TRUE 1
-#define FALSE 0
 #define NT_SUCCESS(s) ((s)>=0)
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001u)
@@ -114,9 +121,6 @@ typedef BOOLEAN (*PKSYNCHRONIZE_ROUTINE)(PVOID);
 #define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184u)
 static KIRQL KeGetCurrentIrql(void){return model.irq?3:0;}
 static NTSTATUS DcnVsyncEnable(BC250_DEVICE*,BOOLEAN);
-static long InterlockedExchange(volatile long*p,long v){long old=*p;*p=v;return old;}
-static long InterlockedCompareExchange(volatile long*p,long v,long expected){long old=*p;if(old==expected)*p=v;return old;}
-static long InterlockedIncrement(volatile long*p){return ++*p;}
 static NTSTATUS MockSync(void*h,BOOLEAN(*f)(void*),void*c,ULONG message,BOOLEAN*out)
 {
     (void)h;CHECK(!model.irq && message==0);model.sync_calls++;
@@ -215,6 +219,7 @@ int main(void)
     ULONG fb[16],before[16];unsigned i,writes,arms;
     const ULONG other=OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_INT_EN_MASK|OTG0_OTG_GLOBAL_SYNC_STATUS__VREADY_INT_EN_MASK;
     d.Wddm=&w;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.Mmio=&model;d.Framebuffer=fb;d.FramebufferLength=sizeof(fb);d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.SourceVisible=TRUE;
+    Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0u,0u);
     d.Dxgk.DxgkCbSynchronizeExecution=MockSync;d.Dxgk.DxgkCbQueueDpc=MockQueue;
     model.sync=other|ALL_CLEAR;
     color_model.otg0=OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK;   // a running OTG unless a case says otherwise (BD-195)
@@ -223,7 +228,7 @@ int main(void)
     CHECK(model.sync&OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK);
     model.sync|=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
     model.irq=1;CHECK(DcnVsyncInterrupt(&d));model.irq=0;
-    CHECK(d.DcnVsyncTicks==1 && d.DcnVsyncAcked==1 && model.queues==1);
+    CHECK(d.DcnVsyncTicks==1 && d.Otg[0].PendingAckGen==d.Otg[0].RouteGen && model.queues==1);
     CHECK((model.sync&other)==other && d.DcnVsyncArmed==1);
     CHECK(d.DcnVsyncEntryTime>0 && d.DcnVsyncAckTime>d.DcnVsyncEntryTime);
     model.irq=1;
@@ -234,7 +239,7 @@ int main(void)
     model.sync|=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
     TestReadFail=1;CHECK(!DcnVsyncInterrupt(&d) && d.DcnVsyncReadFailed==1);TestReadFail=0;
     d.DcnWriteEnabled=FALSE;CHECK(!DcnVsyncInterrupt(&d) && d.DcnVsyncAckFailed==1);d.DcnWriteEnabled=TRUE;
-    CHECK(d.DcnVsyncTicks==1 && d.DcnVsyncAcked==1 && model.queues==1);
+    CHECK(d.DcnVsyncTicks==1 && d.Otg[0].PendingAckGen==d.Otg[0].RouteGen && model.queues==1);
     model.irq=0;
     CHECK(DcnVsyncEnable(&d,FALSE)==STATUS_SUCCESS);
     CHECK(d.DcnVsyncArmed==0 && !(model.sync&OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK));

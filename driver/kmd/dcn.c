@@ -2630,11 +2630,13 @@ BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddre
 // optc1_get_position / optc1_get_crtc_scanoutpos. Sample the vertical counter,
 // with the static mode's blank bounds, rather than a software timer's phase.
 // Deriving blank from that same counter avoids a status/position boundary race.
-NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine)
+NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine)
 {
     ULONG bounds, total, position, start, end, line;
     NTSTATUS status;
 
+    if (OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+    if (OtgIndex != 0u) return STATUS_NOT_SUPPORTED;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         return PhoenixDcn314ReadScanLine(Device, InBlank, ScanLine);
@@ -2668,6 +2670,11 @@ NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank
     // D3D raster status starts line zero at the first active line (blank end).
     *ScanLine = *InBlank ? 0 : (line + total - end) % total;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine)
+{
+    return DcnReadScanLineForOtg(Device, 0u, InBlank, ScanLine);
 }
 
 // GLOBAL_SYNC_STATUS mixes enable fields and W1C commands. A readback must
@@ -2799,21 +2806,25 @@ void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device)
 // MmioDcnWriteEx take no lock (mmio.c, a mapped BAR5 and a binary search over a static table), which is what
 // makes both legal here. The enable callback changes DcnVsyncArmed and the RMW
 // under this interrupt's synchronization, so it cannot lose a disable to this ACK.
-BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
+// Per-OTG GLOBAL_SYNC_STATUS register offset. On live DCN 2.0.1 hardware only OTG 0 is wired until
+// multi-stream hardware enablement; host tests may supply synthetic offsets for additional OTGs.
+static BOOLEAN DcnVsyncCheckOtg(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex)
 {
     ULONG status;
+    NTSTATUS readStatus, writeStatus;
 
-    InterlockedExchange64(&Device->DcnVsyncEntryTime, (LONG64)KeQueryInterruptTime());
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-        return PhoenixDcn314VsyncInterrupt(Device);
+    if (!Device->Otg[OtgIndex].Bound) return FALSE;
+#ifdef BC250_TEST_OTG_GLOBAL_SYNC_REG
+    {
+        const ULONG reg = BC250_TEST_OTG_GLOBAL_SYNC_REG(OtgIndex);
+        if (reg == 0xFFFFFFFFu) return FALSE;
+        readStatus = MmioDcnRead(Device, reg, &status);
     }
+#else
+    if (OtgIndex != 0u) return FALSE;
+    readStatus = MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS, &status);
 #endif
-    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return FALSE;
-    if (Device->Mmio == NULL) { InterlockedIncrement(&Device->DcnVsyncNoMmio); return FALSE; }
-    if (!Device->VidPnFlipEnabled) { InterlockedIncrement(&Device->DcnVsyncFlipDisabled); return FALSE; }
-    if (Device->DcnVsyncArmed == 0) { InterlockedIncrement(&Device->DcnVsyncUnarmed); return FALSE; }
-    if (!NT_SUCCESS(MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS, &status)))
+    if (!NT_SUCCESS(readStatus))
     {
         InterlockedIncrement(&Device->DcnVsyncReadFailed);
         InterlockedIncrement(&Device->DcnVsyncRefused);
@@ -2825,24 +2836,47 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
         InterlockedIncrement(&Device->DcnVsyncNoEvent);
         return FALSE;
     }
-
-    // Acknowledge only our event, preserving unrelated enable fields. The
-    // synchronized enable callback cannot interleave this read-modify-write.
-    // Quiet = TRUE (review 16 section 24): this runs at DIRQL, once every vblank, for as long as the hardware
-    // vsync stays armed - MmioDcnWriteEx's own per-write GuardLog would call DbgPrintEx from here on every frame,
-    // forever, which is exactly the kind of unbounded ISR-path cost this driver's hardware-safety rules ask to
-    // avoid (worse under a kernel debugger, where DbgPrint can block on the transport). DcnVsyncTicks below is
-    // the counter that says this ran; nothing here needs a log line to be trusted.
-    if (!NT_SUCCESS(MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS,
-                                   DcnVsyncAckValue(status), TRUE)))
+#ifdef BC250_TEST_OTG_GLOBAL_SYNC_WRITE
+    writeStatus = BC250_TEST_OTG_GLOBAL_SYNC_WRITE(Device, OtgIndex, DcnVsyncAckValue(status));
+#else
+    writeStatus = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS, DcnVsyncAckValue(status), TRUE);
+#endif
+    if (!NT_SUCCESS(writeStatus))
     {
         InterlockedIncrement(&Device->DcnVsyncAckFailed);
         InterlockedIncrement(&Device->DcnVsyncRefused);
         return FALSE;
     }
-    InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
+    if (!Bc250OtgAckIsr(&Device->Otg[OtgIndex])) return FALSE;
     InterlockedIncrement(&Device->DcnVsyncTicks);
-    InterlockedIncrement(&Device->DcnVsyncAcked);
+    return TRUE;
+}
+
+BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
+{
+    ULONG active;
+    ULONG k;
+    BOOLEAN anyAcked = FALSE;
+
+    InterlockedExchange64(&Device->DcnVsyncEntryTime, (LONG64)KeQueryInterruptTime());
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        return PhoenixDcn314VsyncInterrupt(Device);
+    }
+#endif
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return FALSE;
+    if (Device->Mmio == NULL) { InterlockedIncrement(&Device->DcnVsyncNoMmio); return FALSE; }
+    if (!Device->VidPnFlipEnabled) { InterlockedIncrement(&Device->DcnVsyncFlipDisabled); return FALSE; }
+    if (Device->DcnVsyncArmed == 0) { InterlockedIncrement(&Device->DcnVsyncUnarmed); return FALSE; }
+    active = (ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0);
+    if (active == 0u) { InterlockedIncrement(&Device->DcnVsyncNoEvent); return FALSE; }
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        if ((active & (1u << k)) == 0u) continue;
+        if (DcnVsyncCheckOtg(Device, k)) anyAcked = TRUE;
+    }
+    if (!anyAcked) return FALSE;
+    InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
     Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
     return TRUE;
 }

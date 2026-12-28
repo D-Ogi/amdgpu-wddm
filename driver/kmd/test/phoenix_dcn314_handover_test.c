@@ -64,6 +64,24 @@ typedef unsigned int ULONG;
 _Static_assert(UINT_MAX == UINT32_MAX, "scan words need a 32-bit unsigned int");
 typedef unsigned long long ULONGLONG;
 typedef unsigned char BOOLEAN, UCHAR;
+typedef long LONG;
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+typedef unsigned D3DDDI_VIDEO_PRESENT_TARGET_ID;
+static long mock_compare(volatile long *word, long value, long expected)
+{
+    long old = *word;
+    if (old == expected) *word = value;
+    return old;
+}
+#define InterlockedCompareExchange(p, v, c) mock_compare((volatile long *)(p), (v), (c))
+static long mock_exchange(volatile long *word, long value)
+{
+    long old = *word;
+    *word = value;
+    return old;
+}
+#define InterlockedExchange(p, v) mock_exchange((volatile long *)(p), (v))
+#include "otg_vsync.h"
 typedef struct {
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;
     unsigned DcnLockTimeouts;
@@ -72,7 +90,9 @@ typedef struct {
     size_t FramebufferLength, RuntimeFramebufferLength;
     unsigned RuntimePostValid, RuntimeDisplayChanged, SystemDisplayReady, Rotation, FramebufferCacheProtect;
     BOOLEAN DcnDiverged, VidPnFlipEnabled;
-    ULONG DcnVsyncArmed, DcnVsyncAcked, DcnCurrentPitch;
+    ULONG DcnVsyncArmed, DcnCurrentPitch;
+    volatile LONG OtgActiveMask;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     ULONGLONG DcnCurrentAddress;
     BOOLEAN DcnWriteEnabled, TargetProfile;
     BOOLEAN SourceVisible, DcnBlanked;
@@ -430,21 +450,8 @@ enum {
     BC250_CHILD_UID = 1, DISPLAY_ADAPTER_HW_ID = 2,
     BC250_DISPLAY_BACKEND_DCN_3_1_4 = 3, BC250_DISPLAY_START_NO_POST = 2
 };
-static long mock_compare(volatile long *word, long value, long expected)
-{
-    long old = *word;
-    if (old == expected) *word = value;
-    return old;
-}
-#define InterlockedCompareExchange(p, v, c) mock_compare((volatile long *)(p), (v), (c))
-static long mock_exchange(volatile long *word, long value)
-{
-    long old = *word;
-    *word = value;
-    return old;
-}
-#define InterlockedExchange(p, v) mock_exchange((volatile long *)(p), (v))
 #define WddmCommitBlankClear(d) ((void)((d)->CommitBlankPending = 0u))
+static void WddmOtgInvalidateEpoch(BC250_DEVICE *d, ULONG otg) { Bc250OtgInvalidateEpoch(d->Otg, otg); }
 NTSTATUS PhoenixDcn314VsyncEnable(BC250_DEVICE *d, BOOLEAN enable);
 static void timing_pair(ULONG irql, ULONG position);
 
@@ -467,7 +474,7 @@ static NTSTATUS DcnRestorePostDisplaySerialized(BC250_DEVICE *d)
 #define ModesetRestoreQuiet(d) ((void)(d), (void)++failed)
 #define Bc250DisplayBackendHasDisplay(id) ((id)==BC250_DISPLAY_BACKEND_DCN_3_1_4)
 #define MmUnmapIoSpace(p,n) ((void)(p), (void)(n))
-typedef unsigned UINT, D3DDDIFORMAT, D3DDDI_VIDEO_PRESENT_TARGET_ID;
+typedef unsigned UINT, D3DDDIFORMAT;
 typedef void *PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS;
 typedef size_t SIZE_T;
 typedef struct display_info DXGK_DISPLAY_INFORMATION;
@@ -488,8 +495,6 @@ typedef unsigned XSTATE_SAVE;
 #define nagi_phx_dml314_workspace_size() 16u
 #define nagi_phx_dml314_validate_mode(ws, size, mode, verdict) \
     ((void)(ws), (void)(size), (void)(mode), (verdict)->supported = !rejectMode, 0)
-typedef long LONG;
-typedef struct { long long QuadPart; } LARGE_INTEGER;
 static LARGE_INTEGER KeQueryPerformanceCounter(void *p)
 {
     LARGE_INTEGER i = {0};

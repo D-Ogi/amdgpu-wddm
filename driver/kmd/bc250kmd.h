@@ -217,6 +217,8 @@ typedef struct _BC250_DCN_IMMEDIATE_RECORD {
     LONG EndUs;                 // the last sample
 } BC250_DCN_IMMEDIATE_RECORD;
 
+#include "otg_vsync.h"
+
 typedef struct _BC250_CONNECTION_CHANGE_STATE {
     KSPIN_LOCK Lock;               // leaf lock: protects Queue, Reporting and PathState
     volatile LONG ModelActive;     // latched 1 by first ENABLEHPD of this start; cleared at start
@@ -438,10 +440,10 @@ typedef struct _BC250_DEVICE {
     // (mmio.c's MmioStart), i.e. EnableMmio && EnableDcnWrite && EnableVidPnFlip. Meaningful only under the full
     // table: the display-only DDI table never calls DxgkDdiSetVidPnSourceAddress or DxgkDdiControlInterrupt.
     BOOLEAN VidPnFlipEnabled;
-    // The hardware vsync (OTG0's VUPDATE_NO_LOCK, facts M88): armed by wddm.c's WddmVSyncArm in place of the
+    // The hardware vsync (OTG VUPDATE_NO_LOCK, facts M88): armed by wddm.c's WddmVSyncArm in place of the
     // software timer while VidPnFlipEnabled is open. DcnVsyncArmed is read lock-free by the ISR (DIRQL,
-    // dcn.c's DcnVsyncInterrupt), the same acceptable race as ih.c's own Active; DcnVsyncAcked is what the ISR
-    // hands the vsync DPC (WddmDcnVsync, wddm.c) once per real event it found and acknowledged.
+    // dcn.c's DcnVsyncInterrupt), the same acceptable race as ih.c's own Active; Otg[k].PendingAckGen is what
+    // the ISR hands the vsync DPC (WddmDcnVsync, wddm.c) once per real event it found and acknowledged.
     // Diagnostic samples, not one atomic snapshot. Times are KeQueryInterruptTime
     // (100 ns, clock-tick resolution); zero means no sample since device start.
     volatile LONG64 InterruptLastTime;
@@ -452,7 +454,9 @@ typedef struct _BC250_DEVICE {
     volatile LONG DcnVsyncNoEvent, DcnVsyncReadFailed, DcnVsyncAckFailed;
     volatile LONG DcnVsyncLastStatus; // raw OTG_GLOBAL_SYNC_STATUS, valid after a successful read
     volatile LONG DcnVsyncArmed;
-    volatile LONG DcnVsyncAcked;
+    volatile LONG DcnVsyncStaleEpoch;   // dropped ISR ACKs whose token no longer matches RouteGen
+    volatile LONG OtgActiveMask;        // bitmask of currently bound OTGs (0..BC250_OTG_COUNT-1)
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     volatile LONG DcnVsyncDpcPolls, DcnVsyncDpcAcked, DcnVsyncDpcSyncFailures;
     volatile LONG DcnVsyncTicks;         // every VUPDATE_NO_LOCK event the ISR acknowledged, armed or not
     volatile LONG DcnVsyncRefused;       // MmioDcnRead/MmioDcnWriteEx failed inside the ISR (should not happen:
@@ -1362,6 +1366,7 @@ void DcnPipeConnectorPlan(_Inout_ BC250_DEVICE* Device, ULONG DetPlane1);
 // Scanout returns the actual card address, independently of request publication.
 BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddress);
 NTSTATUS DcnReadScanoutAddress(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG* CardAddress);
+NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine);
 NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine);
 // The hardware vsync interrupt's own enable/ack (0.7.24, ADR 0011 point 3 step 3). DcnVsyncEnable is
 // wddm.c's WddmVSyncArm's hardware branch: a read-modify-write of OTG0_OTG_GLOBAL_SYNC_STATUS that sets or
@@ -1953,11 +1958,12 @@ void WddmPhoenixResetAbort(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal);
 #endif
 void WddmGpuFencesFromDpc(_Inout_ BC250_DEVICE* Device); // Wave 7A: poll all 3 rings inside Bc250DpcRoutine without queueing ReportDpc
 // ADR 0011 point 3 step 3 (0.7.24): the hardware vsync's own DPC-side report - CRTC_VSYNC once per DPC run that
-// found at least one VUPDATE_NO_LOCK event acknowledged (Device->DcnVsyncAcked).
+// found at least one VUPDATE_NO_LOCK event acknowledged (Device->Otg[k].PendingAckGen).
 // A pending flip reports the distinct scanned buffer when the generation is stable;
 // ambiguous observations remain deferred rather than retiring an unlatched flip. A no-op with Device->VidPnFlipEnabled closed. See pnp.c's
 // Bc250DpcRoutine and docs/design/vidpn-flip.md.
 void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
+void WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex);
 void WddmGpuFence(_Inout_ BC250_DEVICE* Device);    // stage C: has the packet in flight finished? <= DISPATCH_LEVEL
 // ADR 0008 stage D: node 1's own twin of WddmGpuFence above, same call sites, same IRQL bound - see pnp.c's
 // Bc250DpcRoutine.

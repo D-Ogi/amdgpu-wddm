@@ -19,7 +19,7 @@ function ExtractBlock([string]$src,[string]$start,[string]$end,[string]$label){
 $retry = [regex]::Matches($text, '(?m)^#define BC250_WDDM_REPORT_RETRY_MAX [^\r\n]+')
 if ($retry.Count -ne 1) { throw "BC250_WDDM_REPORT_RETRY_MAX: $($retry.Count) definitions in wddm.c, 1 expected" }
 $inc = $retry[0].Value + "`r`n" +
-       (ExtractBlock $text 'static BOOLEAN WddmReport(' '// The pairing counters, under Lock.' 'WddmReport') + "`r`n" +
+       (ExtractBlock $text 'static BOOLEAN WddmReportCore(' 'static BOOLEAN WddmReportOtgVsync(' 'WddmReport') + "`r`n" +
        (ExtractBlock $text 'static void WddmPairingReport(' '// The one place that calls DxgkCbNotifyDpc' 'WddmPairingReport') + "`r`n" +
        (ExtractBlock $text 'static void WddmNotifyDpcNow(' '// Caller holds Lock. TRUE when any node has a pending' 'WddmNotifyDpcNow') + "`r`n" +
        (ExtractBlock $text 'static BOOLEAN WddmHasPendingReportLocked(' 'static void WddmRecordCompletionLocked(' 'WddmHasPendingReportLocked') + "`r`n" +

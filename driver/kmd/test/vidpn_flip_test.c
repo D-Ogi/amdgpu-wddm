@@ -334,7 +334,12 @@ typedef struct {
     BC250_WDDM_WITNESS_RECORD Last;
 } BC250_WDDM_WITNESS_COPY;
 #endif
-#include "source_scanout.h"    /* the state of one source, as the driver has it */
+typedef UINT D3DDDI_VIDEO_PRESENT_TARGET_ID;
+static LONG InterlockedCompareExchange(volatile LONG *p,LONG value,LONG compare);
+#define ReadAcquire(p) (*(const volatile LONG*)(p))
+static LONG InterlockedExchange(volatile LONG *p,LONG value);
+#include "source_scanout.h"
+#include "otg_vsync.h"    /* per-source and per-OTG VSync state, as the driver has it */
 typedef struct {
     ULONG SourceCount;
     BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES];
@@ -372,7 +377,9 @@ typedef struct {
 #endif
     volatile LONG VSyncControlCalls, VSyncControlOn, VSyncControlOff;
     BC250_WDDM_VSYNC_CONTROL VSyncControl[BC250_WDDM_VSYNC_CONTROL_EVENTS];
+    LARGE_INTEGER VSyncLast, VSyncFrequency;
     volatile LONG64 RingGapLastVsyncQpc;    /* C48's stamp of the last hardware vblank */
+    volatile LONG RingGapVsyncStampsTimer, VSyncTicks;
     volatile LONG ScanoutFlips, ScanoutRequests, ScanoutAdmits[BC250_SCANOUT_STATUSES], ScanoutNotes, ScanoutTeardowns;
     /* M15.14 increment 2: the OS's own flip mode, per bit, for every accepted address call. */
     volatile LONG ScanoutFlipFlags[4];
@@ -429,7 +436,9 @@ typedef struct {
         TEST_NOTIFY_INTERRUPT DxgkCbNotifyInterrupt;
         TEST_QUEUE_DPC DxgkCbQueueDpc;
     } Dxgk;
-    volatile LONG DcnVsyncAcked, DcnVsyncDeferred, DcnVsyncOldBufferReports;
+    volatile LONG DcnVsyncDeferred, DcnVsyncOldBufferReports, DcnVsyncStaleEpoch;
+    volatile LONG OtgActiveMask;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     volatile LONG DcnVsyncSkipOddGeneration, DcnVsyncSkipReadFailure, DcnVsyncSkipSameAddress, DcnVsyncSkipChangedGeneration;
     volatile LONG64 DcnVsyncSkipOddGenerationTime, DcnVsyncSkipReadFailureTime, DcnVsyncSkipSameAddressTime,
         DcnVsyncSkipChangedGenerationTime, DcnVsyncNotifyTime;
@@ -500,9 +509,18 @@ static void (*after_section)(BC250_DEVICE*);
  * payload), and DPC requests. */
 static unsigned reports,faults_notified,dpcs;
 static LONGLONG reported;
+static UINT reported_target;
+static BOOLEAN hw_otg_active = TRUE;
+static BOOLEAN TestOtgHwActive(const BC250_DEVICE *d)
+{
+    if (d != NULL && d->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) return hw_otg_active;
+    return TRUE;
+}
+#define WDDM_OTG_HW_ACTIVE_TEST_HOOK TestOtgHwActive
 /* BD-407: the addresses of the CRTC_VSYNC reports in their order, for the exactly-once rule. */
 #define REPORT_HISTORY 256u
 static LONGLONG history[REPORT_HISTORY];
+static UINT history_target[REPORT_HISTORY];
 static unsigned history_n;
 static unsigned ReportsOf(LONGLONG address)
 {unsigned n=0,i;for(i=0;i<history_n;i++)n+=history[i]==address;return n;}
@@ -556,7 +574,8 @@ static void TestNotify(HANDLE h,const DXGKARGCB_NOTIFY_INTERRUPT_DATA *data)
     (void)h;
     CHECK(in_lock);
     if(data->InterruptType==DXGK_INTERRUPT_CRTC_VSYNC){reports++;reported=data->CrtcVsync.PhysicalAddress.QuadPart;
-        if(history_n<REPORT_HISTORY)history[history_n++]=reported;}
+        reported_target=data->CrtcVsync.VidPnTargetId;
+        if(history_n<REPORT_HISTORY){history[history_n]=reported;history_target[history_n]=reported_target;history_n++;}}
     else if(data->InterruptType==DXGK_INTERRUPT_DMA_PAGE_FAULTED){faults_notified++;fault_data=*data;}
     else if(data->InterruptType==DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2){
         /* BD-307: at most plane 0, with its layer and a PresentId; no plane means no pointer. */
@@ -650,6 +669,13 @@ static BC250_SOURCE_SCANOUT* FindOddSource(BC250_DEVICE *d)
     return NULL;
 }
 static NTSTATUS Bc250WddmSetVidPnSourceAddress(const HANDLE,const DXGKARG_SETVIDPNSOURCEADDRESS*);
+typedef int KDPC;
+#ifndef BC250_CHILD_UID
+#define BC250_CHILD_UID 0x250001u
+#endif
+#ifndef UNREFERENCED_PARAMETER
+#define UNREFERENCED_PARAMETER(x) ((void)(x))
+#endif
 void WddmDcnVsync(BC250_DEVICE*);
 void WddmFlipFaultDpc(BC250_DEVICE*);
 BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE*,ULONG,ULONG,ULONG*);
@@ -765,7 +791,7 @@ static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG
             const unsigned before=reports,sections=syncs;
             const int held=in_lock,level=irq;
             in_lock=0;irq=DISPATCH_LEVEL;
-            d->DcnVsyncAcked=1;WddmDcnVsync(d);
+            Bc250OtgAckIsr(&d->Otg[0]);WddmDcnVsync(d);
             CHECK(reports==before && syncs==sections);
             in_lock=held;irq=level;
             d->Wddm->RingGapLastVsyncQpc=stamp;
@@ -1000,11 +1026,13 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     d->DcnPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;phx_tsc_hi=0x000000ABul;phx_tsc_lo=0xCDEF1234ul;tsc_fail=0;tsc_mmio_reads=0;
     w->Source[0].PrimaryAddress.QuadPart=0x1000;w->Source[0].PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
+    Bc250OtgBind(d->Otg,&d->OtgActiveMask,0u,w->VSyncTargetId,0u);
+    hw_otg_active=TRUE;
     d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbSynchronizeExecution=TestSync;
     d->Dxgk.DxgkCbNotifyInterrupt=TestNotify;d->Dxgk.DxgkCbQueueDpc=TestQueueDpc;
     irq=level?TEST_DIRQL:0;in_lock=0;syncs=sync_refusals=sync_refuse_at=0;sync_no_callback=0;
     sync_refuse_routine=after_section_routine=NULL;before_section=after_section=NULL;
-    reports=faults_notified=dpcs=0;reported=0;memset(&fault_data,0,sizeof(fault_data));
+    reports=faults_notified=dpcs=0;reported=0;reported_target=0;memset(&fault_data,0,sizeof(fault_data));
     history_n=0;plane_blanked=0;
     mpo_reports=mpo_empty=mpo_target=0;mpo_id=0;mpo_gpu_freq=0;mpo_gpu_counter=0;
     arms=logs=stalls1=stalls10=delays=stall_release_at=delay_release_at=delay_fault_at=0;
@@ -1026,7 +1054,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
 #endif
 }
 /* The vblank DPC, at DISPATCH_LEVEL outside L. */
-static void Vblank(BC250_DEVICE *d){const int level=irq;irq=DISPATCH_LEVEL;d->DcnVsyncAcked=1;WddmDcnVsync(d);irq=level;}
+static void Vblank(BC250_DEVICE *d){const int level=irq;irq=DISPATCH_LEVEL;Bc250OtgAckIsr(&d->Otg[0]);WddmDcnVsync(d);irq=level;}
 /* pnp.c's DPC, which makes E5's notification. */
 static void FaultDpc(BC250_DEVICE *d){const int level=irq;irq=DISPATCH_LEVEL;WddmFlipFaultDpc(d);irq=level;}
 /* The PASSIVE_LEVEL callers: DestroyAllocation, and a writer's Begin, Resume and End. */
@@ -4344,6 +4372,7 @@ static void MultiSourceState(void)
      *    sampled before the detach arrives: must not retire the new flip even when the address matches 0x6100. */
     Setup(&d, &w, 0);
     w.SourceCount = 2u;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0u, 1u);
     w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
     w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
     memset(&req, 0, sizeof(req));
@@ -4357,7 +4386,7 @@ static void MultiSourceState(void)
         memset(&vsync, 0, sizeof(vsync));
         vsync.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
         vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6100;
-        CHECK(WddmReportVsync(&d, &vsync, &w.Source[1], oldSampleGen) && !w.Source[1].DesiredOwed);
+        CHECK(WddmReportOtgVsync(&d, &vsync, &w.Source[1], &d.Otg[1], d.Otg[1].RouteGen, oldSampleGen, TRUE) && !w.Source[1].DesiredOwed);
         CHECK(WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_LINK_DISABLE, &gen1));
         CHECK(WddmPrimaryExclusiveEnd(&d, 1, gen1, TRUE) == STATUS_SUCCESS);
         CHECK(w.Source[1].PrimaryAddress.QuadPart == 0);
@@ -4370,9 +4399,9 @@ static void MultiSourceState(void)
         displayed = 0x6100; pending = 0;
         CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, &newSampleGen) && newSampleGen != oldSampleGen);
         vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6100;
-        CHECK(!WddmReportVsync(&d, &vsync, &w.Source[1], oldSampleGen));
+        CHECK(!WddmReportOtgVsync(&d, &vsync, &w.Source[1], &d.Otg[1], d.Otg[1].RouteGen, oldSampleGen, TRUE));
         CHECK(w.Source[1].DesiredOwed && w.Source[1].Mpo3.PendingValid && mpo_reports == 0);
-        CHECK(WddmReportVsync(&d, &vsync, &w.Source[1], newSampleGen));
+        CHECK(WddmReportOtgVsync(&d, &vsync, &w.Source[1], &d.Otg[1], d.Otg[1].RouteGen, newSampleGen, TRUE));
         CHECK(!w.Source[1].DesiredOwed && !w.Source[1].Mpo3.PendingValid && mpo_reports == 1 && mpo_id == 404);
         /* 4b. Reuse with a different address 0x6200: late VSync for 0x6100 must not retire 0x6200. */
         req.PrimaryAddress.QuadPart = 0x6200;
@@ -4459,6 +4488,252 @@ static void MultiSourceState(void)
     CHECK(WddmPrimaryExclusiveEnd(&d, BC250_SCANOUT_SOURCE_UNBOUND, gen0, FALSE) == STATUS_SUCCESS && !w.Source[0].WriterActive);
 }
 
+static void BeforeSectionRebindAndAckOtg1(BC250_DEVICE *d)
+{
+    /* While the old DPC is in flight (after claiming oldGen and sampling Source, before L), rebind OTG 1
+     * to a new target and publish a fresh ISR ACK under the new RouteGen. */
+    Bc250OtgBind(d->Otg, &d->OtgActiveMask, 1u, 0x250004u, 1u);
+    CHECK(Bc250OtgAckIsr(&d->Otg[1]));
+}
+
+static void BeforeSectionRetargetOtg1(BC250_DEVICE *d)
+{
+    /* Rebind OTG 1 to a new target while keeping the SAME SourceId (1) and PrimarySequence! */
+    Bc250OtgBind(d->Otg, &d->OtgActiveMask, 1u, 0x250003u, 1u);
+}
+
+static void BeforeSectionPhoenixRevokeReadmit(BC250_DEVICE *d)
+{
+    /* Phoenix revokes and re-admits the SAME panel (same TargetId, SourceId, PrimarySequence), advancing epoch. */
+    hw_otg_active = FALSE;
+    Bc250OtgInvalidateEpoch(d->Otg, 0u);
+    hw_otg_active = TRUE;
+    Bc250OtgInvalidateEpoch(d->Otg, 0u);
+}
+
+static void BeforeSectionPhoenixHwLost(BC250_DEVICE *d)
+{
+    (void)d;
+    hw_otg_active = FALSE;
+}
+
+static void BeforeSectionDetachWddm(BC250_DEVICE *d)
+{
+    /* WddmStop detaches Device->Wddm before KeFlushQueuedDpcs joins an already-running VSync DPC. */
+    d->Wddm = NULL;
+}
+
+/* Step 5a: per-OTG VSync ACKs, monotonic RouteGen epochs, stale pre-rebind and post-sample suppression,
+ * simultaneous OTG 0+1 delivery, Phoenix revoke/re-admit and HwAccessLost checks, and disabled-VSync drain. */
+static void PerOtgVsync5a(void)
+{
+    BC250_WDDM w;
+    BC250_DEVICE d;
+    DXGKARG_SETVIDPNSOURCEADDRESS req;
+
+    /* 1. Simultaneous OTG 0 (Target 0x250001, Source 0) and OTG 1 (Target 0x250002, Source 1) in one DPC pass. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 1u);
+    memset(&req, 0, sizeof(req));
+    req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+    req.VidPnSourceId = 0; req.PrimaryAddress.QuadPart = 0xA100; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    req.VidPnSourceId = 1; req.PrimaryAddress.QuadPart = 0xA100; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    displayed = 0xA100; pending = 0;
+    CHECK(Bc250OtgAckIsr(&d.Otg[0]) && Bc250OtgAckIsr(&d.Otg[1]));
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 2 && history_n == 2 && history_target[0] == 0x250001u && history_target[1] == 0x250002u);
+    CHECK(!w.Source[0].DesiredOwed && !w.Source[1].DesiredOwed);
+
+    /* 2. DCN 2.0.1 stale pre-rebind ISR ACK: OTG 1 ACKed under old RouteGen, rebound before DPC runs -> dropped. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 1u);
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 1; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0xA200;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[1].DesiredOwed);
+    {
+        LONG oldGen = d.Otg[1].RouteGen;
+        /* Simulate stale pre-rebind ACK surviving into PendingAckGen after rebind advanced RouteGen. */
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250009u, 1u);
+        CHECK(d.Otg[1].RouteGen != oldGen && d.Otg[1].RouteGen != 0);
+        d.Otg[1].PendingAckGen = oldGen;
+        displayed = 0xA200; pending = 0;
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 0 && d.DcnVsyncStaleEpoch == 1 && w.Source[1].DesiredOwed);
+        /* Fresh ISR ACK under current RouteGen retires cleanly. */
+        CHECK(Bc250OtgAckIsr(&d.Otg[1]));
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 1 && reported_target == 0x250009u && !w.Source[1].DesiredOwed);
+    }
+
+    /* 3. Interleaving: old DPC in flight claims oldGen; before L, rebind + fresh ISR writes newGen into
+     *    PendingAckGen. Old DPC suppresses without disturbing new PendingAckGen; next DPC delivers once;
+     *    a third DPC delivers nothing (zero double-delivery). */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 1u);
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 1; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0xA300;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    displayed = 0xA300; pending = 0;
+    CHECK(Bc250OtgAckIsr(&d.Otg[1]));
+    before_section = BeforeSectionRebindAndAckOtg1;
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 0 && w.Source[1].DesiredOwed && d.Otg[1].PendingAckGen == d.Otg[1].RouteGen);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && reported_target == 0x250004u && !w.Source[1].DesiredOwed && d.Otg[1].PendingAckGen == 0);
+
+    /* 4. Post-sample retarget under L with SAME SourceId and SAME PrimarySequence: suppressed before MPO3/Notify. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 1u);
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 1; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0xA400;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    Bc250Mpo3Flipped(&w.Source[1].Mpo3, 0xA400, 505, 0);
+    displayed = 0xA400; pending = 0;
+    CHECK(Bc250OtgAckIsr(&d.Otg[1]));
+    before_section = BeforeSectionRetargetOtg1;
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 0 && mpo_reports == 0 && w.Source[1].DesiredOwed && w.Source[1].Mpo3.PendingValid);
+    /* Next fresh ISR on new target 0x250003 succeeds. */
+    CHECK(Bc250OtgAckIsr(&d.Otg[1]));
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(mpo_reports == 1 && mpo_target == 0x250003u && mpo_id == 505 && !w.Source[1].DesiredOwed);
+
+    /* 5. Phoenix revoke + re-admit of SAME panel after DPC sample (same TargetId, SourceId, PrimarySequence):
+     *    stale report rejected under L; fresh post-re-admit ACK delivered once; HwAccessLost also rejected. */
+    Setup(&d, &w, 0);
+    d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0xA500;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    displayed = 0xA500; pending = 0;
+    CHECK(Bc250OtgAckIsr(&d.Otg[0]));
+    before_section = BeforeSectionPhoenixRevokeReadmit;
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 0 && w.Source[0].DesiredOwed);
+    /* Fresh ACK after re-admit delivers exactly once. */
+    CHECK(Bc250OtgAckIsr(&d.Otg[0]));
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && reported_target == 0x250001u && !w.Source[0].DesiredOwed);
+    /* HwAccessLost after sample suppresses under L even if RouteGen was not yet bumped. */
+    req.PrimaryAddress.QuadPart = 0xA510; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    displayed = 0xA510; pending = 0;
+    CHECK(Bc250OtgAckIsr(&d.Otg[0]));
+    before_section = BeforeSectionPhoenixHwLost;
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && w.Source[0].DesiredOwed);
+
+    /* 6. Monotonic RouteGen wrap: 0xFFFFFFFF -> 1 (skips 0), and signed-negative token 0x80000000 works. */
+    Setup(&d, &w, 0);
+    d.Otg[0].RouteGen = (LONG)0xFFFFFFFFu;
+    Bc250OtgInvalidateEpoch(d.Otg, 0u);
+    CHECK(d.Otg[0].RouteGen == 1);
+    d.Otg[0].RouteGen = (LONG)0x80000000u;
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0xA600;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    displayed = 0xA600; pending = 0;
+    CHECK(Bc250OtgAckIsr(&d.Otg[0]) && d.Otg[0].PendingAckGen == (LONG)0x80000000u);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && !w.Source[0].DesiredOwed);
+
+    /* 7. Disabled VSync with owed flip only on OTG 1 while OTG 0 is idle: only OTG 1 drains, OTG 0 stays silent. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 1u);
+    w.VSyncEnabled = 0;
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 1; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0xA700;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && !w.Source[0].DesiredOwed && w.Source[1].DesiredOwed);
+    displayed = 0xA700; pending = 0;
+    CHECK(Bc250OtgAckIsr(&d.Otg[0]) && Bc250OtgAckIsr(&d.Otg[1]));
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && reported_target == 0x250002u && !w.Source[1].DesiredOwed);
+
+    /* 8. Software timer VSync on Phoenix inherited GOP (VidPnFlipEnabled == 0, hardware not admitted):
+     *    WddmVSyncDpcTick must still deliver for the bound target without requiring WddmOtgHardwareActive,
+     *    while hardware ACK loss under L still suppresses WddmDcnVsync. */
+    Setup(&d, &w, 0);
+    d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    d.VidPnFlipEnabled = 0;
+    hw_otg_active = FALSE;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    {
+        KDPC dummyDpc = 0;
+        irq = DISPATCH_LEVEL; WddmVSyncDpcTick(&dummyDpc, &d, NULL, NULL); irq = 0;
+        CHECK(reports == 1 && reported_target == 0x250001u && d.Otg[0].SoftwareLastQpc.QuadPart > 0);
+    }
+    /* 9. Render-only restart clears stale OTG bindings from an earlier display start. */
+    w.SourceCount = 0u;
+    WddmBindInitialOtg(&d, &w);
+    CHECK(d.OtgActiveMask == 0 && !d.Otg[0].Bound && d.Otg[0].RouteGen != 0);
+
+    /* 10. Detached adapter (WddmStop clears Device->Wddm after DPC claims ACK and before L):
+     *     WddmNotifyRoutine must suppress the OTG report -> zero notifications, zero pairing/DPC, zero retire. */
+    Setup(&d, &w, 0);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0xA800;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+    displayed = 0xA800; pending = 0;
+    CHECK(Bc250OtgAckIsr(&d.Otg[0]));
+    before_section = BeforeSectionDetachWddm;
+    {
+        unsigned r0 = reports, p0 = pairedVsyncReports, d0 = dpcs;
+        LONG vr0 = w.VSyncReports, or0 = w.OwedReported;
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(d.Wddm == NULL);
+        d.Wddm = &w; /* restore fixture pointer */
+        CHECK(reports == r0 && pairedVsyncReports == p0 && dpcs == d0);
+        CHECK(w.VSyncReports == vr0 && w.OwedReported == or0 && w.Source[0].DesiredOwed);
+    }
+
+    /* 11. Same detach race for software VSync timer (WddmVSyncDpcTick): WddmStop clears Device->Wddm after
+     *     the timer DPC enters and before WddmNotifyRoutine runs under L -> zero reports, pairing, or retire. */
+    Setup(&d, &w, 0);
+    d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    d.VidPnFlipEnabled = 0;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0xA900;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+    before_section = BeforeSectionDetachWddm;
+    {
+        KDPC dummyDpc = 0;
+        unsigned r0 = reports, p0 = pairedVsyncReports, d0 = dpcs;
+        LONG vr0 = w.VSyncReports, or0 = w.OwedReported;
+        irq = DISPATCH_LEVEL; WddmVSyncDpcTick(&dummyDpc, &d, NULL, NULL); irq = 0;
+        CHECK(d.Wddm == NULL);
+        d.Wddm = &w; /* restore fixture pointer */
+        CHECK(reports == r0 && pairedVsyncReports == p0 && dpcs == d0);
+        CHECK(w.VSyncReports == vr0 && w.OwedReported == or0 && w.Source[0].DesiredOwed);
+    }
+}
+
 int main(void)
 {
     int level;
@@ -4513,6 +4788,7 @@ int main(void)
     RecordCopies();
     DmaFlips();
     MultiSourceState();
+    PerOtgVsync5a();
     /* Render-only adapter (DisplayBackend == NONE): display/MPO/flip/CRTC_VSYNC DDIs fail closed cleanly while
      * DXGK_INTERRUPT_DMA_COMPLETED stays enabled. */
     {

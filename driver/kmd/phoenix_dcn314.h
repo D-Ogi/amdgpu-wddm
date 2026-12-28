@@ -78,7 +78,6 @@ typedef struct _PHOENIX_DCN314_STATE {
 
     volatile LONG Generation;
     volatile LONG VsyncArmed;
-    volatile LONG VsyncGen;
 
     ULONG DmuSeg1Dw;
     ULONG DmuSeg2Dw;
@@ -227,7 +226,6 @@ NTSTATUS PhoenixDcn314ReadScanLine(_In_ const BC250_DEVICE *Device,
 NTSTATUS PhoenixDcn314VsyncEnable(_Inout_ BC250_DEVICE *Device,
                                   BOOLEAN On);
 BOOLEAN PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device);
-BOOLEAN PhoenixDcn314ConsumeVsync(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314CommitBlankLift(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314PanelWake(_Inout_ BC250_DEVICE *Device);
 

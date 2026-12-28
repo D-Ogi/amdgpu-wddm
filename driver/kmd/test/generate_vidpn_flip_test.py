@@ -37,8 +37,12 @@ body='\n'.join([
     *(function(x) for x in (
         'static BOOLEAN WddmReadCompletedPrimary(',
         'static void WddmVSyncControlNote(',
+        'static void WddmVSyncDpcTick(',
         'static BOOLEAN WddmOwedUnshown(',
+        'static void WddmDcnVsyncOtg(',
         'void WddmDcnVsync(',
+        'static void WddmUnbindAllOtgs(',
+        'static void WddmBindInitialOtg(',
         'static ULONG WddmImmediateRecordCopy(',
         'static NTSTATUS WddmPresentDmaFlip(')),
     between('// ---- BD-170 r6: the flip state machine','// ---- interrupts'),

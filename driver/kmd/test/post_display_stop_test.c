@@ -188,6 +188,7 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE*d,BC250_LINK_HANDOFF*h)
 }
 static void VidMmStop(BC250_DEVICE*d){(void)d;CHECK(model.joined && model.restores==1);model.vidmm++;}
 static void WddmSummaryOf(BC250_WDDM*w){(void)w;}
+static void WddmUnbindAllOtgs(BC250_DEVICE*d){(void)d;}
 static int IsListEmpty(LIST_ENTRY*h){return h->Flink==h;}
 static LIST_ENTRY*RemoveHeadList(LIST_ENTRY*h){LIST_ENTRY*e=h->Flink;h->Flink=e->Flink;h->Flink->Blink=h;return e;}
 static void WddmReleaseCaptures(BC250_WDDM_OBJECT*o){(void)o;CHECK(model.restores==1);}

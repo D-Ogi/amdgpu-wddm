@@ -110,7 +110,8 @@ static int WddmRingPendingLocked(const BC250_WDDM*w,UINT n){CHECK(lockHeld);retu
 static BC250_GFX_COMPLETION*Bc250GfxQueueTail(BC250_GFX_COMPLETION_QUEUE*q){return q->Count?&q->Items[0]:NULL;}
 static int GfxSubmitRestoredWithLostWork(BC250_DEVICE*d){(void)d;CHECK(!lockHeld);return restoredLost;}
 static int KeInsertQueueDpc(int*k,void*a,void*b){(void)k;(void)a;(void)b;CHECK(lockHeld&&!observed->Stopping);inserts++;return 1;}
-static void WddmRequeuePagingDrain(BC250_WDDM*w){(void)w;CHECK(!lockHeld&&!observed->Stopping);requeues++;}/* ACTUAL_SOURCE */
+static void WddmRequeuePagingDrain(BC250_WDDM*w){(void)w;CHECK(!lockHeld&&!observed->Stopping);requeues++;}
+static void WddmOtgInvalidateAll(BC250_DEVICE*d){(void)d;}/* ACTUAL_SOURCE */
 static void setup(BC250_DEVICE*d,BC250_WDDM*w){
  memset(w,0,sizeof(*w));memset(d,0,sizeof(*d));d->Wddm=w;observed=w;
  d->DcnBlanked=1;d->VidPnFlipEnabled=1;d->DcnVsyncArmed=1;

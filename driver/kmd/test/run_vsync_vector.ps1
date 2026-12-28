@@ -1,14 +1,16 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\vsync-vector",[switch]$DropVectorDispatch,[switch]$ExpectFailure)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\vsync-vector",[switch]$DropVectorDispatch,[switch]$DropMultiOtgLoop,[switch]$ExpectFailure)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $Out|Out-Null
 $text=Get-Content "$repo\driver\kmd\dcn.c" -Raw
-$a=$text.IndexOf('BOOLEAN DcnVsyncInterrupt(');$b=$text.IndexOf('// ---- the present path',$a)
+$a=$text.IndexOf('static BOOLEAN DcnVsyncCheckOtg(');$b=$text.IndexOf('// ---- the present path',$a)
 if($a -lt 0 -or $b -le $a){throw 'DCN extraction failed'}
-[IO.File]::WriteAllText("$Out\vsync_vector_actual.inc",$text.Substring($a,$b-$a))
+$dcnCode=$text.Substring($a,$b-$a)
+if($DropMultiOtgLoop){$dcnCode=$dcnCode.Replace('for (k = 0u; k < BC250_OTG_COUNT; k++)','for (k = 0u; k < 1u; k++)')}
+[IO.File]::WriteAllText("$Out\vsync_vector_actual.inc",$dcnCode)
 $text=Get-Content "$repo\driver\kmd\pnp.c" -Raw
 $a=$text.IndexOf('void Bc250DpcRoutine(');$b=$text.IndexOf('NTSTATUS Bc250QueryChildRelations(',$a)
 if($a -lt 0 -or $b -le $a){throw 'DPC extraction failed'}
