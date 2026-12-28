@@ -303,6 +303,19 @@ PhxDcnReadSeg2(_In_ const PHOENIX_KMD_STATE *Kmd,
     return PhxDcnReadRaw32(Kmd, Dcn, (ULONG)dwOff, OutVal);
 }
 
+/* An all-ones control read can mean lost access. It cannot prove the plane
+ * or timing state and must never be copied back during fault blanking. */
+static NTSTATUS
+PhxDcnReadFlipControl(_In_ const PHOENIX_KMD_STATE *Kmd,
+                      _In_ const PHOENIX_DCN314_STATE *Dcn,
+                      ULONG RegOff,
+                      _Out_ ULONG *Value)
+{
+    NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, RegOff, Value);
+    if (!NT_SUCCESS(status)) return status;
+    return *Value == 0xFFFFFFFFu ? STATUS_DEVICE_DATA_ERROR : STATUS_SUCCESS;
+}
+
 static NTSTATUS
 PhxDcnWriteSeg2(_In_ const PHOENIX_KMD_STATE *Kmd,
                 _In_ const PHOENIX_DCN314_STATE *Dcn,
@@ -4954,7 +4967,7 @@ PhoenixDcn314PlaneBlanked(_In_ const BC250_DEVICE *Device)
     }
 
     cntl = 0u;
-    if (!NT_SUCCESS(PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &cntl))) {
+    if (!NT_SUCCESS(PhxDcnReadFlipControl(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &cntl))) {
         return -1;
     }
     return ((cntl & BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN) != 0u) ? 1 : 0;
@@ -5669,7 +5682,7 @@ PhoenixDcn314HubpDrained(_In_ const BC250_DEVICE *Device)
     if (kmd == NULL || dcn == NULL || !dcn->Initialized || dcn->HwAccessLost) {
         return -1;
     }
-    if (!NT_SUCCESS(PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &cntl))) {
+    if (!NT_SUCCESS(PhxDcnReadFlipControl(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &cntl))) {
         return -1;
     }
     return Bc250FlipDrained(1u,
@@ -5693,7 +5706,7 @@ PhoenixDcn314OtgRunning(_In_ const BC250_DEVICE *Device)
     if (kmd == NULL || dcn == NULL || !dcn->Initialized || dcn->HwAccessLost) {
         return -1;
     }
-    if (!NT_SUCCESS(PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_CONTROL, &otg))) {
+    if (!NT_SUCCESS(PhxDcnReadFlipControl(kmd, dcn, BC250_PHX_DCN314_OTG0_CONTROL, &otg))) {
         return -1;
     }
     return ((otg & BC250_PHX_DCN314_OTG_CONTROL_MASTER_EN_MASK) != 0u) ? 1 : 0;
@@ -5715,7 +5728,7 @@ PhoenixDcn314FaultBlank(_Inout_ BC250_DEVICE *Device)
     if (kmd == NULL || dcn == NULL || !dcn->Initialized || dcn->HwAccessLost || !Device->DcnWriteEnabled) {
         return STATUS_DEVICE_NOT_READY;
     }
-    status = PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &cntl);
+    status = PhxDcnReadFlipControl(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &cntl);
     if (NT_SUCCESS(status)) {
         status = PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL,
                                  cntl | BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN |

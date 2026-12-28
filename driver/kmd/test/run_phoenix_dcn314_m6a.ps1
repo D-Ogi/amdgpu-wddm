@@ -86,7 +86,7 @@ $actual = @(
                       'PreparePwmWrite', 'CheckInheritedPwm', 'CommitPwmLevel',
                       'ApplyBacklight', 'SetBacklightLevelHw', 'WakeVisiblePanel', 'MonitorBacklight', 'ProgramDpg', 'SetVisibilityCore',
                       'RestorePwmRegs', 'RestoreGopBacklight',
-                      'CheckDisplayReg', 'CheckOtgMasterIdle', 'WaitOtgMaster',
+                      'ReadFlipControl', 'CheckDisplayReg', 'CheckOtgMasterIdle', 'WaitOtgMaster',
                       'ReadOtgGlobals', 'WriteOtgLockWord', 'RestoreOtgGlobals', 'RestoreOtgLockControls', 'AbortOtgStart',
                       'ClearOtgLockControls', 'ReleaseOtgMaster', 'ReleaseHotswapMaster', 'CheckOtgTiming',
                       'CheckOtgBeam', 'LockOtgMaster', 'WriteOtgTiming', 'ProgramOtgVTimingCore', 'ProgramOtgVTimingSynchronized',
@@ -115,11 +115,13 @@ $actual = @(
     $query = [regex]::Matches($dcnText, "(?ms)^NTSTATUS\r?\nPhoenixDcn314QueryBrightnessInterface\([^;{}]*\)\r?\n\{.*?^\}")
     if ($query.Count -ne 1) { throw 'Expected one brightness query interface' }
     $query[0].Value
-    foreach ($entry in 'PhoenixDcn314VsyncEnable', 'PhoenixDcn314SetPowerState', 'PhoenixDcn314SetSourceVisibility',
+    foreach ($entry in 'PhoenixDcn314PlaneBlanked', 'PhoenixDcn314HubpDrained',
+                       'PhoenixDcn314OtgRunning', 'PhoenixDcn314FaultBlank',
+                       'PhoenixDcn314VsyncEnable', 'PhoenixDcn314SetPowerState', 'PhoenixDcn314SetSourceVisibility',
                        'PhoenixDcn314SetVisibility', 'PhoenixDcn314CommitBlankLift', 'PhoenixDcn314PanelWake',
                        'PhoenixDcn314RestorePostDisplaySerialized', 'PhoenixDcn314Stop',
                        'PhoenixDcn314MarkAccessLost', 'PhoenixDcn314IsActive', 'PhoenixDcn314CommitRefreshMode') {
-        $body = [regex]::Matches($dcnText, "(?ms)^(?:NTSTATUS|BOOLEAN|void)\r?\n$entry\([^;{}]*\)\r?\n\{.*?^\}")
+        $body = [regex]::Matches($dcnText, "(?ms)^(?:NTSTATUS|BOOLEAN|void|int)\r?\n$entry\([^;{}]*\)\r?\n\{.*?^\}")
         if ($body.Count -ne 1) { throw "Expected one definition of $entry" }
         $body[0].Value
     }

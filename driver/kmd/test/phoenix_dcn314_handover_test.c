@@ -13,6 +13,7 @@
 #include <limits.h>
 #include <string.h>
 #include <stdlib.h>
+#include "flip_state.h"
 #include "phoenix_dcn314_regs.h"
 #include "nagi_phx_dcn314_api.h"
 typedef struct {
@@ -2510,6 +2511,49 @@ static void enable_post(NTSTATUS expected)
     }
 }
 
+static void flip_control_reads(void)
+{
+    const ULONG hubp = DCN(HUBP0_DCHUBP_CNTL), otg = DCN(OTG0_CONTROL);
+    const ULONG blank = DCN(DCHUBP_CNTL_BLANK_EN), disable = DCN(DCHUBP_CNTL_TTU_DISABLE);
+    const ULONG drained = blank | disable | DCN(DCHUBP_CNTL_NO_OUTSTANDING_REQ);
+    unsigned i, before;
+
+    for (i = 0; i < 4; ++i) {
+        reset();
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        scanMock.irql = i == 3 ? 15 : i;
+        registers[hubp] = registers[otg] = UINT32_MAX;
+        check(PhoenixDcn314PlaneBlanked(&dev) == -1, "unknown blank cannot retire an owed flip");
+        check(PhoenixDcn314HubpDrained(&dev) == -1, "unknown drain");
+        check(PhoenixDcn314OtgRunning(&dev) == -1, "unknown timing");
+        check(Bc250WriterEnd(1u, 0u, PhoenixDcn314OtgRunning(&dev)) == BC250_WRITER_END_FAULT,
+              "unknown timing sends the writer to recovery");
+        check(PhoenixDcn314FaultBlank(&dev) == STATUS_DEVICE_DATA_ERROR && writes == 0,
+              "no control write after an all-ones read");
+        registers[hubp] = 0xFFFF0000u | drained;
+        registers[otg] = 0xFFFF0000u | DCN(OTG_CONTROL_MASTER_EN_MASK);
+        check(PhoenixDcn314PlaneBlanked(&dev) == 1, "blank with a high word of ones");
+        check(PhoenixDcn314HubpDrained(&dev) == 1, "drained with a high word of ones");
+        check(PhoenixDcn314OtgRunning(&dev) == 1, "running with a high word of ones");
+        check(PhoenixDcn314FaultBlank(&dev) == STATUS_SUCCESS && writes == 1,
+              "fault blank with a high word of ones");
+        registers[hubp] = registers[otg] = 0;
+        check(PhoenixDcn314PlaneBlanked(&dev) == 0 && PhoenixDcn314HubpDrained(&dev) == 0 &&
+              PhoenixDcn314OtgRunning(&dev) == 0, "zero is a valid control value");
+        check(PhoenixDcn314FaultBlank(&dev) == STATUS_SUCCESS && writes == 2 &&
+              registers[hubp] == (blank | disable), "ordinary fault blank");
+        failRead = hubp;
+        readNumber = reads[hubp] + 1u;
+        check(PhoenixDcn314FaultBlank(&dev) == FAULT && writes == 2, "keep read failure");
+        display.HwAccessLost = TRUE;
+        before = readCount;
+        check(PhoenixDcn314PlaneBlanked(&dev) == -1 && PhoenixDcn314HubpDrained(&dev) == -1 &&
+              PhoenixDcn314OtgRunning(&dev) == -1 && !NT_SUCCESS(PhoenixDcn314FaultBlank(&dev)) &&
+              readCount == before && writes == 2, "no register access after loss");
+    }
+    reset();
+}
+
 static void panel_stop(void)
 {
     unsigned before, i, savedWrites;
@@ -3744,6 +3788,7 @@ static void monitor_vsync_retry(void)
 
 void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
 {
+    flip_control_reads();
     panel_stop();
     require_unchanged_post();
     vertical_timing();
