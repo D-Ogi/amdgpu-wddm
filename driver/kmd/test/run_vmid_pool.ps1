@@ -1,8 +1,9 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\vmid-pool",[switch]$IgnoreRetirement,[switch]$IgnoreComputeRing)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\vmid-pool",[switch]$IgnoreRetirement,[switch]$IgnoreComputeRing,[switch]$IgnoreVcnRing)
 $ErrorActionPreference='Stop'
 if($IgnoreComputeRing -and !$PSBoundParameters.ContainsKey('Out')){$Out+='-compute-ring'}
+if($IgnoreVcnRing -and !$PSBoundParameters.ContainsKey('Out')){$Out+='-vcn-ring'}
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -11,16 +12,22 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 # retired, with the rule check left in place and the model checking the safety property. It must fail by a check.
 # -IgnoreComputeRing is the second one: "retired" asks the gfx ring only, as it did before the compute node, so a
 # VMID whose compute job is still live reads as free. The two-ring model must fail by a check.
+# -IgnoreVcnRing is the same for the VCN ring.
 $pool=Get-Content "$repo\driver\kmd\vmid_pool.h" -Raw
 if($IgnoreRetirement){
-    $live='if (!(Members & (1u << v)) || !Bc250VmidRetired(Table, v, Observed, ObservedCompute)) continue;'
+    $live='if (!(Members & (1u << v)) || !Bc250VmidRetiredEx(Table, v, Observed, ObservedCompute, ObservedVcn)) continue;'
     if(!$pool.Contains($live)){throw 'negative control: the chooser line moved'}
-    $pool=$pool.Replace($live,'if (!(Members & (1u << v)) || ((Observed | ObservedCompute) & 0u)) continue;')
+    $pool=$pool.Replace($live,'if (!(Members & (1u << v)) || ((Observed | ObservedCompute | ObservedVcn) & 0u)) continue;')
 }
 if($IgnoreComputeRing){
     $live='           (Table->LiveSeqCompute[Vmid] == 0 ||'
     if(!$pool.Contains($live)){throw 'negative control: the compute retirement line moved'}
     $pool=$pool.Replace($live,'           (((ObservedCompute & 0u) == 0u) || Table->LiveSeqCompute[Vmid] == 0 ||')
+}
+if($IgnoreVcnRing){
+    $live='           (Table->LiveSeqVcn[Vmid] == 0 ||'
+    if(!$pool.Contains($live)){throw 'negative control: the VCN retirement line moved'}
+    $pool=$pool.Replace($live,'           (((ObservedVcn & 0u) == 0u) || Table->LiveSeqVcn[Vmid] == 0 ||')
 }
 [IO.File]::WriteAllText((Join-Path $Out 'vmid_pool.h'),$pool)
 # The model below gets its pool as an argument. The driver must give the constant: a set that a start makes smaller

@@ -1595,6 +1595,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='submit-watchdog-rearm-outside-lock';s='driver\kmd\test\run_submit_watchdog.ps1';a=@('-Root',$Workspace,'-RearmOutsideLock');Fails=$true;Step='source checks'}
   @{n='vmid-pool-ignore-retirement';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace,'-IgnoreRetirement');Fails=$true}
   @{n='vmid-pool-ignore-compute-ring';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace,'-IgnoreComputeRing');Fails=$true}
+  @{n='vmid-pool-ignore-vcn-ring';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace,'-IgnoreVcnRing');Fails=$true}
   @{n='opm-policy-any-guid';s='driver\kmd\test\run_opm_policy.ps1';a=@('-Root',$Workspace,'-Mutation','any-guid');Fails=$true}
   @{n='opm-policy-any-version';s='driver\kmd\test\run_opm_policy.ps1';a=@('-Root',$Workspace,'-Mutation','any-version');Fails=$true}
   @{n='opm-policy-any-size';s='driver\kmd\test\run_opm_policy.ps1';a=@('-Root',$Workspace,'-Mutation','any-size');Fails=$true}
