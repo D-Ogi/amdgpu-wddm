@@ -13,6 +13,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import containment  # noqa: E402
 import build_release_set  # noqa: E402
+import release_recipe  # noqa: E402
+from test_build_recipe import example_pins  # noqa: E402
 
 OUT = os.environ.get("BC250_TEST_OUT") or None
 A, B, C, D = ("a" * 40), ("b" * 40), ("c" * 40), ("d" * 40)
@@ -160,7 +162,9 @@ class Decision(unittest.TestCase):
         self.assertIn("in no checkout", lines[0])
 
     def test_schema_and_manifest_rules(self):
-        base = build_release_set.load_json(HERE / "release-tester.38.json")
+        recipe = release_recipe.load_strict(release_recipe.RECIPE)
+        base, errors = release_recipe.compose(recipe, example_pins(recipe))
+        self.assertEqual(errors, [])
         good = dict(base, containment=[{"defect": "BD-306", "repo": "amdgpu-wddm", "commit": A, "rows": ["kmd"]}])
         self.assertEqual(build_release_set.check_manifest(good), [])
         for bad in ({"defect": "306", "repo": "amdgpu-wddm", "commit": A, "rows": ["kmd"]},

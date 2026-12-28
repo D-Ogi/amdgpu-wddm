@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import release_recipe  # noqa: E402
 
 OTHER = "0123456789abcdef0123456789abcdef01234567"
 REASON = "This row waits for the next signed kit of the package."
+RELEASE_NAME = re.compile(r"tester\W?\d|\b\d+v\d+\b|\brc\d", re.I)
 
 
 def example_pins(recipe):
@@ -35,6 +37,23 @@ def example_pins(recipe):
             "commits": {name: commit(name) for name in sorted(taken)},
             "upstream": {name: commit(f"upstream of {name}") for name, r in recipe["repositories"].items() if "upstream" in r},
             "held": [{"rows": [held], "commit": commit("held"), "recipe_commit": commit("held recipe"), "reason": REASON}]}
+
+
+def release_copies(files):
+    """What makes a recipe of one release again: a second document with build rows, a script that is named after a
+    release, and a release that the recipe names. files: name -> text."""
+    found = []
+    for name, text in files.items():
+        if name.endswith(".json"):
+            rows = json.loads(text)
+            rows = rows.get("rows") if isinstance(rows, dict) else None
+            if name == release_recipe.RECIPE.name:
+                found += [f"{name} names the release {word}" for word in sorted(set(RELEASE_NAME.findall(text)))]
+            elif isinstance(rows, list) and any(isinstance(r, dict) and {"recipe", "args"} <= set(r) for r in rows):
+                found.append(f"{name} is a second recipe")
+        elif RELEASE_NAME.search(name):
+            found.append(f"{name} is a script of one release")
+    return found
 
 
 def recipe_of(pins_file):
@@ -241,6 +260,23 @@ class ComposeTest(unittest.TestCase):
         def twice(r):
             r["rows"][1]["id"] = r["rows"][0]["id"]
         self.refuse("used twice", recipe=self.changed(twice))
+
+    # One recipe for every release ----------------------------------------------------------------------------
+
+    def test_no_release_has_a_recipe_of_its_own(self):
+        files = {p.relative_to(HERE).as_posix(): p.read_text(encoding="utf-8-sig") for p in HERE.rglob("*")
+                 if p.suffix in (".json", ".py", ".ps1", ".psm1") and "__pycache__" not in p.parts}
+        self.assertIn(release_recipe.RECIPE.name, files)
+        self.assertEqual(release_copies(files), [])
+        manifest, _ = release_recipe.compose(self.recipe, self.pins)
+        named = copy.deepcopy(self.recipe)
+        named["rows"][0]["role"] = "The line of tester.33 with one repair."
+        for name, text, word in (("release-next.json", json.dumps(manifest), "is a second recipe"),
+                                 ("make-39v11.py", "", "is a script of one release"),
+                                 ("build-tester.40.ps1", "", "is a script of one release"),
+                                 (release_recipe.RECIPE.name, json.dumps(named), "names the release tester.3")):
+            with self.subTest(name):
+                self.assertEqual(release_copies({**files, name: text}), [f"{name} {word}"])
 
     # The files -----------------------------------------------------------------------------------------------
 

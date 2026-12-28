@@ -516,10 +516,6 @@ class ReleaseSetPlanAndGates(unittest.TestCase):
             self.assertIsNone(plan)
             self.assertNotEqual(errors, [])
 
-    def test_the_example_manifest_is_valid(self):
-        manifest = build_release_set.load_json(HERE / "release-tester.32.json")
-        self.assertEqual(build_release_set.check_manifest(manifest), [])
-
     def seed_success(self, manifest, **options):
         """Seed explicit byte receipts for planner tests; no compiler is needed."""
         plan, errors = self.ws.plan(manifest, **options)
