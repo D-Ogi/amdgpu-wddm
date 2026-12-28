@@ -59,12 +59,59 @@ void OptimalContract()
     auto a = TextureRecord();
     a.Version = BC250_SHARED_RESOURCE_OPTIMAL;
     a.Tiling = BC250_SR_VK_TILING_OPTIMAL;
-    a.LayoutHash = 0;
+    const BC250_SR_OPTIMAL_LAYOUT layout{
+        256, 128, 1, 27, 11, 128, 128, 1, 131072, 131072, 0, 0, 0, 1, 0, 0, 0, 0, a.MemoryAlignment, 0, 0};
+    a.LayoutHash = Bc250SharedOptimalLayoutHash(&layout);
     a.MipLevels = a.VkMipLevels = a.ArraySize = a.VkArrayLayers = 1;
     a.MiscFlags = 0;
     a.MemorySize = 196608;
     auto match = [&](const BC250_SHARED_RESOURCE &b) { return Bc250SharedResourceMatchWhy(&a, &b, a.MemorySize); };
     check(Bc250SharedResourceWhyOk(match(a)), "OPTIMAL same layout build and adapter");
+    check(a.LayoutHash == 0x77e7c9bbab0798e9ull, "OPTIMAL layout field order and byte order");
+    auto different = [&](const BC250_SR_OPTIMAL_LAYOUT &other, const char *field) {
+        auto changed = a;
+        changed.LayoutHash = Bc250SharedOptimalLayoutHash(&other);
+        check(changed.LayoutHash && is(match(changed), BC250_SR_WHY_LAYOUT) &&
+              is(Bc250SharedResourceMatchWhy(&changed, &a, a.MemorySize), BC250_SR_WHY_LAYOUT), field);
+    };
+    auto l = layout;
+    l = layout; l.Pitch++; different(l, "Pitch");
+    l = layout; l.Height++; different(l, "Height");
+    l = layout; l.SwizzleMode++; different(l, "SwizzleMode");
+    l = layout; l.EquationIndex++; different(l, "EquationIndex");
+    l = layout; l.BlockWidth++; different(l, "BlockWidth");
+    l = layout; l.BlockHeight++; different(l, "BlockHeight");
+    l = layout; l.BlockSlices++; different(l, "BlockSlices");
+    l = layout; l.SurfaceSize++; different(l, "SurfaceSize");
+    l = layout; l.SliceSize++; different(l, "SliceSize");
+    l = layout; l.SurfaceOffset++; different(l, "SurfaceOffset");
+    l = layout; l.LevelOffset++; different(l, "LevelOffset");
+    l = layout; l.MacroBlockOffset++; different(l, "MacroBlockOffset");
+    l = layout; l.FirstMipInTail = 0; different(l, "FirstMipInTail");
+    l = layout; l.MipTailOffset++; different(l, "MipTailOffset");
+    l = layout; l.MipTailX++; different(l, "MipTailX");
+    l = layout; l.MipTailY++; different(l, "MipTailY");
+    l = layout; l.MipTailZ++; different(l, "MipTailZ");
+    l = layout; l.Alignment *= 2; different(l, "Alignment");
+    check(!Bc250SharedOptimalLayoutHash(nullptr), "missing report");
+    auto invalid = [&](const BC250_SR_OPTIMAL_LAYOUT &other, const char *field) {
+        check(!Bc250SharedOptimalLayoutHash(&other), field);
+    };
+    l = layout; l.TileSwizzle = 1; invalid(l, "invalid TileSwizzle");
+    l = layout; l.Metadata = 1; invalid(l, "invalid Metadata");
+    l = layout; l.Depth = 2; invalid(l, "invalid Depth");
+    l = layout; l.SwizzleMode = 0; invalid(l, "invalid SwizzleMode");
+    l = layout; l.EquationIndex = 0xffffffffu; invalid(l, "invalid EquationIndex");
+    l = layout; l.BlockWidth = 0; invalid(l, "invalid BlockWidth");
+    l = layout; l.BlockHeight = 0; invalid(l, "invalid BlockHeight");
+    l = layout; l.BlockSlices = 0; invalid(l, "invalid BlockSlices");
+    l = layout; l.Pitch = 0; invalid(l, "invalid Pitch");
+    l = layout; l.Height = 0; invalid(l, "invalid Height");
+    l = layout; l.SurfaceSize = 0; invalid(l, "invalid SurfaceSize");
+    l = layout; l.SliceSize = 0; invalid(l, "invalid SliceSize");
+    l = layout; l.Alignment = 0; invalid(l, "invalid Alignment");
+    l = layout; l.FirstMipInTail = 2; invalid(l, "invalid FirstMipInTail");
+    l = layout; l.Alignment = 3; invalid(l, "alignment is not a power of two");
     auto b = a;
     unsigned char wire[BC250_SHARED_RESOURCE_BYTES + 1]{};
     std::memcpy(wire + 1, &a, sizeof a);
@@ -128,7 +175,7 @@ void OptimalContract()
     b.Version = 1; b.CreatorApi = 0; refuse(b);
     b = a; b.Tiling = 1; refuse(b);
     b = a; b.Tiling = 2; refuse(b);
-    b = a; b.LayoutHash = 1; refuse(b);
+    b = a; b.LayoutHash = 0; refuse(b);
     b = a; b.MemorySize = 131071; refuse(b);
     b = a; b.Format = 10; b.VkFormat = 97; refuse(b); // RGBA16F
     b = a; b.CreateFlags |= 1; refuse(b); // sparse

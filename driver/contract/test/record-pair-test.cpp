@@ -601,6 +601,9 @@ bool optimal_pairs() {
         a.MemorySize = 4194304;
         a.MemoryAlignment = 65536;
         a.MemoryTypeBits = 1;
+        const BC250_SR_OPTIMAL_LAYOUT layout{
+            1280, 768, 1, 27, 11, 128, 128, 1, 3932160, 3932160, 0, 0, 0, 1, 0, 0, 0, 0, a.MemoryAlignment, 0, 0};
+        a.LayoutHash = Bc250SharedOptimalLayoutHash(&layout);
         a.DeviceUuid[0] = 1;
         a.DriverUuid[15] = 7; // Synthetic layout build, independent of pointer width.
         unsigned char wire[BC250_SHARED_RESOURCE_BYTES + 1]{};

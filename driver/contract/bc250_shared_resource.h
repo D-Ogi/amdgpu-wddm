@@ -191,7 +191,7 @@ typedef struct _BC250_SHARED_RESOURCE {
     /* FNV-1a 64 of four fields of the VkSubresourceLayout of every subresource (not size): start at
      * BC250_SR_FNV_BASIS, then Bc250SharedResourceLayoutAdd for each subresource, layer-major then mip (for each
      * layer, every mip from 0).
-     * 0 for a buffer, heap or OPTIMAL texture. */
+     * 0 for a buffer or heap. For version 3 use the nonzero result of Bc250SharedOptimalLayoutHash. */
     unsigned long long LayoutHash;
 
     /* VkPhysicalDeviceIDProperties of the creator's device. DeviceUuid is the same-adapter check of the match rule.
@@ -219,8 +219,54 @@ static __inline unsigned long long Bc250SharedResourceHash(unsigned long long Ha
     return Hash;
 }
 
-/* The one hash step of LayoutHash: adds the VkSubresourceLayout of one subresource, in the order offset, rowPitch,
- * arrayPitch, depthPitch. Every writer and every opener adds its subresources with this function.
+/* Local input only. Read the actual image report on each side before binding memory.
+ * Check its revision and size, a 2D image with one level and slice, and a 1 x 1
+ * element of four bytes. Pitch and dimensions are in elements. Sizes and offsets
+ * are in bytes. Alignment comes from VkMemoryRequirements for this image. */
+typedef struct BC250_SR_OPTIMAL_LAYOUT {
+    unsigned int Pitch, Height, Depth;
+    unsigned int SwizzleMode, EquationIndex, BlockWidth, BlockHeight, BlockSlices;
+    unsigned long long SurfaceSize, SliceSize, SurfaceOffset, LevelOffset, MacroBlockOffset;
+    unsigned int FirstMipInTail, MipTailOffset, MipTailX, MipTailY, MipTailZ;
+    unsigned long long Alignment;
+    unsigned int TileSwizzle, Metadata;
+} BC250_SR_OPTIMAL_LAYOUT;
+
+/* Hash each value as eight little-endian bytes. Never hash structure padding.
+ * Zero means no usable layout. Reject XOR and metadata even if both sides agree. */
+static __inline unsigned long long Bc250SharedOptimalLayoutHash(const BC250_SR_OPTIMAL_LAYOUT *L)
+{
+    unsigned long long hash = BC250_SR_FNV_BASIS;
+    if (!L || L->TileSwizzle || L->Metadata || !L->SwizzleMode || L->EquationIndex == 0xffffffffu ||
+        !L->BlockWidth || !L->BlockHeight || !L->BlockSlices || !L->Pitch || !L->Height || L->Depth != 1 ||
+        !L->SurfaceSize || !L->SliceSize || !L->Alignment || (L->Alignment & (L->Alignment - 1)) ||
+        L->FirstMipInTail > 1) return 0;
+    hash = Bc250SharedResourceHash(hash, L->Pitch);
+    hash = Bc250SharedResourceHash(hash, L->Height);
+    hash = Bc250SharedResourceHash(hash, L->Depth);
+    hash = Bc250SharedResourceHash(hash, L->SwizzleMode);
+    hash = Bc250SharedResourceHash(hash, L->EquationIndex);
+    hash = Bc250SharedResourceHash(hash, L->BlockWidth);
+    hash = Bc250SharedResourceHash(hash, L->BlockHeight);
+    hash = Bc250SharedResourceHash(hash, L->BlockSlices);
+    hash = Bc250SharedResourceHash(hash, L->SurfaceSize);
+    hash = Bc250SharedResourceHash(hash, L->SliceSize);
+    hash = Bc250SharedResourceHash(hash, L->SurfaceOffset);
+    hash = Bc250SharedResourceHash(hash, L->LevelOffset);
+    hash = Bc250SharedResourceHash(hash, L->MacroBlockOffset);
+    hash = Bc250SharedResourceHash(hash, L->FirstMipInTail);
+    hash = Bc250SharedResourceHash(hash, L->MipTailOffset);
+    hash = Bc250SharedResourceHash(hash, L->MipTailX);
+    hash = Bc250SharedResourceHash(hash, L->MipTailY);
+    hash = Bc250SharedResourceHash(hash, L->MipTailZ);
+    hash = Bc250SharedResourceHash(hash, L->Alignment);
+    hash = Bc250SharedResourceHash(hash, L->TileSwizzle);
+    hash = Bc250SharedResourceHash(hash, L->Metadata);
+    return hash;
+}
+
+/* The LINEAR hash step of LayoutHash: adds the VkSubresourceLayout of one subresource, in the order offset, rowPitch,
+ * arrayPitch, depthPitch. Every LINEAR writer and opener adds its subresources with this function.
  * VkSubresourceLayout.size is not in the hash. Vulkan defines it as the size of the subresource (Vulkan-Docs
  * 01aaacd, chapters/resources.adoc, VkSubresourceLayout), but RADV gives the size of the whole layer for every mip
  * level of a GFX9 or later image (radv_GetImageSubresourceLayout2, Mesa e52641e85 and upstream b492b11ecf5). The
@@ -349,7 +395,7 @@ static __inline const char *Bc250SharedOptimalWhy(const BC250_SHARED_RESOURCE *R
     if ((R->CreateFlags & ~0x108u) || !(R->CreateUsage & 0x10u) || (R->CreateUsage & ~0x17u))
         return BC250_SR_WHY_CREATE_INFO;
     if (R->MemorySize < 4ull * R->Width * R->Height) return BC250_SR_WHY_MEMORY;
-    if (R->LayoutHash) return BC250_SR_WHY_LAYOUT;
+    if (!R->LayoutHash) return BC250_SR_WHY_LAYOUT;
     if (!Bc250SharedResourceIdPresent(R->DriverUuid)) return BC250_SR_WHY_BUILD;
     if (!Bc250SharedResourceIdPresent(R->DeviceUuid)) return BC250_SR_WHY_IDENTITY;
     return Bc250SharedOptimalViewsWhy(R);
