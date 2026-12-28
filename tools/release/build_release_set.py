@@ -48,6 +48,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import provenance  # noqa: E402
+import compile_cpu  # noqa: E402
 import containment  # noqa: E402
 import build_context  # noqa: E402
 sys.path.insert(0, str(HERE.parent / "state"))
@@ -430,11 +431,41 @@ def rebase_entry(entry, src, dst):
     return entry
 
 
+def compile_reuse_error(row, entry):
+    """Check the saved commands before local reuse or import."""
+    if row.get("arch") != "x64":
+        return None
+    outputs = entry.get("outputs") or []
+    first = outputs[0] if outputs else {}
+    receipt = first.get("commands_sha256")
+    if not first.get("artifact"):
+        return "missing x64 build artifact"
+    record = Path(first["artifact"]).parent / "record"
+    database = record / compile_cpu.DATABASE
+    try:
+        if (not receipt and compile_cpu.DATABASE not in (entry.get("records") or [])
+                and not compile_cpu.required(row, record)):
+            return None
+        if not receipt or not database.is_file():
+            return "missing x64 compilation database or receipt"
+        if sha256_file(database) != receipt:
+            return "the x64 compilation database changed"
+        count = compile_cpu.check_database(database)
+        if count != first.get("commands_checked"):
+            return "the x64 compile command count changed"
+    except (OSError, ValueError) as exc:
+        return f"x64 compile commands: {exc}"
+    return None
+
+
 def entry_artifacts(entry):
     """(path, sha256) of every file that a report entry names."""
     files = []
     for o in entry.get("outputs") or []:
         files.append((o["artifact"], o["sha256"]))
+        if o.get("commands_sha256"):
+            database = Path(o["artifact"]).parent / "record" / compile_cpu.DATABASE
+            files.append((str(database), o["commands_sha256"]))
         for k in ("pdb", "unsigned"):
             if isinstance(o.get(k), dict) and o[k].get("artifact"):
                 files.append((o[k]["artifact"], o[k]["sha256"]))
@@ -718,6 +749,9 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
         imports (`imported`) and that differs also in the release version stands for the row when the row can take
         the new version by a new stamp (restamp_refusal); import_kept then writes that stamp into the copy."""
         old, new = entry.get("definition") or {}, define(rid)
+        refusal = compile_reuse_error(new, entry)
+        if refusal:
+            return None, refusal
         matched_ctx = old.get('reuse_context')
         if auto:
             ok_ctx, resolved_ctx = context_matches(old.get('reuse_context'), rid, imported)
@@ -1317,6 +1351,22 @@ def collect(job):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
                 records.append(str(rel).replace(os.sep, "/"))
+    if job.get("arch") == "x64" and not errors:
+        try:
+            if compile_cpu.required(job, out):
+                if not entries:
+                    raise ValueError("no output to hold the compile command receipt")
+                database = art / "record" / compile_cpu.DATABASE
+                if compile_cpu.DATABASE not in records:
+                    database.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(out / compile_cpu.DATABASE, database)
+                    records.append(compile_cpu.DATABASE)
+                count = compile_cpu.check_database(database)
+                entries[0]["commands_sha256"] = sha256_file(database)
+                entries[0]["commands_checked"] = count
+                print(f"x64: verified {count} compile commands")
+        except (OSError, ValueError) as exc:
+            errors.append(f"x64 {compile_cpu.DATABASE}: {exc}")
     return {"outputs": entries, "records": records}, errors
 
 

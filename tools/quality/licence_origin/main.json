@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5842,
+  "ours": 5843,
   "mixed": 79,
   "foreign": 120
  },
@@ -22841,6 +22841,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/cli-commands.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/compile_cpu.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

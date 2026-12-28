@@ -12,6 +12,11 @@ $inputArgs = @('/c','/GL','/FC','/we4229','/we4440','/IP:\kits\microsoft.windows
 Invoke-Bc250SdkCompiler -Exe 'clang-cl.exe' -Arguments $inputArgs -Arch x64 -Roots @('P:\project')
 if ($LASTEXITCODE -ne 19) { throw 'Compiler failure exit was lost' }
 $separator = [Array]::IndexOf($script:captured,'/link')
+foreach ($expected in '/clang:-march=x86-64-v3', '/clang:-mtune=znver2') {
+    $prefix = $expected.Split('=')[0] + '='
+    $last = $script:captured[0..($separator - 1)] | Where-Object { $_.StartsWith($prefix) } | Select-Object -Last 1
+    if ($last -cne $expected) { throw "Wrong x64 CPU option. Expected $expected, got $last" }
+}
 $tail = @($script:captured | Select-Object -Skip $separator)
 if (($tail -join '|') -ne '/link|/DEBUG|/LIBPATH:P:\lib|kernel32.lib') { throw 'Linker tail changed' }
 foreach($flag in @('/GL','/FC','/we4229','/we4440')) {

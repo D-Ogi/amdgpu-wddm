@@ -30,6 +30,7 @@ import time
 import unittest
 
 import build_release_set
+import compile_cpu
 import build_context
 from test_provenance import git, remove_tree
 from test_symbols import msf_pdb_bytes, pe_bytes
@@ -267,6 +268,110 @@ PARAMS = ["Out", "Name", "Sleep", "Fail", "Compiler", "Events", "Payload", "Vers
 # A commit message that attributes a rule to the repository owner with a date. The literal is split so that this
 # file does not match the pattern it tests.
 OWNER_QUOTE = "fix a thing\n\nThe driver sets the value (own" "er, 2026-10-08).\n"
+
+
+class CompileCpuTests(unittest.TestCase):
+    arch = '/clang:-march=x86-64-v3'
+    tune = '/clang:-mtune=znver2'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=os.environ.get('BC250_TEST_OUT'))
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.out = self.root / 'out'
+        self.out.mkdir()
+        (self.out / 'engine.bin').write_bytes(b'test image')
+        self.db = self.out / compile_cpu.DATABASE
+        self.job = {'arch': 'x64', 'args': ['-Build', '{out}'], 'out': str(self.out),
+                    'artifact': str(self.root / 'art'), 'flavour': 'release',
+                    'outputs': [{'file': 'engine.bin', 'path': 'payload/engine.bin'}]}
+
+    def row(self, source, *flags, compiler='clang-cl.exe'):
+        return {'file': source, 'arguments': [compiler, *flags, '/c', source]}
+
+    def collect(self, rows=None):
+        if rows is not None:
+            self.db.write_text(json.dumps(rows), encoding='utf-8')
+        return build_release_set.collect(self.job)
+
+    def test_engine_recipe(self):
+        # The former D3D11 engine recipe supplied only the floating-point option.
+        flags = ['/clang:-ffp-contract=off']
+        self.assertIn('x86-64-v3', ' '.join(self.collect([self.row('d3d11.cpp', *flags)])[1]))
+        flags.extend([self.arch, self.tune])
+        self.assertEqual(self.collect([self.row('d3d11.cpp', *flags)])[1], [])
+        for source, bad in [('d3d12.cpp', '/clang:-march=native'), ('mesa.c', '/clang:-mtune=generic'),
+                            ('code.S', '-mno-avx')]:
+            with self.subTest(source=source):
+                rows = [self.row('good.c', *flags), self.row(source, *flags, bad)]
+                self.assertIn(source, ' '.join(self.collect(rows)[1]))
+
+    def test_effective_options(self):
+        rows = [self.row('a.c', '-march=x86-64', '-mtune=generic', self.arch, self.tune, '-msse4.1'),
+                self.row('b.c', '-march=x86-64-v3', '-mtune=znver2', '-mclflushopt'),
+                self.row('c.cpp', '/arch:AVX', '/arch:AVX2', compiler='cl.exe'),
+                {'file': 'x y.cc', 'command': r'"P:\local tools\clang-cl.exe" -march=x86-64-v3 -mtune=znver2 /c "x y.cc"'}]
+        result, errors = self.collect(rows)
+        self.assertEqual(errors, [])
+        self.assertEqual(result['outputs'][0]['commands_checked'], 4)
+        for flags in [(self.arch, self.tune, '/clang:-mno-sse3'), ('@file', self.arch, self.tune),
+                      (self.arch, self.tune, '/clang:@more'), ('/D', self.arch, self.tune),
+                      ('/clang:-D', self.arch, self.tune), ('/DCPU=' + self.arch, self.tune)]:
+            with self.subTest(flags=flags):
+                self.assertTrue(self.collect([self.row('a.c', *flags)])[1])
+        self.assertTrue(self.collect([self.row('a.c', '/arch:AVX2', '/arch:AVX', compiler='cl')])[1])
+
+    def test_forwarded_cpu_options(self):
+        for prefix in ('/clang:', '-clang:'):
+            with self.subTest(prefix=prefix):
+                self.assertFalse(self.collect([self.row('ok.c', prefix + '-march=x86-64-v3',
+                                                        prefix + '-mtune=znver2')])[1])
+                self.assertTrue(self.collect([self.row('cl.c', prefix + '/arch:AVX2', compiler='cl')])[1])
+            for option in ('-march=x86-64', '-mtune=generic', '-mno-sse3', '@more'):
+                with self.subTest(prefix=prefix, option=option):
+                    self.assertTrue(self.collect([self.row('bad.c', self.arch, self.tune, prefix + option)])[1])
+
+    def test_selection(self):
+        self.assertTrue(self.collect()[1])
+        self.job['args'] = []
+        self.assertEqual(self.collect()[1], [])
+        (self.out / 'recipe.json').write_text('{"meson_options":[]}', encoding='utf-8')
+        self.assertTrue(self.collect()[1])
+        (self.out / 'recipe.json').unlink()
+        self.assertTrue(self.collect([self.row('a.c')])[1])
+        result, errors = self.collect([self.row('a.S', self.arch, self.tune)])
+        self.assertEqual(errors, [])
+        self.assertIsNone(build_release_set.compile_reuse_error(self.job, result))
+        self.job['arch'] = 'x86'
+        self.assertEqual(self.collect()[1], [])
+
+    def test_bad_database(self):
+        for rows in ({}, [], [None], [{}], [{'file': 'a.c', 'arguments': []}],
+                     [{'file': 'a.c', 'arguments': ['cl'], 'command': 'cl'}]):
+            with self.subTest(rows=rows):
+                self.assertTrue(self.collect(rows)[1])
+        self.db.write_bytes(b'[')
+        self.assertTrue(self.collect()[1])
+
+    def test_reuse(self):
+        result, errors = self.collect([self.row('a.c', self.arch, self.tune)])
+        self.assertEqual(errors, [])
+        check = build_release_set.compile_reuse_error
+        self.assertIsNone(check(self.job, result))
+        old = copy.deepcopy(result)
+        del old['outputs'][0]['commands_sha256']
+        self.assertIsNotNone(check(self.job, old))
+        src = Path(self.job['artifact'])
+        dst = self.root / 'imported'
+        kept = build_release_set.rebase_entry(result, src, dst)
+        kept.update(id='engine', definition={'artifact': str(dst)}, imported_from={'artifact': str(src)})
+        self.assertEqual(build_release_set.import_kept({'kept': [kept]}), [])
+        self.assertIsNone(check(self.job, kept))
+        (dst / 'record' / compile_cpu.DATABASE).write_text('[]', encoding='utf-8')
+        self.assertIsNotNone(check(self.job, kept))
+        (src / 'record' / compile_cpu.DATABASE).unlink()
+        self.assertIsNotNone(check(self.job, result))
+        self.assertTrue(build_release_set.import_kept({'kept': [kept]}))
 
 
 class ReleaseSetPlanAndGates(unittest.TestCase):

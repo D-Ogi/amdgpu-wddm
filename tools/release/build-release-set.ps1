@@ -414,7 +414,7 @@ function Invoke-SetJob([string]$SpecPath) {
         if ($dirty.Count) { throw "the build changed a shared tree: $($dirty -join '; ')" }
         $collectSpec = Join-Path $logDir 'collect-job.json'
         Write-Json $collectSpec ([ordered]@{ out = $d.out; artifact = $b.artifact; outputs = $b.outputs; flavour = $b.flavour
-                keep = @($b.keep | Where-Object { $_ }); log_dir = $logDir })
+                arch = $b.arch; args = $b.args; keep = @($b.keep | Where-Object { $_ }); log_dir = $logDir })
         & $spec.python $spec.build_release_set collect --job $collectSpec *> (Join-Path $logDir 'collect.log')
         $code = $LASTEXITCODE
         $collected = Read-Json (Join-Path $logDir 'collect.json')
