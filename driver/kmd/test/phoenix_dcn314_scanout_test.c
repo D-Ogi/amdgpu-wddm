@@ -617,6 +617,26 @@ test_decode_pipe(void)
     CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) == 0 &&
           IsAllZero(&plane, sizeof(plane)));
 
+    /* The initial reservation includes rows above the visible rectangle. */
+    regs = MakeActive1200x1920Regs(0u, priAddr);
+    regs.TilingConfig = 0x80u;
+    regs.ViewportStart = 64u << BC250_PHX_DCN314_VIEWPORT_Y_START_SHIFT;
+    CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) &&
+          !plane.UnknownTranslation && plane.SurfaceBytes == 1200ULL * 1984ULL * 4ULL);
+    regs.ViewportStart |= 1u;
+    CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) && plane.UnknownTranslation);
+    regs.ViewportStart = 0u;
+    regs.VmidSettings0 = 1u;
+    CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) && plane.UnknownTranslation);
+    regs.VmidSettings0 = 0u;
+    regs.SurfacePitch = 1198u;
+    CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) && plane.UnknownTranslation);
+    regs.SurfacePitch = 1199u;
+    regs.TilingConfig |= 27u;
+    CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) && plane.UnknownTranslation);
+    regs.DchubpCntl = 0xFFFFFFFFu;
+    CHECK(!Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane));
+
     /* 2. Blanked quiet pipe (BLANK_EN | NO_OUTSTANDING_REQ | IN_BLANK) -> Active == 0, UnknownTranslation == 0. */
     memset(&regs, 0, sizeof(regs));
     regs.PipeIndex = 2u;
@@ -663,19 +683,19 @@ test_decode_pipe(void)
           plane.Active == 1u && plane.FlipPending == 1u &&
           plane.UnknownTranslation == 1u);
 
-    /* SurfacePitch == 0 defaults to width; non-zero META_PITCH (bits 29:16) with PITCH == 0
-     * also falls back to width, not 1 (L1); larger pitch expands SurfaceBytes; non-4K rounds up. */
+    /* A zero PITCH cannot cover 1200 pixels, even with META_PITCH set.
+     * Keep the conservative width for diagnostics only. */
     regs = MakeActive1200x1920Regs(0u, priAddr);
     regs.SurfacePitch = 0u;
     CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) == 1 &&
           plane.PitchPixels == 1200u && plane.SurfaceBytes == expected1200x1920Bytes &&
-          plane.UnknownTranslation == 0u);
+          plane.UnknownTranslation == 1u);
 
     regs = MakeActive1200x1920Regs(0u, priAddr);
     regs.SurfacePitch = (2048u << 16); /* META_PITCH != 0, PITCH == 0 */
     CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) == 1 &&
           plane.PitchPixels == 1200u && plane.SurfaceBytes == expected1200x1920Bytes &&
-          plane.UnknownTranslation == 0u);
+          plane.UnknownTranslation == 1u);
 
     regs = MakeActive1200x1920Regs(0u, priAddr);
     regs.SurfacePitch = (2048u << 16) | 1279u; /* META_PITCH != 0 and PITCH == 1279 -> 1280 pixels */
@@ -686,7 +706,7 @@ test_decode_pipe(void)
 
     regs = MakeActive1200x1920Regs(0u, priAddr);
     regs.ViewportDim = (1920u << BC250_PHX_DCN314_VIEWPORT_HEIGHT_SHIFT) | 1201u;
-    regs.SurfacePitch = 0u; /* 1201 * 1920 * 4 = 9223680 -> 4K rounded = 9224192 */
+    regs.SurfacePitch = 1200u; /* 1201 * 1920 * 4 = 9223680 -> 4K rounded = 9224192 */
     CHECK(Bc250PhxDcn314DecodePipe(&regs, vramBase, vramSize, &plane) == 1 &&
           plane.SurfaceBytes == ((1201ULL * 1920ULL * 4ULL + 4095ULL) & ~4095ULL));
 

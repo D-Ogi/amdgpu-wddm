@@ -827,6 +827,51 @@ static NTSTATUS PhoenixReadDcnOtg0Reg(_Inout_ PHOENIX_KMD_STATE *State,
     return STATUS_SUCCESS;
 }
 
+/* Read the layout before the alias probe and all kernel allocations. */
+static NTSTATUS PhoenixReadDcnLayout(_Inout_ PHOENIX_KMD_STATE *State,
+                                      uint32_t Bar5Dwords,
+                                      _Inout_ BC250_PHX_DCN314_PIPE_REGS *Regs)
+{
+    NTSTATUS status;
+    uint32_t firstHi = 0u;
+
+    /* Check for a change in the high address or VMID across the low read. */
+    if (!Bc250PhxDcn314PipeQuiet(Regs->DchubpCntl)) {
+        status = PhoenixReadDcnPipeReg(State, Bar5Dwords, Regs->PipeIndex,
+                                       BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &firstHi);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+    }
+    status = PhoenixReadDcnPipeReg(State, Bar5Dwords, Regs->PipeIndex,
+                                   BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE, &Regs->EarliestInuseLo);
+    if (NT_SUCCESS(status)) {
+        status = PhoenixReadDcnPipeReg(State, Bar5Dwords, Regs->PipeIndex,
+                                       BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &Regs->EarliestInuseHi);
+    }
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (Bc250PhxDcn314PipeQuiet(Regs->DchubpCntl)) {
+        return STATUS_SUCCESS;
+    }
+    if (Regs->EarliestInuseHi != firstHi) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    status = PhoenixReadDcnPipeReg(State, Bar5Dwords, Regs->PipeIndex,
+                                   BC250_PHX_DCN314_HUBP0_DCSURF_TILING_CONFIG, &Regs->TilingConfig);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    status = PhoenixReadDcnPipeReg(State, Bar5Dwords, Regs->PipeIndex,
+                                   BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, &Regs->ViewportStart);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    return PhoenixReadDcnPipeReg(State, Bar5Dwords, Regs->PipeIndex,
+                                 BC250_PHX_DCN314_HUBPREQ0_VMID_SETTINGS_0, &Regs->VmidSettings0);
+}
+
 static NTSTATUS PhoenixScanDcnPlanes(_Inout_ PHOENIX_KMD_STATE *State,
                                      _Inout_ PHOENIX_START_SCRATCH *Scratch)
 {
@@ -878,10 +923,7 @@ static NTSTATUS PhoenixScanDcnPlanes(_Inout_ PHOENIX_KMD_STATE *State,
             status = PhoenixReadDcnPipeReg(State, bar5Dwords, pipe, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &Scratch->PipeRegs.FlipControl);
         }
         if (NT_SUCCESS(status)) {
-            status = PhoenixReadDcnPipeReg(State, bar5Dwords, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE, &Scratch->PipeRegs.EarliestInuseLo);
-        }
-        if (NT_SUCCESS(status)) {
-            status = PhoenixReadDcnPipeReg(State, bar5Dwords, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &Scratch->PipeRegs.EarliestInuseHi);
+            status = PhoenixReadDcnLayout(State, bar5Dwords, &Scratch->PipeRegs);
         }
         if (!NT_SUCCESS(status)) {
             GuardLog("phx: dcn pipe %u read failed (0x%08X)", pipe, status);
@@ -908,7 +950,8 @@ static NTSTATUS PhoenixScanDcnPlanes(_Inout_ PHOENIX_KMD_STATE *State,
 
             /* UnknownTranslation includes FlipPending != 0; fail closed immediately. */
             if (Scratch->Plane.UnknownTranslation != 0u || Scratch->Plane.FlipPending != 0u) {
-                GuardLog("phx: dcn pipe=%u unknown/flip-pending scanout, refused", pipe);
+                GuardLog("phx: dcn pipe=%u unknown/flip-pending scanout, refused (primary VMID %u)",
+                         pipe, Scratch->PipeRegs.VmidSettings0 & BC250_PHX_DCN314_VMID_SETTINGS_0_VMID_MASK);
                 return STATUS_DEVICE_DATA_ERROR;
             }
 

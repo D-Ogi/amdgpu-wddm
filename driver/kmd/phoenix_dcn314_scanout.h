@@ -68,6 +68,22 @@ extern "C" {
 #define BC250_PHX_DCN314_HUBP0_SURFACE_CONFIG          0x05E5u
 #define BC250_PHX_DCN314_SURFACE_CONFIG_PIXEL_FMT_MASK 0x7Fu
 
+#define BC250_PHX_DCN314_HUBP0_DCSURF_TILING_CONFIG        0x05E7u
+#define BC250_PHX_DCN314_TILING_CONFIG_SW_MODE_MASK        0x0000001Fu
+#define BC250_PHX_DCN314_TILING_CONFIG_DIM_TYPE_MASK       0x00000180u
+#define BC250_PHX_DCN314_TILING_CONFIG_META_LINEAR_MASK    0x00000200u
+#define BC250_PHX_DCN314_TILING_CONFIG_PIPE_ALIGNED_MASK   0x00000800u
+
+#define BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START          0x05E9u
+#define BC250_PHX_DCN314_VIEWPORT_X_START_SHIFT            0u
+#define BC250_PHX_DCN314_VIEWPORT_X_START_MASK             0x00003FFFu
+#define BC250_PHX_DCN314_VIEWPORT_Y_START_SHIFT            16u
+#define BC250_PHX_DCN314_VIEWPORT_Y_START_MASK             0x3FFF0000u
+
+#define BC250_PHX_DCN314_HUBPREQ0_VMID_SETTINGS_0          0x0609u
+#define BC250_PHX_DCN314_VMID_SETTINGS_0_VMID_SHIFT        0u
+#define BC250_PHX_DCN314_VMID_SETTINGS_0_VMID_MASK         0x0000000Fu
+
 #define BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIM        0x05EAu
 #define BC250_PHX_DCN314_VIEWPORT_WIDTH_MASK           0x3FFFu
 #define BC250_PHX_DCN314_VIEWPORT_HEIGHT_SHIFT         16u
@@ -119,6 +135,9 @@ typedef struct _BC250_PHX_DCN314_PIPE_REGS {
     uint32_t PipeIndex;
     uint32_t SurfaceConfig;
     uint32_t ViewportDim;
+    uint32_t ViewportStart;
+    uint32_t TilingConfig;
+    uint32_t VmidSettings0;
     uint32_t DchubpCntl;
     uint32_t SurfacePitch;
     uint32_t PrimaryAddrLo;
@@ -375,11 +394,22 @@ Bc250PhxDcn314PipeRegOffset(uint32_t DmuSeg2Dw,
     return 1;
 }
 
+/* The initial scan only knows the byte extent of linear surfaces.
+ * A quiet pipe needs no layout registers. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314PipeQuiet(uint32_t Cntl)
+{
+    const uint32_t mask = BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN |
+                          BC250_PHX_DCN314_DCHUBP_CNTL_NO_OUTSTANDING_REQ |
+                          BC250_PHX_DCN314_DCHUBP_CNTL_IN_BLANK;
+    return (Cntl & mask) == mask;
+}
+
 /* Decode one DCN 3.1.4 pipe register snapshot into BC250_PHX_DCN314_PLANE.
- * Fail-closed: sets UnknownTranslation=1 on any active pipe whose VMID != 0, whose flip is
- * pending, whose dimensions are zero, or whose primary, earliest-in-use, or DCC metadata
+ * Fail-closed: sets UnknownTranslation=1 on any active pipe with a nonzero primary or in-use VMID, whose flip is
+ * pending, whose layout or viewport is invalid, or whose data or metadata
  * range does not lie cleanly inside [VramMcBase, VramMcBase + VramSize). Returns 1 on valid
- * arguments, 0 on NULL/bad pipe. */
+ * arguments, 0 on NULL, bad pipe or invalid control readback. */
 BC250_PHX_DCN314_INLINE int
 Bc250PhxDcn314DecodePipe(const BC250_PHX_DCN314_PIPE_REGS *Regs,
                          uint64_t VramMcBase,
@@ -398,6 +428,8 @@ Bc250PhxDcn314DecodePipe(const BC250_PHX_DCN314_PIPE_REGS *Regs,
     uint32_t rawPitch;
     uint32_t pitchPixels;
     uint32_t stridePixels;
+    uint32_t xStart;
+    uint32_t yStart;
     uint32_t pixelFormat;
     uint32_t bpp;
     uint32_t unknownTrans = 0u;
@@ -418,7 +450,10 @@ Bc250PhxDcn314DecodePipe(const BC250_PHX_DCN314_PIPE_REGS *Regs,
     blankEn = ((Regs->DchubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN) != 0u) ? 1u : 0u;
     noOutstanding = ((Regs->DchubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_NO_OUTSTANDING_REQ) != 0u) ? 1u : 0u;
     inBlank = ((Regs->DchubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_IN_BLANK) != 0u) ? 1u : 0u;
-    active = (!blankEn || !inBlank || !noOutstanding) ? 1u : 0u;
+    if (Regs->DchubpCntl == 0xFFFFFFFFu) {
+        return 0;
+    }
+    active = Bc250PhxDcn314PipeQuiet(Regs->DchubpCntl) ? 0u : 1u;
 
     dccEnabled = ((Regs->SurfaceControl & BC250_PHX_DCN314_SURFACE_CONTROL_DCC_EN) != 0u) ? 1u : 0u;
     flipPending = ((Regs->FlipControl & BC250_PHX_DCN314_FLIP_CONTROL_FLIP_PENDING) != 0u) ? 1u : 0u;
@@ -440,14 +475,25 @@ Bc250PhxDcn314DecodePipe(const BC250_PHX_DCN314_PIPE_REGS *Regs,
     height = (Regs->ViewportDim >> BC250_PHX_DCN314_VIEWPORT_HEIGHT_SHIFT) &
              BC250_PHX_DCN314_VIEWPORT_HEIGHT_MASK;
     rawPitch = Regs->SurfacePitch & BC250_PHX_DCN314_SURFACE_PITCH_MASK;
+    /* Keep a diagnostic extent for zero PITCH. Check the encoded pitch below. */
     pitchPixels = (rawPitch != 0u) ? (rawPitch + 1u) : width;
 
     pixelFormat = Regs->SurfaceConfig & BC250_PHX_DCN314_SURFACE_CONFIG_PIXEL_FMT_MASK;
     bpp = (pixelFormat >= 24u && pixelFormat <= 29u) ? 8u : 4u;
 
+    xStart = (Regs->ViewportStart & BC250_PHX_DCN314_VIEWPORT_X_START_MASK) >>
+             BC250_PHX_DCN314_VIEWPORT_X_START_SHIFT;
+    yStart = (Regs->ViewportStart & BC250_PHX_DCN314_VIEWPORT_Y_START_MASK) >>
+             BC250_PHX_DCN314_VIEWPORT_Y_START_SHIFT;
     stridePixels = (pitchPixels > width) ? pitchPixels : width;
+    if (active && ((Regs->TilingConfig & BC250_PHX_DCN314_TILING_CONFIG_SW_MODE_MASK) != 0u ||
+                   (Regs->VmidSettings0 & BC250_PHX_DCN314_VMID_SETTINGS_0_VMID_MASK) != 0u ||
+                   Regs->ViewportStart == 0xFFFFFFFFu || rawPitch + 1u < width ||
+                   xStart > stridePixels - width)) {
+        unknownTrans = 1u;
+    }
     if (width > 0u && height > 0u) {
-        uint64_t rawBytes = (uint64_t)stridePixels * (uint64_t)height * (uint64_t)bpp;
+        uint64_t rawBytes = (uint64_t)stridePixels * ((uint64_t)yStart + height) * bpp;
         surfaceBytes = (rawBytes + 4095ULL) & ~4095ULL;
         if (dccEnabled != 0u) {
             uint64_t rawMeta = surfaceBytes / 256ULL;
