@@ -8,14 +8,13 @@
  * src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c and radv_wddm2_cs.c), which ran on
  * unit A. The abstraction of RADV is deliberately not copied, only the call sequence.
  *
- * The adapter is identified by its own capability blob: D3DKMTEnumAdapters2 lists
- * every adapter, and the one whose KMTQAITYPE_UMDRIVERPRIVATE answer starts with the
- * magic "BC25" is ours. A caller that knows the LUID passes it and this step is
- * skipped.
+ * The caller can give a LUID to skip enumeration. Both paths check the
+ * capability block before they keep the adapter.
  */
 #include <stdlib.h>
 
 #include "kmt_device.h"
+#include "kmt_adapter.h"
 #include "pm4_regs.h"
 
 bc250hsa_status bc250hsa_os_status(const char* what, NTSTATUS status)
@@ -87,104 +86,6 @@ static uint64_t caps_u64(const uint8_t* caps, uint32_t offset)
     uint64_t v;
     memcpy(&v, caps + offset, sizeof(v));
     return v;
-}
-
-static NTSTATUS query_caps(D3DKMT_HANDLE adapter, uint8_t* caps)
-{
-    D3DKMT_QUERYADAPTERINFO query;
-
-    memset(caps, 0, BC250HSA_CAPS_BYTES);
-    memset(&query, 0, sizeof(query));
-    query.hAdapter = adapter;
-    query.Type = KMTQAITYPE_UMDRIVERPRIVATE;
-    query.pPrivateDriverData = caps;
-    query.PrivateDriverDataSize = BC250HSA_CAPS_BYTES;
-    return D3DKMTQueryAdapterInfo(&query);
-}
-
-static int caps_are_ours(const uint8_t* caps)
-{
-    return bc250hsa_caps_is_gfx1013(caps);
-}
-
-static void close_adapter(D3DKMT_HANDLE adapter)
-{
-    D3DKMT_CLOSEADAPTER close;
-    if (adapter == 0u) {
-        return;
-    }
-    memset(&close, 0, sizeof(close));
-    close.hAdapter = adapter;
-    (void)D3DKMTCloseAdapter(&close);
-}
-
-/* The BC-250 adapter, by its own capability blob. */
-static bc250hsa_status find_adapter(const bc250hsa_open_params* params,
-                                    struct bc250hsa_device* dev)
-{
-    D3DKMT_ENUMADAPTERS2 enumerate;
-    D3DKMT_ADAPTERINFO*  list;
-    NTSTATUS             status;
-    ULONG                i;
-    ULONG                count;
-
-    if (params != NULL && (params->luid_low != 0u || params->luid_high != 0)) {
-        D3DKMT_OPENADAPTERFROMLUID open;
-        memset(&open, 0, sizeof(open));
-        open.AdapterLuid.LowPart = params->luid_low;
-        open.AdapterLuid.HighPart = params->luid_high;
-        status = D3DKMTOpenAdapterFromLuid(&open);
-        if (!NT_SUCCESS(status)) {
-            return bc250hsa_os_status("OpenAdapterFromLuid", status);
-        }
-        dev->adapter = open.hAdapter;
-        /* A named adapter is checked exactly as an enumerated one is. An adapter that
-         * does not answer the BC-250 capability blob is another vendor's, and a
-         * submission built for this part must not reach it. */
-        if (!NT_SUCCESS(query_caps(dev->adapter, dev->caps)) || !caps_are_ours(dev->caps)) {
-            bc250hsa_log(BC250HSA_LOG_ERROR,
-                         "the adapter of the given LUID does not answer the BC-250"
-                         " capability blob");
-            close_adapter(dev->adapter);
-            dev->adapter = 0u;
-            return BC250HSA_ENODEV;
-        }
-        dev->caps_valid = 1;
-        return BC250HSA_OK;
-    }
-
-    memset(&enumerate, 0, sizeof(enumerate));
-    status = D3DKMTEnumAdapters2(&enumerate);
-    if (!NT_SUCCESS(status) || enumerate.NumAdapters == 0u) {
-        return BC250HSA_ENODEV;
-    }
-    count = enumerate.NumAdapters;
-    list = (D3DKMT_ADAPTERINFO*)calloc(count, sizeof(*list));
-    if (list == NULL) {
-        return BC250HSA_ENOMEM;
-    }
-    enumerate.NumAdapters = count;
-    enumerate.pAdapters = list;
-    status = D3DKMTEnumAdapters2(&enumerate);
-    if (!NT_SUCCESS(status)) {
-        free(list);
-        return bc250hsa_os_status("EnumAdapters2", status);
-    }
-    for (i = 0; i < enumerate.NumAdapters; i++) {
-        if (dev->adapter == 0u && NT_SUCCESS(query_caps(list[i].hAdapter, dev->caps)) &&
-            caps_are_ours(dev->caps)) {
-            dev->adapter = list[i].hAdapter;
-            dev->caps_valid = 1;
-            continue;
-        }
-        close_adapter(list[i].hAdapter);
-    }
-    free(list);
-    if (dev->adapter == 0u) {
-        bc250hsa_log(BC250HSA_LOG_ERROR, "no adapter answered the BC-250 capability blob");
-        return BC250HSA_ENODEV;
-    }
-    return BC250HSA_OK;
 }
 
 static void device_teardown(struct bc250hsa_device* dev)
@@ -307,7 +208,7 @@ bc250hsa_status bc250hsa_open(const bc250hsa_open_params* params, struct bc250hs
      * device.virtual_address_max of the capability blob (0x10000 and 2^47 on unit A).
      * A window the driver does not back is refused here, where the message names the
      * two numbers, and not later as an opaque MapGpuVirtualAddress failure. */
-    if (dev->caps_valid) {
+    if (dev->profile) {
         const uint64_t driver_start = caps_u64(dev->caps, BC250HSA_CAPS_OFF_VA_OFFSET);
         const uint64_t driver_end = caps_u64(dev->caps, BC250HSA_CAPS_OFF_VA_MAX);
         if (driver_end <= driver_start || dev->va_window_start < driver_start ||
@@ -488,7 +389,7 @@ bc250hsa_status bc250hsa_props_read(struct bc250hsa_device* dev, bc250hsa_props*
     if (!bc250hsa_struct_bytes_ok(out->struct_bytes, sizeof(*out))) {
         return BC250HSA_EINVAL;
     }
-    if (!dev->caps_valid) {
+    if (!dev->profile) {
         return BC250HSA_ENODEV;
     }
     memset(out->name, 0, sizeof(out->name));

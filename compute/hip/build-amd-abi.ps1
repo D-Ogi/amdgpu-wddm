@@ -216,7 +216,7 @@ if (-not $SkipProduct) {
     } else {
         $l1Obj = Join-Path $Out 'obj-layer1'
         New-Item -ItemType Directory -Force $l1Obj | Out-Null
-        $l1Sources = @('status.c', 'co_msgpack.c', 'co_metadata.c', 'co_loader.c', 'kernarg.c', 'pm4_dispatch.c',
+        $l1Sources = @('status.c', 'co_msgpack.c', 'co_metadata.c', 'co_loader.c', 'kernarg.c', 'profiles.c', 'pm4_dispatch.c',
             'kmt_device.c', 'kmt_memory.c', 'submit.c')
         $null = Invoke-Cl (@('/nologo', '/W4', '/WX', '/O2', '/MT', '/std:c11', '/Brepro', '/D_CRT_SECURE_NO_WARNINGS',
                 '/c', "/Fo$l1Obj\") + $msvcIncludes + @("/I$(Join-Path $hip 'include')", "/I$l1") +

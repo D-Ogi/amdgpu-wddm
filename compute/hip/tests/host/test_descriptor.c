@@ -231,6 +231,48 @@ static void put_u32_le(uint8_t* buf, uint32_t off, uint32_t v)
     buf[off + 3u] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
+static void check_caps_profiles(void)
+{
+    uint8_t storage[BC250HSA_CAPS_BYTES + 5u] = {0};
+    uint8_t* caps = storage + 1;
+    const struct bc250hsa_profile *cyan, *phoenix;
+    uint32_t n;
+    put_u32_le(caps, BC250HSA_CAPS_OFF_MAGIC, BC250HSA_CAPS_MAGIC);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 3u);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_SIZE, BC250HSA_CAPS_BYTES);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_HW_IP_MASK, 1u);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, 0x000A0103u);
+    CHECK(!bc250hsa_caps_profile(NULL, BC250HSA_CAPS_BYTES));
+    for (n = 0; n < BC250HSA_CAPS_BYTES; ++n) {
+        CHECK(!bc250hsa_caps_profile(caps, n));
+    }
+    cyan = bc250hsa_caps_profile(caps, n);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, 0x000B0001u);
+    phoenix = bc250hsa_caps_profile(caps, n);
+    CHECK(!bc250hsa_caps_is_gfx1013(caps));
+    CHECK(phoenix && phoenix->discovery == 0x000B0001u);
+    CHECK(phoenix == &bc250hsa_profiles[1]);
+    CHECK(cyan && cyan->discovery == 0x000A0103u);
+    CHECK(cyan == &bc250hsa_profiles[0]);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, 0x000B0003u);
+    CHECK(!bc250hsa_caps_profile(caps, n));
+    put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, 0x000B0001u);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 4u);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_SIZE, n + 4u);
+    CHECK(!bc250hsa_caps_profile(caps, n - 1u));
+    CHECK(bc250hsa_caps_profile(caps, n) == phoenix);
+    CHECK(bc250hsa_caps_profile(caps, n + 4u) == phoenix);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, 0x000A0103u);
+    CHECK(bc250hsa_caps_profile(caps, n) == cyan);
+    CHECK(bc250hsa_caps_is_gfx1013(caps));
+    CHECK(!bc250hsa_caps_profile(caps, n - 1u));
+    put_u32_le(caps, BC250HSA_CAPS_OFF_SIZE, n - 1u);
+    CHECK(!bc250hsa_caps_profile(caps, n));
+    put_u32_le(caps, BC250HSA_CAPS_OFF_SIZE, n + 4u);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_HW_IP_MASK, 2u);
+    CHECK(!bc250hsa_caps_profile(caps, n + 4u));
+}
+
 static void check_caps_family_guard(void)
 {
     uint8_t caps[BC250HSA_CAPS_BYTES];
@@ -279,6 +321,7 @@ int main(int argc, char** argv)
 
     check_real_descriptors(dir);
     check_field_rules();
+    check_caps_profiles();
     check_caps_family_guard();
     return test_report("test_descriptor");
 }

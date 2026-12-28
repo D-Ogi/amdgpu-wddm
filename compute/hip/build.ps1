@@ -255,7 +255,7 @@ function Invoke-Cl([string[]]$Arguments, [string]$What) {
 }
 
 # The host half: no display driver interface call, so every host test links it.
-$hostSources = @('status.c', 'co_msgpack.c', 'co_metadata.c', 'co_loader.c', 'kernarg.c', 'pm4_dispatch.c')
+$hostSources = @('status.c', 'co_msgpack.c', 'co_metadata.c', 'co_loader.c', 'kernarg.c', 'profiles.c', 'pm4_dispatch.c')
 # The Windows half.
 $osSources = @('kmt_device.c', 'kmt_memory.c', 'submit.c')
 $objDir = Join-Path $Out 'obj'
@@ -318,7 +318,7 @@ $testExtra = @{ 'test_pm4.c' = @($kmdEmitter) }
 # copy (bc250hsa.h section 5.1, the receipt) through the code that runs on unit A.
 # test_allocation_plan.c and test_aggregate_alloc.c are BD-117: the child plan of an allocation above
 # the VidMm limit of one allocation, and the aggregate path of kmt_memory.c over the same fake driver.
-$tests = @('test_loader.c', 'test_unbundle.c', 'test_kernarg.c', 'test_descriptor.c', 'test_pm4.c',
+$tests = @('test_loader.c', 'test_unbundle.c', 'test_kernarg.c', 'test_descriptor.c', 'test_kmt_adapter.c', 'test_pm4.c',
     'test_vadd_oracle.c', 'test_submit_journal.c', 'test_copy_lifecycle.c', 'test_allocation_plan.c',
     'test_aggregate_alloc.c')
 foreach ($t in $tests) {
