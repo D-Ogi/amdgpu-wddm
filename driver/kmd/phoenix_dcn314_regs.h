@@ -22,6 +22,7 @@
 #ifndef BC250_PHOENIX_DCN314_REGS_H
 #define BC250_PHOENIX_DCN314_REGS_H
 
+#include "phoenix_dcn314_counts.h"
 #include "phoenix_dcn314_scanout.h"
 
 #if defined(__cplusplus)
@@ -33,9 +34,7 @@ extern "C" {
 #define BC250_PHX_DCN314_DMU_SEG2_DEFAULT                  0x000034C0u
 #define BC250_PHX_DCN314_MP1_SEG0_DEFAULT                  0x00016000u
 
-#define BC250_PHX_DCN314_HUBP_COUNT                        4u
 #define BC250_PHX_DCN314_HUBP_STRIDE                       0x00DCu
-#define BC250_PHX_DCN314_OTG_COUNT                         4u
 #define BC250_PHX_DCN314_OTG_STRIDE                        0x0080u
 
 /* ---- DCHUBBUB / VM (DMU BASE_IDX = 2) ------------------------------------- */

@@ -6,6 +6,7 @@
 #define BC250_DISPLAY_BACKEND_H
 
 #include "dcn_caps.h"
+#include "phoenix_dcn314_counts.h"
 
 typedef enum _BC250_DISPLAY_BACKEND {
     BC250_DISPLAY_BACKEND_NONE = 0,      /* Render-only (0 sources, 0 children) or unsupported display IP */
@@ -49,6 +50,32 @@ static inline int Bc250DisplayBackendHasDisplay(BC250_DISPLAY_BACKEND Backend)
 {
     return Backend == BC250_DISPLAY_BACKEND_DCN_2_01 ||
            Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4;
+}
+
+/* StartDevice only. Keep the hardware inventory separate from the
+ * admitted Windows topology. An inherited panel has no DCN 2.01 row. */
+typedef struct BC250_DISPLAY_INVENTORY {
+    unsigned Pipes, TimingGenerators;
+    unsigned Sources, Children;
+} BC250_DISPLAY_INVENTORY;
+
+static inline BC250_DISPLAY_INVENTORY Bc250DisplayStartInventory(
+    BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps)
+{
+    BC250_DISPLAY_INVENTORY result = {0u, 0u, 0u, 0u};
+    if (Backend == BC250_DISPLAY_BACKEND_DCN_2_01 && Caps && Caps->Version == BC250_DCN_2_01) {
+        result.Pipes = Caps->Pipes;
+        result.TimingGenerators = Caps->TimingGenerators;
+    } else if (Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        result.Pipes = BC250_PHX_DCN314_HUBP_COUNT;
+        result.TimingGenerators = BC250_PHX_DCN314_OTG_COUNT;
+    }
+    if (result.Pipes && result.TimingGenerators) {
+        /* Only the first route has a complete Windows implementation. */
+        result.Sources = 1u;
+        result.Children = 1u;
+    }
+    return result;
 }
 
 /* Nonzero ONLY for the DCN 2.01 backend. Every DCN 2.01 register/DDI path checks this

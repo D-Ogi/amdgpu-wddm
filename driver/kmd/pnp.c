@@ -196,6 +196,14 @@ static NTSTATUS PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
     return STATUS_SUCCESS;
 }
 
+static void DisplayStartCounts(_In_ const BC250_DEVICE* Device, _Out_ PULONG Sources, _Out_ PULONG Children)
+{
+    const BC250_DISPLAY_INVENTORY inventory =
+        Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps);
+    *Sources = inventory.Sources;
+    *Children = inventory.Children;
+}
+
 NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_START_INFO DxgkStartInfo,
                           _In_ PDXGKRNL_INTERFACE DxgkInterface, _Out_ PULONG NumberOfVideoPresentSources,
                           _Out_ PULONG NumberOfChildren)
@@ -423,8 +431,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
             }
         }
         device->Started = TRUE;
-        *NumberOfVideoPresentSources = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
-        *NumberOfChildren = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
+        DisplayStartCounts(device, NumberOfVideoPresentSources, NumberOfChildren);
         StartHealthOutput(device, device->DisplayStart, ConnectorChildConnected(device));
         StartHealthReady(device, device->FullWddm);
         (void)GuardConfirmStartDurable();
@@ -688,8 +695,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         }
     }
     device->Started = TRUE;
-    *NumberOfVideoPresentSources = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
-    *NumberOfChildren = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
+    DisplayStartCounts(device, NumberOfVideoPresentSources, NumberOfChildren);
     // BD-343: the output state before the engines, so that the ready time of a start without output counts from
     // StartHealthReady, as a visible start's counts from its first visible mode.
     StartHealthOutput(device,device->DisplayStart,ConnectorChildConnected(device));
