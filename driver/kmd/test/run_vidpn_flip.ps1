@@ -393,8 +393,8 @@ $planeMutations = [ordered]@{
     'flip-scannable-dropped' = @{ find = 'Candidate->Scannable=Allocation->Scannable?1:0;'
         with = 'Candidate->Scannable=((void)Allocation->Scannable,1);'
         why = 'WddmFlipTransaction ignores allocation->Scannable and lets non-scannable allocations reach DcnFlipSourceAddress (BD-223)' }
-    'mpo-caps-render-only-guard' = @{ find = "    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;`n    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;`n    // One display source"
-        with = "    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;`n    // One display source"
+    'mpo-caps-render-only-guard' = @{ find = "    if (pCaps == NULL || hAdapter == NULL) return STATUS_INVALID_PARAMETER;`n    wddm = WddmOf(hAdapter);`n    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;`n    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;"
+        with = "    if (pCaps == NULL || hAdapter == NULL) return STATUS_INVALID_PARAMETER;`n    wddm = WddmOf(hAdapter);`n    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;"
         why = 'Bc250WddmGetMultiplaneOverlayCaps reports 1 plane on a render-only adapter with 0 VidPN sources' }
     'mpo3-flip-render-only-guard' = @{ find = "    pSet->OutputFlags.Value = 0;`n    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;"
         with = "    pSet->OutputFlags.Value = 0;"
