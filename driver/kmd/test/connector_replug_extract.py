@@ -67,8 +67,12 @@ def main():
     cli = (here.parents[2] / "tools/win/bc250kmd_cli/bc250kmd_cli.c").read_text(encoding="utf-8")
     dispatch = (here / "connector_dispatch_test.c").read_text(encoding="utf-8")
     actual_dispatch = body(display, "WddmDiagnosticAllowed") + "\n\n" + body(display, "Bc250Escape")
-    actual_cli = "\n\n".join(body(cli, name) for name in
-                             ("EscapeOn", "CloseAdapterHandle", "SendEscapeFlags", "ConnectorReplug"))
+    # SendEscapeFlags reads the adapter handle of the current action: take its declaration from the client too.
+    handle = re.findall(r"(?m)^static [^;(]*(?:\([^;)]*\)[^;(]*)?\bg_ActionHandle;$", cli)
+    if len(handle) != 1:
+        raise SystemExit(f"Expected one g_ActionHandle, found {len(handle)}")
+    actual_cli = "\n\n".join(handle + [body(cli, name) for name in
+                             ("EscapeOn", "CloseAdapterHandle", "SendEscapeFlags", "ConnectorReplug")])
     actual_cli = actual_cli.replace("static int ConnectorReplug(void)", "static int CliConnectorReplug(void)")
     for marker, text in (("/* ACTUAL_DISPATCH */", actual_dispatch), ("/* ACTUAL_CLI */", actual_cli)):
         if dispatch.count(marker) != 1:
