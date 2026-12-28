@@ -90,6 +90,9 @@ foreach ($code in $bad) { if (-not @(Get-HipRecipeFault $code).Count) { throw "T
 # Two files are not our host code: the CMake package gives options to projects of other people, and the script of the
 # built-in values makes graphics code only. The recipe of the llama.cpp asset builds foreign code through CMake: its
 # test holds a compile line as data.
+# The check reads the recipes below compute, tools and driver. It leaves out evidence, whose scripts are the unchanged
+# record of a measurement (one of them compiles a HIP source without the baseline), and experiments,
+# from which no release takes a file.
 $foreign = 'hip-config.cmake', 'test_builtin_values.py', 'test-pack-llama-asset.ps1'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $recipes = @(foreach ($file in Get-ChildItem (Join-Path $repo 'compute'), (Join-Path $repo 'tools'), (Join-Path $repo 'driver') -Recurse -File |
@@ -127,6 +130,6 @@ if ($expectedFo -notin $script:clArgs) {
     throw "BD-266: the MSVC boundary build has no $expectedFo; its object goes into the current directory"
 }
 if (@($script:clArgs | Where-Object { $_ -like '/Fo*' }).Count -ne 1) { throw 'BD-266: more than one /Fo' }
-"PASS: the CPU baseline reaches the host pass in all $($recipes.Count) files that compile a HIP source"
+"PASS: the CPU baseline reaches the host pass in all $($recipes.Count) files below compute, tools and driver that compile a HIP source"
 'PASS: standalone SDK compiler boundaries, SDK includes, architectures and exit propagation'
 'PASS: the SDK boundary control writes its MSVC object into -Out (BD-266)'
