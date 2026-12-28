@@ -124,6 +124,8 @@ static void rejections(void)
     BAD(caps.DscCount, 2);
     BAD(caps.Dsc, BC250_DCN_FEAT_WITNESS);
     BAD(caps.DscMaxThroughputMps, 515);
+    BAD(caps.MaxWireBpc, 6);
+    BAD(request.Pipe.DentistVcoKhz, 1000000);
     BAD(caps.SupportsDpFec, 0);
     BAD(request.ExternalSst, 0);
     BAD(request.InputBpc, 10);
@@ -229,6 +231,76 @@ static void engineLimits(void)
     CHECK(Bc250Dml201PlanDsc(p, &d, workspace, bytes, &model) == BC250_DML201_INVALID);
 }
 
+static void capacityLimits(void)
+{
+    BC250_DML201_DSC_INPUT d = {1, 10, 8, 128, 2};
+    BC250_DML201_DSC_PLAN model, zero = {0};
+    fixture(516000, 8, 2, 2);
+    f.caps.MaxWireBpc = 8;
+    f.sink.DscDpcd[2] = 0; /* 1 KiB blocks */
+    f.sink.DscDpcd[3] = 1;
+    CHECK(Bc250DpDscParseDpcd(f.sink.DscDpcd, NULL, &f.sink.DscCaps));
+    CHECK(f.sink.DscCaps.RcBufferBytes == 2048 && plan());
+    CHECK(out.Transport.Pps.RcBits == 15744 && out.Transport.Pps.RcModelSize == 8192);
+    f.sink.DscDpcd[3] = 0;
+    CHECK(Bc250DpDscParseDpcd(f.sink.DscDpcd, NULL, &f.sink.DscCaps));
+    CHECK(f.sink.DscCaps.RcBufferBytes == 1024);
+    rejected(__LINE__);
+
+    fixture(516000, 8, 2, 2);
+    f.request.Pipe.DentistVcoKhz = 1045448;
+    CHECK(plan() && out.Display.Pipe.DispClockKhz == 522724 && out.Display.Pipe.DppClockKhz == 517548);
+    CHECK(out.Display.Pipe.DispClkDid == 8 && out.Display.Pipe.DppClkDid == 8);
+    --f.request.Pipe.DentistVcoKhz;
+    memset(&model, 0xa5, sizeof(model));
+    CHECK(Bc250Dml201PlanDsc(&f.request.Pipe, &d, workspace, bytes, &model) == BC250_DML201_UNSUPPORTED);
+    CHECK(!memcmp(&model, &zero, sizeof(model)));
+    rejected(__LINE__);
+}
+
+static void clockLimits(void)
+{
+    BC250_DML201_INPUT *p = &f.request.Pipe;
+    BC250_DML201_DSC_INPUT d = {1, 20, 8, 224, 1};
+    BC250_DML201_DSC_PLAN model, zero = {0};
+    const BC250_TARGET_TIMING target = {293000,1920,280,88,44,1080,45,4,5,0x1e};
+    fixture(293000, 8, 1, 1);
+    f.sink.Info.Targets[1] = target;
+    f.sink.Dpcd[1] = f.request.LinkRateCode = 20;
+    p->HActive = p->PitchPixels = 1920;
+    p->HTotal = 2200; p->HFrontPorch = 88; p->HSyncWidth = 44;
+    p->VActive = 1080; p->VTotal = 1125; p->VFrontPorch = 4; p->VSyncWidth = 5;
+
+    /* DID 66 gives exactly 300 MHz in row 0. At 5 GHz the model can use
+     * 67 quarter steps but DID 65 selects 66 and exceeds the row limit. */
+    p->DentistVcoKhz = 5100000;
+    CHECK(plan() && out.Display.Pipe.VoltageLevel == 0 && out.Transport.TargetBppX16 == 224);
+    CHECK(out.Display.Pipe.DispClkDid == 66 && out.Display.Pipe.DppClkDid == 66);
+    saved = out;
+    p->DentistVcoKhz = 5000000;
+    rejected(__LINE__);
+    memset(&model, 0xa5, sizeof(model));
+    CHECK(Bc250Dml201PlanDsc(p, &d, workspace, bytes, &model) == BC250_DML201_UNSUPPORTED);
+    CHECK(!memcmp(&model, &zero, sizeof(model)));
+    p->DentistVcoKhz = 5100000;
+    CHECK(plan() && !memcmp(&out, &saved, sizeof(out)));
+
+    /* A fractional kHz over the ceiling must not truncate to success. */
+    f.sink.Info.Targets[1].PixelClockKhz = p->PixelClockKhz = 291000;
+    p->DentistVcoKhz = 4950000;
+    CHECK(plan() && out.Display.Pipe.VoltageLevel == 0 && out.Display.Pipe.DispClkDid == 65);
+    ++p->DentistVcoKhz;
+    rejected(__LINE__);
+
+    /* The rounded 1091034 kHz request needs DID 9 in row 1. */
+    fixture(1077000, 8, 4, 4);
+    f.sink.Dpcd[1] = f.request.LinkRateCode = 20;
+    p->DentistVcoKhz = 2454827;
+    CHECK(plan() && out.Display.Pipe.VoltageLevel == 1 && out.Display.Pipe.DispClkDid == 9);
+    --p->DentistVcoKhz;
+    rejected(__LINE__);
+}
+
 static void hbr3(void)
 {
     fixture(750000, 8, 4, 1);
@@ -253,6 +325,8 @@ int main(void)
     rejections();
     boundaries();
     engineLimits();
+    capacityLimits();
+    clockLimits();
     hbr3();
     free(workspace);
     printf("DML201 DSC: %u checks, %u errors\n", checks, errors);

@@ -570,11 +570,34 @@ static int finishPipes(BC250_DML201_WORKSPACE *w, const BC250_DML201_INPUT *inpu
     return 1;
 }
 
+/* Keep the AMD decoder local. The DCN201 pipe also includes this definition. */
+static int dentist_get_divider_from_did(int did);
+#include "pipe_did.inc"
+
+/* DML uses quarter steps. DENTIST skips some of them. Check the actual
+ * divider against both the rounded request and the selected row limit. */
+static int dscDidFits(unsigned int vcoKhz, unsigned int did,
+                      unsigned int requestKhz, double limitMhz)
+{
+    unsigned int limitKhz;
+    unsigned long long q, numerator=(unsigned long long)DENTIST_DIVIDER_RANGE_SCALE_FACTOR*vcoKhz;
+    if (did<DENTIST_BASE_DID_1 || did>DENTIST_MAX_DID || !requestKhz ||
+        !asUint(limitMhz*1000.0,&limitKhz)) return 0;
+    q=(unsigned int)dentist_get_divider_from_did((int)did);
+    return requestKhz*q<=numerator && numerator<=limitKhz*q;
+}
+
 static int dscFinalSync(BC250_DML201_WORKSPACE *w, const BC250_DSC_CHECK *dsc)
 {
     BC250_DML201_PLAN *o=w->Plan;
     const display_pipe_dest_params_st *d=&o->Destination;
-    return dscResultMatches(w,dsc,o->VoltageLevel) && readSync(&w->Lib,w->Pipe,1,0,o) &&
+    const voltage_scaling_st *limit;
+    unsigned int vco=dsc->Timing->DentistVcoKhz;
+    if (!dscResultMatches(w,dsc,o->VoltageLevel)) return 0;
+    limit=&dcn201_soc.clock_limits[o->VoltageLevel];
+    return dscDidFits(vco,o->DispClkDid,o->DispClockKhz,limit->dispclk_mhz) &&
+        dscDidFits(vco,o->DppClkDid,o->DppClockKhz,limit->dppclk_mhz) &&
+        readSync(&w->Lib,w->Pipe,1,0,o) &&
         d->vstartup_start==o->VStartup && d->vupdate_offset==o->VUpdateOffset &&
         d->vupdate_width==o->VUpdateWidth && d->vready_offset==o->VReady;
 }

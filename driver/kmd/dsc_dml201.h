@@ -53,6 +53,9 @@ static inline int Bc250DscDml201Payload(const BC250_DCN_CAPS *caps, const BC250_
     if (depth>dec->LineBufBitDepth) depth=dec->LineBufBitDepth;
     return t->Mode==BC250_DSC_PLAN_DP_SST && t->RxMode==BC250_DP_DSC_RX_DECOMPRESS &&
         t->RequireFec && t->LinkRateCode==request->LinkRateCode && t->Lanes==p->DpLanes &&
+        // Compare the required RC buffer in bits with the reported bytes.
+        // The PPS rc_model_size field alone does not include the HRD delay.
+        pps->RcBits<=(uint64_t)dec->RcBufferBytes*8u &&
         pps->BitsPerComponent==p->OutputBpc && pps->BitsPerPixelX16==t->TargetBppX16 &&
         pps->DscVersionMajor==1 && pps->DscVersionMinor==2 &&
         pps->LineBufDepth==(depth&15u) && pps->ConvertRgb && !pps->VbrEnable &&
@@ -98,6 +101,7 @@ static inline int Bc250DscPlanDml201(const BC250_DCN_CAPS *caps, const BC250_SIN
     timing=&sink->Info.Targets[request->TargetIndex];
     if (!Bc250DscDml201Timing(timing,&request->Pipe) ||
         timing->HActive>caps->MaxTargetWidth || timing->VActive>caps->MaxTargetHeight ||
+        request->Pipe.OutputBpc>caps->MaxWireBpc ||
         (request->Pipe.OutputBpc==10 && !Bc250DcnCapsHdr10(caps)) ||
         !Bc250DscDml201Link(sink,request,timing)) return 0;
 
