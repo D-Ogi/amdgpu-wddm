@@ -39,7 +39,8 @@ if ((@(Get-Bc250HipHostFlags) -join ' ') -cne '-Xarch_host -march=x86-64-v3 -Xar
     throw 'Wrong CPU options for the host pass of a HIP module'
 }
 $compute = Join-Path $PSScriptRoot '../../compute'
-$recipes = @(Get-ChildItem $compute -Recurse -File -Filter *.ps1 | ForEach-Object {
+$sources = @(Get-ChildItem $compute -Recurse -File -Filter *.ps1) + @(Get-Item (Join-Path $PSScriptRoot 'umd-compiler.ps1'))
+$recipes = @($sources | ForEach-Object {
     $code = @(Get-Content -LiteralPath $_.FullName | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
     $lists = [regex]::Matches($code, "'-x',\s*'hip'").Count
     if ($lists) {
@@ -48,8 +49,12 @@ $recipes = @(Get-ChildItem $compute -Recurse -File -Filter *.ps1 | ForEach-Objec
         $_.Name
     }
 })
-if ('build-rebuilt-controls.ps1' -notin $recipes -or 'build-hipblas.ps1' -notin $recipes) {
-    throw 'The recipes of the shipped HIP modules were not found'
+if ('build-rebuilt-controls.ps1' -notin $recipes -or 'build-hipblas.ps1' -notin $recipes -or 'umd-compiler.ps1' -notin $recipes) {
+    throw 'The recipes of the shipped HIP modules, or the options of the probes, were not found'
+}
+if ((@(Get-Bc250HipProbeFlags 'X') -join ' ') -cne ('-Xarch_host -march=x86-64-v3 -Xarch_host -mtune=znver2 -x hip ' +
+        '--offload-arch=gfx1013 --target=x86_64-pc-windows-msvc -nogpuinc -nogpulib -O2 -std=c++17 -Wall -Wextra -Werror -IX')) {
+    throw 'Wrong options of a HIP probe'
 }
 # BD-266: the MSVC half of the SDK boundary control must write its object into -Out, not into the current
 # directory, which the parallel rows of a release set share. The cl.exe stand-in records its arguments and stops
@@ -66,6 +71,6 @@ if ($expectedFo -notin $script:clArgs) {
     throw "BD-266: the MSVC boundary build has no $expectedFo; its object goes into the current directory"
 }
 if (@($script:clArgs | Where-Object { $_ -like '/Fo*' }).Count -ne 1) { throw 'BD-266: more than one /Fo' }
-"PASS: the CPU baseline reaches the host pass of all $($recipes.Count) HIP recipes"
+"PASS: the CPU baseline reaches the host pass in all $($recipes.Count) files that compile a HIP source"
 'PASS: standalone SDK compiler boundaries, SDK includes, architectures and exit propagation'
 'PASS: the SDK boundary control writes its MSVC object into -Out (BD-266)'

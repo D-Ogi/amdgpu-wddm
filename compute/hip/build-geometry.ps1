@@ -45,8 +45,7 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw 'Toolset environment failed' }
     $env:PATH = "$ClangBin;$env:PATH"
-    $flags = @(Get-Bc250HipHostFlags) + @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
-        '-nogpuinc', '-nogpulib', '-O2', '-std=c++17', '-Wall', '-Wextra', '-Werror', "-I$IncludeRoot")
+    $flags = Get-Bc250HipProbeFlags $IncludeRoot
     $exe = Join-Path $Out 'geometry.exe'
     & $clang @flags $source "-L$importDir" -o $exe
     if ($LASTEXITCODE -ne 0) { throw 'HIP geometry compilation failed' }

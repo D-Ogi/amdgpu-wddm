@@ -31,9 +31,7 @@ $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
 }
 if ($LASTEXITCODE -ne 0) { throw 'Toolset environment failed' }
 $env:PATH = "$ClangBin;$env:PATH"
-$flags = @(Get-Bc250HipHostFlags) + @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
-    '-nogpuinc', '-nogpulib', '-O2', '-std=c++17', '-Wall', '-Wextra', '-Werror',
-    "-I$PSScriptRoot/include")
+$flags = Get-Bc250HipProbeFlags "$PSScriptRoot/include"
 $exe = Join-Path $Out 'scratch.exe'
 & $clang @flags $source "-L$importDir" -o $exe
 if ($LASTEXITCODE -ne 0) { throw 'HIP probe compilation failed' }

@@ -28,6 +28,12 @@ function Get-Bc250CpuFlags { '-march=x86-64-v3'; '-mtune=znver2' }
 # the host pass alone, and the code of the graphics card stays as it is without them.
 function Get-Bc250HipHostFlags { foreach($flag in Get-Bc250CpuFlags){ '-Xarch_host'; $flag } }
 
+# The options of a laboratory probe of the HIP runtime (compute/hip/build-*.ps1).
+function Get-Bc250HipProbeFlags([string]$IncludeRoot) {
+    return @(Get-Bc250HipHostFlags) + @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
+        '-nogpuinc', '-nogpulib', '-O2', '-std=c++17', '-Wall', '-Wextra', '-Werror', "-I$IncludeRoot")
+}
+
 function ConvertTo-Bc250ClangFlags([string[]]$Flags,[string]$Arch,[string[]]$Roots) {
     $result=@($Flags | Where-Object { $_ -ne '/GL' -and $_ -ne '/FC' -and $_ -notlike '/d1trimfile:*' })
     $target=if($Arch -eq 'x86'){'i686-pc-windows-msvc'}else{'x86_64-pc-windows-msvc'}
