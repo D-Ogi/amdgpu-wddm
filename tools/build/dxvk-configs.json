@@ -10,6 +10,13 @@
       "c_args": ["/clang:-ffp-contract=off", "-Dssize_t=intptr_t"]
     }
   },
+  "variants": {
+    "ddi-engine-x64": {
+      "clang-cl": {
+        "c_args": ["/clang:-march=x86-64-v3", "/clang:-mtune=znver2"]
+      }
+    }
+  },
   "configs": {
     "per-app": {
       "description": "Upstream DXVK as application-local d3d11/dxgi/d3d10core/d3d9 DLLs: the per-application comparison path of the M14 5 % bound (D004) and the M12 E33 packages",

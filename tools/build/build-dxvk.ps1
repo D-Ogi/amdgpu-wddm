@@ -111,7 +111,11 @@ if ($forkFlavour -eq 'release' -and $recipeConfig.PSObject.Properties['release_o
   $options += @($recipeConfig.release_options | Where-Object { $_ })
 }
 # The compiler's own arguments: additions that leave the recorded set as it is.
-$options = Add-MesonVariants $options $configsFile $Compiler
+$variants = @()
+if ($Config -eq 'ddi-engine' -and $Arch -eq 'x64' -and $Compiler -eq 'clang-cl') {
+    $variants += 'ddi-engine-x64'
+}
+$options = Add-MesonVariants $options $configsFile $Compiler -Variants $variants
 # clang-cl for x86 is the i686 target, named in the compiler command below (CC, CXX), so that meson detects an x86
 # host machine. common.ps1 then adds the clang-cl form of the x86 calling-convention policy.
 $clangTarget = if ($Compiler -eq 'clang-cl' -and $Arch -eq 'x86') { 'i686-pc-windows-msvc' } else { '' }
