@@ -812,6 +812,23 @@ void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject)
              g_LabCpuVisibleOnDemand ? "on" : "off (create-time cpu view)");
 }
 
+// Read once at DriverEntry. Only DWORD 1 enables the shared placement trial.
+static BOOLEAN g_LabSharedV1Local;
+
+void GuardLabReadSharedV1Local(_In_ PDRIVER_OBJECT DriverObject)
+{
+    ULONG value = 0;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabSharedV1Local", &value);
+
+    g_LabSharedV1Local = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
+    if (g_LabSharedV1Local) GuardLog("lab: shared v1 and plain v2/v3 surfaces prefer local memory without a CPU view");
+}
+
+BOOLEAN GuardLabSharedV1Local(void)
+{
+    return g_LabSharedV1Local;
+}
+
 // BD-352, lab flavour only, not a catalog setting for the reason of LabScaledPlane above. LabAllocLogMiB (REG_DWORD,
 // Parameters, read only at DriverEntry): N from 1 to 4096 makes WddmCreateAllocation write one guard-log line for each
 // UMD allocation and each type-0 LB7A allocation of at least N MiB, with the creating process, the size, the segment

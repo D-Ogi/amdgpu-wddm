@@ -1232,6 +1232,78 @@ static void CrossAdapterGdi(void)
     }
 }
 
+// The existing record parser owns the size, version and Shared checks.
+// The GPU desktop can move shared v1 and plain v2/v3 surfaces only.
+static void SharedLocalPlacement(void)
+{
+    unsigned long w[sizeof(BC250_SURFACE_RESOURCE_PRIVATE) / sizeof(unsigned long)];
+    BC250_GDI_ALLOCATION_POLICY policy, before;
+    unsigned long version, access, kind;
+    unsigned int bytes, i, flags;
+    const unsigned int v1 = 3u * (unsigned int)sizeof(unsigned long);
+    CHECK(v1 == 12u);
+    for (i = 0; i < 16u; ++i) {
+        bytes = Record(w, 1, 1, 0, v1);
+        switch (i) {
+        case 1: w[2] = 0; break;
+        case 2: w[0] = 0; break;
+        case 3: bytes = Record(w, 2, 1, 0, 16u); break;
+        case 4: bytes = Record(w, 2, 1, BC250_SURFACE_RESOURCE_CPU_READ, 16u); break;
+        case 5: bytes = Record(w, 2, 1, BC250_SURFACE_RESOURCE_PRIMARY, 16u); break;
+        case 6: bytes = Record(w, 2, 1, BC250_SURFACE_RESOURCE_CROSS_ADAPTER, 16u); break;
+        case 7: bytes = Record(w, BC250_SURFACE_RESOURCE_TEXTURE_VERSION, 1, 0, (unsigned int)sizeof(w)); break;
+        case 8: bytes = Record(w, BC250_SURFACE_RESOURCE_GPU_ONLY_VERSION, 1, BC250_SURFACE_RESOURCE_NO_CPU_ACCESS, 16u); break;
+        case 9: bytes = 0; break;
+        case 10: bytes = Record(w, 2, 0, 0, 16u); break;
+        case 11: bytes = Record(w, 3, 0, 0, (unsigned int)sizeof(w)); break;
+        case 12: bytes = Record(w, 3, 1, BC250_SURFACE_RESOURCE_CPU_READ, (unsigned int)sizeof(w)); break;
+        case 13: bytes = Record(w, 3, 1, BC250_SURFACE_RESOURCE_DISPLAYABLE | BC250_SURFACE_RESOURCE_SCANOUT,
+                                (unsigned int)sizeof(w)); break;
+        case 14: bytes = Record(w, 3, 1, BC250_SURFACE_RESOURCE_PRIMARY | BC250_SURFACE_RESOURCE_SCANOUT,
+                                (unsigned int)sizeof(w)); break;
+        case 15: bytes = Record(w, 3, 1, BC250_SURFACE_RESOURCE_CROSS_ADAPTER, (unsigned int)sizeof(w)); break;
+        default: break;
+        }
+        CHECK(WddmGdiRecordPolicy(w, bytes, &policy));
+        CHECK(Bc250SurfaceResourceIntent(w, bytes, &version, &access));
+        kind = Bc250CpuViewClassOfRecord(w, bytes);
+        before = policy;
+        for (flags = 0; flags < 64u; ++flags) {
+            const unsigned long type = flags >> 2;
+            const int offered = !!(flags & 1u), gpu = !!(flags & 2u);
+            const int moved = Bc250GdiSharedLocalFirst(type, version, kind, offered, gpu, &policy);
+            CHECK(moved == ((i == 0 || i == 3 || i == 7) && flags == 3u));
+            CHECK(!memcmp(&policy, &before, sizeof(policy)));
+            if (moved) {
+                CHECK(policy.CpuVisible && !policy.Cached && !policy.AccessedPhysically);
+                CHECK(!WddmGdiScannable(&policy) && !WddmGdiRecordScannable(w, bytes));
+                CHECK(!Bc250CpuViewOnDemandAllowed(kind, 1, 3ul, 2ul));
+            }
+        }
+    }
+    bytes = Record(w, 1, 1, 0, v1);
+    CHECK(!Bc250SurfaceResourceIntent(w, bytes - 1u, &version, &access));
+    CHECK(!Bc250SurfaceResourceIntent(w, bytes + 1u, &version, &access));
+    w[2] = 2;
+    CHECK(!Bc250SurfaceResourceIntent(w, bytes, &version, &access));
+    w[2] = 1;
+    CHECK(WddmGdiRecordPolicy(w, bytes, &before));
+    CHECK(Bc250SurfaceResourceIntent(w, bytes, &version, &access));
+    kind = Bc250CpuViewClassOfRecord(w, bytes);
+    CHECK(!Bc250GdiSharedLocalFirst(0, version, kind, 1, 1, NULL));
+    for (i = 0; i < 16u; ++i) {
+        policy = before;
+        policy.Aperture = !!(i & 1u);
+        policy.CpuVisible = !!(i & 2u);
+        policy.Cached = !!(i & 4u);
+        policy.AccessedPhysically = !!(i & 8u);
+        CHECK(Bc250GdiSharedLocalFirst(0, version, kind, 1, 1, &policy) == (i == 3u));
+        CHECK(Bc250GdiSharedLocalFirst(0, version, i, 1, 1, &before) == (i == BC250_CPU_VIEW_LEGACY));
+        CHECK(Bc250GdiSharedLocalFirst(0, i, kind, 1, 1, &before) == (i == 1u));
+        CHECK(Bc250GdiSharedLocalFirst(0, i, BC250_CPU_VIEW_LB7A_PLAIN, 1, 1, &before) == (i == 2u || i == 3u));
+    }
+}
+
 int main(int argc, char** argv)
 {
     {
@@ -1268,6 +1340,7 @@ int main(int argc, char** argv)
     RecordDerivation();
     PrivateGpuOnlyPolicy();
     LocalWindowPlacement();
+    SharedLocalPlacement();
     RefusalsCounted();
     ReceivedBlobs();
     CreateRollback();

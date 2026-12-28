@@ -1514,6 +1514,14 @@ BC250_AMD_IDENTITY_PROCESS* WddmProcessIdentity(_In_opt_ HANDLE KmdProcess)
     return object != NULL ? &object->AmdIdentity : NULL;
 }
 
+// Pair with the publication order of WddmDesktopCompositorEscape.
+static int WddmDesktopOnGpu(_Inout_ BC250_DEVICE* Device)
+{
+    return InterlockedCompareExchange(&Device->DesktopCompositorReported, 0, 0) != 0 &&
+           InterlockedCompareExchange(&Device->DesktopCpuCompositor, 0, 0) == 0 &&
+           !GuardDesktopKillSwitch();
+}
+
 // BD-296 part (b): the router in dwm.exe reports the compositor of its desktop decision. Software state of the device
 // only (the four Desktop* words, which WddmStart resets), so the escape needs no adapter synchronization and reads no
 // WDDM block. Compositor is display.c's check of the caller's token user. Every refusal leaves the placement as it was.
@@ -6941,11 +6949,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             // so BD-247 rotation closes both together. Release never emits MPO_PLANE1.
             if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)
                 scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
-            // BD-223: sandbox-proof GPU desktop route for AppContainer shells. Read Reported before
-            // DesktopCpuCompositor to pair with WddmDesktopCompositorEscape's write order.
-            if (InterlockedCompareExchange(&device->DesktopCompositorReported, 0, 0) != 0 &&
-                InterlockedCompareExchange(&device->DesktopCpuCompositor, 0, 0) == 0 &&
-                !GuardDesktopKillSwitch())
+            if (WddmDesktopOnGpu(device))
                 scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
             scanout.post_width = (unsigned int)DisplaySourceWidth(device);
             scanout.post_height = (unsigned int)DisplaySourceHeight(device);
@@ -7566,15 +7570,14 @@ typedef struct _BC250_CREATE_CALL {
     unsigned long CpuViewClass;
 } BC250_CREATE_CALL;
 
-// The two placement overrides of an admitted allocation, and the witness of each. Neither changes the object, its
-// private blob, its resource record or its type: each changes the segment the allocation is created in, which the
-// caller reads back from Policy. The two can never both fire, because one acts on a standard GDI texture (type 1)
-// and the other on a type-0 resource record, so the order of the two clauses carries no meaning.
-static void WddmPlacementOverrides(_Inout_ BC250_DEVICE* Device, unsigned long GdiType, int ApertureOffered,
-                                   unsigned long CpuViewClass,
+// Set the segment order and CPU view together. None of these overrides
+// changes whether the display core can scan out the allocation.
+static void WddmPlacementOverrides(_In_ const BC250_CREATE_CALL* Call, unsigned long GdiType, int ApertureOffered,
                                    _In_ const BC250_WDDM_ALLOCATION_PRIVATE* Private,
-                                   _Inout_ BC250_GDI_ALLOCATION_POLICY* Policy)
+                                   _Inout_ BC250_GDI_ALLOCATION_POLICY* Policy, _Inout_ DXGK_ALLOCATIONINFO* info)
 {
+    BC250_DEVICE* Device = Call->Device;
+
     // BD-296 part (b): with the CPU compositor reported for this start (WddmDesktopCompositorEscape), a standard
     // texture gets the type 2 placement, the aperture with a cached CPU view, so that the CPU UMD can map the window
     // contents that GDI draws into it. The GDI paths address the texture through its GPU virtual address in either
@@ -7590,12 +7593,29 @@ static void WddmPlacementOverrides(_Inout_ BC250_DEVICE* Device, unsigned long G
     // its record need not keep it in the aperture. The aperture is system memory through the GART, and the engine
     // pays that on every read and every write of the surface. Because AccessedPhysically stays as it is, the
     // scan-out answer of the caller stays as it is too (Bc250GdiLocalWindowPlacement).
-    if (Bc250GdiLocalWindowPlacement(GdiType, CpuViewClass, Policy)) {
+    if (Bc250GdiLocalWindowPlacement(GdiType, Call->CpuViewClass, Policy)) {
         const LONG placed = InterlockedIncrement(&Device->GdiLocalWindowPlaced);
         if (Bc250LogFirst(placed, 4) || (ULONG)placed % 1000u == 0)
             GuardLog("wddm: gpu-only surface %lu in the local segment instead of the aperture (%lux%lu, %llu bytes)",
                      (ULONG)placed, (ULONG)Private->Width, (ULONG)Private->Height, (ULONGLONG)Private->Size);
     }
+
+    info->PreferredSegment.SegmentId0 = Policy->Aperture ? BC250_WDDM_SEGMENT_APERTURE : BC250_WDDM_SEGMENT_VRAM;
+    info->SupportedReadSegmentSet = BC250_WDDM_SEGMENT_SET(info->PreferredSegment.SegmentId0);
+    info->SupportedWriteSegmentSet = info->SupportedReadSegmentSet;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (GuardLabSharedV1Local() &&
+        Bc250GdiSharedLocalFirst(GdiType, Call->RecordVersion, Call->CpuViewClass, ApertureOffered,
+                                 WddmDesktopOnGpu(Device), Policy)) {
+        // Windows requires aperture-only placement for a CPU-visible shared
+        // buffer. Give up the CPU view even if the second choice wins.
+        Policy->CpuVisible = 0;
+        info->PreferredSegment.SegmentId0 = BC250_WDDM_SEGMENT_VRAM;
+        info->PreferredSegment.SegmentId1 = BC250_WDDM_SEGMENT_APERTURE;
+        info->SupportedReadSegmentSet |= BC250_WDDM_SEGMENT_SET(BC250_WDDM_SEGMENT_VRAM);
+        info->SupportedWriteSegmentSet = info->SupportedReadSegmentSet;
+    }
+#endif
 }
 
 static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Slot)
@@ -7845,11 +7865,8 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     //   WddmPlacementOverrides then clears Aperture for the GPU-only class, and user mode does not see that. It
     // changes no WddmGdiScannable answer. A rule that changes one must be in the shared derivation instead.
     if (!gdiType) policy = call->RecordPolicy;
-    WddmPlacementOverrides(device, gdiType, apertureOffered, call->CpuViewClass, private, &policy);
+    WddmPlacementOverrides(call, gdiType, apertureOffered, private, &policy, info);
     object->Scannable = (BOOLEAN)(!gdiType && WddmGdiScannable(&policy));
-    info->PreferredSegment.SegmentId0 = policy.Aperture ? BC250_WDDM_SEGMENT_APERTURE : BC250_WDDM_SEGMENT_VRAM;
-    info->SupportedReadSegmentSet = BC250_WDDM_SEGMENT_SET(info->PreferredSegment.SegmentId0);
-    info->SupportedWriteSegmentSet = info->SupportedReadSegmentSet;
     info->EvictionSegmentSet = 0;                   // no explicit eviction segment; VidMm owns backing-store eviction
     info->PhysicalAdapterIndex = 0;
     WddmCpuVisibleAllocationFlags(&info->FlagsWddm2);
@@ -7858,8 +7875,8 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     info->FlagsWddm2.Cached = policy.Cached;
     // BD-352: a type-0 allocation of a plain E26R record (no CPU_READ, no display intent) whose placement is the
     // aperture alone gets its CPU view at the first Lock2, by the same rule as the UMD blobs above. The CDD shadow
-    // and the BD-156 staging surface (CPU_READ), the display surfaces and every local placement keep the view at
-    // the create. Same lever as BD-210 G1 (LabCpuVisibleOnDemand in the lab flavour).
+    // and the BD-156 staging surface (CPU_READ), the display surfaces and other CPU-visible allocations keep the view at
+    // creation. A surface without CPU access cannot acquire an on-demand view.
     if (!gdiType && (wddm == NULL || wddm->CpuVisibleOnDemand) &&
         Bc250CpuViewOnDemandAllowed(call->CpuViewClass, (int)policy.CpuVisible, info->SupportedReadSegmentSet,
                                     BC250_WDDM_SEGMENT_SET(BC250_WDDM_SEGMENT_APERTURE))) {

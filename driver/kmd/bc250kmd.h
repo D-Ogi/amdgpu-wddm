@@ -959,6 +959,8 @@ BOOLEAN GuardLabTakeEngineHang(ULONG Node);
 // off DXGK_ALLOCATIONINFOFLAGS_WDDM2_0.CpuVisibleOnDemand for the UMD and the type-0 LB7A allocations (BD-352);
 // absent or any other value keeps it.
 void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject);
+void GuardLabReadSharedV1Local(_In_ PDRIVER_OBJECT DriverObject);
+BOOLEAN GuardLabSharedV1Local(void);
 // Lab flavour only (BD-352): LabAllocLogMiB (REG_DWORD under Parameters, read only in DriverEntry), 1 to 4096. Each UMD
 // and type-0 LB7A allocation create of at least that many MiB writes one guard-log line (wddm.c). GuardLabAllocLogMiB
 // returns the value, 0 for no line. Any IRQL: a value fixed at DriverEntry. The release flavour has neither function.
