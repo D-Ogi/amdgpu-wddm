@@ -3775,7 +3775,124 @@ BOOLEAN
 PhoenixDcn314HasFatalMutation(_In_ const BC250_DEVICE *Device)
 {
     const PHOENIX_DCN314_STATE *dcn = PhxDcnState(Device);
-    return (dcn != NULL && dcn->FatalStartMutation) ? TRUE : FALSE;
+    return (dcn != NULL && (dcn->FatalStartMutation || dcn->InitialResumePending)) ? TRUE : FALSE;
+}
+
+/* These ranges were excluded before the alias probe and all allocations.
+ * A kernel high water mark also covers kernel buffers and cannot replace them. */
+static BOOLEAN
+PhxDcnInitialRangeCovers(_In_ const PHOENIX_KMD_STATE *Kmd,
+                         uint64_t Address, uint64_t Bytes)
+{
+    ULONG i;
+
+    if (Bytes == 0ULL) return FALSE;
+    for (i = 0u; i < 2u; ++i) {
+        const NagiPhxRange *range = &Kmd->InitialScanout[i];
+
+        if (range->size < Bytes || Address < range->start ||
+            range->size > (~(uint64_t)0ULL - range->start)) {
+            continue;
+        }
+        if (Address - range->start <= range->size - Bytes) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Phase 1 can keep this CPU mapping even when the display checks fail.
+ * Prove coverage before the first mapping, independently of those checks. */
+BOOLEAN
+PhoenixDcn314InitialPostCovered(_In_ const BC250_DEVICE *Device)
+{
+    const PHOENIX_KMD_STATE *kmd = PhxDcnKmdState(Device);
+    uint64_t postMc = 0ULL;
+    uint64_t bytes;
+
+    if (!kmd || !Device->VramEnabled || !Device->Post.PhysicAddress.QuadPart ||
+        !Device->Post.Width || Device->Post.Width > Device->Post.Pitch / 4u) {
+        return FALSE;
+    }
+    bytes = (uint64_t)Device->Post.Pitch * Device->Post.Height;
+    return Bc250PhxDcn314CheckPostPhysNativeClear(
+               (uint64_t)Device->Post.PhysicAddress.QuadPart,
+               (uint64_t)Device->Bar0Physical.QuadPart, Device->Bar0Length,
+               (uint64_t)Device->VramPhysical.QuadPart,
+               Device->VramMcBase, Device->VramLength, Device->VramTopReserved,
+               bytes, bytes, NULL, 0u, NULL, 0u, &postMc) &&
+           PhxDcnInitialRangeCovers(kmd, postMc, bytes);
+}
+
+/* Keep the later inventory and live BO checks on expansion. */
+static BOOLEAN
+PhxDcnInitialFetchCovered(_In_ const BC250_DEVICE *Device,
+                          _In_ const PHOENIX_KMD_STATE *Kmd,
+                          _In_ const BC250_PHX_DCN314_PREFLIGHT_OUT *Fetch,
+                          _In_ const BC250_PHX_DCN314_BYPASS_PLAN *Plan)
+{
+    BC250_PHX_DCN314_MC_SPAN reserved[2] = {0};
+    uint32_t count = 0u;
+    uint64_t postMc = 0ULL;
+    uint64_t span = Fetch->FetchSpanBytes;
+    uint64_t postBytes = (uint64_t)Device->Post.Pitch * Device->Post.Height;
+
+    if (!Fetch->Valid || !span || !Device->VramEnabled || !postBytes ||
+        !Device->Post.PhysicAddress.QuadPart || (Plan->Needed && !Plan->FetchSpanBytes)) {
+        return FALSE;
+    }
+    if (Plan->Needed) {
+        /* Apply the same exact self-reservation rule as the native reset.
+         * A wider low-memory reservation is not an exact match there. */
+        for (count = 0u; count < 2u; ++count) {
+            reserved[count].Start = Kmd->InitialScanout[count].start;
+            reserved[count].Size = Kmd->InitialScanout[count].size;
+        }
+        if (Plan->FetchSpanBytes > span) span = Plan->FetchSpanBytes;
+    }
+    if (!PhxDcnInitialRangeCovers(Kmd, Fetch->EarliestInuseAddr, span) ||
+        !Bc250PhxDcn314CheckNativeSpanClear(Fetch->EarliestInuseAddr, Fetch->FetchSpanBytes, span,
+                                            Device->VramMcBase, Device->VramLength, Device->VramTopReserved,
+                                            reserved, count, NULL, 0u)) {
+        return FALSE;
+    }
+    if (postBytes < span) postBytes = span;
+    return PhxDcnInitialRangeCovers(Kmd, Fetch->PrimaryAddr, postBytes) &&
+           Bc250PhxDcn314CheckPostPhysNativeClear(
+               (uint64_t)Device->Post.PhysicAddress.QuadPart,
+               (uint64_t)Device->Bar0Physical.QuadPart, Device->Bar0Length,
+               (uint64_t)Device->VramPhysical.QuadPart,
+               Device->VramMcBase, Device->VramLength, Device->VramTopReserved,
+               Fetch->FetchSpanBytes, postBytes, reserved, count, NULL, 0u, &postMc) &&
+           postMc == Fetch->PrimaryAddr;
+}
+
+/* A failed write can still have changed the hardware. Refuse fallback until
+ * the complete display start succeeds. Leave unrelated fatal flags intact. */
+static NTSTATUS
+PhxDcnResumeInitialPlane(_In_ const PHOENIX_KMD_STATE *Kmd,
+                         _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                         _Inout_ BC250_PHX_DCN314_PREFLIGHT_PIPE *Pipe)
+{
+    const ULONG mask = BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN |
+                       BC250_PHX_DCN314_DCHUBP_CNTL_TTU_DISABLE;
+    ULONG old = Pipe->DchubpCntl;
+    ULONG requested = old & ~(mask | BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_CLEAR_MASK);
+    uint32_t observed = 0u;
+    NTSTATUS status;
+
+    if (old == 0xFFFFFFFFu) return STATUS_DEVICE_DATA_ERROR;
+    Dcn->InitialResumePending = TRUE;
+    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, requested);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &observed);
+    if (!NT_SUCCESS(status)) return status;
+    if ((observed & (mask | BC250_PHX_DCN314_DCHUBP_CNTL_VTG_SEL_MASK)) != 0u) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    Pipe->DchubpCntl = observed;
+    GuardLog("phx-dcn314: recovered prior HUBP0 blank (0x%08X -> 0x%08X)", old, (ULONG)observed);
+    return STATUS_SUCCESS;
 }
 
 typedef struct _PHX_DCN_START_SCRATCH {
@@ -4030,6 +4147,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     ULONG smu67;
     ULONG smu83;
     ULONG smu91;
+    NTSTATUS dsclStatus;
     LARGE_INTEGER qpcFreq;
     NTSTATUS status;
 
@@ -4102,7 +4220,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
         return status;
     }
 
-    (void)PhxDcnReadDscl0Regs(kmd, dcn, &dscl0);
+    dsclStatus = PhxDcnReadDscl0Regs(kmd, dcn, &dscl0);
     GuardLog("phx-dcn314: dscl0 mode=0x%08X ctrl=0x%08X auto=0x%08X recout=0x%08X/0x%08X mpc=0x%08X lb=0x%08X/0x%08X",
              dscl0.SclMode, dscl0.DsclControl, dscl0.DsclAutocal,
              dscl0.RecoutStart, dscl0.RecoutSize, dscl0.MpcSize,
@@ -4173,14 +4291,20 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
                 BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR | BC250_PHX_DCN314_PREFLIGHT_CHECK_FB_LOC,
                 &scratch->PfTmpOut) &&
             scratch->PfTmpOut.PixelFormat == BC250_PHX_DCN314_PIXEL_FMT_ARGB8888) {
-            ULONG oldCntl = (ULONG)scratch->PfIn.Pipes[0].DchubpCntl;
-            ULONG newCntl = oldCntl & ~(BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN |
-                                        BC250_PHX_DCN314_DCHUBP_CNTL_TTU_DISABLE);
-            if (NT_SUCCESS(PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, newCntl))) {
-                (void)PhxDcnReadPipeU32(kmd, dcn, 0u, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL,
-                                        &scratch->PfIn.Pipes[0].DchubpCntl);
-                GuardLog("phx-dcn314: recovered prior HUBP0 blank (0x%08X -> 0x%08X)",
-                         oldCntl, (ULONG)scratch->PfIn.Pipes[0].DchubpCntl);
+            BC250_PHX_DCN314_BYPASS_PLAN plan;
+            if (!NT_SUCCESS(dsclStatus) ||
+                !Bc250PhxDcn314PlanNativeBypass(&scratch->PfTmp.Pipes[0], &dscl0, &otgTiming,
+                                                Device->VramMcBase, Device->VramLength,
+                                                Device->VramTopReserved, &plan) ||
+                !PhxDcnInitialFetchCovered(Device, kmd, &scratch->PfTmpOut, &plan)) {
+                GuardLog("phx-dcn314: initial display range unconfirmed, leaving HUBP0 blank");
+                ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
+                return STATUS_DEVICE_CONFIGURATION_ERROR;
+            }
+            status = PhxDcnResumeInitialPlane(kmd, dcn, &scratch->PfIn.Pipes[0]);
+            if (!NT_SUCCESS(status)) {
+                ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
+                return status;
             }
         }
     }
@@ -4315,6 +4439,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     PhxDcnSelectPanelBrightness(Device, dcn);
     PhxDcnPopulateRefreshModes(dcn);
 
+    dcn->InitialResumePending = FALSE;
     PhxDcnAdmitDisplay(Device, dcn, dpgCtrl);
 
     PhxDcnLogAdmission(kmd, dcn);

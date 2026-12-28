@@ -68,6 +68,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN Admitted;
     BOOLEAN HwAccessLost;
     BOOLEAN FatalStartMutation;
+    BOOLEAN InitialResumePending;
     BOOLEAN Blanked;
     BOOLEAN Unwound;
     NTSTATUS GopRestoreStatus;  /* Closing flip admission does not prove a successful handoff. */
@@ -159,6 +160,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN EdidValid;
 } PHOENIX_DCN314_STATE;
 
+BOOLEAN PhoenixDcn314InitialPostCovered(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device);
 BOOLEAN PhoenixDcn314HasFatalMutation(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314PrepareInheritedTiming(_Inout_ BC250_DEVICE *Device);

@@ -353,6 +353,11 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         GuardStage(StageStartPostDisplayAcquired);
 
         if (device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
+            if (!PhoenixDcn314InitialPostCovered(device)) {
+                GuardLog("display: Phoenix POST is outside the initial display ranges");
+                status = STATUS_DEVICE_CONFIGURATION_ERROR;
+                goto failed;
+            }
             GuardStartStep(device, L"DisplayMapFramebuffer");
             status = DisplayMapFramebuffer(device);
             if (!NT_SUCCESS(status)) goto failed;

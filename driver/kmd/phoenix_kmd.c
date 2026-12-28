@@ -878,10 +878,12 @@ static NTSTATUS PhoenixScanDcnPlanes(_Inout_ PHOENIX_KMD_STATE *State,
     uint32_t bar5Dwords;
     uint32_t pipe;
     ULONG activeCount;
+    NagiPhxRange initial[2] = {0};
     NTSTATUS status;
 
     bar5Dwords = (uint32_t)(State->Bar5Len / 4ULL);
     activeCount = 0u;
+    RtlZeroMemory(State->InitialScanout, sizeof(State->InitialScanout));
     Scratch->HasGopFb = 0u;
     Scratch->GopFbStart = 0ULL;
     Scratch->GopFbSize = 0ULL;
@@ -1035,6 +1037,16 @@ static NTSTATUS PhoenixScanDcnPlanes(_Inout_ PHOENIX_KMD_STATE *State,
                     return status;
                 }
 
+                if (pipe == 0u && !Scratch->Plane.DccEnabled) {
+                    initial[0].start = Scratch->Plane.PrimaryAddr;
+                    initial[0].size = priReserveBytes;
+                    if (Scratch->Plane.EarliestInuseAddr != 0ULL &&
+                        Scratch->Plane.EarliestInuseAddr != Scratch->Plane.PrimaryAddr) {
+                        initial[1].start = Scratch->Plane.EarliestInuseAddr;
+                        initial[1].size = inuseReserveBytes;
+                    }
+                }
+
                 if (Scratch->Plane.EarliestInuseAddr != 0ULL &&
                     Scratch->Plane.EarliestInuseAddr != Scratch->Plane.PrimaryAddr)
                 {
@@ -1075,10 +1087,14 @@ static NTSTATUS PhoenixScanDcnPlanes(_Inout_ PHOENIX_KMD_STATE *State,
             if (!NT_SUCCESS(status)) {
                 return status;
             }
+            initial[0].start = Scratch->Geo.VramMcBase;
+            initial[0].size = gopFloorBytes;
             GuardLog("phx: dcn blanked, reserved low-vram gop floor=0x%llX", gopFloorBytes);
         }
     }
 
+    State->InitialScanout[0] = initial[0];
+    State->InitialScanout[1] = initial[1];
     State->ActivePlaneCount = activeCount;
     GuardLog("phx: dcn active=%u probe_res=%u inv_extra=%u gop=%u",
              State->ActivePlaneCount, Scratch->ProbeReservedCount,

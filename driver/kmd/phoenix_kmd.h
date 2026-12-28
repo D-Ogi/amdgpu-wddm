@@ -112,6 +112,7 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONGLONG UmaTopReserved;
 
     ULONG ActivePlaneCount;
+    NagiPhxRange InitialScanout[2]; /* Only pipe 0 data or the low GOP reserve. */
     BOOLEAN VcnPresent;
     BOOLEAN HwProgrammed;
 
