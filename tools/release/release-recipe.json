@@ -3904,8 +3904,7 @@
    "outputs": [
     {
      "file": "src/amd/vulkan/vulkan_radeon.dll",
-     "path": "payload/wow64/vulkan/vulkan_radeon.dll",
-     "pair_skew": "The x86 row 22ca648d and the x64 row 735969fe are the lines bf479c50 and 63c5905e with the same two fixes each: GFX10 PBB disabled mode and depth-write gating (x86 637837ba, x64 aad4b64a), and passing radv_ps_front_face_select directly to force_front_face (x86 22ca648d, x64 735969fe). The pair before that: The x86 row bf479c50 and the x64 row 63c5905e are the rc6 lines 85334e13 and 55f45a48 merged onto Mesa 27.0.0-devel upstream/main 972981f9e361 (2026-12-09), with the matching build and host-test compatibility updates for each line (x86 bf479c50, x64 63c5905e). The pair before that: The x86 row 85334e13 and the x64 row 55f45a48 are the lines 90ab0352 and a55f1b50 with the same three RC6 commits each: wireframe front-face preservation (BD-431, x86 1aa05e6c, x64 507c2761), bit-exact compute depth copy (BD-453, x86 67614dbc, x64 44127353), and GPL stencil/depth epilogs with generalized TIR (BD-451, BD-452, x86 85334e13, x64 55f45a48). The pair before that: The x86 row 90ab0352 and the x64 row a55f1b50 are the lines 96bae368 and cd3b0dda with the same two BD-200 commits each: the WDDM2 winsys holds the replaced preamble objects until the work of the queue retires (x86 676c8049, x64 2880180d), and it counts the AssumeNotInUse destroys that the host took (x86 90ab0352, x64 a55f1b50). The pair before that: The x86 row 96bae368 and the x64 row cd3b0dda are the lines b11faa28 and 9e14530f with the BD-315 change: u_queue and the WDDM2 Vulkan runtime delete their global locks when the ICD unloads (x86 a26c16ff and 96bae368, x64 c6c3c0c1 and d43c47d5). The x64 row also has the Windows build fix of the util tests (cd3b0dda), which changes only test files. The pair before that: The x86 row b11faa28 and the x64 row 9e14530f are the lines a45cf31d and 3b660ba0 with two merges each: BD-290, the tail of a compute buffer copy whose last thread would load past the source range copied with CP DMA (1f56cdaa, ba1df9df), and BD-200(a), a VK_SYNC_WAIT_PENDING wait that returns at submission and not at completion (df436d78, c7456a94). The pair before that: The x86 row a45cf31d and the x64 row 3b660ba0 are 8b4215c3 and fce8f953 with the BD-200 timeline wait change (27ea1698, 615121c0) reverted: in ASSISTED mode the monitored fence waited for GPU completion in place of submission, and Quake II RTX lost 11 % of its frame rate. The x86 system Vulkan row 8b4215c3 is the tester.35 wow64 line 17de7ab1 with the BD-200 timeline wait fix (27ea1698), the BD-203 external buffer report (a840b31a), the BD-287 upload pad (a5877980), the BD-179 stopped-adapter fence wait (a52627c7) and its WoW64 host test (8b4215c3). The x64 system row fce8f953 is the tester.35 system line 5dea8835 with the same BD-200, BD-203, BD-287 and BD-179 changes (615121c0, 6db68699, 0a4e8070, fce8f953). Only the x64 row has the BD-202 live BO budget (c52af544), the BD-206 GDI present worker (8ef83ef7 to 407d95b6) and the unified APU heap of BD-028 (f21279b9, c7474d7b, b064e507). The x86 line has no unified-heap commit. The tester.35 pair before that: The x86 system Vulkan row 17de7ab1 is the tester.34 wow64 line 9d8168c9 with the single-file disk cache on Windows (BD-216, 17de7ab1), and the x64 system row 5dea8835 is the tester.34 system line de66c413 with the same change. The tester.34 x86 line 9d8168c9 is the tester.33 wow64 line 20d7c8c9 with the BD-254 preamble and gather-slot fixes (cbe8dc03, f9191318, 771c666b), the BD-201 BO lifetime host test (d58067a4 to e7fb7053) and the fixes it shares with the x64 system line de66c413 (tester.33 line ad130cc2 with the same BD-201 test, 85486b52 to 874d30b2): the async compute threadgroup workaround on GFX1013 (x86 c0c1f240, x64 1f3f6938), the gfx1013 lowering of signed packed 4x8 dot products ported from dmorazasanchez/bc250-fsr4 v3 (x86 0f49b0ee to 8c452da1, x64 7ffc66ef to 67d3864e), driconf regular expressions on Windows, the process name at any path length, machine-profile driconf files, the per-application graphics settings, no GDS access without a GDS partition (BD-119), debugging variables read only in the lab flavour and the zstd 1.5.7 wrap. Only the x86 row reads MemoryOverflow and the WSI route switch in the 64-bit registry view (the x64 row reads that view natively). Only the x64 row has the compute-node border colour fix (3a5e0436) and the BD-212 fix that keeps the progress fence of a queue that goes with unretired work (fa4fadf7); the x64 row gets the instruction-prefetch padding (e92476c8) that the x86 line has had since before tester.33 (b3e45baf). The x86 settings reader uses the GDI-only WSI: MaxFrameLatency applies only to other GPUs on the DXGI path, and VSync 0 only skips the DWM wait. The x86 build does not port the x64 DXGI present or compute work."
+     "path": "payload/wow64/vulkan/vulkan_radeon.dll"
     }
    ],
    "tests": [
@@ -3970,7 +3969,7 @@
      "path": "payload/vulkan/vulkan_radeon.dll"
     }
    ],
-   "role": "The system Vulkan ICD (radv-system): the tester.38 system line with BD-315 (cd3b0dda: the global u_queue exit_mutex and the vk_wddm2 pending lock and condition deleted at unload, the u_queue flag set under the lock, the util tests Windows build fix) and BD-200 Fix A (fix/t38-bd200-preamble-defer-system a55f1b50: a replaced preamble's objects stay held until the queue's work retires, 2880180d; the winsys counts the AssumeNotInUse destroys that the host took, a55f1b50). The BD-200 commits change the ICD code, so the kit-bd315-av3 result of d43c47d5 no longer covers these bytes: the ICD unload check runs again on the rc3 install.",
+   "role": "The system Vulkan ICD (radv-system) for 64-bit applications.",
    "tests": [
     {
      "name": "radv-queue",
@@ -4378,8 +4377,7 @@
    "outputs": [
     {
      "file": "src/amd/vulkan/vulkan_radeon.dll",
-     "path": "payload/wow64/vulkan/vulkan_radeon.dll",
-     "pair_skew": "The x86 row 22ca648d and the x64 row 735969fe are the lines bf479c50 and 63c5905e with the same two fixes each: GFX10 PBB disabled mode and depth-write gating (x86 637837ba, x64 aad4b64a), and passing radv_ps_front_face_select directly to force_front_face (x86 22ca648d, x64 735969fe). The pair before that: The x86 row bf479c50 and the x64 row 63c5905e are the rc6 lines 85334e13 and 55f45a48 merged onto Mesa 27.0.0-devel upstream/main 972981f9e361 (2026-12-09), with the matching build and host-test compatibility updates for each line (x86 bf479c50, x64 63c5905e). The pair before that: The x86 row 85334e13 and the x64 row 55f45a48 are the lines 90ab0352 and a55f1b50 with the same three RC6 commits each: wireframe front-face preservation (BD-431, x86 1aa05e6c, x64 507c2761), bit-exact compute depth copy (BD-453, x86 67614dbc, x64 44127353), and GPL stencil/depth epilogs with generalized TIR (BD-451, BD-452, x86 85334e13, x64 55f45a48). The pair before that: The x86 row 90ab0352 and the x64 row a55f1b50 are the lines 96bae368 and cd3b0dda with the same two BD-200 commits each: the WDDM2 winsys holds the replaced preamble objects until the work of the queue retires (x86 676c8049, x64 2880180d), and it counts the AssumeNotInUse destroys that the host took (x86 90ab0352, x64 a55f1b50). The pair before that: The x86 row 96bae368 and the x64 row cd3b0dda are the lines b11faa28 and 9e14530f with the BD-315 change: u_queue and the WDDM2 Vulkan runtime delete their global locks when the ICD unloads (x86 a26c16ff and 96bae368, x64 c6c3c0c1 and d43c47d5). The x64 row also has the Windows build fix of the util tests (cd3b0dda), which changes only test files. The pair before that: The x86 row b11faa28 and the x64 row 9e14530f are the lines a45cf31d and 3b660ba0 with two merges each: BD-290, the tail of a compute buffer copy whose last thread would load past the source range copied with CP DMA (1f56cdaa, ba1df9df), and BD-200(a), a VK_SYNC_WAIT_PENDING wait that returns at submission and not at completion (df436d78, c7456a94). The pair before that: The x86 row a45cf31d and the x64 row 3b660ba0 are 8b4215c3 and fce8f953 with the BD-200 timeline wait change (27ea1698, 615121c0) reverted: in ASSISTED mode the monitored fence waited for GPU completion in place of submission, and Quake II RTX lost 11 % of its frame rate. The x86 system Vulkan row 8b4215c3 is the tester.35 wow64 line 17de7ab1 with the BD-200 timeline wait fix (27ea1698), the BD-203 external buffer report (a840b31a), the BD-287 upload pad (a5877980), the BD-179 stopped-adapter fence wait (a52627c7) and its WoW64 host test (8b4215c3). The x64 system row fce8f953 is the tester.35 system line 5dea8835 with the same BD-200, BD-203, BD-287 and BD-179 changes (615121c0, 6db68699, 0a4e8070, fce8f953). Only the x64 row has the BD-202 live BO budget (c52af544), the BD-206 GDI present worker (8ef83ef7 to 407d95b6) and the unified APU heap of BD-028 (f21279b9, c7474d7b, b064e507). The x86 line has no unified-heap commit. The tester.35 pair before that: The x86 system Vulkan row 17de7ab1 is the tester.34 wow64 line 9d8168c9 with the single-file disk cache on Windows (BD-216, 17de7ab1), and the x64 system row 5dea8835 is the tester.34 system line de66c413 with the same change. The tester.34 x86 line 9d8168c9 is the tester.33 wow64 line 20d7c8c9 with the BD-254 preamble and gather-slot fixes (cbe8dc03, f9191318, 771c666b), the BD-201 BO lifetime host test (d58067a4 to e7fb7053) and the fixes it shares with the x64 system line de66c413 (tester.33 line ad130cc2 with the same BD-201 test, 85486b52 to 874d30b2): the async compute threadgroup workaround on GFX1013 (x86 c0c1f240, x64 1f3f6938), the gfx1013 lowering of signed packed 4x8 dot products ported from dmorazasanchez/bc250-fsr4 v3 (x86 0f49b0ee to 8c452da1, x64 7ffc66ef to 67d3864e), driconf regular expressions on Windows, the process name at any path length, machine-profile driconf files, the per-application graphics settings, no GDS access without a GDS partition (BD-119), debugging variables read only in the lab flavour and the zstd 1.5.7 wrap. Only the x86 row reads MemoryOverflow and the WSI route switch in the 64-bit registry view (the x64 row reads that view natively). Only the x64 row has the compute-node border colour fix (3a5e0436) and the BD-212 fix that keeps the progress fence of a queue that goes with unretired work (fa4fadf7); the x64 row gets the instruction-prefetch padding (e92476c8) that the x86 line has had since before tester.33 (b3e45baf). The x86 settings reader uses the GDI-only WSI: MaxFrameLatency applies only to other GPUs on the DXGI path, and VSync 0 only skips the DWM wait. The x86 build does not port the x64 DXGI present or compute work."
+     "path": "payload/wow64/vulkan/vulkan_radeon.dll"
     }
    ],
    "tests": [
@@ -4445,7 +4443,7 @@
      "path": "payload/vulkan/vulkan_radeon.dll"
     }
    ],
-   "role": "The system Vulkan ICD (radv-system): the tester.38 system line with BD-315 (cd3b0dda: the global u_queue exit_mutex and the vk_wddm2 pending lock and condition deleted at unload, the u_queue flag set under the lock, the util tests Windows build fix) and BD-200 Fix A (fix/t38-bd200-preamble-defer-system a55f1b50: a replaced preamble's objects stay held until the queue's work retires, 2880180d; the winsys counts the AssumeNotInUse destroys that the host took, a55f1b50). The BD-200 commits change the ICD code, so the kit-bd315-av3 result of d43c47d5 no longer covers these bytes: the ICD unload check runs again on the rc3 install.",
+   "role": "The system Vulkan ICD (radv-system) for 64-bit applications.",
    "tests": [
     {
      "name": "radv-queue",
@@ -4662,7 +4660,7 @@
      "path": "payload/desktop/bc250d3d_zink.dll"
     }
    ],
-   "role": "The hosted zink D3D11 UMD that puts DWM on the GPU: the tester.33 zink line 411f70e4 with the Windows driconf fixes (regular expressions dcdb8e34, sections with an invalid pattern c9d89897, a build check of the static table 842a4b78), the process name at any path length (fab253b9) and debugging settings read only in the lab flavour (66f7ef36), with BD-168: OpenResource imports an opened allocation without a resource of its own and names the failed step (9031a372), and zink stages the images that forbid a direct CPU map (63fd611f), with BD-315: the global u_queue exit_mutex is deleted when the library unloads (210100d8) and its flag is set under the lock (2aea6f7e), and with BD-211: a memstream leaves no temporary file on Windows (fe84531a), merged in 64c082d3."
+   "role": "The hosted zink D3D11 UMD that puts DWM on the GPU."
   },
   {
    "id": "cpu-x64-rel",
@@ -4709,7 +4707,7 @@
      "path": "payload/desktop/bc250d3d.dll"
     }
    ],
-   "role": "The CPU D3D11 UMD of the desktop route (LLVM 23.1.2, scratch/llvm2312-build): the tester.33 CPU UMD line 2057d4cf with the Windows driconf fixes (regular expressions 85ec5c43, sections with an invalid pattern 1c869c91, a build check of the static table 8f22ba25), the process name at any path length (3ed732ef) and driver options read from the environment only in the lab flavour (bd42fb19).",
+   "role": "The CPU D3D11 UMD of the desktop route (LLVM 23.1.2).",
    "inputs": {
     "llvm": {
      "workspace": "scratch/llvm2312-build"
@@ -4761,7 +4759,7 @@
      "path": "payload/wow64/desktop/bc250d3d.dll"
     }
    ],
-   "role": "The 32-bit CPU D3D11 UMD of the desktop route (LLVM 23.1.2 x86, scratch/wow64/llvm2312-x86-build), the same commit as the 64-bit row.",
+   "role": "The 32-bit CPU D3D11 UMD of the desktop route (LLVM 23.1.2), from the same commit as the 64-bit row.",
    "inputs": {
     "llvm": {
      "workspace": "scratch/wow64/llvm2312-x86-build"
@@ -4811,7 +4809,7 @@
      "path": "payload/opengl/amdgpu_wddm_gl.dll"
     }
    ],
-   "role": "OpenGL ICD for 64-bit applications (BD-076): the tester.33 OpenGL line e0d424ff with the Windows driconf fixes (regular expressions bd7a5452, sections with an invalid pattern 8b184803, a build check of the static table 8cd482a7), the process name at any path length (557e06af), driver options read from the environment only in the lab flavour (de70a080) and the zstd 1.5.7 wrap for the disk cache (08e8ebfd), with BD-315: the global u_queue exit_mutex is deleted when the library unloads (a924b23c) and its flag is set under the lock (4f72c0ad), and with BD-211: a memstream leaves no temporary file on Windows (eb20cf39), merged in 8ed290ef. x64 only: opengl_icd.architectures registers x64 alone."
+   "role": "The OpenGL ICD for 64-bit applications. There is no 32-bit row: opengl_icd.architectures registers x64 alone."
   },
   {
    "id": "zink-x64-lab",
@@ -4857,7 +4855,7 @@
      "path": "payload/desktop/bc250d3d_zink.dll"
     }
    ],
-   "role": "The hosted zink D3D11 UMD that puts DWM on the GPU: the tester.33 zink line 411f70e4 with the Windows driconf fixes (regular expressions dcdb8e34, sections with an invalid pattern c9d89897, a build check of the static table 842a4b78), the process name at any path length (fab253b9) and debugging settings read only in the lab flavour (66f7ef36), with BD-168: OpenResource imports an opened allocation without a resource of its own and names the failed step (9031a372), and zink stages the images that forbid a direct CPU map (63fd611f), with BD-315: the global u_queue exit_mutex is deleted when the library unloads (210100d8) and its flag is set under the lock (2aea6f7e), and with BD-211: a memstream leaves no temporary file on Windows (fe84531a), merged in 64c082d3."
+   "role": "The hosted zink D3D11 UMD that puts DWM on the GPU."
   },
   {
    "id": "cpu-x64-lab",
@@ -4905,7 +4903,7 @@
      "path": "payload/desktop/bc250d3d.dll"
     }
    ],
-   "role": "The CPU D3D11 UMD of the desktop route (LLVM 23.1.2, scratch/llvm2312-build): the tester.33 CPU UMD line 2057d4cf with the Windows driconf fixes (regular expressions 85ec5c43, sections with an invalid pattern 1c869c91, a build check of the static table 8f22ba25), the process name at any path length (3ed732ef) and driver options read from the environment only in the lab flavour (bd42fb19).",
+   "role": "The CPU D3D11 UMD of the desktop route (LLVM 23.1.2).",
    "inputs": {
     "llvm": {
      "workspace": "scratch/llvm2312-build"
@@ -4958,7 +4956,7 @@
      "path": "payload/wow64/desktop/bc250d3d.dll"
     }
    ],
-   "role": "The 32-bit CPU D3D11 UMD of the desktop route (LLVM 23.1.2 x86, scratch/wow64/llvm2312-x86-build), the same commit as the 64-bit row.",
+   "role": "The 32-bit CPU D3D11 UMD of the desktop route (LLVM 23.1.2), from the same commit as the 64-bit row.",
    "inputs": {
     "llvm": {
      "workspace": "scratch/wow64/llvm2312-x86-build"
@@ -5009,7 +5007,7 @@
      "path": "payload/opengl/amdgpu_wddm_gl.dll"
     }
    ],
-   "role": "OpenGL ICD for 64-bit applications (BD-076): the tester.33 OpenGL line e0d424ff with the Windows driconf fixes (regular expressions bd7a5452, sections with an invalid pattern 8b184803, a build check of the static table 8cd482a7), the process name at any path length (557e06af), driver options read from the environment only in the lab flavour (de70a080) and the zstd 1.5.7 wrap for the disk cache (08e8ebfd), with BD-315: the global u_queue exit_mutex is deleted when the library unloads (a924b23c) and its flag is set under the lock (4f72c0ad), and with BD-211: a memstream leaves no temporary file on Windows (eb20cf39), merged in 8ed290ef. x64 only: opengl_icd.architectures registers x64 alone."
+   "role": "The OpenGL ICD for 64-bit applications. There is no 32-bit row: opengl_icd.architectures registers x64 alone."
   },
   {
    "id": "router-x64-rel",
