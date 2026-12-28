@@ -25,6 +25,7 @@
 //   7. Rings: the cap (a thread beyond it records directly), an exited thread's ring taken over, teardown with
 //      entries pending, every worker joined and every snapshot heap released.
 //   8. Cost on the calling thread, off and on (printed, not a gate), and no allocation while recording.
+//      8b: no allocation in ResourceBarrier, Barrier and ExecuteCommandLists up to the inline size of their arrays.
 //   9. Diagnostics and priority: a worker at its owner's level, lifted one level above a drain that waits for it and
 //      back after; the long wait counted by kind with a line of its own, the held entry as the worker's stuck
 //      stretch, the summary at close 64 and at teardown, all through the policy's log hook.
@@ -4370,6 +4371,93 @@ int main() {
               "cost: no allocation while recording (off %llu, on %llu over %llu calls)", ull(allocations[0]),
               ull(allocations[1]), ull(kCalls));
         check(f.off(), "cost: policy off");
+    }
+
+    // 8b. The allocation budget of the calls that take an array. Up to the inline size of its arrays a call allocates
+    //     nothing, for every count, with the policy off and on. One element more must allocate: that shows that the
+    //     counter sees this call, so a zero is not the zero of a call that did not run.
+    for (bool deferred : {false, true}) {
+        constexpr UINT kLegacy = 64, kEnhanced = 32, kLists = 64;       // resource_barrier, barrier_of, submit
+        const char* mode = deferred ? "on" : "off";
+        Fixture f;
+        if (deferred) check(f.on(8, 64u << 20), "allocation budget: policy on");
+        Objects o(&f.context);
+        Sources s(o);
+        ListBox& l = f.list();
+        l.engine.quiet = true;
+        f.reset(l);
+        // The first call may create a ring or take an interface, so it does not count. The worker's work does.
+        const auto spent = [&](auto&& call, UINT count) {
+            constexpr int kRepeats = 4;
+            call(count);
+            drain_list(&l.record, Drain::Teardown);
+            const uint64_t before = g_allocations.load(), calls = l.engine.calls.load();
+            for (int k = 0; k < kRepeats; ++k) call(count);
+            drain_list(&l.record, Drain::Teardown);
+            const uint64_t after = g_allocations.load();
+            if (l.engine.calls.load() < calls + kRepeats) return UINT64_MAX;    // a refused call is not a cheap call
+            return after - before;
+        };
+        const auto budget = [&](const char* name, UINT limit, auto&& call) {
+            UINT count = 1;
+            uint64_t seen = 0;
+            for (; count <= limit && !seen; ++count) seen = spent(call, count);
+            check(!seen, "allocation budget: %s, 1 to %u, policy %s: no allocation (%llu at %u)", name, limit, mode,
+                  ull(seen), count - 1);
+            const uint64_t over = spent(call, limit + 1);
+            check(over && over != UINT64_MAX, "allocation budget: %s, %u, policy %s: the counter sees one more (%llu)",
+                  name, limit + 1, mode, ull(over));
+        };
+        const uint32_t errors = f.shell.list_errors.load();
+
+        static D3D12DDIARG_RESOURCE_BARRIER_0022 legacy[kLegacy + 1];
+        const auto legacy_call = [&](UINT n) { g_list.pfnResourceBarrier(l.h, n, legacy); };
+        for (UINT k = 0; k <= kLegacy; ++k) legacy[k] = s.d.barriers[k % 2];    // transition, UAV
+        budget("ResourceBarrier with transitions and UAV barriers", kLegacy, legacy_call);
+        for (UINT k = 0; k <= kLegacy; ++k) legacy[k] = s.d.barriers[k % 3];    // and aliasing, which takes list 7
+        budget("ResourceBarrier with aliasing barriers", kLegacy, legacy_call);
+
+        static D3D12DDIARG_BARRIER_0088 enhanced[kEnhanced + 1];
+        const auto enhanced_call = [&](UINT n) { g_list.pfnBarrier(l.h, n, enhanced); };
+        for (UINT k = 0; k <= kEnhanced; ++k) enhanced[k] = s.d.enhanced[0];
+        budget("Barrier with textures in one run", kEnhanced, enhanced_call);
+        for (UINT k = 0; k <= kEnhanced; ++k) enhanced[k] = s.d.enhanced[k % 2 ? 3 : 2];
+        budget("Barrier with a new run at each element", kEnhanced, enhanced_call);
+        check(f.shell.list_errors.load() == errors, "allocation budget: policy %s: no barrier was refused", mode);
+        f.close(l);
+
+        FakeQueue queue;
+        FakeFence fence;
+        EngineQueue q{};
+        q.context = &f.context; q.queue = &queue; q.fence = &fence;
+        q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        D3D12DDI_HCOMMANDLIST batch[kLists + 1];
+        for (D3D12DDI_HCOMMANDLIST& h : batch) {
+            ListBox& closed = f.list();
+            closed.engine.quiet = true;
+            f.reset(closed);
+            f.close(closed);
+            h = closed.h;
+        }
+        HRESULT hr = S_OK;
+        const auto submits = [&](UINT count) {
+            const uint64_t before = g_allocations.load();
+            const HRESULT one = execute_command_lists(&q, count, batch);
+            if (FAILED(one)) hr = one;
+            return g_allocations.load() - before;
+        };
+        submits(1);
+        uint64_t seen = 0;
+        UINT count = 1;
+        for (; count <= kLists && !seen; ++count) seen = submits(count);
+        const uint32_t submitted = queue.execute_calls;
+        check(!seen && hr == S_OK && submitted == kLists + 1,
+              "allocation budget: ExecuteCommandLists, 1 to %u lists, policy %s: no allocation (%llu at %u, %u submits)",
+              kLists, mode, ull(seen), count - 1, submitted);
+        const uint64_t over = submits(kLists + 1);
+        check(over && hr == S_OK, "allocation budget: ExecuteCommandLists, %u lists, policy %s: the counter sees one more",
+              kLists + 1, mode);
+        check(f.off(), "allocation budget: policy %s: workers joined", mode);
     }
 
     // BD-046. ClearRootArguments mid-list (the API's ClearState): each bound signature keeps its binding and gets
