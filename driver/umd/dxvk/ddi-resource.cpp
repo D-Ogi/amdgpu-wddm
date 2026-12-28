@@ -42,6 +42,7 @@ void scanout_primary_note(const ScanoutPrimaryDecision &decision,const ScanoutSo
         decision.caps.post_height,mode_width,mode_height,force_cpu,desktop,decision.desktop.pid,
         left==1 ? " budget-spent" : "");
     OutputDebugStringA(text);
+    amdgpu_wddm_log::print("%s",text);
 }
 // UMD logging of a resource whose memory the engine owns (BD-373, engine ABI 1.8): the engine keeps its memory and
 // writes its events (engine-memory-log.h), with the hResource as the cookie, as the shell's own table has it. Cookie

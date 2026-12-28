@@ -72,7 +72,7 @@
 #define BC250_FRONT_DIRECT_FLIP_H
 
 #include "front-resource.h"
-#include "front-flip-log.h"
+#include "../../contract/front-flip-log.h"
 #include <cstdio>
 #include "../../contract/bc250_direct_flip.h"
 
@@ -147,24 +147,6 @@ static_assert(BC250_DIRECT_FLIP_RULE_COUNT == kFlipRules,
 static_assert(static_cast<unsigned>(FlipRefusal::immediate_swizzle) + 1 == kFlipRules,
               "FlipRefusal changed: kFlipRules in front-flip-log.h must count every rule");
 static_assert(static_cast<unsigned>(FlipRefusal::none) == 0, "rules[0] of the flip log is the TRUE count");
-
-// The rules part of a summary line: "supported:12,gated:3", in the enum's order, rules with a zero count left
-// out, "none" when there was no call. Always terminated; a short buffer cuts the list, never the line.
-inline void FlipLogRules(const FlipLog *log, char *out, size_t size)
-{
-    if (!out || !size) return;
-    out[0] = 0;
-    size_t used = 0;
-    for (unsigned i = 0; i < kFlipRules; ++i) {
-        const long count = log->rules[i];
-        if (!count) continue;
-        const int n = _snprintf_s(out + used, size - used, _TRUNCATE, "%s%s:%ld", used ? "," : "",
-                                  FlipRefusalText(static_cast<FlipRefusal>(i)), count);
-        if (n < 0) return;
-        used += (size_t)n;
-    }
-    if (!used) _snprintf_s(out, size, _TRUNCATE, "none");
-}
 
 }  // namespace bc250front
 

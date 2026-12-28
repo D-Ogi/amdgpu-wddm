@@ -125,7 +125,7 @@ class FlipRuleNames(unittest.TestCase):
 
     def test_the_shipping_tree(self):
         failures = check(REPO / "driver" / "umd" / "router" / "front-direct-flip.h",
-                         REPO / "driver" / "umd" / "router" / "front-flip-log.h",
+                         REPO / "driver" / "contract" / "front-flip-log.h",
                          REPO / "docs" / "design" / "direct-flip-handshake.md")[0]
         self.assertEqual(failures, [])
 

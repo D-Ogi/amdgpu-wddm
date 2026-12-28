@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5851,
+  "ours": 5852,
   "mixed": 79,
   "foreign": 120
  },
@@ -2388,6 +2388,11 @@
    "licence": "MIT"
   },
   "driver/contract/bc250_umd_submit.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/contract/front-flip-log.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -10880,6 +10885,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/dxvk/ddi-flip-log.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/dxvk/ddi-flush.cpp": {
    "state": "tracked",
    "class": "ours",
@@ -11707,11 +11717,6 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/router/front-dxgi.cpp": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/umd/router/front-flip-log.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

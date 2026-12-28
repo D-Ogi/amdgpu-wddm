@@ -16,6 +16,8 @@
 #include "ddi-query.h"
 #include "ddi-format.h"
 #include "ddi-direct-flip.h"
+#include "ddi-flip-log.h"
+#include <cstdarg>
 #include "ddi-resource.h"
 #include "ddi-map.h"
 #include "engine-abi.h"
@@ -34,6 +36,24 @@ using namespace bc250::umd;
 // The line is flushed before the abort: a redirected stdout is fully buffered, and a lost message
 // turns a one-line failure into a debugger session.
 #define CHECK(x) do { if(!(x)) { std::printf("FAIL wddm2 line %d\n",__LINE__);std::fflush(stdout);std::abort(); } } while(0)
+#if defined(BC250_TEST_FLIP_LOG)
+namespace bc250::umd::flip_sink {
+static bool active;
+static ULONGLONG tick;
+static unsigned writes;
+static char line[1024];
+bool enabled() noexcept { return active; }
+ULONGLONG now() noexcept { return tick; }
+void print(const char *format,...) noexcept {
+    va_list args;
+    va_start(args,format);
+    const int n=std::vsnprintf(line,sizeof(line),format,args);
+    va_end(args);
+    CHECK(active && n>0 && size_t(n)<sizeof(line));
+    ++writes;
+}
+}
+#endif
 namespace {
 unsigned reported; HRESULT lastReported;
 void APIENTRY count_error(D3D10DDI_HRTCORELAYER,HRESULT hr) { ++reported; lastReported=hr; }
@@ -128,6 +148,59 @@ void ready_primary(RuntimeSurface &s,DXGI_FORMAT format,UINT width,UINT height,U
     s.primary=true; s.vidpn_source=source; s.scanout=true;
     s.desc.Format=format; s.desc.Width=width; s.desc.Height=height; s.pitch=pitch;
 }
+#if defined(BC250_TEST_FLIP_LOG)
+// Run the real table entry and destroy path with a private clock and output buffer.
+void direct_flip_log() {
+    namespace sink=bc250::umd::flip_sink;
+    const auto table=make_wddm2_0_device_table();
+    DdiDeviceHandle storage{new DeviceOwner};
+    D3D10DDI_HDEVICE device{}; device.pDrvPrivate=&storage;
+    RuntimeSurface a,b;
+    ready_primary(a,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0);
+    ready_primary(b,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0);
+    b.allocation.allocation=0x2000;
+    b.primary=false;
+    DdiResource ra{},rb{}; ra.runtime_surface=&a; rb.runtime_surface=&b;
+    D3D10DDI_HRESOURCE ha{},hb{}; ha.pDrvPrivate=&ra; hb.pDrvPrivate=&rb;
+    auto ask=[&](UINT flags) {
+        BOOL answer=TRUE;
+        table.pfnCheckDirectFlipSupport(device,ha,hb,flags,&answer);
+        CHECK(answer==FALSE);
+    };
+    sink::active=false;
+    sink::tick=0;
+    sink::writes=0;
+    ask(0);
+    CHECK(!sink::writes && !bc250front::FlipLogTotals(&storage.owner->flip_log()).calls);
+    sink::active=true;
+    ask(0);
+    CHECK(sink::writes==1 && std::strstr(sink::line,"d3d11 check_direct_flip call=1 ") &&
+          std::strstr(sink::line,"answer=0 rule=primary "));
+    ask(0);
+    CHECK(sink::writes==1);
+    // Keep the rule fixed. Only the flag changes the key.
+    for (unsigned i=1;i<=256;++i) ask(i%2 ? D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE : 0);
+    CHECK(sink::writes==256);
+    sink::tick=29999;
+    ask(0);
+    CHECK(sink::writes==256);
+    sink::tick=30000;
+    ask(0);
+    const char totals[]="calls=260 true=0 false=260 immediate=128 lines=256 unchanged=3 suppressed=1 rules=primary:260";
+    CHECK(sink::writes==257 && std::strstr(sink::line,"d3d11 check_direct_flip summary ") &&
+          std::strstr(sink::line," at=periodic ") && std::strstr(sink::line,totals));
+    // A caller can arrive late with a sample older than the last periodic summary.
+    sink::tick=29999;
+    ask(0);
+    CHECK(sink::writes==257);
+    table.pfnDestroyDevice(device);
+    const char finalTotals[]="calls=261 true=0 false=261 immediate=128 lines=256 unchanged=4 suppressed=1 rules=primary:261";
+    CHECK(!storage.owner && sink::writes==258 && std::strstr(sink::line," at=destroy ") &&
+          std::strstr(sink::line,finalTotals));
+    sink::active=false;
+    std::puts("Direct flip log: 256 changes, periodic and destroy totals passed");
+}
+#endif
 void direct_flip_rule() {
     RuntimeSurface front,back;
     ready_primary(front,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0);
@@ -135,34 +208,42 @@ void direct_flip_rule() {
     back.allocation.allocation=0x2000;
     // Two 8-bit primaries of one source, identical layout: the one case that may flip.
     CHECK(direct_flip_supported(&front,&back) && direct_flip_supported(&back,&front));
+    CHECK(direct_flip_reason(&front,&back)==BC250_DIRECT_FLIP_OK);
+    CHECK(direct_flip_reason(&front,&front)==BC250_DIRECT_FLIP_HANDLE);
+    back.primary=false;
+    CHECK(direct_flip_reason(&front,&back)==BC250_DIRECT_FLIP_PRIMARY);
+    back.primary=true;
     // The same buffer is not a flip, and a missing surface is not one either.
     CHECK(!direct_flip_supported(&front,&front) && !direct_flip_supported(&front,nullptr) &&
           !direct_flip_supported(nullptr,&back) && !direct_flip_supported(nullptr,nullptr));
     // Every single difference refuses: phase, storage, primary, source, geometry, pitch.
-    const auto refuses=[&](auto &&mutate) {
+    const auto has_rule=[&](bc250_direct_flip_refusal rule,auto &&mutate) {
         RuntimeSurface a,b; ready_primary(a,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0);
         ready_primary(b,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0); b.allocation.allocation=0x2000;
         mutate(a,b);
-        return !direct_flip_supported(&a,&b) && !direct_flip_supported(&b,&a);
+        const auto reverse=rule==BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE ? BC250_DIRECT_FLIP_CLIENT_SCANNABLE : rule;
+        const bool ok=rule==BC250_DIRECT_FLIP_OK;
+        return direct_flip_reason(&a,&b)==rule && direct_flip_reason(&b,&a)==reverse &&
+               direct_flip_supported(&a,&b)==ok && direct_flip_supported(&b,&a)==ok;
     };
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.phase=SurfacePhase::paging; }));
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.phase=SurfacePhase::quarantined; }));
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.allocation.allocation=0; }));
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.primary=false; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_RECORD,[](RuntimeSurface &,RuntimeSurface &b) { b.phase=SurfacePhase::paging; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_RECORD,[](RuntimeSurface &,RuntimeSurface &b) { b.phase=SurfacePhase::quarantined; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_RECORD,[](RuntimeSurface &,RuntimeSurface &b) { b.allocation.allocation=0; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_PRIMARY,[](RuntimeSurface &,RuntimeSurface &b) { b.primary=false; }));
     // The scan-out bit of the resource record. This is the clause that keeps the shell's answer FALSE
     // while its primaries are still aperture-resident: an aperture address is one the display core
     // cannot read and SetVidPnSourceAddress refuses, and by then the runtime has skipped the copy.
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.scanout=false; }));
-    CHECK(refuses([](RuntimeSurface &a,RuntimeSurface &b) { a.scanout=false; b.scanout=false; }));
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.vidpn_source=1; }));
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.desc.Width=1280; }));
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.desc.Height=1080; }));
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.pitch=5120; }));
-    CHECK(refuses([](RuntimeSurface &a,RuntimeSurface &b) { a.pitch=0; b.pitch=0; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE,[](RuntimeSurface &,RuntimeSurface &b) { b.scanout=false; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_CLIENT_SCANNABLE,[](RuntimeSurface &a,RuntimeSurface &b) { a.scanout=false; b.scanout=false; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_VIDPN_SOURCE,[](RuntimeSurface &,RuntimeSurface &b) { b.vidpn_source=1; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_GEOMETRY,[](RuntimeSurface &,RuntimeSurface &b) { b.desc.Width=1280; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_GEOMETRY,[](RuntimeSurface &,RuntimeSurface &b) { b.desc.Height=1080; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_PITCH,[](RuntimeSurface &,RuntimeSurface &b) { b.pitch=5120; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_PITCH_UNKNOWN,[](RuntimeSurface &a,RuntimeSurface &b) { a.pitch=0; b.pitch=0; }));
     // A format difference refuses even between two scan-out rows: BGRA8 and X8 are not one mode.
-    CHECK(refuses([](RuntimeSurface &,RuntimeSurface &b) { b.desc.Format=DXGI_FORMAT_B8G8R8X8_UNORM; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_FORMAT,[](RuntimeSurface &,RuntimeSurface &b) { b.desc.Format=DXGI_FORMAT_B8G8R8X8_UNORM; }));
     // The sRGB view of the same storage row is the same scan-out row.
-    CHECK(!refuses([](RuntimeSurface &,RuntimeSurface &b) { b.desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_OK,[](RuntimeSurface &,RuntimeSurface &b) { b.desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB; }));
     // The composed-only rows are never candidates, so an FP16 swap chain keeps its copy (HDR-ready
     // Present architecture), and so does a format outside the table. RGBA8 and
     // RGB10A2 are SCANOUT_PRIMARY rows from 0.7.216.20, but without the trailer's PLANE_FORMATS flag,
@@ -1021,6 +1102,8 @@ void compositor_direct_flip_and_mpo() {
         CHECK(bc250_direct_flip_reason(&caps,&cr,&dr,0)==BC250_DIRECT_FLIP_OK);
         CHECK(bc250_direct_flip_reason(&caps,&cr,&dr,BC250_DIRECT_FLIP_CHECK_IMMEDIATE)==BC250_DIRECT_FLIP_OK);
         CHECK(direct_flip_supported(caps,&client,&comp,0));
+        CHECK(direct_flip_reason(caps,&client,&comp,0)==BC250_DIRECT_FLIP_OK);
+        CHECK(direct_flip_reason(caps,&comp,&client,0)==BC250_DIRECT_FLIP_SIDES);
         CHECK(direct_flip_supported(caps,&client,&comp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE));
         // Reversed sides: created as client + opened as compositor -> SIDES refusal.
         CHECK(bc250_direct_flip_reason(&caps,&dr,&cr,0)==BC250_DIRECT_FLIP_SIDES);
@@ -2046,6 +2129,9 @@ void format_plane_count_checks() {
 void test_wddm2_0_ddi() {
     negotiation();
     direct_flip_rule();
+#if defined(BC250_TEST_FLIP_LOG)
+    direct_flip_log();
+#endif
     scanout_primary();
     opened_record_split();
     compositor_direct_flip_and_mpo();

@@ -25,6 +25,8 @@
 #define BC250_FRONT_FLIP_LOG_H
 
 #include <windows.h>
+#include <cstdio>
+#include "bc250_direct_flip.h"
 
 namespace bc250front {
 
@@ -66,16 +68,19 @@ inline FlipLine FlipLogAnswer(FlipLog *log, unsigned rule, bool immediate, unsig
     return InterlockedIncrement(&log->changes) > kFlipChangeLines ? FlipLine::suppressed : FlipLine::change;
 }
 
-// Whether a periodic summary is due at `now` (milliseconds of a monotonic clock that is never 0). The first
+// Whether a periodic summary is due at `now` (milliseconds of a monotonic clock). The first
 // call only starts the period. One caller wins a period when several threads ask at once.
 inline bool FlipLogSummaryDue(FlipLog *log, ULONGLONG now, ULONGLONG interval)
 {
+    // Reserve zero for an unstarted period, even at the first tick after boot.
+    ++now;
     const LONG64 last = log->summary_tick;
     if (!last) {
         InterlockedCompareExchange64(&log->summary_tick, (LONG64)now, 0);
         return false;
     }
-    if (now - (ULONGLONG)last < interval) return false;
+    // A caller can reach this point after a thread with a newer sample.
+    if (now <= (ULONGLONG)last || now - (ULONGLONG)last < interval) return false;
     if (InterlockedCompareExchange64(&log->summary_tick, (LONG64)now, last) != last) return false;
     InterlockedIncrement(&log->summaries);
     return true;
@@ -95,6 +100,24 @@ inline FlipTotals FlipLogTotals(const FlipLog *log)
     t.lines = changes < kFlipChangeLines ? changes : kFlipChangeLines;
     t.suppressed = changes - t.lines;
     return t;
+}
+
+// The rules part of a summary line: "supported:12,gated:3", in the enum's order, rules with a zero count left
+// out, "none" when there was no call. Always terminated; a short buffer cuts the list, never the line.
+inline void FlipLogRules(const FlipLog *log, char *out, size_t size)
+{
+    if (!out || !size) return;
+    out[0] = 0;
+    size_t used = 0;
+    for (unsigned i = 0; i < kFlipRules; ++i) {
+        const long count = log->rules[i];
+        if (!count) continue;
+        const int n = _snprintf_s(out + used, size - used, _TRUNCATE, "%s%s:%ld", used ? "," : "",
+                                  bc250_direct_flip_refusal_text(i), count);
+        if (n < 0) return;
+        used += (size_t)n;
+    }
+    if (!used) _snprintf_s(out, size, _TRUNCATE, "none");
 }
 
 }  // namespace bc250front

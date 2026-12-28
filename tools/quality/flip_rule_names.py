@@ -173,7 +173,7 @@ def check(router, log_header, document):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--router", required=True, help="driver/umd/router/front-direct-flip.h")
-    parser.add_argument("--log", required=True, help="driver/umd/router/front-flip-log.h")
+    parser.add_argument("--log", required=True, help="driver/contract/front-flip-log.h")
     parser.add_argument("--document", required=True, help="docs/design/direct-flip-handshake.md")
     args = parser.parse_args(argv)
     try:

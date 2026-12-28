@@ -25,16 +25,23 @@ inline bc250_direct_flip_resource direct_flip_resource_of(const RuntimeSurface &
 }
 
 // M15.14: app-side CheckDirectFlipSupport for two created primaries on the same device.
-inline bool direct_flip_supported(const RuntimeSurface *front,const RuntimeSurface *back) {
-    if (!front || !back || front==back) return false;
-    if (front->phase!=SurfacePhase::ready || back->phase!=SurfacePhase::ready) return false;
-    if (!front->allocation.allocation || !back->allocation.allocation) return false;
-    if (!front->primary || !back->primary || front->vidpn_source!=back->vidpn_source) return false;
-    if (!front->scanout || !back->scanout) return false;
+inline bc250_direct_flip_refusal direct_flip_reason(const RuntimeSurface *front,const RuntimeSurface *back) {
+    if (!front || !back || front==back) return BC250_DIRECT_FLIP_HANDLE;
+    if (front->phase!=SurfacePhase::ready || back->phase!=SurfacePhase::ready ||
+        !front->allocation.allocation || !back->allocation.allocation) return BC250_DIRECT_FLIP_RECORD;
+    if (!front->primary || !back->primary) return BC250_DIRECT_FLIP_PRIMARY;
+    if (front->vidpn_source!=back->vidpn_source) return BC250_DIRECT_FLIP_VIDPN_SOURCE;
+    if (!front->scanout) return BC250_DIRECT_FLIP_CLIENT_SCANNABLE;
+    if (!back->scanout) return BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE;
     const auto *row=runtime_scanout_format(front->desc.Format);
-    if (!row || row!=runtime_scanout_format(back->desc.Format)) return false;
-    return front->desc.Width==back->desc.Width && front->desc.Height==back->desc.Height &&
-        front->pitch==back->pitch && front->pitch!=0;
+    if (!row || row!=runtime_scanout_format(back->desc.Format)) return BC250_DIRECT_FLIP_FORMAT;
+    if (front->desc.Width!=back->desc.Width || front->desc.Height!=back->desc.Height)
+        return BC250_DIRECT_FLIP_GEOMETRY;
+    if (!front->pitch || !back->pitch) return BC250_DIRECT_FLIP_PITCH_UNKNOWN;
+    return front->pitch==back->pitch ? BC250_DIRECT_FLIP_OK : BC250_DIRECT_FLIP_PITCH;
+}
+inline bool direct_flip_supported(const RuntimeSurface *front,const RuntimeSurface *back) {
+    return direct_flip_reason(front,back)==BC250_DIRECT_FLIP_OK;
 }
 
 // Compositor + app CheckDirectFlipSupport rule:
@@ -42,14 +49,18 @@ inline bool direct_flip_supported(const RuntimeSurface *front,const RuntimeSurfa
 //   created primary hResource2), evaluate the shared asymmetric contract rule in bc250_direct_flip.h
 //   against the live bc250_scanout_caps trailer (including K4 IMMEDIATE cross-swizzle refusal).
 // - When both surfaces are created primaries on this device, retain the existing app behavior above.
-inline bool direct_flip_supported(const bc250_scanout_caps &caps,const RuntimeSurface *resource1,
+inline bc250_direct_flip_refusal direct_flip_reason(const bc250_scanout_caps &caps,const RuntimeSurface *resource1,
                                   const RuntimeSurface *resource2,UINT checkFlags) {
-    if (!resource1 || !resource2 || resource1==resource2) return false;
+    if (!resource1 || !resource2 || resource1==resource2) return BC250_DIRECT_FLIP_HANDLE;
     if (resource1->opened || resource2->opened) {
         const bc250_direct_flip_resource client=direct_flip_resource_of(*resource1);
         const bc250_direct_flip_resource compositor=direct_flip_resource_of(*resource2);
-        return bc250_direct_flip_supported(&caps,&client,&compositor,checkFlags)!=0;
+        return bc250_direct_flip_reason(&caps,&client,&compositor,checkFlags);
     }
-    return direct_flip_supported(resource1,resource2);
+    return direct_flip_reason(resource1,resource2);
+}
+inline bool direct_flip_supported(const bc250_scanout_caps &caps,const RuntimeSurface *resource1,
+                                  const RuntimeSurface *resource2,UINT checkFlags) {
+    return direct_flip_reason(caps,resource1,resource2,checkFlags)==BC250_DIRECT_FLIP_OK;
 }
 }

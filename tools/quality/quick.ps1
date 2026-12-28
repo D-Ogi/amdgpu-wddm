@@ -945,7 +945,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
  # its file, every function that writes a record magic is a listed producer site, every producer and consumer pair
  # has its rows, its test or its reason. The self-test plants each defect and must see it fail.
  Check 'record-pairs' { & python -B "$repo\tools\quality\record_pairs.py" --self-test; if($LASTEXITCODE){throw 'record_pairs self-test failed'}; & python -B "$repo\tools\quality\record_pairs.py" --root $repo }
- Check 'flip-rule-names' { & python "$repo\tools\quality\flip_rule_names.py" --router "$repo\driver\umd\router\front-direct-flip.h" --log "$repo\driver\umd\router\front-flip-log.h" --document "$repo\docs\design\direct-flip-handshake.md" }
+ Check 'flip-rule-names' { & python "$repo\tools\quality\flip_rule_names.py" --router "$repo\driver\umd\router\front-direct-flip.h" --log "$repo\driver\contract\front-flip-log.h" --document "$repo\docs\design\direct-flip-handshake.md" }
  Check 'gfx-copy' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_gfx_copy.ps1" -Root $Workspace -Out "$Out\gfx-copy" -Kits "$Kits" }
  Check 'gfx-blt' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_gfx_blt.ps1" -Root $Workspace -Out "$Out\gfx-blt" -Kits "$Kits" }
  Check 'gpu-present' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_gpu_present.ps1" -Root $Workspace -Out "$Out\gpu-present" -Kits "$Kits" }

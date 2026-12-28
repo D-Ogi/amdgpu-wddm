@@ -308,12 +308,18 @@ changes these items:
   game can create its chain before the mode commit. Thus, when only the geometry fails, the shell also
   accepts a geometry that the kernel driver's mode list offers (`modes=offered`). The front still
   answers by the committed mode in the trailer, so the compositor composes that chain until the commit.
-- **The front logs by change and by count** (`driver/umd/router/front-flip-log.h`). An answer writes a
-  line only when its key differs from the last line of the device. The key is every field of the line
-  except the call number and the two handles. The change lines have a budget of 256, and the changes
-  past it are counted. A counter per rule, per answer and per `IMMEDIATE` flag counts every call. Every
-  30 s while the compositor asks, and once more at the destroy of the device, a
-  `check_direct_flip summary` line gives all the counters.
+- **The front and the D3D11 shell count each query while logging is on**
+  (`driver/contract/front-flip-log.h`). Each device writes a line when the answer key changes.
+  The key excludes the call number and handles. The device writes up to 256 change lines and
+  counts further changes. The counters include each rule, each answer and the `IMMEDIATE` flag.
+  While queries continue, the device writes a summary every 30 s. It writes a final summary
+  at device destruction if logging is on.
+- **Identify the process and device before you read the totals.** The front uses
+  `bc250d3d_front check_direct_flip summary` and the shell uses
+  `d3d11 check_direct_flip summary`. The game and compositor can have separate devices
+  and logs. Read the last cumulative summary for each device lifetime. Do not add successive
+  summaries. `calls=0` means this device saw no counted query while logging was on.
+  A missing summary does not establish a zero count.
 - **The D3D11 shell can ask for scan-out.** `driver/umd/dxvk/scanout-primary.h` sets the SCANOUT bit
   under the same shared rule. It is on by default from tester.34 (BD-256). `ScanoutPrimary` (REG_DWORD 0)
   under `HKLM\SOFTWARE\amdgpu-wddm\D3D11`, or `AMDGPU_WDDM_D3D11_SCANOUT=0` in the process environment of a

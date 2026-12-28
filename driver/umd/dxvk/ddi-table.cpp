@@ -26,6 +26,7 @@
 #include "ddi-srv.h"
 #include "ddi-flush.h"
 #include "ddi-direct-flip.h"
+#include "ddi-flip-log.h"
 #include <type_traits>
 namespace bc250::umd {
 namespace {
@@ -73,15 +74,20 @@ void APIENTRY direct_flip(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE resource1,D3D10D
     *supported=FALSE;
     auto *a=static_cast<DdiResource *>(resource1.pDrvPrivate);
     auto *b=static_cast<DdiResource *>(resource2.pDrvPrivate);
-    if(!a || !b || !a->runtime_surface || !b->runtime_surface)return;
+    auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
+    auto *owner=storage ? storage->owner : nullptr;
+    auto *client=a ? a->runtime_surface : nullptr;
+    auto *compositor=b ? b->runtime_surface : nullptr;
     bc250_scanout_caps caps{};
-    if(a->runtime_surface->opened || b->runtime_surface->opened) {
-        auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
-        if(!storage || !storage->owner)return;
-        const ScanoutSource &source=storage->owner->scanout();
+    if(client && compositor && (client->opened || compositor->opened)) {
+        if(!owner)return;
+        const ScanoutSource &source=owner->scanout();
         caps=query_scanout_caps(source.adapter,source.query);
     }
-    *supported=direct_flip_supported(caps,a->runtime_surface,b->runtime_surface,checkFlags)?TRUE:FALSE;
+    const auto rule=direct_flip_reason(caps,client,compositor,checkFlags);
+    *supported=rule==BC250_DIRECT_FLIP_OK ? TRUE : FALSE;
+    if(owner && flip_sink::enabled())
+        flip_note(owner->flip_log(),h.pDrvPrivate,rule,checkFlags,caps,client,compositor);
 }
 // Threading caps do not advertise command lists or deferred contexts. Their entries are typed
 // Unexpected entries (ddi-unexpected.h), so an unexpected runtime call is diagnosed, not NULL.

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-lifecycle.h"
+#include "ddi-flip-log.h"
 #include <atomic>
 #include <mutex>
 namespace bc250::umd {
@@ -87,6 +88,8 @@ HRESULT retire_device_handle(DdiDeviceHandle &handle) noexcept {
 namespace {
 void APIENTRY destroy(D3D10DDI_HDEVICE h) {
     auto *handle=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
+    if (handle && handle->owner && flip_sink::enabled())
+        flip_summary(handle->owner->flip_log(),h.pDrvPrivate,"destroy");
     if (handle) (void)retire_device_handle(*handle);
     // Runtime may free handle storage on return. Failed retirement deliberately
     // retains the heap owner rather than invalidating live callback userdata.

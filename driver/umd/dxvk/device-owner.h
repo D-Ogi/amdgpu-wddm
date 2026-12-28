@@ -10,6 +10,7 @@
 #include "vblank-pacer.h"
 #include "../app-settings/app-settings.h"
 #include "scanout-primary.h"
+#include "../../contract/front-flip-log.h"
 #include "engine-memory-allocation.h"
 #include "engine-memory-log.h"
 #include <memory>
@@ -110,6 +111,7 @@ public:
     bool full_present_callback() const { return full_present_callback_; }
     // M15.14: the adapter's scan-out source, copied at CreateDevice (scanout-primary.h).
     const ScanoutSource &scanout() const { return scanout_; }
+    bc250front::FlipLog &flip_log() { return flip_log_; }
     void set_scanout(const ScanoutSource &source) { scanout_=source; }
     // BD-258: the GetTickCount64 time of the CreateDevice that published this owner, 0 before it. DestroyDevice
     // uses it for the bound of the short lost devices (ddi-lifecycle.h).
@@ -140,6 +142,7 @@ private:
     amdgpu_wddm::app_settings::FrameLimiter frame_limiter_;
     VBlankPacer vblank_pacer_;
     ScanoutSource scanout_{};
+    bc250front::FlipLog flip_log_{};
     ULONGLONG created_ms_=0;
     RuntimeDevice runtime_;
     HostBridge bridge_{};

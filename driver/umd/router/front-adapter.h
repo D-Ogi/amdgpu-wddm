@@ -46,7 +46,7 @@
 #include <d3d10umddi.h>
 #pragma warning(pop)
 #include "../../contract/bc250_scanout_caps.h"
-#include "front-flip-log.h"
+#include "../../contract/front-flip-log.h"
 
 namespace bc250front {
 
