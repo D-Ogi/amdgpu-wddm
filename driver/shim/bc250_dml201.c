@@ -339,7 +339,7 @@ static int prepareDscCheck(BC250_DSC_CHECK *c, const BC250_DML201_INPUT *i,
     if (d->Slices!=slices || i->HActive%slices) return 0;
     c->Timing=i;
     c->Request=d;
-    c->Delay=dscceComputeDelay(d->InputBpc,d->TargetBppX16/16u,
+    c->Delay=dscceComputeDelay(d->InputBpc,d->TargetBppX16/16.0,
         i->HActive/slices,slices,dm_444)+dscComputeDelay(dm_444);
     /* Match the calculation order in dml20_recalculate. Avoid rounding
      * an integral kHz result up a second time on the public boundary. */
@@ -358,7 +358,7 @@ static void setDscPipe(BC250_DML201_WORKSPACE *w, const BC250_DSC_CHECK *c)
     p->dout.dp_rate=c->Rate;
     p->dout.dsc_enable=1;
     p->dout.dsc_input_bpc=d->InputBpc;
-    p->dout.output_bpp=d->TargetBppX16/16u;
+    p->dout.output_bpp=d->TargetBppX16/16.0;
     p->dout.dsc_slices=(int)d->Slices;
 }
 
@@ -438,15 +438,22 @@ static int dscRowMatches(const BC250_DML201_WORKSPACE *w, const BC250_DSC_CHECK 
         dscClockLimits(v,clock,c,level) && dscRateMatches(v,level,c->Request);
 }
 
+/* dml_get_voltage_level compares the bytes of its inputs, padding included, and
+ * calculates again after any difference. This is the same question. */
+static int sameBytes(const void *a, const void *b, size_t bytes)
+{
+    return !memcmp(a,b,bytes);
+}
+
 /* A getter refreshes the cache whenever any of these inputs changes.
  * Check them before the last read of the sync values (one pipe only). */
 static int dscCacheMatches(const BC250_DML201_WORKSPACE *w)
 {
     const struct vba_vars_st *v=&w->Lib.vba;
     return v->cache_num_pipes==1 && v->pipe_plane[0]==0 &&
-        !memcmp(&w->Lib.ip,&v->ip,sizeof(v->ip)) &&
-        !memcmp(&w->Lib.soc,&v->soc,sizeof(v->soc)) &&
-        !memcmp(w->Pipe,v->cache_pipes,sizeof(*w->Pipe));
+        sameBytes(&w->Lib.ip,&v->ip,sizeof(v->ip)) &&
+        sameBytes(&w->Lib.soc,&v->soc,sizeof(v->soc)) &&
+        sameBytes(w->Pipe,v->cache_pipes,sizeof(*w->Pipe));
 }
 
 /* Check after each cache refresh. DLG can run another calculation when
