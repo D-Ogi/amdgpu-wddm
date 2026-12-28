@@ -1,5 +1,18 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS DisplayInheritedRefreshResult(NTSTATUS Status, BC250_PATH_RESULT* Result)
+{
+    // The scaler succeeded, but a failed refresh can leave a partial timing on the wire.
+    if (!NT_SUCCESS(Status) && Result) {
+        Result->Outcome = BC250_PATH_INCOMPLETE;
+        Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
+        Result->PrimaryPipes = 0;
+    }
+    return Status;
+}
+#endif
+
 // Included by display.c after the mode-set helpers. The inherited route offers
 // one immutable tuple. Enumerating it never programs the display engine.
 static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
@@ -107,7 +120,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (PhoenixDcn314IsActive(Device) && PhoenixDcn314RefreshModeCount(Device) > 1u) {
             reason = "commit-refresh";
-            status = PhoenixDcn314CommitRefreshMode(Device, &target);
+            status = DisplayInheritedRefreshResult(PhoenixDcn314CommitRefreshMode(Device, &target), Result);
             if (!NT_SUCCESS(status)) goto done;
         }
 #endif

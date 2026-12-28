@@ -181,7 +181,22 @@ static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* Device,
 }
 #include "inherited_negotiation_fixture.h"
 #include "inherited_negotiation_actual.inc"
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+// Enable the refresh step of the inherited commit only. Inject its result below the path owner.
+#define AMDGPU_WDDM_PHOENIX_KMD 1
+static unsigned refreshCalls;
+static NTSTATUS refreshStatus;
+static BOOLEAN PhoenixDcn314IsActive(const BC250_DEVICE* d)
+{return d->DisplayBackend==BC250_DISPLAY_BACKEND_DCN_3_1_4;}
+static ULONG PhoenixDcn314RefreshModeCount(const BC250_DEVICE* d)
+{return PhoenixDcn314IsActive(d)?2u:0u;}
+static NTSTATUS PhoenixDcn314CommitRefreshMode(BC250_DEVICE* d,const D3DKMDT_VIDEO_SIGNAL_INFO* signal)
+{(void)d;(void)signal;refreshCalls++;return refreshStatus;}
+#endif
 #include "display_inherited_vidpn.h"
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+#undef AMDGPU_WDDM_PHOENIX_KMD
+#endif
 #include "inherited_ddi_actual.inc"
 #include "inherited_vidpn_commit_actual.inc"
 static NTSTATUS TestFillSignalInfo(BC250_DEVICE* d,D3DKMDT_VIDEO_SIGNAL_INFO* s)
@@ -277,6 +292,32 @@ static unsigned long PipeSupport(const BC250_INHERITED_PIPE* p,unsigned long w,u
 #include "inherited_negotiation_cases.h"
 #include "inherited_bd169_cases.h"
 #include "display_commit_cases.h"
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+static void InheritedRefreshResultCases(void)
+{
+    BC250_DEVICE d;
+    BC250_PATH_INPUT input={0};
+    BC250_PATH_RESULT r;
+    DXGKARG_ENUMVIDPNCOFUNCMODALITY cofunc={&d,D3DKMDT_EPT_NOPIVOT,{0,BC250_CHILD_UID}};
+    NegotiationReset(&d,1024,768,4096);
+    CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==STATUS_SUCCESS && sourceCount && targetCount);
+    commitSource=offeredSources[0];commitTarget=offeredTarget.VideoSignalInfo;
+    sourceIsPinned=targetIsPinned=TRUE;
+    commitPath.ContentTransformation.Scaling=D3DKMDT_VPPS_CUSTOM;
+    commitPath.ContentTransformation.Rotation=D3DKMDT_VPPR_IDENTITY;
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    input.TargetId=BC250_CHILD_UID;input.Flags=BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED;
+    refreshCalls=0;refreshStatus=STATUS_DEVICE_BUSY;
+    CHECK(DisplayPathCommit(&d,&d,&input,1,&r)==STATUS_DEVICE_BUSY && r.Status==STATUS_DEVICE_BUSY);
+    CHECK(refreshCalls==1 && !d.ModeActive && r.Owner==BC250_PATH_OWNER_STATIC);
+    CHECK(r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_UNKNOWN && !r.PrimaryPipes);
+    refreshStatus=STATUS_SUCCESS;
+    CHECK(DisplayPathCommit(&d,&d,&input,1,&r)==STATUS_SUCCESS && r.Status==STATUS_SUCCESS);
+    CHECK(refreshCalls==2 && d.ModeActive && r.Outcome==BC250_PATH_INHERITED);
+    CHECK(r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
+    CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs);
+}
+#endif
 int main(int argc,char** argv)
 {
     BC250_DEVICE d={0};D3DKMDT_VIDEO_SIGNAL_INFO s;unsigned before;
@@ -306,6 +347,9 @@ int main(int argc,char** argv)
     Bd169Cases();refusedLogs=0;
     DisplayCommitCases();
     DisplayPathEntryCases();
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    InheritedRefreshResultCases();
+#endif
     Mode(&d,1920,1200,2080,1235,154000000);
     CHECK(TestFillSignalInfo(&d,&s)==STATUS_SUCCESS && reads==2*TimingCount && refusedLogs==0);
     CHECK(s.TotalSize.cx==2080 && s.TotalSize.cy==1235 && s.ActiveSize.cx==1920 && s.ActiveSize.cy==1200);
