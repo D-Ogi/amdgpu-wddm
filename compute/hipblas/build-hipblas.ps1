@@ -43,6 +43,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $repo 'tools\build\umd-compiler.ps1')
 $hipblas = Join-Path $repo 'compute\hipblas'
 $hipInclude = Join-Path $repo 'compute\hip\include'
 if (-not $Out) { $Out = Join-Path $Root 'scratch\build\m16-hipblas' }
@@ -116,7 +117,7 @@ function Invoke-Clang([string[]]$Arguments, [string]$What) {
 # bitcode. The same two flags build the vadd sample of layer 2.
 $common = @('--target=x86_64-pc-windows-msvc', '-O2', '-std=c++17', '-Wall', '-Wextra',
     '-Werror', "-I$hipInclude", "-I$(Join-Path $hipblas 'src')")
-$hipFlags = @('-x', 'hip', "--offload-arch=$OffloadArch", '-nogpuinc', '-nogpulib',
+$hipFlags = @(Get-Bc250HipHostFlags) + @('-x', 'hip', "--offload-arch=$OffloadArch", '-nogpuinc', '-nogpulib',
     '-fno-gpu-rdc')
 
 # ---------------------------------------------------------------------------------------------

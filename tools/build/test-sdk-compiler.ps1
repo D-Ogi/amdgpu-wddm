@@ -33,6 +33,24 @@ Invoke-Bc250SdkCompiler -Exe 'clang-cl.exe' -Arguments @('/c','file.cpp') -Arch 
 if('--target=i686-pc-windows-msvc' -notin $script:captured -or '/link' -in $script:captured) {
     throw 'Compile-only x86 invocation changed'
 }
+# The HIP modules have another compiler driver and leave no compilation database. Every recipe that compiles a HIP
+# source must therefore take the baseline from the helper: the host pass gets the two options, the device pass none.
+if ((@(Get-Bc250HipHostFlags) -join ' ') -cne '-Xarch_host -march=x86-64-v3 -Xarch_host -mtune=znver2') {
+    throw 'Wrong CPU options for the host pass of a HIP module'
+}
+$compute = Join-Path $PSScriptRoot '../../compute'
+$recipes = @(Get-ChildItem $compute -Recurse -File -Filter *.ps1 | ForEach-Object {
+    $code = @(Get-Content -LiteralPath $_.FullName | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+    $lists = [regex]::Matches($code, "'-x',\s*'hip'").Count
+    if ($lists) {
+        $safe = [regex]::Matches($code, "@\(Get-Bc250HipHostFlags\) \+ @\('-x',\s*'hip'").Count
+        if ($safe -ne $lists) { throw "$($_.Name): a HIP compile without the CPU baseline ($safe of $lists)" }
+        $_.Name
+    }
+})
+if ('build-rebuilt-controls.ps1' -notin $recipes -or 'build-hipblas.ps1' -notin $recipes) {
+    throw 'The recipes of the shipped HIP modules were not found'
+}
 # BD-266: the MSVC half of the SDK boundary control must write its object into -Out, not into the current
 # directory, which the parallel rows of a release set share. The cl.exe stand-in records its arguments and stops
 # the control before any program runs.
@@ -48,5 +66,6 @@ if ($expectedFo -notin $script:clArgs) {
     throw "BD-266: the MSVC boundary build has no $expectedFo; its object goes into the current directory"
 }
 if (@($script:clArgs | Where-Object { $_ -like '/Fo*' }).Count -ne 1) { throw 'BD-266: more than one /Fo' }
+"PASS: the CPU baseline reaches the host pass of all $($recipes.Count) HIP recipes"
 'PASS: standalone SDK compiler boundaries, SDK includes, architectures and exit propagation'
 'PASS: the SDK boundary control writes its MSVC object into -Out (BD-266)'

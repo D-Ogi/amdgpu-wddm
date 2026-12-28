@@ -10,6 +10,7 @@ param(
     [string]$ClangBin = ''
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../tools/build/umd-compiler.ps1')
 if (-not $ClangBin) { $ClangBin = Join-Path $Root 'toolchain/llvm-amdgpu-22.1.8/mingw64/bin' }
 $clang = Join-Path $ClangBin 'clang.exe'
 $readobj = Join-Path $ClangBin 'llvm-readobj.exe'
@@ -42,7 +43,7 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw 'Toolset environment failed' }
     $env:PATH = "$ClangBin;$env:PATH"
-    $flags = @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
+    $flags = @(Get-Bc250HipHostFlags) + @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
         '-nogpuinc', '-nogpulib', '-O2', '-std=c++17', '-Wall', '-Wextra', '-Werror', "-I$includeRoot")
     $exe = Join-Path $Out "$Name.exe"
     & $clang @flags $source "-L$importDir" -o $exe

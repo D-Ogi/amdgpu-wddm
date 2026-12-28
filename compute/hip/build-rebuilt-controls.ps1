@@ -21,6 +21,7 @@ param(
 # Without this line a caller that passes one knob alone ships a release-flavour binary stamped lab, or the reverse.
 if ($Lab) { $Flavour = 'lab' } elseif ($Flavour -eq 'lab') { $Lab = $true }
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../../tools/build/umd-compiler.ps1')
 if (-not $ClangBin) { $ClangBin = Join-Path $Root 'toolchain/llvm-amdgpu-22.1.8/mingw64/bin' }
 $clang = Join-Path $ClangBin 'clang.exe'
 $readobj = Join-Path $ClangBin 'llvm-readobj.exe'
@@ -37,6 +38,7 @@ $inputs = @($PSCommandPath, (Join-Path $PSScriptRoot 'samples/vadd.hip'),
     (Join-Path $PSScriptRoot 'samples/vadd_expect.h'), (Join-Path $PSScriptRoot 'samples/hipbench.hip'),
     (Join-Path $hipblas 'build-hipblas.ps1'), (Join-Path $hipblas 'bc250hipblas.def'),
     (Join-Path $hipblas 'tests/gemm_check.hip'), (Join-Path $hipblas 'tests/host/test_gemm_core.cpp'),
+    (Join-Path $PSScriptRoot '../../tools/build/umd-compiler.ps1'),
     $ImportLibrary, $clang, $readobj, (Join-Path $ClangBin 'clang++.exe'),
     (Join-Path $ClangBin 'llvm-dlltool.exe'))
 $inputs += @(Get-ChildItem (Join-Path $PSScriptRoot 'include') -File -Recurse | ForEach-Object FullName)
@@ -58,7 +60,7 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw 'Toolset environment failed' }
     $env:PATH = "$ClangBin;$env:PATH"
-    $flags = @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
+    $flags = @(Get-Bc250HipHostFlags) + @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
         '-nogpuinc', '-nogpulib', '-O2', '-std=c++17', '-Wall', '-Wextra', '-Werror',
         # Shared sample-oracle headers define static helpers used only by their
         # separate host tests (vadd_produced); do not edit those production inputs.

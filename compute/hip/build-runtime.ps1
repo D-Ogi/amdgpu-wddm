@@ -484,7 +484,7 @@ if ($SkipClang -or -not (Test-Path $clang)) {
     # symbol that clang writes into every HIP compilation (twice in the image) and four bytes of
     # the PE header. The hash printed for vadd.exe therefore names one build of it. The hashes of
     # amdhip64.dll and of the tests do not have this property: they are reproducible.
-    $flags = @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
+    $flags = @(Get-Bc250HipHostFlags) + @('-x', 'hip', '--offload-arch=gfx1013', '--target=x86_64-pc-windows-msvc',
         '-nogpuinc', '-O2', '-std=c++17', "-I$(Join-Path $hip 'include')")
     # The samples below run against the mock DLL, a lab build, and set its switches (vadd --wait-total).
     $releaseFlags = $flags

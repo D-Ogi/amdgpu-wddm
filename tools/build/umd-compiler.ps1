@@ -21,11 +21,19 @@ function Resolve-Bc250UmdCompiler([string]$Root,[string]$Compiler,[string]$MsvcR
     return $path
 }
 
+# The processor baseline of every x64 and x86 module, in the form of the clang driver.
+function Get-Bc250CpuFlags { '-march=x86-64-v3'; '-mtune=znver2' }
+
+# A HIP source has a host pass and a device pass. The device pass refuses the tuning option, so each option goes to
+# the host pass alone, and the code of the graphics card stays as it is without them.
+function Get-Bc250HipHostFlags { foreach($flag in Get-Bc250CpuFlags){ '-Xarch_host'; $flag } }
+
 function ConvertTo-Bc250ClangFlags([string[]]$Flags,[string]$Arch,[string[]]$Roots) {
     $result=@($Flags | Where-Object { $_ -ne '/GL' -and $_ -ne '/FC' -and $_ -notlike '/d1trimfile:*' })
     $target=if($Arch -eq 'x86'){'i686-pc-windows-msvc'}else{'x86_64-pc-windows-msvc'}
-    $result+=@("--target=$target","/FI$PSScriptRoot\clang-windows.h",'/clang:-march=x86-64-v3','/clang:-mtune=znver2',
-        '/clang:-Werror=ignored-attributes','/clang:-Werror=ignored-qualifiers')
+    $result+=@("--target=$target","/FI$PSScriptRoot\clang-windows.h")
+    $result+=@(Get-Bc250CpuFlags | ForEach-Object { "/clang:$_" })
+    $result+=@('/clang:-Werror=ignored-attributes','/clang:-Werror=ignored-qualifiers')
     # Mark SDK/CRT roots as system headers. /W4 must still diagnose project code;
     # LLVM otherwise emits MSVC-only SDK diagnostics under the recipe's /WX.
     $result+=@(($env:INCLUDE -split ';' | Where-Object { $_ }) |
