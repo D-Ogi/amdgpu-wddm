@@ -11,6 +11,11 @@ static unsigned solverCalls;
 #define Bc250DscSolveTarget(...) (++solverCalls, Bc250DscSolveTarget(__VA_ARGS__))
 #include "../../kmd/dsc_dml201.h"
 #undef Bc250DscSolveTarget
+// Only count the capability check in the SST selector.
+static unsigned sstLinkChecks;
+#define Bc250DscLinkCaps(...) (++sstLinkChecks, Bc250DscLinkCaps(__VA_ARGS__))
+#include "../../kmd/dsc_sst.h"
+#undef Bc250DscLinkCaps
 
 typedef struct {
     BC250_DCN_CAPS caps;
@@ -778,6 +783,184 @@ static void test_verify(void)
 #undef VERIFY
 }
 
+#ifndef DP_TRAINING_AUX_RD_INTERVAL
+#include "dpcd_constants.inc"
+#endif
+static BC250_DSC_SST_PLAN selectedSst, currentSst, zeroSst;
+
+static void sstSelection(void)
+{
+    BC250_DP_DSC_TRAIN tx, zero;
+    BC250_TARGET_TIMING raw;
+    BC250_DSC_SST_KEY key;
+    BC250_DP_TRAIN_RESULT report;
+    unsigned limit;
+    unsigned generation = 42, hdr = 0;
+    memset(&zero, 0, sizeof(zero));
+    fixture(516000, 10, 2, 2);
+    f.sink.TargetPlans[0] = BC250_SOURCE_PLAN_32;
+    raw = f.sink.Targets[0];
+    base = f;
+#define SELECT_SST() Bc250DscSelectSst(&f.caps, &f.sink, generation, &f.request, hdr, &raw, \
+                                        workspace, bytes, &selectedSst)
+#define CURRENT_SST() Bc250DscSstCurrent(&f.caps, &f.sink, generation, &f.request, hdr, &raw, \
+                                         &selectedSst, workspace, bytes, &currentSst, &tx)
+    generation = 0;
+    memset(&selectedSst, 0xa5, sizeof(selectedSst));
+    CHECK(!SELECT_SST() && !memcmp(&selectedSst, &zeroSst, sizeof(zeroSst)));
+    generation = 42;
+    // Test the raw limit before a different DML guard can reject the mode.
+    limit = Bc250DpMaxPixelClockBpc(f.sink.Dpcd, f.request.Pipe.OutputBpc);
+    CHECK(limit && limit < f.request.Pipe.PixelClockKhz);
+    f.request.Pipe.PixelClockKhz = limit;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f.request.Pipe.PixelClockKhz++;
+    CHECK(Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f = base;
+    CHECK(Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f.request.TargetIndex = f.sink.Info.TargetCount;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f = base;
+    f.sink.Status = -1;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f = base;
+    f.request.Pipe.SourceFormat = BC250_DML201_SOURCE_RGB64;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f = base;
+    f.sink.AuxStatus = -1;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f = base;
+    f.sink.Phase = BC250_SINK_PHASE_DPCD;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f = base;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, 1, &raw, &key));
+    CHECK(Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f.sink.CleanupStatus = -1;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f = base;
+    f.sink.Dpcd[DP_TRAINING_AUX_RD_INTERVAL] |= DP_EXTENDED_RECEIVER_CAP_FIELD_PRESENT;
+    memcpy(f.sink.ExtDpcd, f.sink.Dpcd, sizeof(f.sink.ExtDpcd));
+    f.sink.ExtCaps.ExtCapsRead = 1;
+    CHECK(Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f.sink.ExtCaps.ExtCapsRead = 2;
+    CHECK(!Bc250DscSstKey(&f.sink, generation, &f.request, hdr, &raw, &key));
+    f = base;
+    sstLinkChecks = 0;
+    CHECK(SELECT_SST());
+    CHECK(sstLinkChecks > 0);
+    CHECK(CURRENT_SST() && tx.Rate == 10 && tx.Lanes == 2);
+    CHECK(!memcmp(&selectedSst, &currentSst, sizeof(selectedSst)));
+    CHECK(Bc250TargetTimingEqual(&selectedSst.Key.Recovery, &raw));
+    CHECK(!Bc250DscSstCurrent(&f.caps, &f.sink, generation, &f.request, hdr, &raw,
+                              &selectedSst, workspace, bytes, &selectedSst, &tx));
+    CHECK(!memcmp(&selectedSst, &currentSst, sizeof(selectedSst)));
+    CHECK(!memcmp(&tx, &zero, sizeof(tx)));
+    CHECK(CURRENT_SST());
+    // Check both copies of the EQ pattern together. Keep the budget intact.
+    memset(&report, 0, sizeof(report));
+    report.Status = BC250_DP_TRAIN_OK;
+    report.Attempts = report.CrSamples = report.EqSamples = 1;
+    report.Phase = 3;
+    report.Tried[0].Phase = 2;
+    report.FirstRate = report.Rate = report.Tried[0].Rate = tx.Rate;
+    report.Lanes = tx.Lanes;
+    report.Tried[0].EqPattern = report.EqPattern = 4;
+    CHECK(Bc250DscSstTrained(&tx, &report));
+    {
+        BC250_DP_DSC_TRAIN trial = tx;
+        BC250_DP_TRAIN_RESULT match = report;
+        trial.PayloadKbps = 0;
+        CHECK(!Bc250DscSstTrained(&trial, &match));
+        trial.PayloadKbps = 1;
+        CHECK(Bc250DscSstTrained(&trial, &match));
+        // A rate of 9 also fails the budget check. Use a valid lower
+        // rate and a matching report to isolate the minimum rate.
+        trial.Rate = 9;
+        CHECK(!Bc250DscSstTrained(&trial, &match));
+        trial.Rate = 6;
+        trial.BudgetKbps = Bc250DpFecBudgetKbps(trial.Rate, trial.Lanes, trial.ZeroDownspread);
+        match.FirstRate = match.Rate = match.Tried[0].Rate = trial.Rate;
+        CHECK(trial.BudgetKbps >= trial.PayloadKbps);
+        CHECK(!Bc250DscSstTrained(&trial, &match));
+        trial.Rate = 10;
+        trial.BudgetKbps = Bc250DpFecBudgetKbps(trial.Rate, trial.Lanes, trial.ZeroDownspread);
+        match.FirstRate = match.Rate = match.Tried[0].Rate = trial.Rate;
+        CHECK(Bc250DscSstTrained(&trial, &match));
+        match.Tried[0].EqPattern = match.EqPattern = 1;
+        CHECK(!Bc250DscSstTrained(&trial, &match));
+    }
+    report.Attempts = 2;
+    CHECK(!Bc250DscSstTrained(&tx, &report));
+    report.Attempts = 1;
+    report.Phase = 2;
+    CHECK(!Bc250DscSstTrained(&tx, &report));
+    report.Phase = 3;
+    tx.BudgetKbps++;
+    CHECK(!Bc250DscSstTrained(&tx, &report));
+    tx.BudgetKbps--;
+    CHECK(Bc250DscSstTrained(&tx, &report));
+    report.Tried[0].EqPattern = report.EqPattern = 5;
+    CHECK(!Bc250DscSstTrained(&tx, &report));
+    report.Tried[0].EqPattern = report.EqPattern = 2;
+    tx.PayloadKbps = tx.BudgetKbps;
+    CHECK(Bc250DscSstTrained(&tx, &report));
+    tx.PayloadKbps++;
+    CHECK(!Bc250DscSstTrained(&tx, &report));
+#define STALE(change) do { \
+    f = base; generation = 42; hdr = 0; raw = base.sink.Targets[0]; change; \
+    memset(&currentSst, 0xa5, sizeof(currentSst)); memset(&tx, 0xa5, sizeof(tx)); \
+    CHECK(!CURRENT_SST() && !memcmp(&tx, &zero, sizeof(tx)) && \
+          !memcmp(&currentSst, &zeroSst, sizeof(currentSst))); \
+} while (0)
+    // Reject a stale generation before reading link capabilities.
+    sstLinkChecks = 0;
+    STALE(generation = 43);
+    CHECK(!sstLinkChecks);
+    STALE(generation = 0);
+    STALE(hdr = 1);
+    STALE(f.request.TargetIndex = 0);
+    STALE(f.request.Pipe.SourceFormat = BC250_DML201_SOURCE_RGB64);
+    STALE(f.request.Pipe.OutputBpc = 8);
+    STALE(f.request.Pipe.DpLanes = 1);
+    STALE(f.request.LinkRateCode = 20);
+    STALE(f.sink.Phase = BC250_SINK_PHASE_DPCD);
+    STALE(f.sink.AuxStatus = -1);
+    STALE(f.sink.CleanupStatus = -1);
+    STALE(f.sink.ExtCaps.FecCapable = 0);
+    STALE(f.sink.DscDpcdRead = 0);
+    STALE(f.sink.Info.Targets[1].Flags ^= 2u);
+    STALE(f.sink.Dpcd[3] ^= 1u);
+    STALE(f.sink.DscDpcd[15] ^= 1u);
+    STALE(f.sink.Dpcd[2] ^= 0x80);
+    STALE(f.sink.TargetCount = 0);
+    STALE(f.sink.TargetPlans[0] = BC250_SOURCE_PLAN_64);
+    STALE(f.sink.TargetCount = BC250_EDID_MAX_MODES + 1);
+    STALE(f.sink.Info.TargetCount = BC250_EDID_MAX_MODES + 1);
+    STALE(f.sink.MaxPixelClockKhz = raw.PixelClockKhz - 1);
+    STALE(raw.Flags ^= 2u);
+    STALE(f.sink.Info.Targets[0].PixelClockKhz++);
+    STALE(f.caps = Bc250DcnCaps201);
+    STALE(selectedSst.Mode.Packet.Payload[127] = 1);
+    selectedSst.Mode.Packet.Payload[127] = 0;
+#undef STALE
+    f = base;
+    CHECK(CURRENT_SST());
+    // A reduced tuple can require compression while full DP can carry raw.
+    f.sink.Dpcd[1] = 30;
+    f.sink.Dpcd[2] = 0x84;
+    f.sink.MaxPixelClockKhz = Bc250DpMaxPixelClockBpc(f.sink.Dpcd, 8);
+    CHECK(plan());
+    CHECK(!SELECT_SST() && !memcmp(&selectedSst, &zeroSst, sizeof(zeroSst)));
+    f = base;
+    f.sink.TargetPlans[0] = 0;
+    CHECK(!SELECT_SST() && !memcmp(&selectedSst, &zeroSst, sizeof(zeroSst)));
+    f = base;
+    f.caps = Bc250DcnCaps201;
+    CHECK(!SELECT_SST() && !memcmp(&selectedSst, &zeroSst, sizeof(zeroSst)));
+#undef CURRENT_SST
+#undef SELECT_SST
+}
+
 int main(void)
 {
     bytes = Bc250Dml201WorkspaceSize();
@@ -794,6 +977,7 @@ int main(void)
     clockLimits();
     hbr3();
     test_verify();
+    sstSelection();
     free(workspace);
     printf("DML201 DSC: %u checks, %u errors\n", checks, errors);
     return errors ? 1 : 0;
