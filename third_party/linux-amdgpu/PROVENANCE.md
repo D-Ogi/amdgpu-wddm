@@ -5,9 +5,9 @@ the kernel keeps under `asic_reg/<block>/` sit here by their bare name, and the 
 that include them as `"gc/gc_10_1_0_offset.h"` reach them through one-line forwarding headers in
 `driver/shim/include/`.
 
-All 29 files in this directory are verified byte-for-byte against Linux **v7.3**, commit
+All 30 files in this directory are verified byte-for-byte against Linux **v7.3**, commit
 `c03c1a14507dfaf8b856c2608f9ac216021fc222`. Twenty-six files were unchanged since **v6.18**
-(`7d0a66e4bb9081d75c82ec4957c50034cb0ea449`). Three headers (`soc15_hw_ip.h`, `soc15_ih_clientid.h`
+(`7d0a66e4bb9081d75c82ec4957c50034cb0ea449`). Four headers (`gc_11_0_0_offset.h`, `soc15_hw_ip.h`, `soc15_ih_clientid.h`
 and `discovery.h`) come from **v7.3** (`c03c1a14507d`). The check is one command per file:
 
 ```
@@ -18,6 +18,7 @@ git -C <linux checkout> show v7.3:drivers/gpu/drm/amd/<path> | sha256sum
 |---|---|---|---|
 | `cyan_skillfish_ip_offset.h` | `drivers/gpu/drm/amd/include/` | `93f51579e7df` | yes (verified) |
 | `gc_10_1_0_offset.h` | `drivers/gpu/drm/amd/include/asic_reg/gc/` | `93f51579e7df` | yes (verified) |
+| `gc_11_0_0_offset.h` | `drivers/gpu/drm/amd/include/asic_reg/gc/` | `c03c1a14507d` | yes (verified) |
 | `mmhub_2_0_0_offset.h` | `drivers/gpu/drm/amd/include/asic_reg/mmhub/` | `93f51579e7df` | yes (verified) |
 | `osssys_5_0_0_offset.h` | `drivers/gpu/drm/amd/include/asic_reg/oss/` | `93f51579e7df` | yes (verified) |
 | `hdp_5_0_0_offset.h` | `drivers/gpu/drm/amd/include/asic_reg/hdp/` | `93f51579e7df` | yes (verified) |

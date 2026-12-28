@@ -53,8 +53,8 @@ KEY_REGISTERS = [
 ]
 
 _SEG_RE = re.compile(r"^#define\s+(\w+?)_BASE__INST(\d)_SEG(\d)\s+(0x[0-9A-Fa-f]+|\d+)\s*$")
-_REG_RE = re.compile(r"^#define\s+(mm\w+)\s+(0x[0-9A-Fa-f]+)\s*$")
-_IDX_RE = re.compile(r"^#define\s+(mm\w+)_BASE_IDX\s+(\d+)\s*$")
+_REG_RE = re.compile(r"^#define\s+((?:mm|reg)\w+)\s+(0x[0-9A-Fa-f]+)\s*$")
+_IDX_RE = re.compile(r"^#define\s+((?:mm|reg)\w+)_BASE_IDX\s+(\d+)\s*$")
 # Indirect indices: AMD's ix<NAME> defines, an index into a block's own INDEX/DATA register pair (for example the
 # Azalia endpoint's AZF0ENDPOINTn_AZALIA_F0_CODEC_ENDPOINT_INDEX/_DATA in dcn_2_0_1_offset.h). They are not BAR5
 # offsets and have no segment: the value is what the driver writes into the INDEX register.
@@ -120,13 +120,16 @@ class RegMap:
 
 
 def _norm(name):
-    return name if name.startswith(("mm", "ix")) else "mm" + name
+    return name if name.startswith(("mm", "reg", "ix")) else "mm" + name
 
 
 def cmd_lookup(rm, names):
     rc = 0
     for raw in names:
         name = _norm(raw)
+        # Newer GC maps use regNAME instead of mmNAME.
+        if name.startswith("mm") and name not in rm.regs and "reg" + name[2:] in rm.regs:
+            name = "reg" + name[2:]
         if name.startswith("ix"):
             if name not in rm.ix:
                 print(f"{name}: NOT FOUND in header (no such indirect index for {rm.ip})")

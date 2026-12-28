@@ -12,6 +12,29 @@ class GcAddressing(unittest.TestCase):
     def setUpClass(cls):
         cls.rm = RegMap()
 
+    def test_gc11_compute_map(self):
+        from regcalc import HDR_DIR, parse_registers
+        regs = parse_registers(HDR_DIR / "gc_11_0_0_offset.h")
+        self.assertNotIn("mmCOMPUTE_STATIC_THREAD_MGMT_SE4", self.rm.regs)
+        base, segment = regs["regCOMPUTE_STATIC_THREAD_MGMT_SE4"]
+        for se in range(4, 8):
+            self.assertEqual(regs[f"regCOMPUTE_STATIC_THREAD_MGMT_SE{se}"], (base + se - 4, segment))
+        self.assertEqual(regs["regCOMPUTE_DISPATCH_INTERLEAVE"], (base + 4, segment))
+        self.assertEqual(regs["regCOMPUTE_USER_ACCUM_0"][1], segment)
+
+    def test_gc11_hip_packet_offsets(self):
+        import re
+        from regcalc import HDR_DIR, REPO, parse_registers
+        regs = parse_registers(HDR_DIR / "gc_11_0_0_offset.h")
+        header = REPO / "compute/hip/bc250hsa/pm4_regs.h"
+        values = dict(re.findall(r"^#define\s+(BC250HSA_\w+)\s+(0x[0-9A-Fa-f]+)u", header.read_text(encoding="utf-8"), re.M))
+        bias = int(values["BC250HSA_SH_REG_BIAS"], 16)
+        for suffix in ("USER_ACCUM_0", "STATIC_THREAD_MGMT_SE4", "DISPATCH_INTERLEAVE"):
+            with self.subTest(suffix=suffix):
+                offset, segment = regs["regCOMPUTE_" + suffix]
+                self.assertEqual(segment, 0)
+                self.assertEqual(int(values["BC250HSA_GFX11_" + suffix], 16), offset - bias)
+
     def test_segment_bases_are_dword_indices(self):
         self.assertEqual(self.rm.segs[0], 0x1260)
         self.assertEqual(self.rm.segs[1], 0xA000)
