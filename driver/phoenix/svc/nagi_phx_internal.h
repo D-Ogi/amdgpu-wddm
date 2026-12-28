@@ -153,6 +153,7 @@ typedef struct NagiPhxWorkItem {
     bool                   cancelling;
     bool                   submit_in_flight;
     bool                   ever_scheduled;
+    uint32_t               retry_delay_ms;
     struct NagiPhxAdapter *owner;
     void                  *key;
     struct work_struct    *work;

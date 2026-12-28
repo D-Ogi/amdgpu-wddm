@@ -6951,6 +6951,65 @@ static void test_m5_phoenix_vcn_v1a(void)
         EXPECT(host_has_zero_leaks(h), "VCN_V2_RESET_ZERO_LEAKS");
         free(h);
     }
+
+    /* Release the last context before writeback. A busy idle callback
+     * must leave a retry, and reopen and stop must cancel it. */
+    for (unsigned action = 0u; action < 3u; ++action) {
+        M5Host *h = (M5Host *)calloc(1, sizeof(*h));
+        NagiPhxAdapter *a = NULL;
+        NagiPhxInventory inv;
+        NagiPhxHostOps ops;
+        NagiPhxIbDesc ib = {0};
+        uint32_t seq = 0u, comp = 0u, sub = 0u;
+        EXPECT(h != NULL, "VCN_LATE_HOST");
+        if (!h) return;
+        init_m5_host(h, &ops, 272u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        EXPECT(!nagi_phx_adapter_create(&inv, &ops, &a) && a, "VCN_LATE_CREATE");
+        if (!a) { free(h); return; }
+        h->self_adapter = a;
+        EXPECT(!nagi_phx_order_start(a), "VCN_LATE_START");
+        m5_run_pending_works(h);
+        EXPECT(!nagi_phx_vcn_context_acquire(a), "VCN_LATE_PIN");
+        ib.gpu_mc_addr = inv.vram_start + 0x00800000ULL;
+        ib.length_dw = 16u;
+        h->vcn_ring_test_timeout = true;
+        EXPECT(!nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u,
+               (inv.vram_start + 0x00400000ULL) | 1ULL, &ib, 1u, 0u, &seq), "VCN_LATE_SEND");
+        nagi_phx_vcn_context_release(a);
+        for (unsigned round = 0u; round < 40u; ++round) {
+            unsigned pending = 0u;
+            m5_run_pending_works(h);
+            for (unsigned n = 0u; n < 16u; ++n) pending += h->works[n].pending;
+            if (pending != 1u || !h->vcn_powered_in_mock) {
+                EXPECT(false, "VCN_LATE_RETRY");
+                break;
+            }
+        }
+        EXPECT(!nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) &&
+               comp + 1u == sub && sub == seq, "VCN_LATE_BUSY");
+        h->vcn_ring_test_timeout = false;
+        m5_wdoorbell32(h, DB_VCN_RING0, h->vcn_last_doorbell_wptr);
+        EXPECT(!nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) &&
+               comp == sub && sub == seq, "VCN_LATE_DONE");
+        if (action == 1u) {
+            EXPECT(!nagi_phx_vcn_context_acquire(a), "VCN_LATE_REOPEN");
+            m5_run_pending_works(h);
+            EXPECT(h->vcn_powered_in_mock, "VCN_LATE_HELD");
+            nagi_phx_vcn_context_release(a);
+        }
+        if (action != 2u) {
+            m5_run_pending_works(h);
+            EXPECT(!h->vcn_powered_in_mock, "VCN_LATE_IDLE");
+        }
+        EXPECT(!nagi_phx_order_stop(a), "VCN_LATE_STOP");
+        for (unsigned n = 0u; n < 16u; ++n)
+            EXPECT(!h->works[n].pending, "VCN_LATE_CANCELLED");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(!h->trap_calls && host_has_zero_leaks(h), "VCN_LATE_CLEAN");
+        free(h);
+    }
 }
 
 int main(void)

@@ -606,11 +606,60 @@ static void reap_other_done_slots(NagiPhxAdapter *owner, const NagiPhxWorkItem *
     works_lock_release(owner, tok);
 }
 
+static void work_trampoline(void *arg);
+
+/* Caller holds works_lock until the new key and its submission pin are visible. */
+static NagiPhxWorkItem *reserve_work_locked(NagiPhxAdapter *a, struct work_struct *w,
+                                            bool *prev_ever_scheduled)
+{
+    for (uint32_t i = 0; i < NAGI_PHX_MAX_WORKITEMS; i++) {
+        if (a->works[i].state == NAGI_PHX_WORK_FREE &&
+            !a->works[i].cancelling && !a->works[i].submit_in_flight) {
+            *prev_ever_scheduled = a->works[i].ever_scheduled;
+            a->works[i].owner = a;
+            a->works[i].key = (void *)w;
+            a->works[i].work = w;
+            a->works[i].cancelling = false;
+            a->works[i].submit_in_flight = true;
+            a->works[i].ever_scheduled = true;
+            a->works[i].state = NAGI_PHX_WORK_QUEUED;
+            a->works_submitting++;
+            a->works[i].retry_delay_ms = 0u;
+            return &a->works[i];
+        }
+    }
+    return NULL;
+}
+
+static bool submit_reserved_work(NagiPhxAdapter *a, NagiPhxWorkItem *claimed,
+                                 bool prev_ever_scheduled, uint32_t delay_ms)
+{
+    uint64_t tok;
+    bool ok;
+    ok = a->ops.schedule_work(a->ops.ctx, work_trampoline, claimed, delay_ms);
+    tok = works_lock_acquire(a);
+    claimed->submit_in_flight = false;
+    if (a->works_submitting > 0u) {
+        a->works_submitting--;
+    }
+    if (!ok && !claimed->cancelling) {
+        claimed->work = NULL;
+        claimed->key = NULL;
+        claimed->ever_scheduled = prev_ever_scheduled;
+        claimed->state = NAGI_PHX_WORK_FREE;
+    }
+    works_lock_release(a, tok);
+    return ok;
+}
+
 static void work_trampoline(void *arg)
 {
     NagiPhxWorkItem *slot = (NagiPhxWorkItem *)arg;
     NagiPhxAdapter *owner;
     struct work_struct *w;
+    NagiPhxWorkItem *retry = NULL;
+    bool previous = false;
+    uint32_t delay = 0u;
     uint64_t tok;
     if (!slot || !slot->owner || slot->owner->magic != NAGI_PHX_ADAPTER_MAGIC) {
         return;
@@ -634,10 +683,19 @@ static void work_trampoline(void *arg)
     /* Mark DONE (not FREE) and preserve slot->key so cancel_work_sync(w) or a later worker's
      * reap_other_done_slots() synchronizes host worker return before this slot arg is reused. */
     if (!slot->cancelling) {
+        /* The callback returned. Claim a different slot before cancellation
+         * can observe a gap. The old host argument stays pinned until return. */
+        delay = slot->retry_delay_ms;
+        if (delay && !owner->works_draining) {
+            retry = reserve_work_locked(owner, w, &previous);
+        }
         slot->work = NULL;
         slot->state = NAGI_PHX_WORK_DONE;
     }
     works_lock_release(owner, tok);
+    if (retry) {
+        (void)submit_reserved_work(owner, retry, previous, delay);
+    }
 }
 
 static bool track_work(NagiPhxAdapter *a, struct work_struct *w, uint32_t delay_ms)
@@ -645,7 +703,6 @@ static bool track_work(NagiPhxAdapter *a, struct work_struct *w, uint32_t delay_
     NagiPhxWorkItem *claimed = NULL;
     bool prev_ever_scheduled = false;
     uint64_t tok;
-    bool ok;
     if (!a) {
         (void)nagi_phx_record_trap(NULL, "schedule_work", NAGI_PHX_ERR_TRAP);
         return false;
@@ -673,45 +730,24 @@ static bool track_work(NagiPhxAdapter *a, struct work_struct *w, uint32_t delay_
         if (a->works[i].state != NAGI_PHX_WORK_FREE && a->works[i].key == (void *)w) {
             if (a->works[i].state != NAGI_PHX_WORK_DONE ||
                 a->works[i].cancelling || a->works[i].submit_in_flight) {
+                /* Only the unified VCN idle check asks to run again when
+                 * its fence is still pending. Keep the active key visible. */
+                NagiPhxWorkItem *slot = &a->works[i];
+                if (delay_ms && w == &a->adev.vcn.inst[0].idle_work.work &&
+                    slot->state == NAGI_PHX_WORK_ACTIVE && !slot->cancelling &&
+                    !slot->retry_delay_ms) {
+                    slot->retry_delay_ms = delay_ms;
+                    works_lock_release(a, tok);
+                    return true;
+                }
                 works_lock_release(a, tok);
                 return false; /* already queued, running, submitting, or cancelling */
             }
         }
     }
-    for (uint32_t i = 0; i < NAGI_PHX_MAX_WORKITEMS; i++) {
-        if (a->works[i].state == NAGI_PHX_WORK_FREE &&
-            !a->works[i].cancelling && !a->works[i].submit_in_flight) {
-            prev_ever_scheduled = a->works[i].ever_scheduled;
-            a->works[i].owner = a;
-            a->works[i].key = (void *)w;
-            a->works[i].work = w;
-            a->works[i].cancelling = false;
-            a->works[i].submit_in_flight = true;
-            a->works[i].ever_scheduled = true;
-            a->works[i].state = NAGI_PHX_WORK_QUEUED;
-            a->works_submitting++;
-            claimed = &a->works[i];
-            break;
-        }
-    }
+    claimed = reserve_work_locked(a, w, &prev_ever_scheduled);
     works_lock_release(a, tok);
-    if (!claimed) {
-        return false;
-    }
-    ok = a->ops.schedule_work(a->ops.ctx, work_trampoline, claimed, delay_ms);
-    tok = works_lock_acquire(a);
-    claimed->submit_in_flight = false;
-    if (a->works_submitting > 0u) {
-        a->works_submitting--;
-    }
-    if (!ok && !claimed->cancelling) {
-        claimed->work = NULL;
-        claimed->key = NULL;
-        claimed->ever_scheduled = prev_ever_scheduled;
-        claimed->state = NAGI_PHX_WORK_FREE;
-    }
-    works_lock_release(a, tok);
-    return ok;
+    return claimed && submit_reserved_work(a, claimed, prev_ever_scheduled, delay_ms);
 }
 
 static bool cancel_work_common(NagiPhxAdapter *a, struct work_struct *w, const char *sym)
