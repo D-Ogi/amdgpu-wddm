@@ -193,6 +193,8 @@ if (-not $isNegControl) {
 #include "phoenix_power_bridge.h"
 #include "phoenix_uma_probe_bridge.h"
 #include "phoenix_dcn314_scanout.h"
+#define BC250_PHX_DCN314_HOST_TRIAL 1
+#include "phoenix_dcn314_trial.h"
 
 C_ASSERT(sizeof(bool) == 1 && sizeof(((NagiPhxInventory *)0)->is_apu) == 1);
 
@@ -225,6 +227,8 @@ int bc250_phx_dcn314_probe_after(const BC250_IP_TABLE *tbl,
     $kernBefore = Join-Path $probeDir 'phoenix_dcn314_kernel_before_gfx.c'
     @'
 #include "phoenix_dcn314_scanout.h"
+#define BC250_PHX_DCN314_HOST_TRIAL 1
+#include "phoenix_dcn314_trial.h"
 #include "phoenix_uma_probe_bridge.h"
 #include "phoenix_power_bridge.h"
 #include "phoenix_host_ops_bridge.h"
@@ -268,6 +272,8 @@ int bc250_phx_dcn314_probe_before(const BC250_IP_TABLE *tbl,
     @'
 #include <stdbool.h>
 #include "phoenix_dcn314_scanout.h"
+#define BC250_PHX_DCN314_HOST_TRIAL 1
+#include "phoenix_dcn314_trial.h"
 #include "phoenix_uma_probe_bridge.h"
 #include "phoenix_power_bridge.h"
 #include "phoenix_host_ops_bridge.h"

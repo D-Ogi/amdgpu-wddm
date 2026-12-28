@@ -43,6 +43,8 @@ static unsigned g_failures = 0u;
         }                                                                         \
     } while (0)
 
+#include "phoenix_dcn314_trial_test.h"
+
 static uint16_t
 Sum16(const unsigned char *bytes, unsigned count)
 {
@@ -1023,6 +1025,10 @@ test_fw_manifest_lookup(void)
 int
 main(void)
 {
+    test_trial_config();
+    test_trial_ranges();
+    test_trial_return();
+    test_trial_identity();
     test_ip_discovery_extractors();
     test_pipe_reg_offset();
     test_decode_pipe();
