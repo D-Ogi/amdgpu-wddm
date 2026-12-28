@@ -37,7 +37,8 @@ param(
     [ValidateSet('', 'no-boost-raise', 'boost-held-back', 'step-pays-all', 'telemetry-always', 'boost-claims-fixed',
                  'rise-outlives-doubt', 'board-admission', 'board-port', 'debt-dropped', 'debt-chip-unread',
                  'debt-settle-gated', 'read-once', 'read-never-refused', 'blind-rest-mode', 'store-in-place', 'store-not-undone',
-                 'store-after-apply', 'store-unread', 'store-undone-always')][string]$Mutation = ''
+                 'store-after-apply', 'store-unread', 'store-undone-always',
+                 'quiet-boosts', 'quiet-raised-by-lease')][string]$Mutation = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,6 +65,12 @@ $mutations = @{
     'no-boost-raise'   = @{ file = 'policy'; find = 'if \(target < BC250_FAN_FULL_PCT\)'
                             with = 'if (target > BC250_FAN_FULL_PCT)'
                             why = 'the feed-forward raises no duty: fan_test.c load_boost must fail' }
+    'quiet-boosts'     = @{ file = 'policy'; find = 'ctl->profile == BC250_FAN_PROFILE_QUIET\)'
+                            with = 'ctl->profile == BC250_FAN_PROFILE_COUNT)'
+                            why = 'the quiet profile gets the boost: fan_test.c load_boost must fail' }
+    'quiet-raised-by-lease' = @{ file = 'policy'; find = 'if \(ctl->boost && boost_allowed\(ctl\)\)'
+                            with = 'if (ctl->boost)'
+                            why = 'the end of a lease raises the quiet curve: fan_test.c load_boost must fail' }
     'boost-held-back'  = @{ file = 'policy'; find = 'if \(!ctl->controlling\) \{(\s+)ctl->boost = 0;'
                             with = 'if (0) {$1ctl->boost = 0;'
                             why = 'the boost engages while the board has the fan: fan_test.c trace (f) must fail' }

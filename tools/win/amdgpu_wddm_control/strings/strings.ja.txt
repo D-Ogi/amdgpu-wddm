@@ -860,7 +860,7 @@ plan.line.fan-points|mt|787b6e90|ファンの速度: {0}
 plan.title.fan-auto|mt|16d8024e|ファンをボードに任せる
 plan.title.fan-curve|mt|df6aeaec|ファン カーブを使う
 perf.fan.boost|mt|b044d1f7|高負荷時はファンを最大速度にする
-perf.fan.boost.help|mt|60253290|グラフィックスが2秒以上忙しく動くと、チップが熱くなるのを待たずに、ファンがすぐ最大速度になります。カーブだけを使いたいときはオフにしてください。新しい設定はWindowsを再起動したあとで有効になります。
+perf.fan.boost.help|mt|269a48f8|グラフィックスが2秒以上忙しく動くと、チップが熱くなるのを待たずに、ファンがすぐ最大速度になります。静音カーブでは、この動作はありません。カーブだけを使いたいときはオフにしてください。新しい設定はWindowsを再起動したあとで有効になります。
 perf.fan.boost.now|mt|1a7edb80|グラフィックスが忙しく動いているため、ファンは今、最大速度で回っています。
 perf.fan.boost.after-restart|mt|41495538|新しい設定はWindowsを再起動したあとで有効になります。
 perf.fan.refuse.boost-on-already|mt|9da898c4|高負荷時のファン最大速度はすでにオンです。

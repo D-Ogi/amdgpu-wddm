@@ -36,7 +36,8 @@
 //   FanCurvePoints     with FanProfile 0: 2..8, and FanCurve0..FanCurve7 each (degrees C << 8) | percent.
 //   FanLoadBoost       1 (the default) lets the load feed-forward take the fan to full speed under a sustained
 //                      heavy load, before the temperature curve gets there (rule 10 of bc250_fan.h, owner
-//                      2026-10-10). 0, and any other value, leaves the duty to the curve alone.
+//                      2026-10-10). 0, and any other value, leaves the duty to the curve alone. The quiet
+//                      profile leaves it to the curve with every value.
 // An invalid stored choice leaves the fan with the board and closes driver control.
 #include "bc250kmd.h"
 #include "bc250kmd_escape.h"

@@ -2247,6 +2247,16 @@
         "host"
       ]
     },
+    "hwmon-quiet-boosts": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "hwmon-quiet-raised-by-lease": {
+      "inputs": [
+        "host"
+      ]
+    },
     "hwmon-step-pays-all": {
       "inputs": [
         "host"

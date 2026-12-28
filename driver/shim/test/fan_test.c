@@ -1038,6 +1038,49 @@ static void load_boost(void)
 		CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && ctl.applied_pct == 100u);
 	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && ctl.applied_pct == 90u);
 
+	/* The quiet profile: the same load, and the duty stays the curve's. The setting itself is still on. */
+	start(&ec, &io, &ctl);
+	memset(&r, 0, sizeof(r));
+	r.mode = BC250_FAN_MODE_CURVE;
+	r.profile = BC250_FAN_PROFILE_QUIET;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK && ctl.boost_enabled);
+	for (i = 0; i < 30u; i++) {
+		CHECK(llm_tick(&io, &ec, &ctl, 70000) == 0);
+		CHECK(ctl.applied_pct == 60u && !ctl.boost && ctl.boost_load_ms == 0u);
+	}
+	/* Its own curve and the emergency still give full speed. */
+	CHECK(llm_tick(&io, &ec, &ctl, 85000) == 0 && ctl.applied_pct == 100u && !ctl.boost);
+	CHECK(llm_tick(&io, &ec, &ctl, 87000) == 0 && ctl.emergency && ctl.applied_pct == 100u);
+	/* Another profile under the same load arms the rule from the start of the account. */
+	start(&ec, &io, &ctl);
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && llm_tick(&io, &ec, &ctl, 61000) == 0 && !ctl.boost);
+	r.profile = BC250_FAN_PROFILE_STANDARD;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && !ctl.boost);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && ctl.boost && ctl.applied_pct == 100u);
+	/* The quiet profile chosen while the boost holds: the boost ends, and the slope rule takes the duty down. */
+	r.profile = BC250_FAN_PROFILE_QUIET;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	for (i = 0; i < 9u; i++)
+		CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && !ctl.boost && ctl.applied_pct == 100u);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && ctl.applied_pct == 90u);
+	/* A fixed duty over the quiet profile: the account runs under the lease, and the step that ends the lease
+	 * already follows the quiet curve. */
+	start(&ec, &io, &ctl);
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	r.mode = BC250_FAN_MODE_FIXED;
+	r.profile = 0;
+	r.fixed_pct = 40;
+	r.lease_ms = 5000;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	for (i = 0; i < 4u; i++)
+		CHECK(llm_tick(&io, &ec, &ctl, 70000) == 0 && ctl.applied_pct == 40u && !ctl.boost_raised);
+	CHECK(ctl.boost);
+	CHECK(llm_tick(&io, &ec, &ctl, 70000) == 0 && ctl.profile == BC250_FAN_PROFILE_QUIET);
+	CHECK(ctl.applied_pct == 60u && !ctl.boost_raised);
+	CHECK(llm_tick(&io, &ec, &ctl, 70000) == 0 && ctl.applied_pct == 60u && !ctl.boost);
+
 	/* The temperature's own rise is a heavy load too, even with the GPU quiet: 1 C a second with the load feed
 	 * present arms the boost. The window is BC250_FAN_BOOST_RISE_MS long, so the first one closes at 3 s. */
 	start(&ec, &io, &ctl);

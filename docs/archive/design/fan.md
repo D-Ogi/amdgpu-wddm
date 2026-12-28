@@ -401,7 +401,7 @@ The way down is deliberately slow:
 What the feed-forward never does:
 
 - It never lowers a duty. The curve's answer stands wherever it is the higher one.
-- It never runs in the board's mode, under a latched fault, or with `FanLoadBoost` 0.
+- It never runs in the board's mode, under a latched fault, with the quiet profile, or with `FanLoadBoost` 0.
 - It never engages while the board has the fan: before the first take-over, and in the 30 s a doubt
   give-back waits before the retake (rule 4). The account keeps running in those steps, so a load that
   outlives such a wait is known when the driver takes the fan again, but the state the tools and the log
@@ -416,7 +416,10 @@ What the feed-forward never does:
   to see the load again. The blind give-back (the bugcheck callback, and `FanResetDevice` on the way to a
   hibernation) clears it as well, so a start that comes back runs the curve until it sees the load.
 
-A quiet profile gets the boost as well. A user who wants the curve and nothing else sets `FanLoadBoost` 0.
+The quiet profile runs its curve alone. Its curve is at full speed from 85 C, and the 87 C emergency stays above
+it. With the power cap at 60 W and no boost, a game held this profile at 86 % of full speed and 76 C on a real
+board. With the boost the same load ran the fan at full speed. Every other profile, and a custom curve, gets the
+boost. A user who wants one of them without it sets `FanLoadBoost` 0.
 
 The BD-143 candidate `FanRiseConfirm` defaults to 0. At 1, the rise signal needs two consecutive 3 s windows,
 each with a rise of at least 3 C. A cooler window, a missing guard, a long step or a give-back clears the count.

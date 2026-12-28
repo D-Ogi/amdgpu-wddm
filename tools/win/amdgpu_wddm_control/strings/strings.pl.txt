@@ -862,7 +862,7 @@ plan.line.fan-points|rev|787b6e90|Obroty wentylatora: {0}
 plan.title.fan-auto|rev|16d8024e|Niech wentylatorem steruje płyta
 plan.title.fan-curve|rev|df6aeaec|Użyj krzywej wentylatora
 perf.fan.boost|rev|b044d1f7|Pełne obroty wentylatora przy dużym obciążeniu
-perf.fan.boost.help|rev|60253290|Gdy grafika pracuje intensywnie dłużej niż dwie sekundy, wentylator od razu przechodzi na pełne obroty, zamiast czekać, aż układ się nagrzeje. Wyłącz to, jeśli wolisz samą krzywą. Nowe ustawienie działa po ponownym uruchomieniu systemu Windows.
+perf.fan.boost.help|rev|269a48f8|Gdy grafika pracuje intensywnie dłużej niż dwie sekundy, wentylator od razu przechodzi na pełne obroty, zamiast czekać, aż układ się nagrzeje. Cicha krzywa nigdy tego nie robi. Wyłącz to, jeśli wolisz samą krzywą. Nowe ustawienie działa po ponownym uruchomieniu systemu Windows.
 perf.fan.boost.now|rev|1a7edb80|Wentylator pracuje teraz na pełnych obrotach, bo grafika jest mocno obciążona.
 perf.fan.boost.after-restart|rev|41495538|Nowe ustawienie działa po ponownym uruchomieniu systemu Windows.
 perf.fan.refuse.boost-on-already|rev|9da898c4|Pełne obroty przy dużym obciążeniu są już włączone.

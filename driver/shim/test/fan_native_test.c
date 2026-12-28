@@ -1035,6 +1035,18 @@ static void load_boost(void)
     FanStop(&device, BC250_FAN_REASON_STOP);
     CHECK(AtRest() && CleanWrites(0));
 
+    /* The stored quiet profile: the curve alone, and the escape does not call the setting off. */
+    Fresh(1);
+    NativeSetSetting(L"FanMode", BC250_FAN_MODE_CURVE);
+    NativeSetSetting(L"FanProfile", BC250_FAN_PROFILE_QUIET);
+    Start();
+    for (i = 0; i < 20u; i++) SecondLoad(70000, 1000, 1500, 120000);
+    Read(&f);
+    CHECK(Held() && f.Profile == BC250_FAN_PROFILE_QUIET && f.AppliedPct == 60u);
+    CHECK((f.Flags & (BC250_FAN_FLAG_BOOST | BC250_FAN_FLAG_BOOST_ARMED | BC250_FAN_FLAG_BOOST_OFF)) == 0u);
+    FanStop(&device, BC250_FAN_REASON_STOP);
+    CHECK(AtRest() && CleanWrites(0));
+
     /* Any other value of the setting is 0 as well, as EnableFanControl's is (fan.c's header). */
     Fresh(1);
     NativeSetSetting(L"FanLoadBoost", 7);

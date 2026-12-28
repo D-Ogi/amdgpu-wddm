@@ -1694,6 +1694,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # of a copy of the file under test and the suite must then fail by a check.
   @{n='hwmon-no-boost-raise';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','no-boost-raise');Fails=$true}
   @{n='hwmon-boost-held-back';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','boost-held-back');Fails=$true}
+  @{n='hwmon-quiet-boosts';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','quiet-boosts');Fails=$true}
+  @{n='hwmon-quiet-raised-by-lease';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','quiet-raised-by-lease');Fails=$true}
   @{n='hwmon-step-pays-all';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','step-pays-all');Fails=$true}
   @{n='hwmon-telemetry-always';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','telemetry-always');Fails=$true}
   @{n='hwmon-boost-claims-fixed';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','boost-claims-fixed');Fails=$true}

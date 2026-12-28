@@ -702,6 +702,14 @@ static unsigned int heavy_load(const struct bc250_fan_ctl *ctl, const struct bc2
 	return why;
 }
 
+/* The quiet profile keeps its own curve under a heavy load: that is what its user chose, and the curve is at full
+ * speed from 85 C, below the emergency. Every other profile and a custom curve get the feed-forward. */
+static int boost_allowed(const struct bc250_fan_ctl *ctl)
+{
+	return ctl->boost_enabled &&
+	       !(ctl->mode == BC250_FAN_MODE_CURVE && ctl->profile == BC250_FAN_PROFILE_QUIET);
+}
+
 /* The feed-forward itself: the heavy-time account, the engagement and the way out of it. It decides nothing about
  * the duty; it only says whether the step's target is raised to full speed below. */
 static void track_boost(struct bc250_fan_ctl *ctl, const struct bc250_fan_input *in, unsigned int dt)
@@ -716,7 +724,7 @@ static void track_boost(struct bc250_fan_ctl *ctl, const struct bc250_fan_input 
 	/* The board's own curve and a latched fault are states in which this file writes no duty at all, so there is
 	 * nothing for a feed-forward to raise. A fixed duty under a lease keeps the account running: the raise waits
 	 * for the curve the lease ends with, and a load that outlives the lease is then already known. */
-	if (!ctl->boost_enabled || ctl->mode == BC250_FAN_MODE_BOARD || ctl->fault) {
+	if (!boost_allowed(ctl) || ctl->mode == BC250_FAN_MODE_BOARD || ctl->fault) {
 		forget_boost(ctl);
 		return;
 	}
@@ -969,8 +977,9 @@ int bc250_fan_tick(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl, c
 		target = bc250_fan_curve_eval(&ctl->curve, ctl->effective_mc);
 		/* Rule 10. The feed-forward only ever raises: the curve's own answer stands wherever it is the higher
 		 * one, and every rule above this line (the emergency, a fixed duty, doubt, a fault) keeps its place.
-		 * This is the one branch in which the rule decides a duty, so it is also the one that may report it. */
-		if (ctl->boost) {
+		 * This is the one branch in which the rule decides a duty, so it is also the one that may report it.
+		 * A lease can end above, after the account of this step, and leave the quiet curve in force. */
+		if (ctl->boost && boost_allowed(ctl)) {
 			ctl->boost_raised = 1;
 			if (target < BC250_FAN_FULL_PCT)
 				target = BC250_FAN_FULL_PCT;

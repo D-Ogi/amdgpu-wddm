@@ -877,7 +877,7 @@ plan.line.fan-points|mt|787b6e90|Velocidades da ventoinha: {0}
 plan.title.fan-auto|mt|16d8024e|Deixar a placa controlar a ventoinha
 plan.title.fan-curve|mt|df6aeaec|Usar uma curva da ventoinha
 perf.fan.boost|mt|b044d1f7|Ventoinha no máximo sob carga pesada
-perf.fan.boost.help|mt|60253290|Quando a parte gráfica trabalha pesado por mais de dois segundos, a ventoinha vai na hora para a velocidade máxima, em vez de esperar o chip esquentar. Desligue se quiser apenas a curva. Uma nova configuração vale depois que você reiniciar o Windows.
+perf.fan.boost.help|mt|269a48f8|Quando a parte gráfica trabalha pesado por mais de dois segundos, a ventoinha vai na hora para a velocidade máxima, em vez de esperar o chip esquentar. A curva silenciosa nunca faz isso. Desligue se quiser apenas a curva. Uma nova configuração vale depois que você reiniciar o Windows.
 perf.fan.boost.now|mt|1a7edb80|A ventoinha está na velocidade máxima agora, porque a parte gráfica está trabalhando pesado.
 perf.fan.boost.after-restart|mt|41495538|A nova configuração vale depois que você reiniciar o Windows.
 perf.fan.refuse.boost-on-already|mt|9da898c4|Ventoinha no máximo sob carga pesada já está ligado.

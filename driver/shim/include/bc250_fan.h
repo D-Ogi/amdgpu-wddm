@@ -39,7 +39,7 @@
  *      rule 10 in docs/archive/design/fan.md, whose list counts a refusal by the chip as a rule of its own: under such
  *      a load the driver works out by itself that the fan has to run at full power). The
  *      feed-forward only ever RAISES the duty above the curve, it needs the governor's load feed, and the
- *      FanLoadBoost setting switches it off.
+ *      FanLoadBoost setting switches it off. The QUIET profile never gets it.
  *
  * Register facts: Linux mainline drivers/hwmon/nct6683.c and the out-of-tree nct6687d (both GPL-2.0, facts only, no
  * code taken), confirmed on unit A by M803.
@@ -381,7 +381,7 @@ void bc250_fan_init(struct bc250_fan_ctl *ctl, int enabled, const struct bc250_f
 int bc250_fan_settle(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl, int reachable, unsigned int *action);
 
 /* The FanLoadBoost setting (rule 10), at the start and when the operator changes it. The feed-forward is on
- * unless this says otherwise; switching it off also ends a boost that holds now, and the slope rule then takes
+ * unless this or the QUIET profile says otherwise; switching it off also ends a boost that holds now, and the slope rule then takes
  * the duty down. */
 void bc250_fan_load_boost(struct bc250_fan_ctl *ctl, int enabled);
 

@@ -877,7 +877,7 @@ plan.line.fan-points|mt|787b6e90|Velocidades del ventilador: {0}
 plan.title.fan-auto|mt|16d8024e|Dejar que la placa maneje el ventilador
 plan.title.fan-curve|mt|df6aeaec|Usar una curva del ventilador
 perf.fan.boost|mt|b044d1f7|Ventilador al máximo con carga alta
-perf.fan.boost.help|mt|60253290|Cuando los gráficos trabajan intensamente durante más de dos segundos, el ventilador pasa de inmediato a velocidad máxima en lugar de esperar a que el chip se caliente. Desactívelo si quiere usar solo la curva. Una nueva configuración funciona después de reiniciar Windows.
+perf.fan.boost.help|mt|269a48f8|Cuando los gráficos trabajan intensamente durante más de dos segundos, el ventilador pasa de inmediato a velocidad máxima en lugar de esperar a que el chip se caliente. La curva silenciosa nunca lo hace. Desactívelo si quiere usar solo la curva. Una nueva configuración funciona después de reiniciar Windows.
 perf.fan.boost.now|mt|1a7edb80|El ventilador está a velocidad máxima ahora, porque los gráficos están trabajando intensamente.
 perf.fan.boost.after-restart|mt|41495538|La nueva configuración funciona después de reiniciar Windows.
 perf.fan.refuse.boost-on-already|mt|9da898c4|El ventilador al máximo con carga alta ya está activado.
