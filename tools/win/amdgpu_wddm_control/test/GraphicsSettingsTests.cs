@@ -128,6 +128,17 @@ static partial class UnitTests
         Check(SettingsSearch.Index.Any(e => e.Id == "graphics.linalg-emu" && e.Page == "graphics" && !e.ComingLater),
             "search: LinearAlgebraEmulation is searchable on the Graphics page");
 
+        // Every setting of the contract has its entry in the one list, on the page where its row stands, so that the
+        // search reaches each drawn control. A setting that waits for its ICD has no row and no entry.
+        foreach (var s in GraphicsSettings.All)
+        {
+            var page = s.GameFirst ? "games" : "graphics";
+            Equal(1, SettingsSearch.Index.Count(e => e.Id == s.SearchId), "search: " + s.Name + " has one entry (" + s.SearchId + ")");
+            Check(SettingsSearch.Index.Any(e => e.Id == s.SearchId && e.Page == page && !e.ComingLater), "search: " + s.Name + " stands on the " + page + " page");
+        }
+        foreach (var s in GraphicsSettings.AwaitingIcd)
+            Check(!SettingsSearch.Index.Any(e => e.Id == s.SearchId), "search: " + s.Name + " waits for its ICD and has no entry");
+
         // ShaderModelLimit: the newest one when absent, on the page of a game, under Graphics only.
         var sm = GraphicsSettings.Find("ShaderModelLimit");
         Check(!sm.GlobalOnly && sm.GameFirst && sm.SameAsAbsent == "0" && sm.DefaultMeans == "0" && Strings.T(sm.AbsentTextId) == "Newest", "contract: ShaderModelLimit is the newest one when absent, per game");
