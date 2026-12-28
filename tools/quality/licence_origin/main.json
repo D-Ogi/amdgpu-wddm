@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5854,
+  "ours": 5860,
   "mixed": 79,
   "foreign": 120
  },
@@ -24169,6 +24169,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/amdgpu_wddm_control/src/ClockCard.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/amdgpu_wddm_control/src/ClosureNotice.cs": {
    "state": "tracked",
    "class": "ours",
@@ -24265,6 +24270,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/src/GameLog.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/src/GamesPage.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -24524,6 +24534,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/amdgpu_wddm_control/src/ScreenPage.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/amdgpu_wddm_control/src/SelfUpdate.cs": {
    "state": "tracked",
    "class": "ours",
@@ -24699,6 +24714,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/amdgpu_wddm_control/test/ClockCardTests.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/amdgpu_wddm_control/test/ClosureTests.cs": {
    "state": "tracked",
    "class": "ours",
@@ -24745,6 +24765,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/test/GameLogTests.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/test/GamesPageTests.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -24810,6 +24835,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/test/ScaledStartTests.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/test/ScreenPageTests.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
