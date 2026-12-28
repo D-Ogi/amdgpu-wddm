@@ -13873,17 +13873,16 @@ static NTSTATUS WddmFlipInherited(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC25
 {
     BC250_DEVICE* device = Flip->Device;
     BC250_WDDM* wddm = Flip->Wddm;
-    const BOOLEAN immediate = Flip->Args->Flags.FlipImmediate ? TRUE : FALSE;
 
     if (Flip->Shape != NULL) return STATUS_NOT_SUPPORTED;
     if (!NT_SUCCESS(Status)) return Status;
-    Flip->EffectiveImmediate = immediate;
+    // The generation is odd while the primary is published here too: no way out between the two exchanges.
     InterlockedExchange(&wddm->PrimarySequence, (LONG)(Generation + 1u));
     device->PendingVrrVTotalMin = 0u;
     device->PendingVrrVTotalMax = 0u;
     WddmFlipPublish(wddm, Flip->Args, Surface);
     wddm->PrimaryNeedsRestore = FALSE;
-    wddm->DesiredOwed = immediate ? FALSE : TRUE;
+    wddm->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     InterlockedIncrement(&wddm->Flips);
     InterlockedExchange64(&wddm->ScanoutObject, 0);
     InterlockedExchange(&wddm->PrimarySequence, (LONG)(Generation + 2u));
@@ -14124,13 +14123,14 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     const DXGKARG_SETVIDPNSOURCEADDRESS* args = flip->Args;
     const ULONG generation = (ULONG)wddm->PrimarySequence;
     const LONGLONG address = args->PrimaryAddress.QuadPart;
-    BOOLEAN immediate = args->Flags.FlipImmediate ? TRUE : FALSE;
     BC250_FLIP_SURFACE surface;
     BC250_FLIP_REFRESH refresh;
     BOOLEAN changed;
     ULONG edge;
     NTSTATUS status;
 
+    // The one place of the effective flip type for every step below: the request here, the guard before edge E can lower it.
+    flip->EffectiveImmediate = args->Flags.FlipImmediate ? TRUE : FALSE;
     WddmFlipCountFlags(wddm, args);
     status = WddmFlipKeptSurface(flip, &surface);
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && !device->VidPnFlipEnabled)
@@ -14142,7 +14142,6 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // A shape of the multiplane-overlay DDI needs its allocation and the flip path; the deposit of a closed flip gate
     // has no pipe to shape.
     if (flip->Shape && (args->hAllocation == NULL || !device->VidPnFlipEnabled)) status = STATUS_NOT_SUPPORTED;
-    flip->EffectiveImmediate = immediate;
 
     edge = WddmFlipDecide(flip, status, generation);
     changed = WddmFlipChanges(flip, &surface);
@@ -14173,24 +14172,23 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // plane already matches (shape, requestor/display plan, pitch, format via the single shared DcnFlipIsAddressOnly
     // predicate) and no restore is pending (retained D3/D0 resume or writer bridge). When the hardware flip gate is
     // closed no register write or DcnImmediateObserve occurs, so software-only reporting keeps the request.
-    if (immediate && device->VidPnFlipEnabled &&
+    if (flip->EffectiveImmediate && device->VidPnFlipEnabled &&
         (wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))
-        immediate = FALSE;
-    flip->EffectiveImmediate = immediate;
+        flip->EffectiveImmediate = FALSE;
 
     // E: no writer, an even generation. The generation is odd while this transaction runs, so that the vblank DPC's
     // lock-free reads (WddmReadCompletedPrimary) never cross it.
     InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));
     if (!device->VidPnFlipEnabled)
         flip->Result = WddmFlipSoftware(flip, &surface, changed);
-    else if (changed || (immediate && DcnFlipPending(device, (ULONGLONG)address)))
+    else if (changed || (flip->EffectiveImmediate && DcnFlipPending(device, (ULONGLONG)address)))
         flip->Result = WddmFlipProgram(flip, &surface, &refresh, generation, changed);
     else
     {
         // The address is published already. A next-VSync request waits for the report that carries it; an immediate
         // one is complete by the stricter vblank test (DcnFlipPending: the pending bit clear and EARLIEST_INUSE on it).
         if (refresh.Valid) ConnectorQueueVrrState(device, refresh.State, refresh.FixedHz);
-        wddm->DesiredOwed = immediate ? FALSE : TRUE;
+        wddm->DesiredOwed = flip->EffectiveImmediate ? FALSE : TRUE;
         flip->Result = STATUS_SUCCESS;
     }
     InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 2u));
