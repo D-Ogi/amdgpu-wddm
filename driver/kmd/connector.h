@@ -193,9 +193,14 @@ NTSTATUS ConnectorLinkOverlayCheck(struct _BC250_DEVICE* Device,
 // and its link is off and not suspended: a power-on CommitVidPn must program it
 // (BD-195). *Active and *Connected are for the caller's log.
 BOOLEAN ConnectorLinkNeedsPowerOn(struct _BC250_DEVICE* Device, BOOLEAN* Active, BOOLEAN* Connected);
+// Called at PASSIVE with Connector.Operation held, before the drain revokes the generation.
+BOOLEAN ConnectorLinkUsesDsc(struct _BC250_DEVICE* Device);
 // Both called at PASSIVE with Connector.Operation held. Resume may access
 // hardware in retained power phase 3, before notifications reopen in phase 0.
 NTSTATUS ConnectorLinkSuspend(struct _BC250_DEVICE* Device);
+// Only after a failed early DSC suspend, generation retirement and the idle wait.
+// The caller holds Connector.Operation. Do not send an AUX transaction.
+NTSTATUS ConnectorLinkSuspendLocal(struct _BC250_DEVICE* Device);
 NTSTATUS ConnectorLinkResume(struct _BC250_DEVICE* Device, ULONG Generation);
 // The resume that replays no timing (BD-188): the sink changed, could not be read or could not be restored. No
 // hardware access; the connector worker's disable at phase 0 takes down what is lit.

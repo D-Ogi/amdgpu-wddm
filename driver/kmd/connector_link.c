@@ -112,6 +112,7 @@ typedef struct CONNECTOR_LINK {
     BOOLEAN PconFrlBlocked, UsedPconFrl, UsedPconColorConv;
     BC250_DP_PCON_RESULT PconResult;
     ULONG DscGeneration;
+    NTSTATUS DscCleanupStatus;
     BOOLEAN UsedDsc;
     NTSTATUS IoStatus;
     BC250_SCALER_RESULT ScalerResult;
@@ -1228,6 +1229,10 @@ static void PconLowerCeilingLocked(CONNECTOR_LINK* c,ULONG MinFrlGbps,ULONG Trai
         c->PconFrlLimitGbps=ceiling;
     }
 }
+static void ForgetPconLocked(CONNECTOR_LINK* c)
+{
+    c->UsedPconFrl=FALSE;c->UsedPconColorConv=FALSE;c->ActivePconFrlGbps=0;c->PconGeneration=0;
+}
 static void ConnectorLinkDisarmPconLocked(CONNECTOR_LINK* c)
 {
     if(!c || (!c->UsedPconFrl && !c->UsedPconColorConv)) return;
@@ -1253,7 +1258,7 @@ static void ConnectorLinkDisarmPconLocked(CONNECTOR_LINK* c)
         c->Failure=savedFailure;
         c->Step=savedStep;
     }
-    c->UsedPconFrl=FALSE;c->UsedPconColorConv=FALSE;c->ActivePconFrlGbps=0;c->PconGeneration=0;
+    ForgetPconLocked(c);
 }
 static int DscRead(void* Context,uint32_t Address,uint8_t* Data,uint32_t Length)
 {
@@ -1275,30 +1280,40 @@ static void DscIoInit(CONNECTOR_LINK* c,BC250_DP_DSC_IO* Io)
 {
     Io->Context=c;Io->Current=PconCurrent;Io->Read=DscRead;Io->Write=DscWrite;
 }
-static void ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
+static NTSTATUS ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
 {
-    if(!c || !c->UsedDsc) return;
-    // Guard on c->DscGeneration (the generation that armed DSC), never c->Generation, and
-    // preserve c->Failure / c->Step so best-effort disarm cannot mask a real Apply failure.
-    if(c->DscGeneration!=0u && LinkOwned(c) &&
-       ConnectorGenerationCurrent(c->Device,c->DscGeneration)) {
-        BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
-        ULONG savedStep=c->Step;
-        BOOLEAN wasOpen=c->Aux.Open?TRUE:FALSE;
-        NTSTATUS auxSt=STATUS_SUCCESS;
-        if(!wasOpen) {
-            auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
-        }
-        if(NT_SUCCESS(auxSt)) {
-            BC250_DP_DSC_IO dscIo;
-            DscIoInit(c,&dscIo);
-            (void)Bc250DpDscSetRxEnable(&dscIo,BC250_DP_DSC_RX_DISABLE);
-        }
-        if(!wasOpen && c->Aux.Open) (void)CloseAux(c);
-        c->Failure=savedFailure;
-        c->Step=savedStep;
+    BC250_CONNECTOR_FAILURE_DIAG savedFailure;
+    ULONG savedStep;
+    BOOLEAN wasOpen;
+    NTSTATUS status=STATUS_SUCCESS;
+    if(!c->UsedDsc)return STATUS_SUCCESS;
+    // Do not mistake a power drain for a new receiver. Retire a stale
+    // generation only when the replacement generation itself is current.
+    if(!LinkOwned(c) || !c->DscGeneration || !ConnectorGenerationCurrent(c->Device,c->Generation))
+        return c->DscCleanupStatus=STATUS_RETRY;
+    if(c->DscGeneration!=c->Generation) {
+        c->UsedDsc=FALSE;c->DscGeneration=0;
+        c->DscCleanupStatus=STATUS_RETRY;
+        return STATUS_SUCCESS;
     }
-    c->UsedDsc=FALSE;c->DscGeneration=0;
+    savedFailure=c->Failure;savedStep=c->Step;
+    wasOpen=c->Aux.Open?TRUE:FALSE;
+    if(!wasOpen)status=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+    if(NT_SUCCESS(status)) {
+        BC250_DP_DSC_IO dscIo;
+        DscIoInit(c,&dscIo);
+        if(!PconCurrent(c))status=STATUS_RETRY;
+        else if(Bc250DpDscSetRxEnable(&dscIo,BC250_DP_DSC_RX_DISABLE)!=BC250_DP_DSC_OK)
+            status=PconCurrent(c)?STATUS_IO_DEVICE_ERROR:STATUS_RETRY;
+    }
+    if(!wasOpen && c->Aux.Open) {
+        NTSTATUS close=CloseAux(c);
+        if(NT_SUCCESS(status))status=close;
+    }
+    c->Failure=savedFailure;c->Step=savedStep;
+    if(NT_SUCCESS(status) && !PconCurrent(c))status=STATUS_RETRY;
+    if(NT_SUCCESS(status)) {c->UsedDsc=FALSE;c->DscGeneration=0;}
+    return c->DscCleanupStatus=status;
 }
 static int CecRead(void* Context,uint32_t Address,uint8_t* Data,uint32_t Length)
 {
@@ -1594,15 +1609,14 @@ static NTSTATUS DisableOwned(CONNECTOR_LINK* c)
     if(c->UsedVrr) {
         ConnectorLinkDisarmVrrLocked(c,c->Device,TRUE);
     }
-    // Disarm DPCD DSC (0x160 = 0) before tearing down PCON FRL (0x305A).
+    LINK_CALL(c,BC250_LINK_STREAM_BLANK,Bc250DpStreamBlank(&c->Io));
     if(c->UsedDsc) {
-        ConnectorLinkDisarmDscLocked(c);
+        LINK_CALL(c,BC250_LINK_DSC,ConnectorLinkDisarmDscLocked(c));
     }
     if(c->UsedPconFrl || c->UsedPconColorConv) {
         ConnectorLinkDisarmPconLocked(c);
     }
     c->ActivePconFrlGbps=0;
-    LINK_CALL(c,BC250_LINK_STREAM_BLANK,Bc250DpStreamBlank(&c->Io));
     if(c->Hdmi.Dirty) {
         LINK_CALL(c,BC250_LINK_HDMI_RESTORE,
             Bc250HdmiLinkRestore(&c->Hdmi)?STATUS_DEVICE_DATA_ERROR:STATUS_SUCCESS);
@@ -2496,32 +2510,64 @@ BOOLEAN ConnectorLinkNeedsPowerOn(BC250_DEVICE* Device,BOOLEAN* Active,BOOLEAN* 
     ConnectorOperationRelease(Device);return needs;
 }
 
-NTSTATUS ConnectorLinkSuspend(BC250_DEVICE* Device)
+BOOLEAN ConnectorLinkUsesDsc(BC250_DEVICE* Device)
+{
+    CONNECTOR_LINK* c=Device->ConnectorLink;
+    return c && c->UsedDsc;
+}
+
+static NTSTATUS SuspendLink(BC250_DEVICE* Device,BOOLEAN LocalOnly)
 {
     CONNECTOR_LINK* c=Device->ConnectorLink;ULONG generation;NTSTATUS status,finish;
     // D3, first: the adapter powers down whatever this returns (power.c), and the pointer comes back with the pipe at
     // the resume. An early return below must not leave the cursor enabled over registers that D0 resets.
-    DcnCursorPipeGone(Device);
+    if(!LocalOnly)DcnCursorPipeGone(Device);
     if(!c)return STATUS_SUCCESS;
-    DpAudioStop(Device);
+    // Operation protects the cached mode even if audio or writer acquisition fails.
+    if(LocalOnly && c->UsedDsc)c->Current.Valid=FALSE;
+    if(!LocalOnly)DpAudioStop(Device);
     if(!DpAudioQuiesced(Device))return STATUS_DEVICE_NOT_READY;
     // A detached link is off and its plane blank: nothing to take or restore (BD-195, I6).
-    if(!c->Active) {Begin(c,c->Generation,TRUE);CecSuspendLocked(c,TRUE);End(c);c->Suspended=TRUE;return STATUS_SUCCESS;}
+    if(!c->Active && !c->UsedDsc && !c->UsedPconFrl && !c->UsedPconColorConv) {Begin(c,c->Generation,TRUE);CecSuspendLocked(c,(BOOLEAN)!LocalOnly);End(c);c->Suspended=TRUE;return STATUS_SUCCESS;}
     if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_SUSPEND,&generation))return STATUS_DEVICE_BUSY;
-    {
-        Begin(c,c->Generation,TRUE);
-        if(c->UsedVrr) ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
-        if(c->UsedDsc) ConnectorLinkDisarmDscLocked(c);
-        if(c->UsedPconFrl || c->UsedPconColorConv) ConnectorLinkDisarmPconLocked(c);
-        CecSuspendLocked(c,TRUE);
-        End(c);
+    status=STATUS_SUCCESS;
+    Begin(c,c->Generation,TRUE);
+    if(!LocalOnly && c->UsedVrr) ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
+    if(c->UsedDsc || c->UsedPconFrl || c->UsedPconColorConv) {
+        LinkStep(c,BC250_LINK_STREAM_BLANK,FALSE);
+        status=Bc250DpStreamBlank(&c->Io);
+        if(NT_SUCCESS(status) && c->UsedDsc && !LocalOnly) {
+            LinkStep(c,BC250_LINK_DSC,FALSE);
+            status=ConnectorLinkDisarmDscLocked(c);
+        }
+        if(!NT_SUCCESS(status)) {
+            if(!LocalOnly)SaveFailure(c,status);
+            c->Current.Valid=FALSE;
+        } else if(c->UsedPconFrl || c->UsedPconColorConv) {
+            // The drain revoked the old generation. Only drop its local
+            // converter state after a confirmed blank. DSC stays pending.
+            if(LocalOnly)ForgetPconLocked(c);
+            else ConnectorLinkDisarmPconLocked(c);
+        }
     }
-    status=c->Inherited?DcnRestorePostDisplay(Device):DcnRuntimeSurface(Device,FALSE);
+    CecSuspendLocked(c,(BOOLEAN)!LocalOnly);
+    End(c);
+    if(NT_SUCCESS(status))status=c->Inherited?DcnRestorePostDisplay(Device):DcnRuntimeSurface(Device,FALSE);
     if(NT_SUCCESS(status))status=DcnSetVisibility(Device,FALSE);
     if(NT_SUCCESS(status))Device->SourceVisible=FALSE;
     if(NT_SUCCESS(status))c->Suspended=TRUE;
     finish=WddmPrimaryExclusiveEnd(Device,generation,TRUE);
     return NT_SUCCESS(finish)?status:finish;
+}
+
+NTSTATUS ConnectorLinkSuspend(BC250_DEVICE* Device)
+{
+    return SuspendLink(Device,FALSE);
+}
+
+NTSTATUS ConnectorLinkSuspendLocal(BC250_DEVICE* Device)
+{
+    return SuspendLink(Device,TRUE);
 }
 
 NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)

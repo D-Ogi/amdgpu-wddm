@@ -1113,12 +1113,23 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
     return status;
 }
 
-static NTSTATUS ConnectorDrain(BC250_DEVICE* Device, BOOLEAN Suspend)
+// A receiver must see its last AUX transaction on the generation that
+// enabled it. Serialize against commits until the generation is revoked.
+// Leave HPD live during the transaction. An unplug must still cancel it.
+static NTSTATUS ConnectorBeginDrain(BC250_DEVICE* Device, BOOLEAN Suspend, BOOLEAN* Attempted)
 {
     BC250_CONNECTOR* c = &Device->Connector;
     KIRQL irql;
     NTSTATUS status = STATUS_SUCCESS;
-    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    BOOLEAN checkDsc = Suspend && Bc250DcnCapsDsc(Device->DcnCaps);
+    *Attempted = FALSE;
+    if (checkDsc) {
+        ConnectorOperationAcquire(Device);
+        if (ConnectorLinkUsesDsc(Device)) {
+            *Attempted = TRUE;
+            status = ConnectorLinkSuspend(Device);
+        }
+    }
     KeAcquireSpinLock(&c->Lock, &irql);
     InterlockedExchange(&c->Running, 0);
     if (!Suspend) InterlockedExchange(&c->Enabled, 0);
@@ -1126,6 +1137,20 @@ static NTSTATUS ConnectorDrain(BC250_DEVICE* Device, BOOLEAN Suspend)
     InterlockedIncrement(&c->Generation);
     KeCancelTimer(&c->Debounce);
     KeReleaseSpinLock(&c->Lock, irql);
+    // A worker can be waiting for Operation. Release it before the Idle wait.
+    if (checkDsc) ConnectorOperationRelease(Device);
+    return status;
+}
+
+static NTSTATUS ConnectorDrain(BC250_DEVICE* Device, BOOLEAN Suspend)
+{
+    BC250_CONNECTOR* c = &Device->Connector;
+    KIRQL irql;
+    NTSTATUS status = STATUS_SUCCESS;
+    BOOLEAN attempted;
+    NTSTATUS early;
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    early = ConnectorBeginDrain(Device, Suspend, &attempted);
     if (c->Hpd.Saved)
         status = Device->Dxgk.DxgkCbSynchronizeExecution ? SynchronizeHpd(Device, FALSE) :
             STATUS_DEVICE_NOT_READY;
@@ -1147,7 +1172,15 @@ static NTSTATUS ConnectorDrain(BC250_DEVICE* Device, BOOLEAN Suspend)
         (ULONG)c->StartStatus,c->StartKind,c->StartAdapter,c->StartLimit,c->StartTargets,c->StartAccepted);
     ConnectorLinkLogOpen(Device);
     ConnectorLogChildSummary(Device);   // BD-341: what Windows was told, before the link goes
-    if (Suspend) {
+    if (attempted) {
+        if (!NT_SUCCESS(early)) {
+            // The receiver is no longer ours. Retry local display cleanup once at idle.
+            NTSTATUS local=ConnectorLinkSuspendLocal(Device);
+            if (!NT_SUCCESS(local))
+                GuardLog("connector: local suspend after %08lX failed %08lX",(ULONG)early,(ULONG)local);
+            status=early;
+        }
+    } else if (Suspend) {
         NTSTATUS linkStatus=ConnectorLinkSuspend(Device);
         if (NT_SUCCESS(status)) status=linkStatus;
     } else {

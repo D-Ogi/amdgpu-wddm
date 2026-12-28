@@ -39,9 +39,9 @@ def main():
     types = data[data.index("#define LINK_TAG"):data.index("static ULONGLONG LinkNow")]
     names = (
         "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall DpInfoRead DpInfoWrite DpInfoStall HdmiInfoOwned HdmiInfoRead HdmiInfoWrite HdmiInfoDelay DpInfoUpdateLocked DpVrrPacketUpdateLocked HdmiVrrPacketUpdateLocked HdmiVrrStopActiveSlotsLocked DpMsaIgnore ClearDeviceVrrState WireReset SourceOff AudioSinkForget ConnectorLinkDisarmVrrLocked Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay PlanWire Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
-        "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable PconCurrent PconRead PconWrite PconDelay PconIoInit PconLowerCeilingLocked ConnectorLinkDisarmPconLocked DscRead DscWrite DscIoInit ConnectorLinkDisarmDscLocked CecRead CecWrite CecDelay CecIoInit CecSnapshotBeginLocked CecCommitDeltaLocked CecSuspendLocked CecResumeReapplyAuxLocked CecResumeReapplyLocked CecDisableOnReleaseLocked "
+        "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable PconCurrent PconRead PconWrite PconDelay PconIoInit PconLowerCeilingLocked ForgetPconLocked ConnectorLinkDisarmPconLocked DscRead DscWrite DscIoInit ConnectorLinkDisarmDscLocked CecRead CecWrite CecDelay CecIoInit CecSnapshotBeginLocked CecCommitDeltaLocked CecSuspendLocked CecResumeReapplyAuxLocked CecResumeReapplyLocked CecDisableOnReleaseLocked "
         "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable ConnectorLinkCheck TrainingResult MeasureDto WireDepth ApplyPipe PconFailed ApplyPconFrl ApplyPconColor ApplyTraining ApplySink ApplyDp ApplyHdmiStream ApplyTmds ApplyPicture ApplyVrr ApplyCommitted Apply PathAnswer CommitBridge SameWire TimingOnWire AdmitTiming AdmitDetach CommitAdmit CommitBlank CapturePrevious CommitSwitch CommitRecover CommitChange CommitLink ConnectorLinkCommitResult ConnectorLinkCommit "
-        "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkSuspend ConnectorLinkResume ConnectorLinkResumeChanged "
+        "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkUsesDsc SuspendLink ConnectorLinkSuspend ConnectorLinkSuspendLocal ConnectorLinkResume ConnectorLinkResumeChanged "
         "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease ConnectorLinkGetLimits ConnectorLinkGetPconLimits ConnectorLinkUpdateHdrMeta ConnectorLinkUpdateVrrState CecFillReplyFromState ConnectorCecRequest"
     ).split()
     chunks = []
@@ -213,20 +213,25 @@ def main():
     connector_source = source.with_name("connector.c")
     connector = connector_source.read_text(encoding="utf-8")
     decisions = []
-    for name in ("ConnectorRefusalPreserved",):
-        match = list(re.finditer(r"(?m)^(?:BOOLEAN|NTSTATUS|void) " + name + r"\([^;]*?\)\s*\{", connector))
+    power_source = source.with_name("power.c")
+    power = power_source.read_text(encoding="utf-8")
+    for name in ("ConnectorRefusalPreserved", "ConnectorBeginDrain", "ConnectorDrain",
+                 "ConnectorSuspend", "PowerAdapterDown"):
+        unit = power if name == "PowerAdapterDown" else connector
+        match = list(re.finditer(r"(?m)^(?:static )?(?:BOOLEAN|NTSTATUS|void) " + name + r"\([^;]*?\)\s*\{", unit))
         if len(match) != 1:
             raise SystemExit(f"Expected one {name} definition")
         start = match[0].start()
-        end = connector.index("{", start) + 1
+        end = unit.index("{", start) + 1
         depth = 1
         while depth:
-            depth += (connector[end] == "{") - (connector[end] == "}")
+            depth += (unit[end] == "{") - (unit[end] == "}")
             end += 1
-        decisions.append(connector[start:end])
+        decisions.append(unit[start:end])
     (args.out / "connector_decision.inc").write_text("\n".join(decisions), encoding="utf-8")
     print(f"connector.c SHA256 {hashlib.sha256(connector_source.read_bytes()).hexdigest()};"
-          f" {len(decisions)} unchanged refusal decision body")
+          f" {len(decisions)} unchanged connector decisions")
+    print(f"power.c SHA256 {hashlib.sha256(power_source.read_bytes()).hexdigest()}")
     (args.out / "connector_link_types.inc").write_text(types, encoding="utf-8")
     (args.out / "connector_link_bodies.inc").write_text("\n".join(chunks), encoding="utf-8")
     print(f"connector_link.c SHA256 {hashlib.sha256(source.read_bytes()).hexdigest()}; {len(names)} unchanged bodies"

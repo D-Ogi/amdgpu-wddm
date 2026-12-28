@@ -79,6 +79,17 @@ typedef union {
 typedef void* PVOID;
 #include "../display_bridge.h"
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
+typedef struct {
+    volatile LONG Running,Enabled,Suspended,Generation;
+    unsigned Debounce,Idle;
+    struct { unsigned Saved; } Hpd;
+    volatile LONG Pending,RxPending,HdrMetaPending,VrrStatePending;
+    volatile LONG Interrupts,RxInterrupts,Workers,Discoveries,Stale,Refusals;
+    volatile LONG Notifications,NotifyFailures,DiscoveryRetries;
+    ULONG StartStatus,StartKind,StartAdapter,StartLimit,StartTargets,StartAccepted;
+    unsigned Lock;BC250_CONNECTOR_OPEN_DIAG FirstOpen;BC250_CONNECTOR_TARGET_DIAG FirstAttempt;
+        BC250_CONNECTOR_FAILURE_DIAG FirstFailure;BC250_CONNECTOR_RECOVERY_DIAG FirstRecovery;
+        unsigned CecLock;BC250_DP_CEC_STATE Cec;} BC250_CONNECTOR;
 typedef struct _BC250_DEVICE {
     ULONG* Mmio;
     ULONG PciId;
@@ -112,9 +123,8 @@ typedef struct _BC250_DEVICE {
     TEST_POST Post, RuntimePost;
     volatile LONG RuntimePostValid, RuntimeDisplayChanged;
     struct { volatile LONG SourceWidth, SourceHeight; ULONG Scaling,InheritedSupport;NTSTATUS InheritedPipeStatus;BC250_INHERITED_PIPE InheritedPipe; } Modeset;
-    struct {unsigned Lock;BC250_CONNECTOR_OPEN_DIAG FirstOpen;BC250_CONNECTOR_TARGET_DIAG FirstAttempt;
-        BC250_CONNECTOR_FAILURE_DIAG FirstFailure;BC250_CONNECTOR_RECOVERY_DIAG FirstRecovery;
-        unsigned CecLock;BC250_DP_CEC_STATE Cec;} Connector;
+    BC250_CONNECTOR Connector;
+    struct { unsigned DxgkCbSynchronizeExecution; } Dxgk;
     struct { unsigned Lock; ULONG PortId, OsManufacturer, OsProduct; } DpAudio;
     struct { int Readers; } StartHealth;
 } BC250_DEVICE;
@@ -187,7 +197,11 @@ static unsigned plan_invalid, optc_reason;
 static unsigned apply_count, tx_enabled, plane_blank, otg_blank, crtc_enabled, output_black, aux_open, dp_stream_active, hw_dig_mode;
 static unsigned pipe_programs, pipe_plans;   /* BD-197: successful pipe steps, and their recorded plans */
 static unsigned persistent_aux_fail, firmware_frees, pool_frees, audio_debt;
-static unsigned observed_generation, fault_triggered;
+static unsigned observed_generation, fault_triggered, drain_test;
+static const char* local_failure;
+static unsigned release_on_idle;
+static NTSTATUS display_failure;
+static unsigned local_errors;
 /* 1 = inherited firmware surface; 2 = reserved runtime surface. */
 static unsigned scanned_surface, original_surface_restores;
 static BC250_TARGET_TIMING inherited_timing;
@@ -221,7 +235,7 @@ static ULONGLONG KeQueryInterruptTime(void) { return clock_us*10ull; }
 static PKTHREAD KeGetCurrentThread(void) { return thread; }
 static KIRQL KeGetCurrentIrql(void) { return (KIRQL)test_irql; }
 static int ConnectorGenerationCurrent(BC250_DEVICE* d,ULONG generation)
-{ CHECK(d==&device);return generation==observed_generation; }
+{ CHECK(d==&device);return generation==observed_generation && (!drain_test || d->Connector.Running); }
 static void ConnectorOperationAcquire(BC250_DEVICE* d)
 { CHECK(d==&device && !operation_locks);++operation_locks; }
 static void ConnectorOperationRelease(BC250_DEVICE* d)
@@ -348,7 +362,15 @@ static void GuardLog(const char* format,...)
     CHECK(format!=NULL && !spin_locks);
     CHECK(!memcmp(diag_snapshot,&device.Connector,sizeof(diag_snapshot)));
     va_start(args,format);n=vsnprintf(log_ring[log_next%64],512,format,args);va_end(args);
-    CHECK(n>=0 && n<512);++log_next;++logs;
+    CHECK(n>=0 && n<512);
+    if(drain_test && strstr(format,"power: display suspend for action")) {
+        unsigned long code=0;
+        const char* hex=strstr(log_ring[log_next%64],"failed 0x");
+        CHECK(hex && sscanf_s(hex,"failed 0x%lx",&code)==1);
+        display_failure=(NTSTATUS)code;
+    }
+    if(drain_test && strstr(format,"connector: local suspend after"))++local_errors;
+    ++log_next;++logs;
 }
 /* BD-195 breadcrumbs: KeepLog is off unless a case sets keep_active; each keep is one append of the ring. */
 static int keep_active;static unsigned keeps;
@@ -387,6 +409,12 @@ int Bc250LinkAtomScopedRegister(const BC250_LINK_ATOM* a,uint32_t dword,int writ
 { (void)dword;(void)write;return a->ClockScope!=0; }
 static NTSTATUS KeWaitForSingleObject(void* mutex,int reason,int mode,int alert,LARGE_INTEGER* timeout)
 {
+    if(mutex==&device.Connector.Idle) {
+        CHECK(!operation_locks && !spin_locks && !timeout && !device.Connector.Running);
+        CHECK(event_count<1024);events[event_count++]="wait-idle";
+        if(release_on_idle)acquire_fail=0;
+        return STATUS_SUCCESS;
+    }
     CHECK(mutex==&device.PspSessionLock && !test_irql && !psp_locks);
     CHECK(reason==Executive && mode==KernelMode && !alert);
     ++psp_waits;psp_last_timeout=timeout?timeout->QuadPart:0;
@@ -457,6 +485,34 @@ static NTSTATUS DisplayMeasureRefresh(const BC250_DEVICE* d,ULONG ht,ULONG vt,UL
 static ULONG Protocol(const BC250_SINK* Sink);
 #include "connector_link_bodies.inc"
 /* BD-169 review: connector.c's own decision about a refused start, unchanged. */
+static LONG InterlockedIncrement(volatile LONG* p)
+{
+    CHECK(spin_locks && p==&device.Connector.Generation);
+    CHECK(event_count<1024);events[event_count++]="retire";
+    return ++*p;
+}
+static void KeCancelTimer(unsigned* timer)
+{ CHECK(spin_locks && timer==&device.Connector.Debounce); ++*timer; }
+/* PowerAdapterDown through the actual connector state changes. External
+ * effects end at the timer, display I/O and retained engine boundaries. */
+typedef unsigned DEVICE_POWER_STATE, POWER_ACTION;
+static LONG ReadAtomic(volatile LONG* p) { return InterlockedCompareExchange(p,0,0); }
+static NTSTATUS SynchronizeHpd(BC250_DEVICE* d,BOOLEAN start)
+{ CHECK(d==&device && !start && !spin_locks && !operation_locks);return STATUS_SUCCESS; }
+static void KeFlushQueuedDpcs(void)
+{ CHECK(!spin_locks && !operation_locks && !device.Connector.Running); }
+static void ConnectorLogChildSummary(BC250_DEVICE* d)
+{ CHECK(d==&device && operation_locks==1 && !spin_locks); }
+static void ModesetPowerDown(BC250_DEVICE* d) { CHECK(d==&device); }
+static unsigned engine_saves;
+static NTSTATUS GpuSetPowerRetained(BC250_DEVICE* d,DEVICE_POWER_STATE state,POWER_ACTION action)
+{
+    CHECK(d==&device && state==4 && action==2 && !spin_locks && !operation_locks);
+    CHECK(!d->Connector.Running && d->Connector.Suspended);
+    ++engine_saves;
+    CHECK(event_count<1024);events[event_count++]="save-engines";
+    return STATUS_SUCCESS;
+}
 #include "connector_decision.inc"
 
 /* Model each hardware boundary as a cancellation-aware call, as the real I/O
@@ -468,6 +524,11 @@ static long boundary_step(void* context,const char* name,int needs_owner)
     CHECK(c==&link && test_irql==0 && !spin_locks && !fp_saved);
     CHECK(event_count<sizeof(events)/sizeof(events[0]));events[event_count++]=name;tell("%s ",name);
     ++boundary_steps;
+    if(drain_test && !device.Connector.Running) {
+        CHECK(!strcmp(name,"dp-blank") || !strcmp(name,"suspend-surface") ||
+            !strcmp(name,"original-surface") || !strcmp(name,"visibility-off"));
+        if(local_failure && !strcmp(name,local_failure)) return STATUS_DEVICE_NOT_READY;
+    }
     if(boundary_steps==cancel_step) { ++observed_generation;fault_triggered=1; }
     if(boundary_steps==power_step) { device.Mmio=NULL;fault_triggered=1; }
     if(boundary_steps==timeout_step) { clock_us=c->Deadline+1;fault_triggered=1; }
@@ -784,8 +845,11 @@ enum BC250_DP_PCON_STATUS Bc250DpPconCheckActive(const BC250_DP_PCON_IO* io, uns
 static unsigned dsc_rx_enable_calls, dsc_rx_enable_last, dsc_rx_fail_write;
 enum BC250_DP_DSC_STATUS Bc250DpDscSetRxEnable(const BC250_DP_DSC_IO* io, unsigned rxMode)
 {
-    CHECK(io && aux_open); ++dsc_rx_enable_calls; dsc_rx_enable_last = rxMode;
+    CHECK(io && aux_open);
+    if(drain_test)CHECK(operation_locks==1 && !spin_locks && device.Connector.Running);
+    ++dsc_rx_enable_calls; dsc_rx_enable_last = rxMode;
     if(event_count<1024)events[event_count++]="dsc-rx";
+    if(dsc_rx_fail_write==2) {clock_us=link.Deadline+1;return BC250_DP_DSC_IO_ERROR;}
     if(dsc_rx_fail_write && io->Write) { uint8_t z = 0u; (void)io->Write(io->Context, 0x160u, &z, 1u); return BC250_DP_DSC_IO_ERROR; }
     return BC250_DP_DSC_OK;
 }
@@ -3480,6 +3544,110 @@ static void apply_vrr(void)
 #endif
 }
 
+static void dsc_power_down(void)
+{
+    BC250_DCN_CAPS caps=Bc250DcnCaps201;
+    unsigned variant;
+    caps.DscCount=1;
+    caps.Dsc=BC250_DCN_FEAT_PROVEN;
+    for(variant=0;variant<13;++variant) {
+        ULONGLONG start;
+        int localBlank, idle, save;
+        const char* surface = variant==7 ? "original-surface" : "suspend-surface";
+        reset(BC250_SINK_DP);
+        CHECK(commit()==STATUS_SUCCESS);
+        if(variant!=0)device.DcnCaps=&caps;
+        if(variant>=2) {
+            link.UsedDsc=TRUE;
+            link.DscGeneration=observed_generation;
+        }
+        drain_test=1;
+        device.Connector.Running=1;
+        device.Connector.Enabled=1;
+        device.Connector.Hpd.Saved=1;
+        device.Dxgk.DxgkCbSynchronizeExecution=1;
+        device.Connector.Generation=(LONG)observed_generation;
+        memcpy(diag_snapshot,&device.Connector,sizeof(diag_snapshot));
+        event_count=boundary_steps=dsc_rx_enable_calls=engine_saves=0;
+        display_failure=0;
+        release_on_idle=local_errors=pcon_reset_calls=0;
+        local_failure=NULL;
+        if(variant>=3){
+            link.UsedPconFrl=link.UsedPconColorConv=TRUE;
+            link.PconGeneration=observed_generation;
+            link.ActivePconFrlGbps=40;
+        }
+        if(variant==3)fail_step=1;       /* Failed DP blank */
+        if(variant==4)cancel_step=2;     /* HPD during AUX open */
+        if(variant==5 || (variant>=7 && variant<=10))dsc_rx_fail_write=1;
+        if(variant==7)link.Inherited=TRUE;
+        if(variant==8)local_failure="dp-blank";
+        if(variant==9)local_failure="suspend-surface";
+        if(variant==10)local_failure="visibility-off";
+        if(variant==11)acquire_fail=release_on_idle=1;
+        if(variant==12)audio_debt=1;
+        if(variant==6)dsc_rx_fail_write=2; /* No reply before the link deadline */
+        start=clock_us;
+        CHECK(PowerAdapterDown(&device,4,2)==STATUS_SUCCESS);
+        dsc_rx_fail_write=drain_test=0;
+        CHECK(engine_saves==1 && clock_us-start<=2*LINK_CLEANUP_US);
+        CHECK(device.Connector.Generation==8 && device.Connector.Suspended && !device.Connector.Running);
+        CHECK(device.Connector.Enabled && device.Connector.Debounce==1);
+        idle=event_index("wait-idle",0);
+        save=event_index("save-engines",0);
+        localBlank=event_index("dp-blank",(unsigned)(idle+1));
+        CHECK(event_total("dp-blank")==((variant<2 || variant==12)?0u:
+            (variant==2 || variant==11)?1u:2u));
+        CHECK(!pcon_reset_calls && idle>0 && save>idle);
+        if(variant<3)CHECK(display_failure==STATUS_SUCCESS && !local_errors);
+        if(variant==2)before("visibility-off","retire");
+        before("retire","wait-idle");
+        before("wait-idle","save-engines");
+        if(variant==2) {
+            CHECK(dsc_rx_enable_calls==1 && link.Suspended && !link.UsedDsc);
+            before("dp-blank","dsc-rx");
+            before("dsc-rx","retire");
+        } else if(variant>=3) {
+            CHECK(link.UsedDsc && link.DscGeneration==7 && !link.Current.Valid);
+            CHECK(dsc_rx_enable_calls==(variant>=5 && variant<=10?1u:0u));
+            CHECK(event_index("aux-open",(unsigned)(idle+1))<0);
+            CHECK(event_index("dsc-rx",(unsigned)(idle+1))<0);
+            CHECK(local_errors==((variant>=8 && variant<=10) || variant==12?1u:0u));
+            if(variant==12) {
+                CHECK(!link.Suspended && !event_total(surface) && !event_total("visibility-off"));
+                CHECK(display_failure==STATUS_DEVICE_NOT_READY);
+            } else {
+                CHECK(!link.Current.Valid && localBlank>idle && save>localBlank);
+                CHECK(event_total(surface)==(variant==8?0u:1u));
+                CHECK(event_total("visibility-off")==((variant==8 || variant==9)?0u:1u));
+                if(variant!=8) {
+                    CHECK(!link.UsedPconFrl && !link.UsedPconColorConv &&
+                        !link.PconGeneration && !link.ActivePconFrlGbps);
+                    CHECK(localBlank<event_index(surface,0));
+                } else CHECK(link.UsedPconFrl && link.PconGeneration==7);
+                if(variant==4)CHECK(display_failure==STATUS_RETRY);
+                if(variant==11)CHECK(display_failure==STATUS_DEVICE_BUSY);
+                if(variant==3 || variant==5 || (variant>=7 && variant<=10))
+                    CHECK(display_failure==STATUS_IO_DEVICE_ERROR);
+                if(variant==6)CHECK(!NT_SUCCESS(display_failure));
+                if(variant<8 || variant==11) {
+                    before(surface,"visibility-off");
+                    before("visibility-off","save-engines");
+                    CHECK(link.Suspended && !device.SourceVisible && otg_blank);
+                } else CHECK(!link.Suspended);
+            }
+            if(variant==4)CHECK(fault_triggered && observed_generation==8 && !event_total("dsc-rx"));
+            if(variant==6)CHECK(clock_us-start>=LINK_CLEANUP_US);
+        } else {
+            CHECK(!dsc_rx_enable_calls && link.Suspended);
+            CHECK(!event_total("aux-open") && !event_total("dp-blank"));
+        }
+        local_failure=NULL;
+        release_on_idle=audio_debt=acquire_fail=0;
+        balanced();
+    }
+}
+
 static void dsc_lifecycle(void)
 {
     LINK_MODE m;
@@ -3502,7 +3670,9 @@ static void dsc_lifecycle(void)
     /* Active DSC generation matching current generation -> Disable disarms RX cleanly (0x160 = 0). */
     link.UsedDsc = TRUE;
     link.DscGeneration = observed_generation;
+    event_count=0;
     CHECK(ConnectorLinkDisable(&device, observed_generation) == STATUS_SUCCESS);
+    before("dp-blank","dsc-rx");
     balanced();
     CHECK(dsc_rx_enable_calls == 1u && dsc_rx_enable_last == BC250_DP_DSC_RX_DISABLE);
     CHECK(!link.UsedDsc && link.DscGeneration == 0u);
@@ -3531,6 +3701,7 @@ static void dsc_lifecycle(void)
     link.PconGeneration = observed_generation;
     event_count = 0u;
     CHECK(ConnectorLinkSuspend(&device) == STATUS_SUCCESS);
+    before("dp-blank","dsc-rx");
     balanced();
     CHECK(dsc_rx_enable_calls == 1u && dsc_rx_enable_last == BC250_DP_DSC_RX_DISABLE);
     CHECK(pcon_reset_calls == 1u && !link.UsedDsc && link.DscGeneration == 0u && !link.UsedPconFrl);
@@ -3543,7 +3714,7 @@ static void dsc_lifecycle(void)
         CHECK(dscIdx < pconIdx && pconIdx < 1024u);
     }
 
-    /* Best-effort DSC disarm on AUX write failure preserves prior link.Failure / link.Step. */
+    /* Pending DSC cleanup preserves the first error on a failed AUX write and close. */
     reset(BC250_SINK_DP);
     dsc_rx_enable_calls = 0u; dsc_rx_fail_write = 1u;
     CHECK(commit() == STATUS_SUCCESS);
@@ -3554,11 +3725,75 @@ static void dsc_lifecycle(void)
     link.Failure.Status = STATUS_DEVICE_DATA_ERROR;
     persistent_aux_fail = 1u;
     Begin(&link, observed_generation, TRUE);
-    ConnectorLinkDisarmDscLocked(&link);
+    CHECK(ConnectorLinkDisarmDscLocked(&link)==STATUS_IO_DEVICE_ERROR);
+    CHECK(link.DscCleanupStatus==STATUS_IO_DEVICE_ERROR && link.Aux.Open);
     End(&link);
     persistent_aux_fail = 0u; dsc_rx_fail_write = 0u;
-    CHECK(!link.UsedDsc && link.DscGeneration == 0u);
+    CHECK(link.UsedDsc && link.DscGeneration == observed_generation);
     CHECK(link.Step == BC250_LINK_PIPE && link.Failure.Status == STATUS_DEVICE_DATA_ERROR);
+
+    CHECK(ConnectorLinkDisable(&device,observed_generation)==STATUS_SUCCESS);
+    CHECK(!link.UsedDsc && !link.DscGeneration && link.DscCleanupStatus==STATUS_SUCCESS);
+    balanced();
+
+    /* A failed stream blank cannot authorize receiver or converter teardown. */
+    {
+        unsigned suspend;
+        for(suspend=0;suspend<2;++suspend) {
+            reset(BC250_SINK_DP);
+            CHECK(commit()==STATUS_SUCCESS);
+            balanced();
+            dsc_rx_enable_calls=pcon_reset_calls=event_count=boundary_steps=0;
+            link.UsedDsc=link.UsedPconFrl=TRUE;
+            link.DscGeneration=link.PconGeneration=observed_generation;
+            dp_stream_active=1;
+            fail_step=suspend?1u:3u;
+            CHECK((suspend?ConnectorLinkSuspend(&device):ConnectorLinkDisable(&device,observed_generation))==
+                STATUS_IO_DEVICE_ERROR);
+            CHECK(fault_triggered && dp_stream_active && event_total("dp-blank")==1);
+            CHECK(!dsc_rx_enable_calls && !pcon_reset_calls && link.UsedDsc && link.UsedPconFrl);
+            CHECK(!link.Suspended && !link.Current.Valid);
+            balanced();
+        }
+    }
+    /* A generation revoked during AUX open cannot receive a DSC write. */
+    reset(BC250_SINK_DP);
+    CHECK(commit()==STATUS_SUCCESS);
+    dsc_rx_enable_calls=pcon_reset_calls=event_count=boundary_steps=0;
+    link.UsedDsc=link.UsedPconFrl=TRUE;
+    link.DscGeneration=link.PconGeneration=observed_generation;
+    cancel_step=2;
+    CHECK(ConnectorLinkSuspend(&device)==STATUS_RETRY);
+    CHECK(fault_triggered && !dsc_rx_enable_calls && !pcon_reset_calls);
+    CHECK(link.UsedDsc && link.UsedPconFrl && !link.Current.Valid);
+    CHECK(link.DscCleanupStatus==STATUS_RETRY && !link.Suspended && !link.Aux.Open);
+    balanced();
+
+    /* Simulate the invalidated generation after draining the connector for D3. */
+    reset(BC250_SINK_DP);
+    CHECK(commit()==STATUS_SUCCESS);
+    dsc_rx_enable_calls=pcon_reset_calls=event_count=0;
+    link.UsedDsc=link.UsedPconFrl=TRUE;
+    link.DscGeneration=link.PconGeneration=observed_generation;
+    ++observed_generation;
+    CHECK(ConnectorLinkSuspend(&device)==STATUS_RETRY);
+    CHECK(link.UsedDsc && link.DscGeneration!=observed_generation && !link.Current.Valid);
+    CHECK(event_total("dp-blank")==1 && !dsc_rx_enable_calls && !pcon_reset_calls);
+    balanced();
+
+    /* Keep an unresolved receiver after a write failure. Release the primary writer. */
+    reset(BC250_SINK_DP);
+    CHECK(commit()==STATUS_SUCCESS);
+    link.UsedDsc=link.UsedPconFrl=TRUE;
+    link.DscGeneration=link.PconGeneration=observed_generation;
+    dsc_rx_enable_calls=pcon_reset_calls=event_count=0;
+    dsc_rx_fail_write=1;
+    CHECK(ConnectorLinkSuspend(&device)==STATUS_IO_DEVICE_ERROR);
+    dsc_rx_fail_write=0;
+    CHECK(event_total("dp-blank")==1 && dsc_rx_enable_calls==1 && !pcon_reset_calls);
+    CHECK(link.UsedDsc && link.UsedPconFrl && !link.Current.Valid && !link.Suspended);
+    CHECK(link.DscCleanupStatus==STATUS_IO_DEVICE_ERROR);
+    balanced();
 
     /* Direct DP SST Handoff with UsedDsc == TRUE on a DSC-only timing (> 8-bit uncompressed link cap)
      * falls back to the uncompressed 1920x1080 target instead of recommitting the DSC-only timing. */
@@ -3942,7 +4177,7 @@ int main(void)
     apply_visibility();
     apply_converter();
     apply_vrr();
-    dsc_lifecycle();
+    dsc_lifecycle();dsc_power_down();
     cec_lifecycle();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
