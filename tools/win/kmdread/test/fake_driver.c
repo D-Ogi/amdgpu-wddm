@@ -26,13 +26,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../bc250kmd_cli/test/adapter_fake.h"
 #define _SETUPAPI_                  // the fakes are defined here, not imported
 #define SetupDiGetClassDevsW FakeSetupDiGetClassDevsW
 #define SetupDiEnumDeviceInterfaces FakeSetupDiEnumDeviceInterfaces
 #define SetupDiGetDeviceInterfaceDetailW FakeSetupDiGetDeviceInterfaceDetailW
 #define SetupDiGetDeviceRegistryPropertyW FakeSetupDiGetDeviceRegistryPropertyW
 #define SetupDiDestroyDeviceInfoList FakeSetupDiDestroyDeviceInfoList
+#include "../../bc250kmd_cli/test/adapter_fake.h"
 #define D3DKMTOpenAdapterFromDeviceName FakeD3DKMTOpenAdapterFromDeviceName
 #define D3DKMTEscape FakeD3DKMTEscape
 #define D3DKMTCloseAdapter FakeD3DKMTCloseAdapter
@@ -48,24 +48,6 @@ HDEVINFO WINAPI FakeSetupDiGetClassDevsW(const GUID *ClassGuid, PCWSTR Enumerato
 {
     (void)ClassGuid; (void)Enumerator; (void)hwndParent; (void)Flags;
     return (HDEVINFO)(ULONG_PTR)0x1234;
-}
-
-BOOL WINAPI FakeEnumInfo(HDEVINFO set, DWORD index, PSP_DEVINFO_DATA info)
-{
-    (void)set;
-    if (index >= fakeCount || index == fakeFailAt) {
-        SetLastError(index == fakeFailAt ? ERROR_INVALID_DATA : ERROR_NO_MORE_ITEMS);
-        return FALSE;
-    }
-    fakeIndex = fakeReverse ? fakeCount - index - 1 : index;
-    info->DevInst = fakeIndex;
-    return TRUE;
-}
-
-BOOL WINAPI FakeInstanceId(HDEVINFO set, PSP_DEVINFO_DATA info, PWSTR buffer, DWORD size, PDWORD needed)
-{
-    (void)set; (void)needed;
-    return FakeInstance(info->DevInst, buffer, size);
 }
 
 BOOL WINAPI FakeSetupDiEnumDeviceInterfaces(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,

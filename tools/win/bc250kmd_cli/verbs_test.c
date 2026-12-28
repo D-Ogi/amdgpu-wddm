@@ -57,13 +57,13 @@ static int TestFprintf(FILE *stream, const char *format, ...)
     return n;
 }
 
-#include "test/adapter_fake.h"
 #define _SETUPAPI_                  // the fakes are defined here, not imported
 #define SetupDiGetClassDevsW FakeSetupDiGetClassDevsW
 #define SetupDiEnumDeviceInterfaces FakeSetupDiEnumDeviceInterfaces
 #define SetupDiGetDeviceInterfaceDetailW FakeSetupDiGetDeviceInterfaceDetailW
 #define SetupDiGetDeviceRegistryPropertyW FakeSetupDiGetDeviceRegistryPropertyW
 #define SetupDiDestroyDeviceInfoList FakeSetupDiDestroyDeviceInfoList
+#include "test/adapter_fake.h"
 #define D3DKMTOpenAdapterFromDeviceName FakeD3DKMTOpenAdapterFromDeviceName
 #define D3DKMTEscape FakeD3DKMTEscape
 #define D3DKMTCloseAdapter FakeD3DKMTCloseAdapter
@@ -101,24 +101,6 @@ HDEVINFO WINAPI FakeSetupDiGetClassDevsW(const GUID *ClassGuid, PCWSTR Enumerato
     (void)ClassGuid; (void)Enumerator; (void)hwndParent; (void)Flags;
     g_seen.Lists++;
     return (HDEVINFO)(ULONG_PTR)0x1234;
-}
-
-BOOL WINAPI FakeEnumInfo(HDEVINFO set, DWORD index, PSP_DEVINFO_DATA info)
-{
-    (void)set;
-    if (index >= fakeCount || index == fakeFailAt) {
-        SetLastError(index == fakeFailAt ? ERROR_INVALID_DATA : ERROR_NO_MORE_ITEMS);
-        return FALSE;
-    }
-    fakeIndex = fakeReverse ? fakeCount - index - 1 : index;
-    info->DevInst = fakeIndex;
-    return TRUE;
-}
-
-BOOL WINAPI FakeInstanceId(HDEVINFO set, PSP_DEVINFO_DATA info, PWSTR buffer, DWORD size, PDWORD needed)
-{
-    (void)set; (void)needed;
-    return FakeInstance(info->DevInst, buffer, size);
 }
 
 BOOL WINAPI FakeSetupDiEnumDeviceInterfaces(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
@@ -528,6 +510,16 @@ static void AdapterCases(void)
     fakeCount = 1;
     fakeOff = 1;
     Check(Run(info) == 1 && !g_seen.Escapes && strstr(g_err, "present but"), "single broken device", info);
+    fakeStartedProblem = 1;
+    Check(Run(info) == 1 && !g_seen.Opens && !g_seen.Escapes && strstr(g_err, "present but"),
+          "a started device with a problem stays offline", info);
+    fakeStartedProblem = 0;
+    fakeOff = 0;
+    fakeStopped = 1;
+    Check(Run(info) == 1 && !g_seen.Opens && !g_seen.Escapes && strstr(g_err, "present but"),
+          "a stopped device without a problem stays offline", info);
+    fakeStopped = 0;
+    fakeOff = 1;
     fakeCount = 2;
     Check(Bc250ListAdapters(NULL, 0, &count) == (LONG)0xC0000023 && count == 2,
           "list capacity counts an offline card", info);
@@ -553,6 +545,10 @@ static void AdapterCases(void)
     fakeOther = 1;
     Check(Run(info) == 1 && g_seen.Escapes == 1 && fakeTarget == 1 && g_seen.Opens == g_seen.Closes,
           "ignore a different service", info);
+    fakeOther = 2;
+    Check(Run(explicitId) == 1 && !g_seen.Escapes && g_seen.Opens == g_seen.Closes &&
+          strstr(g_err, "No matching") && !strstr(g_err, "BC-250 present"),
+          "a missing LUID does not hide a working driver", explicitId);
     fakeOther = 0;
     fakeFailAt = 1;
     Check(Run(info) == 1 && !g_seen.Escapes && g_seen.Opens == g_seen.Closes,
@@ -595,6 +591,36 @@ static void AdapterCases(void)
           "a device returning does not repair an invalidated choice", info);
     Check(g_seen.Opens == g_seen.Closes, "all handles balanced", info);
     fakeCount = 1;
+}
+
+static void BoardActionCases(void)
+{
+    BC250_FAN_REQUEST ask = { 0 };
+    BC250_ESCAPE_FAN reply;
+    LONG result;
+
+    memset(&g_PickBinding, 0, sizeof(g_PickBinding));
+    memset(&g_seen, 0, sizeof(g_seen));
+    ask.Size = sizeof(ask);
+    result = Bc250Fan(&ask, &reply, sizeof(reply));
+    Check(result == STATUS_NOT_SUPPORTED && g_seen.Escapes == 1 && g_seen.Command == BC250_ESCAPE_RUN_FAN &&
+          g_seen.Opens == 1 && g_seen.Closes == 1 && !g_ActionDepth && !g_ActionHandle,
+          "a fan read holds no action", NULL);
+
+    memset(&g_seen, 0, sizeof(g_seen));
+    ask.Op = BC250_FAN_OP_FIXED;
+    ask.FixedPct = 50;
+    ask.LeaseMs = 1000;
+    result = Bc250Fan(&ask, &reply, sizeof(reply));
+    Check(result == STATUS_NOT_SUPPORTED && g_seen.Escapes == 1 && g_seen.Command == BC250_ESCAPE_RUN_BOARD_CAPS &&
+          g_seen.Opens == 1 && g_seen.Closes == 1 && !g_ActionDepth && !g_ActionHandle,
+          "a rejected fan write releases the action", NULL);
+
+    memset(&g_seen, 0, sizeof(g_seen));
+    Check(!BeginControlAction() && g_ActionDepth == 1 && g_ActionHandle &&
+          FinishBoardAction(ask.Op, STATUS_NOT_SUPPORTED, 0, 0) == STATUS_NOT_SUPPORTED &&
+          g_seen.Opens == 1 && g_seen.Closes == 1 && !g_ActionDepth && !g_ActionHandle,
+          "a transport error releases a board write", NULL);
 }
 
 static void ConfirmCase(enum HealthReply reply, LONG status, unsigned sends, const char *name)
@@ -676,6 +702,7 @@ int main(void)
     }
 
     AdapterCases();
+    BoardActionCases();
     ConfirmCases();
     printf("verbs_test (%s): %zu command lines, %d checks, %d failures\n",
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
