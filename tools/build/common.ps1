@@ -623,6 +623,22 @@ function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$(Split-Path -Leaf $Exe) failed with exit code $LASTEXITCODE" }
 }
 
+# Runs one host test of a recipe with a time bound. A test that waits for ever, for example for a lock that nobody
+# gives back, ends the build with the name of the test. The test writes to the console of the recipe.
+function Invoke-HostTest([string]$Exe, [string]$Name, [string[]]$Arguments = @(), [int]$Seconds = 300) {
+    Write-Host "== $Name"
+    $psi = [Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Exe).ProviderPath)
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.WorkingDirectory = (Get-Location).ProviderPath
+    $p = [Diagnostics.Process]::Start($psi)
+    if (-not $p.WaitForExit($Seconds * 1000)) {
+        $p.Kill($true); $p.WaitForExit()
+        throw "$Name did not end in $Seconds s"
+    }
+    if ($p.ExitCode) { throw "$Name failed ($($p.ExitCode))" }
+}
+
 # Strictly offline, opt-in compiler cache wrapper (sccache or ccache) for clang-cl Meson builds.
 # Off by default; enabled only by -CompilerCache or BC250_SCCACHE (1/auto/on/ccache or an explicit exe path).
 # Clears every remote/cloud backend variable so no network access can occur, and falls back transparently if absent.

@@ -126,21 +126,17 @@ try {
   if($crt.Count){throw ('Shell imports a dynamic C/C++ runtime: '+(($crt|ForEach-Object{$_.Trim()}) -join ', '))}
   & $compilerExe @dllFlags /Fe:adapter-test.exe "$repo\driver\umd\d3d12\adapter-test.cpp"
   if($LASTEXITCODE){throw 'Test build failed'}
-  & .\adapter-test.exe (Join-Path $OutputDir 'amdgpu_wddm_d3d12.dll')
-  if($LASTEXITCODE){throw 'Adapter tests failed'}
+  Invoke-HostTest .\adapter-test.exe 'Adapter tests' (Join-Path $OutputDir 'amdgpu_wddm_d3d12.dll')
   & cl.exe @flags /analyze /analyze:external- /Fe:memory-policy-test.exe "$repo\driver\umd\d3d12\memory-policy-test.cpp"
   if($LASTEXITCODE){throw 'Memory policy query test build failed'}
-  & .\memory-policy-test.exe
-  if($LASTEXITCODE){throw 'Memory policy query tests failed'}
+  Invoke-HostTest .\memory-policy-test.exe 'Memory policy query tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:instance-policy-test.exe "$repo\driver\umd\d3d12\instance-policy-test.cpp"
   if($LASTEXITCODE){throw 'Instance policy query test build failed'}
-  & .\instance-policy-test.exe
-  if($LASTEXITCODE){throw 'Instance policy query tests failed'}
+  Invoke-HostTest .\instance-policy-test.exe 'Instance policy query tests'
   # FsrUpgrade: the escape the shell sends to the KMD (fsr-identity.h), against fake KMT entry points.
   & $compilerExe @dllFlags /Fe:fsr-identity-test.exe "$repo\driver\umd\d3d12\fsr-identity-test.cpp"
   if($LASTEXITCODE){throw 'FSR identity test build failed'}
-  & .\fsr-identity-test.exe
-  if($LASTEXITCODE){throw 'FSR identity tests failed'}
+  Invoke-HostTest .\fsr-identity-test.exe 'FSR identity tests'
   # BD-332: the module line, the fault line and the handler's contract of process-witness.h (arm/remove, the line
   # bound, repeat suppression, the re-entrancy guard). The test opens a real sink through AMDGPU_WDDM_LOG, which
   # only the lab flavour reads directly, so it is built with that define when this build is the release flavour.
@@ -148,12 +144,10 @@ try {
   if (-not $Lab) { $witnessFlags += '/DAMDGPU_WDDM_LAB_FLAVOUR=1' }
   & $compilerExe @witnessFlags /Fe:process-witness-test.exe "$repo\driver\umd\d3d12\process-witness-test.cpp"
   if($LASTEXITCODE){throw 'Process witness test build failed'}
-  & .\process-witness-test.exe
-  if($LASTEXITCODE){throw 'Process witness tests failed'}
+  Invoke-HostTest .\process-witness-test.exe 'Process witness tests'
   Invoke-Bc250UmdCompiler $compilerExe @dllFlags /Fe:test-probe-adapter-select.exe "$repo\driver\umd\d3d12\test-probe-adapter-select.cpp" /link dxgi.lib
   if($LASTEXITCODE){throw 'Probe adapter selector test build failed'}
-  & .\test-probe-adapter-select.exe
-  if($LASTEXITCODE){throw 'Probe adapter selector tests failed'}
+  Invoke-HostTest .\test-probe-adapter-select.exe 'Probe adapter selector tests'
   # Built only: the probe asks the adapter's software key and belongs on the target.
   & cl.exe @flags /Fe:instance-policy-probe.exe "$repo\driver\umd\d3d12\instance-policy-probe.cpp" /link dxgi.lib
   if($LASTEXITCODE){throw 'Instance policy probe build failed'}
@@ -161,116 +155,90 @@ try {
   if($LASTEXITCODE){throw 'Instance policy probe help failed'}
   & cl.exe @flags /Fe:queue-context-test.exe "$repo\driver\umd\d3d12\queue-context-test.cpp"
   if($LASTEXITCODE){throw 'Queue context test build failed'}
-  & .\queue-context-test.exe
-  if($LASTEXITCODE){throw 'Queue context tests failed'}
+  Invoke-HostTest .\queue-context-test.exe 'Queue context tests'
   & cl.exe @flags "/I$repo\driver\contract\third_party" "/I$repo\driver\contract\uapi-shim" /Fe:queue-request-test.exe "$repo\driver\umd\d3d12\queue-request-test.cpp"
   if($LASTEXITCODE){throw 'Queue request build failed'}
-  & .\queue-request-test.exe
-  if($LASTEXITCODE){throw 'Queue request tests failed'}
+  Invoke-HostTest .\queue-request-test.exe 'Queue request tests'
   & cl.exe @flags /Fe:fence-ddi-test.exe "$repo\driver\umd\d3d12\fence-ddi-test.cpp"
   if($LASTEXITCODE){throw 'Fence DDI test build failed'}
-  & .\fence-ddi-test.exe
-  if($LASTEXITCODE){throw 'Fence DDI tests failed'}
+  Invoke-HostTest .\fence-ddi-test.exe 'Fence DDI tests'
   & cl.exe @flags /Fe:allocation-test.exe "$repo\driver\umd\d3d12\allocation-test.cpp"
   if($LASTEXITCODE){throw 'Allocation ownership test build failed'}
-  & .\allocation-test.exe
-  if($LASTEXITCODE){throw 'Allocation ownership tests failed'}
+  Invoke-HostTest .\allocation-test.exe 'Allocation ownership tests'
   # BD-075: the shared surface's two records as bytes on the wire. The contract header is the one reader and
   # writer for the kernel driver, both shells and the Mesa winsys, so its test takes no API header at all.
   & cl.exe @flags /analyze /analyze:external- /Fe:shared-surface-test.exe "$repo\driver\contract\test\shared-surface-test.cpp"
   if($LASTEXITCODE){throw 'Shared surface contract test build failed'}
-  & .\shared-surface-test.exe
-  if($LASTEXITCODE){throw 'Shared surface contract tests failed'}
+  Invoke-HostTest .\shared-surface-test.exe 'Shared surface contract tests'
   & cl.exe @flags /Fe:allocation-request-test.exe "$repo\driver\umd\d3d12\allocation-request-test.cpp" "$repo\driver\kmd\umd_blob.c"
   if($LASTEXITCODE){throw 'Allocation request test build failed'}
-  & .\allocation-request-test.exe
-  if($LASTEXITCODE){throw 'Allocation request tests failed'}
+  Invoke-HostTest .\allocation-request-test.exe 'Allocation request tests'
   & cl.exe @flags /Fe:paging-test.exe "$repo\driver\umd\d3d12\paging-test.cpp"
   if($LASTEXITCODE){throw 'Paging test build failed'}
-  & .\paging-test.exe
-  if($LASTEXITCODE){throw 'Paging tests failed'}
+  Invoke-HostTest .\paging-test.exe 'Paging tests'
   & cl.exe @flags /Fe:ddi-experiment-test.exe "$repo\driver\umd\d3d12\ddi-experiment-test.cpp"
   if($LASTEXITCODE){throw 'Experiment source test build failed'}
-  & .\ddi-experiment-test.exe
-  if($LASTEXITCODE){throw 'Experiment source tests failed'}
+  Invoke-HostTest .\ddi-experiment-test.exe 'Experiment source tests'
   & cl.exe @flags /Fe:replay-log-test.exe "$repo\driver\umd\d3d12\replay-log-test.cpp"
   if($LASTEXITCODE){throw 'Replay log test build failed'}
-  & .\replay-log-test.exe
-  if($LASTEXITCODE){throw 'Replay log tests failed'}
+  Invoke-HostTest .\replay-log-test.exe 'Replay log tests'
   & cl.exe @flags /Fe:residency-test.exe "$repo\driver\umd\d3d12\residency-test.cpp"
   if($LASTEXITCODE){throw 'Residency test build failed'}
-  & .\residency-test.exe
-  if($LASTEXITCODE){throw 'Residency tests failed'}
+  Invoke-HostTest .\residency-test.exe 'Residency tests'
   & cl.exe @flags "/external:I$MesaSource\src\util" "/external:I$VulkanInclude" /Fe:adapter-query-scope-test.exe "$repo\driver\umd\d3d12\adapter-query-scope-test.cpp"
   if($LASTEXITCODE){throw 'Adapter query scope test build failed'}
-  & .\adapter-query-scope-test.exe
-  if($LASTEXITCODE){throw 'Adapter query scope tests failed'}
+  Invoke-HostTest .\adapter-query-scope-test.exe 'Adapter query scope tests'
   & cl.exe @flags "/external:I$MesaSource\src\util" "/external:I$VulkanInclude" /Fe:host-contract-test.exe "$repo\driver\umd\d3d12\host-contract-test.cpp"
   if($LASTEXITCODE){throw 'Host contract test build failed'}
-  & .\host-contract-test.exe
-  if($LASTEXITCODE){throw 'Host contract tests failed'}
+  Invoke-HostTest .\host-contract-test.exe 'Host contract tests'
   & cl.exe @flags /Fe:hosted-instance-test.exe "$repo\driver\umd\d3d12\hosted-instance-test.cpp"
   if($LASTEXITCODE){throw 'Hosted instance test build failed'}
-  & .\hosted-instance-test.exe
-  if($LASTEXITCODE){throw 'Hosted instance tests failed'}
+  Invoke-HostTest .\hosted-instance-test.exe 'Hosted instance tests'
   & cl.exe @flags /Fe:hosted-dispatch-test.exe "$repo\driver\umd\d3d12\hosted-dispatch-test.cpp" "$repo\driver\umd\d3d12\hosted-dispatch.cpp"
   if($LASTEXITCODE){throw 'Hosted dispatch test build failed'}
-  & .\hosted-dispatch-test.exe
-  if($LASTEXITCODE){throw 'Hosted dispatch tests failed'}
+  Invoke-HostTest .\hosted-dispatch-test.exe 'Hosted dispatch tests'
   & cl.exe @flags /Fe:hosted-sparse-test.exe "$repo\driver\umd\d3d12\hosted-sparse-test.cpp" "$repo\driver\umd\d3d12\hosted-dispatch.cpp"
   if($LASTEXITCODE){throw 'Hosted sparse test build failed'}
-  & .\hosted-sparse-test.exe
-  if($LASTEXITCODE){throw 'Hosted sparse tests failed'}
+  Invoke-HostTest .\hosted-sparse-test.exe 'Hosted sparse tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:queue-engine-test.exe "$repo\driver\umd\d3d12\queue-engine-test.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" $engineLib
   if($LASTEXITCODE){throw 'Queue engine test build failed'}
-  & .\queue-engine-test.exe
-  if($LASTEXITCODE){throw 'Queue engine tests failed'}
+  Invoke-HostTest .\queue-engine-test.exe 'Queue engine tests'
   # BD-133: the order of a copied Present against a dependency model of the GPU scheduler (no GPU).
   & cl.exe @flags /analyze /analyze:external- /Fe:present-copy-order-test.exe "$repo\driver\umd\d3d12\present-copy-order-test.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" $engineLib
   if($LASTEXITCODE){throw 'Present copy order test build failed'}
-  & .\present-copy-order-test.exe
-  if($LASTEXITCODE){throw 'Present copy order tests failed'}
+  Invoke-HostTest .\present-copy-order-test.exe 'Present copy order tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:hosted-queue-test.exe "$repo\driver\umd\d3d12\hosted-queue-test.cpp" "$repo\driver\umd\d3d12\hosted-queue.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" $engineLib
   if($LASTEXITCODE){throw 'Hosted queue test build failed'}
-  & .\hosted-queue-test.exe
-  if($LASTEXITCODE){throw 'Hosted queue tests failed'}
+  Invoke-HostTest .\hosted-queue-test.exe 'Hosted queue tests'
   # One device, several DDI threads at once: scopes, hosted callbacks and heap imports (no GPU).
   & cl.exe @flags /DAMDGPU_WDDM_D3D12_HOST_TEST /Fe:entry-concurrency-test.exe "$repo\driver\umd\d3d12\entry-concurrency-test.cpp" "$repo\driver\umd\d3d12\device-engine.cpp" "$repo\driver\umd\d3d12\adapter-caps.cpp" "$repo\driver\umd\d3d12\hosted-dispatch.cpp" "$repo\driver\umd\d3d12\hosted-queue.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" "$repo\driver\umd\d3d12\heap-import.cpp" $engineLib
   if($LASTEXITCODE){throw 'Entry concurrency test build failed'}
-  & .\entry-concurrency-test.exe
-  if($LASTEXITCODE){throw 'Entry concurrency tests failed'}
+  Invoke-HostTest .\entry-concurrency-test.exe 'Entry concurrency tests'
   & cl.exe @flags /Fe:heap-import-test.exe "$repo\driver\umd\d3d12\heap-import.cpp" "$repo\driver\umd\d3d12\heap-import-test.cpp"
   if($LASTEXITCODE){throw 'heap-import test build failed'}
-  & .\heap-import-test.exe
-  if($LASTEXITCODE){throw 'heap-import tests failed'}
+  Invoke-HostTest .\heap-import-test.exe 'heap-import tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:native-queue-ddi-test.exe "$repo\driver\umd\d3d12\extended-features.cpp" "$repo\driver\umd\d3d12\native-queue-ddi.cpp" "$repo\driver\umd\d3d12\native-queue-ddi-test.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" $engineLib
   if($LASTEXITCODE){throw 'native-queue-ddi test build failed'}
-  & .\native-queue-ddi-test.exe
-  if($LASTEXITCODE){throw 'native-queue-ddi tests failed'}
+  Invoke-HostTest .\native-queue-ddi-test.exe 'native-queue-ddi tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:extended-features-test.exe "$repo\driver\umd\d3d12\extended-features.cpp" "$repo\driver\umd\d3d12\extended-features-test.cpp"
   if($LASTEXITCODE){throw 'extended-features test build failed'}
-  & .\extended-features-test.exe
-  if($LASTEXITCODE){throw 'extended-features tests failed'}
+  Invoke-HostTest .\extended-features-test.exe 'extended-features tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:native-residency-ddi-test.exe "$repo\driver\umd\d3d12\native-residency-ddi.cpp" "$repo\driver\umd\d3d12\native-residency-ddi-test.cpp"
   if($LASTEXITCODE){throw 'native-residency-ddi test build failed'}
-  & .\native-residency-ddi-test.exe
-  if($LASTEXITCODE){throw 'native-residency-ddi tests failed'}
+  Invoke-HostTest .\native-residency-ddi-test.exe 'native-residency-ddi tests'
   & $compilerExe @dllFlags /Fe:ddi-entry-test.exe "$repo\driver\umd\d3d12\ddi-entry-test.cpp"
   if($LASTEXITCODE){throw 'DDI entry scope test build failed'}
-  & .\ddi-entry-test.exe
-  if($LASTEXITCODE){throw 'DDI entry scope tests failed'}
+  Invoke-HostTest .\ddi-entry-test.exe 'DDI entry scope tests'
   if($DdiInclude -and (Select-String -LiteralPath (Join-Path $DdiInclude 'd3d12umddi.h') -Pattern '^#define D3D12DDI_BUILD_VERSION_0119 ' -Quiet)){
    foreach($test in @(@('modern-core-test','tests\modern-core-test.cpp'),@('ddi-modern-list-test','ddi-modern-list-test.cpp'))){
     & $compilerExe @dllFlags "/Fe:$($test[0]).exe" "$repo\driver\umd\d3d12\engine-ddi\$($test[1])"
     if($LASTEXITCODE){throw "Modern DDI adapter test build failed: $($test[0])"}
-    & ".\$($test[0]).exe"
-    if($LASTEXITCODE){throw "Modern DDI adapter test failed: $($test[0])"}
+    Invoke-HostTest ".\$($test[0]).exe" "Modern DDI adapter test: $($test[0])"
    }
    # Application-specific driver state (CORE 0113): blob, identifier and the CreateDevice read (app-state-ddi.h).
    & $compilerExe @dllFlags /Fe:app-state-test.exe "$repo\driver\umd\d3d12\app-state-test.cpp"
    if($LASTEXITCODE){throw 'Application-specific driver state test build failed'}
-   & .\app-state-test.exe
-   if($LASTEXITCODE){throw 'Application-specific driver state tests failed'}
+   Invoke-HostTest .\app-state-test.exe 'Application-specific driver state tests'
   }
   & cl.exe @flags "/external:I$MesaSource\src\util" "/external:I$VulkanInclude" "/external:I$EngineInclude" /Fe:adapter-caps-probe.exe "$repo\driver\umd\d3d12\adapter-caps-probe.cpp" /link dxgi.lib
   if($LASTEXITCODE){throw 'Adapter caps probe build failed'}
@@ -278,21 +246,17 @@ try {
   if($LASTEXITCODE){throw 'Adapter caps probe help failed'}
   & cl.exe @flags /analyze /analyze:external- /Fe:device-table-test.exe "$repo\driver\umd\d3d12\device-table-test.cpp" $engineLib
   if($LASTEXITCODE){throw 'Device table composition test build failed'}
-  & .\device-table-test.exe
-  if($LASTEXITCODE){throw 'Device table composition tests failed'}
+  Invoke-HostTest .\device-table-test.exe 'Device table composition tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:present-outputs-test.exe "$repo\driver\umd\d3d12\present-outputs-test.cpp"
   if($LASTEXITCODE){throw 'Present outputs test build failed'}
-  & .\present-outputs-test.exe
-  if($LASTEXITCODE){throw 'Present outputs tests failed'}
+  Invoke-HostTest .\present-outputs-test.exe 'Present outputs tests'
   # The per-application MaxFrameLatency gate of Present: the ring, the poll loop and the counters.
   & cl.exe @flags /analyze /analyze:external- /Fe:frame-latency-test.exe "$repo\driver\umd\d3d12\frame-latency-test.cpp"
   if($LASTEXITCODE){throw 'Frame latency test build failed'}
-  & .\frame-latency-test.exe
-  if($LASTEXITCODE){throw 'Frame latency tests failed'}
+  Invoke-HostTest .\frame-latency-test.exe 'Frame latency tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:shell-core-ddi-test.exe "$repo\driver\umd\d3d12\shell-core-ddi-test.cpp"
   if($LASTEXITCODE){throw 'Shell core DDI test build failed'}
-  & .\shell-core-ddi-test.exe
-  if($LASTEXITCODE){throw 'Shell core DDI tests failed'}
+  Invoke-HostTest .\shell-core-ddi-test.exe 'Shell core DDI tests'
   & cl.exe @flags /Fe:adapter-kmt-probe.exe "$repo\driver\umd\d3d12\adapter-kmt-probe.cpp" /link dxgi.lib gdi32.lib
   if($LASTEXITCODE){throw 'Adapter KMT probe build failed'}
   & .\adapter-kmt-probe.exe --help

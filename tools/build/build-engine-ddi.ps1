@@ -306,7 +306,7 @@ try {
             Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:engine-ddi-header-test.exe `
                 (Join-Path $src 'engine-ddi-header-test.cpp')
         }
-        Invoke-Step 'header gate' { & .\engine-ddi-header-test.exe }
+        Invoke-HostTest .\engine-ddi-header-test.exe 'header gate'
         Invoke-Step 'Stream Output actual-source admission fixture' {
             & python (Join-Path $PSScriptRoot '..\quality\test_so_admission_source.py')
             if ($LASTEXITCODE) { throw 'Stream Output extraction controls failed' }
@@ -317,7 +317,7 @@ try {
             Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ `
                 /Fe:so-admission-test.exe 'native\so-admission-test.cpp'
         }
-        Invoke-Step 'Stream Output admission host test' { & .\so-admission-test.exe }
+        Invoke-HostTest .\so-admission-test.exe 'Stream Output admission host test'
         Invoke-Step 'raytracing tier 1.2 header test build' {
             Write-Host "Compiler: $compilerExe"
             if($Compiler -eq 'clang-cl'){Invoke-Bc250UmdCompiler $compilerExe @($rt12Flags -like '--target=*') `
@@ -325,12 +325,12 @@ try {
             Invoke-Bc250UmdCompiler $compilerExe @rt12Flags /Fo:native\ /Fd:native\ `
                 /Fe:raytracing-tier12-header-test.exe (Join-Path $src 'tests\raytracing-tier12-header-test.cpp')
         }
-        Invoke-Step 'raytracing tier 1.2 header test' { & .\raytracing-tier12-header-test.exe }
+        Invoke-HostTest .\raytracing-tier12-header-test.exe 'raytracing tier 1.2 header test'
         Invoke-Step 'sm610 agility 1.621 header test build' {
             Invoke-Bc250UmdCompiler $compilerExe @sm610Flags /Fo:native\ /Fd:native\ `
                 /Fe:sm610-agility621-header-test.exe (Join-Path $src 'tests\sm610-agility621-header-test.cpp')
         }
-        Invoke-Step 'sm610 agility 1.621 header test' { & .\sm610-agility621-header-test.exe }
+        Invoke-HostTest .\sm610-agility621-header-test.exe 'sm610 agility 1.621 header test'
 
         Invoke-Step 'generic DXIL signature oracle' {
             & "$PSScriptRoot\build-generic-signature-test.ps1" -OutputDir (Join-Path $OutputDir 'generic-signatures') `
@@ -349,30 +349,30 @@ try {
         if ($harnessSymbols.Count) { throw "native engine-ddi.lib contains harness symbols: $($harnessSymbols[0].Line)" }
         Write-Host 'native engine-ddi.lib: no harness_ symbols'
         Invoke-Step 'native policy test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:native-policy-test.exe (Join-Path $src 'tests\native-policy-test.cpp') engine-ddi.lib }
-        Invoke-Step 'native policy test' { & .\native-policy-test.exe }
+        Invoke-HostTest .\native-policy-test.exe 'native policy test'
         Invoke-Step 'surface layout test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:surface-layout-test.exe (Join-Path $src 'tests\surface-layout-test.cpp') }
-        Invoke-Step 'surface layout test' { & .\surface-layout-test.exe }
+        Invoke-HostTest .\surface-layout-test.exe 'surface layout test'
         # The ENGINE LAYOUT adapter (shared-resource.h) has no engine call, so its host test needs no engine.
         Invoke-Step 'shared resource adapter test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:shared-resource-test.exe (Join-Path $src 'tests\shared-resource-test.cpp') engine-ddi.lib }
-        Invoke-Step 'shared resource adapter test' { & .\shared-resource-test.exe }
+        Invoke-HostTest .\shared-resource-test.exe 'shared resource adapter test'
         Invoke-Step 'caps test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:caps-test.exe (Join-Path $src 'tests\caps-test.cpp') engine-ddi.lib dxgi.lib }
-        Invoke-Step 'caps test (stub engine)' { & .\caps-test.exe }
+        Invoke-HostTest .\caps-test.exe 'caps test (stub engine)'
         Invoke-Step 'pipeline stream test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:pipeline-stream-test.exe (Join-Path $src 'tests\pipeline-stream-test.cpp') engine-ddi.lib }
-        Invoke-Step 'pipeline stream test' { & .\pipeline-stream-test.exe }
+        Invoke-HostTest .\pipeline-stream-test.exe 'pipeline stream test'
         Invoke-Step 'generic debug break test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:generic-debug-break-test.exe (Join-Path $src 'tests\generic-debug-break-test.cpp') engine-ddi.lib }
-        Invoke-Step 'generic debug break test' { & .\generic-debug-break-test.exe }
+        Invoke-HostTest .\generic-debug-break-test.exe 'generic debug break test'
         Invoke-Step 'release gate test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:release-gate-test.exe (Join-Path $src 'tests\release-gate-test.cpp') engine-ddi.lib }
-        Invoke-Step 'release gate test' { & .\release-gate-test.exe }
+        Invoke-HostTest .\release-gate-test.exe 'release gate test'
         Invoke-Step 'slab pool test build' { & cl.exe @flags /analyze /analyze:external- /Fo:native\ /Fd:native\ /Fe:slab-pool-test.exe (Join-Path $src 'tests\slab-pool-test.cpp') engine-ddi.lib }
-        Invoke-Step 'slab pool test' { & .\slab-pool-test.exe }
+        Invoke-HostTest .\slab-pool-test.exe 'slab pool test'
         Invoke-Step 'borrowed release line test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:borrowed-release-test.exe (Join-Path $src 'tests\borrowed-release-test.cpp') engine-ddi.lib }
-        Invoke-Step 'borrowed release line test' { & .\borrowed-release-test.exe }
+        Invoke-HostTest .\borrowed-release-test.exe 'borrowed release line test'
         Invoke-Step 'diagnostic refusal line test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:diag-refusal-test.exe (Join-Path $src 'tests\diag-refusal-test.cpp') engine-ddi.lib }
-        Invoke-Step 'diagnostic refusal line test' { & .\diag-refusal-test.exe }
+        Invoke-HostTest .\diag-refusal-test.exe 'diagnostic refusal line test'
         Invoke-Step 'replay test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:replay-test.exe (Join-Path $src 'tests\replay-test.cpp') engine-ddi.lib }
-        Invoke-Step 'replay test' { & .\replay-test.exe }
+        Invoke-HostTest .\replay-test.exe 'replay test'
         Invoke-Step 'markers test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:markers-test.exe (Join-Path $src 'tests\markers-test.cpp') engine-ddi.lib }
-        Invoke-Step 'markers test' { & .\markers-test.exe }
+        Invoke-HostTest .\markers-test.exe 'markers test'
     } finally { Pop-Location }
 } finally { Restore-ProcessEnvironment $saved }
 Write-Host "engine-ddi: build and checks passed: $OutputDir"
