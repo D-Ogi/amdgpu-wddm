@@ -127,8 +127,12 @@ class D3d12Unreached(unittest.TestCase):
     def test_a_build_uses_the_pinned_headers_and_a_failed_build_fails(self):
         engine, mesa = self.checkout('engine', {'include/e.h': 'engine'}), self.checkout('mesa', {'src/util/m.h': 'mesa'})
         self.checkout('other', {'x.h': ''})
+        # The engine pin names its checkouts in order, as release-sources.json does: the first place is not in this
+        # workspace, so the header and the Vulkan headers both come from the second.
+        self.write('engine/vk/v.h', 'vulkan')
         self.write(gate.ENGINE_SOURCES + '/engine-abi.json', json.dumps(
-            {'source_checkout': 'engine', 'commit': engine, 'header_path': 'include/e.h', 'vulkan_headers_path': 'vk'}))
+            {'source_checkouts': ['absent-engine', 'engine'], 'commit': engine, 'header_path': 'include/e.h',
+             'vulkan_headers_path': 'vk'}))
         release = {'repositories': {'mesa': {'checkouts': ['absent', 'other', 'mesa']}}, 'files': [
             {'path': 'payload/d3d12/amdgpu_wddm_d3d12.dll',
              'built_from': {'inputs': {'mesa': {'repo': 'mesa', 'commit': mesa, 'paths': ['src/util/m.h']}}}}]}

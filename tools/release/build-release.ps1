@@ -35,8 +35,10 @@
 # packaged CLI, the guide character's art in the packaged control application (nine expressions at both sizes) and in
 # the setup window (the expressions its own screens reach), under the names of the repository's own
 # map, the marker guard (no fix lost its comment on the way into this release: test-marker-guard.ps1) and the
-# kernel compile (driver\kmd and driver\shim build with the WDK of this workspace: test-kmd-compile.ps1). Nothing here
-# opens a window: child processes run with CreateNoWindow and redirected output.
+# kernel compile (driver\kmd and driver\shim build with the WDK of this workspace: test-kmd-compile.ps1), and the Full
+# profile of the quality suite. Its RADV gates read the trees that BC250_RADV_SOURCE and BC250_RADV_BUILD name and refuse
+# without them: build-release-set.ps1 -Package sets both, a package built by hand needs them in its environment. Nothing
+# here opens a window: child processes run with CreateNoWindow and redirected output.
 [CmdletBinding()]
 param(
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { Split-Path (Split-Path (Split-Path $PSScriptRoot)) }),

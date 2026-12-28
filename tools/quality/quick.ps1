@@ -25,8 +25,17 @@ $context = Resolve-Bc250PackageContext -Repo $repo -Kits $Kits -QualityWorkspace
 $Workspace = $context.workspace
 $Kits = $context.kits
 $context.profile = $Profile
-$icd=if($env:BC250_RADV_SOURCE){$env:BC250_RADV_SOURCE}else{Join-Path $Workspace 'scratch\m12\mesa-current-src'}
-$radvBuild=if($env:BC250_RADV_BUILD){$env:BC250_RADV_BUILD}else{Join-Path $Workspace 'scratch\m12\mesa-current-build'}
+# The RADV source tree and its build database are not in this repository, and no place in the workspace holds them
+# by default. BC250_RADV_SOURCE and BC250_RADV_BUILD name them: the Mesa fork at the commit of the release's desktop
+# row, and that row's configured build. Until 2026-12-28 each had a default, scratch\m12\mesa-current-src and
+# scratch\m12\mesa-current-build, that a cleanup removed long before: the two gates then stood down with a reason
+# that named a path no workspace has. A gate must not stand down on a path that cannot exist, so there is no
+# default: build-release-set.ps1 -Package sets both from its -RadvSource and -RadvBuild options, as it sets the
+# two user-mode variables below, and a direct call sets them itself. Both gates then follow one rule
+# (Get-QualityVariableGateStatus): they refuse in the release profile and stand down in the KMD package profile,
+# where a refusal would stop the KMD build of a release row. The reason always names the variable.
+$icd=$env:BC250_RADV_SOURCE
+$radvBuild=$env:BC250_RADV_BUILD
 # The user-mode driver's own Mesa tree and its build database, neither of which is in this repository.
 # BC250_UMD_SOURCE and BC250_UMD_BUILD name them: the umd-gate tree of the release (Mesa at the commit of its zink-umd
 # row, configured with that row's arguments; build-release-set.ps1 -Package sets both from -UmdSource and -UmdBuild).
@@ -73,6 +82,21 @@ function CheckUmd([string]$name,[string[]]$needs,[scriptblock]$action) {
     if(!$reason){ Check $name $action; return }
     $script:results+=@{name=$name;status='FAIL';reason=$reason}
     Write-Host "$name FAIL ($reason)"
+}
+# A gate whose input is outside this repository and is named only by an environment variable. $Vars maps each
+# variable to its value. $Status says what an absent input means: 'FAIL' for a release gate, 'SKIP' for a gate that
+# a KMD package build must not stop on. The reason always names the variable, never a path that nothing creates.
+function CheckVar([string]$name,[string]$status,[System.Collections.IDictionary]$vars,[string[]]$needs,[scriptblock]$action) {
+    $unset=@($vars.Keys | Where-Object { !$vars[$_] })
+    $reason=if($unset.Count){
+        "$($unset -join ' and ') $(if($unset.Count -gt 1){'are'}else{'is'}) not set: set $(if($unset.Count -gt 1){'them'}else{'it'}) to the RADV tree of the release (BC250_RADV_SOURCE: the Mesa fork at the commit of the desktop row, BC250_RADV_BUILD: that row's configured build)"
+    } else {
+        $absent=@($needs | Where-Object { !(Test-Path -LiteralPath $_) })
+        if($absent){ "missing input: $($absent -join ', ') ($(($vars.Keys | ForEach-Object { "$_=$($vars[$_])" }) -join ', '))" }
+    }
+    if(!$reason){ Check $name $action; return }
+    $script:results+=@{name=$name;status=$status;reason=$reason}
+    Write-Host "$name $status ($reason)"
 }
 try {
  # A named early gate makes a regression in link input order fail before builds.
@@ -532,11 +556,10 @@ Check 'ledger-call' { & pwsh -NoProfile -File "$repo\tools\release\test-ledger-c
  # package, so a change of the registration could reach a release before any gate read it. Windows PowerShell 5.1,
  # the shell a tester's installer runs in. Without -Package it reads no package and checks the sources instead.
  Check 'opengl-icd' { & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$repo\tools\release\test-opengl-icd.ps1" -Installer "$repo\tools\release\installer" }
- # The ICD's own build tree is not in the repository, and the 2026-10-10 cleanup removed the one this gate had
- # (scratch\m12\REMOVED-2026-10-10.txt). It ran through Check, so every profile that holds it - the KMD package
- # profile included - failed before its package step on a missing input. It is the same case CheckIf exists for:
- # it runs wherever the tree is (BC250_RADV_BUILD names another one) and records why it did not when it is gone.
- CheckIf 'radv-contract' "$radvBuild\compile_commands.json" `
+ # The ICD's own build tree is not in the repository, and the 2026-10-10 cleanup removed the one this gate had.
+ # BC250_RADV_BUILD names the build database; the package round of a set build sets it from -RadvBuild.
+ # radv-contract is a release gate (release_only of gate-inputs.json), so in practice it always refuses without it.
+ CheckVar 'radv-contract' (Get-QualityVariableGateStatus $Profile) ([ordered]@{ BC250_RADV_BUILD = $radvBuild }) @("$radvBuild\compile_commands.json") `
    { & python "$repo\tools\quality\prototype_gate.py" --compile-commands "$radvBuild\compile_commands.json" --out "$Out\radv-contract" }
  # The same case as radv-contract above: the user-mode driver's build database is not in the repository.
  CheckUmd 'umd-contract' @("$umdBuild\compile_commands.json") `
@@ -925,11 +948,14 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
  # extracts the ICD's own field writes from the ICD source tree, whose input went with the ICD trees on
  # 2026-10-10 (scratch\m12\REMOVED-2026-10-10.txt) and took the whole gate down with it, the same way
  # radv-contract above went down. So they are separate now: the contract half always runs, and the producer half
- # runs wherever the tree is (BC250_RADV_SOURCE names another one) and records why it did not when it is absent.
+ # runs wherever BC250_RADV_SOURCE names the tree.
  Check 'blob-abi' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_umd_blob.ps1" -Out "$Out\blob-abi" -Kits "$Kits" }
  # BD-210 G1: the KMD half of CpuVisibleOnDemand (the rule itself is in blob-abi), with its negative controls.
  Check 'cpu-view-on-demand' { & python "$repo\driver\kmd\test\check_cpu_view_on_demand.py" --repo "$repo" --negative-control }
- CheckIf 'blob-abi-producer' "$icd\src\amd\vulkan\winsys\wddm2\radv_wddm2_bc250.h" `
+ # This gate also runs in the KMD package profile, so there an absent tree stands it down instead of stopping the
+ # KMD build of a release row. In the release profile it refuses, as radv-contract does: the package round of a set
+ # build sets BC250_RADV_SOURCE from -RadvSource, so the tree is there when a release reads it.
+ CheckVar 'blob-abi-producer' (Get-QualityVariableGateStatus $Profile) ([ordered]@{ BC250_RADV_SOURCE = $icd }) @("$icd\src\amd\vulkan\winsys\wddm2\radv_wddm2_bc250.h") `
    { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_umd_blob.ps1" -Out "$Out\blob-abi-producer" -Kits "$Kits" -ProducerRoot $icd }
  CheckUmd 'surface-control' @("$umdSource\src\gallium\auxiliary\util\u_inlines.h") { & python "$PSScriptRoot\check_surface.py" --mesa "$umdSource" --out "$Out\surface-control" }
  # kmd-analysis reads the database the kmd-compile gate of this same run writes, so it has no missing-input case:

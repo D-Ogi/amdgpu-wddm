@@ -15,11 +15,11 @@ param(
     [ValidateSet('x64', 'x86')][string]$Arch = 'x64',
     # ninja.exe. Default: whatever PATH gives.
     [string]$Ninja,
-    # Directory of glslangValidator.exe (default <BC250_ROOT>\scratch\glslang\bin).
+    # Directory of glslangValidator.exe (default <BC250_ROOT>\toolchain\glslang\bin).
     [string]$Glslang,
     # Directory of win_flex and win_bison (default <BC250_ROOT>\toolchain\winflexbison-2.5.25).
     [string]$FlexBison,
-    # PYTHONPATH with meson and mako (default <BC250_ROOT>\scratch\py).
+    # PYTHONPATH with meson and mako (default <BC250_ROOT>\toolchain\build-py).
     [string]$PythonPath,
     [string]$VsInstall
 )
@@ -27,9 +27,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $root = Get-Bc250Root $repo
-if (-not $Glslang) { $Glslang = Join-Path $root 'scratch\glslang\bin' }
+if (-not $Glslang) { $Glslang = Join-Path $root 'toolchain\glslang\bin' }
 if (-not $FlexBison) { $FlexBison = Join-Path $root 'toolchain\winflexbison-2.5.25' }
-if (-not $PythonPath) { $PythonPath = Join-Path $root 'scratch\py' }
+if (-not $PythonPath) { $PythonPath = Join-Path $root 'toolchain\build-py' }
 $Build = [IO.Path]::GetFullPath($Build).TrimEnd('\', '/')
 $OutputDir = [IO.Path]::GetFullPath($OutputDir).TrimEnd('\', '/')
 if (Test-Path -LiteralPath $OutputDir) { throw 'Use a new output directory; previous results are immutable.' }

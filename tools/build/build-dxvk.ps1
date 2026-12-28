@@ -33,7 +33,7 @@ The source tree must be a DXVK checkout with its submodules initialized (git sub
 --recursive); this script patches nothing and fetches nothing.
 
 .EXAMPLE
-pwsh tools\build\build-dxvk.ps1 -Config per-app -Compiler msvc -Source P:\BC-250\scratch\m14\dxvk -Build P:\BC-250\scratch\m14\dxvk-per-app
+pwsh tools\build\build-dxvk.ps1 -Config per-app -Compiler msvc -Source <dxvk checkout> -Build <build dir>
 
 .EXAMPLE
 pwsh tools\build\build-dxvk.ps1 -Config ddi-engine -Compiler clang-cl -Source <DXVK fork tree> -Build <dir>
@@ -48,11 +48,11 @@ param(
     [switch]$Reconfigure,
     # Parallel jobs for ninja; 0 leaves the choice to ninja.
     [int]$Jobs = 0,
-    # Directory holding meson (and packaging) for PYTHONPATH (default <BC250_ROOT>\scratch\py).
+    # Directory holding meson (and packaging) for PYTHONPATH (default <BC250_ROOT>\toolchain\build-py).
     [string]$PythonPath,
     # python.exe that runs meson; default: python on PATH.
     [string]$Python,
-    # Directory holding glslangValidator.exe (default <BC250_ROOT>\scratch\glslang\bin).
+    # Directory holding glslangValidator.exe (default <BC250_ROOT>\toolchain\glslang\bin).
     [string]$Glslang,
     # ninja.exe; its directory goes in front of PATH. Default: whatever PATH gives.
     [string]$Ninja,
@@ -95,8 +95,8 @@ $targets = @($recipeConfig.targets)
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $root = Get-Bc250Root $repo
-if (-not $PythonPath) { $PythonPath = Join-Path $root 'scratch\py' }
-if (-not $Glslang) { $Glslang = Join-Path $root 'scratch\glslang\bin' }
+if (-not $PythonPath) { $PythonPath = Join-Path $root 'toolchain\build-py' }
+if (-not $Glslang) { $Glslang = Join-Path $root 'toolchain\glslang\bin' }
 if (-not $Temp) { $Temp = Join-Path $root 'scratch\tmp' }
 $Source = [IO.Path]::GetFullPath($Source)
 $Build = [IO.Path]::GetFullPath($Build)

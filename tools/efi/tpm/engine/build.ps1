@@ -3,7 +3,7 @@
 # Builds the TPM engine of the stage (tpm_engine.lib) and its host test, then runs the host test.
 #
 #   pwsh tools\efi\tpm\engine\build.ps1
-#   pwsh tools\efi\tpm\engine\build.ps1 -Out P:\BC-250\scratch\build\tpm-engine -SkipTest
+#   pwsh tools\efi\tpm\engine\build.ps1 -Out <build dir> -SkipTest
 #
 # tpm_engine.lib is one static archive for the stage target (clang for x86_64-unknown-windows, freestanding, the
 # flags of tools\efi\stage\build.ps1): libtpms (TPM 2 part), OpenSSL libcrypto, the C runtime (tpm\crt) and the
@@ -15,17 +15,25 @@
 #
 # The heavy compile runs under the CPU slot of the workspace (scratch\host-slot\slot.py) when -Slot is given.
 
+# Each path below that an empty value selects comes from the workspace root: BC250_ROOT, or the workspace that holds
+# this repository. No default is an absolute path of one machine.
 param(
-    [string]$Out = 'P:\BC-250\scratch\build\tpm-engine',
-    [string]$Llvm = 'P:\BC-250\toolchain\llvm-23.1.4-win64\bin',
-    [string]$Mingw = 'P:\BC-250\toolchain\llvm-mingw-20261020-ucrt-x86_64',
-    [string]$Libtpms = 'P:\BC-250\scratch\t39\tpm-core-check\src',
+    # Default: <root>\scratch\build\tpm-engine
+    [string]$Out = '',
+    # Default: <root>\toolchain\llvm-23.1.4-win64\bin
+    [string]$Llvm = '',
+    # Default: <root>\toolchain\llvm-mingw-20261020-ucrt-x86_64
+    [string]$Mingw = '',
+    # Default: <root>\src\libtpms (a checkout of the commit below; the build reads it and does not write to it)
+    [string]$Libtpms = '',
     [string]$LibtpmsCommit = '165c303ccc4784fb3d8cadbb3d71205641ba380b',
-    [string]$OpenSslArchive = 'P:\BC-250\scratch\t39\tpm-core-check\openssl-3.5.9.tar.gz',
+    # Default: <root>\toolchain\dist\openssl-3.5.9.tar.gz
+    [string]$OpenSslArchive = '',
     [string]$OpenSslSha256 = '603F5602E2EEF00D77FBD429D34DCD5822BB301757A1BC9CDB24C670F1EB859A',
     # The perl of Git for Windows. Its Params::Check needs Locale::Maketext::Simple, which it does not ship.
     [string]$Perl = 'C:\Program Files\Git\usr\bin\perl.exe',
-    [string]$PerlLib = 'P:\BC-250\scratch\t39\tpm-core-check\perl-lib',
+    # Default: <root>\toolchain\perl-lib
+    [string]$PerlLib = '',
     [ValidateSet('clang-cl')][string]$Compiler = 'clang-cl',
     [int]$Jobs = 8,
     [switch]$NoAsm,
@@ -34,6 +42,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$workspaceRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $here '..\..\..\..\..')).Path }
+if (-not $Out) { $Out = Join-Path $workspaceRoot 'scratch\build\tpm-engine' }
+if (-not $Llvm) { $Llvm = Join-Path $workspaceRoot 'toolchain\llvm-23.1.4-win64\bin' }
+if (-not $Mingw) { $Mingw = Join-Path $workspaceRoot 'toolchain\llvm-mingw-20261020-ucrt-x86_64' }
+if (-not $Libtpms) { $Libtpms = Join-Path $workspaceRoot 'src\libtpms' }
+if (-not $OpenSslArchive) { $OpenSslArchive = Join-Path $workspaceRoot 'toolchain\dist\openssl-3.5.9.tar.gz' }
+if (-not $PerlLib) { $PerlLib = Join-Path $workspaceRoot 'toolchain\perl-lib' }
 $tpmRoot = (Resolve-Path (Join-Path $here '..')).Path
 $efiRoot = (Resolve-Path (Join-Path $here '..\..')).Path
 $repo = (Resolve-Path (Join-Path $here '..\..\..\..')).Path
@@ -218,12 +233,18 @@ $libcrypto = Join-Path $ssl 'libcrypto.a'
 #define USE_OPENSSL_CRYPTO_LIBRARY 1
 '@ | Set-Content -Encoding ascii (Join-Path $Out 'config.h')
 $t = Join-Path $Libtpms 'src\tpm2'
+# libtpms keeps include\libtpms\tpm_library.h out of its repository and makes it at configure time, so a clean
+# checkout of the pinned commit does not hold it. src\tpm_library.c includes it. The header is made here, under
+# -Out, and its directories go in front of the checkout's own: the checkout is read only, and an old working tree
+# that still holds a copy does not decide the build.
+$tpmsGen = Join-Path $Out 'libtpms-gen'
+& (Join-Path $PSScriptRoot '..\gen-libtpms-headers.ps1') -Libtpms $Libtpms -Out $tpmsGen
 # The define set of the Windows core (driver\tpm\core\build.ps1): the upstream build (src\Makefile.am) with
 # RADIX_BITS for x64 and the POSIX branches. The same set on both sides keeps the state blobs compatible.
 $tpmsDefines = @('-include', 'tpm_library_conf.h', '-DTPM_LIBTPMS_CALLBACKS', '-DTPM_NV_DISK', '-D_POSIX_', '-DTPM_POSIX',
     '-DRADIX_BITS=64', '-D__linux__')
 $sslInclude = @("-I$ssl\include")
-$tpmsInclude = @("-I$Out", "-I$Libtpms\src", "-I$Libtpms\include", "-I$Libtpms\include\libtpms",
+$tpmsInclude = @("-I$Out", "-I$tpmsGen", "-I$tpmsGen\libtpms", "-I$Libtpms\src", "-I$Libtpms\include", "-I$Libtpms\include\libtpms",
     "-I$t", "-I$t\crypto\openssl", "-I$t\TPMCmd\Platform\include", "-I$t\TPMCmd\Simulator\include",
     "-I$t\TPMCmd\Simulator\include\prototypes", "-I$t\TPMCmd\TpmConfiguration", "-I$t\TPMCmd\tpm\include",
     "-I$t\TPMCmd\tpm\include\private", "-I$t\TPMCmd\tpm\include\private\prototypes",
@@ -263,7 +284,7 @@ foreach ($source in @(Get-ChildItem "$crt\*.c" | Sort-Object Name)) {
 # The engine includes the headers of OpenSSL and libtpms: the same macro set as their objects, and -isystem so that
 # their own warnings do not count as ours.
 $engineFlags = $stageFlags + $noWindows + $allPrefixMaps + $strict + @('-include', $platformHeader, "-I$crt\include", "-I$crt", "-I$here",
-    '-isystem', "$ssl\include", '-isystem', "$Libtpms\include")
+    '-isystem', "$ssl\include", '-isystem', $tpmsGen, '-isystem', "$Libtpms\include")
 foreach ($source in @(Get-ChildItem "$here\*.c" | Sort-Object Name)) {
     Invoke-Tool $clang ($engineFlags + @("-I$repo\driver\tpm", '-c', $source.FullName, '-o', (Join-Path $objOwn "engine_$($source.BaseName).o")))
 }

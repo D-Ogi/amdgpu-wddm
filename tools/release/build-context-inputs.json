@@ -332,7 +332,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -533,7 +533,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -734,7 +734,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -935,7 +935,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -1136,7 +1136,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -1583,12 +1583,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -1623,12 +1623,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -1663,12 +1663,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -1703,12 +1703,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -1748,12 +1748,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -1793,12 +1793,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -1838,12 +1838,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -1883,12 +1883,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -2692,12 +2692,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -2738,12 +2738,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -2784,12 +2784,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -2830,12 +2830,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -3286,12 +3286,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -3326,12 +3326,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -3372,7 +3372,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -3717,7 +3717,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -4134,7 +4134,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -4545,7 +4545,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -5132,12 +5132,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -5213,7 +5213,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -5488,7 +5488,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -5803,7 +5803,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -6038,12 +6038,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -6112,12 +6112,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -6191,12 +6191,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -6241,7 +6241,7 @@
           "parameter": "Iasl"
         },
         {
-          "path": "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+          "path": "{root}/lab/fixtures/tcg/devpc-measuredboot.log",
           "required": false,
           "parameter": "TcgLog"
         },
@@ -6291,7 +6291,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -6526,12 +6526,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -6600,12 +6600,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -6679,12 +6679,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -6729,7 +6729,7 @@
           "parameter": "Iasl"
         },
         {
-          "path": "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+          "path": "{root}/lab/fixtures/tcg/devpc-measuredboot.log",
           "required": false,
           "parameter": "TcgLog"
         },
@@ -6841,7 +6841,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -7216,7 +7216,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -7513,7 +7513,7 @@
           "parameter": "Iasl"
         },
         {
-          "path": "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+          "path": "{root}/lab/fixtures/tcg/devpc-measuredboot.log",
           "required": false,
           "parameter": "TcgLog"
         },
@@ -7557,7 +7557,7 @@
           "parameter": "Iasl"
         },
         {
-          "path": "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+          "path": "{root}/lab/fixtures/tcg/devpc-measuredboot.log",
           "required": false,
           "parameter": "TcgLog"
         },
@@ -7591,17 +7591,17 @@
           "parameter": "Mingw"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/src",
+          "path": "{root}/src/libtpms",
           "required": true,
           "parameter": "Libtpms"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/openssl-3.5.9.tar.gz",
+          "path": "{root}/toolchain/dist/openssl-3.5.9.tar.gz",
           "required": true,
           "parameter": "OpenSslArchive"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/perl-lib",
+          "path": "{root}/toolchain/perl-lib",
           "required": true,
           "parameter": "PerlLib"
         }
@@ -7649,12 +7649,12 @@
           "parent": 2
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/src",
+          "path": "{root}/src/libtpms",
           "required": true,
           "parameter": "Libtpms"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/ossl-out",
+          "path": "{root}/toolchain/openssl-3.5.9-mingw64",
           "required": true,
           "parameter": "OpenSsl"
         }
@@ -7699,7 +7699,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -7844,12 +7844,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -7918,12 +7918,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -8027,12 +8027,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -8067,17 +8067,17 @@
           "parameter": "Mingw"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/src",
+          "path": "{root}/src/libtpms",
           "required": true,
           "parameter": "Libtpms"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/openssl-3.5.9.tar.gz",
+          "path": "{root}/toolchain/dist/openssl-3.5.9.tar.gz",
           "required": true,
           "parameter": "OpenSslArchive"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/perl-lib",
+          "path": "{root}/toolchain/perl-lib",
           "required": true,
           "parameter": "PerlLib"
         }
@@ -8116,7 +8116,7 @@
           "parameter": "Iasl"
         },
         {
-          "path": "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+          "path": "{root}/lab/fixtures/tcg/devpc-measuredboot.log",
           "required": false,
           "parameter": "TcgLog"
         },
@@ -8169,12 +8169,12 @@
           "parent": 2
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/src",
+          "path": "{root}/src/libtpms",
           "required": true,
           "parameter": "Libtpms"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/ossl-out",
+          "path": "{root}/toolchain/openssl-3.5.9-mingw64",
           "required": true,
           "parameter": "OpenSsl"
         }
@@ -8198,12 +8198,12 @@
           "parent": 2
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/src",
+          "path": "{root}/src/libtpms",
           "required": true,
           "parameter": "Libtpms"
         },
         {
-          "path": "{root}/scratch/t39/tpm-core-check/ossl-out",
+          "path": "{root}/toolchain/openssl-3.5.9-mingw64",
           "required": true,
           "parameter": "OpenSsl"
         }
@@ -8248,7 +8248,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -8427,7 +8427,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -8564,12 +8564,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -8604,12 +8604,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -8753,12 +8753,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -8844,7 +8844,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -8959,7 +8959,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -9183,7 +9183,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -9372,7 +9372,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -9666,7 +9666,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -9916,7 +9916,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -10027,7 +10027,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -10253,7 +10253,7 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
@@ -10386,12 +10386,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         }
@@ -10426,12 +10426,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -10547,12 +10547,12 @@
           ]
         },
         {
-          "path": "{root}/scratch/py",
+          "path": "{root}/toolchain/build-py",
           "required": true,
           "parameter": "PythonPath"
         },
         {
-          "path": "{root}/scratch/glslang/bin",
+          "path": "{root}/toolchain/glslang/bin",
           "required": true,
           "parameter": "Glslang"
         },
@@ -10597,7 +10597,7 @@
           "parameter": "Iasl"
         },
         {
-          "path": "{root}/scratch/t39/tpm-preos-fixtures/devpc-measuredboot.log",
+          "path": "{root}/lab/fixtures/tcg/devpc-measuredboot.log",
           "required": false,
           "parameter": "TcgLog"
         },

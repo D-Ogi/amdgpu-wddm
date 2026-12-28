@@ -90,4 +90,36 @@ function Move-PackageRoundOutputs([string]$From, $Outputs, [string]$Name) {
     return $record
 }
 
-Export-ModuleMember -Function Get-PackageRoundOutputs, Format-PackageRoundOutputs, Get-OutputHashes, Move-PackageRoundOutputs
+# The two trees that the RADV gates of the quality suite read (radv-contract and blob-abi-producer): the Mesa fork at
+# the commit of the desktop row of this flavour, and that row's configured build. Neither is in this repository, and
+# until 2026-12-28 nothing in it set BC250_RADV_SOURCE or BC250_RADV_BUILD, so radv-contract, a release gate, had no
+# supplier at all: the only way to pass it was to configure a RADV build by hand.
+#
+# A set build makes both: every row keeps its own checkout under <work>\<row>\s and its meson build directory under
+# <work>\<row>\o, and the report of the set names them (definition.dirs). The desktop row is the row of this flavour
+# that build-mesa.ps1 runs with -Config radv, which is what "the desktop row" means in the gate's own reason.
+# Returns $null when the report holds no such row: the gates then say which variable is not set, as before.
+function Get-RadvGateTrees($Report, [Parameter(Mandatory)][string]$Flavour) {
+    foreach ($build in @($Report.builds)) {
+        $d = $build.definition
+        if (-not $d -or "$($d.flavour)" -ne $Flavour -or "$($d.recipe)" -ne 'tools/build/build-mesa.ps1') { continue }
+        $rowArgs = @($d.args | ForEach-Object { "$_" })
+        $config = ''
+        for ($i = 0; $i -lt $rowArgs.Count - 1; $i++) { if ($rowArgs[$i] -eq '-Config') { $config = $rowArgs[$i + 1] } }
+        if ($config -ne 'radv') { continue }
+        if (-not $d.dirs -or -not $d.dirs.src -or -not $d.dirs.out) { continue }
+        return [pscustomobject]@{ row = "$($d.id)"; source = "$($d.dirs.src)"; build = "$($d.dirs.out)" }
+    }
+    return $null
+}
+
+# -RadvSource and -RadvBuild name one pair: the tree, and the build that was configured from it. The reason to refuse
+# half of the pair, or $null. A round that took one option and dropped it in favour of the trees of the set would
+# check a tree that the operator did not name.
+function Get-RadvOptionRefusal([string]$Source, [string]$Build) {
+    if ([bool]$Source -eq [bool]$Build) { return $null }
+    $given, $missing = if ($Source) { '-RadvSource', '-RadvBuild' } else { '-RadvBuild', '-RadvSource' }
+    return "$given without ${missing}: give both, or neither to read the trees that the set recorded"
+}
+
+Export-ModuleMember -Function Get-PackageRoundOutputs, Format-PackageRoundOutputs, Get-OutputHashes, Move-PackageRoundOutputs, Get-RadvGateTrees, Get-RadvOptionRefusal

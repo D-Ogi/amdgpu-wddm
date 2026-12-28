@@ -6,7 +6,10 @@
   "repository": "vkd3d-proton fork of this project",
   "branch": "amdgpu-wddm/main",
   "commit": "876e760150fdc2cbcb8ef3d7aa8c5b3e3ff3d394",
-  "source_checkout": "scratch/forksync/vkd3d-proton",
+  "source_checkouts": [
+    "src/vkd3d-proton",
+    "scratch/forksync/vkd3d-proton"
+  ],
   "header_path": "libs/ddi/bc250_vkd3d_engine.h",
   "header_sha256": "73b321d8d87d4fcffbee6439cbb347b9477f226bc63017a5c8f2acd347b63b40",
   "vulkan_headers_path": "khronos/Vulkan-Headers/include",

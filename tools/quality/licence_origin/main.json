@@ -14,6 +14,7 @@
   "foreign": 120
  },
  "files": {
+  "tools/efi/tpm/gen-libtpms-headers.ps1": {"state": "tracked", "class": "ours", "reason": "the script writes the libtpms header that the upstream configure step writes, from the template of libtpms; it holds the names of the three version tokens only (reviewed by hand)"},
     "BENCHMARKS.md": {"class": "ours"},
   ".editorconfig": {
    "state": "tracked",

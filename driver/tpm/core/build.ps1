@@ -11,7 +11,9 @@ param(
     [Parameter(Mandatory)][string]$Libtpms,
     [Parameter(Mandatory)][string]$OpenSsl,
     [Parameter(Mandatory)][string]$Out,
-    [string]$Clang = 'P:\BC-250\toolchain\llvm-mingw-20261020-ucrt-x86_64\bin\x86_64-w64-mingw32-clang.exe',
+    # Default: <root>\toolchain\llvm-mingw-20261020-ucrt-x86_64\bin\x86_64-w64-mingw32-clang.exe, with <root>
+    # from BC250_ROOT or from the workspace that holds this repository.
+    [string]$Clang = '',
     [ValidateSet('llvm-mingw')][string]$Compiler = 'llvm-mingw',
     [string]$Version = '',
     [ValidateSet('release', 'lab')][string]$Flavour = 'release',
@@ -31,6 +33,8 @@ function Resolve-FullPath([string]$path) {
     return [IO.Path]::GetFullPath($path, $callerPwd)
 }
 
+$workspaceRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $repo '..')).Path }
+if (-not $Clang) { $Clang = Join-Path $workspaceRoot 'toolchain\llvm-mingw-20261020-ucrt-x86_64\bin\x86_64-w64-mingw32-clang.exe' }
 $Out = Resolve-FullPath $Out
 $Libtpms = Resolve-FullPath $Libtpms
 $OpenSsl = Resolve-FullPath $OpenSsl
@@ -91,13 +95,19 @@ $prefixMaps = @(
 )
 
 $t = Join-Path $Libtpms 'src\tpm2'
+# libtpms keeps include\libtpms\tpm_library.h out of its repository and makes it at configure time, so a clean
+# checkout of the pinned commit does not hold it. src\tpm_library.c includes it. The header is made here, under
+# -Out, and its directories go in front of the checkout's own: the checkout is read only, and an old working tree
+# that still holds a copy does not decide the build.
+$tpmsGen = Join-Path $Out 'libtpms-gen'
+& (Join-Path $repo 'tools\efi\tpm\gen-libtpms-headers.ps1') -Libtpms $Libtpms -Out $tpmsGen
 # The defines of the upstream build (src\Makefile.am: common_CFLAGS and libtpms_tpm2_la_CFLAGS), plus RADIX_BITS for
 # x64 and __linux__, which selects the POSIX branches that the posix\ stand-ins satisfy.
 # Release builds pass -DNDEBUG so neither libtpms nor our core imports CRT _assert (flavour gate).
 $flavourDefines = if ($Flavour -eq 'release') { @('-DNDEBUG') } else { @() }
 $defines = @('-include', 'tpm_library_conf.h', '-DTPM_LIBTPMS_CALLBACKS', '-DTPM_NV_DISK', '-D_POSIX_', '-DTPM_POSIX',
     '-DRADIX_BITS=64', '-D__linux__') + $flavourDefines
-$libInc = @('-I.', "-I$here\posix", "-I$OpenSsl\include",
+$libInc = @('-I.', "-I$here\posix", "-I$OpenSsl\include", "-I$tpmsGen", "-I$tpmsGen\libtpms",
     "-I$Libtpms\src", "-I$Libtpms\include", "-I$Libtpms\include\libtpms",
     "-I$t", "-I$t\crypto\openssl", "-I$t\TPMCmd\Platform\include", "-I$t\TPMCmd\Simulator\include",
     "-I$t\TPMCmd\Simulator\include\prototypes", "-I$t\TPMCmd\TpmConfiguration", "-I$t\TPMCmd\tpm\include",

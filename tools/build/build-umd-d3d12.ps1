@@ -30,13 +30,20 @@ $root=Get-Bc250Root $repo
 $d3d12Headers=Get-Bc250D3D12HeaderRoots $root
 if(!$DdiInclude){$DdiInclude=$d3d12Headers.Ddi}
 if(!$ApiInclude){$ApiInclude=$d3d12Headers.Api}
-if(!$EngineInclude){
+# A release row gives every tree of the engine, Mesa and the Vulkan headers (-EngineInclude, -MesaSource and
+# -VulkanInclude, from the row inputs). The defaults below are for a hand run, and each one names a tree the
+# workspace really holds: the engine fork at the place engine-abi.json names first, its own Vulkan headers, and the
+# Mesa fork checkout. Until 2026-12-28 two of them named trees that a cleanup had removed long before
+# (scratch\m12\mesa-current-src, scratch\m15\vkd3d\khronos\...), and the engine one had a dead second choice.
+if(!$EngineInclude -or !$VulkanInclude){
  $pin=Get-Content (Join-Path $repo 'driver\umd\d3d12\engine-ddi\engine-abi.json') -Raw|ConvertFrom-Json
- $checkout=if($pin.source_checkout){$pin.source_checkout}else{'scratch/m15/vkd3d-1.2-src'}
- $EngineInclude=Join-Path (Join-Path $root $checkout) 'libs\ddi'
+ $places=@($pin.source_checkouts|ForEach-Object{Join-Path $root ("$_" -replace '/','\')})
+ $engineCheckout=@($places|Where-Object{Test-Path -LiteralPath $_})|Select-Object -First 1
+ if(!$engineCheckout){throw "no checkout of the engine fork in this workspace: $($places -join ', '); give -EngineInclude and -VulkanInclude"}
+ if(!$EngineInclude){$EngineInclude=Join-Path $engineCheckout 'libs\ddi'}
+ if(!$VulkanInclude){$VulkanInclude=Join-Path $engineCheckout ($pin.vulkan_headers_path -replace '/','\')}
 }
-if(!$MesaSource){$MesaSource=Join-Path $root 'scratch\m12\mesa-current-src'}
-if(!$VulkanInclude){$VulkanInclude=Join-Path $root 'scratch\m15\vkd3d\khronos\Vulkan-Headers\include'}
+if(!$MesaSource){$MesaSource=Join-Path $root 'mesa-wddm'}
 if(!$OutputDir){$OutputDir=Join-Path $root 'scratch\build\d3d12-adapter'}
 # Full paths: /d1trimfile below cuts each of these prefixes from the source paths the compiler sees.
 $MesaSource=[IO.Path]::GetFullPath($MesaSource);$VulkanInclude=[IO.Path]::GetFullPath($VulkanInclude);$EngineInclude=[IO.Path]::GetFullPath($EngineInclude)

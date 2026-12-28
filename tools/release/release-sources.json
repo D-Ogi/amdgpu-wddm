@@ -12,6 +12,7 @@
     "mesa-amdgpu-wddm": {
       "url": "https://github.com/D-Ogi/mesa-amdgpu-wddm",
       "checkouts": [
+        "src/mesa-amdgpu-wddm",
         "mesa-wddm",
         "scratch/forksync/mesa-amdgpu-wddm"
       ]
@@ -19,6 +20,7 @@
     "dxvk": {
       "url": "https://github.com/D-Ogi/dxvk",
       "checkouts": [
+        "src/dxvk",
         "scratch/forksync/dxvk",
         "scratch/app-settings/dxvk"
       ],
@@ -29,6 +31,7 @@
     "vkd3d-proton": {
       "url": "https://github.com/D-Ogi/vkd3d-proton",
       "checkouts": [
+        "src/vkd3d-proton",
         "scratch/forksync/vkd3d-proton",
         "scratch/wow64-d3d12/src/vkd3d-proton",
         "scratch/app-settings/vkd3d-proton",
@@ -41,6 +44,7 @@
     "dxil-spirv": {
       "url": "https://github.com/D-Ogi/dxil-spirv",
       "checkouts": [
+        "src/dxil-spirv",
         "scratch/forksync/dxil-spirv"
       ],
       "submodules": {
@@ -50,12 +54,14 @@
     "dxbc-spirv": {
       "url": "https://github.com/D-Ogi/dxbc-spirv",
       "checkouts": [
+        "src/dxbc-spirv",
         "scratch/fork-sync-2026-09-30/engines/dxbc-spirv"
       ]
     },
     "Vulkan-Headers": {
       "url": "https://github.com/KhronosGroup/Vulkan-Headers",
       "checkouts": [
+        "src/vkd3d-proton/khronos/Vulkan-Headers",
         "scratch/forksync/vkd3d-proton/khronos/Vulkan-Headers"
       ]
     }
@@ -2365,7 +2371,7 @@
     {
       "component": "tool",
       "path": "payload/tools/vulkaninfo.exe",
-      "source": "scratch/m8/vulkaninfo.exe",
+      "source": "toolchain/vulkan-tools/1.4.335.0/vulkaninfo.exe",
       "sha256": "02A70101D8F9CBBCD4741FBBE5F7E18EC8799BE82DCC0A66DA3DBE5026C6EE00",
       "third_party": {
         "url": "https://sdk.lunarg.com/sdk/download/1.4.335.0/windows/VulkanRT-X64-1.4.335.0-Components.zip",
@@ -2381,7 +2387,7 @@
     {
       "component": "tool",
       "path": "payload/tools/vulkaninfo.exe",
-      "source": "scratch/m8/vulkaninfo.exe",
+      "source": "toolchain/vulkan-tools/1.4.335.0/vulkaninfo.exe",
       "sha256": "02A70101D8F9CBBCD4741FBBE5F7E18EC8799BE82DCC0A66DA3DBE5026C6EE00",
       "third_party": {
         "url": "https://sdk.lunarg.com/sdk/download/1.4.335.0/windows/VulkanRT-X64-1.4.335.0-Components.zip",

@@ -248,7 +248,7 @@ class Command(unittest.TestCase):
 
     def test_the_signed_rc3_driver_set_is_refused_in_exactly_three_files(self):
         root = os.environ.get('BC250_ROOT')
-        tree = pathlib.Path(root or '.') / 'scratch/glm/efi-signing/cks-manual/run6-staged/files/payload/kmd'
+        tree = pathlib.Path(root or '.') / 'lab/fixtures/cks-run6/payload/kmd'
         if not root or not tree.is_dir():
             self.skipTest('BC250_ROOT does not hold the rc3 attempt 6 driver set')
         code, text = self.run_gate('--scan', tree, '--negative-control', 'desktop/bc250d3d.dll')

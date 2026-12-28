@@ -188,5 +188,19 @@ Assert ($text -match 'Get-QualityJobs -Given \$PSBoundParameters\.ContainsKey\('
 $setTool = [IO.File]::ReadAllText((Join-Path $repo 'tools\release\build-release-set.ps1'))
 Assert ($setTool -match 'Get-ParallelQualityJobs' -and $setTool -match '\$env:BC250_QUALITY_JOBS') 'a parallel package run gives each flavour a share of the processors'
 
+# The gates whose input is a variable this repository cannot supply: one rule for all of them, and the package round
+# of a set build supplies the RADV pair. Until 2026-12-28 radv-contract refused in every profile while nothing in the
+# repository could set BC250_RADV_BUILD, so the release profile held a gate that no run could pass.
+Assert ((Get-QualityVariableGateStatus 'Full') -eq 'FAIL') 'the release profile refuses: the caller can set the variable'
+Assert ((Get-QualityVariableGateStatus 'KmdPackage') -eq 'SKIP') 'the KMD package profile stands the gate down instead of stopping a release row'
+Assert (@([regex]::Matches($text, '\(Get-QualityVariableGateStatus \$Profile\)')).Count -eq 2) 'both RADV gates of quick.ps1 follow that one rule'
+foreach ($row in 'radv-contract', 'blob-abi-producer') {
+    Assert ($text -match "CheckVar '$row' \(Get-QualityVariableGateStatus \`$Profile\)") "the $row row takes its status from the rule"
+}
+Assert ($setTool -match 'Get-RadvGateTrees -Report' -and $setTool -match '\$env:BC250_RADV_SOURCE =' -and $setTool -match '\$env:BC250_RADV_BUILD =') `
+    'the package round of a set build sets the two RADV variables'
+Assert ($setTool -match '\[string\]\$RadvSource' -and $setTool -match '\[string\]\$RadvBuild') `
+    'the operator can name the two trees, so the release-profile refusal has an answer'
+
 Remove-Item -LiteralPath $base -Recurse -Force
 "PASS: quality environment, $passed checks"

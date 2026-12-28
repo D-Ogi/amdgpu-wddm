@@ -71,7 +71,14 @@ $pinSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $pinPath).Hash
 $pin = Get-Content -LiteralPath $pinPath -Raw | ConvertFrom-Json
 if (-not $OutputDir) { $OutputDir = Join-Path $root 'scratch\build\d3d12-engine-ddi' }
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
-$checkout = if ($EngineSource) { $EngineSource } else { Join-Path $root ($pin.source_checkout -replace '/', '\') }
+# engine-abi.json names the checkouts of the engine fork in order, the same way release-sources.json does: the first
+# one the workspace holds is used, so a tree that moves needs no change here.
+$checkout = if ($EngineSource) { $EngineSource } else {
+    $places = @($pin.source_checkouts | ForEach-Object { Join-Path $root ("$_" -replace '/', '\') })
+    $here = @($places | Where-Object { Test-Path -LiteralPath $_ })
+    if (-not $here.Count) { throw "no checkout of the engine fork in this workspace: $($places -join ', ')" }
+    $here[0]
+}
 if (-not $VulkanInclude) { $VulkanInclude = Join-Path $checkout ($pin.vulkan_headers_path -replace '/', '\') }
 if (-not $EngineSource) {
     $EngineSource = Join-Path $OutputDir 'engine-source'

@@ -86,5 +86,52 @@ foreach ($later in 'Resolve-LedgerTool -Root $Root -Tool $LedgerTool', 'check_so
     Assert ($i -gt $guardAt) "the size guard comes before $later"
 }
 
+# The two RADV gate trees of a flavour, from the report of the set. Before 2026-12-28 nothing in this repository set
+# BC250_RADV_SOURCE or BC250_RADV_BUILD, and radv-contract, a release gate, had no supplier at all.
+function New-Row([string]$Id, [string]$Flavour, [string]$Recipe, [string]$Config) {
+    [pscustomobject]@{ definition = [pscustomobject]@{ id = $Id; flavour = $Flavour; recipe = $Recipe
+            args = @('-Config', $Config, '-Source', '{src}', '-Build', '{out}')
+            dirs = [pscustomobject]@{ src = "W:\$Id\s"; out = "W:\$Id\o" } } }
+}
+$report = [pscustomobject]@{ builds = @(
+        (New-Row 'hosted-x64-rel' 'release' 'tools/build/build-mesa.ps1' 'radv-mt'),
+        (New-Row 'desktop-x64-lab' 'lab' 'tools/build/build-mesa.ps1' 'radv'),
+        (New-Row 'desktop-x64-rel' 'release' 'tools/build/build-mesa.ps1' 'radv'),
+        (New-Row 'zink-x64-rel' 'release' 'tools/build/build-mesa.ps1' 'zink-umd')) }
+$trees = Get-RadvGateTrees -Report $report -Flavour 'release'
+Assert ($null -ne $trees) 'the release desktop row is found'
+Assert ($trees.row -eq 'desktop-x64-rel') "the desktop row of the flavour, not another Mesa row: $($trees.row)"
+Assert ($trees.source -eq 'W:\desktop-x64-rel\s' -and $trees.build -eq 'W:\desktop-x64-rel\o') "the row's own checkout and its configured build: $($trees.source), $($trees.build)"
+Assert ((Get-RadvGateTrees -Report $report -Flavour 'lab').row -eq 'desktop-x64-lab') 'each flavour gets its own row'
+Assert ($null -eq (Get-RadvGateTrees -Report ([pscustomobject]@{ builds = @() }) -Flavour 'release')) 'a set without rows gives nothing, not a guess'
+$noConfig = [pscustomobject]@{ builds = @((New-Row 'desktop-x64-rel' 'release' 'tools/build/build-mesa.ps1' 'zink-umd')) }
+Assert ($null -eq (Get-RadvGateTrees -Report $noConfig -Flavour 'release')) 'a row that is not the RADV configuration is not the desktop row'
+$noDirs = [pscustomobject]@{ builds = @((New-Row 'desktop-x64-rel' 'release' 'tools/build/build-mesa.ps1' 'radv')) }
+$noDirs.builds[0].definition.dirs = $null
+Assert ($null -eq (Get-RadvGateTrees -Report $noDirs -Flavour 'release')) 'a row without its directories gives nothing'
+Assert ($text -match 'Get-RadvGateTrees -Report') 'the package round asks for the trees'
+Assert ($text -match '\$env:BC250_RADV_SOURCE = \[IO\.Path\]::GetFullPath\(\$radvSourceDir\)' -and
+        $text -match '\$env:BC250_RADV_BUILD = \[IO\.Path\]::GetFullPath\(\$radvBuildDir\)') `
+    'the package round sets both variables, where it sets the user-mode pair'
+# A row of a set keeps its trees only with -Keep, so the operator names them, as for the user-mode pair. Until
+# 2026-12-28 the round read the report alone: a set that had removed its row trees, or that kept the row from an
+# earlier round, left radv-contract with no tree at all, and that gate is a hard FAIL in the release profile.
+Assert ($text -match "\[Parameter\(ParameterSetName = 'Package'\)\]\[Parameter\(ParameterSetName = 'Set'\)\]\[string\]\`$RadvSource") `
+    'the set build takes -RadvSource'
+Assert ($text -match "\[Parameter\(ParameterSetName = 'Package'\)\]\[Parameter\(ParameterSetName = 'Set'\)\]\[string\]\`$RadvBuild") `
+    'the set build takes -RadvBuild'
+Assert ($text -match '\$radvSourceDir, \$radvBuildDir, \$radvFrom = \$RadvSource, \$RadvBuild,') 'the options come before the report'
+Assert ($text -match 'if \(-not \(\$radvSourceDir -and \$radvBuildDir\)\) \{') 'the report answers only when the options are absent'
+Assert ($text -match 'Stop-Package "RADV tree missing: \$p"') 'a named tree that is not there stops the round'
+# Half of the pair is refused, not dropped for the trees of the set.
+Assert ($null -eq (Get-RadvOptionRefusal '' '') -and $null -eq (Get-RadvOptionRefusal 'a' 'b')) 'both options or neither is right'
+Assert ((Get-RadvOptionRefusal 'a' '') -match '^-RadvSource without -RadvBuild:') 'a source tree alone is refused'
+Assert ((Get-RadvOptionRefusal '' 'b') -match '^-RadvBuild without -RadvSource:') 'a build tree alone is refused'
+Assert ($text -match '(?s)\$half = Get-RadvOptionRefusal \$RadvSource \$RadvBuild\s+if \(\$half\) \{ Stop-Package \$half \}') `
+    'the package round asks before it looks at either tree'
+Assert ($text -match "if \(\`$RadvSource\) \{ \`$childArgs \+= @\('-RadvSource', \`$RadvSource\) \}" -and
+        $text -match "if \(\`$RadvBuild\) \{ \`$childArgs \+= @\('-RadvBuild', \`$RadvBuild\) \}") `
+    'each parallel package child gets the trees the operator named'
+
 Remove-Item -LiteralPath $base -Recurse -Force
 "PASS: package round outputs, $passed checks (BD-272)"

@@ -62,7 +62,8 @@
 #    refuses the registration here, not in the package round (BD-565).
 # 5. Packages, a second run on the registered set:
 #      pwsh -File tools\release\build-release-set.ps1 -Package -From <Out> -UmdSource <dir> -UmdBuild <dir>
-#           [-Flavours release,lab] [-EfiKitDir <dir>] [-LedgerDebtReason <text>] [-NoHardwareSmoke <reason>] [-Parallel] [-SetAside <round name>]
+#           [-RadvSource <dir>] [-RadvBuild <dir>] [-Flavours release,lab] [-EfiKitDir <dir>] [-LedgerDebtReason <text>]
+#           [-NoHardwareSmoke <reason>] [-Parallel] [-SetAside <round name>]
 #    Before the first step, it names in one message every output of an earlier round that a step would refuse
 #    (setup, package, submission CAB, package worktrees; PackageRound.psm1). -SetAside <name> moves them into
 #    <Out>\rounds\<name>\ instead, with the SHA-256 of each file before and after in set-aside.json (BD-272).
@@ -159,6 +160,11 @@ param(
     # The user-mode driver tree that the release gates of build-release.ps1 (and KMD quality gates) read (BC250_UMD_SOURCE, BC250_UMD_BUILD).
     [Parameter(ParameterSetName = 'Package', Mandatory)][Parameter(ParameterSetName = 'Set')][string]$UmdSource,
     [Parameter(ParameterSetName = 'Package', Mandatory)][Parameter(ParameterSetName = 'Set')][string]$UmdBuild,
+    # The RADV tree that the RADV gates of the quality suite read (BC250_RADV_SOURCE, BC250_RADV_BUILD): the Mesa
+    # fork at the commit of this release's desktop row, and that row's configured build. Absent: the trees that the
+    # packed set recorded, which are there only when the set kept its row trees (-Keep).
+    [Parameter(ParameterSetName = 'Package')][Parameter(ParameterSetName = 'Set')][string]$RadvSource,
+    [Parameter(ParameterSetName = 'Package')][Parameter(ParameterSetName = 'Set')][string]$RadvBuild,
     # The folder of the PFX, its password file and the test certificate that -RepackNotes signs with (BD-294);
     # default <PackageRoot>\secrets\release, as build-release.ps1 reads them. A host test gives a folder of its own.
     [Parameter(ParameterSetName = 'Repack')][string]$SigningSecrets,
@@ -701,6 +707,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     foreach ($p in $UmdSource, $UmdBuild) { if (-not (Test-Path -LiteralPath $p)) { Stop-Package "user-mode driver tree missing: $p" } }
     $env:BC250_UMD_SOURCE = [IO.Path]::GetFullPath($UmdSource)
     $env:BC250_UMD_BUILD = [IO.Path]::GetFullPath($UmdBuild)
+    $half = Get-RadvOptionRefusal $RadvSource $RadvBuild
+    if ($half) { Stop-Package $half }
+    foreach ($p in $RadvSource, $RadvBuild) {
+        if ($p -and -not (Test-Path -LiteralPath $p)) { Stop-Package "RADV tree missing: $p" }
+    }
     function Get-Registered([string]$Path, [string]$Flavour) {
         $rows = @($registered.files | Where-Object { $_.path -ceq $Path -and $_.flavour -in @('shared', $Flavour) })
         if ($rows.Count -ne 1) { Stop-Package "$($rows.Count) registered rows of $Path ($Flavour), 1 expected" }
@@ -741,6 +752,9 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
                 if ($LedgerDebtReason) { $childArgs += @('-LedgerDebtReason', $LedgerDebtReason) }
                 # The child runs the ledger gate of the package round itself, so it needs the same tool path.
                 if ($LedgerTool) { $childArgs += @('-LedgerTool', $LedgerTool) }
+                # The child runs the RADV gates of its flavour, so it needs the trees the operator named.
+                if ($RadvSource) { $childArgs += @('-RadvSource', $RadvSource) }
+                if ($RadvBuild) { $childArgs += @('-RadvBuild', $RadvBuild) }
                 if ($NoHardwareSmoke) { $childArgs += @('-NoHardwareSmoke', $NoHardwareSmoke) }
                 if ($AllowUnpushed) { $childArgs += '-AllowUnpushed' }
                 if ($EfiKitDir) { $childArgs += @('-EfiKitDir', $EfiKitDir) }
@@ -804,6 +818,32 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
             Copy-Item -LiteralPath (Get-Registered "payload/d3d11/$name" $pkgFlavour) -Destination (Join-Path $app $name)
         }
         $env:BC250_ROUTER_APP_PACKAGE = $app
+        # The RADV gates of the quality suite (radv-contract, blob-abi-producer) read the Mesa fork at the commit of
+        # this flavour's desktop row and that row's configured build. Before 2026-12-28 nothing in the repository set
+        # the two variables, so radv-contract, a release gate, had no supplier at all. The operator names the trees
+        # with -RadvSource and -RadvBuild, as for the user-mode trees above. Without the options this round reads the
+        # trees that the set recorded; they are on disk only when the set kept its row trees (-Keep), because a set
+        # build removes the trees of a row when the row ends.
+        $radvSourceDir, $radvBuildDir, $radvFrom = $RadvSource, $RadvBuild, 'the -RadvSource and -RadvBuild options'
+        if (-not ($radvSourceDir -and $radvBuildDir)) {
+            $radvTrees = $null
+            $setReport = Join-Path $From 'release-report.json'
+            if (Test-Path -LiteralPath $setReport) {
+                $radvTrees = Get-RadvGateTrees -Report (Get-Content -LiteralPath $setReport -Raw | ConvertFrom-Json) -Flavour $pkgFlavour
+            }
+            if ($radvTrees -and (Test-Path -LiteralPath $radvTrees.source) -and (Test-Path -LiteralPath $radvTrees.build)) {
+                $radvSourceDir, $radvBuildDir, $radvFrom = $radvTrees.source, $radvTrees.build, "the $($radvTrees.row) row of the set"
+            }
+        }
+        if ($radvSourceDir -and $radvBuildDir) {
+            $env:BC250_RADV_SOURCE = [IO.Path]::GetFullPath($radvSourceDir)
+            $env:BC250_RADV_BUILD = [IO.Path]::GetFullPath($radvBuildDir)
+            "$(Get-Utc) RADV gate trees of $pkgFlavour from $($radvFrom): $env:BC250_RADV_SOURCE, $env:BC250_RADV_BUILD"
+        } else {
+            $env:BC250_RADV_SOURCE = ''
+            $env:BC250_RADV_BUILD = ''
+            "$(Get-Utc) no RADV gate trees for $($pkgFlavour): the gates that read them say which variable is not set (give -RadvSource and -RadvBuild)"
+        }
         $pkgOut = Join-Path $From "package\$pkgFlavour"
         if (Test-Path -LiteralPath $pkgOut) { Stop-Package "package output exists: $pkgOut (remove it for a new package)" }
         Test-Guard "the $pkgFlavour package"

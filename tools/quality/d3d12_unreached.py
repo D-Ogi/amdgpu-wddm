@@ -57,7 +57,7 @@ def pinned_headers(repo, root, out):
     release = json.loads((repo / 'tools/release/release-sources.json').read_text(encoding='utf-8'))
     mesa = next(f['built_from']['inputs']['mesa'] for f in release['files']
                 if f['path'] == 'payload/d3d12/amdgpu_wddm_d3d12.dll')
-    rows = [([pin['source_checkout']], pin['commit'], pin['header_path'], out / 'engine')]
+    rows = [(pin['source_checkouts'], pin['commit'], pin['header_path'], out / 'engine')]
     rows += [(release['repositories'][mesa['repo']]['checkouts'], mesa['commit'], path,
               out / 'mesa' / pathlib.PurePosixPath(path).parent) for path in mesa['paths']]
     for checkouts, commit, path, target in rows:
@@ -69,8 +69,14 @@ def pinned_headers(repo, root, out):
                 break
         else:
             raise GateError(f'no checkout of {checkouts} has {path} at {commit}')
-    return [out / 'engine', out / 'mesa/src', out / 'mesa/src/util',
-            root / pin['source_checkout'] / pin['vulkan_headers_path']]
+    # engine-abi.json names the checkouts of the engine fork in order; the Vulkan headers come from the first one
+    # this workspace holds.
+    vulkan = [root / c / pin['vulkan_headers_path'] for c in pin['source_checkouts']]
+    here = [p for p in vulkan if p.is_dir()]
+    if not here:
+        raise GateError(f'no checkout of the engine fork holds {pin["vulkan_headers_path"]}: '
+                        f'{", ".join(str(p) for p in vulkan)}')
+    return [out / 'engine', out / 'mesa/src', out / 'mesa/src/util', here[0]]
 
 
 def build(a):

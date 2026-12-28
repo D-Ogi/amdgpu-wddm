@@ -48,10 +48,10 @@ The source tree must already carry the component's patches (the companion Mesa r
 upstream checkout with the experiment's patch applied); this script does not patch anything.
 
 .EXAMPLE
-pwsh tools\build\build-mesa.ps1 -Config radv -Compiler msvc -Source P:\BC-250\mesa-wddm -Build P:\BC-250\scratch\radv-build
+pwsh tools\build\build-mesa.ps1 -Config radv -Compiler msvc -Source P:\BC-250\mesa-wddm -Build <build dir>
 
 .EXAMPLE
-pwsh tools\build\build-mesa.ps1 -Config llvmpipe-umd -Compiler msvc -Source <tree> -Build <dir> -Llvm P:\BC-250\scratch\llvm2312-build
+pwsh tools\build\build-mesa.ps1 -Config llvmpipe-umd -Compiler msvc -Source <tree> -Build <dir> -Llvm P:\BC-250\toolchain\llvm2312-x64-build
 
 .EXAMPLE
 pwsh tools\build\build-mesa.ps1 -Config radv-system -Compiler clang-cl -Variant release,lto,isa -Source <tree> -Build <dir>
@@ -71,13 +71,13 @@ param(
     # Unpacked WDK/SDK NuGet packages (default <BC250_ROOT>\toolchain\nuget) and the kit version inside them.
     [string]$Kits,
     [string]$KitVersion = '10.0.26100.0',
-    # Directory holding meson, mako, markupsafe, PyYAML (and packaging) for PYTHONPATH (default <BC250_ROOT>\scratch\py).
+    # Directory holding meson, mako, markupsafe, PyYAML (and packaging) for PYTHONPATH (default <BC250_ROOT>\toolchain\build-py).
     [string]$PythonPath,
     # python.exe that runs meson; default: python on PATH.
     [string]$Python,
     # win_flex/win_bison directory (default <BC250_ROOT>\toolchain\winflexbison-2.5.25).
     [string]$FlexBison,
-    # Directory holding glslangValidator.exe (default <BC250_ROOT>\scratch\glslang\bin); required for radv.
+    # Directory holding glslangValidator.exe (default <BC250_ROOT>\toolchain\glslang\bin); required for radv.
     [string]$Glslang,
     # ninja.exe; its directory goes in front of PATH. Default: whatever PATH gives.
     [string]$Ninja,
@@ -126,9 +126,9 @@ $targets = @($recipeConfig.targets)
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $root = Get-Bc250Root $repo
 if (-not $Kits) { $Kits = Join-Path $root 'toolchain\nuget' }
-if (-not $PythonPath) { $PythonPath = Join-Path $root 'scratch\py' }
+if (-not $PythonPath) { $PythonPath = Join-Path $root 'toolchain\build-py' }
 if (-not $FlexBison) { $FlexBison = Join-Path $root 'toolchain\winflexbison-2.5.25' }
-if (-not $Glslang) { $Glslang = Join-Path $root 'scratch\glslang\bin' }
+if (-not $Glslang) { $Glslang = Join-Path $root 'toolchain\glslang\bin' }
 if (-not $Temp) { $Temp = Join-Path $root 'scratch\tmp' }
 $Source = [IO.Path]::GetFullPath($Source)
 $Build = [IO.Path]::GetFullPath($Build)

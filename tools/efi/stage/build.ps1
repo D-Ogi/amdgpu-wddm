@@ -3,7 +3,7 @@
 # Builds the BC-250 stage (bc250-stage.efi) and the host tests, then runs the host tests.
 #
 #   pwsh tools\efi\stage\build.ps1
-#   pwsh tools\efi\stage\build.ps1 -Out P:\BC-250\scratch\build\efi-stage
+#   pwsh tools\efi\stage\build.ps1 -Out <build dir>
 #   pwsh tools\efi\stage\build.ps1 -SkipTests
 #   pwsh tools\efi\stage\build.ps1 -SignedImage <a signed UEFI image> -SecondSignedImage <another one>
 #
@@ -15,24 +15,32 @@
 # Everything is written under -Out, never into the repository. Nothing here touches a lab machine or a boot entry.
 
 param(
-    [string]$Out = 'P:\BC-250\scratch\build\efi-stage',
-    [string]$Llvm = 'P:\BC-250\toolchain\llvm-23.1.4-win64\bin',
-    [string]$Mingw = 'P:\BC-250\toolchain\llvm-mingw-20261020-ucrt-x86_64\bin',
+    # Default: <root>\scratch\build\efi-stage
+    [string]$Out = '',
+    # Default: <root>\toolchain\llvm-23.1.4-win64\bin
+    [string]$Llvm = '',
+    # Default: <root>\toolchain\llvm-mingw-20261020-ucrt-x86_64\bin
+    [string]$Mingw = '',
     # The ACPI dump of unit A, outside the repository. The tests that read it say SKIP when it is not there.
-    [string]$AcpiDump = 'P:\BC-250\firmware\unit-A-2026-09-21\acpi',
+    # Default: <root>\firmware\unit-A-2026-09-21\acpi
+    [string]$AcpiDump = '',
     # The ACPICA compiler, as a second parser of the built tables. Not there: that check says SKIP.
-    [string]$Iasl = 'P:\BC-250\toolchain\acpica-iasl-20260930\iasl.exe',
+    # Default: <root>\toolchain\acpica-iasl-20260930\iasl.exe
+    [string]$Iasl = '',
     # Two real signed images, the positive controls of the Secure Boot tests. They are necessary.
     [string]$SignedImage = 'C:\Windows\Boot\EFI\bootmgfw.efi',
     [string]$SecondSignedImage = 'C:\Windows\System32\winload.efi',
     # A real crypto-agile TCG log, the positive control of the log reader of the TPM module: a copy of a Windows
     # measured-boot log, outside the repository. Not there: that check says SKIP.
-    [string]$TcgLog = 'P:\BC-250\scratch\t39\tpm-preos-fixtures\devpc-measuredboot.log',
+    # Default: <root>\lab\fixtures\tcg\devpc-measuredboot.log
+    [string]$TcgLog = '',
     # The TPM engine archive (libtpms, OpenSSL and their C runtime), built by tools\efi\tpm\engine\build.ps1. It is
     # necessary: the TPM module of the stage links against it.
-    [string]$TpmEngine = 'P:\BC-250\scratch\build\tpm-engine\tpm_engine.lib',
+    # Default: <root>\scratch\build\tpm-engine\tpm_engine.lib
+    [string]$TpmEngine = '',
     # The stock firmware image of the BC-250, outside the repository. The flash test reads it: not there, it says SKIP.
-    [string]$StockImage = 'P:\BC-250\firmware\bios\P3.00-stock\BC250_3.00.ROM',
+    # Default: <root>\firmware\bios\P3.00-stock\BC250_3.00.ROM
+    [string]$StockImage = '',
     [ValidateSet('clang-cl')][string]$Compiler = 'clang-cl',
     [switch]$SkipTests
 )
@@ -42,6 +50,17 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $efiRoot = (Resolve-Path (Join-Path $here '..')).Path
 $repo = (Resolve-Path (Join-Path $here '..\..\..')).Path
 $shim = Join-Path $repo 'driver\shim'
+# Each default above that is empty comes from the workspace root: BC250_ROOT, or the workspace that holds this
+# repository. No default of this recipe is an absolute path of one machine.
+$workspaceRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $repo '..')).Path }
+if (-not $Out) { $Out = Join-Path $workspaceRoot 'scratch\build\efi-stage' }
+if (-not $Llvm) { $Llvm = Join-Path $workspaceRoot 'toolchain\llvm-23.1.4-win64\bin' }
+if (-not $Mingw) { $Mingw = Join-Path $workspaceRoot 'toolchain\llvm-mingw-20261020-ucrt-x86_64\bin' }
+if (-not $AcpiDump) { $AcpiDump = Join-Path $workspaceRoot 'firmware\unit-A-2026-09-21\acpi' }
+if (-not $Iasl) { $Iasl = Join-Path $workspaceRoot 'toolchain\acpica-iasl-20260930\iasl.exe' }
+if (-not $TcgLog) { $TcgLog = Join-Path $workspaceRoot 'lab\fixtures\tcg\devpc-measuredboot.log' }
+if (-not $TpmEngine) { $TpmEngine = Join-Path $workspaceRoot 'scratch\build\tpm-engine\tpm_engine.lib' }
+if (-not $StockImage) { $StockImage = Join-Path $workspaceRoot 'firmware\bios\P3.00-stock\BC250_3.00.ROM' }
 
 $objStage = Join-Path $Out 'obj-stage'
 $objHost = Join-Path $Out 'obj-host'

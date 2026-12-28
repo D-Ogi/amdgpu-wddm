@@ -180,7 +180,7 @@ Check (@($broken.unreadable).Count -eq 1 -and @($cb.notes | Where-Object { $_ -l
 
 # The driver set itself, when the workspace holds it: the PowerShell reader gives the names of pe_image.py, and the
 # files stay unloaded.
-$tree = $(if ($env:BC250_ROOT) { Join-Path $env:BC250_ROOT 'scratch\glm\efi-signing\cks-manual\run6-staged\files\payload\kmd' } else { '' })
+$tree = $(if ($env:BC250_ROOT) { Join-Path $env:BC250_ROOT 'lab\fixtures\cks-run6\payload\kmd' } else { '' })
 if ($tree -and (Test-Path -LiteralPath $tree)) {
     $same = 0
     foreach ($i in $f.images) {

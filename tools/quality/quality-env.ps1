@@ -24,6 +24,16 @@ function Get-QualityInputRefusal([hashtable]$Values) {
     return $null
 }
 
+# The status of a gate whose input is a variable that this repository cannot supply itself. In the release profile
+# the gate refuses: the caller sets the variable before the run (build-release-set.ps1 -Package sets the RADV pair
+# from the desktop row of the set it packs), and a release must not pass a gate that never ran. In the KMD package
+# profile the same gate stands down: that profile runs inside the KMD build of a release row, where a refusal stops
+# the row itself. One rule, so that two gates with one input cannot drift apart.
+function Get-QualityVariableGateStatus([Parameter(Mandatory)][string]$Profile) {
+    if ($Profile -eq 'KmdPackage') { return 'SKIP' }
+    return 'FAIL'
+}
+
 # The current values of the two variables, for Get-QualityInputRefusal.
 function Get-QualityInputValues {
     $v = @{}

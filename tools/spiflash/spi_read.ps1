@@ -25,7 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $Flashrom) {
     $root = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path }
-    $Flashrom = Join-Path $root 'scratch\t39\spi-tools\root\ucrt64\bin\flashrom.exe'
+    $Flashrom = Join-Path $root 'toolchain\flashrom\flashrom.exe'
 }
 $utc = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $name = "spi-backup-unitA-$utc"

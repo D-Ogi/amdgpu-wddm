@@ -227,7 +227,7 @@ try {
     }
     if (-not $Flashrom) {
         Require ([bool]$env:BC250_ROOT) 'set BC250_ROOT or give -Flashrom'
-        $Flashrom = Join-Path $env:BC250_ROOT 'scratch\t39\spi-tools\root\ucrt64\bin\flashrom.exe'
+        $Flashrom = Join-Path $env:BC250_ROOT 'toolchain\flashrom\flashrom.exe'
     }
     $Flashrom = Existing-File $Flashrom
     Pin-File $Flashrom $plan.flashrom_sha256
