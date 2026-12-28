@@ -7049,6 +7049,22 @@ static NTSTATUS Bc250WddmDestroyDevice(_In_ const HANDLE hDevice)
     return STATUS_SUCCESS;
 }
 
+/* Register only paths that can return a journal ID on completion. The
+ * context parser already checked ring, instance and node. */
+static BOOLEAN WddmJournalEligible(const BC250_WDDM_OBJECT *Object,
+                                   const struct umd_context_view *View)
+{
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Object->Device->PhoenixKmd != NULL)
+        return (BOOLEAN)(!Object->SystemContext && View->compute &&
+                         View->ip_type == UMD_BLOB_IP_COMPUTE &&
+                         Object->NodeOrdinal == BC250_WDDM_NODE_COMPUTE);
+#else
+    UNREFERENCED_PARAMETER(View);
+#endif
+    return (BOOLEAN)!Object->SystemContext;
+}
+
 static DXGKDDI_CREATECONTEXT Bc250WddmCreateContext;
 static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext)
 {
@@ -7107,7 +7123,7 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
     {
         object->UmdContext = TRUE;
         object->UmdIpType = umdView.ip_type;
-        if (!object->SystemContext) {
+        if (WddmJournalEligible(object, &umdView)) {
             NTSTATUS journalStatus = HipJournalOwnerCreate(&object->HipJournalOwner, parent->Device, object, hDevice);
             if (!NT_SUCCESS(journalStatus)) { WddmFreeObject(object); return journalStatus; }
         }
@@ -9639,7 +9655,7 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
             }
         }
         phxStatus = PhoenixWddmSubmitUmd(Device, Node, Context->RootPhysical, Context->Serial,
-                                         bytes, umdLen, Submit->SubmissionFenceId);
+                                         &Context->HipJournalOwner, bytes, umdLen, Submit->SubmissionFenceId);
         if (phxStatus == STATUS_INVALID_PARAMETER)
             return STATUS_INVALID_PARAMETER;
         if (!NT_SUCCESS(phxStatus)) {

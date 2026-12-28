@@ -4622,8 +4622,13 @@ static void test_m5_wave1_submit_elision_and_smu_clocks(void)
         uint32_t wait_cnt = 0u, acq_cnt = 0u, cntx_cnt = 0u, fc_cnt = 0u, ib_cnt = 0u, rel_cnt = 0u;
 
         (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw0);
-        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_COMPUTE, 3u, 0ULL, &ib, 1u, 0u, &seq);
-        EXPECT(rc == NAGI_PHX_OK && seq == 1u, "W1_COMPUTE_ELIDED_SUBMIT_OK");
+        NagiPhxSubmitOutcome outcome = {9u, true};
+        rc = nagi_phx_queue_submit_ibs_tracked(a, NAGI_PHX_QUEUE_COMPUTE, 3u, 0ULL, NULL, 1u, 0u, &outcome);
+        EXPECT(rc == NAGI_PHX_ERR_INVALID && !outcome.commit_possible && outcome.seq == 0u,
+               "W1_COMPUTE_REJECT_BEFORE_COMMIT");
+        rc = nagi_phx_queue_submit_ibs_tracked(a, NAGI_PHX_QUEUE_COMPUTE, 3u, 0ULL, &ib, 1u, 0u, &outcome);
+        EXPECT(rc == NAGI_PHX_OK && outcome.commit_possible && outcome.seq == 1u,
+               "W1_COMPUTE_ELIDED_SUBMIT_OK");
         (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw1);
         for (uint32_t d = cw0; d < cw1; d++) {
             uint32_t dw = 0u;

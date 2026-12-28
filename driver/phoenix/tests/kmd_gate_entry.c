@@ -151,6 +151,7 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_gfx_set_power_state,
     (const void *)nagi_phx_gfx_check_readable,
     (const void *)nagi_phx_gfx_off_control,
+    (const void *)nagi_phx_queue_submit_ibs_tracked,
     (const void *)nagi_phx_queue_submit_ibs_ex,
     (const void *)nagi_phx_queue_submit_ibs,
     (const void *)nagi_phx_queue_read_fence,

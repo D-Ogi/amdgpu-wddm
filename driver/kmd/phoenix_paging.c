@@ -175,6 +175,7 @@ typedef struct _PHOENIX_PAGING_STATE {
     KEVENT                  GfxRetireEvent;     /* SynchronizationEvent (single-waiter under GfxSubmitMutex) */
     KEVENT                  ComputeRetireEvent; /* SynchronizationEvent (single-waiter under ComputeSubmitMutex) */
     ULONG                   VmidMembers;
+    ULONG                   QuarantinedVmids;
     BC250_VMID_TABLE        VmidTable;
     BC250_VMID_HISTORY_RING VmidHistory;
 
@@ -396,6 +397,7 @@ PhoenixPagingReportBatch(_Inout_ BC250_DEVICE *Device,
 {
     ULONG i;
     for (i = 0u; i < Count; i++) {
+        HipJournalComplete(Events[i].HipJournalId);
         WddmRecordPhoenixCompletion(Device,
                                     Events[i].NodeId,
                                     Events[i].SubmissionFenceId,
@@ -652,7 +654,9 @@ PhoenixKmdTryFreezeForReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal
         return TRUE;
     }
     KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
-    if (state->UnreportedCompletions[NodeOrdinal] == 0u) {
+    if (!state->BridgeResetFrozen[NodeOrdinal] &&
+        state->NodeBridges[NodeOrdinal].ReservedCount == 0u &&
+        state->UnreportedCompletions[NodeOrdinal] == 0u) {
         state->BridgeResetFrozen[NodeOrdinal] = TRUE;
         frozen = TRUE;
     }
@@ -750,10 +754,11 @@ PhoenixPagingVmidAcquire(_Inout_ PHOENIX_KMD_STATE *State,
 
         KeAcquireSpinLock(&Pg->VmidLock, &oldIrql);
         Bc250VmidSweep(&Pg->VmidTable, obsGfx, obsCompute);
-        vmid = Bc250VmidChoose(&Pg->VmidTable, Pg->VmidMembers, RootPhysical,
+        vmid = Bc250VmidChoose(&Pg->VmidTable, Pg->VmidMembers & ~Pg->QuarantinedVmids,
+                               RootPhysical,
                                obsGfx, obsCompute, &claim);
         if (vmid != BC250_VMID_NONE &&
-            Bc250PhxVmidAllowedForUmd(vmid, Pg->VmidMembers) &&
+            Bc250PhxVmidAllowedForUmd(vmid, Pg->VmidMembers & ~Pg->QuarantinedVmids) &&
             Bc250VmidMayProgram(&Pg->VmidTable, vmid, RootPhysical, obsGfx, obsCompute))
         {
             ULONGLONG claimGen;
@@ -801,7 +806,8 @@ static void
 PhoenixPagingVmidRecordSubmitted(_Inout_ PHOENIX_PAGING_STATE *Pg,
                                  UINT NodeOrdinal,
                                  uint32_t Vmid,
-                                 uint32_t HwSeq)
+                                 uint32_t HwSeq,
+                                 BOOLEAN Quarantine)
 {
     KIRQL oldIrql;
     ULONG pid = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
@@ -812,6 +818,10 @@ PhoenixPagingVmidRecordSubmitted(_Inout_ PHOENIX_PAGING_STATE *Pg,
     } else {
         Bc250VmidSubmitted(&Pg->VmidTable, Vmid, HwSeq, pid);
     }
+    /* Keep this VMID out of both queues even after fence observation.
+     * The paging pool is replaced only after a confirmed adapter halt. */
+    if (Quarantine)
+        Pg->QuarantinedVmids |= 1u << Vmid;
     Bc250VmidEndSubmit(&Pg->VmidTable, Vmid);
     KeReleaseSpinLock(&Pg->VmidLock, oldIrql);
 }
@@ -2735,6 +2745,16 @@ PhoenixPagingStart(_Inout_ BC250_DEVICE *Device)
         return STATUS_SUCCESS;
     }
 
+    /* The old paging pool can be detached before the halt verdict. */
+    {
+        KIRQL irql;
+        BOOLEAN held;
+        KeAcquireSpinLock(&state->BridgeLock, &irql);
+        held = (BOOLEAN)(state->HipRecovery[BC250_PHX_NODE_GFX].HeldVmid ||
+                         state->HipRecovery[BC250_PHX_NODE_COMPUTE].HeldVmid);
+        KeReleaseSpinLock(&state->BridgeLock, irql);
+        if (held) return STATUS_DEVICE_NOT_READY;
+    }
     pg = (PHOENIX_PAGING_STATE *)ExAllocatePool2(POOL_FLAG_NON_PAGED,
                                                  sizeof(*pg),
                                                  PHOENIX_PAGING_TAG);
@@ -3551,6 +3571,7 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                      UINT NodeOrdinal,
                      ULONGLONG RootPhysical,
                      ULONGLONG ContextId,
+                     _In_ const BC250_HIP_JOURNAL_OWNER *Owner,
                      _In_ const VOID *PrivateData,
                      UINT PrivateDataSize,
                      UINT SubmissionFenceId)
@@ -3564,6 +3585,9 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     BC250_PHX_COMPLETION_EVENT early[PHOENIX_EARLY_BATCH_MAX];
     ULONG earlyCount = 0u;
     BC250_PHX_SUBMIT_TICKET ticket;
+    ULONGLONG hipId = 0;
+    BOOLEAN admitted;
+    BC250_PHX_BRIDGE_STATUS published;
     uint32_t vmid = 0u;
     BOOLEAN claimed = TRUE;
     ULONGLONG claimGen = 0ULL;
@@ -3575,6 +3599,7 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     uint64_t submitPdAddr = 0ULL;
     uint32_t submitFlags = 0u;
     uint32_t hwSeq = 0u;
+    NagiPhxSubmitOutcome outcome = {0};
     int blobSt;
     int rc;
     NTSTATUS status;
@@ -3623,6 +3648,16 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
 
     (void)KeWaitForSingleObject(submitMutex, Executive, KernelMode, FALSE, NULL);
 
+    /* Commit drops the submit mutex before resolving replay. A submitter
+     * that passed the outer WDDM check must not consume a retry here. */
+    KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+    admitted = (BOOLEAN)!state->BridgeResetFrozen[NodeOrdinal];
+    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
+    if (!admitted) {
+        status = STATUS_DEVICE_BUSY;
+        goto rejected;
+    }
+
     RtlZeroMemory(&scratch->View, sizeof(scratch->View));
     blobSt = UmdBlobParseSubmit(PrivateData, PrivateDataSize, &scratch->View);
     if (blobSt != UMD_BLOB_OK) {
@@ -3642,10 +3677,10 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                                     BC250_PHX_PD_DOMAIN_VRAM,
                                     44u,
                                     &scratch->Plan);
-    if (rc != BC250_PHX_SUBIB_OK) {
-        (void)KeReleaseMutex(submitMutex, FALSE);
-        PhoenixPagingVmidReleaseAbort(pg, vmid);
-        return STATUS_INVALID_PARAMETER;
+    if (rc != BC250_PHX_SUBIB_OK ||
+        !NT_SUCCESS(PhoenixHipBind(Owner, &scratch->View, NodeOrdinal, SubmissionFenceId, &hipId))) {
+        status = STATUS_INVALID_PARAMETER;
+        goto rejected;
     }
 
     RtlZeroMemory(&ticket, sizeof(ticket));
@@ -3653,28 +3688,21 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         BC250_PHX_BRIDGE_STATUS bst;
 
         if (pg->Stopping) {
-            (void)KeReleaseMutex(submitMutex, FALSE);
-            PhoenixPagingVmidReleaseAbort(pg, vmid);
-            if (earlyCount > 0u) {
-                PhoenixPagingReportBatch(Device, state, early, earlyCount);
-            }
-            return STATUS_DEVICE_NOT_READY;
+            status = STATUS_DEVICE_NOT_READY;
+            goto rejected;
         }
         KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
-        bst = Bc250PhxBridgeReserve(&state->NodeBridges[NodeOrdinal], 0, &ticket);
+        bst = state->BridgeResetFrozen[NodeOrdinal] ? BC250_PHX_BRIDGE_STALE :
+            Bc250PhxBridgeReserve(&state->NodeBridges[NodeOrdinal], 0, &ticket);
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
 
         if (bst == BC250_PHX_BRIDGE_OK) {
+            ticket.HipJournalId = hipId;
             break;
         }
         if (bst != BC250_PHX_BRIDGE_FULL) {
-            (void)KeReleaseMutex(submitMutex, FALSE);
-            PhoenixPagingVmidReleaseAbort(pg, vmid);
-            if (earlyCount > 0u) {
-                PhoenixPagingReportBatch(Device, state, early, earlyCount);
-            }
-            (void)PhoenixPagingDrainBridge(Device, state, NodeOrdinal);
-            return STATUS_DEVICE_BUSY;
+            status = STATUS_DEVICE_BUSY;
+            goto rejected;
         }
         {
             uint32_t obsComp = 0u;
@@ -3686,6 +3714,11 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
             (void)nagi_phx_queue_read_fence(state->Adapter, scratch->Plan.QueueType, &obsComp, NULL);
             if (obsComp != 0u) {
                 KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+                if (state->BridgeResetFrozen[NodeOrdinal]) {
+                    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
+                    status = STATUS_DEVICE_BUSY;
+                    goto rejected;
+                }
                 (void)Bc250PhxBridgeObserveIrq(&state->NodeBridges[NodeOrdinal],
                                                state->NodeBridges[NodeOrdinal].AdapterId,
                                                NodeOrdinal,
@@ -3713,13 +3746,8 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
             startTicks = KeQueryInterruptTime();
             waitStarted = TRUE;
         } else if ((KeQueryInterruptTime() - startTicks) >= budgetTicks) {
-            (void)KeReleaseMutex(submitMutex, FALSE);
-            PhoenixPagingVmidReleaseAbort(pg, vmid);
-            if (earlyCount > 0u) {
-                PhoenixPagingReportBatch(Device, state, early, earlyCount);
-            }
-            (void)PhoenixPagingDrainBridge(Device, state, NodeOrdinal);
-            return STATUS_DEVICE_BUSY;
+            status = STATUS_DEVICE_BUSY;
+            goto rejected;
         }
         {
             LARGE_INTEGER wait5ms;
@@ -3786,15 +3814,20 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         submitFlags = NAGI_PHX_SUBMIT_MEM_SYNC;
     }
 
-    rc = nagi_phx_queue_submit_ibs_ex(state->Adapter,
-                                      scratch->Plan.QueueType,
-                                      scratch->Plan.Vmid,
-                                      submitPdAddr,
-                                      scratch->Plan.Ibs,
-                                      scratch->Plan.IbCount,
-                                      submitFlags,
-                                      &hwSeq);
-    if (rc != NAGI_PHX_OK) {
+    KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+    admitted = (BOOLEAN)(!pg->Stopping && !state->BridgeResetFrozen[NodeOrdinal] &&
+                         ticket.ResetEpoch == state->NodeBridges[NodeOrdinal].ResetEpoch);
+    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
+    rc = admitted ? nagi_phx_queue_submit_ibs_tracked(state->Adapter,
+                                                 scratch->Plan.QueueType,
+                                                 scratch->Plan.Vmid,
+                                                 submitPdAddr,
+                                                 scratch->Plan.Ibs,
+                                                 scratch->Plan.IbCount,
+                                                 submitFlags,
+                                                 &outcome) : NAGI_PHX_ERR_IO;
+    hwSeq = outcome.seq;
+    if (rc != NAGI_PHX_OK && !outcome.commit_possible) {
         unsigned int abortCount = 0u;
         ULONG space = (earlyCount < PHOENIX_EARLY_BATCH_MAX)
                           ? (PHOENIX_EARLY_BATCH_MAX - earlyCount)
@@ -3815,18 +3848,18 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
         earlyCount += abortCount;
 
-        (void)KeReleaseMutex(submitMutex, FALSE);
-        PhoenixPagingVmidReleaseAbort(pg, vmid);
-        if (earlyCount > 0u) {
-            PhoenixPagingReportBatch(Device, state, early, earlyCount);
-        }
-        if (PhoenixPagingDrainBridge(Device, state, NodeOrdinal) > 0u || earlyCount > 0u) {
-            KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
-            PhoenixPagingSignalVmid(pg);
-        }
         GuardLog("phx: umd submit fail node=%u rc=%d fence=%u",
                  NodeOrdinal, rc, SubmissionFenceId);
-        return (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
+        status = admitted ? (NTSTATUS)Bc250PhxErrorToNtStatus(rc) : STATUS_DEVICE_NOT_READY;
+        goto rejected;
+    }
+
+    /* A trap at commit cannot prove that the GPU missed the job. */
+    HipJournalSubmitted(hipId, hwSeq, vmid, RootPhysical);
+    if (rc != NAGI_PHX_OK) {
+        Bc250VmFlushClearVmid(flushState, vmid);
+        Bc250RingCtxClear(flushState);
+        goto publish;
     }
 
     if (vmFlushNeeded) {
@@ -3856,19 +3889,8 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
 
     /* Never call Bc250PhxBridgeAbort() after nagi_phx_queue_submit_ibs() succeeded
      * (doorbell already rung; phoenix_submit_ib_bridge.h:420-427). */
-    if (Bc250PhxVerifySubmittedSeq(&ticket, hwSeq) != BC250_PHX_SUBIB_OK) {
-        PhoenixPagingVmidRecordSubmitted(pg, NodeOrdinal, vmid, hwSeq);
-        (void)KeReleaseMutex(submitMutex, FALSE);
-        if (earlyCount > 0u) {
-            PhoenixPagingReportBatch(Device, state, early, earlyCount);
-        }
-        (void)PhoenixPagingDrainBridge(Device, state, NodeOrdinal);
-        GuardLog("phx: umd seq mismatch node=%u exp=%u got=%u",
-                 NodeOrdinal, ticket.Seq, hwSeq);
-        return STATUS_DEVICE_DATA_ERROR;
-    }
-
-    PhoenixPagingVmidRecordSubmitted(pg, NodeOrdinal, vmid, hwSeq);
+publish:
+    status = STATUS_SUCCESS;
 
     {
         unsigned int pubCount = 0u;
@@ -3877,18 +3899,25 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                           : 0u;
 
         KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
-        (void)Bc250PhxBridgePublish(&state->NodeBridges[NodeOrdinal],
-                                    &ticket,
-                                    SubmissionFenceId,
-                                    (space > 0u) ? &early[earlyCount] : NULL,
-                                    space,
-                                    &pubCount);
+        if (rc != NAGI_PHX_OK || Bc250PhxVerifySubmittedSeq(&ticket, hwSeq) != BC250_PHX_SUBIB_OK) {
+            published = BC250_PHX_BRIDGE_INVALID;
+        } else {
+            published = Bc250PhxBridgePublish(&state->NodeBridges[NodeOrdinal],
+                                               &ticket, SubmissionFenceId,
+                                               (space > 0u) ? &early[earlyCount] : NULL,
+                                               space, &pubCount);
+        }
+        if (!PhoenixHipPublished(&state->HipRecovery[NodeOrdinal], &ticket, published, vmid)) {
+            state->BridgeResetFrozen[NodeOrdinal] = TRUE;
+            status = STATUS_DEVICE_DATA_ERROR;
+        }
         if (pubCount > 0u && space > 0u) {
             PhoenixBridgeHoldCompletionsLocked(state, &early[earlyCount], pubCount);
         }
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
         earlyCount += pubCount;
     }
+    PhoenixPagingVmidRecordSubmitted(pg, NodeOrdinal, vmid, hwSeq, (BOOLEAN)!NT_SUCCESS(status));
 
     (void)KeReleaseMutex(submitMutex, FALSE);
 
@@ -3903,8 +3932,27 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         PhoenixPagingSignalVmid(pg);
     }
     /* Schedule throttled (<= once per 2 s) async SMU telemetry off the VidSch submit thread. */
+    if (!NT_SUCCESS(status)) {
+        GuardLog("phx: umd publication failed node=%u exp=%u got=%u result=%d",
+                 NodeOrdinal, ticket.Seq, hwSeq, (int)published);
+        return status;
+    }
     PhoenixKmdQueueSmuSampleAsync(state);
     return STATUS_SUCCESS;
+
+rejected:
+    /* Only before hardware acceptance. Abort can have released older jobs. */
+    HipJournalFailed(hipId, status);
+    (void)KeReleaseMutex(submitMutex, FALSE);
+    PhoenixPagingVmidReleaseAbort(pg, vmid);
+    if (earlyCount > 0u)
+        PhoenixPagingReportBatch(Device, state, early, earlyCount);
+    if (status != STATUS_INVALID_PARAMETER && !pg->Stopping &&
+        (PhoenixPagingDrainBridge(Device, state, NodeOrdinal) > 0u || earlyCount > 0u)) {
+        KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
+        PhoenixPagingSignalVmid(pg);
+    }
+    return status;
 }
 
 NTSTATUS
@@ -4060,6 +4108,9 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
             }
             KeReleaseSpinLock(&state->BridgeLock, oldIrql);
 
+            for (i = 0; i < compCount; ++i)
+                HipJournalComplete(compBatch[i].HipJournalId);
+            PhoenixHipCollect(&state->HipRecovery[nodeOrdinal], resubBatch, resubCount);
             for (i = 0u; i < compCount && compTotal < (ULONG)RTL_NUMBER_OF(compFences); i++) {
                 compFences[compTotal++] = compBatch[i].SubmissionFenceId;
             }
@@ -4074,7 +4125,6 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
 
         KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
         (void)Bc250PhxBridgeSyncIdleSeq(&state->NodeBridges[nodeOrdinal], postSub);
-        state->BridgeResetFrozen[nodeOrdinal] = FALSE;
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
 
         {
@@ -4111,6 +4161,13 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
                                            candidateFence,
                                            hasCandidate,
                                            &abortedFence);
+        /* Keep admission closed through commit. A refused reset leaves
+         * every retry pinned for the adapter reset. */
+        if (committed) {
+            PhoenixHipResolve(&state->HipRecovery[nodeOrdinal],
+                              (BOOLEAN)(hasResub && abortedFence == firstResubFence));
+            PhoenixKmdUnfreezeReset(Device, nodeOrdinal);
+        }
         if (!committed) {
             ULONG i;
             for (i = 0u; i < compTotal; i++) {

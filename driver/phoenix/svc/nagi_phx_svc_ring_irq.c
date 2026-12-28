@@ -2361,14 +2361,14 @@ static struct amdgpu_ring *select_queue_ring(struct amdgpu_device *adev, uint32_
     }
 }
 
-int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
-                                 uint32_t queue_type,
-                                 uint32_t vmid,
-                                 uint64_t vm_pd_addr,
-                                 const NagiPhxIbDesc *ibs,
-                                 uint32_t ib_count,
-                                 uint32_t submit_flags,
-                                 uint32_t *out_fence_seq)
+int nagi_phx_queue_submit_ibs_tracked(NagiPhxAdapter *adapter,
+                                      uint32_t queue_type,
+                                      uint32_t vmid,
+                                      uint64_t vm_pd_addr,
+                                      const NagiPhxIbDesc *ibs,
+                                      uint32_t ib_count,
+                                      uint32_t submit_flags,
+                                      NagiPhxSubmitOutcome *outcome)
 {
     static const uint32_t k_valid_submit_flags =
         NAGI_PHX_SUBMIT_PIPELINE_SYNC |
@@ -2380,6 +2380,11 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
     unsigned ndw;
     int rc;
 
+    if (!outcome) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    outcome->seq = 0u;
+    outcome->commit_possible = false;
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC ||
         !ibs || ib_count == 0u || ib_count > NAGI_PHX_MAX_SUBMIT_IBS ||
         (submit_flags & ~k_valid_submit_flags) != 0u) {
@@ -2549,6 +2554,8 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
 
         __atomic_store_n(&adapter->gpu_halt_confirmed, false, __ATOMIC_RELEASE);
         __atomic_store_n(&ring->fence_drv.sync_seq, seq, __ATOMIC_RELEASE);
+        outcome->seq = seq;
+        outcome->commit_possible = true;
         amdgpu_ring_commit(ring);
         if (ring->idx < AMDGPU_MAX_RINGS && seq != 0u) {
             uint32_t slot = seq & 63u;
@@ -2579,10 +2586,25 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
     if (vcn_scoped) {
         nagi_phx_scope_leave(adapter);
     }
-    if (out_fence_seq) {
-        *out_fence_seq = seq;
-    }
     return NAGI_PHX_OK;
+}
+
+int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
+                                 uint32_t queue_type,
+                                 uint32_t vmid,
+                                 uint64_t vm_pd_addr,
+                                 const NagiPhxIbDesc *ibs,
+                                 uint32_t ib_count,
+                                 uint32_t submit_flags,
+                                 uint32_t *out_fence_seq)
+{
+    NagiPhxSubmitOutcome outcome;
+    int rc = nagi_phx_queue_submit_ibs_tracked(adapter, queue_type, vmid, vm_pd_addr,
+                                               ibs, ib_count, submit_flags, &outcome);
+    if (rc == NAGI_PHX_OK && out_fence_seq) {
+        *out_fence_seq = outcome.seq;
+    }
+    return rc;
 }
 
 int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,

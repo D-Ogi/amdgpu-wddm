@@ -48,6 +48,7 @@ static FORCEINLINE void HipJournalComplete(ULONGLONG Id)
 }
 
 void HipJournalFailed(ULONGLONG Id, NTSTATUS Status);
+void HipJournalDiscardReplays(PVOID Adapter);
 void HipJournalReset(ULONGLONG Id, BOOLEAN Replay);
 
 /* Private dump layout, never a user-mode retrieval ABI. An even Generation and

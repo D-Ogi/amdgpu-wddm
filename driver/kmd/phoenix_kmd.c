@@ -3306,6 +3306,9 @@ fail:
     return status;
 }
 
+static __declspec(noinline) void
+PhoenixResetNodeBridge(_Inout_ PHOENIX_KMD_STATE *State, UINT NodeOrdinal);
+
 NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
 {
     PHOENIX_KMD_STATE *state;
@@ -3456,6 +3459,8 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
         gpuHaltOk = FALSE;
     }
     if (gpuHaltOk) {
+        PhoenixResetNodeBridge(state, BC250_PHX_NODE_GFX);
+        PhoenixResetNodeBridge(state, BC250_PHX_NODE_COMPUTE);
         PhoenixKmdDrainDeferredPagingBos(state);
         if (state->GfxTestIbBo.handle != NULL) {
             PhoenixHostFreeDmaBo(state, &state->GfxTestIbBo);
@@ -3796,6 +3801,7 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                 }
             }
             for (i = 0u; i < dpcRes.EventCount; i++) {
+                HipJournalComplete(evBuf[i].HipJournalId);
                 WddmRecordPhoenixCompletion(Device,
                                             evBuf[i].NodeId,
                                             evBuf[i].SubmissionFenceId,
@@ -3843,6 +3849,7 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                     break;
                 }
                 for (i = 0u; i < moreCount; i++) {
+                    HipJournalComplete(evBuf[i].HipJournalId);
                     WddmRecordPhoenixCompletion(Device,
                                                 evBuf[i].NodeId,
                                                 evBuf[i].SubmissionFenceId,
@@ -3881,8 +3888,9 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
 static __declspec(noinline) void
 PhoenixResetNodeBridge(_Inout_ PHOENIX_KMD_STATE *State, UINT NodeOrdinal)
 {
-    BC250_PHX_COMPLETION_EVENT compBatch[16];
-    BC250_PHX_RESUBMIT_ITEM resubBatch[16];
+    BC250_PHX_COMPLETION_EVENT compBatch[8];
+    BC250_PHX_RESUBMIT_ITEM resubBatch[8];
+    UINT i;
     ULONG iter;
     KIRQL oldIrql;
 
@@ -3901,13 +3909,23 @@ PhoenixResetNodeBridge(_Inout_ PHOENIX_KMD_STATE *State, UINT NodeOrdinal)
                                        (unsigned int)RTL_NUMBER_OF(resubBatch),
                                        &resubCount);
         State->UnreportedCompletions[NodeOrdinal] = 0u;
-        State->BridgeResetFrozen[NodeOrdinal] = FALSE;
         KeReleaseSpinLock(&State->BridgeLock, oldIrql);
 
+        for (i = 0; i < compCount; ++i)
+            HipJournalComplete(compBatch[i].HipJournalId);
+        for (i = 0; i < resubCount; ++i)
+            HipJournalReset(resubBatch[i].HipJournalId, FALSE);
         if (bst != BC250_PHX_BRIDGE_MORE_DATA) {
             break;
         }
     }
+    PhoenixHipResolve(&State->HipRecovery[NodeOrdinal], FALSE);
+    if (NodeOrdinal == BC250_PHX_NODE_COMPUTE)
+        HipJournalDiscardReplays(State->Device);
+    KeAcquireSpinLock(&State->BridgeLock, &oldIrql);
+    State->HipRecovery[NodeOrdinal].HeldVmid = 0u;
+    State->BridgeResetFrozen[NodeOrdinal] = FALSE;
+    KeReleaseSpinLock(&State->BridgeLock, oldIrql);
 }
 
 BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)

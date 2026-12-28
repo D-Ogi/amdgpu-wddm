@@ -13,6 +13,7 @@
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #include "bc250kmd.h"
+#include "hip_journal.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -30,6 +31,7 @@ NTSTATUS PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                               UINT NodeOrdinal,
                               ULONGLONG RootPhysical,
                               ULONGLONG ContextId,
+                              _In_ const BC250_HIP_JOURNAL_OWNER *Owner,
                               _In_ const VOID *PrivateData,
                               UINT PrivateDataSize,
                               UINT SubmissionFenceId);

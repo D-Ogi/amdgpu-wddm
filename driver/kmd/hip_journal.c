@@ -99,6 +99,7 @@ void HipJournalOwnerDestroy(BC250_HIP_JOURNAL_OWNER* Owner)
             if (slot->State == BC250_HIP_SLOT_WRITING) slot->CancelRequested = TRUE;
             else if (slot->State == BC250_HIP_SLOT_UPLOADED) {
                 HipWriteBegin(slot);
+                slot->ReplayPending = FALSE;
                 slot->State = BC250_HIP_SLOT_ABANDONED;
                 slot->Status = STATUS_PROCESS_IS_TERMINATING;
                 slot->Finished100ns = KeQueryInterruptTime();
@@ -340,6 +341,28 @@ void HipJournalFailed(ULONGLONG Id, NTSTATUS Status)
         HipWriteBegin(slot);
         slot->State = BC250_HIP_SLOT_FAILED;
         slot->Status = Status;
+        slot->Finished100ns = KeQueryInterruptTime();
+        HipWriteEnd(slot);
+    }
+    KeReleaseSpinLock(&g_HipJournalLock, irql);
+}
+
+/* Adapter halt invalidates pending retries even if the owner stays live.
+ * A fresh upload and a retry already bound to another fence are distinct. */
+void HipJournalDiscardReplays(PVOID Adapter)
+{
+    KIRQL irql;
+    ULONG i;
+    if (!Adapter || InterlockedCompareExchange(&g_HipInitialized, 2, 2) != 2) return;
+    KeAcquireSpinLock(&g_HipJournalLock, &irql);
+    for (i = 0; i < BC250_HIP_JOURNAL_SLOTS; ++i) {
+        BC250_HIP_JOURNAL_SLOT* slot = &g_HipDispatchJournal.Slots[i];
+        if (slot->Adapter != (ULONGLONG)(ULONG_PTR)Adapter ||
+            slot->State != BC250_HIP_SLOT_UPLOADED || !slot->ReplayPending) continue;
+        HipWriteBegin(slot);
+        slot->ReplayPending = FALSE;
+        slot->State = BC250_HIP_SLOT_FAILED;
+        slot->Status = STATUS_CANCELLED;
         slot->Finished100ns = KeQueryInterruptTime();
         HipWriteEnd(slot);
     }

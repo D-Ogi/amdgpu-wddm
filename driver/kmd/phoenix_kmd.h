@@ -18,6 +18,7 @@
 #include "phoenix_inventory_bridge.h"
 #include "phoenix_uma_probe_bridge.h"
 #include "phoenix_irq_bridge.h"
+#include "phoenix_hip.h"
 #include "phoenix_power_bridge.h"
 
 #if defined(__cplusplus)
@@ -171,6 +172,7 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONGLONG MaxKernelVramEnd;
     KSPIN_LOCK BridgeLock;
     BC250_PHX_QUEUE_BRIDGE NodeBridges[3];
+    PHOENIX_HIP_RECOVERY HipRecovery[3];
     /* Count of completions popped from NodeBridges[n] (or accepted as immediate software fences)
      * that have not yet been recorded into WDDM's CompletionPending[n]. Protected by BridgeLock;
      * PhoenixKmdNodeBusy() treats nonzero as busy so WddmPublishReports() can never emit
