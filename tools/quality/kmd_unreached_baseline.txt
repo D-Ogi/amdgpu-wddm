@@ -37,6 +37,7 @@ driver/kmd/gdi_render.c	Bc250GdiPassSubRect	experimental GDI path
 driver/kmd/gfx_blt.c	Bc250EmitGfxBltList
 driver/kmd/guard.c	GuardLabPhoenixWddm	called only in a build with -PhoenixLib
 driver/kmd/guard.c	GuardLargePagesSmallCarveoutForPhoenix	called only in a build with -PhoenixLib
+driver/kmd/hip_journal.c	HipJournalDiscardReplays	called only in a build with -PhoenixLib
 driver/kmd/paging_permutation.c	PagingPermutationNormalize
 driver/kmd/paging_permutation.c	PagingPermutationPlan
 driver/kmd/paging_permutation.c	PagingPermutationPlanBounded

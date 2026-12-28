@@ -55,7 +55,7 @@ if ($WrapPipeOffset32) {
         'if ((uint32_t)off >= Bar5Dwords) {' 1 'WrapPipeOffset32'
 }
 if ($IgnorePartialBlank) {
-    $h = Edit-Count $h 'active = (!blankEn || !inBlank || !noOutstanding) ? 1u : 0u;' `
+    $h = Edit-Count $h 'active = Bc250PhxDcn314PipeQuiet(Regs->DchubpCntl) ? 0u : 1u;' `
         'active = (!blankEn) ? 1u : 0u;' 1 'IgnorePartialBlank'
 }
 if ($AllowNonZeroVmid) {
