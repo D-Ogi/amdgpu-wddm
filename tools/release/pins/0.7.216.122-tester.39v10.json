@@ -1,0 +1,136 @@
+{
+ "schema": 1,
+ "release": "tester.39v10",
+ "version": "0.7.216.122-tester.39v10",
+ "note": "tester.39v10 release over tester.39v9 (0.7.216.121-tester.39v9): the shell entry masks the SSE exceptions, and on 32-bit x86 also the x87 exceptions, and gives the caller its floating-point state back (BD-592); RADV computes the scissor extent with integers (BD-592); the D3D11 path serves shader model 5.0 class linkage (BD-593: dxbc-spirv extended declaration length, shell interface slots, dxvk binding mask and instance count, engine ABI 1.11); the inline CS execution of dxvk destroys each command once when a command throws (BD-596); D3D12 engine ABI 1.16 (inline submission timeline retirement fusion) and its engine host test (BD-598); the KMD host gates of the display merges and their static findings (BD-594); the display, VRR, SMU and DPM work on main since tester.39v9; and the state catalog change, which the KMD, router, control and state worker rows compile. 36 rows move: kmd, d3d11, d3d12, router, control and state-worker rows to amdgpu-wddm 0ad910e956d6, engine12 rows to vkd3d-proton edc5fc2b7b5c, hosted, system and WoW64 RADV rows to mesa-amdgpu-wddm ba70f69dac90 (one Mesa line for the three RADV configurations, unified at 0ab02c83aba; ba70f69dac90 keeps the immediate submit mode on WDDM2, without which no D3D12 device could be created, BD-606), dxvk rows to dxvk f24e49d1fa5a. The two control-exe rows build from amdgpu-wddm 0a8ebdadf11b: Nagi Control App and the WinPE installer with the USB builder fix (BD-604); the control library and the command line tool do not change with it. The other 30 rows keep their tester.39v9 commits, reused from set-39v9 with a new version stamp where the row takes {version}.",
+ "recipe_sha256": "6326b12762813018d8b99a09700f2c6cbbd6a4775027405fa122eafd0a7af739",
+ "recipe_commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
+ "commits": {
+  "Vulkan-Headers": "ee2ec5fd83dafce291024683b50dc89219333076",
+  "amdgpu-wddm": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
+  "dxvk": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8",
+  "mesa-amdgpu-wddm": "ba70f69dac90fb746323ef04ab5467458d201b3d",
+  "vkd3d-proton": "edc5fc2b7b5cfb61d035471db220d7adf22d098e"
+ },
+ "upstream": {
+  "mesa-amdgpu-wddm": "3be3a5b074ded9af18d47c152ffccf92f831fa1c",
+  "dxvk": "104cf5c72298db77b12e86bb5159b1b6c077c1dc",
+  "vkd3d-proton": "f5210c14b390d2d8000f5d234a3e4d97b3e6d415"
+ },
+ "held": [
+  {
+   "rows": [
+    "desktop-x64-rel",
+    "desktop-x64-lab"
+   ],
+   "commit": "e155ebe52baa2bea23d0398bbce39fdd88e688a3",
+   "recipe_commit": "472904a4e48b786311723328b90d81a0f9ba4f1e",
+   "reason": "This configuration is not on the one Mesa line of the RADV rows and keeps the commit of the release before."
+  },
+  {
+   "rows": [
+    "zink-x64-rel",
+    "zink-x64-lab"
+   ],
+   "commit": "761bc638b2d2700c61155fd384d72aeaba8e6b86",
+   "recipe_commit": "472904a4e48b786311723328b90d81a0f9ba4f1e",
+   "reason": "This configuration is not on the one Mesa line of the RADV rows and keeps the commit of the release before."
+  },
+  {
+   "rows": [
+    "cpu-x64-rel",
+    "cpu-x86-rel",
+    "cpu-x64-lab",
+    "cpu-x86-lab"
+   ],
+   "commit": "4d1e35a14fe68541bf9a266cbafc41171efa3a49",
+   "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b",
+   "reason": "This configuration is not on the one Mesa line of the RADV rows and keeps the commit of the release before."
+  },
+  {
+   "rows": [
+    "gl-x64-rel",
+    "gl-x64-lab"
+   ],
+   "commit": "8ed290efc7e45669624445bc3642b7b022a89f58",
+   "recipe_commit": "ad7b90d9dbb831e1112a0570114679877f88262b",
+   "reason": "This configuration is not on the one Mesa line of the RADV rows and keeps the commit of the release before."
+  },
+  {
+   "rows": [
+    "control-exe-rel",
+    "control-exe-lab"
+   ],
+   "commit": "0a8ebdad30a9f36f4643f442a0ccba6a203b6d40",
+   "reason": "The correction of the USB installer is on this commit, and no other row of the release needs it."
+  },
+  {
+   "rows": [
+    "adl-x64-release",
+    "adl-x86-release",
+    "adl-x64-lab",
+    "adl-x86-lab"
+   ],
+   "commit": "0b80967d2a384962d2b6eccef1a0f13cfa3cdf6a",
+   "reason": "No change of this release reaches the bytes of these rows, so they keep the commit of the release before."
+  },
+  {
+   "rows": [
+    "extra-caps-release",
+    "extra-caps-lab"
+   ],
+   "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+   "reason": "No change of this release reaches the bytes of these rows, so they keep the commit of the release before."
+  },
+  {
+   "rows": [
+    "extra-bench-release",
+    "extra-mft-release",
+    "extra-bench-lab",
+    "extra-mft-lab"
+   ],
+   "commit": "8b93ad86ce61e80821a385741687448ace9dd3e4",
+   "reason": "No change of this release reaches the bytes of these rows, so they keep the commit of the release before."
+  },
+  {
+   "rows": [
+    "extra-hip-release",
+    "extra-hip-lab"
+   ],
+   "commit": "6115ab3527d2e79ae0287dd91d003e9def8dc375",
+   "reason": "No change of this release reaches the bytes of these rows, so they keep the commit of the release before."
+  },
+  {
+   "rows": [
+    "extra-rocm-release",
+    "extra-rocm-lab"
+   ],
+   "commit": "c434348f41daa358e896483116b486b5bbf9e271",
+   "reason": "No change of this release reaches the bytes of these rows, so they keep the commit of the release before."
+  },
+  {
+   "rows": [
+    "tpm-engine",
+    "tpm-filter-rel",
+    "tpm-filter-lab"
+   ],
+   "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+   "reason": "No change of this release reaches the bytes of these rows, so they keep the commit of the release before."
+  },
+  {
+   "rows": [
+    "efi-stage"
+   ],
+   "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
+   "reason": "A moved boot stage no longer matches the signed boot kit of the package, and a new kit needs a boot test."
+  },
+  {
+   "rows": [
+    "tpm-core-rel",
+    "tpm-core-lab"
+   ],
+   "commit": "a34d1463256fe54fe4c97973bb79af4e827accaf",
+   "reason": "No change of this release reaches the bytes of these rows, so they keep the commit of the release before."
+  }
+ ]
+}

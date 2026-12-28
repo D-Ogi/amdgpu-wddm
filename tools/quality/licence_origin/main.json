@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5860,
+  "ours": 5865,
   "mixed": 79,
   "foreign": 120
  },
@@ -23184,6 +23184,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/release/pins/0.7.216.122-tester.39v10.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/release/provenance.py": {
    "state": "tracked",
    "class": "ours",
@@ -23195,6 +23200,16 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/release-manifest.schema.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/release-pins.schema.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/release-recipe.json": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -23290,6 +23305,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/release_flavour.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/release_recipe.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -23685,6 +23705,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/test_build_context_scope.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/test_build_recipe.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/D-Ogi/amdgpu-wddm/blob/main/tools/release/release-pins.schema.json",
+  "title": "Pins of one release (tools/release/pins/<version>.json)",
+  "description": "What a release chooses. release_recipe.py composes the release manifest from these pins and from release-recipe.json. The pins have no field for an option, an output, a test or a required fix: those are in the recipe only.",
+  "type": "object",
+  "required": ["schema", "release", "version", "recipe_sha256", "recipe_commit", "commits", "upstream"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": 1},
+    "release": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,31}$", "description": "The release name."},
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?$", "description": "The package version."},
+    "note": {"type": "string", "description": "What this release changes against the one before it."},
+    "recipe_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "The digest of the recipe that these pins belong to, as 'release_recipe.py digest' prints it."},
+    "recipe_commit": {"$ref": "#/$defs/commit", "description": "The commit of this repository whose build scripts build every row of another repository."},
+    "commits": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/commit"}, "description": "One commit for each repository that a row or an input takes."},
+    "upstream": {"type": "object", "additionalProperties": {"$ref": "#/$defs/commit"}, "description": "For each fork, the newest commit of the upstream project that the pinned line merged."},
+    "held": {"type": "array", "items": {"type": "object", "required": ["rows", "commit", "reason"], "additionalProperties": false, "properties": {
+      "rows": {"$ref": "#/$defs/rows"},
+      "commit": {"$ref": "#/$defs/commit"},
+      "recipe_commit": {"$ref": "#/$defs/commit", "description": "The commit of the build scripts of these rows, when it is not the one of the release."},
+      "reason": {"$ref": "#/$defs/sentence"}}}, "description": "Rows that do not build from the commit of their repository."},
+    "inputs": {"type": "array", "items": {"type": "object", "required": ["rows", "input", "commit", "reason"], "additionalProperties": false, "properties": {
+      "rows": {"$ref": "#/$defs/rows"},
+      "input": {"type": "string", "minLength": 1},
+      "commit": {"$ref": "#/$defs/commit"},
+      "reason": {"$ref": "#/$defs/sentence"}}}, "description": "Inputs that do not come from the commit of their repository."}
+  },
+  "$defs": {
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "rows": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"}, "description": "Exact row ids of the recipe, never a pattern."},
+    "sentence": {"type": "string", "minLength": 40, "pattern": "^(\\S+\\s+){5,}\\S+", "description": "A reason a person can use: at least 40 characters and 6 words."}
+  }
+}
