@@ -37,8 +37,10 @@ try {
     $env:TEMP = $Out; $env:TMP = $Out
     $null = Import-VsDevEnvironment -TempDir $Out -Arch $Arch
     $cc = Resolve-Bc250UmdCompiler $Root 'clang-cl' '' $Out $Arch
+    $d3d = Get-Bc250D3D12HeaderRoots $Root
+    $shared = Join-Path $Root "toolchain\nuget\microsoft.windows.wdk.x64\c\Include\10.0.26100.0\shared"
     $flags = Get-Bc250HostTestFlags 'clang-cl' @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/MD', '/O2') @(
-        "$repo\driver\contract\third_party", "$repo\driver\contract\uapi-shim") $Arch @($repo)
+        $d3d.Api, $d3d.Ddi, $shared, "$repo\driver\contract\third_party", "$repo\driver\contract\uapi-shim") $Arch @($repo)
     Push-Location $Out
     try {
         Write-Host "build ($Arch)"
