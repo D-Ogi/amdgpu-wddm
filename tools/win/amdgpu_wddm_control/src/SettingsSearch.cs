@@ -14,6 +14,7 @@ namespace AmdgpuWddmControl
     public sealed class SearchEntry
     {
         public string Id, Page;
+        public uint Needs;         // what the board must allow for this setting to exist at all; 0: nothing
         public bool ComingLater;
         public string Name { get { return Strings.T("search." + Id); } }
     }
@@ -26,11 +27,17 @@ namespace AmdgpuWddmControl
 
     public static class SettingsSearch
     {
+        // The board interfaces of BoardCapabilities, for the Needs column. A setting that needs one has no card and no
+        // search hit on a board that does not report it.
+        const uint Fan = BoardCapabilities.Fan, Gpu = BoardCapabilities.Gpu, Cpu = BoardCapabilities.Cpu;
+
         public static readonly SearchEntry[] Index =
         {
-            E("graphics.clock-auto", "graphics"), E("graphics.clock-ceiling", "graphics"), E("graphics.cores", "graphics"), E("graphics.reset", "graphics"),
-            E("graphics.cpu-speed", "graphics"), E("graphics.cpu-limit", "graphics"),
-            E("graphics.tuning", "graphics"), E("graphics.cpu-tuning", "graphics"), E("graphics.cpu-cores", "graphics"),
+            E("graphics.clock-auto", "graphics", Gpu), E("graphics.clock-ceiling", "graphics", Gpu), E("graphics.cores", "graphics", Gpu), E("graphics.reset", "graphics"),
+            // The cooler profile of these cards sets the envelope of the graphics chip and of the processor, so both
+            // interfaces must be there.
+            E("graphics.cpu-speed", "graphics", Gpu | Cpu), E("graphics.cpu-limit", "graphics", Gpu | Cpu),
+            E("graphics.tuning", "graphics", Gpu | Cpu), E("graphics.cpu-tuning", "graphics", Gpu | Cpu), E("graphics.cpu-cores", "graphics", Gpu | Cpu),
             // The settings for all games (GraphicsSettings.cs); a game's own ones are on the Games page.
             E("graphics.fps", "graphics"), E("graphics.vsync", "graphics"), E("graphics.af", "graphics"), E("graphics.latency", "graphics"),
             // graphics.vk-memory comes back with its row (GraphicsSettings.AwaitingIcd).
@@ -48,7 +55,7 @@ namespace AmdgpuWddmControl
             E("perf.sensors", "performance"), E("perf.fan", "performance"), E("perf.cache", "performance"),
             // Full fan speed under a heavy load (fan.md rule 10): on the fan card, and the words a person types
             // about it ("loud", "noise") are not the words of the card itself.
-            E("perf.fan-boost", "performance"),
+            E("perf.fan-boost", "performance", Fan),
             // The ray tracing benchmark card (src/Benchmark.cs): the words a person types when they want a number
             // for their own board ("benchmark", "fps", "score") lead to it.
             E("perf.benchmark", "performance"),
@@ -70,8 +77,17 @@ namespace AmdgpuWddmControl
             L("later.power", "performance"), L("later.cache-clear", "performance"),
         };
 
-        static SearchEntry E(string id, string page) { return new SearchEntry { Id = id, Page = page }; }
+        static SearchEntry E(string id, string page, uint needs = 0) { return new SearchEntry { Id = id, Page = page, Needs = needs }; }
         static SearchEntry L(string id, string page) { return new SearchEntry { Id = id, Page = page, ComingLater = true }; }
+
+        // Whether this board has what a setting needs. The card, the search and the keyboard or pad stop ask this one
+        // question, so no search hit and no focus stop leads to a setting that the window does not draw on this board.
+        // An id that the list does not have needs nothing from the board.
+        public static bool AllowedHere(string id)
+        {
+            var e = Index.FirstOrDefault(x => x.Id == id);
+            return e == null || e.Needs == 0 || BoardCapabilities.Current.Allows(e.Needs);
+        }
 
         public static string Normalize(string text)
         {

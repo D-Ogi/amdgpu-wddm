@@ -99,8 +99,24 @@ static partial class UnitTests
         var board = BoardCapabilities.Current;
         var needBoard = new[] { "graphics.clock-auto", "graphics.clock-ceiling", "graphics.cpu-limit", "graphics.tuning", "graphics.cpu-tuning", "graphics.cpu-cores", "perf.fan-boost" };
         foreach (var id in needBoard) Check(SettingsSearch.Index.Any(e => e.Id == id) && DriverFeatures.Searchable(none, id), id + ": in the search on a known board");
+        // The one list states what each setting needs from the board, and AllowedHere is the one answer that the card,
+        // the search and the keyboard or pad stop use. A setting missing from this map must need nothing.
+        var needs = new Dictionary<string, uint>
+        {
+            { "graphics.clock-auto", BoardCapabilities.Gpu }, { "graphics.clock-ceiling", BoardCapabilities.Gpu },
+            { "graphics.cores", BoardCapabilities.Gpu },
+            { "graphics.cpu-speed", BoardCapabilities.Gpu | BoardCapabilities.Cpu }, { "graphics.cpu-limit", BoardCapabilities.Gpu | BoardCapabilities.Cpu },
+            { "graphics.tuning", BoardCapabilities.Gpu | BoardCapabilities.Cpu }, { "graphics.cpu-tuning", BoardCapabilities.Gpu | BoardCapabilities.Cpu },
+            { "graphics.cpu-cores", BoardCapabilities.Gpu | BoardCapabilities.Cpu }, { "perf.fan-boost", BoardCapabilities.Fan },
+        };
+        foreach (var n in needs) Equal(n.Value, SettingsSearch.Index.First(e => e.Id == n.Key).Needs, n.Key + ": the list states what the board must allow");
+        Check(SettingsSearch.Index.Where(e => !needs.ContainsKey(e.Id)).All(e => e.Needs == 0), "no other entry of the list needs a board interface");
+        foreach (var id in needs.Keys) Check(SettingsSearch.AllowedHere(id), id + ": a board with the interface allows the setting");
         BoardCapabilities.Replace(null);
         foreach (var id in needBoard) Check(!DriverFeatures.Searchable(none, id), id + ": not in the search on an unknown board");
+        foreach (var id in needs.Keys) Check(!SettingsSearch.AllowedHere(id), id + ": an unknown board allows the setting nowhere");
+        Check(SettingsSearch.AllowedHere("graphics.fps") && SettingsSearch.AllowedHere("no.such-setting"),
+            "a setting that needs no interface, and an id outside the list, stay allowed");
         foreach (var id in new[] { "graphics.fps", "graphics.reset", "perf.fan", "perf.sensors" }) Check(DriverFeatures.Searchable(none, id), id + ": stays in the search on an unknown board");
         BoardCapabilities.Replace(board);
 

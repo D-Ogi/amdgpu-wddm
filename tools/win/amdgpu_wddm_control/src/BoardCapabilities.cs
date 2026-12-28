@@ -76,19 +76,8 @@ namespace AmdgpuWddmControl
             if (action == "undo" || action == "reset-defaults") return Fan | Gpu | Cpu;
             return 0;
         }
-        // What a card or a setting of the window needs, 0 for none. The card and the search ask the same question, so the
-        // search leads to no setting that the window does not draw on this board.
-        public static uint CardPermission(string id)
-        {
-            switch (id)
-            {
-                case "graphics.clock-auto": case "graphics.clock-ceiling": return Gpu;
-                case "graphics.cpu-speed": case "graphics.cpu-limit": case "graphics.tuning": case "graphics.cpu-tuning": case "graphics.cpu-cores": return Gpu | Cpu;
-                case "perf.fan-boost": return Fan;
-                default: return 0;
-            }
-        }
-        public bool AllowsCard(string id) { var need = CardPermission(id); return need == 0 || Allows(need); }
+        // What a card or a setting of the window needs is the Needs column of SettingsSearch.Index, and
+        // SettingsSearch.AllowedHere answers it for the board in force.
         static void Require(bool condition) { if (!condition) throw new FormatException("Invalid board capabilities"); }
         public static BoardCapabilities Parse(byte[] b)
         {

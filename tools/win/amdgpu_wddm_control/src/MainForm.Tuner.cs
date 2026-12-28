@@ -62,7 +62,7 @@ namespace AmdgpuWddmControl
 
         void AddTuning(Control page, int width, bool installed)
         {
-            if (!BoardCapabilities.Current.AllowsCard("graphics.tuning"))
+            if (!SettingsSearch.AllowedHere("graphics.tuning"))
             {
                 var unsupported = new CardPanel(Strings.T("graphics.tuning.title"), width);
                 unsupported.Add(Ui.Dim(Strings.T("board.unsupported"), unsupported.Inner));

@@ -389,7 +389,7 @@ namespace AmdgpuWddmControl
 
             var clock = new CardPanel(Strings.T("graphics.clock.title"), width);
             clock.Pair(Strings.T("graphics.clock.now"), installed ? ClockNow() : Strings.T("perf.no-reading"));
-            if (BoardCapabilities.Current.AllowsCard("graphics.clock-auto"))
+            if (SettingsSearch.AllowedHere("graphics.clock-auto"))
             {
             uint shownMax = CeilingChosen ?? DpmSettings.DefaultMaxMHz;
             clock.Pair(Strings.T("graphics.clock.after"), ClockText(AutoChosen ? 1u : 0u, shownMax), ClockWrites().Count > 0 ? Theme.Warn : (Color?)null);
@@ -416,7 +416,7 @@ namespace AmdgpuWddmControl
             var cores = new CardPanel(Strings.T("graphics.cores.title"), width);
             Mark("graphics.cores", cores);
             var view = CuNow();
-            if (!BoardCapabilities.Current.Allows(BoardCapabilities.Gpu)) cores.Add(Ui.Dim(Strings.T("board.unsupported"), cores.Inner));
+            if (!SettingsSearch.AllowedHere("graphics.cores")) cores.Add(Ui.Dim(Strings.T("board.unsupported"), cores.Inner));
             else if (!installed) cores.Add(Ui.Dim(Strings.T("graphics.not-installed"), cores.Inner));
             else
             {
