@@ -102,17 +102,20 @@ public static class DevSwapImage {
 }
 function Digest([string]$p) { if ((Machine $p) -eq 0) { return $null }; return [DevSwapImage]::Digest($p) }
 
-# The engine and ICD pins of a v3 D3D11 record, or the reason it is not one (tools/release/check_package_v3.py).
+# The engine and ICD pins of a D3D11 record, or the reason it is not one (driver/umd/dxvk/adapter-config.h). A release
+# has version 3 (tools/release/check_package_v3.py). Version 2 of a laboratory package has the same layout.
 function RecordPins([byte[]]$b) {
-    if ($b.Length -ne 132) { return @{ ok = $false; why = "$($b.Length) bytes, a v3 record is 132" } }
+    if ($b.Length -ne 132) { return @{ ok = $false; why = "$($b.Length) bytes, a record is 132" } }
     $magic = [BitConverter]::ToUInt32($b, 0); $ver = [BitConverter]::ToUInt32($b, 4); $size = [BitConverter]::ToUInt32($b, 8)
-    if ($magic -ne 0x4334314D -or $ver -ne 3 -or $size -ne 132 -or [BitConverter]::ToUInt32($b, 12) -ne 0) {
-        return @{ ok = $false; why = ('header magic 0x{0:x8} version {1} size {2}, a v3 record is 0x4334314d 3 132' -f $magic, $ver, $size) }
+    if ($magic -ne 0x4334314D -or $ver -notin 2, 3 -or $size -ne 132 -or [BitConverter]::ToUInt32($b, 12) -ne 0) {
+        return @{ ok = $false; why = ('header magic 0x{0:x8} version {1} size {2}, a record is 0x4334314d 2 or 3 132' -f $magic, $ver, $size) }
     }
     $e = -join ($b[68..99] | ForEach-Object { $_.ToString('X2') })
     $i = -join ($b[100..131] | ForEach-Object { $_.ToString('X2') })
-    return @{ ok = $true; engine = $e; icd = $i }
+    return @{ ok = $true; engine = $e; icd = $i; version = $ver }
 }
+# The pin of a file in a record of this version: the SHA-256 of the whole file, or from version 3 the image digest.
+function PinOf([string]$p, $version) { if ($version -eq 2) { Sha $p } else { Digest $p } }
 
 # ---- facts: the active package (kit-direct-r6 lab\direct-where.ps1 part 2), the guard, the holders ----
 function Get-LiveFacts {
@@ -460,11 +463,11 @@ foreach ($arch in @('x64', 'x86')) {
     if (($new.ContainsKey($ek) -or $new.ContainsKey($ik)) -and -not $new.ContainsKey($rk)) { Result 'REFUSED' "$arch`: the engine or the ICD changes and the manifest carries no new record" }
     $inst = RecordPins ([IO.File]::ReadAllBytes($where[$rk]))
     if (-not $inst.ok) { Result 'REFUSED' "$rk installed: $($inst.why)" }
-    $ie = Digest $where[$ek]; $ii = Digest $where[$ik]
+    $ie = PinOf $where[$ek] $inst.version; $ii = PinOf $where[$ik] $inst.version
     if ($inst.engine -ne $ie) { Result 'REFUSED' "$rk installed pins engine $($inst.engine.Substring(0,8)), the installed engine is $($ie.Substring(0,8)) (positive control)" }
     if ($inst.icd -ne $ii) { Result 'REFUSED' "$rk installed pins ICD $($inst.icd.Substring(0,8)), the installed ICD is $($ii.Substring(0,8)) (positive control)" }
-    $fe = if ($new.ContainsKey($ek)) { Digest $new[$ek] } else { $ie }
-    $fi = if ($new.ContainsKey($ik)) { Digest $new[$ik] } else { $ii }
+    $fe = if ($new.ContainsKey($ek)) { PinOf $new[$ek] $inst.version } else { $ie }
+    $fi = if ($new.ContainsKey($ik)) { PinOf $new[$ik] $inst.version } else { $ii }
     $nb = [IO.File]::ReadAllBytes($new[$rk])
     $nr = RecordPins $nb
     if (-not $nr.ok) { Result 'REFUSED' "$rk new: $($nr.why)" }

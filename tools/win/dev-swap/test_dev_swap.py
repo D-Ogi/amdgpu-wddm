@@ -76,8 +76,8 @@ def make_image(path: Path, role, tag: str, original=None):
     return path
 
 
-def record(engine: str, icd: str) -> bytes:
-    return struct.pack('<17I32s32s', 0x4334314D, 3, 132, 0, *CAPS, bytes.fromhex(engine), bytes.fromhex(icd))
+def record(engine: str, icd: str, version=3) -> bytes:
+    return struct.pack('<17I32s32s', 0x4334314D, version, 132, 0, *CAPS, bytes.fromhex(engine), bytes.fromhex(icd))
 
 
 def sha(path: Path) -> str:
@@ -581,6 +581,37 @@ class DevSwapTests(unittest.TestCase):
             with self.subTest(name):
                 self.facts(name)
                 self.refused('swap', '--file', f'x64:icd={icd}', says='names no DriverStore package')
+
+    # A laboratory package has a version 2 record. Its pins are the SHA-256 of the whole files.
+    def test_a_version_2_record_pins_the_files(self):
+        p, icd = self.paths(), self.new('x64:d3d11-icd', 'icd')
+        rec, eng, old = p['x64:d3d11-record'], p['x64:dxvk'], p['x64:d3d11-icd']
+        for name, data, says in (
+                ('v2 with image digests', record(image_digest(eng), image_digest(old), 2), 'positive control'),
+                ('v3 with file hashes', record(sha(eng), sha(old), 3), 'positive control'),
+                ('v4', record(sha(eng), sha(old), 4), 'version 4')):
+            with self.subTest(name):
+                rec.write_bytes(data)
+                self.installed['x64:d3d11-record'] = sha(rec)
+                self.refused('swap', '--file', f'x64:icd={icd}', says=says)
+        rec.write_bytes(record(sha(eng), sha(old), 2))
+        self.installed['x64:d3d11-record'] = sha(rec)
+        code, text = self.main('swap', '--file', f'x64:icd={icd}')
+        self.assertEqual(code, 0, text)
+        self.assertEqual(rec.read_bytes(), record(sha(eng), sha(icd), 2))
+        self.assertNotIn('DOES NOT MATCH', self.main('status')[1])
+        # The lab script does its own control: a new record with an image digest is refused.
+        stage = self.root / 'stage'
+        stage.mkdir()
+        wrong = stage / rec.name
+        wrong.write_bytes(record(sha(eng), image_digest(icd), 2))
+        (stage / 'manifest.json').write_text(json.dumps({'package': PACKAGE, 'files': [
+            {'key': 'x64:d3d11-record', 'file': wrong.name, 'sha256': sha(wrong)}]}), encoding='utf-8')
+        _, out, _ = self.lab.run(['-Action', 'swap', '-RolesB64', dev_swap.roles_b64(self.table), '-Base', str(self.base),
+                                  '-InDir', str(stage)], 120)
+        self.assertRegex(out, r'RESULT REFUSED x64:d3d11-record new pins engine')
+        self.assertEqual(self.main('restore')[0], 0, self.last)
+        self.assert_installed()
 
     def test_output_masks_lab_addresses(self):
         self.assertEqual(dev_swap.mask('ssh 10.1.2.3 refused'), 'ssh <ip> refused')

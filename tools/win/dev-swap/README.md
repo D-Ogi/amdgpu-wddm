@@ -43,13 +43,15 @@ The names come from `tools/release/driver_package.py`, so the tool and the packa
 
 ## The D3D11 record
 
-The D3D11 shell loads the engine and the ICD only when their image digests agree with the pins in its record. The record is `amdgpu_wddm_d3d11.config`, version 3, 132 bytes. The engine pin is at bytes 68 to 99 and the ICD pin at bytes 100 to 131. If an engine changes and its record does not, `D3D11CreateDevice` fails with `ERROR_CRC`.
+The D3D11 shell loads the engine and the ICD only when their image digests agree with the pins in its record. The record is `amdgpu_wddm_d3d11.config`, 132 bytes. The engine pin is at bytes 68 to 99 and the ICD pin at bytes 100 to 131. If an engine changes and its record does not, `D3D11CreateDevice` fails with `ERROR_CRC`.
 
 When the engine or the ICD of an architecture changes, the tool writes the record of that architecture:
 
-1. Positive control: the installed record must be a valid version 3 record that pins the installed engine and the installed ICD. If it does not, the swap refuses and writes nothing.
-2. The new pins are the image digests of the engine and the ICD that are active after the swap (new or installed). The capability bytes do not change. `versionstamp.repoint_m14c` writes the pins.
+1. Positive control: the installed record must be a valid record that pins the installed engine and the installed ICD. If it does not, the swap refuses and writes nothing.
+2. The new pins are those of the engine and the ICD that are active after the swap (new or installed). The capability bytes do not change. `versionstamp.repoint_m14c` writes the pins.
 3. The lab script does the same control again before its first write, with digests that it calculates on the lab. It also makes sure that the new record pins the files after the swap.
+
+A release has a version 3 record, and its pins are image digests. A laboratory package can have a version 2 record. It has the same layout, and its pins are the SHA-256 of the whole files. The swap keeps the version of the record.
 
 The image digest is the Windows catalog hash, `CryptCATAdminCalcHashFromFileHandle2` with SHA-256. This is the hash that the shell checks, and `tools/release/image_identity.py` calculates the same value on the host.
 

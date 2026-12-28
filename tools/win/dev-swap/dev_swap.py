@@ -187,20 +187,30 @@ def parse_files(values: list[str], table: list[Role]) -> dict[str, Input]:
     return out
 
 
+def record_pin_kind(data: bytes) -> str:
+    """What the pins of this record are: 'digest' in version 3, 'sha256' of the whole file in version 2.
+
+    Both versions have one layout (driver/umd/dxvk/adapter-config.h). A release has version 3, and a laboratory
+    package can have version 2. ValueError names the first thing that is not such a record."""
+    version = int.from_bytes(data[4:8], 'little')
+    check_package_v3.fields(data[:4] + b'\3\0\0\0' + data[8:] if version == 2 else data)
+    return 'sha256' if version == 2 else 'digest'
+
+
 def record_plan(new: dict[str, Input]) -> dict[str, dict]:
     """For each architecture whose engine or ICD changes: which pin comes from where."""
     plan = {}
     for arch in MACHINES:
         engine, icd = new.get(f'{arch}:dxvk'), new.get(f'{arch}:d3d11-icd')
         if engine or icd:
-            plan[arch] = {'engine': engine.digest if engine else None, 'icd': icd.digest if icd else None}
+            plan[arch] = {'engine': engine, 'icd': icd}
     return plan
 
 
 def write_records(new: dict[str, Input], status: dict) -> dict[str, bytes]:
     """The new D3D11 records, from the installed record and the image digests after the swap.
 
-    The positive control comes first: the installed record must be a v3 record that pins the installed engine and
+    The positive control comes first: the installed record must be a valid record that pins the installed engine and
     the installed ICD. Only then are the pins changed, with versionstamp.repoint_m14c (the one pin writer); the
     capability bytes stay as they are."""
     records = {}
@@ -211,18 +221,18 @@ def write_records(new: dict[str, Input], status: dict) -> dict[str, bytes]:
             raise Refusal(f'{arch}:{RECORD}: the lab sent no installed record')
         data = bytes.fromhex(rec['hex'])
         try:
-            check_package_v3.fields(data)
+            kind = record_pin_kind(data)
         except ValueError as exc:
             raise Refusal(f'{arch}:{RECORD} installed: {exc}') from None
         have_e, have_i = versionstamp.m14c_pins(data)
-        if have_e != str(eng.get('digest', '')).upper():
+        if have_e != str(eng.get(kind, '')).upper():
             raise Refusal(f'{arch}:{RECORD} installed pins engine {have_e[:8]}, the installed engine is '
-                          f'{str(eng.get("digest"))[:8]} (positive control)')
-        if have_i != str(icd.get('digest', '')).upper():
+                          f'{str(eng.get(kind))[:8]} (positive control)')
+        if have_i != str(icd.get(kind, '')).upper():
             raise Refusal(f'{arch}:{RECORD} installed pins ICD {have_i[:8]}, the installed ICD is '
-                          f'{str(icd.get("digest"))[:8]} (positive control)')
-        out = versionstamp.repoint_m14c(data, pins['engine'] or have_e, pins['icd'] or have_i)
-        check_package_v3.fields(out)
+                          f'{str(icd.get(kind))[:8]} (positive control)')
+        out = versionstamp.repoint_m14c(data, getattr(pins['engine'], kind, have_e), getattr(pins['icd'], kind, have_i))
+        record_pin_kind(out)
         records[arch] = out
     return records
 
@@ -300,8 +310,12 @@ def role_lines(facts: dict, table) -> list[str]:
         extra = f' original {kept[:8]}' if word == 'swapped' else ''
         if r.role == RECORD:
             pins = f.get('pins') or ['?', '?']
-            eng = ((facts['roles'].get(f'{r.arch}:dxvk') or {}).get('digest') or '')
-            icd = ((facts['roles'].get(f'{r.arch}:d3d11-icd') or {}).get('digest') or '')
+            try:
+                kind = record_pin_kind(bytes.fromhex(f.get('hex') or ''))
+            except ValueError:
+                kind = 'digest'
+            eng = ((facts['roles'].get(f'{r.arch}:dxvk') or {}).get(kind) or '')
+            icd = ((facts['roles'].get(f'{r.arch}:d3d11-icd') or {}).get(kind) or '')
             match = 'matches' if pins[0] == eng and pins[1] == icd else 'DOES NOT MATCH'
             extra += f' pins engine {pins[0][:8]} ICD {pins[1][:8]}, {match} the active engine and ICD'
         out.append(f'{r.key:18} {word:9} {f["sha256"][:8]}{extra}  {f["path"]}')
@@ -330,8 +344,8 @@ def step_plan(args, table) -> int:
             print(f'{"":18} note: {note}')
     for arch, pins in record_plan(new).items():
         print(f'{arch}:{RECORD:13} written at the swap: engine pin '
-              f'{pins["engine"][:8] + " (new)" if pins["engine"] else "of the installed engine"}, ICD pin '
-              f'{pins["icd"][:8] + " (new)" if pins["icd"] else "of the installed ICD"}; '
+              f'of the {"new" if pins["engine"] else "installed"} engine, ICD pin '
+              f'of the {"new" if pins["icd"] else "installed"} ICD; '
               f'capabilities of the installed record')
     print(ABI_NOTE)
     stays = [r.key for r in table if r.key not in new and not (r.role == RECORD and r.arch in record_plan(new))]
