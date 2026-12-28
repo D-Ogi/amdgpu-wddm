@@ -4,7 +4,7 @@ param(
     [ValidateSet('clang-cl', 'msvc')][string]$Compiler = 'clang-cl',
     [string]$MsvcReason = '',
     [Parameter(Mandatory)][string]$Kits,
-    [string]$Out = "$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path })\scratch\m15\d3d12caps\build",
+    [string]$Out = "$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path })\scratch\build\d3d12caps",
     [string]$KitVersion = '10.0.26100.0',
     # Export D3D12SDKVersion = <n> and D3D12SDKPath = .\D3D12_0\ so that d3d12.dll loads the Agility SDK core placed
     # next to the executable, as a game that ships one does. 0 builds the plain variant without those exports.

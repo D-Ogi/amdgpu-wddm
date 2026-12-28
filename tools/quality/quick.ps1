@@ -128,6 +128,11 @@ try {
  # Shares, denominators and modelled labels in the facts rows: a percentage must be the share of the
  # counts next to it, and a rate normalised to another clock must say which numbers the model made.
  Check 'claim-shares' { & python "$repo\tools\quality\claim_shares.py" --root $repo --out "$Out\claim-shares" }
+ # No build INPUT lives in the scratch directory of the workspace, which is deleted at any time. The guard reads the
+ # declaration files of the release and the parameter defaults of the recipes they name; its own planted controls are
+ # in test-scratch-input-guard.ps1. It reads text only, so its answer does not change with the workspace.
+ Check 'scratch-input' { & pwsh -NoProfile -File "$repo\tools\quality\scratch-input-guard.ps1" -Repo $repo -Out "$Out\scratch-input" }
+ Check 'scratch-input-controls' { & pwsh -NoProfile -File "$repo\tools\quality\test-scratch-input-guard.ps1" -Out "$Out\scratch-input-controls" }
  # The documentation style ratchet of docs/style.md: a document in tools\quality\doclint_baseline.txt
  # must not get worse, and a document outside it must be clean. The baseline is debt to pay (BD-375):
  # a change to a document with a baseline line brings that document to zero. docs\archive is outside the gate.

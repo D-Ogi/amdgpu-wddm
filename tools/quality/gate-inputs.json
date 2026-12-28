@@ -10,6 +10,7 @@
     "flavour-sources"
   ],
   "release_only": [
+    "scratch-input-controls",
     "kmd-unreached",
     "d3d12-unreached",
     "d3d12-device",
@@ -302,6 +303,12 @@
       "inputs": [
         "documents"
       ]
+    },
+    "scratch-input": {
+      "timeout": 300
+    },
+    "scratch-input-controls": {
+      "timeout": 600
     },
     "doclint": {
       "inputs": [
