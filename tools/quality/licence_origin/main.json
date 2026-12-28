@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5853,
+  "ours": 5854,
   "mixed": 79,
   "foreign": 120
  },
@@ -3745,6 +3745,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/phoenix_dcn314_scanout.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_hip.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
