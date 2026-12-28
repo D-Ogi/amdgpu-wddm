@@ -46,6 +46,7 @@ typedef struct _BC250_PHX_SUBMIT_TICKET {
     unsigned int Seq;
     int IsSelfTest;
     int Active;
+    unsigned long long HipJournalId; /* Zero for work outside the HIP compute queue. */
 } BC250_PHX_SUBMIT_TICKET;
 
 typedef struct _BC250_PHX_COMPLETION_EVENT {
@@ -54,6 +55,7 @@ typedef struct _BC250_PHX_COMPLETION_EVENT {
     unsigned int NodeId;
     unsigned int SubmissionFenceId;
     unsigned int HardwareSeq; /* 0 for pure software/deferred completion without hardware seq */
+    unsigned long long HipJournalId; /* Zero for work outside the HIP compute queue. */
 } BC250_PHX_COMPLETION_EVENT;
 
 typedef struct _BC250_PHX_RESUBMIT_ITEM {
@@ -62,6 +64,7 @@ typedef struct _BC250_PHX_RESUBMIT_ITEM {
     unsigned int NodeId;
     int IsPaging;
     int HasFoldedDeferred;
+    unsigned long long HipJournalId; /* Zero for work outside the HIP compute queue. */
 } BC250_PHX_RESUBMIT_ITEM;
 
 typedef struct _BC250_PHX_QUEUE_BRIDGE {
@@ -252,12 +255,14 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeDrain(
         {
             unsigned int reportFence;
             unsigned int hwSeq;
+            unsigned long long hipId;
             if (emitted >= MaxEvents) {
                 *OutCount = emitted;
                 return BC250_PHX_BRIDGE_MORE_DATA;
             }
             reportFence = job->ReportFence;
             hwSeq = job->Seq;
+            hipId = job->HipJournalId;
             Bc250GfxQueuePop(&Bridge->Pending);
             /* Only fold DeferredFence onto the final pending HW completion if the deferred fence's
              * anchor has already been satisfied (never ahead of an in-flight reserved HW job). */
@@ -276,6 +281,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeDrain(
             OutEvents[emitted].NodeId = Bridge->NodeId;
             OutEvents[emitted].SubmissionFenceId = reportFence;
             OutEvents[emitted].HardwareSeq = hwSeq;
+            OutEvents[emitted].HipJournalId = hipId;
             ++emitted;
             ++Bridge->CompletedCount;
         }
@@ -292,6 +298,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeDrain(
         OutEvents[emitted].NodeId = Bridge->NodeId;
         OutEvents[emitted].SubmissionFenceId = Bridge->DeferredFence;
         OutEvents[emitted].HardwareSeq = 0u;
+        OutEvents[emitted].HipJournalId = 0ull;
         Bridge->DeferredValid = 0;
         Bridge->DeferredFence = 0u;
         Bridge->DeferredAnchorSeq = 0u;
@@ -334,6 +341,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeReserve(
     OutTicket->NodeId = Bridge->NodeId;
     OutTicket->Seq = seq;
     OutTicket->IsSelfTest = IsSelfTest ? 1 : 0;
+    OutTicket->HipJournalId = 0ull;
     OutTicket->Active = 1;
     return BC250_PHX_BRIDGE_OK;
 }
@@ -438,6 +446,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgePublish(
             OutEvents[0].NodeId = Bridge->NodeId;
             OutEvents[0].SubmissionFenceId = Bridge->DeferredFence;
             OutEvents[0].HardwareSeq = 0u;
+            OutEvents[0].HipJournalId = 0ull;
             Bridge->DeferredValid = 0;
             Bridge->DeferredFence = 0u;
             Bridge->DeferredAnchorSeq = 0u;
@@ -492,7 +501,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgePublish(
     job.ProcessId = 0ul;
     job.ContextFlags = 0ul;
     job.Vmid = 0ul;
-    job.HipJournalId = 0ull;
+    job.HipJournalId = Bridge->NodeId == BC250_PHX_NODE_COMPUTE ? Ticket->HipJournalId : 0ull;
 
     if (!Bc250GfxQueuePush(&Bridge->Pending, job))
         return BC250_PHX_BRIDGE_FULL;
@@ -633,6 +642,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeResetEpoch(
             unsigned int origFence;
             unsigned int reportFence;
             unsigned int hwSeq;
+            unsigned long long hipId;
             if (compCount >= MaxCompleted) {
                 *OutCompletedCount = compCount;
                 *OutResubmitCount = resubCount;
@@ -641,6 +651,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeResetEpoch(
             origFence = job->Fence;
             reportFence = job->ReportFence;
             hwSeq = job->Seq;
+            hipId = job->HipJournalId;
             Bc250GfxQueuePop(&Bridge->Pending);
             if (Bridge->Pending.Count == 0u && Bridge->DeferredValid &&
                 (Bridge->DeferredAnchorSeq == 0u ||
@@ -660,6 +671,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeResetEpoch(
             OutCompleted[compCount].NodeId = Bridge->NodeId;
             OutCompleted[compCount].SubmissionFenceId = reportFence;
             OutCompleted[compCount].HardwareSeq = hwSeq;
+            OutCompleted[compCount].HipJournalId = hipId;
             ++compCount;
             ++Bridge->CompletedCount;
         }
@@ -678,6 +690,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeResetEpoch(
         OutCompleted[compCount].NodeId = Bridge->NodeId;
         OutCompleted[compCount].SubmissionFenceId = Bridge->DeferredFence;
         OutCompleted[compCount].HardwareSeq = 0u;
+        OutCompleted[compCount].HipJournalId = 0ull;
         Bridge->DeferredValid = 0;
         Bridge->DeferredFence = 0u;
         Bridge->DeferredAnchorSeq = 0u;
@@ -702,6 +715,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeResetEpoch(
             *OutResubmitCount = resubCount;
             return BC250_PHX_BRIDGE_MORE_DATA;
         }
+        OutResubmit[resubCount].HipJournalId = job->HipJournalId;
         OutResubmit[resubCount].OldSubmissionFenceId = job->Fence;
         OutResubmit[resubCount].OldReportFenceId = job->ReportFence;
         OutResubmit[resubCount].NodeId = job->Node;

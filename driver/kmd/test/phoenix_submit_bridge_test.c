@@ -23,8 +23,100 @@
 static unsigned g_checks, g_failures;
 #define CHECK(x) do { ++g_checks; if (!(x)) { ++g_failures; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
+static void check_hip_identity(void)
+{
+    BC250_PHX_QUEUE_BRIDGE q;
+    BC250_PHX_SUBMIT_TICKET ticket;
+    BC250_PHX_COMPLETION_EVENT done[2];
+    BC250_PHX_RESUBMIT_ITEM retry[2];
+    const unsigned long long id = 0x1234567800000042ull;
+    unsigned n = 0, m = 0, i;
+    int now = 0;
+    memset(done, 0xff, sizeof(done));
+    memset(retry, 0xff, sizeof(retry));
+    CHECK(Bc250PhxBridgeInit(&q, 7ull, BC250_PHX_NODE_COMPUTE, 1u) == BC250_PHX_BRIDGE_OK);
+    CHECK(Bc250PhxBridgeReserve(&q, 0, &ticket) == BC250_PHX_BRIDGE_OK);
+    CHECK(ticket.HipJournalId == 0ull);
+    ticket.HipJournalId = id;
+    CHECK(Bc250PhxBridgeObserveIrq(&q, 7ull, BC250_PHX_NODE_COMPUTE, 1ull,
+                                   ticket.Seq, done, 2u, &n) == BC250_PHX_BRIDGE_OK && !n);
+    CHECK(Bc250PhxBridgeDeferSoftwareFence(&q, 12u, &now) == BC250_PHX_BRIDGE_OK && !now);
+    CHECK(Bc250PhxBridgePublish(&q, &ticket, 11u, done, 2u, &n) == BC250_PHX_BRIDGE_OK);
+    CHECK(n == 1u && done[0].SubmissionFenceId == 12u && done[0].HipJournalId == id);
+    CHECK(Bc250PhxBridgeDrain(&q, done, 2u, &n) == BC250_PHX_BRIDGE_OK && !n);
+
+    /* A reused ticket and an immediate deferred completion must not leak the last ID. */
+    CHECK(Bc250PhxBridgeReserve(&q, 0, &ticket) == BC250_PHX_BRIDGE_OK && !ticket.HipJournalId);
+    CHECK(Bc250PhxBridgeDeferSoftwareFence(&q, 14u, &now) == BC250_PHX_BRIDGE_OK && !now);
+    CHECK(Bc250PhxBridgeAbort(&q, &ticket, done, 2u, &n) == BC250_PHX_BRIDGE_OK);
+    CHECK(n == 1u && !done[0].HardwareSeq && !done[0].HipJournalId);
+
+    for (i = 0; i < 3u; ++i) {
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &ticket) == BC250_PHX_BRIDGE_OK && !ticket.HipJournalId);
+        ticket.HipJournalId = id + i;
+        CHECK(Bc250PhxBridgePublish(&q, &ticket, 20u + i, done, 2u, &n) == BC250_PHX_BRIDGE_OK && !n);
+    }
+    done[1].HipJournalId = retry[1].HipJournalId = ~0ull;
+    CHECK(Bc250PhxBridgeResetEpoch(&q, ticket.Seq - 1u, done, 1u, &n, retry, 1u, &m) ==
+          BC250_PHX_BRIDGE_MORE_DATA);
+    CHECK(n == 1u && !m && done[0].HipJournalId == id);
+    CHECK(done[1].HipJournalId == ~0ull && retry[1].HipJournalId == ~0ull);
+    CHECK(Bc250PhxBridgeResetEpoch(&q, 0u, done, 1u, &n, retry, 1u, &m) == BC250_PHX_BRIDGE_OK);
+    CHECK(n == 1u && m == 1u && done[0].HipJournalId == id + 1u &&
+          retry[0].HipJournalId == id + 2u && retry[0].OldSubmissionFenceId == 22u);
+    CHECK(done[1].HipJournalId == ~0ull && retry[1].HipJournalId == ~0ull);
+    CHECK(q.ResetEpoch == 2ull && !q.Pending.Count);
+
+    /* Reset may emit a software fence without a hardware job. */
+    CHECK(Bc250PhxBridgeReserve(&q, 0, &ticket) == BC250_PHX_BRIDGE_OK);
+    CHECK(Bc250PhxBridgeDeferSoftwareFence(&q, 35u, &now) == BC250_PHX_BRIDGE_OK && !now);
+    done[0].HipJournalId = id;
+    CHECK(Bc250PhxBridgeResetEpoch(&q, 0u, done, 1u, &n, retry, 1u, &m) == BC250_PHX_BRIDGE_OK);
+    CHECK(n == 1u && !m && done[0].SubmissionFenceId == 35u &&
+          !done[0].HardwareSeq && !done[0].HipJournalId);
+    CHECK(Bc250PhxBridgePublish(&q, &ticket, 34u, done, 1u, &n) == BC250_PHX_BRIDGE_STALE);
+
+    /* A pending software completion can be emitted at a self-test publish. */
+    CHECK(Bc250PhxBridgeReserve(&q, 0, &ticket) == BC250_PHX_BRIDGE_OK);
+    CHECK(Bc250PhxBridgeDeferSoftwareFence(&q, 37u, &now) == BC250_PHX_BRIDGE_OK && !now);
+    done[0].HipJournalId = id;
+    CHECK(Bc250PhxBridgeAbort(&q, &ticket, done, 0u, &n) == BC250_PHX_BRIDGE_MORE_DATA);
+    CHECK(!n && done[0].HipJournalId == id);
+    ticket.HipJournalId = id;
+    CHECK(Bc250PhxBridgeReserve(&q, 1, &ticket) == BC250_PHX_BRIDGE_OK && !ticket.HipJournalId);
+    /* Check publish independently of the reset at reserve. */
+    ticket.HipJournalId = id + 1u;
+    CHECK(Bc250PhxBridgePublish(&q, &ticket, 0u, done, 1u, &n) == BC250_PHX_BRIDGE_OK);
+    CHECK(n == 1u && done[0].SubmissionFenceId == 37u && !done[0].HipJournalId);
+
+    /* One output slot for two ready jobs. The next slot must not change. */
+    CHECK(Bc250PhxBridgeInit(&q, 7ull, BC250_PHX_NODE_COMPUTE, 1u) == BC250_PHX_BRIDGE_OK);
+    for (i = 0; i < 2u; ++i) {
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &ticket) == BC250_PHX_BRIDGE_OK);
+        ticket.HipJournalId = id + i;
+        CHECK(Bc250PhxBridgePublish(&q, &ticket, 40u + i, done, 2u, &n) == BC250_PHX_BRIDGE_OK && !n);
+    }
+    done[1].HipJournalId = ~0ull;
+    CHECK(Bc250PhxBridgeObserveIrq(&q, 7ull, BC250_PHX_NODE_COMPUTE, 1ull,
+                                   ticket.Seq, done, 1u, &n) == BC250_PHX_BRIDGE_MORE_DATA);
+    CHECK(n == 1u && done[0].HipJournalId == id && done[1].HipJournalId == ~0ull);
+    CHECK(Bc250PhxBridgeDrain(&q, done, 1u, &n) == BC250_PHX_BRIDGE_OK);
+    CHECK(n == 1u && done[0].HipJournalId == id + 1u && done[1].HipJournalId == ~0ull);
+
+    /* A paging or GFX job cannot carry a compute journal ID. */
+    for (i = 0; i <= 1u; ++i) {
+        CHECK(Bc250PhxBridgeInit(&q, 7ull, i, 1u) == BC250_PHX_BRIDGE_OK);
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &ticket) == BC250_PHX_BRIDGE_OK);
+        ticket.HipJournalId = id;
+        CHECK(Bc250PhxBridgePublish(&q, &ticket, 11u, done, 2u, &n) == BC250_PHX_BRIDGE_OK);
+        CHECK(Bc250PhxBridgeObserveIrq(&q, 7ull, i, 1ull, ticket.Seq, done, 2u, &n) == BC250_PHX_BRIDGE_OK);
+        CHECK(n == 1u && !done[0].HipJournalId);
+    }
+}
+
 int main(void)
 {
+    check_hip_identity();
     /* 1. Differing IDs (predecessor 1, successor 2, OS SubmissionFenceId 41): single job, no deferred work. */
     {
         BC250_PHX_QUEUE_BRIDGE q;
