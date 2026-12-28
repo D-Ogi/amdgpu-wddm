@@ -1300,7 +1300,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dpm-curve-store-keep-any-trial';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','keep-any-trial');Fails=$true}
   @{n='dpm-curve-store-keep-own-trial';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','keep-own-trial');Fails=$true}
   @{n='dpm-curve-store-keep-serial-0';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','keep-serial-0');Fails=$true}
-  @{n='dpm-curve-store-published-generation';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','published-generation');Fails=$true}
+  @{n='dpm-curve-store-asked-generation';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','asked-generation');Fails=$true}
   @{n='dpm-request';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace)}
   @{n='dpm-request-long-reply';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace,'-Mutation','long-reply');Fails=$true}
   @{n='dpm-request-long-read';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace,'-Mutation','long-read');Fails=$true}
@@ -1311,6 +1311,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dpm-request-new-flags';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace,'-Mutation','new-flags');Fails=$true}
   @{n='dpm-request-stale-flags';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace,'-Mutation','stale-flags');Fails=$true}
   @{n='dpm-request-removed';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace,'-Mutation','removed');Fails=$true}
+  @{n='dpm-request-asked-generation';s='driver\kmd\test\run_dpm_request.ps1';a=@('-Root',$Workspace,'-Mutation','asked-generation');Fails=$true}
   @{n='cpu-store-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','store-unmarked');Fails=$true}
   @{n='cpu-store-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','store-errors-ignored');Fails=$true}
   @{n='cpu-keep-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','keep-errors-ignored');Fails=$true}

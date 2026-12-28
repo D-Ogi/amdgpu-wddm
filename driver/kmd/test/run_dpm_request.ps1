@@ -11,7 +11,8 @@
 #  -Mutation new-flags     an old tool gets flags that it does not know.
 #  -Mutation stale-flags   the reply to a confirmation still says that the start is not confirmed.
 #  -Mutation removed       the driver answers for an adapter that is going away.
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-request",[ValidateSet('','long-reply','long-read','any-size','any-flags','any-caller','zone-lost','new-flags','stale-flags','removed')][string]$Mutation='')
+#  -Mutation asked-generation  a reply names the start that the caller asked for, and not the one that runs.
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-request",[ValidateSet('','long-reply','long-read','any-size','any-flags','any-caller','zone-lost','new-flags','stale-flags','removed','asked-generation')][string]$Mutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -37,6 +38,7 @@ $control=@{
     'new-flags'  =@('    Reply->Flags &= 2 * Abi->LastFlag - 1;',1,'    (void)Abi;')
     'stale-flags'=@('    s->Snap.Flags &= ~(BC250_DPM_FLAG_PENDING | BC250_DPM_FLAG_CONFIRMED);',1,'')
     'removed'    =@('!ExAcquireRundownProtection(&Device->StartHealth.Readers)',2,'(void)ExAcquireRundownProtection(&Device->StartHealth.Readers), FALSE')
+    'asked-generation'=@('Reply->Generation = S->Generation;',1,'Reply->Generation = Reply->ExpectedGeneration;')
 }
 if($Mutation){
     $live,$count,$broken=$control[$Mutation]

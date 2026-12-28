@@ -24,7 +24,7 @@ typedef struct _BC250_DPM_SNAP {
     ULONG BusyPermille, BusyAvgPermille;    // the governor's input (GRBM when BusySource says so), its average
     ULONG SubmitBusyPermille, SdmaBusyPermille, BusySource, HwSamples;
     ULONG Raises, Lowers, ThermalEvents, Errors, Resyncs;
-    ULONGLONG Ticks, BusyTime100ns, UptimeMs, Generation;
+    ULONGLONG Ticks, BusyTime100ns, UptimeMs;
     ULONG TuneApplied, FloorTicks;          // 0.7.185: the tune serial the governor runs with; Gov.floor_ticks
     ULONG SoftReleases;                     // 0.7.197: Gov.soft_releases
     ULONG WarmHolds;                        // 0.7.200: Gov.warm_holds, driver log only (not in the escape)

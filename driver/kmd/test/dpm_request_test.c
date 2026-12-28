@@ -132,7 +132,7 @@ static void Prepare(void)
     device.Dpm.Created = TRUE;
     device.Dpm.Decision.mode = BC250_DPM_MODE_DPM;
     device.Dpm.Decision.max_level = BC250_DPM_TOP_LEVEL;
-    device.Dpm.Generation = device.Ready = device.Dpm.Snap.Generation = GENERATION;
+    device.Dpm.Generation = device.Ready = GENERATION;
     bc250_dpm_tune_default(&device.Dpm.Tune);
     device.Dpm.TuneSerial = device.Dpm.Snap.TuneApplied = 41;
 }
@@ -144,7 +144,7 @@ static const ULONG versions[] = { 0, 1, 2, 3, 4, 5, 0xFFFFFFFFu };
 #define STATE_1(X) X(Flags) X(Mode) X(Requested) X(Reason) X(Throttle) X(MaxMHz) X(CapMHz) X(TargetMHz) X(WantMHz) \
     X(CurrentMHz) X(CurrentMv) X(ObservedMHz) X(ObservedVid) X(TemperatureMc) X(BusyPermille) X(BusyAvgPermille) \
     X(SubmitBusyPermille) X(SdmaBusyPermille) X(Raises) X(Lowers) X(ThermalEvents) X(Errors) X(Resyncs) X(Ticks) \
-    X(BusyTime100ns) X(UptimeMs) X(Generation)
+    X(BusyTime100ns) X(UptimeMs)
 #define STATE_2(X) X(IdleMHz) X(IdleHoldMs) X(IdleBusyPermille) X(IdleEntries) X(IdleExits) X(IdleRefusals) X(IdleMs)
 #define STATE_4(X) X(PowerCapW) X(PowerCapMHz) X(PowerSteps) X(PowerReleases)
 
@@ -176,6 +176,7 @@ static void CheckState(union request r, ULONG size, BOOLEAN admin, ULONG flags, 
 #define COPY4(f) want.State.f = snap->f;
     if (answered) {
         STATE_1(COPY) STATE_2(COPY) STATE_4(COPY4)
+        w->Generation = device.Dpm.Generation;      /* the start that the gates compare with */
         want.State.Ex.Metrics = device.Metrics;
         if (size >= 248 && device.Metrics.MetricsState == BC250_DPM_METRICS_OK) w->Flags |= BC250_DPM_FLAG_POWER;
     } else {
@@ -342,7 +343,7 @@ static void CheckAnswer(const BC250_ESCAPE_DPM_TUNE *r, ULONG version)
     CHECK(r->DefaultUpPermille == d.up_permille && r->DefaultTargetPermille == d.target_permille);
     CHECK(r->DefaultDownPermille == d.down_permille && r->DefaultDownHoldMs == d.down_hold_ms);
     CHECK(r->Serial == device.Dpm.TuneSerial && r->Applied == snap->TuneApplied && r->FloorTicks == snap->FloorTicks);
-    CHECK(r->Mode == snap->Mode && r->MaxMHz == snap->MaxMHz && r->Generation == snap->Generation);
+    CHECK(r->Mode == snap->Mode && r->MaxMHz == snap->MaxMHz && r->Generation == device.Dpm.Generation);
 #define HAS(abi, value) (version >= (abi) ? (ULONG)(value) : 0)
     CHECK(r->HotStepMs == HAS(2, t->hot_step_ms) && r->DefaultHotStepMs == HAS(2, d.hot_step_ms));
     CHECK(r->SoftReleaseDeltaMc == HAS(2, t->soft_delta_mc) && r->DefaultSoftReleaseDeltaMc == HAS(2, d.soft_delta_mc));

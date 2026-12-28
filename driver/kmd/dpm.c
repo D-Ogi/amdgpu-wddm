@@ -634,7 +634,6 @@ static void DpmPublish(BC250_DEVICE* Device, BC250_DPM_STATE* S, const DPM_TICK*
     snap.Lowers = g->lowers;
     snap.ThermalEvents = g->thermal_events;
     snap.BusyAvgPermille = g->avg_permille;
-    snap.Generation = S->Generation;
     snap.TuneApplied = S->TuneTaken;
     snap.FloorTicks = g->floor_ticks;
     snap.SoftReleases = g->soft_releases;
@@ -2704,7 +2703,7 @@ static void DpmReply(BC250_DEVICE* Device, BC250_ESCAPE_DPM_V4* Reply)
     r->Ticks = snap.Ticks;
     r->BusyTime100ns = snap.BusyTime100ns;
     r->UptimeMs = snap.UptimeMs;
-    r->Generation = snap.Generation;
+    r->Generation = Device->Dpm.Generation;
     if (r->AbiVersion >= BC250_DPM_ABI_3 && SmuMetricsFill(Device, &Reply->Ex.Metrics)) r->Flags |= BC250_DPM_FLAG_POWER;
     r->IdleMHz = snap.IdleMHz;
     r->IdleHoldMs = snap.IdleHoldMs;
@@ -2868,7 +2867,7 @@ static void DpmTuneReply(BC250_DPM_STATE* S, const DPM_TUNE_ABI* Abi, BC250_ESCA
     Reply->FloorTicks = S->Snap.FloorTicks;
     Reply->Mode = S->Snap.Mode;
     Reply->MaxMHz = S->Snap.MaxMHz;
-    Reply->Generation = S->Snap.Generation;
+    Reply->Generation = S->Generation;
     Reply->PowerCapMHz = S->Snap.PowerCapMHz;
     KeReleaseSpinLock(&S->SnapLock, irql);
     Reply->Flags = ((governor & BC250_DPM_FLAG_GOVERNING) ? BC250_DPM_TUNE_FLAG_GOVERNING : 0) |
@@ -3136,12 +3135,9 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
     }
     // The reply: the three curves, the grid they live on, and where the governor is inside them.
     KeAcquireSpinLock(&s->SnapLock, &irql);
-    // The generation of the start that runs now, and not the one of the governor's last published snapshot. The
-    // gate above compares the caller's expectation with this same live value, and a start writes it before the
-    // governor publishes anything, so the snapshot still carries the generation of the start before it for as long
-    // as the rest of DpmStart takes. A reply built from the snapshot then refused a caller and told it that its own
-    // start still runs. The value only grows, so a refusal at the gate always leaves two numbers that differ, and a
-    // caller can say which gate refused it from the reply alone. The processor surface answers the same way.
+    // The gate above compares the caller's expectation with this same value. It only grows, so a refusal at the gate
+    // always leaves two numbers that differ, and a caller can say which gate refused it from the reply alone. The
+    // published snapshot has no generation: a start writes this one before the governor publishes anything.
     generation = s->Generation;
     active = s->Curve.active;
     stored = s->Curve.stored;

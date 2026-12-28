@@ -36,7 +36,7 @@ typedef ULONG KIRQL;
 #define ExReleaseRundownProtection(rundown) ((void)(rundown))
 #pragma warning(disable : 4201)     /* the unnamed bit fields of the display header */
 typedef union { struct { UINT HardwareAccess : 1, DeviceStatusQuery : 1, ChangeFrameLatency : 1, NoAdapterSynchronization : 1; }; UINT Value; } D3DDDI_ESCAPEFLAGS;
-typedef struct { ULONG Flags, ObservedMHz, ObservedVid, MaxMHz, Mode; LONG TemperatureMc; ULONGLONG Generation; } BC250_DPM_SNAP;
+typedef struct { ULONG Flags, ObservedMHz, ObservedVid, MaxMHz, Mode; LONG TemperatureMc; } BC250_DPM_SNAP;
 
 typedef struct {
     struct bc250_dpm_curve_state Curve;
@@ -280,10 +280,8 @@ static void TestAKeepNamesItsTrial(const struct bc250_clock_curve *old, const st
     CHECK(Runs(new));
 }
 
-/* The reply names the start that runs now. The gate compares the caller's expectation with the live generation,
- * which a start writes before the governor publishes its first snapshot of that start. A reply built from the
- * snapshot carried the generation of the start before it for as long as the rest of the start took, so a caller
- * that was refused read its own generation back and could not tell that the device had started again. */
+/* The reply names the start that runs now, also when the caller asks for another one. A caller that was refused and
+ * read its own generation back could not tell that the device had started again. */
 static void TestTheReplyNamesTheStartThatRuns(const struct bc250_clock_curve *new,
                                               const struct bc250_clock_curve *line)
 {
@@ -299,9 +297,7 @@ static void TestTheReplyNamesTheStartThatRuns(const struct bc250_clock_curve *ne
         device.Smu.BoardAllowed = TRUE;
         STATE->Created = TRUE;
         STATE->Decision.mode = BC250_DPM_MODE_DPM;
-        /* A start has written its own generation and the governor has not published it yet. */
         STATE->Generation = 5;
-        STATE->Snap.Generation = 4;
         memset(&d, 0, sizeof(d));
         d.AbiVersion = BC250_DPM_CURVE_ABI;
         d.Op = op;
