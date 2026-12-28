@@ -107,7 +107,6 @@ static long Ps5PlatformQueryCapsUefi(void* Context, BC250_PS5_BRIDGE_HW_INFO* Ou
     OutInfo->DpPolarity = 0xFFu;
     OutInfo->DpChSwap = 0xFFu;
     OutInfo->DigInstance = ctx->DigInstance;
-    OutInfo->MaxFrlRate = (OutInfo->BridgeType == BC250_PS5_BRIDGE_TYPE_FLAVA3) ? 4u : 0u;
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -161,7 +160,6 @@ static NTSTATUS Ps5BridgeStart(struct _BC250_DEVICE* Device, _Outptr_ PVOID* Out
         return STATUS_NOT_SUPPORTED;
     }
     RtlZeroMemory(&policy, sizeof(policy));
-    policy.AllowFrl = GuardReadSetting(L"EnablePs5Frl", 0ul) != 0ul ? 1 : 0;
     policy.AllowVerdeModeset = GuardReadSetting(L"EnablePs5VerdeModeset", 0ul) != 0ul ? 1 : 0;
     policy.AllowExtendedModes = GuardReadSetting(L"EnablePs5ExtendedModes", 1ul) != 0ul ? 1 : 0;
     policy.HpdDebounceSamples = 2;

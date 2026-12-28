@@ -44,14 +44,13 @@ typedef enum _BC250_PS5_BRIDGE_TYPE {
 typedef enum _BC250_PS5_COLOR_FORMAT {
     BC250_PS5_COLOR_RGB_FULL    = 0,    /* 8 bpc RGB 4:4:4 full range (default) */
     BC250_PS5_COLOR_RGB_LIMITED = 1,    /* RGB 4:4:4 limited range */
-    BC250_PS5_COLOR_YCBCR_422   = 2,    /* YCbCr 4:2:2 (8/10 bpc, FRL 4K100/120) */
+    BC250_PS5_COLOR_YCBCR_422   = 2,    /* YCbCr 4:2:2 */
     BC250_PS5_COLOR_YCBCR_444   = 3,    /* YCbCr 4:4:4 */
-    BC250_PS5_COLOR_YCBCR_420   = 4     /* YCbCr 4:2:0 (FRL fallback) */
+    BC250_PS5_COLOR_YCBCR_420   = 4     /* YCbCr 4:2:0 */
 } BC250_PS5_COLOR_FORMAT;
 
 typedef enum _BC250_PS5_TRANSPORT_MODE {
-    BC250_PS5_TRANSPORT_TMDS = 0,       /* HDMI 1.4/2.0 TMDS (<= 600 MHz) */
-    BC250_PS5_TRANSPORT_FRL  = 1        /* HDMI 2.1 FRL (gated off by default) */
+    BC250_PS5_TRANSPORT_TMDS = 0        /* HDMI 1.4/2.0 TMDS (<= 600 MHz) */
 } BC250_PS5_TRANSPORT_MODE;
 
 typedef enum _BC250_PS5_HPD_EVENT {
@@ -68,11 +67,9 @@ typedef struct _BC250_PS5_BRIDGE_HW_INFO {
     unsigned char         DpPolarity;    /* 0x00..0x0F bitmask per lane, or 0xFF = firmware default */
     unsigned char         DpChSwap;      /* 2-bit-per-lane permutation, or 0xFF = firmware default */
     unsigned char         DigInstance;   /* 0 (DIG0/DP0, Fat) or 1 (DIG1/DP1, Slim) */
-    unsigned char         MaxFrlRate;    /* 0..4 (bridge-reported trained/supported FRL rate; 0 = TMDS only) */
 } BC250_PS5_BRIDGE_HW_INFO;
 
 typedef struct _BC250_PS5_BRIDGE_POLICY {
-    int           AllowFrl;           /* Default 0 (disabled until real-board verified) */
     int           AllowVerdeModeset;  /* Default 0 (preserve firmware picture on VERDE) */
     int           AllowExtendedModes; /* Default 1 on FLAVA3 (manual TMDS <= 600 MHz), 0 on VERDE */
     int           HpdDebounceSamples; /* Consecutive matching HPD samples required (default 2, max 8) */
@@ -120,7 +117,7 @@ typedef struct _BC250_PS5_MODE_PLAN {
     BC250_TARGET_TIMING      Timing;
     BC250_PS5_TRANSPORT_MODE Transport;
     BC250_PS5_COLOR_FORMAT   ColorFormat;
-    unsigned long            BitsPerComponent; /* 8 (default) or 10 (FRL only) */
+    unsigned long            BitsPerComponent; /* 8 for TMDS */
     unsigned char            CtaVic;           /* 0 for non-CTA manual timing; 16/63/97/117..120 etc. */
     unsigned char            BridgeSelector;   /* FLAVA3 0x7227 selector byte */
     int                      ManualTiming;     /* 1 = write 0x7042..0x7079 manual counters */
@@ -160,8 +157,6 @@ typedef struct _BC250_PS5_BRIDGE_CORE {
     unsigned char   EdidRaw[BC250_EDID_MAX_BYTES]; /* 512 bytes (up to 4 blocks) */
     BC250_EDID_INFO EdidInfo;
     int             SinkScdcScrambling;/* 1 if CTA HF-VSDB supports >340 MHz scrambling */
-    unsigned char   SinkMaxFrlRate;    /* 0..6 from CTA HF-VSDB byte 7 high nibble */
-    int             SinkSupports422;   /* 1 if CTA header bit 4 (YCbCr 4:2:2) set */
 
     /* Heap-resident scratch buffers (kept off the kernel stack for stackbudget compliance). */
     unsigned char   EdidScratch[BC250_EDID_MAX_BYTES];

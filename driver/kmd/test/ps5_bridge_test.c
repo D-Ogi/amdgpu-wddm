@@ -286,7 +286,6 @@ static void mock_init_bus(MOCK_BUS* b, BC250_PS5_BRIDGE_TYPE type, unsigned char
     b->HwInfo.DpPolarity = 0xFFu;
     b->HwInfo.DpChSwap = 0xFFu;
     b->HwInfo.DigInstance = dig;
-    b->HwInfo.MaxFrlRate = (type == BC250_PS5_BRIDGE_TYPE_FLAVA3) ? 4u : 0u;
     b->QueryCapsStatus = BC250_DISP_STATUS_SUCCESS;
     b->I2cFailChunkIndex = -1;
 }
@@ -618,8 +617,6 @@ static void test_edid_single_block_and_multiblock_segment(void)
     CHECK(outLen == 512ul);
     CHECK(bus.SegmentWriteCalls >= 2ul);
     CHECK(core->SinkScdcScrambling == 1);
-    CHECK(core->SinkMaxFrlRate == 4u);
-    CHECK(core->SinkSupports422 == 1);
 
     /* Verify segment 1 was written before blocks 2 (offset 0x00) and 3 (offset 0x80) */
     for (i = 0; i < bus.TraceCount; i++) {
@@ -646,8 +643,6 @@ static void test_edid_single_block_and_multiblock_segment(void)
     CHECK(outLen == 128ul);
     CHECK(core->EdidLength == 512ul);
     CHECK(core->SinkScdcScrambling == 1);
-    CHECK(core->SinkMaxFrlRate == 4u);
-    CHECK(core->SinkSupports422 == 1);
     CHECK(core->EdidRetries >= 1ul);
     CHECK(bus.CurrentSegment == 0u);
 
@@ -968,7 +963,7 @@ static void test_mode_frl_and_verde_safety_gates(void)
     BC250_PS5_MODE_PLAN plan;
     unsigned char edid[256];
 
-    /* (a) 4K@120 (VIC 118, 1188 MHz) with default AllowFrl=0 */
+    /* (a) 4K@120 (VIC 118, 1188 MHz) has no bridge writer */
     mock_init_bus(&bus, BC250_PS5_BRIDGE_TYPE_FLAVA3, 0u);
     mock_make_io(&bus, &io);
     CHECK(Bc250Ps5BridgeInit(core, &io, NULL) == BC250_DISP_STATUS_SUCCESS);
@@ -1276,6 +1271,43 @@ static void test_two_concurrent_adapters_zero_bleed(void)
     free(devA);
 }
 
+static void test_keep_4k60_on_frl_refusal(int failReplay)
+{
+    MOCK_BUS bus;
+    BC250_PS5_BRIDGE_IO io;
+    BC250_PS5_BRIDGE_CORE core;
+    BC250_TARGET_TIMING lo = timing_4k60(), hi = timing_4k120();
+    BC250_PS5_MODE_PLAN active, plan;
+    unsigned char edid[256];
+    long prep, result;
+
+    mock_init_bus(&bus, BC250_PS5_BRIDGE_TYPE_FLAVA3, 0u);
+    mock_make_io(&bus, &io);
+    CHECK(!Bc250Ps5BridgeInit(&core, &io, NULL));
+    build_base_edid(edid, 1u);
+    build_cta_hfvsdb_block(edid + 128, 1, 4u, 1, 120u);
+    CHECK(!Bc250Ps5BridgeIngestEdid(&core, edid, 256));
+    CHECK(!Bc250Ps5BridgePrepareMode(&core, &lo, &active));
+    CHECK(!Bc250Ps5BridgeApplyMode(&core, &active));
+    CHECK(core.HasActiveMode && core.ActiveMode.CtaVic == 97u && core.ScramblingActive);
+    mock_reset_trace(&bus);
+    bus.FailOnRegWait = failReplay;
+    bus.FailRegWaitAddr = 0x7011u;
+    bus.FailRegWaitMask = 0xffu;
+    bus.FailRegWaitExpectSet = 0;
+    bus.FailRegWaitAlways = 1;
+    bus.FailRegWaitStatus = BC250_DISP_STATUS_TIMEOUT;
+    prep = Bc250Ps5BridgePrepareMode(&core, &hi, &plan);
+    result = prep;
+    if (!prep) result = Bc250Ps5BridgeApplyMode(&core, &plan);
+    CHECK(prep == BC250_DISP_STATUS_NOT_SUPPORTED && result == prep);
+    CHECK(!bus.TraceCount && !bus.RegWriteCount);
+    CHECK(!core.Rollbacks && !core.BusErrors && !core.RejectedCount);
+    CHECK(core.State == BC250_PS5_BRIDGE_ACTIVE && core.HasActiveMode &&
+          core.ActiveMode.CtaVic == 97u && core.ScramblingActive);
+    Bc250Ps5BridgeCleanup(&core);
+}
+
 int main(void)
 {
     test_init_flava3_and_verde();
@@ -1287,6 +1319,8 @@ int main(void)
     test_mode_flava3_tmds_standard_and_scrambling();
     test_mode_flava3_manual_timing_math();
     test_mode_frl_and_verde_safety_gates();
+    test_keep_4k60_on_frl_refusal(0);
+    test_keep_4k60_on_frl_refusal(1);
     test_mode_apply_error_and_rollback();
     test_blank_and_audio_acr_and_dp_aud_n();
     test_two_concurrent_adapters_zero_bleed();

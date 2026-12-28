@@ -257,7 +257,6 @@ long Bc250Ps5BridgeInit(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_BRIDGE_IO* 
     if (Policy) {
         Core->Policy = *Policy;
     } else {
-        Core->Policy.AllowFrl = 0;
         Core->Policy.AllowVerdeModeset = 0;
         Core->Policy.AllowExtendedModes = 1;
         Core->Policy.HpdDebounceSamples = 2;
@@ -381,20 +380,17 @@ void Bc250Ps5BridgeCleanup(BC250_PS5_BRIDGE_CORE* Core)
 /* ---- EDID read, PS5 quirk normalization & CTA HF-VSDB scan -------------------------------- */
 
 static void Ps5ScanCtaCaps(const unsigned char* Edid, unsigned long Length,
-                           int* OutScdc, unsigned char* OutMaxFrl, int* OutYcbcr422,
+                           int* OutScdc,
                            unsigned long* InOutMaxTmdsKhz)
 {
     unsigned long blocks = Length / BC250_EDID_BLOCK;
     unsigned long b;
     *OutScdc = 0;
-    *OutMaxFrl = 0u;
-    *OutYcbcr422 = 0;
 
     for (b = 1ul; b < blocks; b++) {
         const unsigned char* blk = Edid + b * BC250_EDID_BLOCK;
         unsigned long dtdStart, i;
         if (blk[0] != 0x02u) continue;
-        if (blk[3] & 0x10u) *OutYcbcr422 = 1;
         dtdStart = blk[2];
         if (blk[1] < 3u || dtdStart < 4u || dtdStart > 127u) continue;
         for (i = 4ul; i < dtdStart; ) {
@@ -418,12 +414,6 @@ static void Ps5ScanCtaCaps(const unsigned char* Edid, unsigned long Length,
                 } else if (rateOver340) {
                     *OutScdc = 1;
                 }
-                if (len >= 7ul) {
-                    unsigned char frl = (unsigned char)((p[6] >> 4) & 0x0Fu);
-                    if (frl <= 6u && frl > *OutMaxFrl) {
-                        *OutMaxFrl = frl;
-                    }
-                }
             }
             i += 1ul + len;
         }
@@ -433,8 +423,7 @@ static void Ps5ScanCtaCaps(const unsigned char* Edid, unsigned long Length,
 static long Ps5PublishScratchEdid(BC250_PS5_BRIDGE_CORE* Core, unsigned long Length)
 {
     unsigned long validBlocks, b, validLen, reason;
-    int scdc = 0, y422 = 0;
-    unsigned char maxFrl = 0u;
+    int scdc = 0;
 
     if (Length < BC250_EDID_BLOCK) {
         return BC250_DISP_STATUS_INVALID;
@@ -476,7 +465,7 @@ static long Ps5PublishScratchEdid(BC250_PS5_BRIDGE_CORE* Core, unsigned long Len
         return BC250_DISP_STATUS_MISMATCH;
     }
 
-    Ps5ScanCtaCaps(Core->EdidScratch, validLen, &scdc, &maxFrl, &y422,
+    Ps5ScanCtaCaps(Core->EdidScratch, validLen, &scdc,
                    &Core->EdidScratchInfo.MaxTmdsClockKhz);
 
     memcpy(Core->EdidRaw, Core->EdidScratch, validLen);
@@ -486,8 +475,6 @@ static long Ps5PublishScratchEdid(BC250_PS5_BRIDGE_CORE* Core, unsigned long Len
     Core->EdidLength = validLen;
     Core->EdidInfo = Core->EdidScratchInfo;
     Core->SinkScdcScrambling = scdc;
-    Core->SinkMaxFrlRate = maxFrl;
-    Core->SinkSupports422 = y422;
     Core->EdidValid = 1;
     return BC250_DISP_STATUS_SUCCESS;
 }
@@ -746,35 +733,10 @@ long Bc250Ps5BridgePrepareMode(const BC250_PS5_BRIDGE_CORE* Core, const BC250_TA
     isStock1440 = Ps5IsStock1440p60(Timing);
     isStockMode = (vic == 16u || vic == 63u || vic == 97u || isStock1440);
 
-    /* FRL Admission: > 600 MHz or VIC 117/118 (4K@100 / 4K@120). */
-    if (Timing->PixelClockKhz > BC250_PS5_TMDS_MAX_KHZ || vic == 117u || vic == 118u) {
-        unsigned long bpc = 0ul;
-        if (Core->Hw.BridgeType != BC250_PS5_BRIDGE_TYPE_FLAVA3 ||
-            !Core->Policy.AllowFrl ||
-            Core->Hw.MaxFrlRate < 4u ||
-            Core->SinkMaxFrlRate < 4u ||
-            !Core->SinkSupports422) {
-            return BC250_DISP_STATUS_NOT_SUPPORTED;
-        }
-        /* Internal DP HBR3 x4 payload ceiling: 25.92 Gbps = 25,920,000 kbit/s. */
-        if ((unsigned long long)Timing->PixelClockKhz * 10ULL * 2ULL <= 25920000ULL) {
-            bpc = 10ul;
-        } else if ((unsigned long long)Timing->PixelClockKhz * 8ULL * 2ULL <= 25920000ULL) {
-            bpc = 8ul;
-        } else {
-            return BC250_DISP_STATUS_NOT_SUPPORTED;
-        }
-        plan.Transport = BC250_PS5_TRANSPORT_FRL;
-        plan.ColorFormat = BC250_PS5_COLOR_YCBCR_422;
-        plan.BitsPerComponent = bpc;
-        plan.CtaVic = vic;
-        plan.BridgeSelector = (vic == 117u) ? 10u : ((vic == 118u) ? 11u : 0x05u);
-        plan.ManualTiming = (vic == 117u || vic == 118u) ? 0 : 1;
-        plan.Scrambling = 0;
-        plan.Bt2020 = 0;
-        *OutPlan = plan;
-        return BC250_DISP_STATUS_SUCCESS;
-    }
+    /* Both bridge writers support TMDS only. Reject an unsupported transport
+     * before a mode change can blank the active picture. */
+    if (Timing->PixelClockKhz > BC250_PS5_TMDS_MAX_KHZ || vic == 117u || vic == 118u)
+        return BC250_DISP_STATUS_NOT_SUPPORTED;
 
     /* TMDS Admission (25,000 .. 600,000 kHz). */
     switch (Core->Hw.BridgeType) {
@@ -1117,10 +1079,6 @@ long Bc250Ps5BridgeApplyMode(BC250_PS5_BRIDGE_CORE* Core, const BC250_PS5_MODE_P
         (Plan->BitsPerComponent != 8ul || Plan->Transport != BC250_PS5_TRANSPORT_TMDS)) {
         return BC250_DISP_STATUS_NOT_SUPPORTED;
     }
-    if (Plan->Transport == BC250_PS5_TRANSPORT_FRL && !Core->Policy.AllowFrl) {
-        return BC250_DISP_STATUS_NOT_SUPPORTED;
-    }
-
     st = Bc250Ps5BridgePrepareMode(Core, &Plan->Timing, &checkPlan);
     if (st < 0) return st;
     if (Plan->Transport != checkPlan.Transport ||

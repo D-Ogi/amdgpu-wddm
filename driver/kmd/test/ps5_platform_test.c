@@ -97,7 +97,6 @@ static struct {
     ULONG RegDig0;
     ULONG RegDig1;
     ULONG SettingEnablePs5Bridge;
-    ULONG SettingEnablePs5Frl;
     ULONG SettingEnablePs5VerdeModeset;
     ULONG SettingEnablePs5ExtendedModes;
     int   UefiBridgeType;     /* 0 = variable not found, 2 = FLAVA3, 3 = VERDE */
@@ -187,7 +186,6 @@ static ULONG GuardReadSetting(PCWSTR Name, ULONG Default)
 {
     if (!Name) return Default;
     if (Name[0] == L'E' && Name[9] == L'B') return g_host.SettingEnablePs5Bridge;
-    if (Name[0] == L'E' && Name[9] == L'F') return g_host.SettingEnablePs5Frl;
     if (Name[0] == L'E' && Name[9] == L'V') return g_host.SettingEnablePs5VerdeModeset;
     if (Name[0] == L'E' && Name[9] == L'E') return g_host.SettingEnablePs5ExtendedModes;
     return Default;
@@ -301,7 +299,6 @@ static long mock_plat_query_caps(void* ctx, BC250_PS5_BRIDGE_HW_INFO* out)
     out->DpPolarity = 0xFFu;
     out->DpChSwap = 0xFFu;
     out->DigInstance = 0u;
-    out->MaxFrlRate = (g_host.MockBridgeType == BC250_PS5_BRIDGE_TYPE_FLAVA3) ? 4u : 0u;
     return BC250_DISP_STATUS_SUCCESS;
 }
 
@@ -348,7 +345,6 @@ static void reset_host(void)
     g_host.CurrentIrql = PASSIVE_LEVEL;
     g_host.MmioBase = (uintptr_t)0x10000000u;
     g_host.SettingEnablePs5Bridge = 1ul;
-    g_host.SettingEnablePs5Frl = 0ul;
     g_host.SettingEnablePs5VerdeModeset = 0ul;
     g_host.SettingEnablePs5ExtendedModes = 1ul;
     g_host.RegDp0 = 1ul;
