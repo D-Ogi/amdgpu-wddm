@@ -34,7 +34,7 @@ namespace AmdgpuWddmSetup
         public string Action, InstalledVersion, PackageVersion, Phase, FirmwareSource, FirmwareDir, SecureBoot, BitLocker, DriverOwner;
         public string[] Consents = new string[0], Notes = new string[0], CompatibilityReasons = new string[0];
         public int Restarts;
-        public bool CompatibilityOk, SystemTuning, EfiStage;
+        public bool CompatibilityOk, SystemTuning, EfiStage, EfiCksCode52, EfiRequiresResetWarning;
         public int EfiSelectedDisk = -1;
         public readonly List<EfiDiskChoice> EfiDisks = new List<EfiDiskChoice>();
         // The two shortcut answers the engine would act on: its own command line, or the answer an earlier run of
@@ -147,6 +147,8 @@ namespace AmdgpuWddmSetup
                         FirmwareSource = Json.Str(e, "firmware_source"), FirmwareDir = Json.Str(e, "firmware_dir"), Notes = Json.Strs(e, "notes"),
                         SecureBoot = Json.Str(e, "secure_boot"), BitLocker = Json.Str(e, "bitlocker"), DriverOwner = Json.Str(e, "driver_owner"),
                         SystemTuning = Json.Bool(e, "system_tuning"), EfiStage = Json.Bool(e, "efi_stage"),
+                        EfiCksCode52 = Json.Bool(e, "efi_cks_code52"),
+                        EfiRequiresResetWarning = Json.Bool(e, "efi_requires_reset_warning"),
                         EfiSelectedDisk = Json.Int(e, "efi_selected_disk", -1),
                         StartMenuShortcut = Json.BoolOr(e, "start_menu_shortcut", true), DesktopShortcut = Json.BoolOr(e, "desktop_shortcut", true),
                         Wallpaper = Json.BoolOr(e, "wallpaper", true), BootLogo = Json.BoolOr(e, "boot_logo", true),

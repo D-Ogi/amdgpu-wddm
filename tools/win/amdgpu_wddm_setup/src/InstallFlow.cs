@@ -54,11 +54,12 @@ namespace AmdgpuWddmSetup
         //                  options, so one line replaces the test mode and BitLocker lines.
         // No line names the Microsoft Visual C++ runtime: the driver does not need it (BD-389). The llama.cpp extra
         // needs it, and the window never chooses an extra.
-        public static string[] PlanChangeIds(bool testModeOff, string bitLockerState, bool smartAppControlOff = false, bool kernelSigners = false, bool efiStage = false)
+        public static string[] PlanChangeIds(bool testModeOff, string bitLockerState, bool smartAppControlOff = false, bool kernelSigners = false, bool efiStage = false, bool cksCode52 = false)
         {
             var ids = new List<string>();
             if (smartAppControlOff) ids.Add("plan.change.smartappcontrol");
-            if (kernelSigners) ids.Add("plan.change.kernel-signers");
+            if (cksCode52) ids.Add("plan.change.kernel-signers.code52");
+            else if (kernelSigners) ids.Add("plan.change.kernel-signers");
             else if (efiStage)
             {
                 ids.Add("plan.change.efi-cks");

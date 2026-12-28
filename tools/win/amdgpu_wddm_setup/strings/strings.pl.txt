@@ -145,6 +145,7 @@ plan.change.test-mode|rev|7c5a1301|Windows przełącza się w tryb testowy, aby 
 plan.change.test-mode.note|rev|9a9c5086|W rogu pulpitu pojawi się wtedy napis „Tryb testowy”. Usunięcie sterownika wyłącza ten tryb.
 plan.change.test-mode.on|rev|cf315297|Windows już działa w trybie testowym, więc nic się tu nie zmienia.
 plan.change.kernel-signers|mt|ad5b4221|Tryb testowy Windows pozostaje wyłączony: podpisana zasada integralności kodu na tym komputerze pozwala Windows załadować sterownik.
+plan.change.kernel-signers.code52|rev|cc0c9dae|Custom Kernel Signers jest aktywne, ale system Windows obecnie blokuje sterownik (Kod 52).
 plan.change.bitlocker|rev|f43553fa|Ochrona BitLocker zostaje wstrzymana na czas ponownych uruchomień tej instalacji i potem włącza się sama, więc Windows nie poprosi o klucz odzyskiwania.
 plan.change.bitlocker.unknown|rev|67f2277e|Instalator nie mógł odczytać stanu funkcji BitLocker na tym komputerze. Mimo to kontynuuje pracę: miej klucz odzyskiwania pod ręką, jeśli Windows poprosi o niego po ponownym uruchomieniu.
 plan.change.smartappcontrol|mt|90e7f550|Inteligentna kontrola aplikacji zostanie wyłączona. Windows może ją ponownie włączyć tylko przez zresetowanie systemu.
@@ -391,6 +392,7 @@ apply.driver-handoff.body|mt|ebef72f8|Instalator otworzy teraz instalację nowej
 apply.failed.title|mt|e3b2ad5f|Aktualizacja nie została ukończona
 apply.failed.body|mt|f7d37c9d|Aktualizacja zatrzymała się przed końcem, a na komputerze nadal działa dotychczasowa wersja. Spróbuj ponownie albo pobierz pełne wydanie ze strony wydań i zainstaluj je.
 plan.change.efi-cks|mt|cc2c364f|Nagi EFI uruchamia się przed systemem Windows, włączając TPM 2.0, Secure Boot, IOMMU i pełne rdzenie CPU. Tryb testowy Windows pozostaje wyłączony.
+plan.change.efi-cks.note|rev|373390d2|W istniejącej instalacji Windows przejście na Nagi EFI wymaga opcji „Resetuj ustawienia do stanu początkowego” lub czystej instalacji z Nagi Windows 11 USB, zanim Windows zaufa sterownikowi bez trybu testowego; w przeciwnym razie wyłącz Nagi EFI, aby zachować tryb testowy Windows.
 efi.disk|mt|4ae850c9|Docelowy dysk systemowy dla Nagi EFI
 result.restart-efi-cks.title|mt|89bbdc47|Uruchom ponownie Windows, aby aktywować Nagi EFI
 result.restart-efi-cks.body|mt|5a195be8|Nagi EFI włączy TPM 2.0, Secure Boot, IOMMU i pełne rdzenie CPU przy następnym starcie, dzięki czemu Windows załaduje podpisany sterownik bez trybu testowego. W istniejącej instalacji Windows Custom Kernel Signers zaczyna działać dopiero po opcji „Resetuj ustawienia do stanu początkowego” lub czystej instalacji z Nagi Windows 11 USB; w przeciwnym razie wyłącz Nagi EFI, aby użyć trybu testowego Windows. Po ponownym zalogowaniu instalator wznowi pracę automatycznie.

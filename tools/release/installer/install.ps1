@@ -1305,6 +1305,9 @@ $consents = @()
 $script:EfiStagePayload = $null
 $script:HasFullCksKit = $false
 $script:EfiStageSelected = $false
+$script:EfiStagePhase2 = $false
+$script:ResetWarningShown = $false
+$script:EfiStagePlan = [pscustomobject]@{ selected = $false; stage_in_phase2 = $false; cks_code52 = $false; requires_reset_warning = $false; reason = 'not-evaluated' }
 $script:EfiDiskChoices = @()
 $script:EfiSelectedDisk = $EfiTargetDisk
 $script:EfiStageProbeEspRoot = ''
@@ -1315,8 +1318,43 @@ try {
             $script:HasFullCksKit = [bool]($script:EfiStagePayload.PkEslPath -and $script:EfiStagePayload.KekEslPath -and
                 $script:EfiStagePayload.DbEslPath -and $script:EfiStagePayload.DbxEslPath -and $script:EfiStagePayload.CksPolicyPath)
         }
-        $efiDefaultOn = ($script:HasFullCksKit -and -not $NoEfiStage -and -not $SkipEfiStage)
-        $script:EfiStageSelected = [bool](($EfiStage -or $EnableEfiStageBoot -or $efiDefaultOn) -and -not $NoEfiStage -and -not $SkipEfiStage)
+        $hasPriorEfiStage = $false
+        if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
+            $es0 = $state.efi_stage
+            $hasPriorEfiStage = if ($es0 -is [Collections.IDictionary]) {
+                [bool](($es0.Contains('boot_entry_permanent') -and $es0['boot_entry_permanent']) -or
+                       ($es0.Contains('cks_policy_staged') -and $es0['cks_policy_staged']))
+            } else {
+                [bool](($es0.PSObject.Properties['boot_entry_permanent'] -and $es0.boot_entry_permanent) -or
+                       ($es0.PSObject.Properties['cks_policy_staged'] -and $es0.cks_policy_staged))
+            }
+        }
+        $deviceProblemCode = 0
+        $discDev = Get-Variable -Scope Script -Name Device -ValueOnly -ErrorAction SilentlyContinue
+        $discSvc = [string](Get-Variable -Scope Script -Name DeviceService -ValueOnly -ErrorAction SilentlyContinue)
+        $discExpectedSvc = [string](Get-Variable -Scope Script -Name ServiceName -ValueOnly -ErrorAction SilentlyContinue)
+        if ($discDev -and $discExpectedSvc -and $discSvc -eq $discExpectedSvc -and
+            $discDev.PSObject.Properties['ConfigManagerErrorCode'] -and $null -ne $discDev.ConfigManagerErrorCode) {
+            $deviceProblemCode = [int]$discDev.ConfigManagerErrorCode
+        }
+        $script:EfiStagePlan = Resolve-EfiStagePlan `
+            -Action ([string]$action.action) `
+            -Phase ([string]$state.phase) `
+            -KernelTrustRoute ([string]$script:KernelTrust.route) `
+            -DeviceProblemCode $deviceProblemCode `
+            -TestSigningActive ([bool]$script:TestSigningActive) `
+            -TestSigningConfigured ([bool]$script:TestSigningConfigured) `
+            -HasPriorEfiStage $hasPriorEfiStage `
+            -HasFullCksKit ([bool]$script:HasFullCksKit) `
+            -HasEfiPayload ([bool]($null -ne $script:EfiStagePayload)) `
+            -EfiStage ([bool]$EfiStage) `
+            -EnableEfiStageBoot ([bool]$EnableEfiStageBoot) `
+            -InstallCksPolicy ([bool]$InstallCksPolicy) `
+            -EnrollSecureBootKeys ([bool]$EnrollSecureBootKeys) `
+            -NoEfiStage ([bool]$NoEfiStage) `
+            -SkipEfiStage ([bool]$SkipEfiStage)
+        $script:EfiStageSelected = [bool]$script:EfiStagePlan.selected
+        $script:EfiStagePhase2 = [bool]$script:EfiStagePlan.stage_in_phase2
         if ($script:EfiStagePayload) {
             $probeStatus = Get-EfiStageStatus -TargetDisk $EfiTargetDisk
             if ($probeStatus -and $probeStatus.esp) {
@@ -1383,7 +1421,8 @@ Write-EngineEvent 'decision' ([ordered]@{ action = $action.action; message = $ac
     consents = @($consents); consents_given = [ordered]@{ test_signing = [bool]$AcceptTestSigning; bitlocker = $BitLocker }; restarts = $restarts
     firmware_source = $firmwareSource; firmware_dir = $FirmwareDir; notes = @($notes); secure_boot = $script:SecureBoot; bitlocker = $script:BitLockerState
     compatibility = $compat; system_tuning = [bool]$ApplySystemTuning; driver_owner = (Get-DriverOwnerKey $script:DriverOwner)
-    efi_stage = [bool]$script:EfiStageSelected; efi_disks = @($script:EfiDiskChoices); efi_selected_disk = [int]$script:EfiSelectedDisk
+    efi_stage = [bool]$script:EfiStageSelected; efi_cks_code52 = [bool]$script:EfiStagePlan.cks_code52; efi_requires_reset_warning = [bool]$script:EfiStagePlan.requires_reset_warning
+    efi_route_reason = [string]$script:EfiStagePlan.reason; efi_disks = @($script:EfiDiskChoices); efi_selected_disk = [int]$script:EfiSelectedDisk
     # The two shortcut answers this run would act on (the command line, or the answer an earlier run of the same
     # install saved). The setup window opens its two boxes on them, so the run after a restart and a repair run
     # state the answer the tester gave, not the default (interfaces-setup.md A2).
@@ -1435,16 +1474,27 @@ $script:EngineConsents = @($consents)
 if ($Plan) {
     Write-Host ''
     Write-Host "Plan: $($action.action); restarts: $restarts; firmware: $firmwareSource. Nothing was changed." -ForegroundColor Green
-    if ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and $script:KernelTrust.route -eq 'custom-kernel-signers') {
-        Write-Host '      Windows test mode stays off: the signed Code Integrity policy of this PC lets Windows load the driver.' -ForegroundColor White
-    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
-        Write-Host '      Nagi EFI starts before Windows to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores. Windows test mode stays off.' -ForegroundColor White
-        Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
-    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and -not $script:TestSigningActive) {
-        # What the install changes about the way Windows starts, as information: the console says the same as the
-        # setup window's plan screen, and neither asks for an answer.
-        Write-Host '      Windows test mode is turned on, and "Test Mode" then shows on the desktop. Uninstall turns it off again.' -ForegroundColor White
-        Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
+    if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
+        if ($script:KernelTrust.route -eq 'custom-kernel-signers') {
+            if ($script:EfiStagePlan -and ($script:EfiStagePlan.cks_code52 -or $script:EfiStagePlan.requires_reset_warning)) {
+                Write-Host '      WARNING: Custom Kernel Signers is active, but the driver is blocked with Code 52. On an existing Windows installation, run "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode (or disable Nagi EFI and turn Secure Boot off to return to Test Mode).' -ForegroundColor Yellow
+            } else {
+                Write-Host '      Windows test mode stays off: the signed Code Integrity policy of this PC lets Windows load the driver.' -ForegroundColor White
+            }
+        } elseif ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
+            Write-Host '      Nagi EFI starts before Windows to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores. Windows test mode stays off.' -ForegroundColor White
+            if ($script:EfiStagePlan -and ($script:EfiStagePlan.cks_code52 -or $script:EfiStagePlan.requires_reset_warning)) {
+                Write-Host '      WARNING: on an existing Windows installation, switching to Nagi EFI + Custom Kernel Signers requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode.' -ForegroundColor Yellow
+            }
+            Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
+        } elseif ($script:TestSigningActive) {
+            Write-Host '      Windows test mode stays on: Nagi EFI and the Code Integrity policy are not staged.' -ForegroundColor White
+        } elseif ($state.phase -in @('new', 'recovered-for-uninstall')) {
+            # What the install changes about the way Windows starts, as information: the console says the same as the
+            # setup window's plan screen, and neither asks for an answer.
+            Write-Host '      Windows test mode is turned on, and "Test Mode" then shows on the desktop. Uninstall turns it off again.' -ForegroundColor White
+            Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
+        }
     }
     # Smart App Control on or in evaluation: the run turns it off (Invoke-SmartAppControlOff), and the plan says so.
     if ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $script:SacState -in @('on', 'evaluation')) {
@@ -1560,6 +1610,21 @@ function Invoke-SmartAppControlOff {
     $script:EngineFailedChecks = @('smartappcontrol.not-off')
     Exit-Engine -Code 2 -Outcome 'refused' -MessageId 'result.preflight-refused' -Detail "Smart App Control: the change to off did not hold ($($off.detail)). Turn it off by hand: $($script:SacSteps)."
 }
+function Write-EfiResetWarningOnce {
+    if ([bool](Get-Variable -Scope Script -Name ResetWarningShown -ValueOnly -ErrorAction SilentlyContinue)) { return }
+    $efiPlan = Get-Variable -Scope Script -Name EfiStagePlan -ValueOnly -ErrorAction SilentlyContinue
+    if (-not $efiPlan) { return }
+    $isCks52 = ($efiPlan.PSObject.Properties['cks_code52'] -and [bool]$efiPlan.cks_code52)
+    $needsWarn = ($efiPlan.PSObject.Properties['requires_reset_warning'] -and [bool]$efiPlan.requires_reset_warning)
+    if (-not ($needsWarn -or $isCks52)) { return }
+    if ($isCks52) {
+        Write-Warn2 'Custom Kernel Signers is active, but the driver is blocked with Code 52. On an existing Windows installation, run "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode (or disable Nagi EFI and turn Secure Boot off to return to Test Mode).'
+    } else {
+        Write-Warn2 'Nagi EFI + Custom Kernel Signers on an existing Windows installation requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode.'
+    }
+    $script:ResetWarningShown = $true
+}
+if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) { Write-EfiResetWarningOnce }
 if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) { Invoke-SmartAppControlOff }
 
 $efiCksTakeover = $false
@@ -1667,6 +1732,7 @@ if ($abandonPendingEfiCks) {
     $NoEfiStage = [switch]$true
     $EfiStage = [switch]$false
     $script:EfiStageSelected = $false
+    $script:EfiStagePhase2 = $false
     if ($null -ne $installInputs) {
         $nextSwitches = @(@($installInputs.switches) | Where-Object { $_ -ne 'EfiStage' })
         if ($nextSwitches -notcontains 'NoEfiStage') { $nextSwitches += 'NoEfiStage' }
@@ -1736,7 +1802,12 @@ if ($state.phase -in @('new', 'recovered-for-uninstall')) {
             # directly into Secure Boot + CKS with Windows test signing OFF.
             Write-Host ''
             Write-Host '   Setting up Nagi EFI with TPM 2.0, Secure Boot, IOMMU and Custom Kernel Signers (no Windows Test Mode).' -ForegroundColor White
-            Write-Host '   Note: on an existing Windows installation, Custom Kernel Signers requires "Reset this PC" or a fresh Nagi USB install before Windows trusts the driver without Test Mode.' -ForegroundColor Yellow
+            $p1ResetShown = [bool](Get-Variable -Scope Script -Name ResetWarningShown -ValueOnly -ErrorAction SilentlyContinue)
+            $p1EfiPlan = Get-Variable -Scope Script -Name EfiStagePlan -ValueOnly -ErrorAction SilentlyContinue
+            if (-not $p1ResetShown -and $p1EfiPlan -and (($p1EfiPlan.PSObject.Properties['requires_reset_warning'] -and [bool]$p1EfiPlan.requires_reset_warning) -or ($p1EfiPlan.PSObject.Properties['cks_code52'] -and [bool]$p1EfiPlan.cks_code52))) {
+                Write-Warn2 'Nagi EFI + Custom Kernel Signers on an existing Windows installation requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode.'
+                $script:ResetWarningShown = $true
+            }
             $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } else { 'enforce' }
             $resolvedSbWindows = Resolve-EfiSbWindowsValue -ExplicitSbWindows $EfiSbWindows -EfiEnableBoot $true `
                 -HasFullSbKit $true -SecureBoot ([string]$script:SecureBoot) -State $state -EspRoot $script:EfiStageProbeEspRoot
@@ -2988,7 +3059,10 @@ $prevEfiGuid = if ($prevEfiStage -is [Collections.IDictionary]) {
 } else { $null }
 $phase2EfiRes = $null
 $phase2SbWindows = ''
-if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
+if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage -and -not $script:EfiStagePhase2) {
+    Write-Info "EFI stage: skipped ($($script:EfiStagePlan.reason)); current Windows boot trust route stays unchanged"
+}
+if ($script:BoardFeaturesAllowed -and $script:EfiStagePhase2 -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
     $efiPayload = $(if ($script:EfiStagePayload) { $script:EfiStagePayload } else { Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest })
     $alreadyStagedInPhase1 = (-not $Repair -and $efiPayload -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
         [string]$state.efi_stage.version -eq [string]$efiPayload.Version -and [bool]$state.efi_stage.cks_policy_staged -and
@@ -2998,6 +3072,16 @@ if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -
         Write-Info "EFI stage: already staged ($($state.efi_stage.media_route) disk $($state.efi_stage.disk_number), $cksNote)"
         Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$state.efi_stage.media_route })
     } elseif ($efiPayload) {
+        $p2ResetShown = [bool](Get-Variable -Scope Script -Name ResetWarningShown -ValueOnly -ErrorAction SilentlyContinue)
+        $p2EfiPlan = Get-Variable -Scope Script -Name EfiStagePlan -ValueOnly -ErrorAction SilentlyContinue
+        if (-not $p2ResetShown -and $p2EfiPlan -and (($p2EfiPlan.PSObject.Properties['requires_reset_warning'] -and [bool]$p2EfiPlan.requires_reset_warning) -or ($p2EfiPlan.PSObject.Properties['cks_code52'] -and [bool]$p2EfiPlan.cks_code52))) {
+            if ($p2EfiPlan.PSObject.Properties['cks_code52'] -and [bool]$p2EfiPlan.cks_code52) {
+                Write-Warn2 'Custom Kernel Signers is active, but the driver is blocked with Code 52. On an existing Windows installation, run "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode (or disable Nagi EFI and turn Secure Boot off to return to Test Mode).'
+            } else {
+                Write-Warn2 'Nagi EFI + Custom Kernel Signers on an existing Windows installation requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode.'
+            }
+            $script:ResetWarningShown = $true
+        }
         $efiEnableBoot = [bool]($EnableEfiStageBoot -or $EfiStage -or $script:EfiStageSelected)
         $efiInstallCks = [bool]($InstallCksPolicy -or ($efiEnableBoot -and $efiPayload.CksPolicyPath))
         $hasFullSbKit = [bool]($efiPayload.PkEslPath -and $efiPayload.KekEslPath -and $efiPayload.DbEslPath -and $efiPayload.DbxEslPath)

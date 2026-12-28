@@ -1060,12 +1060,14 @@ namespace AmdgpuWddmSetup
             bool sacOff = _plan != null && _plan.Checks.Any(c => InstallFlow.SmartAppControlOffChecks.Contains(c.Id));
             // Secure Boot on with a signed Code Integrity policy: the install leaves test mode and the start options alone.
             bool kernelSigners = _plan != null && _plan.Checks.Any(c => c.Id == InstallFlow.KernelSignersCheck);
-            foreach (var id in InstallFlow.PlanChangeIds(testModeOff, PlanBitLocker(), sacOff, kernelSigners, efiSelected))
+            bool cksCode52 = d != null && (d.EfiCksCode52 || (kernelSigners && d.EfiRequiresResetWarning));
+            foreach (var id in InstallFlow.PlanChangeIds(testModeOff, PlanBitLocker(), sacOff, kernelSigners, efiSelected, cksCode52))
             {
                 switch (id)
                 {
                     case "plan.change.kernel-signers": steps.Row(Icons.Check, Theme.Good, Strings.T(id)); break;
-                    case "plan.change.efi-cks": steps.Row(Icons.Shield, Theme.Teal, Strings.T(id)); break;
+                    case "plan.change.kernel-signers.code52": steps.Row(Icons.Warning, Theme.Warn, Strings.T(id), Strings.T("plan.change.efi-cks.note")); break;
+                    case "plan.change.efi-cks": steps.Row(Icons.Shield, Theme.Teal, Strings.T(id), Strings.T("plan.change.efi-cks.note")); break;
                     case "plan.change.test-mode": steps.Row(Icons.Lock, Theme.Teal, Strings.T(id), Strings.T("plan.change.test-mode.note")); break;
                     case "plan.change.test-mode.on": steps.Row(Icons.Check, Theme.Good, Strings.T(id)); break;
                     case "plan.change.bitlocker": steps.Row(Icons.Shield, Theme.Teal, Strings.T(id)); break;

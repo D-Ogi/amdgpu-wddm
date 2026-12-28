@@ -656,3 +656,138 @@ function Test-EfiCksDisableTestSigning {
     }
     return $false
 }
+
+# Pure decision helper: resolves whether this run selects Nagi EFI + CKS, whether Phase 2 may stage
+# EFI files / boot entry / CKS policy, whether CKS is currently blocked with Code 52, and whether a
+# pre-action "Reset this PC" warning is required.
+#
+# Rules:
+#  0. cks_code52 is an independent state computed solely from active Custom Kernel Signers + device
+#     problem code 52, regardless of -NoEfiStage, -SkipEfiStage, or EFI payload presence; when true,
+#     requires_reset_warning is always $true so neither -Plan nor execution promises a working CKS load.
+#  1. Explicit opt-out (-NoEfiStage, -SkipEfiStage, or an abandoned pending EFI stage) always disables EFI.
+#  2. Explicit opt-in (-EfiStage or -EnableEfiStageBoot) selects EFI when the package carries an EFI payload;
+#     when Windows is not already booting on Custom Kernel Signers, requires_reset_warning is $true.
+#  3. With no explicit switch, preserve the trust route that starts the driver now:
+#       - Active Custom Kernel Signers -> keep Nagi EFI selected (no reset warning unless Code 52).
+#       - Pending Phase 1 EFI+CKS continuation (phase efi-cks-pending) -> keep Nagi EFI selected.
+#       - Repair / upgrade / resume on a non-CKS system -> keep Windows Test Mode (do not stage EFI or CKS)
+#         unless the existing state explicitly recorded a permanent/CKS EFI stage and test signing is off.
+#       - Fresh install on a Windows already running in Test Mode -> keep Test Mode (do not stage EFI or CKS).
+#       - Fresh clean install (test signing off, CKS off) -> default on when full CKS kit is present, with
+#         requires_reset_warning = $true so existing Windows users see the reset requirement in the plan.
+function Resolve-EfiStagePlan {
+    param(
+        [string]$Action = 'install',
+        [string]$Phase = 'new',
+        [string]$KernelTrustRoute = '',
+        [int]$DeviceProblemCode = 0,
+        [bool]$TestSigningActive = $false,
+        [bool]$TestSigningConfigured = $false,
+        [bool]$HasPriorEfiStage = $false,
+        [bool]$HasFullCksKit = $false,
+        [bool]$HasEfiPayload = $false,
+        [bool]$EfiStage = $false,
+        [bool]$EnableEfiStageBoot = $false,
+        [bool]$InstallCksPolicy = $false,
+        [bool]$EnrollSecureBootKeys = $false,
+        [bool]$NoEfiStage = $false,
+        [bool]$SkipEfiStage = $false,
+        [bool]$RevertedPending = $false
+    )
+
+    $cksActive = ($KernelTrustRoute -eq 'custom-kernel-signers')
+    $cksCode52 = ($cksActive -and $DeviceProblemCode -eq 52)
+    $explicitOut = ($NoEfiStage -or $SkipEfiStage -or $RevertedPending)
+    $explicitIn = ($EfiStage -or $EnableEfiStageBoot)
+    $explicitPhase2 = ($InstallCksPolicy -or $EnrollSecureBootKeys)
+
+    if ($explicitOut -or -not $HasEfiPayload) {
+        return [pscustomobject]@{
+            selected = $false
+            stage_in_phase2 = $false
+            cks_code52 = $cksCode52
+            requires_reset_warning = $cksCode52
+            reason = $(if ($explicitOut) { 'explicit-opt-out' } else { 'no-efi-payload' })
+        }
+    }
+
+    if ($explicitIn) {
+        return [pscustomobject]@{
+            selected = $true
+            stage_in_phase2 = $true
+            cks_code52 = $cksCode52
+            requires_reset_warning = ((-not $cksActive) -or $cksCode52)
+            reason = $(if ($cksCode52) { 'cks-code-52' } elseif ($cksActive) { 'explicit-opt-in' } else { 'explicit-opt-in-existing-windows' })
+        }
+    }
+
+    if ($cksActive) {
+        return [pscustomobject]@{
+            selected = [bool]$HasFullCksKit
+            stage_in_phase2 = $true
+            cks_code52 = $cksCode52
+            requires_reset_warning = $cksCode52
+            reason = $(if ($cksCode52) { 'cks-code-52' } else { 'preserve-cks' })
+        }
+    }
+
+    if ($Phase -eq 'efi-cks-pending') {
+        $sel = [bool]$HasFullCksKit
+        return [pscustomobject]@{
+            selected = $sel
+            stage_in_phase2 = ($sel -or $explicitPhase2)
+            cks_code52 = $false
+            requires_reset_warning = ($sel -or $explicitPhase2)
+            reason = 'continue-efi-cks-pending'
+        }
+    }
+
+    if ($Action -in @('repair', 'upgrade', 'resume')) {
+        if ($TestSigningActive -or $TestSigningConfigured) {
+            return [pscustomobject]@{
+                selected = $false
+                stage_in_phase2 = $explicitPhase2
+                cks_code52 = $false
+                requires_reset_warning = $explicitPhase2
+                reason = $(if ($explicitPhase2) { 'explicit-phase2-efi' } else { 'preserve-test-mode' })
+            }
+        }
+        if ($HasPriorEfiStage) {
+            $sel = [bool]$HasFullCksKit
+            return [pscustomobject]@{
+                selected = $sel
+                stage_in_phase2 = ($sel -or $explicitPhase2)
+                cks_code52 = $false
+                requires_reset_warning = $false
+                reason = 'preserve-prior-efi'
+            }
+        }
+        return [pscustomobject]@{
+            selected = $false
+            stage_in_phase2 = $explicitPhase2
+            cks_code52 = $false
+            requires_reset_warning = $explicitPhase2
+            reason = $(if ($explicitPhase2) { 'explicit-phase2-efi' } else { 'preserve-non-efi-route' })
+        }
+    }
+
+    if ($TestSigningActive) {
+        return [pscustomobject]@{
+            selected = $false
+            stage_in_phase2 = $explicitPhase2
+            cks_code52 = $false
+            requires_reset_warning = $explicitPhase2
+            reason = $(if ($explicitPhase2) { 'explicit-phase2-efi' } else { 'preserve-test-mode' })
+        }
+    }
+
+    $defaultSel = [bool]$HasFullCksKit
+    return [pscustomobject]@{
+        selected = $defaultSel
+        stage_in_phase2 = ($defaultSel -or $explicitPhase2)
+        cks_code52 = $false
+        requires_reset_warning = ($defaultSel -or $explicitPhase2)
+        reason = $(if ($defaultSel) { 'default-fresh-install' } elseif ($explicitPhase2) { 'explicit-phase2-efi' } else { 'incomplete-cks-kit' })
+    }
+}

@@ -143,6 +143,7 @@ plan.change.test-mode|mt|7c5a1301|이 드라이버를 불러올 수 있도록 Wi
 plan.change.test-mode.note|mt|9a9c5086|바탕 화면 구석에 "테스트 모드"가 표시됩니다. 드라이버를 제거하면 다시 꺼집니다.
 plan.change.test-mode.on|mt|cf315297|Windows가 이미 테스트 모드로 실행 중이므로 여기서는 바뀌는 것이 없습니다.
 plan.change.kernel-signers|mt|ad5b4221|Windows 테스트 모드는 꺼진 상태로 유지됩니다. 이 PC의 서명된 코드 무결성 정책이 Windows가 드라이버를 로드하도록 허용합니다.
+plan.change.kernel-signers.code52|mt|cc0c9dae|Custom Kernel Signers가 활성화되어 있지만 Windows가 현재 드라이버를 차단하고 있습니다(코드 52).
 plan.change.bitlocker|mt|f43553fa|BitLocker 보호는 이 설치의 다시 시작 동안만 일시 중지되고 이후 자동으로 다시 켜지므로 Windows가 복구 키를 묻지 않습니다.
 plan.change.bitlocker.unknown|mt|67f2277e|이 PC의 BitLocker 상태를 읽을 수 없었습니다. 설치는 계속합니다. 다시 시작한 후 Windows가 요청할 경우를 대비해 복구 키를 준비해 두세요.
 plan.change.smartappcontrol|mt|90e7f550|스마트 앱 컨트롤이 꺼집니다. Windows에서 다시 켜려면 시스템을 초기화해야 합니다.
@@ -389,6 +390,7 @@ apply.driver-handoff.body|mt|ebef72f8|이제 설치 프로그램이 새 버전�
 apply.failed.title|mt|e3b2ad5f|업데이트가 완료되지 않았습니다
 apply.failed.body|mt|f7d37c9d|업데이트가 완료되기 전에 중지되었으며 이 컴퓨터에서는 현재 버전이 계속 사용됩니다. 다시 시도하거나 릴리스 페이지에서 전체 릴리스를 다운로드하여 설치하세요.
 plan.change.efi-cks|mt|cc2c364f|Nagi EFI가 Windows보다 먼저 시작되어 TPM 2.0, 보안 부팅, IOMMU 및 모든 CPU 코어를 활성화합니다. Windows 테스트 모드는 꺼진 상태로 유지됩니다.
+plan.change.efi-cks.note|mt|373390d2|기존 Windows 설치에서 Nagi EFI로 전환하려면 테스트 모드 없이 드라이버를 신뢰하기 전에 "이 PC 초기화" 또는 Nagi Windows 11 USB로 새로 설치해야 합니다. 그렇지 않으면 Nagi EFI를 끄고 Windows 테스트 모드를 유지하세요.
 efi.disk|mt|4ae850c9|Nagi EFI 대상 시스템 디스크
 result.restart-efi-cks.title|mt|89bbdc47|Nagi EFI를 활성화하려면 Windows를 다시 시작하세요
 result.restart-efi-cks.body|mt|5a195be8|다음 시작 시 Nagi EFI가 TPM 2.0, 보안 부팅, IOMMU 및 모든 CPU 코어를 활성화하여 테스트 모드 없이 서명된 드라이버를 로드할 수 있게 합니다. 기존 Windows 설치에서는 "이 PC 초기화" 또는 Nagi Windows 11 USB로 새로 설치한 후에만 Custom Kernel Signers가 적용됩니다. 그렇지 않으면 Nagi EFI를 끄고 Windows 테스트 모드를 사용하세요. 다시 로그인하면 설치가 자동으로 계속됩니다.
