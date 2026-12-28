@@ -173,8 +173,9 @@ $g = Invoke-Guard (New-Repo @args1)
 Assert ($g.exit -eq 1 -and $g.joined -match 'tools/release/build-release\.ps1') `
     "a path in the script that every flavour package runs is refused: $($g.joined)"
 
-foreach ($place in 'tools\build\common.ps1', 'tools\release\Any.psm1', 'tools\quality\any.ps1') {
+foreach ($place in 'tools\build\common.ps1', 'tools\release\Any.psm1', 'tools\quality\any.ps1', 'tools\release\installer\any.ps1') {
     $dir = New-Repo
+    $null = New-Item -ItemType Directory -Force (Split-Path (Join-Path $dir $place))
     [IO.File]::WriteAllText((Join-Path $dir $place), "`$x = Join-Path `$Root 'scratch\m99\planted'`n")
     $g = Invoke-Guard $dir
     Assert ($g.exit -eq 1 -and $g.joined -match [regex]::Escape(($place -replace '\\', '/'))) `

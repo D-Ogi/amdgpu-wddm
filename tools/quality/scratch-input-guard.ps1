@@ -14,10 +14,10 @@
 #   tools\release\release-sources.json                  the checkouts of each repository, and the source of each file
 #   driver\umd\d3d12\engine-ddi\engine-abi.json          the checkouts of the engine fork
 #   every recipe that build-context-inputs.json names, and every script and module of tools\build, tools\release and
-#   tools\quality: no list says which of them name an input. Two kinds are left out, because they hold paths that
-#   are planted or only compared: test-* (host tests) and this file. In each file, every string that names a place
-#   under scratch, in both PowerShell forms: 'scratch\x' and "$root\scratch\x", which covers "[string]$X = '...'",
-#   "if (-not $X) { $X = ... }" and a path built in the body of the script
+#   tools\quality with their subdirectories: no list says which of them name an input. Two kinds are left out,
+#   because they hold paths that are planted or only compared: test-* (host tests) and this file. In each file,
+#   every string that names a place under scratch, in both PowerShell forms: 'scratch\x' and "$root\scratch\x",
+#   which covers "[string]$X = '...'", "if (-not $X) { $X = ... }" and a path built in the body of the script
 #
 # A path under scratch passes only when it is in one of the two tables below. Everything else is a finding. The guard
 # reads text; it does not look at the disk, so it gives the same answer in every workspace.
@@ -151,16 +151,18 @@ $read.Add('driver/umd/d3d12/engine-ddi/engine-abi.json')
 foreach ($c in @($pin.source_checkouts)) { Add-Path $c 'engine-abi.json, checkout of the engine fork' }
 
 # ---- the parameter defaults of the recipes that the build context names
-# With them, every script and module of the three directories that build, gate and pack a release. The directories are
-# read, not listed by hand: a list grows only when somebody remembers it, and the one before this left out the module
-# that looks for a prepared user-mode gate tree under scratch.
+# With them, every script and module of the three directories that build, gate and pack a release, at every depth:
+# the installer is a subdirectory of tools/release. The directories are read, not listed by hand: a list grows only
+# when somebody remembers it, and the one before this left out the module that looks for a prepared user-mode gate
+# tree under scratch.
 $declared = @(@($context.recipes | ForEach-Object { "$($_.recipe)" }) | Sort-Object -Unique)
 $directories = 'tools/build', 'tools/release', 'tools/quality'
 $scripts = @(foreach ($directory in $directories) {
-        $here = @(Get-ChildItem -LiteralPath (Join-Path $Repo ($directory -replace '/', '\')) -File |
+        $top = (Resolve-Path -LiteralPath (Join-Path $Repo ($directory -replace '/', '\'))).Path
+        $here = @(Get-ChildItem -LiteralPath $top -File -Recurse |
                 Where-Object { $_.Extension -in '.ps1', '.psm1' -and $_.Name -notlike 'test-*' -and $_.Name -ne 'scratch-input-guard.ps1' })
         if (-not $here.Count) { $findings.Add("this guard found no script to read in $directory") }
-        foreach ($file in $here) { "$directory/$($file.Name)" }
+        foreach ($file in $here) { "$directory/$($file.FullName.Substring($top.Length + 1) -replace '\\', '/')" }
     })
 $recipes = @($declared + $scripts | Sort-Object -Unique)
 $skipped = New-Object Collections.Generic.List[string]
