@@ -4054,6 +4054,42 @@ static void WddmSummaryRefresh(_In_ const BC250_WDDM* Wddm)
              Wddm->Device->LastProgrammedVTotalMin, Wddm->Device->LastProgrammedVTotalMax);
 }
 
+// Plane 0 of the MPO3 DDIs, both flavours. What the OS sent, what the reports carried, what Check was
+// asked and answered, and the first flip whose plane the rule would not approve.
+static void WddmSummaryMpo3(_In_ const BC250_WDDM* Wddm)
+{
+    LONG check[BC250_MPO3_VERDICTS];
+    LONG odd = 0, checks = 0;
+    ULONG v;
+
+    for (v = 0; v < BC250_MPO3_VERDICTS; v++) {
+        check[v] = Wddm->Mpo3Checks[v];
+        checks += check[v];
+        if (v != BC250_MPO3_OK) odd += Wddm->Mpo3FlipVerdicts[v];
+    }
+    GuardLog("wddm summary: MPO3 flips %ld failed %ld kept %ld empty %ld refused %ld converted %ld post-presents %ld",
+             Wddm->Mpo3Flips, Wddm->Mpo3Failed, Wddm->Mpo3Kept, Wddm->Mpo3Empty, Wddm->Mpo3Refused,
+             Wddm->Mpo3Converted, Wddm->Mpo3PostPresents);
+    GuardLog("wddm summary: MPO3 reports %ld without a plane %ld, flips with odd planes %ld retried %ld, checks %ld ok %ld",
+             Wddm->Mpo3Reports, Wddm->Mpo3ReportsEmpty, odd, Wddm->Mpo3Retries, checks, check[BC250_MPO3_OK]);
+    WddmSummaryRefresh(Wddm);
+    // Two lines: one with all eleven refusal counts is wider than BC250_LOG_TEXT (guardlog-width).
+    GuardLog("wddm summary: MPO3 check no count/src/layer/geom/rot/flags %ld/%ld/%ld/%ld/%ld/%ld",
+             check[BC250_MPO3_COUNT], check[BC250_MPO3_SOURCE], check[BC250_MPO3_LAYER],
+             check[BC250_MPO3_GEOMETRY], check[BC250_MPO3_ROTATION], check[BC250_MPO3_FLAGS]);
+    GuardLog("wddm summary: MPO3 check no blend/color/post/scanout/gate %ld/%ld/%ld/%ld/%ld",
+             check[BC250_MPO3_BLEND], check[BC250_MPO3_COLOR], check[BC250_MPO3_POST], check[BC250_MPO3_SCANOUT],
+             check[BC250_MPO3_GATE]);
+    if (Wddm->Mpo3FlipOddTaken) {
+        const BC250_MPO3_PLANE* p = &Wddm->Mpo3FlipOdd;
+        GuardLog("wddm summary: MPO3 first odd flip %s rot %u flags 0x%X color %u",
+                 Bc250Mpo3VerdictText(Bc250Mpo3PlaneVerdict(p)), p->Rotation, p->Flags, p->ColorSpace);
+        GuardLog("wddm summary: MPO3 first odd flip src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
+                 p->Src.Left, p->Src.Top, p->Src.Right, p->Src.Bottom, p->Dst.Left, p->Dst.Top, p->Dst.Right,
+                 p->Dst.Bottom);
+    }
+}
+
 static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
 {
     ULONG i;
@@ -4438,40 +4474,7 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
     // driver" cannot be told from "nobody was asked", which is the one distinction the whole handshake is
     // about. It is a state, so it is printed as a word, not as a count.
     GuardLog("wddm summary: DirectFlip handshake %s", Wddm->DirectFlipHandshake ? "on" : "off");
-    // BD-307: plane 0 of the MPO3 DDIs, both flavours. What the OS sent, what the reports carried, what Check was
-    // asked and answered, and the first flip whose plane the rule would not approve.
-    {
-        LONG check[BC250_MPO3_VERDICTS];
-        LONG odd = 0, checks = 0;
-        ULONG v;
-
-        for (v = 0; v < BC250_MPO3_VERDICTS; v++) {
-            check[v] = Wddm->Mpo3Checks[v];
-            checks += check[v];
-            if (v != BC250_MPO3_OK) odd += Wddm->Mpo3FlipVerdicts[v];
-        }
-        GuardLog("wddm summary: MPO3 flips %ld failed %ld kept %ld empty %ld refused %ld converted %ld post-presents %ld",
-                 Wddm->Mpo3Flips, Wddm->Mpo3Failed, Wddm->Mpo3Kept, Wddm->Mpo3Empty, Wddm->Mpo3Refused,
-                 Wddm->Mpo3Converted, Wddm->Mpo3PostPresents);
-        GuardLog("wddm summary: MPO3 reports %ld without a plane %ld, flips with odd planes %ld retried %ld, checks %ld ok %ld",
-                 Wddm->Mpo3Reports, Wddm->Mpo3ReportsEmpty, odd, Wddm->Mpo3Retries, checks, check[BC250_MPO3_OK]);
-        WddmSummaryRefresh(Wddm);
-        // Two lines: one with all eleven refusal counts is wider than BC250_LOG_TEXT (guardlog-width).
-        GuardLog("wddm summary: MPO3 check no count/src/layer/geom/rot/flags %ld/%ld/%ld/%ld/%ld/%ld",
-                 check[BC250_MPO3_COUNT], check[BC250_MPO3_SOURCE], check[BC250_MPO3_LAYER],
-                 check[BC250_MPO3_GEOMETRY], check[BC250_MPO3_ROTATION], check[BC250_MPO3_FLAGS]);
-        GuardLog("wddm summary: MPO3 check no blend/color/post/scanout/gate %ld/%ld/%ld/%ld/%ld",
-                 check[BC250_MPO3_BLEND], check[BC250_MPO3_COLOR], check[BC250_MPO3_POST], check[BC250_MPO3_SCANOUT],
-                 check[BC250_MPO3_GATE]);
-        if (Wddm->Mpo3FlipOddTaken) {
-            const BC250_MPO3_PLANE* p = &Wddm->Mpo3FlipOdd;
-            GuardLog("wddm summary: MPO3 first odd flip %s rot %u flags 0x%X color %u",
-                     Bc250Mpo3VerdictText(Bc250Mpo3PlaneVerdict(p)), p->Rotation, p->Flags, p->ColorSpace);
-            GuardLog("wddm summary: MPO3 first odd flip src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
-                     p->Src.Left, p->Src.Top, p->Src.Right, p->Src.Bottom, p->Dst.Left, p->Dst.Top, p->Dst.Right,
-                     p->Dst.Bottom);
-        }
-    }
+    WddmSummaryMpo3(Wddm);
     // BD-223: the scaled plane, with the shape and requestor writes of dcn.c. Verdicts with no count are left out.
     {
         const BC250_DEVICE* device = Wddm->Device;
