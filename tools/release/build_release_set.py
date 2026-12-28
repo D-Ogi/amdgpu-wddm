@@ -134,6 +134,12 @@ def type_ok(value, name):
     return isinstance(value, TYPES[name])
 
 
+def pattern_fits(pattern, value):
+    """A pattern of a schema is an ECMA regular expression, and its last '$' is the end of the text. In Python that is
+    '\\Z': '$' also stands before a last line feed."""
+    return re.search(re.sub(r"(?<!\\)\$\Z", r"\\Z", pattern), value)
+
+
 def validate(value, schema, root, where="$"):
     unknown = set(schema) - KNOWN
     if unknown:
@@ -155,7 +161,7 @@ def validate(value, schema, root, where="$"):
             return [f"{where}: fits {len(fits)} of the {len(schema['oneOf'])} forms it may take (exactly one)"]
         return []
     errors = []
-    if "const" in schema and value != schema["const"]:
+    if "const" in schema and (value != schema["const"] or type_ok(value, "boolean") != type_ok(schema["const"], "boolean")):
         errors.append(f"{where}: must be {schema['const']!r}")
     if "enum" in schema and value not in schema["enum"]:
         errors.append(f"{where}: {value!r} is not one of {schema['enum']}")
@@ -164,7 +170,7 @@ def validate(value, schema, root, where="$"):
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{where}: shorter than {schema['minLength']} characters")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
+        if "pattern" in schema and not pattern_fits(schema["pattern"], value):
             errors.append(f"{where}: {value[:60]!r} does not match {schema['pattern']}")
     if type_ok(value, "number"):
         if "minimum" in schema and value < schema["minimum"]:
