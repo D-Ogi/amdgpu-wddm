@@ -70,6 +70,7 @@ static NTSTATUS ConnectionChangeReportMonitorInternal(_Inout_ BC250_DEVICE* Devi
     NTSTATUS status = STATUS_SUCCESS;
 
     if (Notified != NULL) *Notified = FALSE;
+    if (!Bc250DisplayHasChild(Device->DisplayBackend, Device->DcnCaps, TargetId)) return STATUS_INVALID_PARAMETER;
     KeAcquireSpinLock(&s->Lock, &irql);
     result = WddmConnectionAppendMonitor(&s->Queue, TargetId, Connected ? 1 : 0, LinkTargetType, &change);
     notify = (result == WDDM_CONNECTION_QUEUED) && s->Reporting;
@@ -157,10 +158,12 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
     KIRQL irql;
     LONG call;
     BOOLEAN reporting;
+    ULONG child;
 
     if (device == NULL || Control == NULL) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    child = Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps);
+    if (!child) return STATUS_NOT_SUPPORTED;
     s = &device->ConnectionChange;
     call = InterlockedIncrement(&s->CallsDetectControl);
 
@@ -177,7 +180,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         connected = ConnectorChildConnected(device);
         if (connected) {
             tech = ConnectorSnapshotLinkType(device);
-            indStatus = ConnectionChangeReportMonitorInternal(device, BC250_CHILD_UID, TRUE, tech, &notified);
+            indStatus = ConnectionChangeReportMonitorInternal(device, child, TRUE, tech, &notified);
         }
         if (!notified) {
             KeAcquireSpinLock(&s->Lock, &irql);
@@ -196,7 +199,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         GuardLog("connchange: detect %ld DISABLEHPD target %lX", call, (ULONG)Control->TargetId);
         return STATUS_SUCCESS;
     case WDDM_DDCT_POLLONE:
-        if (Control->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
+        if (Control->TargetId != child) return STATUS_INVALID_PARAMETER;
         KeAcquireSpinLock(&s->Lock, &irql);
         reporting = s->Reporting;
         KeReleaseSpinLock(&s->Lock, irql);
@@ -233,7 +236,7 @@ NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
 
     if (device == NULL || Query == NULL) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    if (!Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps)) return STATUS_NOT_SUPPORTED;
     s = &device->ConnectionChange;
     call = InterlockedIncrement(&s->CallsQueryChange);
 

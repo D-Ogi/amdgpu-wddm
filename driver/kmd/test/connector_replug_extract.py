@@ -8,7 +8,7 @@ import sys
 
 
 def body(source, name):
-    found = list(re.finditer(r"(?m)^(?:static )?(?:NTSTATUS|void|LONG|int|BOOLEAN|CONNECTOR_DISABLE_NEXT) " + name +
+    found = list(re.finditer(r"(?m)^(?:static )?(?:NTSTATUS|void|LONG|int|BOOLEAN|CONNECTOR_DISABLE_NEXT|BC250_CONNECTOR_SNAPSHOT\*) " + name +
                              r"\([^;]*?\)\s*\{", source))
     if len(found) != 1:
         raise SystemExit(f"Expected one definition of {name}, found {len(found)}")
@@ -56,7 +56,9 @@ def main():
         decision = decision.replace(needle, needle + "\n    if (Status != STATUS_DEVICE_BUSY) return CONNECTOR_DISABLE_STOPPED;")
     actual = "\n\n".join([bound[0], kinds[0]] + [body(connector, name) for name in ("ReadAtomic",)] + [decision] +
                          [body(connector, name) for name in
-                          ("ConnectorDiscoveryRetryable", "Indicate", "ConnectorDpc", "ConnectorReplug")])
+                          ("ConnectorGenerationCurrent", "DiscoveryCurrent", "ConnectorInterrupt",
+                           "ConnectorSnapshotAcquire", "ConnectorSnapshotRelease", "Publish",
+                           "ConnectorDiscoveryRetryable", "Indicate", "ConnectorDpc", "ConnectorReplug")])
     actual += "\n\n" + body(display, "ConnectorReplugEscape")
     template = (here / "connector_replug_test.c").read_text(encoding="utf-8")
     if template.count("/* ACTUAL_SOURCE */") != 1:

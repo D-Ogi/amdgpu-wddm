@@ -46,7 +46,17 @@ typedef union {
 #pragma warning(pop)
 typedef char REPLUG_SIZE_CHECK[(sizeof(BC250_ESCAPE_CONNECTOR_REPLUG_DATA)==64 && sizeof(BC250_ESCAPE)==64)?1:-1];
 typedef struct {
+    ULONG Generation;
+    volatile LONG References;
+    unsigned Edid;
+} BC250_CONNECTOR_SNAPSHOT;
+typedef struct { unsigned Events; int Sense, Rx; } TEST_HPD;
+typedef struct {
     int Lock, Idle;
+    TEST_HPD Hpd;
+    volatile LONG Refusals, Interrupts, RxInterrupts, Restoring, Publications, Stale;
+    ULONG OperationGeneration;
+    BC250_CONNECTOR_SNAPSHOT* Snapshot;
     volatile LONG Running, Enabled, Generation, Pending, RxPending, HdrMetaPending, VrrStatePending, Suspended;
     LONG Queued;
     void* WorkItem;
@@ -56,6 +66,7 @@ typedef struct {
 typedef struct {
     BC250_CONNECTOR Connector;
     BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     BOOLEAN FullWddm;
     ULONG DisplayStart;
     /* The dispatcher fixture includes this helper fixture and uses these fields. */
@@ -106,8 +117,18 @@ static BOOLEAN CallerIsAdmin(void) { return Admin; }
 static BOOLEAN LabDiagnosticsAllowed(void) { ++LabChecks;return LabEnabled; }
 static void LabEscapeAdmitted(int family,const char* marker)
 { CHECK(family==LabEscapeConnectorReplug && !strcmp(marker,"lab:connector-replug"));++Markers; }
-static BOOLEAN ConnectorGenerationCurrent(BC250_DEVICE* d,ULONG gen)
-{ return (ULONG)d->Connector.Generation==gen; }
+static LONG InterlockedDecrement(volatile LONG* p) { return --*p; }
+#define CONNECTOR_TAG 1u
+static void ExFreePoolWithTag(BC250_CONNECTOR_SNAPSHOT* s,unsigned tag)
+{ CHECK(s->References==0 && tag==CONNECTOR_TAG && !DeviceSeen->Connector.Lock); }
+static int Bc250HpdInterrupt(TEST_HPD* h,int* sense,int* rx)
+{ *sense=h->Sense;*rx=h->Rx;return 1; }
+static BOOLEAN HoldDpc(void* context)
+{
+    CHECK(context==DeviceSeen && !DeviceSeen->Connector.Lock);
+    ++Queues;
+    return FALSE; /* DPC already queued. Do not start a worker here. */
+}
 static NTSTATUS MockIndicateChildStatus(void* h,DXGK_CHILD_STATUS* child)
 { CHECK(h==DeviceSeen && child->Type==StatusConnection && child->ChildUid==BC250_CHILD_UID);
   ++ChildStatusCalls; LastChildConnected=child->HotPlug.Connected; return STATUS_SUCCESS; }
@@ -127,6 +148,7 @@ static void Reset(BC250_DEVICE* d,BC250_ESCAPE_CONNECTOR_REPLUG_DATA* p)
 {
     memset(d,0,sizeof(*d));memset(p,0,sizeof(*p));
     d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+    d->DcnCaps=&Bc250DcnCaps201;
     d->FullWddm=TRUE;d->Connector.Running=d->Connector.Enabled=1;
     d->Connector.Generation=19;d->Connector.WorkItem=d;d->Connector.Idle=1;
     d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbQueueDpc=Queue;d->Dxgk.DxgkCbIndicateChildStatus=MockIndicateChildStatus;
@@ -143,6 +165,61 @@ static void Refused(BC250_DEVICE* d,BC250_ESCAPE_CONNECTOR_REPLUG_DATA* p,ULONG 
     CHECK((NTSTATUS)p->NtStatus==want && p->Status!=BC250_ESCAPE_STATUS_DONE);
     CHECK(!Queues && !WorkQueues && !Markers && d->Connector.Generation==19 && !d->Connector.Pending);
     CHECK(!p->Generation && !p->DpcQueued);
+}
+/* Discovery waits for AUX with the operation mutex held. Deliver events before
+ * the DPC can run. Both displays use the same child UID and differ in EDID. */
+static void DelayedDiscovery(void)
+{
+    unsigned model,mode;
+    for(model=0;model<2;++model)for(mode=0;mode<4;++mode) {
+        BC250_DEVICE d;
+        BC250_ESCAPE_CONNECTOR_REPLUG_DATA p;
+        BC250_CONNECTOR* c=&d.Connector;
+        BC250_CONNECTOR_SNAPSHOT first={19,1,1},late={19,1,1},next={21,1,2};
+        BC250_CONNECTOR_SNAPSHOT *held,*read;
+        const int edge=(mode&1u)!=0,rx=(mode&2u)!=0;
+        Reset(&d,&p);ModelLatch=(BOOLEAN)model;
+        d.Dxgk.DxgkCbQueueDpc=HoldDpc;
+        c->OperationGeneration=first.Generation;
+        CHECK(Publish(&d,&first) && DiscoveryCurrent(&d));
+        held=ConnectorSnapshotAcquire(&d);
+        CHECK(held==&first && first.References==2);
+        if(edge || rx) {
+            c->Hpd.Events=edge?1u:0u;c->Hpd.Sense=!edge;c->Hpd.Rx=rx;
+            CHECK(ConnectorInterrupt(&d));
+            CHECK(c->Generation==(edge?20:19) && c->Pending==edge && c->RxPending==rx);
+            CHECK(DiscoveryCurrent(&d)==!edge);
+        }
+        if(edge) {
+            c->Hpd.Sense=1;c->Hpd.Rx=0;
+            CHECK(ConnectorInterrupt(&d));
+            CHECK(c->Generation==21 && c->Pending && Queues==2 && !WorkQueues);
+            CHECK(!DiscoveryCurrent(&d) && !ConnectorSnapshotAcquire(&d));
+            CHECK(!Publish(&d,&late) && c->Stale==1 && c->Publications==1);
+            CHECK(c->Snapshot==&first && first.References==2);
+            Indicate(&d,TRUE,late.Generation);
+            CHECK(!ChildStatusCalls && !ConnChangeCalls && !ChildEventCalls);
+            ConnectorSnapshotRelease(&late);
+            c->OperationGeneration=next.Generation;
+            CHECK(Publish(&d,&next) && DiscoveryCurrent(&d));
+        } else {
+            CHECK(Publish(&d,&late) && !c->Stale && DiscoveryCurrent(&d));
+        }
+        read=ConnectorSnapshotAcquire(&d);
+        CHECK(read==(edge?&next:&late) && read->Edid==(edge?2u:1u));
+        CHECK(held==&first && held->Edid==1 && held->References==1);
+        Indicate(&d,TRUE,c->OperationGeneration);
+        CHECK(ChildStatusCalls==1u-model && ConnChangeCalls==model && ChildEventCalls==1);
+        CHECK(!model || LastConnTarget==BC250_CHILD_UID);
+        d.DcnCaps=NULL;
+        Indicate(&d,FALSE,c->OperationGeneration);
+        CHECK(ChildStatusCalls==1u-model && ConnChangeCalls==model && ChildEventCalls==1);
+        ConnectorSnapshotRelease(read);
+        ConnectorSnapshotRelease(held);
+        ConnectorSnapshotRelease(c->Snapshot);
+        CHECK(!first.References && !late.References && (!edge || !next.References));
+        CHECK(c->Publications==2 && !c->Lock && !WorkQueues && !Irql);
+    }
 }
 int main(void)
 {
@@ -257,6 +334,7 @@ int main(void)
     /* Stale generation does nothing under either model. */
     Indicate(&d,FALSE,18);
     CHECK(ConnChangeCalls==2 && !ChildStatusCalls);
+    DelayedDiscovery();
     printf("connector replug: %u checks, %u failures\n",Checks,Failures);
     return Failures ? 1 : 0;
 }

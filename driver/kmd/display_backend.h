@@ -52,7 +52,7 @@ static inline int Bc250DisplayBackendHasDisplay(BC250_DISPLAY_BACKEND Backend)
            Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4;
 }
 
-/* StartDevice only. Keep the hardware inventory separate from the
+/* Keep the hardware inventory separate from the
  * admitted Windows topology. An inherited panel has no DCN 2.01 row. */
 typedef struct BC250_DISPLAY_INVENTORY {
     unsigned Pipes, TimingGenerators;
@@ -76,6 +76,21 @@ static inline BC250_DISPLAY_INVENTORY Bc250DisplayStartInventory(
         result.Children = 1u;
     }
     return result;
+}
+
+/* The first Windows route keeps its UID across starts. Zero means no child
+ * in this inventory. Do not mask inputs to the 24 bits of a change record. */
+#define BC250_DISPLAY_FIRST_UID 0x250001ul
+
+static inline unsigned long Bc250DisplayChildUid(BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps)
+{
+    return Bc250DisplayStartInventory(Backend, Caps).Children == 1u ? BC250_DISPLAY_FIRST_UID : 0ul;
+}
+
+static inline int Bc250DisplayHasChild(BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps,
+                                       unsigned long Uid)
+{
+    return Uid != 0 && Uid == Bc250DisplayChildUid(Backend, Caps);
 }
 
 /* Nonzero ONLY for the DCN 2.01 backend. Every DCN 2.01 register/DDI path checks this

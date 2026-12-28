@@ -379,10 +379,11 @@ static void Indicate(BC250_DEVICE* Device, BOOLEAN Connected, ULONG Generation)
 {
     DXGK_CHILD_STATUS child = {0};
     NTSTATUS status;
-    if (!ConnectorGenerationCurrent(Device, Generation)) return;
+    const ULONG uid = Bc250DisplayChildUid(Device->DisplayBackend, Device->DcnCaps);
+    if (!uid || !ConnectorGenerationCurrent(Device, Generation)) return;
     if (ConnectionChangeModelActive(Device)) {
         ULONG tech = Connected ? ConnectorSnapshotLinkType(Device) : (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
-        status = ConnectionChangeReportMonitor(Device, BC250_CHILD_UID, Connected, tech);
+        status = ConnectionChangeReportMonitor(Device, uid, Connected, tech);
         InterlockedIncrement(&Device->Connector.Notifications);
         if (!NT_SUCCESS(status)) InterlockedIncrement(&Device->Connector.NotifyFailures);
         GuardLog("connector: indicate-change generation %lu connected %u tech %lu status %08lX",
@@ -392,7 +393,7 @@ static void Indicate(BC250_DEVICE* Device, BOOLEAN Connected, ULONG Generation)
         return;
     }
     child.Type = StatusConnection;
-    child.ChildUid = BC250_CHILD_UID;
+    child.ChildUid = uid;
     child.HotPlug.Connected = Connected;
     status = Device->Dxgk.DxgkCbIndicateChildStatus(Device->Dxgk.DeviceHandle, &child);
     InterlockedIncrement(&Device->Connector.Notifications);

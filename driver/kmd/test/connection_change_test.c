@@ -84,6 +84,7 @@ typedef struct {
 } BC250_CONNECTION_CHANGE_STATE;
 typedef struct _BC250_DEVICE {
     BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     BC250_CONNECTION_CHANGE_STATE ConnectionChange;
     struct {
         HANDLE DeviceHandle;
@@ -120,6 +121,7 @@ static void test_detect_control_enablehpd(void)
 
     memset(&dev, 0, sizeof(dev));
     dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    dev.DcnCaps = &Bc250DcnCaps201;
     dev.Dxgk.DeviceHandle = &dev;
     dev.Dxgk.DxgkCbIndicateConnectorChange = MockIndicateConnectorChange;
     ConnectionChangeInitialize(&dev);
@@ -172,6 +174,26 @@ static void test_detect_control_enablehpd(void)
           q.ConnectionChange.MonitorConnect.LinkTargetType == TECH_DP_EXTERNAL);
     CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_ALREADY_COMPLETE);
 
+    /* Unknown children must not poll the wire or occupy a queue slot. */
+    {
+        const ULONG bad[] = {0, BC250_CHILD_UID - 1, BC250_CHILD_UID + 1, 0x1000000ul, 0x01250001ul, 0xfffffffful};
+        unsigned i;
+        cc_polls = cc_notifies = 0;
+        ctrl.Type = WDDM_DDCT_POLLONE;
+        for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+            ctrl.TargetId = bad[i];
+            CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_INVALID_PARAMETER);
+            CHECK(ConnectionChangeReportMonitor(&dev, bad[i], TRUE, TECH_HDMI) == STATUS_INVALID_PARAMETER);
+            CHECK(!cc_notifies && !cc_polls && !dev.ConnectionChange.Queue.Count);
+        }
+        dev.DcnCaps = NULL;
+        ctrl.TargetId = BC250_CHILD_UID;
+        CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_NOT_SUPPORTED && !cc_polls);
+        CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_NOT_SUPPORTED);
+        CHECK(ConnectionChangeReportMonitor(&dev, BC250_CHILD_UID, TRUE, TECH_HDMI) == STATUS_INVALID_PARAMETER);
+        CHECK(!cc_notifies && !dev.ConnectionChange.Queue.Count);
+    }
+
     /* An adapter without a display refuses each entry with STATUS_NOT_SUPPORTED, 0 polls and 0 notifies. */
     cc_notifies = 0; cc_polls = 0;
     dev.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
@@ -198,6 +220,7 @@ static void test_detect_control_enablehpd(void)
     ctrl.Type = WDDM_DDCT_POLLALL;
     CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS && cc_polls == 0);
     dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    dev.DcnCaps = &Bc250DcnCaps201;
     CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS && cc_polls == 1);
 }
 

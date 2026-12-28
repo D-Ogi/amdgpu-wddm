@@ -1146,14 +1146,14 @@ NTSTATUS Bc250QueryChildRelations(_In_ const PVOID MiniportDeviceContext,
                                   _In_ ULONG ChildRelationsSize)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
-    ULONG hpd;
-    // dxgkrnl sizes the array for NumberOfChildren + 1; the terminating entry stays zeroed.
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
-        if (ChildRelationsSize < sizeof(DXGK_CHILD_DESCRIPTOR)) return STATUS_BUFFER_TOO_SMALL;
-        RtlZeroMemory(ChildRelations, ChildRelationsSize);
-        return STATUS_SUCCESS;
-    }
-    if (ChildRelationsSize < 2 * sizeof(DXGK_CHILD_DESCRIPTOR)) return STATUS_BUFFER_TOO_SMALL;
+    ULONG hpd, child, required;
+    if (!device || !ChildRelations) return STATUS_INVALID_PARAMETER;
+    child = Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps);
+    // Write only the advertised entries and one zero terminator, even for a reused buffer.
+    required = (child ? 2u : 1u) * (ULONG)sizeof(*ChildRelations);
+    if (ChildRelationsSize < required) return STATUS_BUFFER_TOO_SMALL;
+    RtlZeroMemory(ChildRelations, required);
+    if (!child) return STATUS_SUCCESS;
     ChildRelations[0].ChildDeviceType = TypeVideoOutput;
     // BD-341: the connector owns the answer (ConnectorChildHpd, display_start.h). It is what this start delivers:
     // interrupts only with HPD armed, and a start without a firmware display reports a polled child, never "always
@@ -1172,7 +1172,7 @@ NTSTATUS Bc250QueryChildRelations(_In_ const PVOID MiniportDeviceContext,
     ChildRelations[0].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
     ChildRelations[0].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
     ChildRelations[0].AcpiUid = 0;
-    ChildRelations[0].ChildUid = BC250_CHILD_UID;
+    ChildRelations[0].ChildUid = child;
     if (((BC250_DEVICE*)MiniportDeviceContext)->Modeset.InheritedFixed)
         GuardLog("display: inherited child reported uid %lu hpd %u interface %u",
             ChildRelations[0].ChildUid,(UINT)ChildRelations[0].ChildCapabilities.HpdAwareness,
@@ -1185,6 +1185,7 @@ NTSTATUS Bc250QueryChildRelations(_In_ const PVOID MiniportDeviceContext,
 NTSTATUS Bc250QueryChildStatus(_In_ const PVOID MiniportDeviceContext, _Inout_ PDXGK_CHILD_STATUS ChildStatus,
                                _In_ BOOLEAN NonDestructiveOnly)
 {
+    BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
     UNREFERENCED_PARAMETER(NonDestructiveOnly);
 
     // This buffer belongs to dxgkrnl and is sized for the version this driver declares, WIN8. DXGK_CHILD_STATUS
@@ -1192,9 +1193,9 @@ NTSTATUS Bc250QueryChildStatus(_In_ const PVOID MiniportDeviceContext, _Inout_ P
     // (dispmprt.h:338-343), and this driver's compiled view of the structure is the larger one. So: write only
     // inside the first 12 bytes, which is what the two arms below do, and never zero, copy or assign the whole
     // structure - that would write past the end of what dxgkrnl allocated.
-    if (!Bc250DisplayBackendHasDisplay(((BC250_DEVICE*)MiniportDeviceContext)->DisplayBackend))
+    if (!device || !ChildStatus ||
+        !Bc250DisplayHasChild(device->DisplayBackend, device->DcnCaps, ChildStatus->ChildUid))
         return STATUS_INVALID_PARAMETER;
-    if (ChildStatus->ChildUid != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
     switch (ChildStatus->Type)
     {
     case StatusConnection:
@@ -1315,8 +1316,7 @@ NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_
     // The EDID of the monitor as modeset.c read it over DP AUX at start (EnableDisplayModes 1 or 2), in the pieces
     // dxgkrnl and Monitor.sys ask for; STATUS_MONITOR_NO_DESCRIPTOR without one, as before display modes.
     if (device == NULL || DeviceDescriptor == NULL) return STATUS_INVALID_PARAMETER;
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;
-    if (ChildUid != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayHasChild(device->DisplayBackend, device->DcnCaps, ChildUid)) return STATUS_INVALID_PARAMETER;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsLiveWddm(device) && device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
         UCHAR gopEdid[BC250_EDID_BLOCK];
@@ -1398,8 +1398,7 @@ NTSTATUS Bc250GetChildContainerId(_In_ const PVOID MiniportDeviceContext, _In_ U
                                   _Inout_ PDXGK_CHILD_CONTAINER_ID ContainerId)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
-    if (!device || !Bc250DisplayBackendHasDisplay(device->DisplayBackend) ||
-        ChildUid != BC250_CHILD_UID || ContainerId == NULL)
+    if (!device || !ContainerId || !Bc250DisplayHasChild(device->DisplayBackend, device->DcnCaps, ChildUid))
         return STATUS_INVALID_PARAMETER;
     if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
         DpAudioContainerId(device, ContainerId->EldInfo.PortId,

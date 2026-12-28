@@ -136,7 +136,7 @@ C_ASSERT(FIELD_OFFSET(D3DKMDT_VIDPN_TARGET_MODE, MinimumVSyncFreq) == 68);
 C_ASSERT(FIELD_OFFSET(DXGK_NODEMETADATA, GpuMmuSupported) == 72);
 
 #define BC250_TAG 'dK52'
-#define BC250_CHILD_UID 0x250001        // the one DisplayPort output, as far as this driver is concerned
+#define BC250_CHILD_UID BC250_DISPLAY_FIRST_UID
 #define BC250_MAX_UNCONFIRMED_STARTS 2  // guard.c: refuse to start after this many starts nobody confirmed
 
 // ---- VRAM reservations ---------------------------------------------------------------------------------------
