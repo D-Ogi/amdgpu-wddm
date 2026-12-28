@@ -593,6 +593,13 @@ int main(void)
     Reset();sink.Sink.TargetCount=BC250_EDID_MAX_MODES+1;
     CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls && !vpQueries && generationAsks==1);
 
+    /* With no query callback, the driver cannot read a nonempty VidPN.
+     * Keep the active picture and release the snapshot without a link commit. */
+    Reset();d.Dxgk.DxgkCbQueryVidPnInterface=NULL;d.ModeActive=TRUE;
+    CHECK(connectorEnabled && call.hFunctionalVidPn!=NULL);
+    CHECK(Commit()==STATUS_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+    CHECK(snapshotAcquires==1 && !vpQueries && !vpSourceSets && !vpTargetSets && !audioCalls);
+
     /* A failed read gives its status. The route does no link commit, and it leaves the committed source
      * mode and the mode-active flag. */
     for(k=1;k<=6;k++) {
