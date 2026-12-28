@@ -589,6 +589,10 @@ static int KeGetCurrentIrql(void){return irq;}
 static ULONGLONG KeQueryInterruptTime(void){return 1;}
 /* GuardLog takes a spin lock: never inside L, never above DISPATCH_LEVEL. Its arguments are not evaluated here. */
 static void TestLog(void){CHECK(!in_lock && irq<=DISPATCH_LEVEL);++logs;}
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+static BOOLEAN composeWindows;
+static BOOLEAN GuardLabComposeWindows(void) { return composeWindows; }
+#endif
 #define GuardLog(...) TestLog()
 static ULONG programmed_pitch;
 static ULONG programmed_vtotal_min,programmed_vtotal_max;   /* the frame length that the last written flip carried */
@@ -2944,6 +2948,11 @@ static void Mpo3Checks(void)
     /* A client's scan-out buffer of the mode's size is the independent flip's request. */
     p.hAllocation=&game;
     CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&c)==STATUS_SUCCESS && c.Supported);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    composeWindows=TRUE;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&c)==STATUS_SUCCESS && !c.Supported);
+    composeWindows=FALSE;
+#endif
     /* The operator's scan-out switch off: refused by the scan-out rule. */
     w.ScanoutAdmitGate=FALSE;
     CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&c)==STATUS_SUCCESS && !c.Supported);
@@ -3030,6 +3039,11 @@ static void MpoCaps(void)
     memset(&p,0,sizeof(p));
     logged=logs;
     /* One plane (the primary), RGB only, no scaling, and no capability bit the check does not admit. */
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    composeWindows=TRUE;
+    CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_NOT_SUPPORTED);
+    composeWindows=FALSE;
+#endif
     CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&c)==STATUS_SUCCESS);
     CHECK(c.MaxPlanes==1 && c.MaxRGBPlanes==1 && c.MaxYUVPlanes==0 && c.OverlayCaps.Value==0);
     CHECK(c.MaxStretchFactor==1.0f && c.MaxShrinkFactor==1.0f);
@@ -3555,6 +3569,25 @@ static void ScaledPlaneStart(void)
     unsigned i, j;
     for(j=0;j<sizeof(levels)/sizeof(levels[0]);j++) {
         const ULONG lvl=levels[j].Level, want=levels[j].Expected;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        {
+            const unsigned flags[]={0x42u,0x6bu,0x42u,0x6bu};
+            unsigned n;
+            composeWindows=TRUE;
+            for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
+                CHECK(!WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl));
+                CHECK(!WddmScaledPlaneStart(raw[i],TRUE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_WITNESS,lvl));
+            }
+            CHECK(!WddmScaledPlaneStart(0,FALSE,TRUE,TRUE,BC250_DCN_SCALED_PLANE0_PROVEN,lvl));
+            for(n=0;n<sizeof(flags)/sizeof(flags[0]);n++) {
+                CHECK(bc250_scanout_window_flags(flags[n],0,0)==flags[n]);
+                CHECK(bc250_scanout_window_flags(flags[n],1,0)==0xc2u);
+                CHECK(bc250_scanout_window_flags(flags[n],1,1)==0x42u);
+            }
+            CHECK(bc250_scanout_window_flags(0x3bu,1,0)==0x02u);
+            composeWindows=FALSE;
+        }
+#endif
         CHECK(WddmScaledPlaneReleaseDefault(lvl)==want);
         for(i=0;i<sizeof(raw)/sizeof(raw[0]);i++) {
             /* No handshake, MPO-inert desktop route, or IP state NONE: always 0 (even when LabScaledPlane is set). */

@@ -647,6 +647,9 @@ static ULONG WddmScaledPlaneReleaseDefault(ULONG Level)
 static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, BOOLEAN DesktopMpoAdmitted,
                                   ULONG IpState, ULONG Level)
 {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (GuardLabComposeWindows()) return 0;
+#endif
     if (!Handshake || !DesktopMpoAdmitted) return 0;
     if (IpState == BC250_DCN_SCALED_PLANE0_PROVEN) {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -6959,6 +6962,9 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
                 scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
             if (WddmDesktopOnGpu(device))
                 scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+            scanout.flags = bc250_scanout_window_flags(scanout.flags, GuardLabComposeWindows(), wddm->ScaledPlane);
+#endif
             scanout.post_width = (unsigned int)DisplaySourceWidth(device);
             scanout.post_height = (unsigned int)DisplaySourceHeight(device);
             RtlCopyMemory(trailer+BC250_SCANOUT_CAPS_OFFSET,
@@ -14421,6 +14427,9 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
     wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (GuardLabComposeWindows()) return STATUS_NOT_SUPPORTED;
+#endif
     // One display source owns the overlay pipeline (docs/design/mpo.md, The hardware). Any other source is a
     // request this adapter cannot answer, and the set-address flip of the same family refuses it the same way.
     if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
@@ -14710,6 +14719,9 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
     wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_SUCCESS;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (GuardLabComposeWindows()) return STATUS_SUCCESS;
+#endif
     RtlZeroMemory(&candidate, sizeof(candidate));
     RtlZeroMemory(&plane, sizeof(plane));
     // The log budget first, so that the lines of one call carry one number.

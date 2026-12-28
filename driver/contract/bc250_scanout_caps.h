@@ -83,6 +83,20 @@
 // fail-safe stand-down on older kernel drivers where the bit is 0.
 #define BC250_SCANOUT_CAPS_DESKTOP_GPU 0x40u
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+/* A fixed client policy for this driver load. Keep the desktop primary, its
+ * mode and plane formats. This bit alone does not identify a compatible reader. */
+#define BC250_SCANOUT_CAPS_COMPOSE_WINDOWS 0x80u
+static __inline unsigned int bc250_scanout_window_flags(unsigned int flags, int compose, unsigned int scaled)
+{
+    if (!compose) return flags;
+    flags &= ~(BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_DISPLAYABLE |
+               BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_MPO_PLANE1 | BC250_SCANOUT_CAPS_COMPOSE_WINDOWS);
+    if (!scaled && (flags & BC250_SCANOUT_CAPS_DESKTOP_GPU)) flags |= BC250_SCANOUT_CAPS_COMPOSE_WINDOWS;
+    return flags;
+}
+#endif
+
 // The plane limits that the user-mode multiplane-overlay caps report and that the shells apply to a scan-out
 // primary smaller than the source mode. They are the kernel driver's stage limits (driver/kmd/dcn_plane.h):
 // the DCN 2.0.1 plane cap of 16 times up (Linux dcn201_resource.c plane_cap max_upscale_factor 16000), 4 times

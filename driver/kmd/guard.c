@@ -812,6 +812,23 @@ void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject)
              g_LabCpuVisibleOnDemand ? "on" : "off (create-time cpu view)");
 }
 
+// Apply to all devices for the lifetime of the loaded driver. Only DWORD 1 opts in.
+static BOOLEAN g_LabComposeWindows;
+
+void GuardLabReadComposeWindows(_In_ PDRIVER_OBJECT DriverObject)
+{
+    ULONG value = 0;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabComposeWindows", &value);
+
+    g_LabComposeWindows = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
+    if (g_LabComposeWindows) GuardLog("lab: compose client windows for this driver load");
+}
+
+BOOLEAN GuardLabComposeWindows(void)
+{
+    return g_LabComposeWindows;
+}
+
 // Read once at DriverEntry. Only DWORD 1 enables the shared placement trial.
 static BOOLEAN g_LabSharedV1Local;
 
