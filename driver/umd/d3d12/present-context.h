@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <d3d12umddi.h>
 #include "ddi-trace.h"
+#include "srw-lock.h"
 #include "present-copy-sync.h"
 #include <cstdint>
 
@@ -364,14 +365,7 @@ public:
     }
 
 private:
-    class Lock final {
-        SRWLOCK& lock_;
-    public:
-        explicit Lock(SRWLOCK& lock) noexcept : lock_(lock) { AcquireSRWLockExclusive(&lock_); }
-        ~Lock() { ReleaseSRWLockExclusive(&lock_); }
-        Lock(const Lock&) = delete;
-        Lock& operator=(const Lock&) = delete;
-    };
+    using Lock = SrwExclusive;
     // What a CPU wait outside the lock needs.
     struct Waited {
         HANDLE device;

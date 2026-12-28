@@ -10720,6 +10720,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/d3d12/srw-lock.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/d3d12/stdio-log-test.cpp": {
    "state": "tracked",
    "class": "ours",

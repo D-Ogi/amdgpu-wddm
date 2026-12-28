@@ -3,8 +3,10 @@
 #include "queue-engine.h"
 #include "present-copy-sync.h"
 #include "queue-request.h"
+#include "srw-lock.h"
 #include <d3dkmthk.h>
 #include <limits>
+#include <memory>
 #include <new>
 
 namespace native12 {
@@ -29,6 +31,25 @@ struct QueueEngineOwner {
     QueueEngineOwner(D3D12DDI_HRTCOMMANDQUEUE q,
         const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062& cb) : context(q, cb), runtime(q) {}
 };
+// The registry (shared) and the state of one queue for one scope, in the universal order above. A cookie is looked up
+// under the registry's lock; queue() is null when the cookie names no queue.
+class QueueEngineRegistry::Held final {
+    SrwShared registry_;
+    QueueEngineOwner* const q_;
+
+public:
+    Held(QueueEngineRegistry& registry, QueueEngineOwner* known) noexcept : registry_(registry.lock_), q_(known) {
+        AcquireSRWLockExclusive(&q_->state_lock);
+    }
+    Held(QueueEngineRegistry& registry, void* cookie, UINT64 serial) noexcept :
+        registry_(registry.lock_), q_(registry.find(cookie, serial)) {
+        if (q_) AcquireSRWLockExclusive(&q_->state_lock);
+    }
+    ~Held() { if (q_) ReleaseSRWLockExclusive(&q_->state_lock); }
+    Held(const Held&) = delete;
+    Held& operator=(const Held&) = delete;
+    QueueEngineOwner* queue() const noexcept { return q_; }
+};
 QueueEngineOps QueueEngineOps::native() noexcept {
     QueueEngineOps ops{engine_ddi::create_engine_queue, engine_ddi::execute_command_lists};
     ops.update_tiles = engine_ddi::update_tile_mappings; ops.copy_tiles = engine_ddi::copy_tile_mappings;
@@ -46,30 +67,28 @@ QueueEngineOwner* QueueEngineRegistry::find(void* cookie, UINT64 serial) noexcep
     return nullptr;
 }
 void QueueEngineRegistry::erase(QueueEngineOwner* q) noexcept {
-    AcquireSRWLockExclusive(&lock_);
-    auto link = &head_;
-    while (*link && *link != q) link = &(*link)->next;
-    if (*link) *link = q->next;
-    ReleaseSRWLockExclusive(&lock_);
+    {
+        SrwExclusive registry(lock_);
+        auto link = &head_;
+        while (*link && *link != q) link = &(*link)->next;
+        if (*link) *link = q->next;
+    }
     delete q;
 }
 void QueueEngineRegistry::retire_detached(QueueEngineOwner* q) noexcept {
     q->context.invalidate_runtime();
-    AcquireSRWLockShared(&lock_);
-    AcquireSRWLockExclusive(&q->state_lock);
+    Held held(*this, q);
     q->state = QueueEngineState::Retired;
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
 }
 HRESULT QueueEngineRegistry::release_context(QueueEngineOwner* q) noexcept {
     // Engine destruction may report a timeout through ShellHooks. In that case
     // its return alone is not retirement proof: retain the runtime context.
-    AcquireSRWLockShared(&lock_);
-    AcquireSRWLockExclusive(&q->state_lock);
-    q->state = QueueEngineState::Retired;
-    const bool pinned = q->pins != 0;
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
+    bool pinned;
+    {
+        Held held(*this, q);
+        q->state = QueueEngineState::Retired;
+        pinned = q->pins != 0;
+    }
     const HRESULT engine_health = ops_.check_health(ops_.health_cookie);
     if (engine_health != S_OK) device_.remove();
     HRESULT hr = pinned ? E_PENDING :
@@ -83,11 +102,10 @@ HRESULT QueueEngineRegistry::release_context(QueueEngineOwner* q) noexcept {
     return hr;
 }
 void QueueEngineRegistry::teardown_failed_create(QueueEngineOwner* q, bool remove_on_close_failure) noexcept {
-    AcquireSRWLockShared(&lock_);
-    AcquireSRWLockExclusive(&q->state_lock);
-    q->state = QueueEngineState::Destroying;
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
+    {
+        Held held(*this, q);
+        q->state = QueueEngineState::Destroying;
+    }
     const HRESULT close_hr = ops_.close(&q->engine);
     if (close_hr == S_OK && !q->engine) {
         release_context(q);
@@ -106,17 +124,19 @@ HRESULT QueueEngineRegistry::create(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& a
     ContextRequest request;
     HRESULT hr = request.prepare(args);
     if (hr != S_OK) return hr;
-    auto q = new(std::nothrow) QueueEngineOwner(runtime, device_.callbacks);
-    if (!q) return E_OUTOFMEMORY;
-    AcquireSRWLockExclusive(&lock_);
-    if (serial_ == std::numeric_limits<UINT64>::max()) {
-        ReleaseSRWLockExclusive(&lock_); delete q; return E_OUTOFMEMORY;
+    std::unique_ptr<QueueEngineOwner> created(new(std::nothrow) QueueEngineOwner(runtime, device_.callbacks));
+    if (!created) return E_OUTOFMEMORY;
+    created->desc = args; created->opened_at_bind = ContextRequest::opened_at_bind(args);
+    (void)created->request.prepare(args);   // the same arguments that request.prepare admitted
+    created->operation_thread = GetCurrentThreadId();
+    QueueEngineOwner* q;
+    {
+        SrwExclusive registry(lock_);
+        if (serial_ == std::numeric_limits<UINT64>::max()) return E_OUTOFMEMORY;
+        q = created.release();
+        q->serial = ++serial_;
+        q->next = head_; head_ = q;
     }
-    q->desc = args; q->opened_at_bind = ContextRequest::opened_at_bind(args);
-    (void)q->request.prepare(args);   // the same arguments that request.prepare admitted
-    q->serial = ++serial_; q->operation_thread = GetCurrentThreadId();
-    q->next = head_; head_ = q;
-    ReleaseSRWLockExclusive(&lock_);
     // A DIRECT queue runs on GFX, node 0, and opens its context now. A COMPUTE or COPY queue opens its
     // context at the engine's bind of its VkQueue below, on the node of the family the engine took for it.
     if (!q->opened_at_bind) {
@@ -125,11 +145,8 @@ HRESULT QueueEngineRegistry::create(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& a
             if (q->context.handle()) release_context(q); else erase(q);
             return FAILED(hr) ? hr : E_UNEXPECTED;
         }
-        AcquireSRWLockShared(&lock_);
-        AcquireSRWLockExclusive(&q->state_lock);
+        Held held(*this, q);
         q->binding_context = q->context.handle();
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
     }
     BC250_VKD3D_COMMAND_QUEUE_DESC desc{};
     desc.Size = sizeof(desc);
@@ -164,30 +181,20 @@ HRESULT QueueEngineRegistry::create(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& a
         teardown_failed_create(q, false);
         return D3DDDIERR_DEVICEREMOVED;
     }
-    AcquireSRWLockShared(&lock_);
-    AcquireSRWLockExclusive(&q->state_lock);
+    Held held(*this, q);
     q->state = QueueEngineState::Live; q->operation_thread = 0;
     slot = {q, q->serial, &device_};
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
     return S_OK;
 }
 HRESULT QueueEngineRegistry::admit(const QueueEngineSlot& slot, QueueEngineOwner*& queue) noexcept {
     queue = nullptr;
     if (slot.owner != &device_ || !slot.cookie || !slot.serial) return E_INVALIDARG;
     if (device_.lost.load()) return D3DDDIERR_DEVICEREMOVED;
-    AcquireSRWLockShared(&lock_);
-    auto q = find(slot.cookie, slot.serial);
-    if (!q) { ReleaseSRWLockShared(&lock_); return E_INVALIDARG; }
-    AcquireSRWLockExclusive(&q->state_lock);
-    if (q->state != QueueEngineState::Live || q->pins) {
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        return E_PENDING;
-    }
+    Held held(*this, slot.cookie, slot.serial);
+    const auto q = held.queue();
+    if (!q) return E_INVALIDARG;
+    if (q->state != QueueEngineState::Live || q->pins) return E_PENDING;
     q->state = QueueEngineState::Executing; q->operation_thread = GetCurrentThreadId();
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
     queue = q; return S_OK;
 }
 HRESULT QueueEngineRegistry::leave(QueueEngineOwner* q, HRESULT hr) noexcept {
@@ -197,9 +204,10 @@ HRESULT QueueEngineRegistry::leave(QueueEngineOwner* q, HRESULT hr) noexcept {
     } else ddi_chain_failure("queue-operation",hr);
     // q->state == Executing already pins q against destroy()/erase(), so q->state_lock alone suffices here
     // without reversing lock_ -> q->state_lock.
-    AcquireSRWLockExclusive(&q->state_lock);
-    q->state = QueueEngineState::Live; q->operation_thread = 0;
-    ReleaseSRWLockExclusive(&q->state_lock);
+    {
+        SrwExclusive state(q->state_lock);
+        q->state = QueueEngineState::Live; q->operation_thread = 0;
+    }
     if (hr != S_OK) { device_.remove(); if (SUCCEEDED(hr)) hr = E_UNEXPECTED; }
     return hr == S_OK && device_.lost.load() ? D3DDDIERR_DEVICEREMOVED : hr;
 }
@@ -237,10 +245,11 @@ HRESULT QueueEngineRegistry::execute_concurrent(const QueueEngineSlot& slot, UIN
     HRESULT hr = E_PENDING;
     if (!defer) hr = ops_.execute_mode(q->engine, count, lists, false, &defer);
     if (defer) {
-        AcquireSRWLockExclusive(&q->state_lock);
-        q->state = QueueEngineState::Live;
-        q->operation_thread = 0;
-        ReleaseSRWLockExclusive(&q->state_lock);
+        {
+            SrwExclusive state(q->state_lock);
+            q->state = QueueEngineState::Live;
+            q->operation_thread = 0;
+        }
         if (needs_exclusive) *needs_exclusive = true;
         return E_PENDING;
     }
@@ -316,30 +325,27 @@ HRESULT QueueEngineRegistry::copy_tiles(const QueueEngineSlot& slot, D3D12DDI_HR
 }
 HRESULT QueueEngineRegistry::destroy(QueueEngineSlot& slot) noexcept {
     if (!slot.cookie && !slot.serial && !slot.owner) return S_OK;
-    if (slot.owner != &device_) return E_INVALIDARG;
-    AcquireSRWLockShared(&lock_);
-    auto q = slot.serial ? find(slot.cookie, slot.serial) : nullptr;
-    if (!q) { ReleaseSRWLockShared(&lock_); return E_INVALIDARG; }
-    AcquireSRWLockExclusive(&q->state_lock);
-    if (q->state != QueueEngineState::Live || q->pins) {
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        return E_PENDING;
+    // A serial of 0 names any queue in find(), and a slot without one was never filled.
+    if (slot.owner != &device_ || !slot.serial) return E_INVALIDARG;
+    QueueEngineOwner* q;
+    {
+        Held held(*this, slot.cookie, slot.serial);
+        q = held.queue();
+        if (!q) return E_INVALIDARG;
+        if (q->state != QueueEngineState::Live || q->pins) return E_PENDING;
+        q->state = QueueEngineState::Destroying; q->operation_thread = GetCurrentThreadId();
     }
-    q->state = QueueEngineState::Destroying; q->operation_thread = GetCurrentThreadId();
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
     HRESULT close_hr = ops_.close(&q->engine);
     if (close_hr == S_OK && q->engine) close_hr = E_UNEXPECTED;
     // All engine callbacks have finished. Prevent a new binding pin between
     // this check and context release; existing pins require retaining ownership.
-    AcquireSRWLockShared(&lock_);
-    AcquireSRWLockExclusive(&q->state_lock);
-    const bool pinned = q->pins != 0;
-    q->state = QueueEngineState::Retired;
-    slot = {};
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
+    bool pinned;
+    {
+        Held held(*this, q);
+        pinned = q->pins != 0;
+        q->state = QueueEngineState::Retired;
+        slot = {};
+    }
     if (pinned || close_hr != S_OK) {
         q->context.invalidate_runtime(); device_.remove();
         return pinned ? E_PENDING : FAILED(close_hr) ? close_hr : E_UNEXPECTED;
@@ -351,89 +357,51 @@ HRESULT QueueEngineRegistry::present_context(const QueueEngineSlot& slot, HANDLE
     *context = nullptr;
     if (slot.owner != &device_ || !slot.cookie || !slot.serial) return E_INVALIDARG;
     if (device_.lost.load()) return D3DDDIERR_DEVICEREMOVED;
-    AcquireSRWLockShared(&lock_);
-    auto q = find(slot.cookie, slot.serial);
-    if (!q) { ReleaseSRWLockShared(&lock_); return E_INVALIDARG; }
-    AcquireSRWLockExclusive(&q->state_lock);
-    HRESULT hr = (q->state != QueueEngineState::Live || q->pins) ? E_PENDING : S_OK;
-    if (hr == S_OK) {
-        *context = q->context.handle();
-        if (!*context) hr = E_UNEXPECTED;
-    }
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
-    return hr;
+    Held held(*this, slot.cookie, slot.serial);
+    const auto q = held.queue();
+    if (!q) return E_INVALIDARG;
+    if (q->state != QueueEngineState::Live || q->pins) return E_PENDING;
+    *context = q->context.handle();
+    return *context ? S_OK : E_UNEXPECTED;
 }
 bool QueueEngineRegistry::owns(const QueueEngineSlot& slot) noexcept {
     if (slot.owner != &device_ || !slot.cookie || !slot.serial) return false;
-    AcquireSRWLockShared(&lock_);
-    auto q = find(slot.cookie, slot.serial);
-    if (!q) { ReleaseSRWLockShared(&lock_); return false; }
-    AcquireSRWLockExclusive(&q->state_lock);
-    const bool owned = q->state != QueueEngineState::Retired;
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
-    return owned;
+    Held held(*this, slot.cookie, slot.serial);
+    const auto q = held.queue();
+    return q && q->state != QueueEngineState::Retired;
 }
 HRESULT QueueEngineRegistry::with_binding(void* cookie, Device& expected_device,
     QueueBindingCallback callback, void* user) noexcept {
     if (!cookie || &expected_device != &device_ || !callback) return E_INVALIDARG;
-    AcquireSRWLockShared(&lock_);
-    auto q = find(cookie, 0);
-    if (!q) { ReleaseSRWLockShared(&lock_); return E_INVALIDARG; }
-    AcquireSRWLockExclusive(&q->state_lock);
-    if (q->state == QueueEngineState::Retired || !q->binding_context) {
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        return E_INVALIDARG;
+    QueueEngineOwner* q;
+    QueueBindingView view{};
+    {
+        Held held(*this, cookie, 0);
+        q = held.queue();
+        if (!q || q->state == QueueEngineState::Retired || !q->binding_context) return E_INVALIDARG;
+        if (q->state != QueueEngineState::Live && q->operation_thread != GetCurrentThreadId()) return E_PENDING;
+        if (q->pins == std::numeric_limits<unsigned>::max()) return E_OUTOFMEMORY;
+        ++q->pins;
+        view = {q->runtime, q->binding_context, q->state};
     }
-    if (q->state != QueueEngineState::Live && q->operation_thread != GetCurrentThreadId()) {
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        return E_PENDING;
-    }
-    if (q->pins == std::numeric_limits<unsigned>::max()) {
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        return E_OUTOFMEMORY;
-    }
-    ++q->pins;
-    const QueueBindingView view{q->runtime, q->binding_context, q->state};
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
-    HRESULT hr = callback(user, &view);
-    AcquireSRWLockShared(&lock_);
-    AcquireSRWLockExclusive(&q->state_lock);
+    const HRESULT hr = callback(user, &view);
+    Held held(*this, q);
     --q->pins;
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
     return hr;
 }
 HRESULT QueueEngineRegistry::bind_context(void* cookie, Device& expected_device,
     const ::_D3DKMT_CREATECONTEXTVIRTUAL& request) noexcept {
     if (!cookie || &expected_device != &device_) return E_INVALIDARG;
-    AcquireSRWLockShared(&lock_);
-    auto q = find(cookie, 0);
-    if (!q) { ReleaseSRWLockShared(&lock_); return E_INVALIDARG; }
-    AcquireSRWLockExclusive(&q->state_lock);
-    if (q->state == QueueEngineState::Retired) {
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        return E_INVALIDARG;
+    QueueEngineOwner* q;
+    {
+        Held held(*this, cookie, 0);
+        q = held.queue();
+        if (!q || q->state == QueueEngineState::Retired) return E_INVALIDARG;
+        if (q->binding_context) return q->request.matches(request) ? S_OK : E_NOTIMPL;
+        if (!q->opened_at_bind || q->state != QueueEngineState::Creating ||
+            q->operation_thread != GetCurrentThreadId())
+            return E_INVALIDARG;
     }
-    if (q->binding_context) {
-        const bool same = q->request.matches(request);
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        return same ? S_OK : E_NOTIMPL;
-    }
-    if (!q->opened_at_bind || q->state != QueueEngineState::Creating || q->operation_thread != GetCurrentThreadId()) {
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        return E_INVALIDARG;
-    }
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
     // Only this thread runs the queue's create (state Creating), so the request and the context change
     // here alone, and the owner stays: create alone erases it, after this bind has returned.
     ContextRequest& own = q->request;
@@ -446,26 +414,21 @@ HRESULT QueueEngineRegistry::bind_context(void* cookie, Device& expected_device,
     if (ddi_trace_enabled())
         amdgpu_wddm_log::print("d3d12-ddi queue context at bind: node %u ip %u\n", own.args.NodeOrdinal,
             own.blob.ip_type);
-    AcquireSRWLockShared(&lock_);
-    AcquireSRWLockExclusive(&q->state_lock);
+    Held held(*this, q);
     q->binding_context = q->context.handle();
-    ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
     return S_OK;
 }
 HRESULT QueueEngineRegistry::discard_retired_metadata(unsigned& unresolved_contexts) noexcept {
     unresolved_contexts = 0;
-    AcquireSRWLockExclusive(&lock_);
-    for (auto q = head_; q; q = q->next) {
-        AcquireSRWLockExclusive(&q->state_lock);
-        const bool busy = (q->state != QueueEngineState::Retired || q->pins || q->engine);
-        ReleaseSRWLockExclusive(&q->state_lock);
-        if (busy) {
-            ReleaseSRWLockExclusive(&lock_); return E_PENDING;
+    QueueEngineOwner* list;
+    {
+        SrwExclusive registry(lock_);
+        for (auto q = head_; q; q = q->next) {
+            SrwExclusive state(q->state_lock);
+            if (q->state != QueueEngineState::Retired || q->pins || q->engine) return E_PENDING;
         }
+        list = head_; head_ = nullptr;
     }
-    auto list = head_; head_ = nullptr;
-    ReleaseSRWLockExclusive(&lock_);
     while (list) {
         auto q = list; list = q->next;
         if (q->context.handle()) ++unresolved_contexts;

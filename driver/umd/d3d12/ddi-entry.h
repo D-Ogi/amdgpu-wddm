@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 #include "ddi-ladder.h"
+#include "srw-lock.h"
 #include <windows.h>
 #include <d3d12umddi.h>
 #include <atomic>
@@ -283,13 +284,6 @@ template<class Policy> class DdiEntryTables final {
         inline static std::atomic<bool> ready[2]{};
     };
     inline static SRWLOCK lock_=SRWLOCK_INIT;
-    class Lock final {
-    public:
-        Lock() noexcept {AcquireSRWLockExclusive(&lock_);}
-        ~Lock(){ReleaseSRWLockExclusive(&lock_);}
-        Lock(const Lock&)=delete;
-        Lock& operator=(const Lock&)=delete;
-    };
     template<class C,auto Member,class Name> struct CoreBinding:Name {
         // The descriptor slots may take the policy's fast path (EntryThunk) as the recording slots do: a game fills
         // its tables between draws, thousands of calls a frame (Witcher 3, lab session 291: CopyDescriptors alone
@@ -348,7 +342,7 @@ template<class Policy> class DdiEntryTables final {
             if(!(source.*m) || source.*m==wrapped.*m)valid=false;
         });
         if(!valid)return E_INVALIDARG;
-        Lock guard;
+        SrwExclusive guard(lock_);
         if(ListStore<L>::ready[Index].load(std::memory_order_acquire)) {
             DdiMembers<L>::each([&](auto member,auto) {
                 constexpr auto m=decltype(member)::value;
@@ -382,7 +376,7 @@ public:
             if(!(source.*m) || source.*m==wrapped.*m)valid=false;
         });
         if(!valid)return E_INVALIDARG;
-        Lock guard;
+        SrwExclusive guard(lock_);
         if(CoreStore<C>::ready.load(std::memory_order_acquire)) {
             DdiMembers<C>::each([&](auto member,auto) {
                 constexpr auto m=decltype(member)::value;
