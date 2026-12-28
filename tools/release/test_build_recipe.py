@@ -287,6 +287,16 @@ class ComposeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "'dxvk' is written twice"):
                 release_recipe.load_strict(path)
 
+    def test_a_number_without_an_end(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("BC250_TEST_TMP")) as tmp:
+            path = Path(tmp) / "recipe.json"
+            for text in ("NaN", "Infinity", "-Infinity", "1e999", "-1e999"):
+                path.write_text(f'{{"disk_peak_gb": {text}}}', encoding="utf-8")
+                with self.subTest(text), self.assertRaisesRegex(ValueError, f"{text} is not a finite number"):
+                    release_recipe.load_strict(path)
+            path.write_text('{"disk_peak_gb": 1.5, "rows": 2}', encoding="utf-8")
+            self.assertEqual(release_recipe.load_strict(path), {"disk_peak_gb": 1.5, "rows": 2})
+
     def test_the_program(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("BC250_TEST_TMP")) as tmp:
             pins, out, receipt = (Path(tmp) / n for n in ("pins.json", "manifest.json", "receipt.json"))
@@ -315,6 +325,14 @@ class ComposeTest(unittest.TestCase):
             self.assertEqual(written["manifest_sha256"], build_release_set.sha256_file(out))
             self.assertEqual(written["pins_sha256"], release_recipe.digest(self.pins))
             self.assertEqual(written["recipe_sha256"], release_recipe.digest(self.recipe))
+            # The files of the good run are still there. A caller that saw success now would build from them.
+            for text in ("null", "", "[]"):
+                pins.write_text(text, encoding="utf-8")
+                self.pins = None
+                with self.subTest(text):
+                    result = run()
+                    self.assertEqual((result.returncode, result.stderr), (1, ""), result.stdout)
+                    self.assertIn("FAIL ", result.stdout)
 
 
 if __name__ == "__main__":

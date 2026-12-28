@@ -18,6 +18,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -39,14 +40,21 @@ def digest(document):
 
 
 def load_strict(path):
-    """json.loads keeps the last of two equal keys in silence. Two commits for one repository are a fault here."""
+    """json.loads keeps the last of two equal keys in silence, and it takes NaN and numbers without an end. Two commits for
+    one repository and a number that no limit can compare are faults here."""
     def pairs(items):
         table = dict(items)
         if len(table) != len(items):
             names = [name for name, _ in items]
             raise ValueError(f"{path}: the key {next(n for n in names if names.count(n) > 1)!r} is written twice")
         return table
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=pairs)
+
+    def finite(text):
+        if not math.isfinite(float(text)):
+            raise ValueError(f"{path}: {text} is not a finite number")
+        return float(text)
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=pairs, parse_float=finite,
+                      parse_constant=finite)
 
 
 def recipe_faults(recipe):
@@ -137,13 +145,13 @@ def main():
     args = parser.parse_args()
     try:
         recipe = load_strict(args.recipe)
-        pins = None if args.command == "digest" else load_strict(args.pins)
+        if args.command == "digest":
+            print(digest(recipe))
+            return 0
+        pins = load_strict(args.pins)
     except (OSError, ValueError) as e:
         print(f"FAIL {e}")
         return 1
-    if pins is None:
-        print(digest(recipe))
-        return 0
     manifest, errors = compose(recipe, pins)
     for e in errors:
         print(f"FAIL {e}")
