@@ -41,18 +41,6 @@ namespace AmdgpuWddmControl
             return c;
         }
 
-        static string ClockText(uint? mode, uint maxMHz)
-        {
-            return mode == 1 ? Strings.T("graphics.clock.auto-up-to", maxMHz) : Strings.T("graphics.clock.fixed");
-        }
-
-        string ClockNow()
-        {
-            var d = _snap.Dpm;
-            if (d == null) return Strings.T("perf.no-reading");
-            return d.Mode == 1 ? Strings.T("graphics.clock.auto-up-to", d.MaxMHz) : d.Mode == 0 ? Strings.T("graphics.clock.fixed") : Strings.T("perf.no-reading");
-        }
-
         // ---- Home (WU-007) -------------------------------------------------------------------------------------------
 
         Control BuildHome(int width)
@@ -140,7 +128,7 @@ namespace AmdgpuWddmControl
             p.Controls.Add(drv);
 
             var gfx = new CardPanel(Strings.T("home.graphics.title"), width);
-            gfx.Pair(Strings.T("graphics.clock.now"), ClockNow());
+            gfx.Pair(Strings.T("graphics.clock.now"), ClockCard.NowText(_snap));
             var cu = CuMode.View(_snap.Cu, _snap.Health != null ? (ulong?)_snap.Health.Generation : null, _snap.StoredCu(), _cuConfirmFailed);
             gfx.Pair(Strings.T("graphics.cores.title"), _snap.DriverInstalled ? cu.Running : Strings.T("perf.no-reading"));
             gfx.Add(Ui.Button(Strings.T("status.action.graphics"), (s, e) => Navigate("graphics")));

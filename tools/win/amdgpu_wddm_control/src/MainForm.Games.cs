@@ -20,10 +20,9 @@ namespace AmdgpuWddmControl
         readonly GamePicks _games = new GamePicks();
 
         // ---- Graphics model ----
-        bool? _autoEdit;                                // null: as stored
-        uint? _ceilEdit;                                // the edited ceiling, null: unchecked (only while _ceilEdited)
-        bool _ceilEdited;
-        uint? _cuEdit;                                  // the graphics cores picked on the page (24..40 in twos), null: as stored
+        // The clock card: the place holds its picks (ClockCard.cs).
+        readonly ClockPicks _clock = new ClockPicks();
+        uint? _cuEdit;                                // the graphics cores picked on the page (24..40 in twos), null: as stored
         uint? _cuMaskEdit;                              // the CuDisableWgp mask of that pick (0: every pair on), null: as stored
         bool _cuMapOpen;                                // the map of the pairs is unfolded
         bool _keepGames = true;
@@ -194,16 +193,9 @@ namespace AmdgpuWddmControl
 
         // ---- Graphics ------------------------------------------------------------------------------------------------
 
-        uint? StoredMode { get { return _snap.P("DpmMode"); } }
-        uint? StoredMax { get { return _snap.P("DpmMaxMHz"); } }
-        bool AutoChosen { get { return _autoEdit ?? StoredMode == 1; } }
-        uint? CeilingChosen { get { return _ceilEdited ? _ceilEdit : StoredMax; } }
+        ClockCardView ClockView() { return ClockCard.View(_snap, _clock); }
 
-        List<RegWrite> ClockWrites()
-        {
-            if (!_snap.DriverInstalled) return new List<RegWrite>();
-            return DpmSettings.PlanWrites(StoredMode, StoredMax, AutoChosen, CeilingChosen, true);
-        }
+        List<RegWrite> ClockWrites() { return ClockView().Writes; }
 
         CuView CuNow() { return CuMode.View(_snap.Cu, _snap.Health != null ? (ulong?)_snap.Health.Generation : null, _snap.StoredCu(), _cuConfirmFailed); }
 
@@ -256,10 +248,11 @@ namespace AmdgpuWddmControl
         {
             // The settings for all games first: they need no restart.
             bool ok = ApplyGfxGlobal();
-            if (ok && ClockWrites().Count > 0)
+            var clock = ClockView();
+            if (ok && clock.Writes.Count > 0)
             {
-                ok = RunActionAndWait("set-clocks", null, AutoChosen ? 1u : (uint?)null, CeilingChosen, true);
-                if (ok) { _autoEdit = null; _ceilEdited = false; _ceilEdit = null; }
+                ok = RunActionAndWait("set-clocks", null, clock.Automatic ? 1u : (uint?)null, clock.Ceiling, true);
+                if (ok) _clock.Discard();
             }
             if (ok && CuChoiceChanged)
             {
@@ -281,22 +274,22 @@ namespace AmdgpuWddmControl
             var p = Frame("graphics", width);
             bool installed = _snap.DriverInstalled;
 
+            var clocks = ClockView();
             var clock = new CardPanel(Strings.T("graphics.clock.title"), width);
-            clock.Pair(Strings.T("graphics.clock.now"), installed ? ClockNow() : Strings.T("perf.no-reading"));
+            clock.Pair(Strings.T("graphics.clock.now"), clocks.Now);
             if (SettingsSearch.AllowedHere("graphics.clock-auto"))
             {
-            uint shownMax = CeilingChosen ?? DpmSettings.DefaultMaxMHz;
-            clock.Pair(Strings.T("graphics.clock.after"), ClockText(AutoChosen ? 1u : 0u, shownMax), ClockWrites().Count > 0 ? Theme.Warn : (Color?)null);
+            clock.Pair(Strings.T("graphics.clock.after"), clocks.After, clocks.AfterWarn ? Theme.Warn : (Color?)null);
             var auto = Ui.Check(Strings.T("search.graphics.clock-auto"), clock.Inner - Theme.S(40));
-            auto.Checked = AutoChosen;
-            auto.CheckedChanged += (s, e) => { _autoEdit = auto.Checked == (StoredMode == 1) ? (bool?)null : auto.Checked; ShowPage(_page, null, false); };
+            auto.Checked = clocks.Automatic;
+            auto.CheckedChanged += (s, e) => { ClockCard.PickAutomatic(_snap, _clock, auto.Checked); ShowPage(_page, null, false); };
             Mark("graphics.clock-auto", auto);
             clock.Add(Ui.Row(auto, Explain("clock-auto", auto.Text)));
             clock.Add(Ui.Dim(Strings.T("graphics.clock-auto.default"), clock.Inner));
             var ceilOn = Ui.Check(Strings.T("graphics.clock-ceiling.check"));
-            ceilOn.Checked = CeilingChosen != null;
+            ceilOn.Checked = clocks.Ceiling != null;
             var picker = new CeilingPicker();
-            if (CeilingChosen != null) picker.Value = CeilingChosen.Value;
+            if (clocks.Ceiling != null) picker.Value = clocks.Ceiling.Value;
             ceilOn.CheckedChanged += (s, e) => { SetCeiling(ceilOn.Checked ? (uint?)picker.Value : null); };
             picker.Stepped += (s, e) => SetCeiling(picker.Value);
             Mark("graphics.clock-ceiling", ceilOn);
@@ -425,8 +418,7 @@ namespace AmdgpuWddmControl
 
         void SetCeiling(uint? value)
         {
-            _ceilEdited = value != StoredMax;
-            _ceilEdit = _ceilEdited ? value : null;
+            ClockCard.PickCeiling(_snap, _clock, value);
             ShowPage(_page, null, false);
         }
     }

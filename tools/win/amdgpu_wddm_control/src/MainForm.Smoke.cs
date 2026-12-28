@@ -148,7 +148,7 @@ namespace AmdgpuWddmControl
             _games.Gfx["witcher3.exe"] = new Dictionary<string, string> { { "FrameRateLimit", "144" }, { "ShaderModelLimit", "607" } };
             var monitor = DisplayInfo.Current().FirstOrDefault();
             if (monitor != null) _screen.Monitors[monitor.Device] = new ScreenPick { Width = monitor.Width, Height = monitor.Height, RefreshHz = monitor.RefreshHz, Scaling = "center" };
-            _ceilEdited = true; _ceilEdit = 1800;
+            _clock.Edited = true; _clock.Ceiling = 1800;
             // The fan card at its widest: the driver runs the standard curve (stored), the person has dragged a curve of
             // six points on the chart and applied a choice before (so Undo shows), and the ring marks 61.5 C at 72 % (the standard curve there).
             // The render gates see every row the card can have short of the eight-point maximum.

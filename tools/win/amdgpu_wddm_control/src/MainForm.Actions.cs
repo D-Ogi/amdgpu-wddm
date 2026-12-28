@@ -144,7 +144,7 @@ namespace AmdgpuWddmControl
         void DiscardPage(string page)
         {
             if (page == "games") _games.Discard();
-            if (page == "graphics") { _autoEdit = null; _ceilEdit = null; _ceilEdited = false; _cuEdit = null; _cuMaskEdit = null; _gfxGlobalEdits.Clear(); }
+            if (page == "graphics") { _clock.Discard(); _cuEdit = null; _cuMaskEdit = null; _gfxGlobalEdits.Clear(); }
             if (page == "display") _screen.Discard();
         }
 
