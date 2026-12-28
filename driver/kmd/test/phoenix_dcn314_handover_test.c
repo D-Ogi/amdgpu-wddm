@@ -3459,6 +3459,41 @@ static void prepare_plane(void)
           "the accepted plane still needs confirmation");
 }
 
+/* Keep the plane ready so that the level check alone stops a wake. */
+static void backlight_irql(void)
+{
+    static const unsigned levels[] = { PASSIVE_LEVEL, APC_LEVEL, DISPATCH_LEVEL, 15u };
+    unsigned i;
+    for (i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+        unsigned locks, before, readsBefore, writesBefore, delays;
+        reset();
+        check(level(72) == 0 && PhxDcnPwmModified(&display), "change duty before the restore");
+        locks = planeMock.locks;
+        scanMock.irql = levels[i];
+        check(PhxDcnRestoreGopBacklight(&testKmd, &display, FALSE) == STATUS_SUCCESS &&
+                  !PhxDcnPwmModified(&display) && !display.BacklightLock &&
+                  planeMock.locks == locks + (levels[i] <= APC_LEVEL ? 1u : 0u),
+              "only a restore at or below APC level takes the backlight mutex");
+        scanMock.irql = PASSIVE_LEVEL;
+
+        if (levels[i] == PASSIVE_LEVEL) continue;
+        prepare_plane();
+        check(PhxDcnPlaneReady(&dev, &display), "a ready plane permits the passive wake path");
+        locks = planeMock.locks;
+        before = logs;
+        readsBefore = readCount;
+        writesBefore = writes;
+        delays = stalls;
+        scanMock.irql = levels[i];
+        PhoenixDcn314PanelWake(&dev);
+        scanMock.irql = PASSIVE_LEVEL;
+        check(logs == before && readCount == readsBefore && writes == writesBefore &&
+                  stalls == delays && planeMock.locks == locks && !panelLock && panelPending &&
+                  PhxDcnPlaneReady(&dev, &display),
+              "above passive level leave a ready plane and its wake request untouched");
+    }
+}
+
 /* Check one confirmation, independently of the worker's retry policy. */
 static void first_plane_samples(void)
 {
@@ -3894,6 +3929,7 @@ void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
     restore_panel_errors();
     short_periods();
     panel_transitions();
+    backlight_irql();
     first_plane_samples();
     first_plane_interleavings();
     first_plane_confirmation();
