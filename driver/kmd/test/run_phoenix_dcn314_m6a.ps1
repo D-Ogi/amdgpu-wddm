@@ -52,31 +52,83 @@ if (-not (Test-Path $clang)) { throw "clang-cl.exe not found at $clang" }
 # Compile the production register transactions with an in-memory register file.
 # Select complete definitions only. Fail if a name is missing or ambiguous.
 $dcnText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314.c')
+$dcnHeader = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314.h')
+$refresh = [regex]::Matches($dcnHeader, '(?ms)^#define PHOENIX_DCN314_MAX_REFRESH_MODES [0-9]+u\s+typedef struct _PHOENIX_DCN314_REFRESH_MODE \{.*?^\} PHOENIX_DCN314_REFRESH_MODE;')
+if ($refresh.Count -ne 1) { throw 'Expected the refresh mode definition and limit' }
+[IO.File]::WriteAllText((Join-Path $Out 'phoenix_dcn314_refresh_actual.inc'), $refresh[0].Value + [Environment]::NewLine)
+$pwmTypes = foreach ($name in 'PHX_DCN_PWM_PROFILE', 'PHX_DCN_PWM_WAKE', 'PHX_DCN_PWM_SOURCE') {
+    $defs = [regex]::Matches($dcnHeader, "(?ms)^typedef enum _$name \{.*?^\} $name;")
+    if ($defs.Count -ne 1) { throw "Expected one definition of $name" }
+    $defs[0].Value
+}
+[IO.File]::WriteAllLines((Join-Path $Out 'phoenix_dcn314_pwm_actual.inc'), [string[]]$pwmTypes)
 $actual = @(
     foreach ($limit in 'LOCK_STALL_MAX_US', 'PASSIVE_LOCK_MAX_US', 'DSCL_PWR_POLL_MAX_US',
-                       'BL_LOCK_POLL_MAX_US', 'RESTORE_POLL_MAX_US', 'POLL_STEP_US') {
+                       'BL_LOCK_POLL_MAX_US', 'DPG_POLL_MAX_US', 'RESTORE_POLL_MAX_US', 'OTG_SAFE_WAIT_MAX_US', 'POLL_STEP_US') {
         $name = "PHX_DCN_$limit"
         $defs = [regex]::Matches($dcnText, "(?m)^#define $name\b[^\r\n]*")
         if ($defs.Count -ne 1) { throw "Expected one definition of $name" }
         $defs[0].Value
     }
-    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG') {
+    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG', 'PHX_DCN_OTG_VTIMING_CTX',
+                      'PHX_DCN_PWM_SCALE', 'PHX_DCN_PWM_WRITE', 'PHX_DCN_VSYNC_CHANGE') {
         $snap = [regex]::Matches($dcnText, "(?ms)^typedef struct _$name \{.*?^\} $name;")
         if ($snap.Count -ne 1) { throw "Expected one definition of $name" }
         $snap[0].Value
     }
-    foreach ($name in 'ReadPipe', 'ReadOtg', 'ReadPipeU32', 'ReadInitialOtgWord',
+    foreach ($name in 'FillRefreshSignal', 'SignalsMatch', 'ReadPipe', 'ReadOtg', 'ReadPipeU32', 'ReadInitialOtgWord',
                       'ReadInitialTiming', 'ReadInitialDisplay',
-                      'LogScanState', 'LogPanelState', 'WaitBacklightUpdate', 'WriteBacklightReg',
-                      'SetBacklightLevelHw', 'MonitorBacklight', 'RestoreGopBacklight', 'FlipWriteSequence',
+                      'MonitorOff', 'PwmModified', 'PwmStale',
+                      'LogScanState', 'LogPanelState', 'WaitBacklightUpdate',
+                      'MarkPwmWrite', 'WritePwmLocked', 'VerifyPwmReg', 'WriteBacklightReg',
+                      'PanelPwmScale', 'ActivePwmDuty', 'LogicalBrightness', 'SelectPanelBrightness',
+                      'ReadPanelPwm', 'CheckPanelOn',
+                      'PreparePwmWrite', 'CheckInheritedPwm', 'CommitPwmLevel',
+                      'ApplyBacklight', 'SetBacklightLevelHw', 'WakeVisiblePanel', 'MonitorBacklight', 'ProgramDpg', 'SetVisibilityCore',
+                      'RestorePwmRegs', 'RestoreGopBacklight',
+                      'CheckDisplayReg', 'CheckOtgMasterIdle', 'WaitOtgMaster',
+                      'ReadOtgGlobals', 'WriteOtgLockWord', 'RestoreOtgGlobals', 'RestoreOtgLockControls', 'AbortOtgStart',
+                      'ClearOtgLockControls', 'ReleaseOtgMaster', 'ReleaseHotswapMaster', 'CheckOtgTiming',
+                      'CheckOtgBeam', 'LockOtgMaster', 'WriteOtgTiming', 'ProgramOtgVTimingCore', 'ProgramOtgVTimingSynchronized',
+                      'SetOtgWindow', 'WaitOtgSafeBeamWindowPassive', 'RestoreOtgSerialized',
+                      'CommitOtgSynchronized', 'ProgramOtgVTiming', 'FlipWriteSequence',
                       'ReadDscl0Regs', 'CaptureHotswapPlane', 'CaptureHotswapSnapshot',
                       'AcquireOtg0LockPassive', 'WriteRqDlgTtuRegs',
-                      'WaitDsclLatch', 'RestoreHotswapPlane', 'FinishHotswapUpdate', 'RollbackHotswapSnapshot',
+                      'WaitDsclLatch', 'RestoreHotswapPlane', 'FinishHotswapUpdate',
+                      'ClearUnderflow', 'WaitHotswapFrame', 'CheckRollbackWords', 'CheckRollbackScanout',
+                      'RollbackHotswapSnapshot', 'RecoverHotswap',
                       'SetHotswapSurface', 'ResetScalerToNativeBypass', 'ReadNativePlane',
-                      'BrightnessSet', 'BrightnessGet') {
-        $defs = [regex]::Matches($dcnText, "(?ms)^static (?:NTSTATUS|void|UCHAR)\r?\nPhxDcn$name\([^;{}]*\)\r?\n\{.*?^\}")
+                      'ValidateBrightnessContext', 'PanelLevels', 'BrightnessGetPossible',
+                      'SetBrightnessLocked', 'BrightnessSet', 'SamplePanelLevel',
+                      'BrightnessGet', 'BrightnessGetCaps',
+                      'BrightnessSetState', 'BrightnessSetOptimization', 'BrightnessGetReduction',
+                      'SaveMonitorVsync', 'VsyncEnableSynchronized', 'DisableVsyncDirect', 'ChangeVsync',
+                      'ConfirmPlane', 'PlaneReady', 'PlaneFailed',
+                      'SetMonitorBlank', 'SuspendMonitor', 'RestoreMonitorVsync', 'ResumeMonitor',
+                      'ReadPrimaryMc', 'ReadEarliestInuseMc', 'ResumeHubpIfBlanked',
+                      'WaitGopScanout', 'CheckGopPrimary', 'RestoreGopSurface', 'FirstError',
+                      'RestoreGopTiming', 'RestoreCore') {
+        $defs = [regex]::Matches($dcnText, "(?ms)^static (?:NTSTATUS|void|UCHAR|ULONG|BOOLEAN)\r?\nPhxDcn$name\([^;{}]*\)\r?\n\{.*?^\}")
         if ($defs.Count -ne 1) { throw "Expected one definition of PhxDcn$name" }
         $defs[0].Value
+    }
+    $query = [regex]::Matches($dcnText, "(?ms)^NTSTATUS\r?\nPhoenixDcn314QueryBrightnessInterface\([^;{}]*\)\r?\n\{.*?^\}")
+    if ($query.Count -ne 1) { throw 'Expected one brightness query interface' }
+    $query[0].Value
+    foreach ($entry in 'PhoenixDcn314VsyncEnable', 'PhoenixDcn314SetPowerState', 'PhoenixDcn314SetSourceVisibility',
+                       'PhoenixDcn314SetVisibility', 'PhoenixDcn314CommitBlankLift', 'PhoenixDcn314PanelWake',
+                       'PhoenixDcn314RestorePostDisplaySerialized', 'PhoenixDcn314Stop',
+                       'PhoenixDcn314MarkAccessLost', 'PhoenixDcn314IsActive', 'PhoenixDcn314CommitRefreshMode') {
+        $body = [regex]::Matches($dcnText, "(?ms)^(?:NTSTATUS|BOOLEAN|void)\r?\n$entry\([^;{}]*\)\r?\n\{.*?^\}")
+        if ($body.Count -ne 1) { throw "Expected one definition of $entry" }
+        $body[0].Value
+    }
+    $displayText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\display.c')
+    foreach ($entry in 'IsPostFormatSupported', 'DisplayUnmapFramebuffer',
+                       'Bc250SystemDisplayEnable', 'Bc250SystemDisplayWrite') {
+        $body = [regex]::Matches($displayText, "(?ms)^(?:static BOOLEAN|NTSTATUS|void) $entry\([^;{}]*\)\r?\n\{.*?^\}")
+        if ($body.Count -ne 1) { throw "Expected one definition of $entry" }
+        $body[0].Value
     }
 )
 [IO.File]::WriteAllLines((Join-Path $Out 'phoenix_dcn314_handover_actual.inc'), [string[]]$actual)

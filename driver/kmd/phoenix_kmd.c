@@ -2701,6 +2701,211 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
+/* The flip path can run at DIRQL. Count producers through DPC insertion.
+ * The low bits exclude the passive callback from a serialized handoff.
+ * Only the passive lifecycle owner opens, drains or frees the queue. */
+#define PHX_PANEL_CLOSED 1L
+#define PHX_PANEL_ACTIVE 2L
+#define PHX_PANEL_PRODUCER 4L
+
+static IO_WORKITEM_ROUTINE PhoenixPanelWork;
+static KDEFERRED_ROUTINE PhoenixPanelDpc;
+
+static LONG
+PhoenixPanelGate(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    return InterlockedCompareExchange(&State->PanelWakeGate, 0L, 0L);
+}
+
+static LONG64
+PhoenixPanelRequested(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    return InterlockedCompareExchange64(&State->PanelWakeRequested, 0, 0);
+}
+
+static BOOLEAN
+PhoenixPanelClaimWork(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    if ((PhoenixPanelGate(State) & PHX_PANEL_CLOSED) != 0L ||
+        PhoenixPanelRequested(State) == InterlockedCompareExchange64(&State->PanelWakeHandled, 0, 0)) {
+        return FALSE;
+    }
+    return InterlockedCompareExchange(&State->PanelWakeQueued, 1L, 0L) == 0L;
+}
+
+static BOOLEAN
+PhoenixPanelEnter(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    LONG gate;
+    do {
+        gate = PhoenixPanelGate(State);
+        if ((gate & (PHX_PANEL_CLOSED | PHX_PANEL_ACTIVE)) != 0L) {
+            return FALSE;
+        }
+    } while (InterlockedCompareExchange(&State->PanelWakeGate, gate | PHX_PANEL_ACTIVE, gate) != gate);
+    return TRUE;
+}
+
+static void
+PhoenixPanelWork(_In_ PDEVICE_OBJECT DeviceObject, _In_opt_ PVOID Context)
+{
+    PHOENIX_KMD_STATE *state = (PHOENIX_KMD_STATE *)Context;
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    do {
+        LONG64 goal = PhoenixPanelRequested(state);
+        if (goal != InterlockedCompareExchange64(&state->PanelWakeHandled, 0, 0) &&
+            PhoenixPanelEnter(state)) {
+            PhoenixDcn314PanelWake(state->Device);
+            InterlockedExchange64(&state->PanelWakeHandled, goal);
+            InterlockedAnd(&state->PanelWakeGate, ~PHX_PANEL_ACTIVE);
+        }
+        /* Let the next producer enqueue before checking for requests that
+         * observed the old owner. Either this worker or a DPC takes them. */
+        InterlockedExchange(&state->PanelWakeQueued, 0L);
+    } while (PhoenixPanelClaimWork(state));
+    ExReleaseRundownProtection(&state->PanelWakeRundown);
+}
+
+static void
+PhoenixPanelDpc(_In_ PKDPC Dpc, _In_opt_ PVOID DeferredContext,
+                _In_opt_ PVOID SystemArgument1, _In_opt_ PVOID SystemArgument2)
+{
+    PHOENIX_KMD_STATE *state = (PHOENIX_KMD_STATE *)DeferredContext;
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    if (!ExAcquireRundownProtection(&state->PanelWakeRundown)) {
+        return;
+    }
+    if (!PhoenixPanelClaimWork(state)) {
+        ExReleaseRundownProtection(&state->PanelWakeRundown);
+        return;
+    }
+    /* Transfer this reference to the passive callback. */
+    IoQueueWorkItem(state->PanelWakeItem, PhoenixPanelWork, DelayedWorkQueue, state);
+}
+
+static void
+PhoenixPanelQueueInit(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    State->PanelWakeGate = PHX_PANEL_CLOSED;
+    State->PanelWakeOpen = FALSE;
+    State->PanelWakeQueued = 0L;
+    State->PanelWakeRequested = 0;
+    State->PanelWakeHandled = 0;
+    KeInitializeDpc(&State->PanelWakeDpc, PhoenixPanelDpc, State);
+    ExInitializeRundownProtection(&State->PanelWakeRundown);
+    ExRundownCompleted(&State->PanelWakeRundown);
+    State->PanelWakeItem = State->Device->PhysicalDeviceObject != NULL
+        ? IoAllocateWorkItem(State->Device->PhysicalDeviceObject) : NULL;
+}
+
+BOOLEAN
+PhoenixPanelQueueOpen(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    if (State->PanelWakeItem == NULL) {
+        return FALSE;
+    }
+    if (State->PanelWakeOpen) {
+        /* A non-waiting close still needs a passive drain. */
+        return (PhoenixPanelGate(State) & PHX_PANEL_CLOSED) == 0L;
+    }
+    ExReInitializeRundownProtection(&State->PanelWakeRundown);
+    State->PanelWakeOpen = TRUE;
+    InterlockedAnd(&State->PanelWakeGate, ~PHX_PANEL_CLOSED);
+    return TRUE;
+}
+
+/* The caller holds the adapter context for the duration of this DDI. */
+void
+PhoenixPanelQueueRequest(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    LONG gate = InterlockedExchangeAdd(&State->PanelWakeGate, PHX_PANEL_PRODUCER);
+    if ((gate & PHX_PANEL_CLOSED) == 0L) {
+        InterlockedIncrement64(&State->PanelWakeRequested);
+        if (InterlockedCompareExchange(&State->PanelWakeQueued, 0L, 0L) == 0L) {
+            (void)KeInsertQueueDpc(&State->PanelWakeDpc, NULL, NULL);
+        }
+    }
+    InterlockedExchangeAdd(&State->PanelWakeGate, -PHX_PANEL_PRODUCER);
+}
+
+/* Any IRQL. FALSE denies a concurrent PWM handoff. TRUE excludes new
+ * callbacks but does not permit unmapping or freeing the adapter. */
+BOOLEAN
+PhoenixPanelQueueClose(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    LONG old = InterlockedOr(&State->PanelWakeGate, PHX_PANEL_CLOSED);
+    return (old & PHX_PANEL_ACTIVE) == 0L;
+}
+
+/* No display mutex or interrupt lock held. Close producers first, join
+ * insertions admitted before close, then join DPCs and passive work. */
+void
+PhoenixPanelQueueDrain(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    LARGE_INTEGER delay;
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    (void)PhoenixPanelQueueClose(State);
+    if (!State->PanelWakeOpen) {
+        return;
+    }
+    delay.QuadPart = -10000LL; /* 1 ms, only if a producer was preempted. */
+    while ((PhoenixPanelGate(State) & ~(PHX_PANEL_CLOSED | PHX_PANEL_ACTIVE)) != 0L) {
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    }
+    (void)KeRemoveQueueDpc(&State->PanelWakeDpc);
+    KeFlushQueuedDpcs();
+    ExWaitForRundownProtectionRelease(&State->PanelWakeRundown);
+    InterlockedExchange64(&State->PanelWakeHandled, PhoenixPanelRequested(State));
+    State->PanelWakeOpen = FALSE;
+}
+
+static void
+PhoenixPanelQueueFree(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    PhoenixPanelQueueDrain(State);
+    if (State->PanelWakeItem != NULL) {
+        IoFreeWorkItem(State->PanelWakeItem);
+        State->PanelWakeItem = NULL;
+    }
+}
+
+#undef PHX_PANEL_PRODUCER
+#undef PHX_PANEL_ACTIVE
+#undef PHX_PANEL_CLOSED
+
+NTSTATUS PhoenixPanelBeginStartup(_Inout_ BC250_DEVICE *Device, _Out_ BOOLEAN *Touched)
+{
+    NTSTATUS status;
+
+    *Touched = FALSE;
+    if (Device->PhoenixKmd == NULL || !PhoenixPanelQueueOpen((PHOENIX_KMD_STATE *)Device->PhoenixKmd)) {
+        GuardLog("display: no passive first-plane work item");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    status = PhoenixDcn314BeginStartVisibility(Device, Touched);
+    GuardLog("display: phoenix dcn314 start-blank status 0x%08X touched %u",
+             (ULONG)status, *Touched ? 1u : 0u);
+    if (!NT_SUCCESS(status)) {
+        if (*Touched) return status;
+        GuardLog("display: phoenix dcn314 start-blank refused without hw touch; falling back to Phase 1");
+        (void)PhoenixDcn314Stop(Device);
+    }
+    return STATUS_SUCCESS;
+}
+
+void PhoenixPanelDrainDevice(_Inout_ BC250_DEVICE *Device)
+{
+    if (Device->PhoenixKmd != NULL) {
+        PhoenixPanelQueueDrain((PHOENIX_KMD_STATE *)Device->PhoenixKmd);
+    }
+}
+
 NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
                                     _In_ const BC250_IP_TABLE *Table,
                                     ULONG MiB)
@@ -2738,6 +2943,7 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     KeInitializeMutex(&state->SdmaSubmitMutex, 0u);
     KeInitializeMutex(&state->StablePowerMutex, 0u);
     PhoenixGfxOffHysteresisInit(state);
+    PhoenixPanelQueueInit(state);
     KeInitializeEvent(&state->WorkDrainedEvent, NotificationEvent, TRUE);
     KeInitializeEvent(&state->SdmaTrapEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&state->CpEopEvent, NotificationEvent, FALSE);
@@ -3115,6 +3321,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
         return STATUS_SUCCESS;
     }
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    PhoenixPanelQueueDrain(state);
     phase = PhoenixGetPhase(state);
     switch (phase) {
     case PHOENIX_PHASE_STOPPING:
@@ -3344,6 +3551,7 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
     (void)PhoenixDcn314Stop(Device);
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
     (void)PhoenixKmdStop(Device);
+    PhoenixPanelQueueFree(state);
     PhoenixGfxOffHysteresisFree(state);
     if (state->SmuSampleWorkItem != NULL) {
         IoFreeWorkItem(state->SmuSampleWorkItem);
@@ -3724,6 +3932,9 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
         return FALSE;
     }
 
+    PhoenixPanelQueueDrain(state);
+    /* A plane accepted before reset no longer proves scanout readiness. */
+    (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
     PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_GFX, "tdr-reset");
     PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_PAGING, "tdr-reset");
     PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_COMPUTE, "tdr-reset");
@@ -3939,6 +4150,13 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
+    if (PhoenixDcn314IsActive(Device)) {
+        (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
+        if (!PhoenixPanelQueueOpen(state)) {
+            rc = NAGI_PHX_ERR_IO;
+            goto fail;
+        }
+    }
     GuardLog("phx: RestartFromTimeout succeeded (live recovery)");
     return TRUE;
 

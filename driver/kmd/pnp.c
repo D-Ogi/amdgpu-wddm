@@ -362,16 +362,10 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
             {
                 NTSTATUS dcnStatus = PhoenixDcn314Start(device);
                 if (NT_SUCCESS(dcnStatus)) {
-                    NTSTATUS blankStatus = PhoenixDcn314BeginStartVisibility(device, &displayBlankOwned);
-                    GuardLog("display: phoenix dcn314 start-blank status 0x%08X touched %u",
-                             (ULONG)blankStatus, displayBlankOwned ? 1u : 0u);
+                    NTSTATUS blankStatus = PhoenixPanelBeginStartup(device, &displayBlankOwned);
                     if (!NT_SUCCESS(blankStatus)) {
-                        if (displayBlankOwned) {
-                            status = blankStatus;
-                            goto failed;
-                        }
-                        GuardLog("display: phoenix dcn314 start-blank refused without hw touch; falling back to Phase 1");
-                        (void)PhoenixDcn314Stop(device);
+                        status = blankStatus;
+                        goto failed;
                     }
                 } else {
                     if (PhoenixDcn314HasFatalMutation(device)) {
@@ -743,7 +737,6 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
 
     if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_SUCCESS;
     BoardMemoryStop(device);
-
     // BD-090. When DxgkDdiStopDeviceAndReleasePostDisplayOwnership fails, dxgkrnl calls DxgkDdiStopDevice after it
     // (plug-and-play--pnp--start-and-stop-cases.md, "or after a call to DxgkDdiStopDeviceAndReleasePostDisplay-
     // Ownership fails"). The release already ran this whole teardown; a second pass would restore DCN through an
@@ -754,6 +747,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsActive(device) || device->PhoenixKmd != NULL) {
+        PhoenixPanelDrainDevice(device);
         wasStarted = device->Started;
         InterlockedExchange(&device->StartVisibilityPending, 0);
         InterlockedExchange(&device->CommitBlankPending, 0);
@@ -947,6 +941,9 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
     GuardLog("post-display release: target %lu started %u runtime changed %ld valid %ld", (ULONG)TargetId,
              (UINT)device->Started, InterlockedCompareExchange(&device->RuntimeDisplayChanged,0,0),
              InterlockedCompareExchange(&device->RuntimePostValid,0,0));
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    PhoenixPanelDrainDevice(device);
+#endif
     // The next owner needs a visible handoff: the startup hold (BD-179) ends here, before the target below.
     InterlockedExchange(&device->StartVisibilityPending,0);
     InterlockedExchange(&device->CommitBlankPending,0);
@@ -1426,6 +1423,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
                 }
                 GuardLog("power: phoenix live WDDM shutdown teardown state %u action %u",
                          (ULONG)DevicePowerState, (ULONG)ActionType);
+                PhoenixPanelDrainDevice(device);
                 device->Started = FALSE;
                 PhoenixPagingStop(device);
                 WddmStop(device);

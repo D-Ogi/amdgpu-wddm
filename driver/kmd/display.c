@@ -2727,13 +2727,11 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (PhoenixDcn314IsActive(device)) {
-            if (runtime) return STATUS_NOT_SUPPORTED;
-            status = PhoenixDcn314RestorePostDisplaySerialized(device);
-            if (!NT_SUCCESS(status)) return status;
-        } else if (runtime || device->VidPnFlipEnabled) {
+        if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
             return STATUS_NOT_SUPPORTED;
-        }
+        // A closed flip path can also mean that an earlier restore failed.
+        status = PhoenixDcn314RestorePostDisplaySerialized(device);
+        if (!NT_SUCCESS(status)) return status;
 #else
         if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
 #endif

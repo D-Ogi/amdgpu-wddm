@@ -29,6 +29,81 @@
 #endif
 #endif
 
+/* Keep the fallback ABI and the encoder mapping together, in DML order.
+ * Copy by name so neither structure depends on padding in the other. */
+#define PHX_DML_FIELDS(X) \
+    X(plane1_base_address, Plane1BaseAddress) \
+    X(drq_expansion_mode, DrqExpansionMode) \
+    X(prq_expansion_mode, PrqExpansionMode) \
+    X(mrq_expansion_mode, MrqExpansionMode) \
+    X(crq_expansion_mode, CrqExpansionMode) \
+    X(rq_l_chunk_size, RqLChunkSize) \
+    X(rq_l_min_chunk_size, RqLMinChunkSize) \
+    X(rq_l_meta_chunk_size, RqLMetaChunkSize) \
+    X(rq_l_min_meta_chunk_size, RqLMinMetaChunkSize) \
+    X(rq_l_dpte_group_size, RqLDpteGroupSize) \
+    X(rq_l_mpte_group_size, RqLMpteGroupSize) \
+    X(rq_l_swath_height, RqLSwathHeight) \
+    X(rq_l_pte_row_height_linear, RqLPteRowHeightLinear) \
+    X(rq_c_chunk_size, RqCChunkSize) \
+    X(rq_c_min_chunk_size, RqCMinChunkSize) \
+    X(rq_c_meta_chunk_size, RqCMetaChunkSize) \
+    X(rq_c_min_meta_chunk_size, RqCMinMetaChunkSize) \
+    X(rq_c_dpte_group_size, RqCDpteGroupSize) \
+    X(rq_c_swath_height, RqCSwathHeight) \
+    X(rq_c_pte_row_height_linear, RqCPteRowHeightLinear) \
+    X(refcyc_h_blank_end, RefcycHBlankEnd) \
+    X(dlg_vblank_end, DlgVblankEnd) \
+    X(min_dst_y_next_start, MinDstYNextStart) \
+    X(refcyc_per_htotal, RefcycPerHtotal) \
+    X(refcyc_x_after_scaler, RefcycXAfterScaler) \
+    X(dst_y_after_scaler, DstYAfterScaler) \
+    X(ref_freq_to_pix_freq, RefFreqToPixFreq) \
+    X(dst_y_prefetch, DstYPrefetch) \
+    X(vratio_prefetch, VratioPrefetch) \
+    X(vratio_prefetch_c, VratioPrefetchC) \
+    X(dst_y_per_vm_vblank, DstYPerVmVblank) \
+    X(dst_y_per_row_vblank, DstYPerRowVblank) \
+    X(refcyc_per_pte_group_vblank_l, RefcycPerPteGroupVblankL) \
+    X(refcyc_per_pte_group_vblank_c, RefcycPerPteGroupVblankC) \
+    X(refcyc_per_meta_chunk_vblank_l, RefcycPerMetaChunkVblankL) \
+    X(refcyc_per_meta_chunk_vblank_c, RefcycPerMetaChunkVblankC) \
+    X(dst_y_per_vm_flip, DstYPerVmFlip) \
+    X(dst_y_per_row_flip, DstYPerRowFlip) \
+    X(refcyc_per_pte_group_flip_l, RefcycPerPteGroupFlipL) \
+    X(refcyc_per_meta_chunk_flip_l, RefcycPerMetaChunkFlipL) \
+    X(dst_y_per_pte_row_nom_l, DstYPerPteRowNomL) \
+    X(refcyc_per_pte_group_nom_l, RefcycPerPteGroupNomL) \
+    X(dst_y_per_pte_row_nom_c, DstYPerPteRowNomC) \
+    X(refcyc_per_pte_group_nom_c, RefcycPerPteGroupNomC) \
+    X(dst_y_per_meta_row_nom_l, DstYPerMetaRowNomL) \
+    X(refcyc_per_meta_chunk_nom_l, RefcycPerMetaChunkNomL) \
+    X(dst_y_per_meta_row_nom_c, DstYPerMetaRowNomC) \
+    X(refcyc_per_meta_chunk_nom_c, RefcycPerMetaChunkNomC) \
+    X(refcyc_per_line_delivery_pre_l, RefcycPerLineDeliveryPreL) \
+    X(refcyc_per_line_delivery_pre_c, RefcycPerLineDeliveryPreC) \
+    X(refcyc_per_line_delivery_l, RefcycPerLineDeliveryL) \
+    X(refcyc_per_line_delivery_c, RefcycPerLineDeliveryC) \
+    X(refcyc_per_vm_dmdata, RefcycPerVmDmdata) \
+    X(vready_at_or_after_vsync, VreadyAtOrAfterVsync) \
+    X(qos_level_low_wm, QosLevelLowWm) \
+    X(qos_level_high_wm, QosLevelHighWm) \
+    X(min_ttu_vblank, MinTtuVblank) \
+    X(qos_level_flip, QosLevelFlip) \
+    X(refcyc_per_req_delivery_l, RefcycPerReqDeliveryL) \
+    X(refcyc_per_req_delivery_pre_l, RefcycPerReqDeliveryPreL) \
+    X(qos_level_fixed_l, QosLevelFixedL) \
+    X(qos_ramp_disable_l, QosRampDisableL) \
+    X(refcyc_per_req_delivery_c, RefcycPerReqDeliveryC) \
+    X(refcyc_per_req_delivery_pre_c, RefcycPerReqDeliveryPreC) \
+    X(qos_level_fixed_c, QosLevelFixedC) \
+    X(qos_ramp_disable_c, QosRampDisableC) \
+    X(refcyc_per_req_delivery_cur0, RefcycPerReqDeliveryCur0) \
+    X(refcyc_per_req_delivery_pre_cur0, RefcycPerReqDeliveryPreCur0) \
+    X(qos_level_fixed_cur0, QosLevelFixedCur0) \
+    X(qos_ramp_disable_cur0, QosRampDisableCur0) \
+    X(refcyc_per_req_delivery_pre_cur1, RefcycPerReqDeliveryPreCur1)
+
 #ifndef PHX_DCN314_HAS_API_HEADER
 typedef enum NagiPhxDmubState {
     NAGI_PHX_DMUB_UNINIT = 0,
@@ -76,77 +151,9 @@ typedef struct NagiPhxDmlModeOut {
 } NagiPhxDmlModeOut;
 
 typedef struct NagiPhxDmlRqDlgTtu {
-    uint32_t plane1_base_address;
-    uint32_t drq_expansion_mode;
-    uint32_t prq_expansion_mode;
-    uint32_t mrq_expansion_mode;
-    uint32_t crq_expansion_mode;
-    uint32_t rq_l_chunk_size;
-    uint32_t rq_l_min_chunk_size;
-    uint32_t rq_l_meta_chunk_size;
-    uint32_t rq_l_min_meta_chunk_size;
-    uint32_t rq_l_dpte_group_size;
-    uint32_t rq_l_mpte_group_size;
-    uint32_t rq_l_swath_height;
-    uint32_t rq_l_pte_row_height_linear;
-    uint32_t rq_c_chunk_size;
-    uint32_t rq_c_min_chunk_size;
-    uint32_t rq_c_meta_chunk_size;
-    uint32_t rq_c_min_meta_chunk_size;
-    uint32_t rq_c_dpte_group_size;
-    uint32_t rq_c_swath_height;
-    uint32_t rq_c_pte_row_height_linear;
-    uint32_t refcyc_h_blank_end;
-    uint32_t dlg_vblank_end;
-    uint32_t min_dst_y_next_start;
-    uint32_t refcyc_per_htotal;
-    uint32_t refcyc_x_after_scaler;
-    uint32_t dst_y_after_scaler;
-    uint32_t ref_freq_to_pix_freq;
-    uint32_t dst_y_prefetch;
-    uint32_t vratio_prefetch;
-    uint32_t vratio_prefetch_c;
-    uint32_t dst_y_per_vm_vblank;
-    uint32_t dst_y_per_row_vblank;
-    uint32_t refcyc_per_pte_group_vblank_l;
-    uint32_t refcyc_per_pte_group_vblank_c;
-    uint32_t refcyc_per_meta_chunk_vblank_l;
-    uint32_t refcyc_per_meta_chunk_vblank_c;
-    uint32_t dst_y_per_vm_flip;
-    uint32_t dst_y_per_row_flip;
-    uint32_t refcyc_per_pte_group_flip_l;
-    uint32_t refcyc_per_meta_chunk_flip_l;
-    uint32_t dst_y_per_pte_row_nom_l;
-    uint32_t refcyc_per_pte_group_nom_l;
-    uint32_t dst_y_per_pte_row_nom_c;
-    uint32_t refcyc_per_pte_group_nom_c;
-    uint32_t dst_y_per_meta_row_nom_l;
-    uint32_t refcyc_per_meta_chunk_nom_l;
-    uint32_t dst_y_per_meta_row_nom_c;
-    uint32_t refcyc_per_meta_chunk_nom_c;
-    uint32_t refcyc_per_line_delivery_pre_l;
-    uint32_t refcyc_per_line_delivery_pre_c;
-    uint32_t refcyc_per_line_delivery_l;
-    uint32_t refcyc_per_line_delivery_c;
-    uint32_t refcyc_per_vm_dmdata;
-    uint32_t vready_at_or_after_vsync;
-    uint32_t qos_level_low_wm;
-    uint32_t qos_level_high_wm;
-    uint32_t min_ttu_vblank;
-    uint32_t qos_level_flip;
-    uint32_t refcyc_per_req_delivery_l;
-    uint32_t refcyc_per_req_delivery_pre_l;
-    uint32_t qos_level_fixed_l;
-    uint32_t qos_ramp_disable_l;
-    uint32_t refcyc_per_req_delivery_c;
-    uint32_t refcyc_per_req_delivery_pre_c;
-    uint32_t qos_level_fixed_c;
-    uint32_t qos_ramp_disable_c;
-    uint32_t refcyc_per_req_delivery_cur0;
-    uint32_t refcyc_per_req_delivery_pre_cur0;
-    uint32_t qos_level_fixed_cur0;
-    uint32_t qos_ramp_disable_cur0;
-    uint32_t refcyc_per_req_delivery_pre_cur1;
+#define PHX_DML_DECLARE(Member, Field) uint32_t Member;
+    PHX_DML_FIELDS(PHX_DML_DECLARE)
+#undef PHX_DML_DECLARE
 } NagiPhxDmlRqDlgTtu;
 
 int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmubWindowInfo *out_info);
@@ -161,6 +168,17 @@ int nagi_phx_dml314_calc_rq_dlg_ttu(void *workspace, size_t workspace_bytes,
                                     NagiPhxDmlModeOut *out_mode,
                                     NagiPhxDmlRqDlgTtu *out_regs);
 #endif
+
+static void
+PhxDcnCopyDmlRqDlgTtu(_In_ const NagiPhxDmlRqDlgTtu *Src,
+                      _Out_ BC250_PHX_DCN314_RQ_DLG_TTU_IN *Dst)
+{
+    RtlZeroMemory(Dst, sizeof(*Dst));
+#define PHX_DML_COPY(Member, Field) Dst->Field = Src->Member;
+    PHX_DML_FIELDS(PHX_DML_COPY)
+#undef PHX_DML_COPY
+}
+#undef PHX_DML_FIELDS
 
 #define PHX_DCN_LOCK_STALL_MAX_US    10u
 #define PHX_DCN_PASSIVE_LOCK_MAX_US  2000u    /* 2 ms bounded keepout wait at PASSIVE */
@@ -971,6 +989,26 @@ PhxDcnPopulateRefreshModes(_Inout_ PHOENIX_DCN314_STATE *Dcn)
     }
 }
 
+static BOOLEAN
+PhxDcnMonitorOff(_In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    PHX_DCN_PWM_WAKE wake = Dcn->PwmWake;
+
+    return wake == PhxPwmSuspendedBlank || wake == PhxPwmSuspendedTarget;
+}
+
+static BOOLEAN
+PhxDcnPwmModified(_In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    return Dcn->PwmSource == PhxPwmUnverified || Dcn->PwmSource == PhxPwmVerified;
+}
+
+static BOOLEAN
+PhxDcnPwmStale(_In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    return Dcn->PwmSource == PhxPwmOriginalStale || Dcn->PwmSource == PhxPwmUnverified;
+}
+
 /* Observe the live timing only after admission. The two OTG samples bracket
  * the reads. A matching pair does not make the sample atomic. In particular,
  * DRAM_STATE_CNTL reports the force controls, not a live P-state grant.
@@ -991,7 +1029,7 @@ PhxDcnLogScanState(_In_ const PHOENIX_KMD_STATE *Kmd,
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || Kmd == NULL || Dcn == NULL ||
         !Dcn->Initialized || !Dcn->Admitted || Dcn->HwAccessLost || Dcn->Unwound ||
-        Dcn->MonitorPoweredOff || ExpectedH == 0u || ExpectedV == 0u) {
+        PhxDcnMonitorOff(Dcn) || ExpectedH == 0u || ExpectedV == 0u) {
         return;
     }
 
@@ -1134,23 +1172,24 @@ PhxDcnCapturePanelState(_In_ const PHOENIX_KMD_STATE *Kmd,
     Dcn->GopBlPwmCntl = blPwmCntl;
     Dcn->GopBlPwmCntl2 = blPwmCntl2;
     Dcn->GopBlPwmPeriodCntl = blPwmPeriod;
-    Dcn->BacklightSupported =
+    Dcn->PwmProfile =
         (NT_SUCCESS(blStatus) && ((blPwmCntl & BC250_PHX_DCN314_BL_PWM_EN_MASK) != 0u) &&
-         ((blPwmPeriod & BC250_PHX_DCN314_BL_PWM_PERIOD_MASK) != 0u)) ? TRUE : FALSE;
-    Dcn->CurrentBrightness = Dcn->BacklightSupported
+         ((blPwmPeriod & BC250_PHX_DCN314_BL_PWM_PERIOD_MASK) != 0u)) ? PhxPwmGeneric : PhxPwmUnavailable;
+    Dcn->CurrentBrightness = Dcn->PwmProfile != PhxPwmUnavailable
                                  ? (UCHAR)Bc250PhxDcn314PwmDutyToLevel((uint32_t)blPwmCntl, (uint32_t)blPwmPeriod)
                                  : 100u;
     Dcn->SavedBrightness = Dcn->CurrentBrightness;
-    Dcn->BacklightModified = FALSE;
+    Dcn->PwmSource = PhxPwmOriginal;
     Dcn->BacklightRestorePending = FALSE;
-    Dcn->BacklightReadbackStale = FALSE;
+    Dcn->PwmWake = PhxPwmIdle;
+    Dcn->PanelScaleCount = 0u;
     Dcn->SmoothBrightness = FALSE;
     Dcn->BacklightOptimization = (ULONG)DxgkBacklightOptimizationDisable;
 
     GuardLog("phx-dcn314: dmub cntl=0x%08X scratch0=0x%08X state=%u; bl pwm=0x%08X cntl2=0x%08X period=0x%08X sup=%u lvl=%u",
              dmubCntl, dmubScratch0, Dcn->DmubState,
              blPwmCntl, blPwmCntl2, blPwmPeriod,
-             Dcn->BacklightSupported ? 1u : 0u, (ULONG)Dcn->CurrentBrightness);
+             Dcn->PwmProfile != PhxPwmUnavailable ? 1u : 0u, (ULONG)Dcn->CurrentBrightness);
 }
 
 /* A short off/on interval can leave the preceding duty update pending.
@@ -1180,6 +1219,75 @@ PhxDcnWaitBacklightUpdate(_In_ const PHOENIX_KMD_STATE *Kmd,
     }
 }
 
+/* The group lock must be released even if an accepted write fails
+ * verification. Record the first possible hardware change immediately. */
+static void
+PhxDcnMarkPwmWrite(_Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    Dcn->PwmSource = PhxPwmUnverified;
+}
+
+static NTSTATUS
+PhxDcnWritePwmLocked(_In_ const PHOENIX_KMD_STATE *Kmd,
+                     _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                     ULONG NewPwmCntl,
+                     BOOLEAN RestorePeriod)
+{
+    ULONG readBack;
+    NTSTATUS status;
+    const ULONG busy = BC250_PHX_DCN314_BL_PWM_GRP1_REG_LOCK_MASK |
+                       BC250_PHX_DCN314_BL_PWM_GRP1_REG_UPDATE_PENDING;
+
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_GRP1_REG_LOCK, &readBack);
+    if (NT_SUCCESS(status) &&
+        (readBack & busy) != BC250_PHX_DCN314_BL_PWM_GRP1_REG_LOCK_MASK) {
+        status = STATUS_DEVICE_DATA_ERROR;
+    }
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (RestorePeriod) {
+        /* dce_panel_cntl.c restores CNTL2 before PERIOD_CNTL. A valid
+         * period alone cannot confirm that both registers took effect. */
+        Dcn->BacklightRestorePending = TRUE;
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL2, Dcn->GopBlPwmCntl2);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        PhxDcnMarkPwmWrite(Dcn);
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL,
+                                 Dcn->GopBlPwmPeriodCntl);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+    }
+    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, NewPwmCntl);
+    if (NT_SUCCESS(status)) {
+        PhxDcnMarkPwmWrite(Dcn);
+    }
+    return status;
+}
+
+static NTSTATUS
+PhxDcnVerifyPwmReg(_In_ const PHOENIX_KMD_STATE *Kmd,
+                   _In_ const PHOENIX_DCN314_STATE *Dcn,
+                   ULONG Register,
+                   ULONG Expected,
+                   ULONG Mask)
+{
+    ULONG value;
+    NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, Register, &value);
+
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if ((Dcn->PwmProfile == PhxPwmLen0001 && value == 0xffffffffu) ||
+        ((value ^ Expected) & Mask) != 0u) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS
 PhxDcnWriteBacklightReg(_In_ const PHOENIX_KMD_STATE *Kmd,
                         _Inout_ PHOENIX_DCN314_STATE *Dcn,
@@ -1187,48 +1295,23 @@ PhxDcnWriteBacklightReg(_In_ const PHOENIX_KMD_STATE *Kmd,
                         BOOLEAN RestorePeriod)
 {
     ULONG lockReg;
-    ULONG readBack;
     ULONG waited = 0u;
     NTSTATUS status;
     NTSTATUS unlockStatus;
-    const ULONG busy = BC250_PHX_DCN314_BL_PWM_GRP1_REG_LOCK_MASK |
-                       BC250_PHX_DCN314_BL_PWM_GRP1_REG_UPDATE_PENDING;
 
     status = PhxDcnWaitBacklightUpdate(Kmd, Dcn, &waited, &lockReg);
     if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    /* Follow dce_panel_cntl.c for the PWM group lock. An accepted MMIO
-     * write can still fail verification, so mark it for restoration now. */
+    /* Follow dce_panel_cntl.c for the PWM group lock. */
     lockReg |= BC250_PHX_DCN314_BL_PWM_GRP1_IGNORE_MASTER_LOCK;
     status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_GRP1_REG_LOCK,
                              lockReg | BC250_PHX_DCN314_BL_PWM_GRP1_REG_LOCK_MASK);
     if (!NT_SUCCESS(status)) {
         return status;
     }
-    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_GRP1_REG_LOCK, &readBack);
-    if (NT_SUCCESS(status) &&
-        (readBack & busy) != BC250_PHX_DCN314_BL_PWM_GRP1_REG_LOCK_MASK) {
-        status = STATUS_DEVICE_DATA_ERROR;
-    }
-    if (NT_SUCCESS(status) && RestorePeriod) {
-        /* dce_panel_cntl.c restores CNTL2 before PERIOD_CNTL. A valid
-         * period alone cannot confirm that both registers took effect. */
-        Dcn->BacklightRestorePending = TRUE;
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL2, Dcn->GopBlPwmCntl2);
-        if (NT_SUCCESS(status)) {
-            Dcn->BacklightModified = TRUE;
-            status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL,
-                                     Dcn->GopBlPwmPeriodCntl);
-        }
-    }
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, NewPwmCntl);
-        if (NT_SUCCESS(status)) {
-            Dcn->BacklightModified = TRUE;
-        }
-    }
+    status = PhxDcnWritePwmLocked(Kmd, Dcn, NewPwmCntl, RestorePeriod);
     unlockStatus = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_GRP1_REG_LOCK, lockReg);
     if (!NT_SUCCESS(status)) {
         return status;
@@ -1242,34 +1325,368 @@ PhxDcnWriteBacklightReg(_In_ const PHOENIX_KMD_STATE *Kmd,
         return status;
     }
     if (RestorePeriod) {
-        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL2, &readBack);
+        status = PhxDcnVerifyPwmReg(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL2,
+                                    Dcn->GopBlPwmCntl2, BC250_PHX_DCN314_BL_PWM_CNTL2_FIELDS_MASK);
         if (!NT_SUCCESS(status)) {
             return status;
         }
-        if (((readBack ^ Dcn->GopBlPwmCntl2) & BC250_PHX_DCN314_BL_PWM_CNTL2_FIELDS_MASK) != 0u) {
-            return STATUS_DEVICE_DATA_ERROR;
-        }
-        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL, &readBack);
+        status = PhxDcnVerifyPwmReg(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL,
+                                    Dcn->GopBlPwmPeriodCntl, BC250_PHX_DCN314_BL_PWM_PERIOD_MASK |
+                                    BC250_PHX_DCN314_BL_PWM_PERIOD_BITCNT_MASK);
         if (!NT_SUCCESS(status)) {
             return status;
-        }
-        if (((readBack ^ Dcn->GopBlPwmPeriodCntl) & (BC250_PHX_DCN314_BL_PWM_PERIOD_MASK |
-                                                    BC250_PHX_DCN314_BL_PWM_PERIOD_BITCNT_MASK)) != 0u) {
-            return STATUS_DEVICE_DATA_ERROR;
         }
     }
 
-    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, &readBack);
+    status = PhxDcnVerifyPwmReg(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, NewPwmCntl,
+                                BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK |
+                                BC250_PHX_DCN314_BL_PWM_FRACTIONAL_EN_MASK |
+                                BC250_PHX_DCN314_BL_PWM_EN_MASK);
     if (!NT_SUCCESS(status)) {
         return status;
     }
-    if (((readBack ^ NewPwmCntl) & (BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK |
-                                     BC250_PHX_DCN314_BL_PWM_FRACTIONAL_EN_MASK |
-                                     BC250_PHX_DCN314_BL_PWM_EN_MASK)) != 0u) {
-        return STATUS_DEVICE_DATA_ERROR;
-    }
     Dcn->BacklightRestorePending = FALSE;
     return STATUS_SUCCESS;
+}
+
+/* The low segment reaches the native curve as soon as every logical
+ * step fits. Use effective counts, not the unmasked period register. */
+typedef struct _PHX_DCN_PWM_SCALE {
+    ULONG Quantum;
+    ULONG Full;
+    ULONG Minimum;
+    ULONG Join;
+    ULONG Span;
+} PHX_DCN_PWM_SCALE;
+
+static NTSTATUS
+PhxDcnPanelPwmScale(ULONG Period, ULONG Pwm, PHX_DCN_PWM_SCALE *Scale)
+{
+    ULONG bits = (Period & BC250_PHX_DCN314_BL_PWM_PERIOD_BITCNT_MASK) >>
+                 BC250_PHX_DCN314_BL_PWM_PERIOD_BITCNT_SHIFT;
+    ULONG join;
+
+    if (Period == 0xffffffffu || Pwm == 0xffffffffu ||
+        (Pwm & BC250_PHX_DCN314_BL_PWM_EN_MASK) == 0u) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    Scale->Quantum = bits && !(Pwm & BC250_PHX_DCN314_BL_PWM_FRACTIONAL_EN_MASK)
+                         ? 1u << (16u - bits) : 1u;
+    Scale->Full = Bc250PhxDcn314PwmLevelToDuty(100u, Period, Pwm) / Scale->Quantum;
+    if (!Scale->Full) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    /* The first positive LEN0001 firmware level is 2. This is a duty
+     * policy, not a measured luminance or a ramp capability. */
+    Scale->Minimum = Bc250PhxDcn314PwmLevelToDuty(2u, Period, Pwm) / Scale->Quantum;
+    Scale->Span = Scale->Join = 0u;
+    if (Scale->Full - Scale->Minimum >= 100u) {
+        for (join = 4u; join <= 100u; ++join) {
+            ULONG end = (join * Scale->Full + 50u) / 100u;
+            if (end >= Scale->Minimum + join) {
+                Scale->Join = join;
+                Scale->Span = end - Scale->Minimum;
+                break;
+            }
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Short periods retain the native upper range. Requests can share a
+ * physical step. Enumeration returns one representative per step. */
+static ULONG
+PhxDcnActivePwmDuty(const PHX_DCN_PWM_SCALE *Scale, UCHAR Level)
+{
+    ULONG units;
+
+    if (Level < Scale->Join) {
+        units = Scale->Minimum + (Level * Scale->Span + Scale->Join / 2u) / Scale->Join;
+    } else {
+        units = (Level * Scale->Full + 50u) / 100u;
+        if (units < Scale->Minimum) {
+            units = Scale->Minimum;
+        }
+    }
+    return units * Scale->Quantum;
+}
+
+static UCHAR
+PhxDcnLogicalBrightness(const PHX_DCN_PWM_SCALE *Scale, ULONG Units)
+{
+    if (Units == Scale->Full) {
+        return 100u;
+    }
+    if (Units <= Scale->Minimum) {
+        return 0u;
+    }
+    if (Units < Scale->Minimum + Scale->Span) {
+        return (UCHAR)(((Units - Scale->Minimum) * Scale->Join + Scale->Span / 2u) / Scale->Span);
+    }
+    return (UCHAR)((Units * 100u + Scale->Full / 2u) / Scale->Full);
+}
+
+static void
+PhxDcnSelectPanelBrightness(_In_ const BC250_DEVICE *Device, _Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    PHX_DCN_PWM_SCALE scale;
+    ULONG units;
+
+    if (Dcn->PwmProfile == PhxPwmUnavailable || !PhoenixKmdIsTargetProfile(Device) ||
+        !Dcn->EdidValid || Dcn->EdidBytes < BC250_EDID_BLOCK ||
+        Dcn->Edid[8] != 0x30u || Dcn->Edid[9] != 0xaeu ||
+        Dcn->Edid[10] != 0x01u || Dcn->Edid[11] != 0x00u) {
+        return;
+    }
+    if (Dcn->GopBlPwmCntl2 == 0xffffffffu ||
+        !NT_SUCCESS(PhxDcnPanelPwmScale(Dcn->GopBlPwmPeriodCntl, Dcn->GopBlPwmCntl, &scale))) {
+        Dcn->PwmProfile = PhxPwmUnavailable;
+        return;
+    }
+    units = (Dcn->GopBlPwmCntl & BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK) / scale.Quantum;
+    if (units > scale.Full) {
+        Dcn->PwmProfile = PhxPwmUnavailable;
+        return;
+    }
+    Dcn->PwmProfile = PhxPwmLen0001;
+    Dcn->PanelScaleCount = scale.Full;
+    if (!units) {
+        /* Do not interpret a firmware blank as a user request. */
+        Dcn->PwmWake = PhxPwmFirmwareBlank;
+        return;
+    }
+    Dcn->SavedBrightness = Dcn->CurrentBrightness = PhxDcnLogicalBrightness(&scale, units);
+}
+
+static NTSTATUS
+PhxDcnReadPanelPwm(_In_ const PHOENIX_KMD_STATE *Kmd, _In_ const PHOENIX_DCN314_STATE *Dcn,
+                   PHX_DCN_PWM_SCALE *Scale, ULONG *Units)
+{
+    ULONG period;
+    ULONG pwm;
+    NTSTATUS status;
+
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL, &period);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, &pwm);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    status = PhxDcnPanelPwmScale(period, pwm, Scale);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    *Units = (pwm & BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK) / Scale->Quantum;
+    if (*Units > Scale->Full) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    return status;
+}
+
+/* An inherited zero is ambiguous. Require a completed panel sequence
+ * and its effective light-on indication. Do not modify the sequencer. */
+static NTSTATUS
+PhxDcnCheckPanelOn(_In_ const PHOENIX_KMD_STATE *Kmd, _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    ULONG ctrl;
+    ULONG state;
+    NTSTATUS status;
+
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_CNTL, &ctrl);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_STATE, &state);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (ctrl == 0xffffffffu || state == 0xffffffffu ||
+        !(state & BC250_PHX_DCN314_PANEL_PWRSEQ_DONE_MASK)) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (ctrl & BC250_PHX_DCN314_PANEL_BLON_OVERRIDE_MASK) {
+        return (ctrl & BC250_PHX_DCN314_PANEL_BLON_MASK) ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
+    }
+    return (state & BC250_PHX_DCN314_PANEL_PWRSEQ_BLON_MASK) ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
+}
+
+/* Compute the next write from live timing. A zero period can be
+ * restored only from the same adapter's saved pre-sleep timing. */
+typedef struct _PHX_DCN_PWM_WRITE {
+    ULONG Period;
+    ULONG Control;
+    BOOLEAN Restore;
+} PHX_DCN_PWM_WRITE;
+
+static NTSTATUS
+PhxDcnPreparePwmWrite(_In_ const PHOENIX_KMD_STATE *Kmd,
+                      _In_ const PHOENIX_DCN314_STATE *Dcn,
+                      BOOLEAN Inherited,
+                      PHX_DCN_PWM_WRITE *Write)
+{
+    NTSTATUS status;
+
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL, &Write->Period);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (Dcn->PwmProfile == PhxPwmLen0001 && Write->Period == 0xffffffffu) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    Write->Restore = (Dcn->BacklightRestorePending ||
+                     (Write->Period & BC250_PHX_DCN314_BL_PWM_PERIOD_MASK) == 0u) ? TRUE : FALSE;
+    if (Write->Restore) {
+        Write->Period = Dcn->GopBlPwmPeriodCntl;
+        if ((Write->Period & BC250_PHX_DCN314_BL_PWM_PERIOD_MASK) == 0u) {
+            return STATUS_DEVICE_NOT_READY;
+        }
+    }
+
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, &Write->Control);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (Dcn->PwmProfile == PhxPwmLen0001 && Write->Control == 0xffffffffu) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    if (Inherited && (Write->Restore || !(Write->Control & BC250_PHX_DCN314_BL_PWM_EN_MASK))) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if ((Write->Control & BC250_PHX_DCN314_BL_PWM_EN_MASK) == 0u) {
+        Write->Control = (Dcn->GopBlPwmCntl & ~BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK) |
+                  BC250_PHX_DCN314_BL_PWM_EN_MASK;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* A firmware blank may have ended while Windows acquired the source.
+ * If firmware already lit the panel, keep its live duty. */
+static NTSTATUS
+PhxDcnCheckInheritedPwm(_In_ const PHOENIX_KMD_STATE *Kmd,
+                        _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                        _In_ const PHX_DCN_PWM_SCALE *Scale,
+                        ULONG Control)
+{
+    ULONG units = (Control & BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK) / Scale->Quantum;
+
+    if (units > Scale->Full) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    if (Dcn->PwmSource == PhxPwmVerified) {
+        /* In FirmwareBlank the only verified write was the standby zero.
+         * Confirm both the level and its scale before adopting a firmware
+         * change or writing the floor. Keep the original GOP obligation. */
+        const ULONG busy = BC250_PHX_DCN314_BL_PWM_GRP1_REG_LOCK_MASK |
+                           BC250_PHX_DCN314_BL_PWM_GRP1_REG_UPDATE_PENDING;
+        const ULONG group = BC250_PHX_DCN314_PWRSEQ0_BL_PWM_GRP1_REG_LOCK;
+        PHX_DCN_PWM_SCALE sample;
+        ULONG confirmed;
+        NTSTATUS status = PhxDcnCheckPanelOn(Kmd, Dcn);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        status = PhxDcnVerifyPwmReg(Kmd, Dcn, group, 0u, busy);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        status = PhxDcnReadPanelPwm(Kmd, Dcn, &sample, &confirmed);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        if (sample.Quantum != Scale->Quantum || sample.Full != Scale->Full || confirmed != units) {
+            return STATUS_DEVICE_DATA_ERROR;
+        }
+        status = PhxDcnVerifyPwmReg(Kmd, Dcn, group, 0u, busy);
+        if (!NT_SUCCESS(status) || !units) {
+            return status;
+        }
+    } else if (!units || PhxDcnPwmStale(Dcn)) {
+        return PhxDcnCheckPanelOn(Kmd, Dcn);
+    }
+    Dcn->CurrentBrightness = Dcn->SavedBrightness = PhxDcnLogicalBrightness(Scale, units);
+    Dcn->PanelScaleCount = Scale->Full;
+    Dcn->PwmWake = PhxPwmIdle;
+    return STATUS_SUCCESS;
+}
+
+static void
+PhxDcnCommitPwmLevel(_Inout_ PHOENIX_DCN314_STATE *Dcn,
+                     ULONG Full,
+                     UCHAR Level,
+                     BOOLEAN UpdateLogical)
+{
+    Dcn->PwmSource = PhxPwmVerified;
+    if (Dcn->PwmProfile == PhxPwmLen0001) {
+        Dcn->PanelScaleCount = Full;
+        if (!PhxDcnMonitorOff(Dcn)) {
+            Dcn->PwmWake = PhxPwmIdle;
+        }
+    }
+    if (UpdateLogical) {
+        Dcn->CurrentBrightness = Dcn->SavedBrightness = Level;
+    }
+}
+
+static NTSTATUS
+PhxDcnApplyBacklight(_In_ const PHOENIX_KMD_STATE *Kmd,
+                          _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                          UCHAR Level,
+                          BOOLEAN UpdateLogical,
+                          BOOLEAN ForceDark)
+{
+    PHX_DCN_PWM_SCALE scale = {0};
+    PHX_DCN_PWM_WRITE write = {0};
+    BOOLEAN inherited;
+    ULONG duty;
+    ULONG newCntl;
+    NTSTATUS status;
+
+    if (Kmd == NULL || Dcn == NULL || Dcn->PwmProfile == PhxPwmUnavailable || Dcn->HwAccessLost) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (Level > 100u) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Keep the last target on error. A D3 zero is not a measured D0 level. */
+    inherited = !ForceDark && Dcn->PwmWake == PhxPwmFirmwareBlank && !UpdateLogical && !PhxDcnMonitorOff(Dcn);
+    if (Dcn->PwmProfile != PhxPwmLen0001) {
+        Dcn->PwmSource = PhxDcnPwmModified(Dcn) ? PhxPwmUnverified : PhxPwmOriginalStale;
+    }
+    status = PhxDcnPreparePwmWrite(Kmd, Dcn, inherited, &write);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (Dcn->PwmProfile == PhxPwmLen0001) {
+        status = PhxDcnPanelPwmScale(write.Period, write.Control, &scale);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        if (inherited) {
+            status = PhxDcnCheckInheritedPwm(Kmd, Dcn, &scale, write.Control);
+            if (!NT_SUCCESS(status) || Dcn->PwmWake == PhxPwmIdle) {
+                return status;
+            }
+        }
+        duty = (ForceDark || PhxDcnMonitorOff(Dcn)) ? 0u : PhxDcnActivePwmDuty(&scale, Level);
+    } else {
+        duty = Bc250PhxDcn314PwmLevelToDuty(Level, write.Period, write.Control);
+    }
+    newCntl = (write.Control & ~BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK) |
+              (duty & BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK);
+
+    status = PhxDcnWriteBacklightReg(Kmd, Dcn, newCntl, write.Restore);
+    if (NT_SUCCESS(status)) {
+        PhxDcnCommitPwmLevel(Dcn, scale.Full, Level, UpdateLogical);
+    } else if (Dcn->PwmProfile == PhxPwmLen0001 && !PhxDcnMonitorOff(Dcn) &&
+               PhxDcnPwmStale(Dcn) && Dcn->PwmWake == PhxPwmIdle) {
+        /* Retry the previous target. Keep the firmware guard for an
+         * inherited blank until its first verified wake. */
+        Dcn->PwmWake = PhxPwmApplyTarget;
+    }
+    return status;
 }
 
 static NTSTATUS
@@ -1278,61 +1695,35 @@ PhxDcnSetBacklightLevelHw(_In_ const PHOENIX_KMD_STATE *Kmd,
                           UCHAR Level,
                           BOOLEAN UpdateLogical)
 {
-    ULONG curCntl;
-    ULONG periodCntl;
-    ULONG duty;
-    ULONG newCntl;
-    BOOLEAN restorePeriod;
+    return PhxDcnApplyBacklight(Kmd, Dcn, Level, UpdateLogical, FALSE);
+}
+
+/* A confirmed OS visibility grant is published to SourceVisible only
+ * after the display backend returns. The caller has either that grant
+ * or a successful D0 unblank of an already visible source. */
+static void
+PhxDcnWakeVisiblePanel(_Inout_ BC250_DEVICE *Device)
+{
+    PHOENIX_DCN314_STATE *dcn = PhxDcnState(Device);
+    PHOENIX_KMD_STATE *kmd = PhxDcnKmdState(Device);
     NTSTATUS status;
 
-    if (Kmd == NULL || Dcn == NULL || !Dcn->BacklightSupported || Dcn->HwAccessLost) {
-        return STATUS_DEVICE_NOT_READY;
+    if (!dcn || !kmd || dcn->PwmProfile != PhxPwmLen0001 || KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return;
     }
-    if (Level > 100u) {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    /* Until a complete write succeeds, Get must keep the requested level.
-     * A failed D0 restore can leave the temporary D3 zero in the register. */
-    Dcn->BacklightReadbackStale = TRUE;
-    curCntl = 0u;
-    periodCntl = 0u;
-    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL, &periodCntl);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-    restorePeriod = (Dcn->BacklightRestorePending ||
-                     (periodCntl & BC250_PHX_DCN314_BL_PWM_PERIOD_MASK) == 0u) ? TRUE : FALSE;
-    if (restorePeriod) {
-        /* Use only the adapter's own validated pre-sleep timing. */
-        periodCntl = Dcn->GopBlPwmPeriodCntl;
-        if ((periodCntl & BC250_PHX_DCN314_BL_PWM_PERIOD_MASK) == 0u) {
-            return STATUS_DEVICE_NOT_READY;
+    ExAcquireFastMutex(&dcn->BacklightLock);
+    if (dcn->PwmWake != PhxPwmIdle && dcn->Initialized && dcn->Admitted && !dcn->Unwound &&
+        !dcn->HwAccessLost && dcn->PwmProfile != PhxPwmUnavailable && Device->DcnWriteEnabled &&
+        !PhxDcnMonitorOff(dcn) && !dcn->Blanked && !Device->DcnBlanked &&
+        Device->DisplayStart != BC250_DISPLAY_START_NO_POST &&
+        InterlockedCompareExchange(&Device->StartVisibilityPending, 0L, 0L) == 0L) {
+        status = PhxDcnSetBacklightLevelHw(kmd, dcn, dcn->CurrentBrightness, FALSE);
+        if (!NT_SUCCESS(status)) {
+            GuardLog("phx-dcn314: visible PWM restore pending target=%u status=0x%08X",
+                     (ULONG)dcn->CurrentBrightness, (ULONG)status);
         }
     }
-
-    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, &curCntl);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-    if ((curCntl & BC250_PHX_DCN314_BL_PWM_EN_MASK) == 0u) {
-        curCntl = (Dcn->GopBlPwmCntl & ~BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK) |
-                  BC250_PHX_DCN314_BL_PWM_EN_MASK;
-    }
-
-    duty = (ULONG)Bc250PhxDcn314PwmLevelToDuty((uint32_t)Level, (uint32_t)periodCntl, (uint32_t)curCntl);
-    newCntl = (curCntl & ~BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK) |
-              (duty & BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK);
-
-    status = PhxDcnWriteBacklightReg(Kmd, Dcn, newCntl, restorePeriod);
-    if (NT_SUCCESS(status)) {
-        Dcn->BacklightReadbackStale = FALSE;
-        if (UpdateLogical) {
-            Dcn->CurrentBrightness = Level;
-            Dcn->SavedBrightness = Level;
-        }
-    }
-    return status;
+    ExReleaseFastMutex(&dcn->BacklightLock);
 }
 
 /* Serialize the monitor transition with brightness callbacks. Standby uses
@@ -1349,13 +1740,24 @@ PhxDcnMonitorBacklight(_In_ const BC250_DEVICE *Device,
     if (locked) {
         ExAcquireFastMutex(&Dcn->BacklightLock);
     }
-    if (Off && !Dcn->MonitorPoweredOff) {
-        Dcn->SavedBrightness = Dcn->CurrentBrightness;
-    }
-    Dcn->MonitorPoweredOff = Off;
     level = Dcn->CurrentBrightness;
-    if (Dcn->Admitted && !Dcn->Unwound && !Dcn->HwAccessLost &&
-        Device->DcnWriteEnabled && Dcn->BacklightSupported) {
+    if (Off) {
+        if (!PhxDcnMonitorOff(Dcn)) {
+            Dcn->SavedBrightness = level;
+            Dcn->PwmWake = Dcn->PwmWake == PhxPwmFirmwareBlank
+                ? PhxPwmSuspendedBlank : PhxPwmSuspendedTarget;
+        }
+    } else if (Dcn->PwmProfile == PhxPwmLen0001) {
+        /* Do not light a blanked source. D0 attempts the write after DPG. */
+        Dcn->PwmWake = Dcn->PwmWake == PhxPwmSuspendedBlank || Dcn->PwmWake == PhxPwmFirmwareBlank
+            ? PhxPwmFirmwareBlank : PhxPwmApplyTarget;
+    } else {
+        Dcn->PwmWake = PhxPwmIdle;
+    }
+
+    if ((Off || Dcn->PwmProfile != PhxPwmLen0001) &&
+        Dcn->Admitted && !Dcn->Unwound && !Dcn->HwAccessLost &&
+        Device->DcnWriteEnabled && Dcn->PwmProfile != PhxPwmUnavailable) {
         NTSTATUS status = PhxDcnSetBacklightLevelHw(Kmd, Dcn, Off ? 0u : level, FALSE);
         if (!NT_SUCCESS(status)) {
             GuardLog("phx-dcn314: monitor PWM off=%u target=%u failed 0x%08X",
@@ -1368,189 +1770,348 @@ PhxDcnMonitorBacklight(_In_ const BC250_DEVICE *Device,
     return level;
 }
 
+/* A failed read or an absent device must not supply a read-modify-write value. */
+static NTSTATUS
+PhxDcnReadOtgGlobals(_In_ const PHOENIX_KMD_STATE *Kmd,
+                     _In_ const PHOENIX_DCN314_STATE *Dcn,
+                     _Out_ uint32_t *G0, _Out_ uint32_t *G1, _Out_ uint32_t *G2)
+{
+    NTSTATUS status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, G0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, G1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, G2);
+    if (NT_SUCCESS(status) && (*G0 == 0xFFFFFFFFu || *G1 == 0xFFFFFFFFu || *G2 == 0xFFFFFFFFu)) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    return status;
+}
+
+/* Confirm only the fields we own. Ignore reserved bits, but do not
+ * interpret a disconnected register aperture as a successful readback. */
+static NTSTATUS
+PhxDcnCheckDisplayReg(_In_ const PHOENIX_KMD_STATE *Kmd,
+                      _In_ const PHOENIX_DCN314_STATE *Dcn,
+                      ULONG Reg,
+                      ULONG Expected,
+                      ULONG Mask)
+{
+    ULONG value = 0u;
+    NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, Reg, &value);
+
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (value == 0xffffffffu || ((value ^ Expected) & Mask) != 0u) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Once a write was issued, even a failed verification requires recovery. */
+static NTSTATUS
+PhxDcnWriteOtgLockWord(_In_ const PHOENIX_KMD_STATE *Kmd,
+                       _In_ const PHOENIX_DCN314_STATE *Dcn,
+                       ULONG Offset, ULONG Value, BOOLEAN Restore, _Inout_opt_ BOOLEAN *Modified)
+{
+    ULONG mask;
+    NTSTATUS status;
+
+    switch (Offset) {
+    case BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0:
+        mask = BC250_PHX_DCN314_OTG_LOCK_DB_START_X_MASK | BC250_PHX_DCN314_OTG_LOCK_DB_END_X_MASK |
+               BC250_PHX_DCN314_OTG_LOCK_DB_EN_MASK;
+        break;
+    case BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1:
+        mask = BC250_PHX_DCN314_OTG_LOCK_DB_START_Y_MASK | BC250_PHX_DCN314_OTG_LOCK_DB_END_Y_MASK;
+        break;
+    case BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2:
+        mask = BC250_PHX_DCN314_OTG_GLOBAL_UPDATE_LOCK_EN_MASK | BC250_PHX_DCN314_OTG_MASTER_LOCK_SEL_MASK;
+        break;
+    case BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT:
+        mask = BC250_PHX_DCN314_OTG_VUPDATE_KEEPOUT_EN_MASK;
+        break;
+    default:
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* Restore only the fields that the acquiring transaction may have cleared. */
+    if (Restore) {
+        ULONG current = 0u;
+        status = PhxDcnReadSeg2(Kmd, Dcn, Offset, &current);
+        if (!NT_SUCCESS(status)) return status;
+        if (current == 0xffffffffu) return STATUS_DEVICE_DATA_ERROR;
+        Value = (current & ~mask) | (Value & mask);
+    }
+    status = PhxDcnWriteSeg2(Kmd, Dcn, Offset, Value);
+    if (!NT_SUCCESS(status)) return status;
+    if (Modified != NULL) *Modified = TRUE;
+    return PhxDcnCheckDisplayReg(Kmd, Dcn, Offset, Value, mask);
+}
+
+/* OTG0 has a request bit, not an owner ID. A request already present
+ * on entry is never ours to clear. The acknowledgement can lag release. */
+static NTSTATUS
+PhxDcnCheckOtgMasterIdle(_In_ const PHOENIX_KMD_STATE *Kmd,
+                         _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    ULONG value = 0u;
+    NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, &value);
+    if (!NT_SUCCESS(status)) return status;
+    if (value == 0xffffffffu) return STATUS_DEVICE_DATA_ERROR;
+    return (value & BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK) ? STATUS_DEVICE_BUSY : STATUS_SUCCESS;
+}
+
 /* Clear Stock AMD's leftover OTG0 master-update-lock double-buffer and
  * VUPDATE keepout bits so DIRQL 10 us lock polls never hang or miss when
  * V_TOTAL shrinks from 60 Hz (6456) to 144 Hz (2690). */
 static NTSTATUS
 PhxDcnClearOtgLockControls(_In_ const PHOENIX_KMD_STATE *Kmd,
                            _In_ const PHOENIX_DCN314_STATE *Dcn,
-                           _Out_opt_ BOOLEAN *OutMutated)
+                           _Inout_opt_ BOOLEAN *OutMutated)
 {
     uint32_t g0 = 0u, g1 = 0u, g2 = 0u;
     uint32_t n0 = 0u, n1 = 0u, n2 = 0u;
     ULONG keepout = 0u;
     NTSTATUS status;
 
-    if (OutMutated != NULL) {
-        *OutMutated = FALSE;
-    }
-    status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &g0);
-    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &g1);
-    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &g2);
+    status = PhxDcnCheckOtgMasterIdle(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnReadOtgGlobals(Kmd, Dcn, &g0, &g1, &g2);
     if (NT_SUCCESS(status)) status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT, &keepout);
+    if (NT_SUCCESS(status) && keepout == 0xFFFFFFFFu) return STATUS_DEVICE_DATA_ERROR;
     if (!NT_SUCCESS(status)) {
         return status;
     }
 
     Bc250PhxDcn314ClearOtgLockDb(g0, g1, g2, &n0, &n1, &n2);
     if (n0 != g0) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, n0);
-        if (NT_SUCCESS(status) && OutMutated != NULL) *OutMutated = TRUE;
+        status = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, n0, FALSE, OutMutated);
     }
     if (NT_SUCCESS(status) && n1 != g1) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, n1);
-        if (NT_SUCCESS(status) && OutMutated != NULL) *OutMutated = TRUE;
+        status = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, n1, FALSE, OutMutated);
     }
     if (NT_SUCCESS(status) && n2 != g2) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, n2);
-        if (NT_SUCCESS(status) && OutMutated != NULL) *OutMutated = TRUE;
+        status = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, n2, FALSE, OutMutated);
     }
     if (NT_SUCCESS(status) && (keepout & BC250_PHX_DCN314_OTG_VUPDATE_KEEPOUT_EN_MASK) != 0u) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT,
-                                 keepout & ~BC250_PHX_DCN314_OTG_VUPDATE_KEEPOUT_EN_MASK);
-        if (NT_SUCCESS(status) && OutMutated != NULL) *OutMutated = TRUE;
+        status = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT,
+                                        keepout & ~BC250_PHX_DCN314_OTG_VUPDATE_KEEPOUT_EN_MASK, FALSE, OutMutated);
     }
     return status;
 }
 
-/* DIRQL-safe OTG0 vertical timing update core (bounded <= 10 us lock poll,
- * 0 alloc, 0 logs, always unlocks OTG0_MASTER_UPDATE_LOCK even on error).
- * When CheckWindow is TRUE, verifies OTG0_STATUS_POSITION.V_COUNT lies in the
- * safe beam window before touching any register so V_TOTAL shrinks (6456 -> 2690)
- * never trigger a 15-bit OTG vertical counter wrap. */
+/* Try all three saved global controls and retain the first error. */
 static NTSTATUS
-PhxDcnProgramOtgVTimingCore(_Inout_ BC250_DEVICE *Device,
-                            _In_ const PHOENIX_KMD_STATE *Kmd,
-                            _In_ const PHOENIX_DCN314_STATE *Dcn,
-                            ULONG VTotalReg,
-                            ULONG VTotalMinReg,
-                            ULONG VTotalMaxReg,
-                            ULONG VBlankStartEndReg,
-                            ULONG VSyncAReg,
-                            BOOLEAN PatchBlankOffset0,
-                            BOOLEAN CheckWindow,
-                            ULONG SafeMinLine,
-                            ULONG SafeMaxLine,
-                            ULONG HardMaxLine,
-                            BOOLEAN StrictWindow)
+PhxDcnRestoreOtgGlobals(_In_ const PHOENIX_KMD_STATE *Kmd,
+                        _In_ const PHOENIX_DCN314_STATE *Dcn,
+                        ULONG G0, ULONG G1, ULONG G2)
 {
-    ULONG waited;
-    ULONG lockVal;
-    ULONG readVTotal;
+    NTSTATUS status = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, G0, TRUE, NULL);
+    NTSTATUS next = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, G1, TRUE, NULL);
+    if (NT_SUCCESS(status)) status = next;
+    next = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, G2, TRUE, NULL);
+    return NT_SUCCESS(status) ? next : status;
+}
+
+/* Called only after this serialized operation issued the request. Verify
+ * release even on failure. Retry once after a fresh, valid read of a held
+ * request. Never carry ownership across calls or hide the first error. */
+static NTSTATUS
+PhxDcnReleaseOtgMaster(_In_ const PHOENIX_KMD_STATE *Kmd,
+                       _In_ const PHOENIX_DCN314_STATE *Dcn,
+                       NTSTATUS Cause,
+                       _Out_opt_ NTSTATUS *Recovery)
+{
+    const ULONG reg = BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK;
+    const ULONG request = BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK;
+    NTSTATUS recovery = STATUS_SUCCESS;
+    NTSTATUS release = PhxDcnWriteSeg2(Kmd, Dcn, reg, 0u);
+    if (NT_SUCCESS(release)) release = PhxDcnCheckDisplayReg(Kmd, Dcn, reg, 0u, request);
+    if (!NT_SUCCESS(release)) {
+        ULONG value = 0u;
+        recovery = PhxDcnReadSeg2(Kmd, Dcn, reg, &value);
+        if (NT_SUCCESS(recovery) && value == 0xffffffffu) recovery = STATUS_DEVICE_DATA_ERROR;
+        if (NT_SUCCESS(recovery) && (value & request)) {
+            recovery = PhxDcnWriteSeg2(Kmd, Dcn, reg, 0u);
+            if (NT_SUCCESS(recovery)) recovery = PhxDcnCheckDisplayReg(Kmd, Dcn, reg, 0u, request);
+        }
+    }
+    if (Recovery != NULL) *Recovery = recovery;
+    return NT_SUCCESS(Cause) ? release : Cause;
+}
+
+static NTSTATUS
+PhxDcnCheckOtgTiming(_In_ const PHOENIX_KMD_STATE *Kmd,
+                     _In_ const PHOENIX_DCN314_STATE *Dcn,
+                     ULONG Total,
+                     ULONG Minimum,
+                     ULONG Maximum,
+                     ULONG Blank,
+                     ULONG Sync,
+                     BOOLEAN CheckOffset)
+{
     NTSTATUS status;
-
-    if (Device == NULL || Kmd == NULL || Dcn == NULL || Dcn->HwAccessLost) {
-        return STATUS_DEVICE_NOT_READY;
-    }
-
-    if (CheckWindow) {
-        ULONG otgPos = 0u;
-        ULONG vPos;
-        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_POSITION, &otgPos);
-        if (!NT_SUCCESS(status)) {
-            return status;
-        }
-        vPos = otgPos & BC250_PHX_DCN314_OTG_POS_VERT_MASK;
-        if (vPos >= HardMaxLine) {
-            return STATUS_RETRY;
-        }
-        if (StrictWindow && !Bc250PhxDcn314VCountInSafeWindow((uint32_t)vPos,
-                                                              (uint32_t)SafeMinLine,
-                                                              (uint32_t)SafeMaxLine)) {
-            return STATUS_RETRY;
-        }
-    }
-
-    status = PhxDcnClearOtgLockControls(Kmd, Dcn, NULL);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-
-    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK,
-                             BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK);
-    if (NT_SUCCESS(status)) {
-        waited = 0u;
-        for (;;) {
-            lockVal = 0u;
-            status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, &lockVal);
-            if (!NT_SUCCESS(status) ||
-                (lockVal & BC250_PHX_DCN314_OTG_MASTER_LOCK_STATUS_MASK) != 0u) {
-                break;
-            }
-            if (waited >= PHX_DCN_LOCK_STALL_MAX_US) {
-                InterlockedIncrement(&Device->DcnLockTimeouts);
-                status = STATUS_IO_TIMEOUT;
-                break;
-            }
-            KeStallExecutionProcessor(1u);
-            waited++;
-        }
-    }
-
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL, VTotalReg);
-    }
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MAX, VTotalMaxReg);
-    }
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MIN, VTotalMinReg);
-    }
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_BLANK_START_END, VBlankStartEndReg);
-    }
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_SYNC_A, VSyncAReg);
-    }
-    if (NT_SUCCESS(status) && PatchBlankOffset0) {
-        ULONG bo0 = 0u;
-        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0, &bo0);
-        if (NT_SUCCESS(status)) {
-            ULONG newBo0 = (ULONG)Bc250PhxDcn314PatchBlankOffset0VBlankEnd((uint32_t)bo0,
-                                                                          (uint32_t)VBlankStartEndReg);
-            if (newBo0 != bo0) {
-                status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0, newBo0);
-            }
-        }
-    }
-
-    /* Always unlock OTG0_MASTER_UPDATE_LOCK, even on error. */
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
-    } else {
-        (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
-        return status;
-    }
-
-    readVTotal = 0u;
-    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL, &readVTotal);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-    if ((readVTotal & BC250_PHX_DCN314_OTG_V_TOTAL_MASK) !=
-        (VTotalReg & BC250_PHX_DCN314_OTG_V_TOTAL_MASK)) {
-        return STATUS_DEVICE_DATA_ERROR;
-    }
-    return STATUS_SUCCESS;
+    status = PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL,
+                                    Total, BC250_PHX_DCN314_OTG_V_TOTAL_MASK);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MIN,
+                                    Minimum, BC250_PHX_DCN314_OTG_V_TOTAL_MIN_MASK);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MAX,
+                                    Maximum, BC250_PHX_DCN314_OTG_V_TOTAL_MAX_MASK);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_BLANK_START_END, Blank,
+                                    BC250_PHX_DCN314_OTG_V_BLANK_START_MASK | BC250_PHX_DCN314_OTG_V_BLANK_END_MASK);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_SYNC_A, Sync,
+                                    BC250_PHX_DCN314_OTG_V_SYNC_A_START_MASK | BC250_PHX_DCN314_OTG_V_SYNC_A_END_MASK);
+    if (!NT_SUCCESS(status) || !CheckOffset) return status;
+    return PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0,
+                                  (ULONG)Bc250PhxDcn314PatchBlankOffset0VBlankEnd(0u, (uint32_t)Blank),
+                                  BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_MASK);
 }
 
 typedef struct _PHX_DCN_OTG_VTIMING_CTX {
     BC250_DEVICE *Device;
     const PHOENIX_KMD_STATE *Kmd;
-    const PHOENIX_DCN314_STATE *Dcn;
+    PHOENIX_DCN314_STATE *Dcn;
     ULONG VTotalReg;
     ULONG VTotalMinReg;
     ULONG VTotalMaxReg;
     ULONG VBlankStartEndReg;
     ULONG VSyncAReg;
     BOOLEAN PatchBlankOffset0;
-    BOOLEAN CheckWindow;
-    ULONG SafeMinLine;
-    ULONG SafeMaxLine;
-    ULONG HardMaxLine;
+    ULONG CurrentLines;
+    uint32_t SafeMinLine;
+    uint32_t SafeMaxLine;
+    uint32_t HardMaxLine;
     BOOLEAN StrictWindow;
     NTSTATUS Status;
 } PHX_DCN_OTG_VTIMING_CTX;
+
+/* Check the hard limit even on the serialized path. The earlier wait
+ * does not protect against a delay before the interrupt callback. */
+static NTSTATUS
+PhxDcnCheckOtgBeam(_In_ const PHX_DCN_OTG_VTIMING_CTX *Ctx)
+{
+    ULONG pos = 0u;
+    NTSTATUS status = PhxDcnReadSeg2(Ctx->Kmd, Ctx->Dcn, BC250_PHX_DCN314_OTG0_STATUS_POSITION, &pos);
+    if (!NT_SUCCESS(status)) return status;
+    pos &= BC250_PHX_DCN314_OTG_POS_VERT_MASK;
+    if (pos >= Ctx->HardMaxLine) return STATUS_RETRY;
+    if (Ctx->StrictWindow &&
+        !Bc250PhxDcn314VCountInSafeWindow((uint32_t)pos, Ctx->SafeMinLine, Ctx->SafeMaxLine)) {
+        return STATUS_RETRY;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Require both our request bit and the acknowledgement. A stale ACK alone
+ * cannot authorize a payload. Cap the last passive step at the remaining time. */
+static NTSTATUS
+PhxDcnWaitOtgMaster(_Inout_ BC250_DEVICE *Device,
+                    _In_ const PHOENIX_KMD_STATE *Kmd,
+                    _In_ const PHOENIX_DCN314_STATE *Dcn,
+                    BOOLEAN Passive)
+{
+    const ULONG limit = Passive ? PHX_DCN_PASSIVE_LOCK_MAX_US : PHX_DCN_LOCK_STALL_MAX_US;
+    const ULONG locked = BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK | BC250_PHX_DCN314_OTG_MASTER_LOCK_STATUS_MASK;
+    ULONG waited = 0u;
+
+    for (;;) {
+        ULONG value = 0u;
+        ULONG step;
+        NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, &value);
+        if (!NT_SUCCESS(status)) return status;
+        if (value == 0xffffffffu) return STATUS_DEVICE_DATA_ERROR;
+        if ((value & locked) == locked) return STATUS_SUCCESS;
+        if (waited >= limit) {
+            InterlockedIncrement(&Device->DcnLockTimeouts);
+            return STATUS_IO_TIMEOUT;
+        }
+        step = waited < PHX_DCN_LOCK_STALL_MAX_US ? 1u : 50u;
+        if (step > limit - waited) step = limit - waited;
+        KeStallExecutionProcessor(step);
+        waited += step;
+    }
+}
+
+/* A rejected write has not issued a request. Once issued, release it
+ * even if the bounded acknowledgement poll fails. */
+static NTSTATUS
+PhxDcnLockOtgMaster(_Inout_ BC250_DEVICE *Device,
+                    _In_ const PHOENIX_KMD_STATE *Kmd,
+                    _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    NTSTATUS status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK,
+                                      BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnWaitOtgMaster(Device, Kmd, Dcn, FALSE);
+    return NT_SUCCESS(status) ? status : PhxDcnReleaseOtgMaster(Kmd, Dcn, status, NULL);
+}
+
+static NTSTATUS
+PhxDcnWriteOtgTiming(_In_ const PHX_DCN_OTG_VTIMING_CTX *Ctx)
+{
+    const PHOENIX_KMD_STATE *Kmd = Ctx->Kmd;
+    PHOENIX_DCN314_STATE *Dcn = Ctx->Dcn;
+    NTSTATUS status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL, Ctx->VTotalReg);
+    if (!NT_SUCCESS(status)) return status;
+
+    /* Only a fully verified commit can publish an active mode again.
+     * Keep the saved request for resume. Synchronization can itself
+     * report an error after this callback has changed the registers. */
+    Dcn->ActiveRefreshIndex = PHOENIX_DCN314_MAX_REFRESH_MODES;
+    Dcn->OtgTimingModified = TRUE;
+    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MAX, Ctx->VTotalMaxReg);
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MIN, Ctx->VTotalMinReg);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_BLANK_START_END, Ctx->VBlankStartEndReg);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_SYNC_A, Ctx->VSyncAReg);
+    }
+    if (NT_SUCCESS(status) && Ctx->PatchBlankOffset0) {
+        ULONG bo0 = 0u;
+        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0, &bo0);
+        if (NT_SUCCESS(status) && bo0 == 0xffffffffu) return STATUS_DEVICE_DATA_ERROR;
+        if (NT_SUCCESS(status)) {
+            ULONG newBo0 = (ULONG)Bc250PhxDcn314PatchBlankOffset0VBlankEnd((uint32_t)bo0,
+                                                                          (uint32_t)Ctx->VBlankStartEndReg);
+            if (newBo0 != bo0) {
+                status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0, newBo0);
+            }
+        }
+    }
+    return status;
+}
+
+/* The DIRQL path does not sleep, allocate memory or log. */
+static NTSTATUS
+PhxDcnProgramOtgVTimingCore(_In_ const PHX_DCN_OTG_VTIMING_CTX *Ctx)
+{
+    BOOLEAN cleared = FALSE;
+    NTSTATUS status;
+
+    if (Ctx->Dcn->HwAccessLost) return STATUS_DEVICE_NOT_READY;
+    status = PhxDcnCheckOtgBeam(Ctx);
+    if (!NT_SUCCESS(status)) return status;
+
+    status = PhxDcnClearOtgLockControls(Ctx->Kmd, Ctx->Dcn, &cleared);
+    if (cleared) Ctx->Dcn->OtgLockCtlModified = TRUE;
+    if (!NT_SUCCESS(status)) return status;
+
+    status = PhxDcnLockOtgMaster(Ctx->Device, Ctx->Kmd, Ctx->Dcn);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnCheckOtgBeam(Ctx);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteOtgTiming(Ctx);
+    status = PhxDcnReleaseOtgMaster(Ctx->Kmd, Ctx->Dcn, status, NULL);
+    if (!NT_SUCCESS(status)) return status;
+
+    return PhxDcnCheckOtgTiming(Ctx->Kmd, Ctx->Dcn, Ctx->VTotalReg, Ctx->VTotalMinReg,
+                                Ctx->VTotalMaxReg, Ctx->VBlankStartEndReg, Ctx->VSyncAReg,
+                                Ctx->PatchBlankOffset0);
+}
 
 static BOOLEAN
 PhxDcnProgramOtgVTimingSynchronized(_In_ PVOID Context)
@@ -1561,84 +2122,132 @@ PhxDcnProgramOtgVTimingSynchronized(_In_ PVOID Context)
     if (ctx == NULL) {
         return FALSE;
     }
-    ctx->Status = PhxDcnProgramOtgVTimingCore(ctx->Device,
-                                              ctx->Kmd,
-                                              ctx->Dcn,
-                                              ctx->VTotalReg,
-                                              ctx->VTotalMinReg,
-                                              ctx->VTotalMaxReg,
-                                              ctx->VBlankStartEndReg,
-                                              ctx->VSyncAReg,
-                                              ctx->PatchBlankOffset0,
-                                              ctx->CheckWindow,
-                                              ctx->SafeMinLine,
-                                              ctx->SafeMaxLine,
-                                              ctx->HardMaxLine,
-                                              ctx->StrictWindow);
+    ctx->Status = PhxDcnProgramOtgVTimingCore(ctx);
     return NT_SUCCESS(ctx->Status) ? TRUE : FALSE;
 }
 
-static void
-PhxDcnWaitOtgSafeBeamWindowPassive(_In_ const BC250_DEVICE *Device,
-                                   _In_ const PHOENIX_KMD_STATE *Kmd,
-                                   _In_ const PHOENIX_DCN314_STATE *Dcn,
-                                   ULONG CurVTotal,
-                                   ULONG WinMin,
-                                   ULONG WinMax)
+static NTSTATUS
+PhxDcnSetOtgWindow(_Inout_ PHX_DCN_OTG_VTIMING_CTX *Ctx)
 {
-    LARGE_INTEGER startQpc;
-    LARGE_INTEGER nowQpc;
-    ULONG elapsedUs = 0u;
-    ULONG fallbackUs = 0u;
+    ULONG total = 0u;
+    ULONG blank = 0u;
+    ULONG sync = 0u;
+    uint32_t strict = 0u;
+    NTSTATUS status;
 
-    if (WinMin >= WinMax || CurVTotal < 16u) {
-        return;
+    status = PhxDcnReadSeg2(Ctx->Kmd, Ctx->Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL, &total);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnReadSeg2(Ctx->Kmd, Ctx->Dcn, BC250_PHX_DCN314_OTG0_V_BLANK_START_END, &blank);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnReadSeg2(Ctx->Kmd, Ctx->Dcn, BC250_PHX_DCN314_OTG0_V_SYNC_A, &sync);
+    if (!NT_SUCCESS(status)) return status;
+    if (!Bc250PhxDcn314CalcOtgVTimingSafeWindow(total, blank, sync,
+                                                Ctx->VTotalReg, Ctx->VBlankStartEndReg, Ctx->VSyncAReg,
+                                                &Ctx->SafeMinLine, &Ctx->SafeMaxLine,
+                                                &Ctx->HardMaxLine, &strict)) {
+        return STATUS_DEVICE_DATA_ERROR;
     }
-    startQpc = KeQueryPerformanceCounter(NULL);
-    for (;;) {
+    Ctx->StrictWindow = strict != 0u ? TRUE : FALSE;
+    Ctx->CurrentLines = (total & BC250_PHX_DCN314_OTG_V_TOTAL_MASK) + 1u;
+    return STATUS_SUCCESS;
+}
+
+/* At PASSIVE_LEVEL prefer the common blank interval. An unchanged
+ * performance counter must not prevent a timeout. */
+static NTSTATUS
+PhxDcnWaitOtgSafeBeamWindowPassive(_In_ const PHX_DCN_OTG_VTIMING_CTX *Ctx)
+{
+    const BC250_DEVICE *device = Ctx->Device;
+    ULONG winMin = Ctx->StrictWindow ? Ctx->SafeMinLine : 0u;
+    ULONG winMax = Ctx->StrictWindow ? Ctx->SafeMaxLine : Ctx->HardMaxLine;
+    LARGE_INTEGER startQpc = KeQueryPerformanceCounter(NULL);
+    ULONG waited = 0u;
+
+    while (waited < PHX_DCN_OTG_SAFE_WAIT_MAX_US) {
         ULONG pos = 0u;
-        ULONG vPos;
-        ULONG linesToWait;
+        ULONG lines;
+        NTSTATUS status = PhxDcnReadSeg2(Ctx->Kmd, Ctx->Dcn, BC250_PHX_DCN314_OTG0_STATUS_POSITION, &pos);
+        if (!NT_SUCCESS(status)) return status;
+        pos &= BC250_PHX_DCN314_OTG_POS_VERT_MASK;
+        if (Bc250PhxDcn314VCountInSafeWindow(pos, winMin, winMax)) return STATUS_SUCCESS;
 
-        if (!NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_POSITION, &pos))) {
-            return;
+        if (device->DcnQpcFrequency > 0) {
+            LARGE_INTEGER now = KeQueryPerformanceCounter(NULL);
+            LONG us = PhxDcnQpcUs(now.QuadPart - startQpc.QuadPart, device->DcnQpcFrequency);
+            if (us >= (LONG)PHX_DCN_OTG_SAFE_WAIT_MAX_US) break;
         }
-        vPos = pos & BC250_PHX_DCN314_OTG_POS_VERT_MASK;
-        if (Bc250PhxDcn314VCountInSafeWindow((uint32_t)vPos, (uint32_t)WinMin, (uint32_t)WinMax)) {
-            return;
-        }
-
-        if (Device->DcnQpcFrequency > 0) {
-            LONG qpcUs;
-            nowQpc = KeQueryPerformanceCounter(NULL);
-            qpcUs = PhxDcnQpcUs(nowQpc.QuadPart - startQpc.QuadPart, Device->DcnQpcFrequency);
-            elapsedUs = (qpcUs > 0) ? (ULONG)qpcUs : 0u;
-        } else {
-            elapsedUs = fallbackUs;
-        }
-        if (elapsedUs >= PHX_DCN_OTG_SAFE_WAIT_MAX_US) {
-            return;
-        }
-
-        linesToWait = (vPos < WinMin)
-                          ? (WinMin - vPos)
-                          : (((CurVTotal > vPos) ? (CurVTotal - vPos) : 0u) + WinMin);
-        if (linesToWait > 1000u) {
+        lines = (pos < winMin) ? winMin - pos :
+                ((pos < Ctx->CurrentLines) ? Ctx->CurrentLines - pos : 0u) + winMin;
+        if (lines > 1000u && PHX_DCN_OTG_SAFE_WAIT_MAX_US - waited >= 1000u) {
             LARGE_INTEGER delay;
-            delay.QuadPart = -10000LL; /* 1 ms non-spinning sleep while far from window */
+            delay.QuadPart = -10000LL;
             (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
-            fallbackUs += 1000u;
+            waited += 1000u;
         } else {
-            KeStallExecutionProcessor(10u); /* ~3.9 lines/step so 80+ line window is never skipped */
-            fallbackUs += 10u;
+            KeStallExecutionProcessor(10u);
+            waited += 10u;
         }
     }
+    return STATUS_RETRY;
+}
+
+static NTSTATUS
+PhxDcnRestoreOtgSerialized(_Inout_ PHX_DCN_OTG_VTIMING_CTX *Ctx)
+{
+    NTSTATUS status;
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
+        status = PhxDcnWaitOtgSafeBeamWindowPassive(Ctx);
+        if (status == STATUS_RETRY && !Ctx->StrictWindow) return STATUS_IO_TIMEOUT;
+        if (!NT_SUCCESS(status) && status != STATUS_RETRY) return status;
+        Ctx->StrictWindow = FALSE;
+    } else {
+        ULONG waited = 0u;
+        Ctx->StrictWindow = FALSE;
+        for (;;) {
+            status = PhxDcnCheckOtgBeam(Ctx);
+            if (status != STATUS_RETRY) break;
+            if (waited >= PHX_DCN_RESTORE_POLL_MAX_US) return STATUS_IO_TIMEOUT;
+            KeStallExecutionProcessor(50u);
+            waited += 50u;
+        }
+        if (!NT_SUCCESS(status)) return status;
+    }
+    return PhxDcnProgramOtgVTimingCore(Ctx);
+}
+
+static NTSTATUS
+PhxDcnCommitOtgSynchronized(_Inout_ PHX_DCN_OTG_VTIMING_CTX *Ctx)
+{
+    BC250_DEVICE *device = Ctx->Device;
+    ULONG attempt;
+
+    for (attempt = 0u; attempt < 3u; ++attempt) {
+        NTSTATUS status;
+        BOOLEAN returned = FALSE;
+
+        /* Allow the wider window on the last attempt only. */
+        if (attempt == 2u) Ctx->StrictWindow = FALSE;
+        status = PhxDcnWaitOtgSafeBeamWindowPassive(Ctx);
+        if (status == STATUS_RETRY) {
+            if (Ctx->StrictWindow) continue;
+            return STATUS_IO_TIMEOUT;
+        }
+        if (!NT_SUCCESS(status)) return status;
+        Ctx->Status = STATUS_DEVICE_NOT_READY;
+        status = device->Dxgk.DxgkCbSynchronizeExecution(
+            device->Dxgk.DeviceHandle, PhxDcnProgramOtgVTimingSynchronized, Ctx, 0u, &returned);
+        if (!NT_SUCCESS(status)) return status;
+        if (returned) return Ctx->Status;
+        if (NT_SUCCESS(Ctx->Status)) return STATUS_UNSUCCESSFUL;
+        if (Ctx->Status != STATUS_RETRY) return Ctx->Status;
+    }
+    return STATUS_RETRY;
 }
 
 static NTSTATUS
 PhxDcnProgramOtgVTiming(_Inout_ BC250_DEVICE *Device,
                         _In_ const PHOENIX_KMD_STATE *Kmd,
-                        _In_ const PHOENIX_DCN314_STATE *Dcn,
+                        _Inout_ PHOENIX_DCN314_STATE *Dcn,
                         ULONG VTotalReg,
                         ULONG VTotalMinReg,
                         ULONG VTotalMaxReg,
@@ -1646,128 +2255,29 @@ PhxDcnProgramOtgVTiming(_Inout_ BC250_DEVICE *Device,
                         ULONG VSyncAReg,
                         BOOLEAN Serialized)
 {
-    ULONG curVTotalReg = 0u;
-    ULONG curVBlankReg = 0u;
-    ULONG curVSyncReg = 0u;
-    uint32_t safeMin = 0u;
-    uint32_t safeMax = 0u;
-    uint32_t hardMax = 0u;
-    uint32_t strictWin = 0u;
-    BOOLEAN haveWindow = FALSE;
-    ULONG curVTotal = 0u;
+    PHX_DCN_OTG_VTIMING_CTX ctx;
+    NTSTATUS status;
 
     if (Device == NULL || Kmd == NULL || Dcn == NULL || Dcn->HwAccessLost) {
         return STATUS_DEVICE_NOT_READY;
     }
-
-    if (NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL, &curVTotalReg)) &&
-        NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_BLANK_START_END, &curVBlankReg)) &&
-        NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_SYNC_A, &curVSyncReg)))
-    {
-        if (Bc250PhxDcn314CalcOtgVTimingSafeWindow((uint32_t)curVTotalReg,
-                                                   (uint32_t)curVBlankReg,
-                                                   (uint32_t)curVSyncReg,
-                                                   (uint32_t)VTotalReg,
-                                                   (uint32_t)VBlankStartEndReg,
-                                                   (uint32_t)VSyncAReg,
-                                                   &safeMin,
-                                                   &safeMax,
-                                                   &hardMax,
-                                                   &strictWin) != 0) {
-            haveWindow = TRUE;
-            curVTotal = (curVTotalReg & BC250_PHX_DCN314_OTG_V_TOTAL_MASK) + 1u;
-        }
+    if (!Serialized && (KeGetCurrentIrql() != PASSIVE_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)) {
+        return STATUS_DEVICE_NOT_READY;
     }
 
-    if (!Serialized) {
-        PHX_DCN_OTG_VTIMING_CTX ctx;
-        BOOLEAN returned;
-        NTSTATUS status = STATUS_RETRY;
-        ULONG attempt;
-
-        if (KeGetCurrentIrql() != PASSIVE_LEVEL ||
-            Device->Dxgk.DxgkCbSynchronizeExecution == NULL) {
-            return STATUS_DEVICE_NOT_READY;
-        }
-
-        for (attempt = 0u; attempt < 3u; attempt++) {
-            BOOLEAN useStrict = (haveWindow && strictWin != 0u && attempt < 2u) ? TRUE : FALSE;
-            ULONG winMin = useStrict ? (ULONG)safeMin : 0u;
-            ULONG winMax = useStrict ? (ULONG)safeMax : (ULONG)hardMax;
-
-            if (haveWindow) {
-                PhxDcnWaitOtgSafeBeamWindowPassive(Device, Kmd, Dcn, curVTotal, winMin, winMax);
-            }
-
-            ctx.Device = Device;
-            ctx.Kmd = Kmd;
-            ctx.Dcn = Dcn;
-            ctx.VTotalReg = VTotalReg;
-            ctx.VTotalMinReg = VTotalMinReg;
-            ctx.VTotalMaxReg = VTotalMaxReg;
-            ctx.VBlankStartEndReg = VBlankStartEndReg;
-            ctx.VSyncAReg = VSyncAReg;
-            ctx.PatchBlankOffset0 = TRUE;
-            ctx.CheckWindow = haveWindow;
-            ctx.SafeMinLine = (ULONG)safeMin;
-            ctx.SafeMaxLine = (ULONG)safeMax;
-            ctx.HardMaxLine = (ULONG)hardMax;
-            ctx.StrictWindow = useStrict;
-            ctx.Status = STATUS_DEVICE_NOT_READY;
-            returned = FALSE;
-
-            status = Device->Dxgk.DxgkCbSynchronizeExecution(
-                Device->Dxgk.DeviceHandle,
-                PhxDcnProgramOtgVTimingSynchronized,
-                &ctx,
-                0u,
-                &returned);
-            if (!NT_SUCCESS(status)) {
-                return status;
-            }
-            if (returned) {
-                return ctx.Status;
-            }
-            status = NT_SUCCESS(ctx.Status) ? STATUS_UNSUCCESSFUL : ctx.Status;
-            if (status != STATUS_RETRY) {
-                return status;
-            }
-        }
-        return status;
-    }
-
-    /* Direct path only for Serialized / StopDevice after VSync is disabled and flips are closed. */
-    if (haveWindow) {
-        if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
-            PhxDcnWaitOtgSafeBeamWindowPassive(Device, Kmd, Dcn, curVTotal,
-                                               (ULONG)safeMin, (ULONG)safeMax);
-        } else {
-            ULONG waited = 0u;
-            while (waited < PHX_DCN_RESTORE_POLL_MAX_US) {
-                ULONG pos = 0u;
-                if (!NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_POSITION, &pos)) ||
-                    (pos & BC250_PHX_DCN314_OTG_POS_VERT_MASK) < (ULONG)hardMax) {
-                    break;
-                }
-                KeStallExecutionProcessor(50u);
-                waited += 50u;
-            }
-        }
-    }
-    return PhxDcnProgramOtgVTimingCore(Device,
-                                       Kmd,
-                                       Dcn,
-                                       VTotalReg,
-                                       VTotalMinReg,
-                                       VTotalMaxReg,
-                                       VBlankStartEndReg,
-                                       VSyncAReg,
-                                       TRUE,
-                                       FALSE,
-                                       0u,
-                                       0u,
-                                       0u,
-                                       FALSE);
+        ctx.Device = Device;
+        ctx.Kmd = Kmd;
+        ctx.Dcn = Dcn;
+        ctx.VTotalReg = VTotalReg;
+        ctx.VTotalMinReg = VTotalMinReg;
+        ctx.VTotalMaxReg = VTotalMaxReg;
+        ctx.VBlankStartEndReg = VBlankStartEndReg;
+        ctx.VSyncAReg = VSyncAReg;
+        ctx.PatchBlankOffset0 = TRUE;
+    ctx.Status = STATUS_DEVICE_NOT_READY;
+    status = PhxDcnSetOtgWindow(&ctx);
+    if (!NT_SUCCESS(status)) return status;
+    return Serialized ? PhxDcnRestoreOtgSerialized(&ctx) : PhxDcnCommitOtgSynchronized(&ctx);
 }
 
 /* ---- Core HUBP0 Locked Flip Write Sequence (DIRQL-Safe) ------------------- */
@@ -1783,8 +2293,6 @@ PhxDcnFlipWriteSequence(_Inout_ BC250_DEVICE *Device,
                         _Out_opt_ BOOLEAN *WroteOut)
 {
     NTSTATUS status;
-    ULONG value;
-    ULONG waited;
     ULONG pitchPixelsMinus1;
     ULONG flipVal;
     ULONG vmidVal;
@@ -1805,26 +2313,10 @@ PhxDcnFlipWriteSequence(_Inout_ BC250_DEVICE *Device,
     /* 1. Acquire OTG0_OTG_MASTER_UPDATE_LOCK (bounded poll <= 10 us).
      *    Do NOT mark *WroteOut until lock acquisition succeeds so a pre-write
      *    lock timeout returns cleanly without poisoning WDDM Faulting state. */
-    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK,
-                             BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK);
-    if (NT_SUCCESS(status)) {
-        waited = 0u;
-        for (;;) {
-            value = 0u;
-            status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, &value);
-            if (!NT_SUCCESS(status) ||
-                (value & BC250_PHX_DCN314_OTG_MASTER_LOCK_STATUS_MASK) != 0u) {
-                break;
-            }
-            if (waited >= PHX_DCN_LOCK_STALL_MAX_US) {
-                InterlockedIncrement(&Device->DcnLockTimeouts);
-                status = STATUS_IO_TIMEOUT;
-                break;
-            }
-            KeStallExecutionProcessor(1u);
-            waited++;
-        }
-    }
+    status = PhxDcnCheckOtgMasterIdle(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnLockOtgMaster(Device, Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
 
     /* 2. Program SURFACE_FLIP_TYPE and clear stereo sync bits. */
     if (NT_SUCCESS(status)) {
@@ -1892,13 +2384,7 @@ PhxDcnFlipWriteSequence(_Inout_ BC250_DEVICE *Device,
                                  (ULONG)(TargetMcAddr & 0xFFFFFFFFULL));
     }
 
-    /* 7. Always unlock OTG0_OTG_MASTER_UPDATE_LOCK, even on error. */
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
-    } else {
-        (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
-    }
-    return status;
+    return PhxDcnReleaseOtgMaster(Kmd, Dcn, status, NULL);
 }
 
 /* ---- Hot-Swap DSCL0 1:1 Bypass & Native HUBP0/RQ/DLG/TTU Reset (PASSIVE) -- */
@@ -1919,6 +2405,7 @@ typedef struct _PHX_DCN_HOTSWAP_SNAPSHOT {
     uint32_t SurfacePitch;
     uint32_t SurfaceControl;
     BOOLEAN SurfaceControlWritten;
+    BOOLEAN LockControlsWritten;
     uint32_t DchubpCntl;
     uint32_t HubpreqDebugDb;
     uint32_t HubpretControl;
@@ -2009,9 +2496,7 @@ PhxDcnCaptureHotswapSnapshot(_In_ const PHOENIX_KMD_STATE *Kmd,
     NTSTATUS status;
 
     RtlZeroMemory(Snap, sizeof(*Snap));
-    status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &Snap->GlobalCtrl0);
-    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &Snap->GlobalCtrl1);
-    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &Snap->GlobalCtrl2);
+    status = PhxDcnReadOtgGlobals(Kmd, Dcn, &Snap->GlobalCtrl0, &Snap->GlobalCtrl1, &Snap->GlobalCtrl2);
     if (NT_SUCCESS(status)) status = PhxDcnReadDscl0Regs(Kmd, Dcn, &Snap->Dscl0);
 
     if (NT_SUCCESS(status)) status = PhxDcnCaptureHotswapPlane(Kmd, Dcn, ExpectedControl, Snap);
@@ -2060,40 +2545,54 @@ PhxDcnCaptureHotswapSnapshot(_In_ const PHOENIX_KMD_STATE *Kmd,
     return status;
 }
 
+/* An unconfirmed release at startup forbids fallback to the inherited display. */
+static NTSTATUS
+PhxDcnReleaseHotswapMaster(_In_ const PHOENIX_KMD_STATE *Kmd,
+                           _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                           NTSTATUS Cause)
+{
+    NTSTATUS recovery;
+    NTSTATUS release = PhxDcnReleaseOtgMaster(Kmd, Dcn, STATUS_SUCCESS, &recovery);
+    if (!NT_SUCCESS(recovery)) {
+        Dcn->FatalStartMutation = TRUE;
+        Dcn->HwAccessLost = TRUE;
+        GuardLog("phx-dcn314: FATAL master release 0x%08X recovery 0x%08X after 0x%08X",
+                 (ULONG)release, (ULONG)recovery, (ULONG)Cause);
+    }
+    return NT_SUCCESS(Cause) ? release : Cause;
+}
+
 /* Disable OTG0 master-update-lock double-buffer mode (Linux optc3_lock_doublebuffer_disable)
  * and acquire OTG0_MASTER_UPDATE_LOCK with bounded PASSIVE_LEVEL keepout retry. */
 static NTSTATUS
 PhxDcnAcquireOtg0LockPassive(_Inout_ BC250_DEVICE *Device,
                              _In_ const PHOENIX_KMD_STATE *Kmd,
-                             _In_ const PHOENIX_DCN314_STATE *Dcn,
+                             _Inout_ PHOENIX_DCN314_STATE *Dcn,
                              _Out_ BOOLEAN *OutMutated)
 {
     uint32_t g0 = 0u, g1 = 0u, g2 = 0u;
     uint32_t n0 = 0u, n1 = 0u, n2 = 0u;
-    ULONG waited;
-    ULONG lockVal;
     NTSTATUS status;
 
     *OutMutated = FALSE;
-    status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &g0);
-    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &g1);
-    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &g2);
+    if (Dcn->HwAccessLost) return STATUS_DEVICE_NOT_READY;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    status = PhxDcnCheckOtgMasterIdle(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnReadOtgGlobals(Kmd, Dcn, &g0, &g1, &g2);
     if (!NT_SUCCESS(status)) {
         return status;
     }
 
     Bc250PhxDcn314ClearOtgLockDb(g0, g1, g2, &n0, &n1, &n2);
     if (n0 != g0) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, n0);
-        if (NT_SUCCESS(status)) *OutMutated = TRUE;
+        status = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, n0, FALSE, OutMutated);
     }
     if (NT_SUCCESS(status) && n1 != g1) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, n1);
-        if (NT_SUCCESS(status)) *OutMutated = TRUE;
+        status = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, n1, FALSE, OutMutated);
     }
     if (NT_SUCCESS(status) && n2 != g2) {
-        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, n2);
-        if (NT_SUCCESS(status)) *OutMutated = TRUE;
+        status = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, n2, FALSE, OutMutated);
     }
     if (!NT_SUCCESS(status)) {
         return status;
@@ -2105,27 +2604,8 @@ PhxDcnAcquireOtg0LockPassive(_Inout_ BC250_DEVICE *Device,
         return status;
     }
 
-    waited = 0u;
-    for (;;) {
-        ULONG stepUs;
-        lockVal = 0u;
-        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, &lockVal);
-        if (!NT_SUCCESS(status)) {
-            (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
-            return status;
-        }
-        if ((lockVal & BC250_PHX_DCN314_OTG_MASTER_LOCK_STATUS_MASK) != 0u) {
-            return STATUS_SUCCESS;
-        }
-        if (waited >= PHX_DCN_PASSIVE_LOCK_MAX_US) {
-            (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
-            InterlockedIncrement(&Device->DcnLockTimeouts);
-            return STATUS_IO_TIMEOUT;
-        }
-        stepUs = (waited < PHX_DCN_LOCK_STALL_MAX_US) ? 1u : 50u;
-        KeStallExecutionProcessor(stepUs);
-        waited += stepUs;
-    }
+    status = PhxDcnWaitOtgMaster(Device, Kmd, Dcn, TRUE);
+    return NT_SUCCESS(status) ? status : PhxDcnReleaseHotswapMaster(Kmd, Dcn, status);
 }
 
 static NTSTATUS
@@ -2255,17 +2735,172 @@ PhxDcnRestoreHotswapPlane(_In_ const PHOENIX_KMD_STATE *Kmd,
 /* Always release the lock. A successful latch must not hide a prior error. */
 static NTSTATUS
 PhxDcnFinishHotswapUpdate(_In_ const PHOENIX_KMD_STATE *Kmd,
-                          _In_ const PHOENIX_DCN314_STATE *Dcn,
+                          _Inout_ PHOENIX_DCN314_STATE *Dcn,
                           NTSTATUS WriteStatus)
 {
-    NTSTATUS status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
-    if (!NT_SUCCESS(WriteStatus)) {
-        return WriteStatus;
-    }
+    NTSTATUS status = PhxDcnReleaseHotswapMaster(Kmd, Dcn, WriteStatus);
     if (!NT_SUCCESS(status)) {
         return status;
     }
     return PhxDcnWaitDsclLatch(Kmd, Dcn);
+}
+
+static NTSTATUS
+PhxDcnClearUnderflow(_In_ const PHOENIX_KMD_STATE *Kmd,
+                     _In_ const PHOENIX_DCN314_STATE *Dcn,
+                     ULONG Reg, ULONG Clear)
+{
+    ULONG value = 0u;
+    NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, Reg, &value);
+    if (!NT_SUCCESS(status)) return status;
+    if (value == 0xffffffffu) return STATUS_DEVICE_DATA_ERROR;
+    return PhxDcnWriteSeg2(Kmd, Dcn, Reg, value | Clear);
+}
+
+/* After a passive update or rollback, wait for a new frame before
+ * trusting reads of the buffered registers. */
+static NTSTATUS
+PhxDcnWaitHotswapFrame(_In_ const PHOENIX_KMD_STATE *Kmd,
+                        _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    const ULONG reg = BC250_PHX_DCN314_OTG0_STATUS_FRAME_COUNT;
+    const ULONG mask = BC250_PHX_DCN314_OTG_FRAME_COUNT_MASK;
+    ULONG firstFrame = 0u;
+    ULONG waited = 0u;
+    NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, reg, &firstFrame);
+    if (!NT_SUCCESS(status)) return status;
+    if (firstFrame == 0xffffffffu) return STATUS_DEVICE_DATA_ERROR;
+
+    for (;;) {
+        ULONG now = 0u;
+        status = PhxDcnReadSeg2(Kmd, Dcn, reg, &now);
+        if (!NT_SUCCESS(status)) return status;
+        if (now == 0xffffffffu) return STATUS_DEVICE_DATA_ERROR;
+        if (((firstFrame ^ now) & mask) != 0u) return STATUS_SUCCESS;
+        if (waited >= PHX_DCN_RESTORE_POLL_MAX_US) return STATUS_IO_TIMEOUT;
+        KeStallExecutionProcessor(PHX_DCN_POLL_STEP_US);
+        waited += PHX_DCN_POLL_STEP_US;
+    }
+}
+
+/* DCN 3.1.4 register fields in the saved payload. Do not compare reserved
+ * bits, self-clearing commands, live partition counts or the current bank.
+ * Keep the list in read-only storage, off the kernel stack. */
+static NTSTATUS
+PhxDcnCheckRollbackWords(_In_ const PHOENIX_KMD_STATE *Kmd,
+                         _In_ const PHOENIX_DCN314_STATE *Dcn,
+                         _In_ const PHX_DCN_HOTSWAP_SNAPSHOT *Snap)
+{
+#define PHX_SAVED_WORD(Reg, Member, Mask) \
+    { BC250_PHX_DCN314_##Reg, FIELD_OFFSET(PHX_DCN_HOTSWAP_SNAPSHOT, Member), Mask }
+    static const struct { ULONG Reg, Offset, Mask; } words[] = {
+        PHX_SAVED_WORD(DSCL0_SCL_MODE, Dscl0.SclMode, 0x01110107u),
+        PHX_SAVED_WORD(DSCL0_DSCL_CONTROL, Dscl0.DsclControl, 0x00000001u),
+        PHX_SAVED_WORD(DSCL0_DSCL_AUTOCAL, Dscl0.DsclAutocal, 0x00003303u),
+        PHX_SAVED_WORD(DSCL0_RECOUT_START, Dscl0.RecoutStart, 0x1fff1fffu),
+        PHX_SAVED_WORD(DSCL0_RECOUT_SIZE, Dscl0.RecoutSize, 0x3fff3fffu),
+        PHX_SAVED_WORD(DSCL0_MPC_SIZE, Dscl0.MpcSize, 0x3fff3fffu),
+        PHX_SAVED_WORD(DSCL0_LB_DATA_FORMAT, Dscl0.LbDataFormat, 0x00000011u),
+        PHX_SAVED_WORD(DSCL0_LB_MEMORY_CTRL, Dscl0.LbMemoryCtrl, 0x00003f03u),
+        PHX_SAVED_WORD(DSCL0_DSCL_MEM_PWR_CTRL, Dscl0.MemPwrCtrl, 0x17777777u),
+        PHX_SAVED_WORD(HUBP0_PRI_VIEWPORT_DIMENSION, PriVpDim, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBP0_PRI_VIEWPORT_START, PriVpStart, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBP0_SEC_VIEWPORT_DIMENSION, SecVpDim, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBP0_SEC_VIEWPORT_START, SecVpStart, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBP0_PRI_VIEWPORT_DIMENSION_C, PriVpDimC, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBP0_PRI_VIEWPORT_START_C, PriVpStartC, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBP0_SEC_VIEWPORT_DIMENSION_C, SecVpDimC, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBP0_SEC_VIEWPORT_START_C, SecVpStartC, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBPREQ0_SURFACE_PITCH, SurfacePitch, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBPREQ0_SURFACE_CONTROL, SurfaceControl, 0x000f7f7fu),
+        PHX_SAVED_WORD(HUBP0_DCHUBP_CNTL, DchubpCntl, 0x0b00f7f5u),
+        PHX_SAVED_WORD(HUBP0_HUBPREQ_DEBUG_DB, HubpreqDebugDb, 0xffffffffu),
+        PHX_SAVED_WORD(HUBPRET0_HUBPRET_CONTROL, HubpretControl, 0x00ff9ff0u),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_DMDATA_VM_CNTL, DmdataVmCntl, 0x0000ffffu),
+        PHX_SAVED_WORD(HUBP0_DCHUBP_REQ_SIZE_CONFIG, RqDlgTtu.ReqSizeConfig, 0x077f1f77u),
+        PHX_SAVED_WORD(HUBP0_DCHUBP_REQ_SIZE_CONFIG_C, RqDlgTtu.ReqSizeConfigC, 0x007f1f77u),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_EXPANSION_MODE, RqDlgTtu.ExpansionMode, 0x000000ffu),
+        PHX_SAVED_WORD(HUBPREQ0_BLANK_OFFSET_0, RqDlgTtu.BlankOffset0, 0x7fff1fffu),
+        PHX_SAVED_WORD(HUBPREQ0_BLANK_OFFSET_1, RqDlgTtu.BlankOffset1, 0x0003ffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DST_DIMENSIONS, RqDlgTtu.DstDimensions, 0x001fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DST_AFTER_SCALER, RqDlgTtu.DstAfterScaler, 0x00071fffu),
+        PHX_SAVED_WORD(HUBPREQ0_PREFETCH_SETTINGS, RqDlgTtu.PrefetchSettings, 0xff3fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_PREFETCH_SETTINGS_C, RqDlgTtu.PrefetchSettingsC, 0x003fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_VBLANK_PARAMETERS_0, RqDlgTtu.VblankParams0, 0x00003f7fu),
+        PHX_SAVED_WORD(HUBPREQ0_VBLANK_PARAMETERS_1, RqDlgTtu.VblankParams1, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_VBLANK_PARAMETERS_2, RqDlgTtu.VblankParams2, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_VBLANK_PARAMETERS_3, RqDlgTtu.VblankParams3, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_VBLANK_PARAMETERS_4, RqDlgTtu.VblankParams4, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_FLIP_PARAMETERS_0, RqDlgTtu.FlipParams0, 0x00003f7fu),
+        PHX_SAVED_WORD(HUBPREQ0_FLIP_PARAMETERS_1, RqDlgTtu.FlipParams1, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_FLIP_PARAMETERS_2, RqDlgTtu.FlipParams2, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_NOM_PARAMETERS_0, RqDlgTtu.NomParams0, 0x0001ffffu),
+        PHX_SAVED_WORD(HUBPREQ0_NOM_PARAMETERS_1, RqDlgTtu.NomParams1, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_NOM_PARAMETERS_2, RqDlgTtu.NomParams2, 0x0001ffffu),
+        PHX_SAVED_WORD(HUBPREQ0_NOM_PARAMETERS_3, RqDlgTtu.NomParams3, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_NOM_PARAMETERS_4, RqDlgTtu.NomParams4, 0x0001ffffu),
+        PHX_SAVED_WORD(HUBPREQ0_NOM_PARAMETERS_5, RqDlgTtu.NomParams5, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_NOM_PARAMETERS_6, RqDlgTtu.NomParams6, 0x0001ffffu),
+        PHX_SAVED_WORD(HUBPREQ0_NOM_PARAMETERS_7, RqDlgTtu.NomParams7, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_PER_LINE_DELIVERY_PRE, RqDlgTtu.PerLineDeliveryPre, 0x1fff1fffu),
+        PHX_SAVED_WORD(HUBPREQ0_PER_LINE_DELIVERY, RqDlgTtu.PerLineDelivery, 0x1fff1fffu),
+        PHX_SAVED_WORD(HUBPREQ0_REF_FREQ_TO_PIX_FREQ, RqDlgTtu.RefFreqToPixFreq, 0x001fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_TTU_QOS_WM, RqDlgTtu.TtuQosWm, 0x3fff3fffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_GLOBAL_TTU_CNTL, RqDlgTtu.GlobalTtuCntl, 0xfbffffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_SURF0_TTU_CNTL0, RqDlgTtu.Surf0TtuCntl0, 0x1f7fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_SURF0_TTU_CNTL1, RqDlgTtu.Surf0TtuCntl1, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_SURF1_TTU_CNTL0, RqDlgTtu.Surf1TtuCntl0, 0x1f7fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_SURF1_TTU_CNTL1, RqDlgTtu.Surf1TtuCntl1, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_CUR0_TTU_CNTL0, RqDlgTtu.Cur0TtuCntl0, 0x1f7fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_CUR0_TTU_CNTL1, RqDlgTtu.Cur0TtuCntl1, 0x007fffffu),
+        PHX_SAVED_WORD(HUBPREQ0_DCN_CUR1_TTU_CNTL1, RqDlgTtu.Cur1TtuCntl1, 0x007fffffu),
+    };
+#undef PHX_SAVED_WORD
+    size_t i;
+    for (i = 0u; i < sizeof(words) / sizeof(words[0]); ++i) {
+        uint32_t expected;
+        NTSTATUS status;
+        if (words[i].Reg == BC250_PHX_DCN314_HUBPREQ0_SURFACE_CONTROL && !Snap->SurfaceControlWritten) {
+            continue;
+        }
+        RtlCopyMemory(&expected, (const UCHAR *)Snap + words[i].Offset, sizeof(expected));
+        status = PhxDcnCheckDisplayReg(Kmd, Dcn, words[i].Reg, expected, words[i].Mask);
+        if (!NT_SUCCESS(status)) {
+            GuardLog("phx-dcn314: rollback register 0x%X failed 0x%08X", words[i].Reg, (ULONG)status);
+            return status;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Recheck the latch after readback. A stopped pipe, a pending transfer or
+ * an underflow cannot confirm that the inherited display can be used. */
+static NTSTATUS
+PhxDcnCheckRollbackScanout(_In_ const PHOENIX_KMD_STATE *Kmd,
+                           _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    static const struct { ULONG Reg, Expected, Mask; } checks[] = {
+        { BC250_PHX_DCN314_OTG0_CONTROL, BC250_PHX_DCN314_OTG_CONTROL_MASTER_EN_MASK,
+          BC250_PHX_DCN314_OTG_CONTROL_MASTER_EN_MASK },
+        { BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u,
+          BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK | BC250_PHX_DCN314_OTG_MASTER_LOCK_STATUS_MASK },
+        { BC250_PHX_DCN314_OTG0_DOUBLE_BUFFER_CONTROL, 0u, BC250_PHX_DCN314_OTG_DBUF_UPDATE_PENDING_MASK },
+        { BC250_PHX_DCN314_DSCL0_DSCL_UPDATE, 0u, BC250_PHX_DCN314_DSCL_UPDATE_PENDING_MASK },
+        { BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, 0u,
+          BC250_PHX_DCN314_FLIP_CONTROL_FLIP_PENDING | BC250_PHX_DCN314_FLIP_CONTROL_UPDATE_LOCK },
+        { BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL, 0u,
+          BC250_PHX_DCN314_OPTC_UNDERFLOW_OCCURRED_STATUS | BC250_PHX_DCN314_OPTC_UNDERFLOW_OCCURRED_CURRENT },
+        { BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, 0u,
+          BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN | BC250_PHX_DCN314_DCHUBP_CNTL_SOFT_RESET |
+          BC250_PHX_DCN314_DCHUBP_CNTL_VTG_SEL_MASK | BC250_PHX_DCN314_DCHUBP_CNTL_SEG_ALLOC_ERR_STATUS |
+          BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_STATUS_MASK },
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(checks) / sizeof(checks[0]); ++i) {
+        NTSTATUS status = PhxDcnCheckDisplayReg(Kmd, Dcn, checks[i].Reg, checks[i].Expected, checks[i].Mask);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    return STATUS_SUCCESS;
 }
 
 /* Atomically roll back DSCL0, HUBP0, HUBPREQ0/HUBPRET0, and OTG0 global lock
@@ -2273,7 +2908,7 @@ PhxDcnFinishHotswapUpdate(_In_ const PHOENIX_KMD_STATE *Kmd,
 static NTSTATUS
 PhxDcnRollbackHotswapSnapshot(_Inout_ BC250_DEVICE *Device,
                               _In_ const PHOENIX_KMD_STATE *Kmd,
-                              _In_ const PHOENIX_DCN314_STATE *Dcn,
+                              _Inout_ PHOENIX_DCN314_STATE *Dcn,
                               _In_ const PHX_DCN_HOTSWAP_SNAPSHOT *Snap)
 {
     BOOLEAN lockMut = FALSE;
@@ -2304,17 +2939,38 @@ PhxDcnRollbackHotswapSnapshot(_Inout_ BC250_DEVICE *Device,
     }
 
     status = PhxDcnFinishHotswapUpdate(Kmd, Dcn, status);
-    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, Snap->GlobalCtrl0);
-    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, Snap->GlobalCtrl1);
-    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, Snap->GlobalCtrl2);
-    if (NT_SUCCESS(status) && Snap->SurfaceControlWritten) {
-        uint32_t restored;
-        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_SURFACE_CONTROL, &restored);
-        if (NT_SUCCESS(status) && restored != Snap->SurfaceControl) {
-            status = STATUS_DEVICE_DATA_ERROR;
-        }
+    if (NT_SUCCESS(status) && (Snap->LockControlsWritten || lockMut)) {
+        status = PhxDcnRestoreOtgGlobals(Kmd, Dcn, Snap->GlobalCtrl0, Snap->GlobalCtrl1, Snap->GlobalCtrl2);
     }
+    if (NT_SUCCESS(status)) status = PhxDcnWaitHotswapFrame(Kmd, Dcn);
+    if (NT_SUCCESS(status)) status = PhxDcnCheckRollbackWords(Kmd, Dcn, Snap);
+    if (NT_SUCCESS(status)) status = PhxDcnCheckRollbackScanout(Kmd, Dcn);
     return status;
+}
+
+/* Keep the original error. Failure to confirm recovery also rules out
+ * fallback to the inherited display and any further register access. */
+static NTSTATUS
+PhxDcnRecoverHotswap(_Inout_ BC250_DEVICE *Device,
+                     _In_ const PHOENIX_KMD_STATE *Kmd,
+                     _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                     _In_ const PHX_DCN_HOTSWAP_SNAPSHOT *Snap,
+                     BOOLEAN Mutated,
+                     NTSTATUS Cause)
+{
+    NTSTATUS status;
+    if (!Mutated || Dcn->HwAccessLost) return Cause;
+
+    status = PhxDcnRollbackHotswapSnapshot(Device, Kmd, Dcn, Snap);
+    if (!NT_SUCCESS(status)) {
+        Dcn->FatalStartMutation = TRUE;
+        Dcn->HwAccessLost = TRUE;
+        GuardLog("phx-dcn314: FATAL hot-swap rollback failed (0x%08X) after err 0x%08X",
+                 (ULONG)status, (ULONG)Cause);
+    } else {
+        GuardLog("phx-dcn314: hot-swap failed (0x%08X), restored the inherited display", (ULONG)Cause);
+    }
+    return Cause;
 }
 
 /* The inherited address stays live. Under the OTG lock, only change
@@ -2347,7 +3003,7 @@ PhxDcnSetHotswapSurface(_In_ const PHOENIX_KMD_STATE *Kmd,
 static NTSTATUS
 PhxDcnResetScalerToNativeBypass(_Inout_ BC250_DEVICE *Device,
                                 _In_ const PHOENIX_KMD_STATE *Kmd,
-                                _In_ const PHOENIX_DCN314_STATE *Dcn,
+                                _Inout_ PHOENIX_DCN314_STATE *Dcn,
                                 _In_ const BC250_PHX_DCN314_BYPASS_PLAN *Plan,
                                 _In_ const BC250_PHX_DCN314_RQ_DLG_TTU_REGS *RqDlgTtu,
                                 _Inout_ PHX_DCN_HOTSWAP_SNAPSHOT *Snap,
@@ -2357,8 +3013,6 @@ PhxDcnResetScalerToNativeBypass(_Inout_ BC250_DEVICE *Device,
     ULONG pitchVal;
     ULONG optcCtrl;
     ULONG hubpCntl;
-    ULONG frameStart;
-    ULONG frameNow;
     ULONG waited;
     BOOLEAN lockMut = FALSE;
 
@@ -2372,6 +3026,9 @@ PhxDcnResetScalerToNativeBypass(_Inout_ BC250_DEVICE *Device,
      *    (Linux dcn10_dpp_dscl.c: dpp1_power_on_dscl). */
     if (Plan->NeedsDsclMemPowerOn != 0u) {
         ULONG pwrCtrl = Snap->Dscl0.MemPwrCtrl & ~BC250_PHX_DCN314_DSCL_LUT_MEM_PWR_FORCE_MASK;
+        /* Check before the first write. The lock acquisition checks again after power-up. */
+        status = PhxDcnCheckOtgMasterIdle(Kmd, Dcn);
+        if (!NT_SUCCESS(status)) return status;
         status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_MEM_PWR_CTRL, pwrCtrl);
         if (!NT_SUCCESS(status)) {
             return status;
@@ -2397,6 +3054,7 @@ PhxDcnResetScalerToNativeBypass(_Inout_ BC250_DEVICE *Device,
 
     /* 2. Disable OTG0 master-update-lock DB mode & acquire lock (bounded keepout retry). */
     status = PhxDcnAcquireOtg0LockPassive(Device, Kmd, Dcn, &lockMut);
+    Snap->LockControlsWritten = lockMut;
     if (lockMut) {
         *OutHwMutated = TRUE;
     }
@@ -2438,19 +3096,14 @@ PhxDcnResetScalerToNativeBypass(_Inout_ BC250_DEVICE *Device,
                                          Snap->DchubpCntl, FALSE);
     }
 
-    /* Clear sticky OPTC/HUBP underflow flags just before unlock so post-latch
-     * verification detects any underflow induced by the expanded native bandwidth. */
+    /* Clear sticky flags before unlock. Preserve the first failed access. */
     if (NT_SUCCESS(status)) {
-        optcCtrl = 0u;
-        if (NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL, &optcCtrl))) {
-            (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL,
-                                  optcCtrl | BC250_PHX_DCN314_OPTC_UNDERFLOW_CLEAR);
-        }
-        hubpCntl = 0u;
-        if (NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &hubpCntl))) {
-            (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL,
-                                  hubpCntl | BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_CLEAR_MASK);
-        }
+        status = PhxDcnClearUnderflow(Kmd, Dcn, BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL,
+                                      BC250_PHX_DCN314_OPTC_UNDERFLOW_CLEAR);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnClearUnderflow(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL,
+                                      BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_CLEAR_MASK);
     }
 
     /* 5-6. Release the lock and wait for DSCL0 and HUBP0 to latch. */
@@ -2460,28 +3113,8 @@ PhxDcnResetScalerToNativeBypass(_Inout_ BC250_DEVICE *Device,
     }
 
     /* 7. Wait for one active frame boundary after latch and verify zero OPTC/HUBP underflow. */
-    frameStart = 0u;
-    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_FRAME_COUNT, &frameStart);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-    frameStart &= BC250_PHX_DCN314_OTG_FRAME_COUNT_MASK;
-    waited = 0u;
-    for (;;) {
-        frameNow = 0u;
-        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_FRAME_COUNT, &frameNow);
-        if (!NT_SUCCESS(status)) {
-            return status;
-        }
-        if ((frameNow & BC250_PHX_DCN314_OTG_FRAME_COUNT_MASK) != frameStart) {
-            break;
-        }
-        if (waited >= PHX_DCN_RESTORE_POLL_MAX_US) {
-            return STATUS_IO_TIMEOUT;
-        }
-        KeStallExecutionProcessor(PHX_DCN_POLL_STEP_US);
-        waited += PHX_DCN_POLL_STEP_US;
-    }
+    status = PhxDcnWaitHotswapFrame(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
 
     optcCtrl = 0u;
     hubpCntl = 0u;
@@ -2500,86 +3133,6 @@ PhxDcnResetScalerToNativeBypass(_Inout_ BC250_DEVICE *Device,
         return STATUS_DEVICE_DATA_ERROR;
     }
     return STATUS_SUCCESS;
-}
-
-static void
-PhxDcnCopyDmlRqDlgTtu(_In_ const NagiPhxDmlRqDlgTtu *Src,
-                      _Out_ BC250_PHX_DCN314_RQ_DLG_TTU_IN *Dst)
-{
-    RtlZeroMemory(Dst, sizeof(*Dst));
-    Dst->Plane1BaseAddress = Src->plane1_base_address;
-    Dst->DrqExpansionMode = Src->drq_expansion_mode;
-    Dst->PrqExpansionMode = Src->prq_expansion_mode;
-    Dst->MrqExpansionMode = Src->mrq_expansion_mode;
-    Dst->CrqExpansionMode = Src->crq_expansion_mode;
-    Dst->RqLChunkSize = Src->rq_l_chunk_size;
-    Dst->RqLMinChunkSize = Src->rq_l_min_chunk_size;
-    Dst->RqLMetaChunkSize = Src->rq_l_meta_chunk_size;
-    Dst->RqLMinMetaChunkSize = Src->rq_l_min_meta_chunk_size;
-    Dst->RqLDpteGroupSize = Src->rq_l_dpte_group_size;
-    Dst->RqLMpteGroupSize = Src->rq_l_mpte_group_size;
-    Dst->RqLSwathHeight = Src->rq_l_swath_height;
-    Dst->RqLPteRowHeightLinear = Src->rq_l_pte_row_height_linear;
-    Dst->RqCChunkSize = Src->rq_c_chunk_size;
-    Dst->RqCMinChunkSize = Src->rq_c_min_chunk_size;
-    Dst->RqCMetaChunkSize = Src->rq_c_meta_chunk_size;
-    Dst->RqCMinMetaChunkSize = Src->rq_c_min_meta_chunk_size;
-    Dst->RqCDpteGroupSize = Src->rq_c_dpte_group_size;
-    Dst->RqCSwathHeight = Src->rq_c_swath_height;
-    Dst->RqCPteRowHeightLinear = Src->rq_c_pte_row_height_linear;
-
-    Dst->RefcycHBlankEnd = Src->refcyc_h_blank_end;
-    Dst->DlgVblankEnd = Src->dlg_vblank_end;
-    Dst->MinDstYNextStart = Src->min_dst_y_next_start;
-    Dst->RefcycPerHtotal = Src->refcyc_per_htotal;
-    Dst->RefcycXAfterScaler = Src->refcyc_x_after_scaler;
-    Dst->DstYAfterScaler = Src->dst_y_after_scaler;
-    Dst->RefFreqToPixFreq = Src->ref_freq_to_pix_freq;
-    Dst->DstYPrefetch = Src->dst_y_prefetch;
-    Dst->VratioPrefetch = Src->vratio_prefetch;
-    Dst->VratioPrefetchC = Src->vratio_prefetch_c;
-    Dst->DstYPerVmVblank = Src->dst_y_per_vm_vblank;
-    Dst->DstYPerRowVblank = Src->dst_y_per_row_vblank;
-    Dst->RefcycPerPteGroupVblankL = Src->refcyc_per_pte_group_vblank_l;
-    Dst->RefcycPerPteGroupVblankC = Src->refcyc_per_pte_group_vblank_c;
-    Dst->RefcycPerMetaChunkVblankL = Src->refcyc_per_meta_chunk_vblank_l;
-    Dst->RefcycPerMetaChunkVblankC = Src->refcyc_per_meta_chunk_vblank_c;
-    Dst->DstYPerVmFlip = Src->dst_y_per_vm_flip;
-    Dst->DstYPerRowFlip = Src->dst_y_per_row_flip;
-    Dst->RefcycPerPteGroupFlipL = Src->refcyc_per_pte_group_flip_l;
-    Dst->RefcycPerMetaChunkFlipL = Src->refcyc_per_meta_chunk_flip_l;
-    Dst->DstYPerPteRowNomL = Src->dst_y_per_pte_row_nom_l;
-    Dst->RefcycPerPteGroupNomL = Src->refcyc_per_pte_group_nom_l;
-    Dst->DstYPerPteRowNomC = Src->dst_y_per_pte_row_nom_c;
-    Dst->RefcycPerPteGroupNomC = Src->refcyc_per_pte_group_nom_c;
-    Dst->DstYPerMetaRowNomL = Src->dst_y_per_meta_row_nom_l;
-    Dst->RefcycPerMetaChunkNomL = Src->refcyc_per_meta_chunk_nom_l;
-    Dst->DstYPerMetaRowNomC = Src->dst_y_per_meta_row_nom_c;
-    Dst->RefcycPerMetaChunkNomC = Src->refcyc_per_meta_chunk_nom_c;
-    Dst->RefcycPerLineDeliveryPreL = Src->refcyc_per_line_delivery_pre_l;
-    Dst->RefcycPerLineDeliveryPreC = Src->refcyc_per_line_delivery_pre_c;
-    Dst->RefcycPerLineDeliveryL = Src->refcyc_per_line_delivery_l;
-    Dst->RefcycPerLineDeliveryC = Src->refcyc_per_line_delivery_c;
-    Dst->RefcycPerVmDmdata = Src->refcyc_per_vm_dmdata;
-    Dst->VreadyAtOrAfterVsync = Src->vready_at_or_after_vsync;
-
-    Dst->QosLevelLowWm = Src->qos_level_low_wm;
-    Dst->QosLevelHighWm = Src->qos_level_high_wm;
-    Dst->MinTtuVblank = Src->min_ttu_vblank;
-    Dst->QosLevelFlip = Src->qos_level_flip;
-    Dst->RefcycPerReqDeliveryL = Src->refcyc_per_req_delivery_l;
-    Dst->RefcycPerReqDeliveryPreL = Src->refcyc_per_req_delivery_pre_l;
-    Dst->QosLevelFixedL = Src->qos_level_fixed_l;
-    Dst->QosRampDisableL = Src->qos_ramp_disable_l;
-    Dst->RefcycPerReqDeliveryC = Src->refcyc_per_req_delivery_c;
-    Dst->RefcycPerReqDeliveryPreC = Src->refcyc_per_req_delivery_pre_c;
-    Dst->QosLevelFixedC = Src->qos_level_fixed_c;
-    Dst->QosRampDisableC = Src->qos_ramp_disable_c;
-    Dst->RefcycPerReqDeliveryCur0 = Src->refcyc_per_req_delivery_cur0;
-    Dst->RefcycPerReqDeliveryPreCur0 = Src->refcyc_per_req_delivery_pre_cur0;
-    Dst->QosLevelFixedCur0 = Src->qos_level_fixed_cur0;
-    Dst->QosRampDisableCur0 = Src->qos_ramp_disable_cur0;
-    Dst->RefcycPerReqDeliveryPreCur1 = Src->refcyc_per_req_delivery_pre_cur1;
 }
 
 static NTSTATUS
@@ -2883,23 +3436,14 @@ PhxDcnPerformHotswapNativeReset(_Inout_ BC250_DEVICE *Device,
         if (stagedFb != NULL) {
             MmUnmapIoSpace(stagedFb, stagedFbLen);
         }
-        if (hwMutated) {
-            NTSTATUS rbStatus = PhxDcnRollbackHotswapSnapshot(Device, Kmd, Dcn, &work->Snap);
-            if (!NT_SUCCESS(rbStatus)) {
-                Dcn->FatalStartMutation = TRUE;
-                Dcn->HwAccessLost = TRUE;
-                GuardLog("phx-dcn314: FATAL hot-swap rollback failed (0x%08X) after err 0x%08X",
-                         (ULONG)rbStatus, (ULONG)status);
-            } else {
-                GuardLog("phx-dcn314: hot-swap failed (0x%08X); hardware rolled back cleanly to pre-reset state",
-                         (ULONG)status);
-            }
-        }
+        status = PhxDcnRecoverHotswap(Device, Kmd, Dcn, &work->Snap, hwMutated, status);
         ExFreePoolWithTag(pfCheck, PHOENIX_KMD_TAG);
         ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
         return status;
     }
 
+    /* A no-op or a plane-only reset does not own the inherited OTG controls. */
+    Dcn->OtgLockCtlModified = work->Snap.LockControlsWritten;
     /* Commit verified post-reset state and atomically install staged Framebuffer. */
     *PfIn = *pfCheck;
     ExFreePoolWithTag(pfCheck, PHOENIX_KMD_TAG);
@@ -3053,6 +3597,12 @@ PhxDcnProgramDpg(_In_ const PHOENIX_KMD_STATE *Kmd,
 
     if (!Bc250PhxDcn314VerifyDpgBlank(dpgCtrl, dpgStatus, dpgDims, dpgR, dpgG, dpgB,
                                      width, height, WantBlank ? 1 : 0)) {
+        /* An uncertain blank blocks brightness writes. A settled video
+         * readback instead proves that the blank did not take effect. */
+        if (WantBlank && (dpgCtrl & BC250_PHX_DCN314_DPG_CONTROL_EN_MASK) == 0u &&
+            (dpgStatus & BC250_PHX_DCN314_DPG_STATUS_DBUF_PENDING_MASK) == 0u) {
+            Dcn->Blanked = FALSE;
+        }
         return STATUS_DEVICE_DATA_ERROR;
     }
 
@@ -3083,16 +3633,12 @@ PhxDcnSetVisibilityCore(_Inout_ BC250_DEVICE *Device,
     /* Hold start-blank across internal calls until the OS grants visibility,
      * and keep DPG0 blanked while the monitor child is powered off (D3). */
     if ((!OsRequest && InterlockedCompareExchange(&Device->StartVisibilityPending, 0, 0) != 0) ||
-        dcn->MonitorPoweredOff) {
+        PhxDcnMonitorOff(dcn)) {
         Visible = FALSE;
     }
 
     status = PhxDcnProgramDpg(kmd, dcn, Visible ? FALSE : TRUE, Touched);
-    if (NT_SUCCESS(status)) {
-        Device->DcnBlanked = Visible ? FALSE : TRUE;
-    } else if (!Visible) {
-        Device->DcnBlanked = TRUE;
-    }
+    Device->DcnBlanked = dcn->Blanked;
     return status;
 }
 
@@ -3103,8 +3649,18 @@ typedef struct _PHX_DCN_VSYNC_CHANGE {
     PHOENIX_KMD_STATE *Kmd;
     PHOENIX_DCN314_STATE *Dcn;
     BOOLEAN On;
+    BOOLEAN Monitor;
     NTSTATUS Status;
 } PHX_DCN_VSYNC_CHANGE;
+
+static void
+PhxDcnSaveMonitorVsync(_Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    /* A second standby must keep any request left by an incomplete D0. */
+    if (InterlockedCompareExchange(&Dcn->VsyncArmed, 0L, 0L) != 0L) {
+        Dcn->MonitorSavedVsyncArmed = TRUE;
+    }
+}
 
 static BOOLEAN
 PhxDcnVsyncEnableSynchronized(_In_ PVOID Context)
@@ -3126,6 +3682,16 @@ PhxDcnVsyncEnableSynchronized(_In_ PVOID Context)
         return FALSE;
     }
 
+    /* The OS may have replaced the saved request while D0 waited for
+     * interrupt serialization. Never replay it after an explicit disable. */
+    if (chg->Monitor && chg->On && !chg->Dcn->MonitorSavedVsyncArmed) {
+        chg->Status = STATUS_DEVICE_NOT_READY;
+        return FALSE;
+    }
+    if (chg->Monitor && !chg->On) {
+        PhxDcnSaveMonitorVsync(chg->Dcn);
+    }
+
     curVal = 0u;
     status = PhxDcnReadSeg2(chg->Kmd, chg->Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS, &curVal);
     if (!NT_SUCCESS(status)) {
@@ -3133,6 +3699,10 @@ PhxDcnVsyncEnableSynchronized(_In_ PVOID Context)
         return FALSE;
     }
 
+    if (curVal == 0xFFFFFFFFu) {
+        chg->Status = STATUS_DEVICE_DATA_ERROR;
+        return FALSE;
+    }
     writeVal = Bc250PhxDcn314VsyncAckValue(curVal, chg->On ? 1 : 0);
     status = PhxDcnWriteSeg2(chg->Kmd, chg->Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS, writeVal);
     if (!NT_SUCCESS(status)) {
@@ -3149,11 +3719,14 @@ PhxDcnVsyncEnableSynchronized(_In_ PVOID Context)
 
     expectedEn = chg->On ? TRUE : FALSE;
     actualEn = ((readBack & BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN) != 0u) ? TRUE : FALSE;
-    if (actualEn != expectedEn) {
+    if (readBack == 0xFFFFFFFFu || actualEn != expectedEn) {
         chg->Status = STATUS_DEVICE_DATA_ERROR;
         return FALSE;
     }
 
+    if (!chg->Monitor) {
+        chg->Dcn->MonitorSavedVsyncArmed = FALSE;
+    }
     InterlockedExchange(&chg->Dcn->VsyncArmed, chg->On ? 1L : 0L);
     InterlockedExchange(&chg->Device->DcnVsyncArmed, chg->On ? 1L : 0L);
     chg->Status = STATUS_SUCCESS;
@@ -3174,6 +3747,9 @@ PhxDcnDisableVsyncDirect(_Inout_ BC250_DEVICE *Device,
     status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS, &curVal);
     if (!NT_SUCCESS(status)) {
         return status;
+    }
+    if (curVal == 0xFFFFFFFFu) {
+        return STATUS_DEVICE_DATA_ERROR;
     }
     writeVal = Bc250PhxDcn314VsyncAckValue(curVal, 0);
     status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS, writeVal);
@@ -3214,6 +3790,7 @@ typedef struct _PHX_DCN_INITIAL_OTG {
     uint32_t VTotalMin;
     uint32_t VTotalMax;
     uint32_t VTotalControl;
+    uint32_t GlobalCtrl0, GlobalCtrl1, GlobalCtrl2;
     uint32_t Keepout;
 } PHX_DCN_INITIAL_OTG;
 
@@ -3261,7 +3838,10 @@ PhxDcnReadInitialTiming(_In_ const PHOENIX_KMD_STATE *Kmd,
         {BC250_PHX_DCN314_OTG0_V_TOTAL_CONTROL, &Otg->VTotalControl},
         {BC250_PHX_DCN314_OTG0_V_BLANK_START_END, &Otg->Regs.VBlankStartEnd},
         {BC250_PHX_DCN314_OTG0_V_SYNC_A, &Otg->Regs.VSyncA},
-        {BC250_PHX_DCN314_OTG0_V_SYNC_A_CNTL, &Otg->Regs.VSyncACntl}
+        {BC250_PHX_DCN314_OTG0_V_SYNC_A_CNTL, &Otg->Regs.VSyncACntl},
+        {BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &Otg->GlobalCtrl0},
+        {BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &Otg->GlobalCtrl1},
+        {BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &Otg->GlobalCtrl2}
     };
     ULONG i;
     ULONG otgPos = 0u, otgFrame = 0u, otgDbuf = 0u, otgGss = 0u, otgLock = 0u;
@@ -3346,6 +3926,65 @@ PhxDcnReadInitialDisplay(_In_ const PHOENIX_KMD_STATE *Kmd,
     }
     Otg->Regs.OtgControl = Input->Pipes[0].OtgControl;
     return PhxDcnReadInitialTiming(Kmd, Dcn, Otg);
+}
+
+/* Attempt every control even if an earlier word failed. Clear the flag after verification. */
+static NTSTATUS
+PhxDcnRestoreOtgLockControls(_In_ const PHOENIX_KMD_STATE *Kmd,
+                            _Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    NTSTATUS status, keepout;
+
+    if (!Dcn->OtgLockCtlModified) return STATUS_SUCCESS;
+    status = PhxDcnCheckOtgMasterIdle(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnRestoreOtgGlobals(Kmd, Dcn, Dcn->GopOtgGlobalCtrl0, Dcn->GopOtgGlobalCtrl1, Dcn->GopOtgGlobalCtrl2);
+    keepout = PhxDcnWriteOtgLockWord(Kmd, Dcn, BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT, Dcn->GopOtgVupdateKeepout, TRUE, NULL);
+    if (NT_SUCCESS(status)) status = keepout;
+    if (NT_SUCCESS(status)) Dcn->OtgLockCtlModified = FALSE;
+    return status;
+}
+
+/* Stop cannot clean up a device for which Start never published admission. */
+static NTSTATUS
+PhxDcnAbortOtgStart(_In_ const PHOENIX_KMD_STATE *Kmd,
+                    _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                    NTSTATUS Cause)
+{
+    NTSTATUS rollback = PhxDcnRestoreOtgLockControls(Kmd, Dcn);
+    if (!NT_SUCCESS(rollback)) {
+        Dcn->FatalStartMutation = TRUE;
+        Dcn->HwAccessLost = TRUE;
+        GuardLog("phx-dcn314: FATAL OTG control restore failed 0x%08X after 0x%08X",
+                 (ULONG)rollback, (ULONG)Cause);
+    }
+    return Cause;
+}
+
+static void
+PhxDcnAdmitDisplay(_Inout_ BC250_DEVICE *Device,
+                   _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                   ULONG DpgCtrl)
+{
+    Device->DcnWriteEnabled = TRUE;
+    Device->VidPnFlipEnabled = TRUE;
+    Device->DcnFirmwareKnown = TRUE;
+    Device->DcnFirmwareAddress = PhxDcnMcToPhysical(Device, Dcn->GopPrimaryAddr);
+    Device->DcnFirmwarePitch = Dcn->GopPitchBytes;
+    Device->DcnCurrentAddress = Device->DcnFirmwareAddress;
+    Device->DcnCurrentPitch = Dcn->GopPitchBytes;
+    Device->DcnDiverged = FALSE;
+    Device->DcnPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    Device->DcnPlaneFormats = FALSE;
+    Device->DcnBlanked = ((DpgCtrl & BC250_PHX_DCN314_DPG_CONTROL_EN_MASK) != 0u) ? TRUE : FALSE;
+    Dcn->Blanked = Device->DcnBlanked;
+
+    InterlockedExchange(&Dcn->VsyncArmed, 0L);
+    InterlockedExchange(&Dcn->VsyncGen, 0L);
+    InterlockedExchange(&Dcn->Generation, 1L);
+    Dcn->GopRestoreStatus = STATUS_DEVICE_NOT_READY;
+    Dcn->Initialized = TRUE;
+    Dcn->Admitted = TRUE;
 }
 
 NTSTATUS
@@ -3527,6 +4166,12 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
         }
     }
 
+    /* Preserve the values from before a possible scaler reset. */
+    dcn->GopOtgGlobalCtrl0 = otg.GlobalCtrl0;
+    dcn->GopOtgGlobalCtrl1 = otg.GlobalCtrl1;
+    dcn->GopOtgGlobalCtrl2 = otg.GlobalCtrl2;
+    dcn->GopOtgVupdateKeepout = otg.Keepout;
+
     /* 4b. Hot-swap scaled-mode recovery: if a prior driver (e.g., Stock AMD running
      * 1200x1920 @ 60 Hz scaled via DPP0/DSCL0 onto native 1600x2560 OTG0) left pipe 0
      * with HUBP0 viewport != OTG0 active size or DSCL0 scaling active, validate C1
@@ -3572,7 +4217,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
         GuardLog("phx-dcn314: preflight pri=0x%llX inuse=0x%llX span=%llu", (ULONGLONG)scratch->PfOut.PrimaryAddr,
                  (ULONGLONG)scratch->PfOut.EarliestInuseAddr, (ULONGLONG)scratch->PfOut.FetchSpanBytes);
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+        return PhxDcnAbortOtgStart(kmd, dcn, STATUS_DEVICE_CONFIGURATION_ERROR);
     }
 
     if (scratch->PfOut.ViewportXStart != 0u || scratch->PfOut.ViewportYStart != 0u) {
@@ -3580,7 +4225,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
         GuardLog("phx-dcn314: preflight REFUSED non-zero GOP viewport start (%u,%u)",
                  scratch->PfOut.ViewportXStart, scratch->PfOut.ViewportYStart);
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+        return PhxDcnAbortOtgStart(kmd, dcn, STATUS_DEVICE_CONFIGURATION_ERROR);
     }
 
     if (scratch->PfOut.PixelFormat != BC250_PHX_DCN314_PIXEL_FMT_ARGB8888) {
@@ -3588,7 +4233,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
         GuardLog("phx-dcn314: preflight REFUSED non-ARGB8888 GOP pixel format %u",
                  scratch->PfOut.PixelFormat);
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+        return PhxDcnAbortOtgStart(kmd, dcn, STATUS_DEVICE_CONFIGURATION_ERROR);
     }
 
     if (Device->Post.Pitch != 0u && scratch->PfOut.PitchBytes != Device->Post.Pitch) {
@@ -3596,7 +4241,14 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
         GuardLog("phx-dcn314: preflight REFUSED GOP pitch mismatch hw=%u post=%u",
                  scratch->PfOut.PitchBytes, Device->Post.Pitch);
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+        return PhxDcnAbortOtgStart(kmd, dcn, STATUS_DEVICE_CONFIGURATION_ERROR);
+    }
+
+    /* Verify the lock setup before making a request to the SMU. */
+    status = PhxDcnClearOtgLockControls(kmd, dcn, &dcn->OtgLockCtlModified);
+    if (!NT_SUCCESS(status)) {
+        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
+        return PhxDcnAbortOtgStart(kmd, dcn, status);
     }
 
     /* 5. Disallow Z-state entry via SMU 0x15 param=0 (must verify C2PMSG_91 == 1). */
@@ -3604,7 +4256,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     if (!NT_SUCCESS(status)) {
         GuardLog("phx-dcn314: SMU AllowZstatesEntry(0) refused admission (0x%08X)", (ULONG)status);
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-        return status;
+        return PhxDcnAbortOtgStart(kmd, dcn, status);
     }
 
     /* 6. Save GOP handoff state and publish admission. */
@@ -3627,22 +4279,10 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     dcn->GopOtgVTotalControl = otg.VTotalControl;
     dcn->GopOtgVBlankStartEnd = otg.Regs.VBlankStartEnd;
     dcn->GopOtgVSyncA = otg.Regs.VSyncA;
-    dcn->GopOtgGlobalCtrl0 = 0u;
-    dcn->GopOtgGlobalCtrl1 = 0u;
-    dcn->GopOtgGlobalCtrl2 = 0u;
-    dcn->GopOtgVupdateKeepout = otg.Keepout;
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &dcn->GopOtgGlobalCtrl0);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &dcn->GopOtgGlobalCtrl1);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &dcn->GopOtgGlobalCtrl2);
     dcn->OtgTimingModified = FALSE;
-    dcn->OtgLockCtlModified = FALSE;
-    {
-        BOOLEAN lockCtlCleared = FALSE;
-        if (NT_SUCCESS(PhxDcnClearOtgLockControls(kmd, dcn, &lockCtlCleared)) && lockCtlCleared) {
-            dcn->OtgLockCtlModified = TRUE;
-            GuardLog("phx-dcn314: cleared inherited OTG0 lock-db/keepout g0=0x%08X g2=0x%08X keepout=0x%08X",
-                     dcn->GopOtgGlobalCtrl0, dcn->GopOtgGlobalCtrl2, dcn->GopOtgVupdateKeepout);
-        }
+    if (dcn->OtgLockCtlModified) {
+        GuardLog("phx-dcn314: cleared inherited OTG0 lock-db/keepout g0=0x%08X g2=0x%08X keepout=0x%08X",
+                 dcn->GopOtgGlobalCtrl0, dcn->GopOtgGlobalCtrl2, dcn->GopOtgVupdateKeepout);
     }
     dcn->OtgTiming = otgTiming;
 
@@ -3651,29 +4291,12 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     dcn->CurrentFormat = BC250_PLANE_FORMAT_ARGB8888;
     dcn->PreflightReason = BC250_PHX_DCN314_PF_OK;
 
-    /* Capture real panel EDID over eDP AUX0 (best-effort; falls back cleanly to GOP EDID)
-     * and populate admitted VTotal-only refresh timings (e.g., 144 Hz + 60 Hz at 704.99 MHz). */
+    /* A real AUX EDID selects the PWM profile. Refresh timings also allow a GOP fallback. */
     PhxDcnCaptureAux0Edid(kmd, dcn);
+    PhxDcnSelectPanelBrightness(Device, dcn);
     PhxDcnPopulateRefreshModes(dcn);
 
-    Device->DcnWriteEnabled = TRUE;
-    Device->VidPnFlipEnabled = TRUE;
-    Device->DcnFirmwareKnown = TRUE;
-    Device->DcnFirmwareAddress = PhxDcnMcToPhysical(Device, dcn->GopPrimaryAddr);
-    Device->DcnFirmwarePitch = dcn->GopPitchBytes;
-    Device->DcnCurrentAddress = Device->DcnFirmwareAddress;
-    Device->DcnCurrentPitch = dcn->GopPitchBytes;
-    Device->DcnDiverged = FALSE;
-    Device->DcnPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
-    Device->DcnPlaneFormats = FALSE;
-    Device->DcnBlanked = ((dpgCtrl & BC250_PHX_DCN314_DPG_CONTROL_EN_MASK) != 0u) ? TRUE : FALSE;
-    dcn->Blanked = Device->DcnBlanked;
-
-    InterlockedExchange(&dcn->VsyncArmed, 0L);
-    InterlockedExchange(&dcn->VsyncGen, 0L);
-    InterlockedExchange(&dcn->Generation, 1L);
-    dcn->Initialized = TRUE;
-    dcn->Admitted = TRUE;
+    PhxDcnAdmitDisplay(Device, dcn, dpgCtrl);
 
     PhxDcnLogAdmission(kmd, dcn);
     return STATUS_SUCCESS;
@@ -3824,6 +4447,7 @@ PhoenixDcn314SetSourceVisibility(_Inout_ BC250_DEVICE *Device,
     status = PhxDcnSetVisibilityCore(Device, Visible, TRUE, NULL);
     if (NT_SUCCESS(status) && Visible) {
         InterlockedExchange(&Device->StartVisibilityPending, 0L);
+        PhxDcnWakeVisiblePanel(Device);
     }
     return status;
 }
@@ -4252,9 +4876,8 @@ PhoenixDcn314ReadScanLine(_In_ const BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
-NTSTATUS
-PhoenixDcn314VsyncEnable(_Inout_ BC250_DEVICE *Device,
-                         BOOLEAN On)
+static NTSTATUS
+PhxDcnChangeVsync(_Inout_ BC250_DEVICE *Device, BOOLEAN On, BOOLEAN Monitor)
 {
     PHOENIX_KMD_STATE *kmd;
     PHOENIX_DCN314_STATE *dcn;
@@ -4279,6 +4902,7 @@ PhoenixDcn314VsyncEnable(_Inout_ BC250_DEVICE *Device,
     chg.Kmd = kmd;
     chg.Dcn = dcn;
     chg.On = On;
+    chg.Monitor = Monitor;
     chg.Status = STATUS_DEVICE_NOT_READY;
     returned = FALSE;
 
@@ -4295,6 +4919,13 @@ PhoenixDcn314VsyncEnable(_Inout_ BC250_DEVICE *Device,
         return NT_SUCCESS(chg.Status) ? STATUS_UNSUCCESSFUL : chg.Status;
     }
     return chg.Status;
+}
+
+NTSTATUS
+PhoenixDcn314VsyncEnable(_Inout_ BC250_DEVICE *Device,
+                         BOOLEAN On)
+{
+    return PhxDcnChangeVsync(Device, On, FALSE);
 }
 
 BOOLEAN
@@ -4360,71 +4991,207 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
     return TRUE;
 }
 
+/* CommitBlankPending is shared with the generic commit path. It arms 1
+ * under StartHealth. Only a hardware flip can change 1 to 2. State 3
+ * keeps the hold after the retry budget until the next grant or commit. */
 void
 PhoenixDcn314CommitBlankLift(_Inout_ BC250_DEVICE *Device)
 {
     PHOENIX_KMD_STATE *kmd;
-    PHOENIX_DCN314_STATE *dcn;
 
-    if (Device == NULL || InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 0L) {
+    if (!Device || !Device->VidPnFlipEnabled || !Device->DcnWriteEnabled) {
         return;
     }
     kmd = PhxDcnKmdState(Device);
-    dcn = PhxDcnState(Device);
-    if (InterlockedCompareExchange(&Device->StartVisibilityPending, 0L, 0L) == 0L &&
-        Device->SourceVisible && Device->DcnWriteEnabled &&
-        kmd != NULL && dcn != NULL && dcn->Admitted && !dcn->HwAccessLost &&
-        !dcn->MonitorPoweredOff) {
-        if (NT_SUCCESS(PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_DPG0_CONTROL, 0u))) {
-            (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_DPG0_COLOUR_R_CR, 0u);
-            (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_DPG0_COLOUR_G_Y, 0u);
-            (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_DPG0_COLOUR_B_CB, 0u);
-            (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_DPG0_RAMP_CONTROL, 0u);
-            Device->DcnBlanked = FALSE;
-            dcn->Blanked = FALSE;
-            InterlockedExchange(&Device->CommitBlankPending, 0L);
-        }
-    } else {
-        InterlockedExchange(&Device->CommitBlankPending, 0L);
+    if (kmd && InterlockedCompareExchange(&Device->CommitBlankPending, 2L, 1L) == 1L) {
+        PhoenixPanelQueueRequest(kmd);
     }
+}
+
+/* Do not keep writing the double buffer while a pending update waits
+ * for the next frame. Confirm both bits again after the write. */
+static NTSTATUS
+PhxDcnConfirmPlane(_In_ const PHOENIX_KMD_STATE *Kmd,
+                   _Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    ULONG ctrl;
+    ULONG latch;
+    ULONG pass;
+    NTSTATUS status;
+
+    for (pass = 0u; pass < 2u; ++pass) {
+        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_DPG0_CONTROL, &ctrl);
+        if (!NT_SUCCESS(status)) return status;
+        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_DPG0_STATUS, &latch);
+        if (!NT_SUCCESS(status)) return status;
+        if (ctrl == 0xffffffffu || latch == 0xffffffffu) return STATUS_DEVICE_DATA_ERROR;
+        if (latch & BC250_PHX_DCN314_DPG_STATUS_DBUF_PENDING_MASK) return STATUS_IO_TIMEOUT;
+        /* Video mode needs only CONTROL and STATUS. */
+        if (Bc250PhxDcn314VerifyDpgBlank(ctrl, latch, 0u, 0u, 0u, 0u, 0u, 0u, 0)) {
+            return STATUS_SUCCESS;
+        }
+        if (pass) break;
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DPG0_CONTROL, 0u);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    return STATUS_DEVICE_DATA_ERROR;
+}
+
+static BOOLEAN
+PhxDcnPlaneReady(_In_ BC250_DEVICE *Device, _In_ PHOENIX_DCN314_STATE *Dcn)
+{
+    return Device->SourceVisible && Device->VidPnFlipEnabled && Device->DcnWriteEnabled &&
+           Device->DisplayStart != BC250_DISPLAY_START_NO_POST && Dcn->Initialized &&
+           Dcn->Admitted && !Dcn->Unwound && !Dcn->HwAccessLost && !PhxDcnMonitorOff(Dcn) &&
+           InterlockedCompareExchange(&Device->StartVisibilityPending, 0L, 0L) == 0L &&
+           InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 2L;
+}
+
+static void
+PhxDcnPlaneFailed(_Inout_ BC250_DEVICE *Device,
+                  _In_ const PHOENIX_KMD_STATE *Kmd,
+                  _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                  NTSTATUS Error)
+{
+    NTSTATUS off = STATUS_SUCCESS;
+
+    if (InterlockedCompareExchange(&Device->CommitBlankPending, 3L, 2L) != 2L) return;
+    if (Dcn->PwmProfile == PhxPwmLen0001) {
+        ExAcquireFastMutex(&Dcn->BacklightLock);
+        if (!Dcn->HwAccessLost) {
+            PHX_DCN_PWM_SCALE scale;
+            ULONG units;
+            PHX_DCN_PWM_WAKE wake = Dcn->PwmWake;
+            off = PhxDcnReadPanelPwm(Kmd, Dcn, &scale, &units);
+            if (NT_SUCCESS(off) && units != 0u) {
+                /* A zero slider value still lights the panel. Keep its
+                 * target and the firmware guard across a physical zero. */
+                off = PhxDcnApplyBacklight(Kmd, Dcn, 0u, FALSE, TRUE);
+            }
+            Dcn->PwmWake = wake == PhxPwmFirmwareBlank ? wake : PhxPwmApplyTarget;
+        }
+        ExReleaseFastMutex(&Dcn->BacklightLock);
+    }
+    GuardLog("phx-dcn314: first plane held after 3 tries status=0x%08X PWM-off=0x%08X",
+             (ULONG)Error, (ULONG)off);
+}
+
+/* No historical brightness or plane travels through the queue. Serialize
+ * the complete decision with OS visibility, monitor power and commits. */
+void
+PhoenixDcn314PanelWake(_Inout_ BC250_DEVICE *Device)
+{
+    PHOENIX_KMD_STATE *kmd = PhxDcnKmdState(Device);
+    PHOENIX_DCN314_STATE *dcn = PhxDcnState(Device);
+    LARGE_INTEGER delay;
+    NTSTATUS status;
+    ULONG attempt;
+
+    if (!kmd || !dcn || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    delay.QuadPart = -200000LL; /* 20 ms, at least one 60 Hz frame. */
+    StartHealthEnter(Device);
+    for (attempt = 0u; attempt < 3u && PhxDcnPlaneReady(Device, dcn); ++attempt) {
+        status = PhxDcnConfirmPlane(kmd, dcn);
+        if (!PhxDcnPlaneReady(Device, dcn)) break;
+        if (NT_SUCCESS(status)) {
+            ExAcquireFastMutex(&dcn->BacklightLock);
+            if (PhxDcnPlaneReady(Device, dcn)) {
+                if (dcn->PwmProfile == PhxPwmLen0001 && dcn->PwmWake != PhxPwmIdle) {
+                    status = PhxDcnSetBacklightLevelHw(kmd, dcn, dcn->CurrentBrightness, FALSE);
+                }
+                if (NT_SUCCESS(status) &&
+                    InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 2L) == 2L) {
+                    Device->DcnBlanked = FALSE;
+                    dcn->Blanked = FALSE;
+                }
+            }
+            ExReleaseFastMutex(&dcn->BacklightLock);
+            if (NT_SUCCESS(status)) break;
+        }
+        if (attempt == 2u) {
+            PhxDcnPlaneFailed(Device, kmd, dcn, status);
+            break;
+        }
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    }
+    StartHealthLeave(Device);
 }
 
 /* ---- Conditional Unwind & Post-Display Restore (H2) ----------------------- */
 
-static void
+static NTSTATUS
 PhxDcnResumeHubpIfBlanked(_In_ const PHOENIX_KMD_STATE *Kmd,
                           _In_ const PHOENIX_DCN314_STATE *Dcn)
 {
-    ULONG hubpCntl = 0u;
+    const ULONG mask = BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN | BC250_PHX_DCN314_DCHUBP_CNTL_TTU_DISABLE;
+    ULONG ctrl = 0u;
+    NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &ctrl);
 
-    if (NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &hubpCntl)) &&
-        (hubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN) != 0u) {
-        (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL,
-                              hubpCntl & ~(BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN |
-                                           BC250_PHX_DCN314_DCHUBP_CNTL_TTU_DISABLE));
+    if (!NT_SUCCESS(status) || !(ctrl & mask)) {
+        return status;
     }
+    if (ctrl == 0xffffffffu) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, ctrl & ~mask);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    return PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, 0u, mask);
 }
 
-/* Drain in-flight callbacks before checking BacklightModified. The serialized
+/* The firmware duty is only valid with its original timing. The Lenovo
+ * panel can resume with a different period even after a successful D0. */
+static NTSTATUS
+PhxDcnRestorePwmRegs(_In_ const PHOENIX_KMD_STATE *Kmd,
+                     _Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    BOOLEAN restore = Dcn->BacklightRestorePending;
+
+    if (!restore && Dcn->PwmProfile == PhxPwmLen0001) {
+        ULONG period = 0u;
+        ULONG cntl2 = 0u;
+        NTSTATUS status;
+
+        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL, &period);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL2, &cntl2);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        if (period == 0xffffffffu || cntl2 == 0xffffffffu) {
+            return STATUS_DEVICE_DATA_ERROR;
+        }
+        if (((period ^ Dcn->GopBlPwmPeriodCntl) & (BC250_PHX_DCN314_BL_PWM_PERIOD_MASK |
+                                                   BC250_PHX_DCN314_BL_PWM_PERIOD_BITCNT_MASK)) != 0u ||
+            ((cntl2 ^ Dcn->GopBlPwmCntl2) & BC250_PHX_DCN314_BL_PWM_CNTL2_FIELDS_MASK) != 0u) {
+            restore = TRUE;
+        }
+    }
+    return PhxDcnWriteBacklightReg(Kmd, Dcn, Dcn->GopBlPwmCntl, restore);
+}
+
+/* Drain in-flight callbacks before checking the PWM source. The serialized
  * stop path already excludes callbacks and cannot take a fast mutex. */
-static void
+static NTSTATUS
 PhxDcnRestoreGopBacklight(_In_ const PHOENIX_KMD_STATE *Kmd,
                          _Inout_ PHOENIX_DCN314_STATE *Dcn,
                          BOOLEAN Serialized)
 {
     BOOLEAN blLocked = (!Serialized && KeGetCurrentIrql() <= APC_LEVEL) ? TRUE : FALSE;
+    NTSTATUS blStatus = STATUS_SUCCESS;
     if (blLocked) {
         ExAcquireFastMutex(&Dcn->BacklightLock);
     }
-    if (Dcn->BacklightModified && Dcn->BacklightSupported) {
-        NTSTATUS blStatus = PhxDcnWriteBacklightReg(Kmd, Dcn, Dcn->GopBlPwmCntl,
-                                                    Dcn->BacklightRestorePending);
+    if (PhxDcnPwmModified(Dcn) && Dcn->PwmProfile != PhxPwmUnavailable) {
+        blStatus = PhxDcnRestorePwmRegs(Kmd, Dcn);
         if (NT_SUCCESS(blStatus)) {
             Dcn->CurrentBrightness = (UCHAR)Bc250PhxDcn314PwmDutyToLevel(
                 (uint32_t)Dcn->GopBlPwmCntl, (uint32_t)Dcn->GopBlPwmPeriodCntl);
             Dcn->SavedBrightness = Dcn->CurrentBrightness;
-            Dcn->BacklightModified = FALSE;
-            Dcn->BacklightReadbackStale = FALSE;
+            Dcn->PwmSource = PhxPwmOriginal;
         } else {
             GuardLog("phx-dcn314: GOP PWM restore failed 0x%08X", (ULONG)blStatus);
         }
@@ -4432,6 +5199,113 @@ PhxDcnRestoreGopBacklight(_In_ const PHOENIX_KMD_STATE *Kmd,
     if (blLocked) {
         ExReleaseFastMutex(&Dcn->BacklightLock);
     }
+    return blStatus;
+}
+
+static NTSTATUS
+PhxDcnWaitGopScanout(_In_ const PHOENIX_KMD_STATE *Kmd,
+                     _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    ULONG waited = 0u;
+    for (;;) {
+        ULONG flipCtrl = 0u;
+        ULONGLONG scanned = 0ULL;
+        NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &flipCtrl);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        if ((flipCtrl & BC250_PHX_DCN314_FLIP_CONTROL_FLIP_PENDING) == 0u &&
+            NT_SUCCESS(PhxDcnReadEarliestInuseMc(Kmd, Dcn, &scanned)) &&
+            scanned == Dcn->GopPrimaryAddr) {
+            return STATUS_SUCCESS;
+        }
+        if (waited >= PHX_DCN_RESTORE_POLL_MAX_US) {
+            return STATUS_IO_TIMEOUT;
+        }
+        KeStallExecutionProcessor(PHX_DCN_POLL_STEP_US);
+        waited += PHX_DCN_POLL_STEP_US;
+    }
+}
+
+static NTSTATUS
+PhxDcnCheckGopPrimary(_In_ const PHOENIX_KMD_STATE *Kmd,
+                       _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    ULONGLONG primary = 0ULL;
+    NTSTATUS status = PhxDcnReadPrimaryMc(Kmd, Dcn, &primary);
+
+    if (!NT_SUCCESS(status)) return status;
+    if (primary != Dcn->GopPrimaryAddr) return STATUS_DEVICE_DATA_ERROR;
+    status = PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH,
+                                  Dcn->GopPitchBytes / 4u - 1u, BC250_PHX_DCN314_SURFACE_PITCH_MASK);
+    if (!NT_SUCCESS(status)) return status;
+    return PhxDcnCheckDisplayReg(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VMID_SETTINGS_0,
+                                  0u, BC250_PHX_DCN314_VMID_SETTINGS_0_VMID_MASK);
+}
+
+static NTSTATUS
+PhxDcnRestoreGopSurface(_Inout_ BC250_DEVICE *Device,
+                        _In_ const PHOENIX_KMD_STATE *Kmd,
+                        _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    ULONG flipCtrl = 0u;
+    ULONGLONG scanned = 0ULL;
+    NTSTATUS status;
+
+    if (!Dcn->GopPrimaryAddr || !Dcn->GopPitchBytes || (Dcn->GopPitchBytes & 3u) ||
+        Dcn->GopPitchBytes / 4u - 1u > BC250_PHX_DCN314_SURFACE_PITCH_MASK) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (!Device->DcnDiverged && Dcn->CurrentAddr == Dcn->GopPrimaryAddr &&
+        Dcn->CurrentPitchBytes == Dcn->GopPitchBytes &&
+        NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &flipCtrl)) &&
+        (flipCtrl & BC250_PHX_DCN314_FLIP_CONTROL_FLIP_PENDING) == 0u &&
+        NT_SUCCESS(PhxDcnCheckGopPrimary(Kmd, Dcn)) &&
+        NT_SUCCESS(PhxDcnReadEarliestInuseMc(Kmd, Dcn, &scanned)) && scanned == Dcn->GopPrimaryAddr) {
+        /* Matching addresses can be buffered behind an unresolved request. */
+        status = PhxDcnCheckOtgMasterIdle(Kmd, Dcn);
+        if (!NT_SUCCESS(status)) return status;
+        return PhxDcnResumeHubpIfBlanked(Kmd, Dcn);
+    }
+    status = PhxDcnFlipWriteSequence(Device, Kmd, Dcn, Dcn->GopPrimaryAddr, Dcn->GopPitchBytes,
+                                     4u, FALSE, NULL);
+    if (!NT_SUCCESS(status)) return status;
+    /* Check the programmed surface before allowing DMA. The in-use address may
+     * still describe the previous frame until HUBP resumes and the flip latches. */
+    status = PhxDcnCheckGopPrimary(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnResumeHubpIfBlanked(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
+    status = PhxDcnWaitGopScanout(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) return status;
+    return PhxDcnCheckGopPrimary(Kmd, Dcn);
+}
+
+/* Run all cleanup steps. Preserve the first failure in handoff priority order. */
+static NTSTATUS
+PhxDcnFirstError(NTSTATUS First, NTSTATUS Next)
+{
+    return NT_SUCCESS(First) ? Next : First;
+}
+
+static NTSTATUS
+PhxDcnRestoreGopTiming(_Inout_ BC250_DEVICE *Device,
+                       _In_ const PHOENIX_KMD_STATE *Kmd,
+                       _Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+
+    if (Dcn->OtgTimingModified) {
+        status = PhxDcnProgramOtgVTiming(Device, Kmd, Dcn,
+                                         Dcn->GopOtgVTotal, Dcn->GopOtgVTotalMin, Dcn->GopOtgVTotalMax,
+                                         Dcn->GopOtgVBlankStartEnd, Dcn->GopOtgVSyncA, TRUE);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        Dcn->OtgTimingModified = FALSE;
+        Dcn->ActiveRefreshIndex = 0u;
+    }
+    return PhxDcnRestoreOtgLockControls(Kmd, Dcn);
 }
 
 static NTSTATUS
@@ -4443,10 +5317,8 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
     NTSTATUS status;
     NTSTATUS irqStatus;
     NTSTATUS dpgStatus;
-    ULONG waited;
-    ULONG flipCtrl;
-    ULONGLONG scanned;
-    BOOLEAN needFlip;
+    NTSTATUS timingStatus;
+    NTSTATUS blStatus;
 
     if (Device == NULL || Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         return STATUS_NOT_SUPPORTED;
@@ -4457,8 +5329,13 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
         return STATUS_SUCCESS;
     }
     if (dcn->Unwound) {
-        return STATUS_SUCCESS;
+        return dcn->HwAccessLost ? STATUS_DEVICE_NOT_READY : dcn->GopRestoreStatus;
     }
+    if (Serialized && !dcn->Admitted && !dcn->HwAccessLost &&
+        (NT_SUCCESS(dcn->GopRestoreStatus) || !Device->DcnWriteEnabled)) {
+        return dcn->GopRestoreStatus;
+    }
+    dcn->GopRestoreStatus = STATUS_DEVICE_NOT_READY;
 
     /* 1. Close flip admission immediately. */
     dcn->Admitted = FALSE;
@@ -4488,87 +5365,10 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
     InterlockedIncrement(&dcn->Generation);
     InterlockedExchange(&Device->DcnVsyncAcked, 0L);
 
-    /* 5. Restore GOP primary surface address/pitch if diverged or pending.
-     * Never unblank HUBP0 before PRI_ADDR points back to GopPrimaryAddr. */
-    status = STATUS_SUCCESS;
-    needFlip = (dcn->CurrentAddr != dcn->GopPrimaryAddr ||
-                dcn->CurrentPitchBytes != dcn->GopPitchBytes ||
-                Device->DcnDiverged) ? TRUE : FALSE;
-
-    if (!needFlip) {
-        ULONGLONG priAddr = 0ULL;
-        flipCtrl = 0u;
-        scanned = 0ULL;
-        if (!NT_SUCCESS(PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &flipCtrl)) ||
-            (flipCtrl & BC250_PHX_DCN314_FLIP_CONTROL_FLIP_PENDING) != 0u ||
-            !NT_SUCCESS(PhxDcnReadPrimaryMc(kmd, dcn, &priAddr)) ||
-            priAddr != dcn->GopPrimaryAddr ||
-            !NT_SUCCESS(PhxDcnReadEarliestInuseMc(kmd, dcn, &scanned)) ||
-            scanned != dcn->GopPrimaryAddr) {
-            needFlip = TRUE;
-        }
-    }
-
-    if (needFlip && dcn->GopPrimaryAddr != 0ULL && dcn->GopPitchBytes != 0u) {
-        status = PhxDcnFlipWriteSequence(Device, kmd, dcn,
-                                         dcn->GopPrimaryAddr, dcn->GopPitchBytes,
-                                         4u, FALSE, NULL);
-        if (NT_SUCCESS(status)) {
-            /* Undo any DcnFaultBlank on HUBP0 ONLY after PRI_ADDR points back to
-             * GopPrimaryAddr so DMA fetches never resume on a stale surface. */
-            PhxDcnResumeHubpIfBlanked(kmd, dcn);
-            waited = 0u;
-            for (;;) {
-                flipCtrl = 0u;
-                scanned = 0ULL;
-                status = PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &flipCtrl);
-                if (!NT_SUCCESS(status)) {
-                    break;
-                }
-                if ((flipCtrl & BC250_PHX_DCN314_FLIP_CONTROL_FLIP_PENDING) == 0u &&
-                    NT_SUCCESS(PhxDcnReadEarliestInuseMc(kmd, dcn, &scanned)) &&
-                    scanned == dcn->GopPrimaryAddr) {
-                    status = STATUS_SUCCESS;
-                    break;
-                }
-                if (waited >= PHX_DCN_RESTORE_POLL_MAX_US) {
-                    status = STATUS_IO_TIMEOUT;
-                    break;
-                }
-                KeStallExecutionProcessor(PHX_DCN_POLL_STEP_US);
-                waited += PHX_DCN_POLL_STEP_US;
-            }
-        }
-    } else if (!needFlip) {
-        /* Verified FLIP_PENDING == 0, PRI_ADDR == GopPrimaryAddr, and
-         * EARLIEST_INUSE == GopPrimaryAddr; safe to unblank HUBP0 now. */
-        PhxDcnResumeHubpIfBlanked(kmd, dcn);
-    }
-
-    /* 5b. Restore GOP OTG0 vertical timing (V_TOTAL/MIN/MAX/BLANK/SYNC) before unblanking if changed.
-     * VSync is disabled and flips are closed above, so direct Serialized programming is safe. */
-    if (dcn->OtgTimingModified) {
-        NTSTATUS otgStatus = PhxDcnProgramOtgVTiming(Device, kmd, dcn,
-                                                     dcn->GopOtgVTotal,
-                                                     dcn->GopOtgVTotalMin,
-                                                     dcn->GopOtgVTotalMax,
-                                                     dcn->GopOtgVBlankStartEnd,
-                                                     dcn->GopOtgVSyncA,
-                                                     TRUE);
-        if (NT_SUCCESS(otgStatus)) {
-            dcn->OtgTimingModified = FALSE;
-            dcn->ActiveRefreshIndex = 0u;
-        }
-    }
-    if (dcn->OtgLockCtlModified && !dcn->OtgTimingModified) {
-        (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, dcn->GopOtgGlobalCtrl0);
-        (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, dcn->GopOtgGlobalCtrl1);
-        (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, dcn->GopOtgGlobalCtrl2);
-        (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT, dcn->GopOtgVupdateKeepout);
-        dcn->OtgLockCtlModified = FALSE;
-    }
-
-    PhxDcnRestoreGopBacklight(kmd, dcn, Serialized);
+    /* 5. Restore the firmware scanout, timing and backlight independently. */
+    status = PhxDcnRestoreGopSurface(Device, kmd, dcn);
+    timingStatus = PhxDcnRestoreGopTiming(Device, kmd, dcn);
+    blStatus = PhxDcnRestoreGopBacklight(kmd, dcn, Serialized);
 
     /* 6. Unblank OPP DPG0 ONLY after confirming scanout is on the GOP surface. */
     dpgStatus = STATUS_SUCCESS;
@@ -4585,18 +5385,20 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
         }
     }
 
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-    if (!NT_SUCCESS(dpgStatus)) {
-        return dpgStatus;
-    }
-    return irqStatus;
+    status = PhxDcnFirstError(status, dpgStatus);
+    status = PhxDcnFirstError(status, irqStatus);
+    status = PhxDcnFirstError(status, timingStatus);
+    dcn->GopRestoreStatus = PhxDcnFirstError(status, blStatus);
+    return dcn->GopRestoreStatus;
 }
 
 NTSTATUS
 PhoenixDcn314RestorePostDisplaySerialized(_Inout_ BC250_DEVICE *Device)
 {
+    PHOENIX_KMD_STATE *kmd = PhxDcnKmdState(Device);
+    /* Serialized ownership can arrive above DISPATCH_LEVEL. A passive
+     * transaction already in progress must finish before a later retry. */
+    if (kmd && !PhoenixPanelQueueClose(kmd)) return STATUS_DEVICE_BUSY;
     return PhxDcnRestoreCore(Device, TRUE);
 }
 
@@ -4606,54 +5408,33 @@ PhoenixDcn314Stop(_Inout_ BC250_DEVICE *Device)
     PHOENIX_DCN314_STATE *dcn;
     NTSTATUS status;
 
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+
     if (Device == NULL || Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         return STATUS_SUCCESS;
     }
     dcn = PhxDcnState(Device);
-    if (dcn == NULL || !dcn->Initialized || dcn->Unwound) {
+    if (dcn == NULL || !dcn->Initialized) {
         return STATUS_SUCCESS;
     }
-
-    if (dcn->HwAccessLost) {
-        (void)PhxDcnRestoreCore(Device, FALSE);
-        if (KeGetCurrentIrql() <= APC_LEVEL) {
-            ExAcquireFastMutex(&dcn->BacklightLock);
-            dcn->Admitted = FALSE;
-            dcn->Unwound = TRUE;
-            Device->DcnWriteEnabled = FALSE;
-            ExReleaseFastMutex(&dcn->BacklightLock);
-        } else {
-            dcn->Admitted = FALSE;
-            dcn->Unwound = TRUE;
-            Device->DcnWriteEnabled = FALSE;
-        }
-        GuardLog("phx-dcn314: stop: hw access lost, 0 MMIO performed (flips=%ld vsync=%ld)",
-                 InterlockedCompareExchange(&dcn->FlipCount, 0L, 0L),
-                 InterlockedCompareExchange(&dcn->VsyncCount, 0L, 0L));
-        return STATUS_SUCCESS;
+    if (dcn->Unwound) {
+        return dcn->HwAccessLost ? STATUS_DEVICE_NOT_READY : dcn->GopRestoreStatus;
     }
 
+    PhoenixPanelQueueDrain(PhxDcnKmdState(Device));
     /* Sample the active mode before restoring the inherited GOP timing. */
-    if (dcn->ActiveRefreshIndex < dcn->RefreshModeCount &&
+    if (!dcn->HwAccessLost && dcn->ActiveRefreshIndex < dcn->RefreshModeCount &&
         dcn->ActiveRefreshIndex < PHOENIX_DCN314_MAX_REFRESH_MODES) {
         const PHOENIX_DCN314_REFRESH_MODE *mode = &dcn->RefreshTimings[dcn->ActiveRefreshIndex];
         PhxDcnLogScanState(PhxDcnKmdState(Device), dcn, "stop", mode->HTotal, mode->VTotal, FALSE);
     }
     status = PhxDcnRestoreCore(Device, FALSE);
-    if (KeGetCurrentIrql() <= APC_LEVEL) {
-        /* Unconditional BacklightLock teardown barrier: ensures any in-flight
-         * monitor.sys brightness callback has drained and cannot touch BAR5
-         * after PhoenixDcn314Stop returns to PhoenixUnmapBars. */
-        ExAcquireFastMutex(&dcn->BacklightLock);
-        dcn->Admitted = FALSE;
-        dcn->Unwound = TRUE;
-        Device->DcnWriteEnabled = FALSE;
-        ExReleaseFastMutex(&dcn->BacklightLock);
-    } else {
-        dcn->Admitted = FALSE;
-        dcn->Unwound = TRUE;
-        Device->DcnWriteEnabled = FALSE;
-    }
+    /* Wait for any monitor.sys brightness callback before BAR5 is unmapped. */
+    ExAcquireFastMutex(&dcn->BacklightLock);
+    dcn->Admitted = FALSE;
+    dcn->Unwound = TRUE;
+    Device->DcnWriteEnabled = FALSE;
+    ExReleaseFastMutex(&dcn->BacklightLock);
     GuardLog("phx-dcn314: stop: restore status=0x%08X gop=0x%llX flips=%ld vsync=%ld",
              (ULONG)status, dcn->GopPrimaryAddr,
              InterlockedCompareExchange(&dcn->FlipCount, 0L, 0L),
@@ -4673,6 +5454,7 @@ PhoenixDcn314MarkAccessLost(_Inout_ BC250_DEVICE *Device)
     if (dcn == NULL) {
         return;
     }
+    (void)PhoenixPanelQueueClose(PhxDcnKmdState(Device));
     dcn->HwAccessLost = TRUE;
     dcn->Admitted = FALSE;
     Device->VidPnFlipEnabled = FALSE;
@@ -4969,13 +5751,62 @@ PhxDcnValidateBrightnessContext(_In_opt_ PVOID Context,
         !device->DcnWriteEnabled) {
         return STATUS_DEVICE_NOT_READY;
     }
-    if (!dcn->BacklightSupported) {
+    if (dcn->PwmProfile == PhxPwmUnavailable) {
         return STATUS_NOT_SUPPORTED;
     }
 
     *OutDevice = device;
     *OutKmd = kmd;
     *OutDcn = dcn;
+    return STATUS_SUCCESS;
+}
+
+/* One logical representative per distinct positive duty. Keep 0..100
+ * when all settings fit. Sleep has no live PWM sample to consult. */
+static NTSTATUS
+PhxDcnPanelLevels(_In_ const BC250_DEVICE *Device, _In_ const PHOENIX_KMD_STATE *Kmd,
+                  _Inout_ PHOENIX_DCN314_STATE *Dcn, ULONG BufferSize,
+                  PUCHAR LevelCount, PUCHAR BrightnessLevels)
+{
+    PHX_DCN_PWM_SCALE scale;
+    ULONG units;
+    UCHAR levels[101];
+    ULONG count = 0u;
+    ULONG previous = 0u;
+    ULONG i;
+    NTSTATUS status;
+
+    *LevelCount = 0u;
+    ExAcquireFastMutex(&Dcn->BacklightLock);
+    if (!Dcn->Admitted || Dcn->Unwound || Dcn->HwAccessLost || !Device->DcnWriteEnabled) {
+        status = STATUS_DEVICE_NOT_READY;
+    } else if (PhxDcnMonitorOff(Dcn)) {
+        /* Recreate the last valid range in whole counts. */
+        status = PhxDcnPanelPwmScale(Dcn->PanelScaleCount, BC250_PHX_DCN314_BL_PWM_EN_MASK, &scale);
+    } else {
+        status = PhxDcnReadPanelPwm(Kmd, Dcn, &scale, &units);
+        if (NT_SUCCESS(status)) {
+            Dcn->PanelScaleCount = scale.Full;
+        }
+    }
+    ExReleaseFastMutex(&Dcn->BacklightLock);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    for (i = 0u; i <= 100u; ++i) {
+        ULONG duty = PhxDcnActivePwmDuty(&scale, (UCHAR)i);
+        if (duty != previous) {
+            levels[count++] = PhxDcnLogicalBrightness(&scale, duty / scale.Quantum);
+            previous = duty;
+        }
+    }
+    if (BufferSize < count) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    for (i = 0u; i < count; ++i) {
+        BrightnessLevels[i] = levels[i];
+    }
+    *LevelCount = (UCHAR)count;
     return STATUS_SUCCESS;
 }
 
@@ -4999,6 +5830,9 @@ PhxDcnBrightnessGetPossible(_In_ PVOID Context,
         *LevelCount = 0u;
         return status;
     }
+    if (dcn->PwmProfile == PhxPwmLen0001) {
+        return PhxDcnPanelLevels(device, kmd, dcn, BufferSize, LevelCount, BrightnessLevels);
+    }
     if (BufferSize < 101u) {
         *LevelCount = 0u;
         return STATUS_BUFFER_TOO_SMALL;
@@ -5008,6 +5842,33 @@ PhxDcnBrightnessGetPossible(_In_ PVOID Context,
     }
     *LevelCount = 101u;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+PhxDcnSetBrightnessLocked(_In_ BC250_DEVICE *Device,
+                          _In_ const PHOENIX_KMD_STATE *Kmd,
+                          _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                          UCHAR Brightness)
+{
+    BOOLEAN panel = Dcn->PwmProfile == PhxPwmLen0001;
+    BOOLEAN off = PhxDcnMonitorOff(Dcn);
+
+    if (!Dcn->Admitted || Dcn->Unwound || Dcn->HwAccessLost || !Device->DcnWriteEnabled ||
+        (panel && Device->DisplayStart == BC250_DISPLAY_START_NO_POST)) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (off || (panel && InterlockedCompareExchange(&Device->StartVisibilityPending, 0L, 0L) != 0L)) {
+        /* D0 and the first OS visibility grant consume these requests. */
+        Dcn->PwmWake = off ? PhxPwmSuspendedTarget : PhxPwmApplyTarget;
+        Dcn->CurrentBrightness = Dcn->SavedBrightness = Brightness;
+        return STATUS_SUCCESS;
+    }
+    if (panel && (!Device->SourceVisible || Device->DcnBlanked || Dcn->Blanked ||
+                  InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) != 0L)) {
+        /* An internal blank can end at interrupt level, where PWM cannot run. */
+        return STATUS_DEVICE_NOT_READY;
+    }
+    return PhxDcnSetBacklightLevelHw(Kmd, Dcn, Brightness, TRUE);
 }
 
 static NTSTATUS
@@ -5028,17 +5889,36 @@ PhxDcnBrightnessSet(_In_ PVOID Context,
     }
 
     ExAcquireFastMutex(&dcn->BacklightLock);
-    if (!dcn->Admitted || dcn->Unwound || dcn->HwAccessLost || !device->DcnWriteEnabled) {
-        status = STATUS_DEVICE_NOT_READY;
-    } else if (dcn->MonitorPoweredOff) {
-        dcn->SavedBrightness = Brightness;
-        dcn->CurrentBrightness = Brightness;
-        status = STATUS_SUCCESS;
-    } else {
-        status = PhxDcnSetBacklightLevelHw(kmd, dcn, Brightness, TRUE);
-    }
+    status = PhxDcnSetBrightnessLocked(device, kmd, dcn, Brightness);
     ExReleaseFastMutex(&dcn->BacklightLock);
     return status;
+}
+
+/* Caller holds BacklightLock. Do not mask a failed restore with its target. */
+static NTSTATUS
+PhxDcnSamplePanelLevel(_In_ const PHOENIX_KMD_STATE *Kmd, _Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    PHX_DCN_PWM_SCALE scale;
+    ULONG units;
+    NTSTATUS status;
+
+    if (PhxDcnPwmStale(Dcn) || Dcn->PwmWake != PhxPwmIdle) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    status = PhxDcnReadPanelPwm(Kmd, Dcn, &scale, &units);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (!units) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    /* Preserve a quantized request only while the live duty agrees. */
+    if (units * scale.Quantum != PhxDcnActivePwmDuty(&scale, Dcn->CurrentBrightness)) {
+        Dcn->CurrentBrightness = PhxDcnLogicalBrightness(&scale, units);
+        Dcn->SavedBrightness = Dcn->CurrentBrightness;
+    }
+    Dcn->PanelScaleCount = scale.Full;
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS
@@ -5065,7 +5945,9 @@ PhxDcnBrightnessGet(_In_ PVOID Context,
         ExReleaseFastMutex(&dcn->BacklightLock);
         return STATUS_DEVICE_NOT_READY;
     }
-    if (!dcn->MonitorPoweredOff && !dcn->BacklightReadbackStale) {
+    if (dcn->PwmProfile == PhxPwmLen0001 && !PhxDcnMonitorOff(dcn)) {
+        status = PhxDcnSamplePanelLevel(kmd, dcn);
+    } else if (!PhxDcnMonitorOff(dcn) && !PhxDcnPwmStale(dcn)) {
         pwmCntl = 0u;
         periodCntl = 0u;
         if (NT_SUCCESS(PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, &pwmCntl)) &&
@@ -5076,9 +5958,9 @@ PhxDcnBrightnessGet(_In_ PVOID Context,
             dcn->SavedBrightness = dcn->CurrentBrightness;
         }
     }
-    *Brightness = dcn->CurrentBrightness;
+    *Brightness = NT_SUCCESS(status) ? dcn->CurrentBrightness : 0u;
     ExReleaseFastMutex(&dcn->BacklightLock);
-    return STATUS_SUCCESS;
+    return status;
 }
 
 static NTSTATUS
@@ -5098,7 +5980,7 @@ PhxDcnBrightnessGetCaps(_In_ PVOID Context,
         return status;
     }
     RtlZeroMemory(BrightnessCaps, sizeof(*BrightnessCaps));
-    BrightnessCaps->SmoothBrightness = 1u;
+    BrightnessCaps->SmoothBrightness = dcn->PwmProfile == PhxPwmLen0001 ? 0u : 1u;
     return STATUS_SUCCESS;
 }
 
@@ -5122,6 +6004,10 @@ PhxDcnBrightnessSetState(_In_ PVOID Context,
     if (!dcn->Admitted || dcn->Unwound || dcn->HwAccessLost || !device->DcnWriteEnabled) {
         ExReleaseFastMutex(&dcn->BacklightLock);
         return STATUS_DEVICE_NOT_READY;
+    }
+    if (dcn->PwmProfile == PhxPwmLen0001 && BrightnessState->SmoothBrightness) {
+        ExReleaseFastMutex(&dcn->BacklightLock);
+        return STATUS_NOT_SUPPORTED;
     }
     dcn->SmoothBrightness = BrightnessState->SmoothBrightness ? TRUE : FALSE;
     ExReleaseFastMutex(&dcn->BacklightLock);
@@ -5174,6 +6060,13 @@ PhxDcnBrightnessGetReduction(_In_ PVOID Context,
         ExReleaseFastMutex(&dcn->BacklightLock);
         return STATUS_DEVICE_NOT_READY;
     }
+    if (dcn->PwmProfile == PhxPwmLen0001 && !PhxDcnMonitorOff(dcn)) {
+        status = PhxDcnSamplePanelLevel(kmd, dcn);
+        if (!NT_SUCCESS(status)) {
+            ExReleaseFastMutex(&dcn->BacklightLock);
+            return status;
+        }
+    }
     currentLevel = dcn->CurrentBrightness;
     ExReleaseFastMutex(&dcn->BacklightLock);
 
@@ -5203,7 +6096,7 @@ PhoenixDcn314QueryBrightnessInterface(_Inout_ BC250_DEVICE *Device,
         return STATUS_NOT_SUPPORTED;
     }
     dcn = PhxDcnState(Device);
-    if (dcn == NULL || !dcn->BacklightSupported) {
+    if (dcn == NULL || dcn->PwmProfile == PhxPwmUnavailable) {
         return STATUS_NOT_SUPPORTED;
     }
 
@@ -5472,6 +6365,99 @@ PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
  * M6b Pillar 2C: Power Lifecycle (Monitor DPMS D3/D0; Adapter D3 Honesty)
  * ========================================================================== */
 
+/* Both owners use the same DPG state, including an unconfirmed blank. */
+static BOOLEAN
+PhxDcnSetMonitorBlank(_Inout_ BC250_DEVICE *Device,
+                      _In_ const PHOENIX_KMD_STATE *Kmd,
+                      _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                      BOOLEAN Blank)
+{
+    NTSTATUS status = PhxDcnProgramDpg(Kmd, Dcn, Blank, NULL);
+
+    Device->DcnBlanked = Dcn->Blanked;
+    return NT_SUCCESS(status) ? TRUE : FALSE;
+}
+
+static void
+PhxDcnSuspendMonitor(_Inout_ BC250_DEVICE *Device,
+                     _In_ PHOENIX_KMD_STATE *Kmd,
+                     _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                     DEVICE_POWER_STATE DevicePowerState,
+                     POWER_ACTION ActionType)
+{
+    UCHAR savedBl;
+
+    if (!Dcn->HwAccessLost) {
+        (void)PhxDcnSetMonitorBlank(Device, Kmd, Dcn, TRUE);
+        if (KeGetCurrentIrql() <= DISPATCH_LEVEL &&
+            Device->Dxgk.DxgkCbSynchronizeExecution != NULL) {
+            if (!NT_SUCCESS(PhxDcnChangeVsync(Device, FALSE, TRUE))) {
+                /* Synchronization can fail before the callback is entered. */
+                PhxDcnSaveMonitorVsync(Dcn);
+            }
+        } else {
+            PhxDcnSaveMonitorVsync(Dcn);
+            (void)PhxDcnDisableVsyncDirect(Device, Kmd, Dcn);
+        }
+    }
+
+    savedBl = PhxDcnMonitorBacklight(Device, Kmd, Dcn, TRUE);
+
+    GuardLog("phx-dcn314: monitor D%u (action=%u) blank requested saved_bl=%u saved_vsync=%u",
+             (ULONG)DevicePowerState, (ULONG)ActionType,
+             (ULONG)savedBl, Dcn->MonitorSavedVsyncArmed ? 1u : 0u);
+}
+
+/* Retry an unconfirmed enable on the next D0. Hardware loss is final. */
+static BOOLEAN
+PhxDcnRestoreMonitorVsync(_Inout_ BC250_DEVICE *Device, _Inout_ PHOENIX_DCN314_STATE *Dcn)
+{
+    if (!Dcn->MonitorSavedVsyncArmed || Dcn->HwAccessLost) {
+        Dcn->MonitorSavedVsyncArmed = FALSE;
+        return FALSE;
+    }
+    if (!NT_SUCCESS(PhxDcnChangeVsync(Device, TRUE, TRUE))) {
+        return FALSE;
+    }
+    Dcn->MonitorSavedVsyncArmed = FALSE;
+    return TRUE;
+}
+static void
+PhxDcnResumeMonitor(_Inout_ BC250_DEVICE *Device,
+                    _In_ PHOENIX_KMD_STATE *Kmd,
+                    _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                    POWER_ACTION ActionType)
+{
+    UCHAR restoreBl;
+    BOOLEAN unblanked = FALSE;
+    BOOLEAN restoredVsync;
+
+    restoreBl = PhxDcnMonitorBacklight(Device, Kmd, Dcn, FALSE);
+
+    /* D0 cannot release the first-plane hold, including a redundant D0. */
+    if (!Dcn->HwAccessLost && Device->SourceVisible &&
+        InterlockedCompareExchange(&Device->StartVisibilityPending, 0L, 0L) == 0L &&
+        InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 0L) {
+        unblanked = PhxDcnSetMonitorBlank(Device, Kmd, Dcn, FALSE);
+        if (unblanked) {
+            PhxDcnWakeVisiblePanel(Device);
+        }
+    }
+    /* The plane may have arrived in D3, or D3 may have won the race
+     * with the passive callback. Only a hardware flip can publish 2. */
+    if (!Dcn->HwAccessLost && InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 2L) {
+        PhoenixPanelQueueRequest(Kmd);
+    }
+    restoredVsync = PhxDcnRestoreMonitorVsync(Device, Dcn);
+
+    if (Dcn->Admitted && !Dcn->Unwound && !Dcn->HwAccessLost) {
+        PhxDcnLogPanelState(Kmd, Dcn);
+    }
+    GuardLog("phx-dcn314: monitor D0 (action=%u) unblank=%u target_bl=%u vsync=%u",
+             (ULONG)ActionType, unblanked ? 1u : 0u,
+             (ULONG)restoreBl, restoredVsync ? 1u : 0u);
+}
+
 NTSTATUS
 PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
                            ULONG DeviceUid,
@@ -5495,69 +6481,21 @@ PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
 
     /* Monitor child power state (DPMS / Modern Standby display off/on). */
     if (DeviceUid == BC250_CHILD_UID) {
-        if (DevicePowerState != PowerDeviceD0) {
-            UCHAR savedBl;
-
-            WddmCommitBlankClear(Device);
-            if (!dcn->MonitorPoweredOff) {
-                BOOLEAN wasVsyncArmed =
-                    (InterlockedCompareExchange(&dcn->VsyncArmed, 0L, 0L) != 0L) ? TRUE : FALSE;
-                dcn->MonitorSavedVsyncArmed = wasVsyncArmed;
-            }
-            if (!dcn->HwAccessLost) {
-                if (NT_SUCCESS(PhxDcnProgramDpg(kmd, dcn, TRUE, NULL))) {
-                    Device->DcnBlanked = TRUE;
-                }
-                if (KeGetCurrentIrql() <= DISPATCH_LEVEL &&
-                    Device->Dxgk.DxgkCbSynchronizeExecution != NULL) {
-                    (void)PhoenixDcn314VsyncEnable(Device, FALSE);
-                } else {
-                    (void)PhxDcnDisableVsyncDirect(Device, kmd, dcn);
-                }
-            }
-
-            savedBl = PhxDcnMonitorBacklight(Device, kmd, dcn, TRUE);
-
-            GuardLog("phx-dcn314: monitor D%u (action=%u) blank requested saved_bl=%u saved_vsync=%u",
-                     (ULONG)DevicePowerState, (ULONG)ActionType,
-                     (ULONG)savedBl, dcn->MonitorSavedVsyncArmed ? 1u : 0u);
-            return STATUS_SUCCESS;
+        /* DxgkDdiSetPowerState runs at PASSIVE_LEVEL. LEN0001 serializes
+         * DPG, VSync and PWM under the lifecycle mutex. Reject an invalid
+         * caller before changing any of them so a later passive call sees
+         * the original power state and interrupt request. */
+        if (dcn->PwmProfile == PhxPwmLen0001 && KeGetCurrentIrql() != PASSIVE_LEVEL) {
+            return STATUS_INVALID_DEVICE_STATE;
         }
-
-        /* Monitor D0 resume. */
-        {
-            UCHAR restoreBl;
-            BOOLEAN unblanked = FALSE;
-            BOOLEAN restoredVsync = FALSE;
-
-            restoreBl = PhxDcnMonitorBacklight(Device, kmd, dcn, FALSE);
-
-            if (!dcn->HwAccessLost) {
-                if (Device->SourceVisible &&
-                    InterlockedCompareExchange(&Device->StartVisibilityPending, 0L, 0L) == 0L) {
-                    if (NT_SUCCESS(PhxDcnProgramDpg(kmd, dcn, FALSE, NULL))) {
-                        Device->DcnBlanked = FALSE;
-                        unblanked = TRUE;
-                    }
-                }
-                if (dcn->MonitorSavedVsyncArmed) {
-                    dcn->MonitorSavedVsyncArmed = FALSE;
-                    if (NT_SUCCESS(PhoenixDcn314VsyncEnable(Device, TRUE))) {
-                        restoredVsync = TRUE;
-                    }
-                }
-            } else {
-                dcn->MonitorSavedVsyncArmed = FALSE;
-            }
-
-            if (dcn->Admitted && !dcn->Unwound && !dcn->HwAccessLost) {
-                PhxDcnLogPanelState(kmd, dcn);
-            }
-            GuardLog("phx-dcn314: monitor D0 (action=%u) unblank=%u target_bl=%u vsync=%u",
-                     (ULONG)ActionType, unblanked ? 1u : 0u,
-                     (ULONG)restoreBl, restoredVsync ? 1u : 0u);
-            return STATUS_SUCCESS;
+        if (KeGetCurrentIrql() == PASSIVE_LEVEL) StartHealthEnter(Device);
+        if (DevicePowerState == PowerDeviceD0) {
+            PhxDcnResumeMonitor(Device, kmd, dcn, ActionType);
+        } else {
+            PhxDcnSuspendMonitor(Device, kmd, dcn, DevicePowerState, ActionType);
         }
+        if (KeGetCurrentIrql() == PASSIVE_LEVEL) StartHealthLeave(Device);
+        return STATUS_SUCCESS;
     }
 
     /* Adapter D3 suspend/resume is not supported until full GFX/SDMA/MES/PSP D3/D0 lands. */

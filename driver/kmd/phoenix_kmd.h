@@ -121,6 +121,16 @@ typedef struct _PHOENIX_KMD_STATE {
     BOOLEAN SmuWorkload3dActive;
     BOOLEAN SmuWorkload3dUnsupported;
     BOOLEAN SmuTableReady;
+    /* Outside Dcn314. Start clears the display state before each admission. */
+    KDPC PanelWakeDpc;
+    PIO_WORKITEM PanelWakeItem;
+    EX_RUNDOWN_REF PanelWakeRundown;
+    BOOLEAN PanelWakeOpen; /* Owned by the serialized passive lifecycle calls. */
+    volatile LONG PanelWakeGate;
+    volatile LONG PanelWakeQueued;
+    volatile LONG64 PanelWakeRequested;
+    volatile LONG64 PanelWakeHandled;
+
     BOOLEAN SmuSampleRundownActive;
     EX_RUNDOWN_REF SmuSampleRundown;
     PIO_WORKITEM SmuSampleWorkItem;
@@ -200,6 +210,12 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
 NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device);
 NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device);
 void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device);
+NTSTATUS PhoenixPanelBeginStartup(_Inout_ BC250_DEVICE *Device, _Out_ BOOLEAN *Touched);
+void PhoenixPanelDrainDevice(_Inout_ BC250_DEVICE *Device);
+BOOLEAN PhoenixPanelQueueOpen(_Inout_ PHOENIX_KMD_STATE *State);
+void PhoenixPanelQueueRequest(_Inout_ PHOENIX_KMD_STATE *State);
+BOOLEAN PhoenixPanelQueueClose(_Inout_ PHOENIX_KMD_STATE *State);
+void PhoenixPanelQueueDrain(_Inout_ PHOENIX_KMD_STATE *State);
 BOOLEAN PhoenixKmdInterrupt(_Inout_ BC250_DEVICE *Device, ULONG MessageNumber);
 void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device);
 

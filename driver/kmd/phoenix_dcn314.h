@@ -38,6 +38,31 @@ typedef struct _PHOENIX_DCN314_REFRESH_MODE {
     ULONGLONG PixelRateHz;
 } PHOENIX_DCN314_REFRESH_MODE;
 
+/* The profile is fixed after EDID validation. Only the wake state
+ * changes under BacklightLock during normal display operations. */
+typedef enum _PHX_DCN_PWM_PROFILE {
+    PhxPwmUnavailable,
+    PhxPwmGeneric,
+    PhxPwmLen0001
+} PHX_DCN_PWM_PROFILE;
+
+typedef enum _PHX_DCN_PWM_WAKE {
+    PhxPwmIdle,
+    PhxPwmFirmwareBlank,
+    PhxPwmApplyTarget,
+    PhxPwmSuspendedBlank,
+    PhxPwmSuspendedTarget
+} PHX_DCN_PWM_WAKE;
+
+/* A failed write can change the hardware. A failed read cannot.
+ * Both invalidate the cache on the generic path. */
+typedef enum _PHX_DCN_PWM_SOURCE {
+    PhxPwmOriginal,
+    PhxPwmOriginalStale,
+    PhxPwmUnverified,
+    PhxPwmVerified
+} PHX_DCN_PWM_SOURCE;
+
 typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN Initialized;
     BOOLEAN Admitted;
@@ -45,7 +70,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN FatalStartMutation;
     BOOLEAN Blanked;
     BOOLEAN Unwound;
-    BOOLEAN MonitorPoweredOff;
+    NTSTATUS GopRestoreStatus;  /* Closing flip admission does not prove a successful handoff. */
     BOOLEAN MonitorSavedVsyncArmed;
 
     volatile LONG Generation;
@@ -95,11 +120,12 @@ typedef struct _PHOENIX_DCN314_STATE {
     ULONG BacklightOptimization;
     UCHAR CurrentBrightness;
     UCHAR SavedBrightness;
-    BOOLEAN BacklightSupported;
-    BOOLEAN BacklightModified;
+    PHX_DCN_PWM_PROFILE PwmProfile;
+    PHX_DCN_PWM_WAKE PwmWake;
+    PHX_DCN_PWM_SOURCE PwmSource;
     BOOLEAN SmoothBrightness;
+    ULONG PanelScaleCount;          /* Last effective count for enumeration in D3. */
     BOOLEAN BacklightRestorePending; /* Retry a partial PWM period and CNTL2 restore. */
-    BOOLEAN BacklightReadbackStale;  /* Do not cache blank duty after a failed resume. */
 
     /* Admitted VTotal-only refresh timings (index 0 = inherited GOP timing). */
     PHOENIX_DCN314_REFRESH_MODE RefreshTimings[PHOENIX_DCN314_MAX_REFRESH_MODES];
@@ -198,7 +224,9 @@ NTSTATUS PhoenixDcn314VsyncEnable(_Inout_ BC250_DEVICE *Device,
 BOOLEAN PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device);
 BOOLEAN PhoenixDcn314ConsumeVsync(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314CommitBlankLift(_Inout_ BC250_DEVICE *Device);
+void PhoenixDcn314PanelWake(_Inout_ BC250_DEVICE *Device);
 
+_IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS PhoenixDcn314Stop(_Inout_ BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314RestorePostDisplaySerialized(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314MarkAccessLost(_Inout_ BC250_DEVICE *Device);

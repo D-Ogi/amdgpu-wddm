@@ -3682,6 +3682,14 @@ static void CommitBlankInteraction(int level)
     request.hAllocation=&surf[0];request.PrimaryAddress.QuadPart=0x30000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     CHECK(d.CommitBlankPending==0 && commit_blank_lifts==1);
+    /* Phoenix Phase 1 publishes only to software. No primary went to the display engine. */
+    Setup(&d,&w,level);
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    d.VidPnFlipEnabled=FALSE;d.CommitBlankPending=1;commit_blank_lifts=0;
+    request.hAllocation=&surf[0];request.PrimaryAddress.QuadPart=0x30000;
+    hw=hardware;
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+    CHECK(hardware==hw && d.CommitBlankPending==1 && commit_blank_lifts==0);
     /* WddmCommitBlankClear clears CommitBlankPending inside WddmSection at PASSIVE_LEVEL. */
     if(!level){
         unsigned before_syncs=syncs;

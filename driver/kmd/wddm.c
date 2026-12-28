@@ -13690,6 +13690,12 @@ static void WddmFlipPublish(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDP
     Wddm->PrimaryPlaneFormat = PlaneFormat;
 }
 
+static void WddmLiftSoftwareBlank(_Inout_ BC250_DEVICE* Device)
+{
+    // Only DCN 2.01 lifts a commit blank on a software flip.
+    if (Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) DcnCommitBlankLift(Device);
+}
+
 // The flip transaction, inside L: at DIRQL from dxgmms2's own synchronized call, or inside the low entry's section.
 // The edges of flip_state.h in their order: F0 FAULTING, F1 overlap, A admission, W a writer (deposit), E program.
 static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
@@ -13759,7 +13765,6 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
         wddm->PrimaryNeedsRestore = FALSE;
         wddm->DesiredOwed = immediate ? FALSE : TRUE;
-        DcnCommitBlankLift(device);
         InterlockedIncrement(&wddm->Flips);
         InterlockedExchange64(&wddm->ScanoutObject, 0);
         flip->Result = STATUS_SUCCESS;
@@ -13925,7 +13930,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
         wddm->PrimaryNeedsRestore = FALSE;
         wddm->DesiredOwed = immediate ? FALSE : TRUE;
-        DcnCommitBlankLift(device);
+        WddmLiftSoftwareBlank(device);
         if (changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->ScanoutObject, 0); }
         flip->Result = STATUS_SUCCESS;
     }
