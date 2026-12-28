@@ -168,24 +168,30 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG SmuioSeg1Dw;
     ULONG FlushInvEng;
     BOOLEAN FlushInvEngAllocated;
+    ULONG MmhubFlushInvEng;
+    BOOLEAN MmhubFlushInvEngAllocated;
+    BOOLEAN VcnLive;
+    ULONG VcnContextRefCount;
     ULONGLONG OsApertureGartOffset;
     ULONGLONG OsApertureBytes;
     ULONGLONG MaxKernelVramEnd;
     KSPIN_LOCK BridgeLock;
-    BC250_PHX_QUEUE_BRIDGE NodeBridges[3];
-    PHOENIX_HIP_RECOVERY HipRecovery[3];
+    BC250_PHX_QUEUE_BRIDGE NodeBridges[BC250_PHX_IRQ_QUEUE_COUNT];
+    PHOENIX_HIP_RECOVERY HipRecovery[BC250_PHX_IRQ_QUEUE_COUNT];
     /* Count of completions popped from NodeBridges[n] (or accepted as immediate software fences)
      * that have not yet been recorded into WDDM's CompletionPending[n]. Protected by BridgeLock;
      * PhoenixKmdNodeBusy() treats nonzero as busy so WddmPublishReports() can never emit
      * DMA_PREEMPTED(N-1) before a retired fence N lands in CompletionPending[n] (prevents 0x119). */
-    ULONG UnreportedCompletions[3];
+    ULONG UnreportedCompletions[BC250_PHX_IRQ_QUEUE_COUNT];
     /* Per-node freeze flag set while PhoenixWddmResetEngine owns the node between
      * WddmPhoenixResetBegin and Bc250PhxBridgeResetEpoch/Abort. Protected by BridgeLock;
      * PhoenixKmdDpc skips frozen nodes so late completions cannot be popped and silently dropped. */
-    BOOLEAN BridgeResetFrozen[3];
+    BOOLEAN BridgeResetFrozen[BC250_PHX_IRQ_QUEUE_COUNT];
     KMUTEX GfxSubmitMutex;
     KMUTEX ComputeSubmitMutex;
     KMUTEX SdmaSubmitMutex;
+    KMUTEX VcnSubmitMutex;
+    KMUTEX VcnPowerMutex;
     KMUTEX StablePowerMutex;
     KMUTEX GfxOffHysteresisMutex;
     KTIMER GfxOffHysteresisTimer;
@@ -207,6 +213,9 @@ typedef struct _PHOENIX_KMD_STATE {
 BOOLEAN PhoenixKmdIsTargetProfile(_In_ const BC250_DEVICE *Device);
 BOOLEAN PhoenixKmdIsActive(_In_ const BC250_DEVICE *Device);
 BOOLEAN PhoenixKmdIsLiveWddm(_In_ const BC250_DEVICE *Device);
+BOOLEAN PhoenixKmdHasVcn(_In_ const BC250_DEVICE *Device);
+NTSTATUS PhoenixKmdVcnContextAcquire(_Inout_ BC250_DEVICE *Device);
+void PhoenixKmdVcnContextRelease(_Inout_ BC250_DEVICE *Device);
 NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
                                     _In_ const BC250_IP_TABLE *Table,
                                     ULONG MiB);
@@ -266,7 +275,8 @@ int PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State);
 #define PHOENIX_RETIRE_GFX     0x1u
 #define PHOENIX_RETIRE_SDMA    0x2u
 #define PHOENIX_RETIRE_COMPUTE 0x4u
-#define PHOENIX_RETIRE_ALL     (PHOENIX_RETIRE_GFX | PHOENIX_RETIRE_SDMA | PHOENIX_RETIRE_COMPUTE)
+#define PHOENIX_RETIRE_VCN     0x8u
+#define PHOENIX_RETIRE_ALL     (PHOENIX_RETIRE_GFX | PHOENIX_RETIRE_SDMA | PHOENIX_RETIRE_COMPUTE | PHOENIX_RETIRE_VCN)
 
 BOOLEAN PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
                                     UINT NodeOrdinal,

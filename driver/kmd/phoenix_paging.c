@@ -174,6 +174,7 @@ typedef struct _PHOENIX_PAGING_STATE {
     KEVENT                  SdmaRetireEvent;    /* SynchronizationEvent (single-waiter under SdmaSubmitMutex) */
     KEVENT                  GfxRetireEvent;     /* SynchronizationEvent (single-waiter under GfxSubmitMutex) */
     KEVENT                  ComputeRetireEvent; /* SynchronizationEvent (single-waiter under ComputeSubmitMutex) */
+    KEVENT                  VcnRetireEvent;     /* SynchronizationEvent (single-waiter under VcnSubmitMutex) */
     ULONG                   VmidMembers;
     ULONG                   QuarantinedVmids;
     BC250_VMID_TABLE        VmidTable;
@@ -211,10 +212,10 @@ typedef struct _PHOENIX_PAGING_STATE {
     uint64_t                  WorkerSysPtes[PHOENIX_SYS_WINDOW_MAX_PAGES];
     BC250_PHX_SUBMIT_PLAN     WorkerPlan;
 
-    /* Per-node off-stack UMD submit scratch (0=GFX under GfxSubmitMutex, 1=COMPUTE under ComputeSubmitMutex). */
-    PHOENIX_UMD_NODE_SCRATCH  UmdScratch[2];
-    /* Last submitted UMD job per node (0=GFX, 1=COMPUTE; protected by VmidLock). */
-    PHOENIX_LAST_SUBMIT       LastSubmit[2];
+    /* Per-node off-stack UMD submit scratch (0=GFX, 1=COMPUTE, 2=VCN under node SubmitMutex). */
+    PHOENIX_UMD_NODE_SCRATCH  UmdScratch[3];
+    /* Last submitted UMD job per node (0=GFX, 1=COMPUTE, 2=VCN; protected by VmidLock). */
+    PHOENIX_LAST_SUBMIT       LastSubmit[3];
 
     /* Per-ring VM-flush & context-control elision state (GfxFlushState under GfxSubmitMutex,
      * ComputeFlushState under ComputeSubmitMutex). EnableVmFlushElide default 1, 0 = force
@@ -284,9 +285,54 @@ PhoenixPagingSignalRetire(_Inout_ PHOENIX_KMD_STATE *State, ULONG NodeMask)
     if ((NodeMask & PHOENIX_RETIRE_COMPUTE) != 0u) {
         (void)KeSetEvent(&pg->ComputeRetireEvent, IO_NO_INCREMENT, FALSE);
     }
-    if ((NodeMask & (PHOENIX_RETIRE_GFX | PHOENIX_RETIRE_COMPUTE)) != 0u) {
+    if ((NodeMask & PHOENIX_RETIRE_VCN) != 0u) {
+        (void)KeSetEvent(&pg->VcnRetireEvent, IO_NO_INCREMENT, FALSE);
+    }
+    if ((NodeMask & (PHOENIX_RETIRE_GFX | PHOENIX_RETIRE_COMPUTE | PHOENIX_RETIRE_VCN)) != 0u) {
         PhoenixPagingSignalVmid(pg);
     }
+}
+
+static __inline ULONG
+PhoenixUmdNodeSlot(UINT NodeOrdinal)
+{
+    if (NodeOrdinal == BC250_PHX_NODE_COMPUTE) {
+        return 1u;
+    }
+    if (NodeOrdinal == BC250_PHX_NODE_VCN) {
+        return 2u;
+    }
+    return 0u;
+}
+
+static __inline PKEVENT
+PhoenixNodeRetireEvent(_Inout_ PHOENIX_PAGING_STATE *Pg, UINT NodeOrdinal)
+{
+    if (NodeOrdinal == BC250_PHX_NODE_VCN) {
+        return &Pg->VcnRetireEvent;
+    }
+    if (NodeOrdinal == BC250_PHX_NODE_COMPUTE) {
+        return &Pg->ComputeRetireEvent;
+    }
+    if (NodeOrdinal == BC250_PHX_NODE_PAGING) {
+        return &Pg->SdmaRetireEvent;
+    }
+    return &Pg->GfxRetireEvent;
+}
+
+static __inline PKMUTEX
+PhoenixNodeSubmitMutex(_Inout_ PHOENIX_KMD_STATE *State, UINT NodeOrdinal)
+{
+    if (NodeOrdinal == BC250_PHX_NODE_VCN) {
+        return &State->VcnSubmitMutex;
+    }
+    if (NodeOrdinal == BC250_PHX_NODE_COMPUTE) {
+        return &State->ComputeSubmitMutex;
+    }
+    if (NodeOrdinal == BC250_PHX_NODE_PAGING) {
+        return &State->SdmaSubmitMutex;
+    }
+    return &State->GfxSubmitMutex;
 }
 
 /* DISPATCH_LEVEL-safe stop check for PhoenixKmdDpc burst re-queueing. */
@@ -316,7 +362,7 @@ PhoenixBridgeHoldCompletionsLocked(_Inout_ PHOENIX_KMD_STATE *State,
         return;
     }
     for (i = 0u; i < Count; i++) {
-        if (Events[i].NodeId < 3u) {
+        if (Events[i].NodeId < BC250_PHX_IRQ_QUEUE_COUNT) {
             State->UnreportedCompletions[Events[i].NodeId]++;
         }
     }
@@ -327,7 +373,7 @@ PhoenixBridgeHoldNodeCompletionLocked(_Inout_ PHOENIX_KMD_STATE *State,
                                       UINT NodeOrdinal,
                                       ULONG Count)
 {
-    if (State == NULL || NodeOrdinal >= 3u || Count == 0u) {
+    if (State == NULL || NodeOrdinal >= BC250_PHX_IRQ_QUEUE_COUNT || Count == 0u) {
         return;
     }
     State->UnreportedCompletions[NodeOrdinal] += Count;
@@ -349,7 +395,7 @@ PhoenixBridgeReleaseCompletions(_Inout_ BC250_DEVICE *Device,
     KeAcquireSpinLock(&State->BridgeLock, &oldIrql);
     for (i = 0u; i < Count; i++) {
         uint32_t node = Events[i].NodeId;
-        if (node < 3u && State->UnreportedCompletions[node] > 0u) {
+        if (node < BC250_PHX_IRQ_QUEUE_COUNT && State->UnreportedCompletions[node] > 0u) {
             State->UnreportedCompletions[node]--;
             if (State->UnreportedCompletions[node] == 0u) {
                 zeroMask |= (1u << node);
@@ -372,7 +418,7 @@ PhoenixBridgeReleaseNodeCompletion(_Inout_ BC250_DEVICE *Device,
     KIRQL oldIrql;
     ULONG zeroMask = 0u;
 
-    if (State == NULL || NodeOrdinal >= 3u || Count == 0u) {
+    if (State == NULL || NodeOrdinal >= BC250_PHX_IRQ_QUEUE_COUNT || Count == 0u) {
         return;
     }
     KeAcquireSpinLock(&State->BridgeLock, &oldIrql);
@@ -487,11 +533,13 @@ PhoenixPagingRecordLastSubmit(_Inout_ PHOENIX_PAGING_STATE *Pg,
     KIRQL oldIrql;
 
     if (Pg == NULL || Plan == NULL ||
-        (NodeOrdinal != BC250_PHX_NODE_GFX && NodeOrdinal != BC250_PHX_NODE_COMPUTE))
+        (NodeOrdinal != BC250_PHX_NODE_GFX &&
+         NodeOrdinal != BC250_PHX_NODE_COMPUTE &&
+         NodeOrdinal != BC250_PHX_NODE_VCN))
     {
         return;
     }
-    idx = (NodeOrdinal == BC250_PHX_NODE_GFX) ? 0u : 1u;
+    idx = PhoenixUmdNodeSlot(NodeOrdinal);
 
     KeAcquireSpinLock(&Pg->VmidLock, &oldIrql);
     Pg->LastSubmit[idx].Vmid = Plan->Vmid;
@@ -551,10 +599,12 @@ PhoenixPagingLogHangDiag(_In_ BC250_DEVICE *Device,
 
     pg = (PHOENIX_PAGING_STATE *)InterlockedCompareExchangePointer(&state->PagingState, NULL, NULL);
     if (pg != NULL &&
-        (NodeOrdinal == BC250_PHX_NODE_GFX || NodeOrdinal == BC250_PHX_NODE_COMPUTE))
+        (NodeOrdinal == BC250_PHX_NODE_GFX ||
+         NodeOrdinal == BC250_PHX_NODE_COMPUTE ||
+         NodeOrdinal == BC250_PHX_NODE_VCN))
     {
         PHOENIX_LAST_SUBMIT last;
-        ULONG idx = (NodeOrdinal == BC250_PHX_NODE_GFX) ? 0u : 1u;
+        ULONG idx = PhoenixUmdNodeSlot(NodeOrdinal);
         KIRQL oldIrql;
 
         KeAcquireSpinLock(&pg->VmidLock, &oldIrql);
@@ -583,7 +633,7 @@ PhoenixKmdNodeBusy(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
     KIRQL oldIrql;
     BOOLEAN busy = FALSE;
 
-    if (Device == NULL || NodeOrdinal >= 3u) {
+    if (Device == NULL || NodeOrdinal >= BC250_PHX_IRQ_QUEUE_COUNT) {
         return FALSE;
     }
     state = PhoenixPagingKmdState(Device);
@@ -622,7 +672,7 @@ PhoenixKmdNodeUnreported(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
     KIRQL oldIrql;
     BOOLEAN pending = FALSE;
 
-    if (Device == NULL || NodeOrdinal >= 3u) {
+    if (Device == NULL || NodeOrdinal >= BC250_PHX_IRQ_QUEUE_COUNT) {
         return FALSE;
     }
     state = PhoenixPagingKmdState(Device);
@@ -646,7 +696,7 @@ PhoenixKmdTryFreezeForReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal
     KIRQL oldIrql;
     BOOLEAN frozen = FALSE;
 
-    if (Device == NULL || NodeOrdinal >= 3u) {
+    if (Device == NULL || NodeOrdinal >= BC250_PHX_IRQ_QUEUE_COUNT) {
         return FALSE;
     }
     state = PhoenixPagingKmdState(Device);
@@ -670,7 +720,7 @@ PhoenixKmdUnfreezeReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
     PHOENIX_KMD_STATE *state;
     KIRQL oldIrql;
 
-    if (Device == NULL || NodeOrdinal >= 3u) {
+    if (Device == NULL || NodeOrdinal >= BC250_PHX_IRQ_QUEUE_COUNT) {
         return;
     }
     state = PhoenixPagingKmdState(Device);
@@ -742,6 +792,7 @@ PhoenixPagingVmidAcquire(_Inout_ PHOENIX_KMD_STATE *State,
     for (;;) {
         uint32_t obsGfx = 0u;
         uint32_t obsCompute = 0u;
+        uint32_t obsVcn = 0u;
         KIRQL oldIrql;
         unsigned vmid;
         int claim = 0;
@@ -751,15 +802,17 @@ PhoenixPagingVmidAcquire(_Inout_ PHOENIX_KMD_STATE *State,
         }
         (void)nagi_phx_queue_read_fence(State->Adapter, NAGI_PHX_QUEUE_GFX, &obsGfx, NULL);
         (void)nagi_phx_queue_read_fence(State->Adapter, NAGI_PHX_QUEUE_COMPUTE, &obsCompute, NULL);
+        if (State->VcnLive) {
+            (void)nagi_phx_queue_read_fence(State->Adapter, NAGI_PHX_QUEUE_VCN, &obsVcn, NULL);
+        }
 
         KeAcquireSpinLock(&Pg->VmidLock, &oldIrql);
-        Bc250VmidSweep(&Pg->VmidTable, obsGfx, obsCompute);
-        vmid = Bc250VmidChoose(&Pg->VmidTable, Pg->VmidMembers & ~Pg->QuarantinedVmids,
-                               RootPhysical,
-                               obsGfx, obsCompute, &claim);
+        Bc250VmidSweepEx(&Pg->VmidTable, obsGfx, obsCompute, obsVcn);
+        vmid = Bc250VmidChooseEx(&Pg->VmidTable, Pg->VmidMembers & ~Pg->QuarantinedVmids, RootPhysical,
+                                 obsGfx, obsCompute, obsVcn, &claim);
         if (vmid != BC250_VMID_NONE &&
             Bc250PhxVmidAllowedForUmd(vmid, Pg->VmidMembers & ~Pg->QuarantinedVmids) &&
-            Bc250VmidMayProgram(&Pg->VmidTable, vmid, RootPhysical, obsGfx, obsCompute))
+            Bc250VmidMayProgramEx(&Pg->VmidTable, vmid, RootPhysical, obsGfx, obsCompute, obsVcn))
         {
             ULONGLONG claimGen;
             if (claim) {
@@ -813,7 +866,9 @@ PhoenixPagingVmidRecordSubmitted(_Inout_ PHOENIX_PAGING_STATE *Pg,
     ULONG pid = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
 
     KeAcquireSpinLock(&Pg->VmidLock, &oldIrql);
-    if (NodeOrdinal == BC250_PHX_NODE_COMPUTE) {
+    if (NodeOrdinal == BC250_PHX_NODE_VCN) {
+        Bc250VmidSubmittedVcn(&Pg->VmidTable, Vmid, HwSeq, pid);
+    } else if (NodeOrdinal == BC250_PHX_NODE_COMPUTE) {
         Bc250VmidSubmittedCompute(&Pg->VmidTable, Vmid, HwSeq, pid);
     } else {
         Bc250VmidSubmitted(&Pg->VmidTable, Vmid, HwSeq, pid);
@@ -2751,7 +2806,8 @@ PhoenixPagingStart(_Inout_ BC250_DEVICE *Device)
         BOOLEAN held;
         KeAcquireSpinLock(&state->BridgeLock, &irql);
         held = (BOOLEAN)(state->HipRecovery[BC250_PHX_NODE_GFX].HeldVmid ||
-                         state->HipRecovery[BC250_PHX_NODE_COMPUTE].HeldVmid);
+                         state->HipRecovery[BC250_PHX_NODE_COMPUTE].HeldVmid ||
+                         state->HipRecovery[BC250_PHX_NODE_VCN].HeldVmid);
         KeReleaseSpinLock(&state->BridgeLock, irql);
         if (held) return STATUS_DEVICE_NOT_READY;
     }
@@ -2774,6 +2830,7 @@ PhoenixPagingStart(_Inout_ BC250_DEVICE *Device)
     KeInitializeEvent(&pg->SdmaRetireEvent, SynchronizationEvent, FALSE);
     KeInitializeEvent(&pg->GfxRetireEvent, SynchronizationEvent, FALSE);
     KeInitializeEvent(&pg->ComputeRetireEvent, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&pg->VcnRetireEvent, SynchronizationEvent, FALSE);
 
     KeInitializeSpinLock(&pg->QueueLock);
     KeInitializeEvent(&pg->WakeEvent, NotificationEvent, FALSE);
@@ -2914,6 +2971,7 @@ PhoenixPagingStop(_Inout_ BC250_DEVICE *Device)
     KeSetEvent(&pg->SdmaRetireEvent, IO_NO_INCREMENT, FALSE);
     KeSetEvent(&pg->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
     KeSetEvent(&pg->ComputeRetireEvent, IO_NO_INCREMENT, FALSE);
+    KeSetEvent(&pg->VcnRetireEvent, IO_NO_INCREMENT, FALSE);
     PhoenixPagingSignalVmid(pg);
 
     if (pg->WorkerThreadObj != NULL) {
@@ -3365,7 +3423,7 @@ PhoenixWddmBuildPagingBuffer(_Inout_ BC250_DEVICE *Device,
         return VidMmCopyPageTableCpu(Device, Args);
 
     case DXGK_OPERATION_FLUSH_TLB:
-        if (state->FlushInvEngAllocated) {
+        if (state->FlushInvEngAllocated || state->MmhubFlushInvEngAllocated) {
             ULONGLONG rootPhys = 0ULL;
             unsigned flushMask;
             KIRQL oldIrql;
@@ -3378,13 +3436,21 @@ PhoenixWddmBuildPagingBuffer(_Inout_ BC250_DEVICE *Device,
             KeReleaseSpinLock(&pg->VmidLock, oldIrql);
 
             /* Flush ONLY driver user VMIDs (subset of 0x00FAu) via the allocated non-MES
-             * invalidation engine (never engine 17, never VMID 0/2/8..15). */
+             * invalidation engines (GFXHUB0 and, when VCN is live, MMHUB0). */
             for (v = 1u; v <= 7u; v++) {
                 if ((flushMask & (1u << v)) != 0u) {
-                    (void)nagi_phx_addr_flush_gpu_tlb(state->Adapter,
-                                                      v,
-                                                      NAGI_PHX_HUB_GFX0,
-                                                      state->FlushInvEng);
+                    if (state->FlushInvEngAllocated) {
+                        (void)nagi_phx_addr_flush_gpu_tlb(state->Adapter,
+                                                          v,
+                                                          NAGI_PHX_HUB_GFX0,
+                                                          state->FlushInvEng);
+                    }
+                    if (state->MmhubFlushInvEngAllocated) {
+                        (void)nagi_phx_addr_flush_gpu_tlb(state->Adapter,
+                                                          v,
+                                                          NAGI_PHX_HUB_MM0,
+                                                          state->MmhubFlushInvEng);
+                    }
                 }
             }
         }
@@ -3614,7 +3680,9 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     }
     if (Device == NULL || PrivateData == NULL || PrivateDataSize == 0u ||
         RootPhysical == 0ULL || SubmissionFenceId == 0u ||
-        (NodeOrdinal != BC250_PHX_NODE_GFX && NodeOrdinal != BC250_PHX_NODE_COMPUTE))
+        (NodeOrdinal != BC250_PHX_NODE_GFX &&
+         NodeOrdinal != BC250_PHX_NODE_COMPUTE &&
+         NodeOrdinal != BC250_PHX_NODE_VCN))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -3626,19 +3694,18 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     if (state == NULL || state->Adapter == NULL || pg == NULL || pg->Stopping) {
         return STATUS_DEVICE_NOT_READY;
     }
+    if (NodeOrdinal == BC250_PHX_NODE_VCN && !state->VcnLive) {
+        return STATUS_INVALID_PARAMETER;
+    }
 
-    submitMutex = (NodeOrdinal == BC250_PHX_NODE_GFX)
-                      ? &state->GfxSubmitMutex
-                      : &state->ComputeSubmitMutex;
-    nodeRetireEvent = (NodeOrdinal == BC250_PHX_NODE_GFX)
-                          ? &pg->GfxRetireEvent
-                          : &pg->ComputeRetireEvent;
-    scratch = (NodeOrdinal == BC250_PHX_NODE_GFX)
-                  ? &pg->UmdScratch[0]
-                  : &pg->UmdScratch[1];
+    submitMutex = PhoenixNodeSubmitMutex(state, NodeOrdinal);
+    nodeRetireEvent = PhoenixNodeRetireEvent(pg, NodeOrdinal);
+    scratch = &pg->UmdScratch[PhoenixUmdNodeSlot(NodeOrdinal)];
     flushState = (NodeOrdinal == BC250_PHX_NODE_GFX)
                      ? &pg->GfxFlushState
-                     : &pg->ComputeFlushState;
+                     : ((NodeOrdinal == BC250_PHX_NODE_COMPUTE)
+                            ? &pg->ComputeFlushState
+                            : NULL);
 
     /* Acquire a non-MES driver VMID (subset of 0x00FAu) before taking the node submit mutex. */
     status = PhoenixPagingVmidAcquire(state, pg, RootPhysical, &vmid, &claimed, &claimGen);
@@ -3670,7 +3737,7 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
 
     rc = Bc250PhxTranslateUmdSubmit(&scratch->View,
                                     NodeOrdinal,
-                                    3u,
+                                    state->VcnLive ? 4u : 3u,
                                     vmid,
                                     BC250_PHX_DRIVER_VMID_MASK_DEFAULT,
                                     RootPhysical,
@@ -3760,58 +3827,66 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         }
     }
 
-    /* Dekker reader ordering (vm_flush_elide.h): read PagingInFlight BEFORE VidMmReadPteGen. */
-    pagingBefore = PhoenixPagingIsInFlight(state, pg);
-    pteGenBefore = VidMmReadPteGen(Device);
-    vmFlushNeeded = Bc250VmFlushNeeded(flushState,
-                                       pg->RingVmFlushElideGate,
-                                       claimed,
-                                       pagingBefore,
-                                       vmid,
-                                       RootPhysical,
-                                       claimGen,
-                                       pteGenBefore);
-    ctxSwitchNeeded = Bc250RingCtxSwitchNeeded(flushState,
-                                               pg->RingVmFlushElideGate,
-                                               claimed,
-                                               ContextId,
-                                               vmid,
-                                               RootPhysical,
-                                               claimGen);
-
-    /* Per-submit barrier and opt-in GL2 preservation policy:
-     *   - VM flush or cross-context switch always emits PIPELINE_SYNC | MEM_SYNC (plus
-     *     CTX_SWITCH on GFX only).
-     *   - Same-VMID, same-context, zero-PTE-change submits elide MEM_SYNC (submitFlags = 0)
-     *     ONLY when EnableVmFlushElide is on, GTT leaf PTEs use MTYPE_UC (SystemMtypeUcActive),
-     *     and the UMD explicitly opted in with BC250_SUBMIT_FLAG_NO_MEM_SYNC (guaranteeing all
-     *     CPU-written IB1s, gang semaphores, events, and coherent uploads reside in MTYPE_UC GTT).
-     *   - Older UMDs, HIP, and any caller omitting BC250_SUBMIT_FLAG_NO_MEM_SYNC keep
-     *     NAGI_PHX_SUBMIT_MEM_SYNC so CPU WC writes into MTYPE_NC VRAM remain coherent. */
-    if (vmFlushNeeded) {
+    if (NodeOrdinal == BC250_PHX_NODE_VCN) {
+        /* VCN unified queue always emits MMHUB0 VM flush (skip_vm_flush = FALSE), no GFX ctx switch. */
+        vmFlushNeeded = TRUE;
+        ctxSwitchNeeded = FALSE;
         submitPdAddr = scratch->Plan.VmPdAddr;
-        submitFlags = NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
-                      ((NodeOrdinal == BC250_PHX_NODE_GFX && ctxSwitchNeeded)
-                           ? NAGI_PHX_SUBMIT_CTX_SWITCH
-                           : 0u);
-    } else if (ctxSwitchNeeded) {
-        submitPdAddr = 0ULL;
-        submitFlags = NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
-                      ((NodeOrdinal == BC250_PHX_NODE_GFX)
-                           ? NAGI_PHX_SUBMIT_CTX_SWITCH
-                           : 0u);
-    } else if (Bc250PhxMemSyncElideAllowed(
-                   pg->RingVmFlushElideGate,
-                   pg->SystemMtypeUcActive,
-                   vmFlushNeeded,
-                   ctxSwitchNeeded,
-                   ((scratch->View.flags & BC250_SUBMIT_FLAG_NO_MEM_SYNC) != 0u) ? TRUE : FALSE)) {
-        submitPdAddr = 0ULL;
         submitFlags = 0u;
-        memSyncElided = TRUE;
     } else {
-        submitPdAddr = 0ULL;
-        submitFlags = NAGI_PHX_SUBMIT_MEM_SYNC;
+        /* Dekker reader ordering (vm_flush_elide.h): read PagingInFlight BEFORE VidMmReadPteGen. */
+        pagingBefore = PhoenixPagingIsInFlight(state, pg);
+        pteGenBefore = VidMmReadPteGen(Device);
+        vmFlushNeeded = Bc250VmFlushNeeded(flushState,
+                                           pg->RingVmFlushElideGate,
+                                           claimed,
+                                           pagingBefore,
+                                           vmid,
+                                           RootPhysical,
+                                           claimGen,
+                                           pteGenBefore);
+        ctxSwitchNeeded = Bc250RingCtxSwitchNeeded(flushState,
+                                                   pg->RingVmFlushElideGate,
+                                                   claimed,
+                                                   ContextId,
+                                                   vmid,
+                                                   RootPhysical,
+                                                   claimGen);
+
+        /* Per-submit barrier and opt-in GL2 preservation policy:
+         *   - VM flush or cross-context switch always emits PIPELINE_SYNC | MEM_SYNC (plus
+         *     CTX_SWITCH on GFX only).
+         *   - Same-VMID, same-context, zero-PTE-change submits elide MEM_SYNC (submitFlags = 0)
+         *     ONLY when EnableVmFlushElide is on, GTT leaf PTEs use MTYPE_UC (SystemMtypeUcActive),
+         *     and the UMD explicitly opted in with BC250_SUBMIT_FLAG_NO_MEM_SYNC (guaranteeing all
+         *     CPU-written IB1s, gang semaphores, events, and coherent uploads reside in MTYPE_UC GTT).
+         *   - Older UMDs, HIP, and any caller omitting BC250_SUBMIT_FLAG_NO_MEM_SYNC keep
+         *     NAGI_PHX_SUBMIT_MEM_SYNC so CPU WC writes into MTYPE_NC VRAM remain coherent. */
+        if (vmFlushNeeded) {
+            submitPdAddr = scratch->Plan.VmPdAddr;
+            submitFlags = NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
+                          ((NodeOrdinal == BC250_PHX_NODE_GFX && ctxSwitchNeeded)
+                               ? NAGI_PHX_SUBMIT_CTX_SWITCH
+                               : 0u);
+        } else if (ctxSwitchNeeded) {
+            submitPdAddr = 0ULL;
+            submitFlags = NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
+                          ((NodeOrdinal == BC250_PHX_NODE_GFX)
+                               ? NAGI_PHX_SUBMIT_CTX_SWITCH
+                               : 0u);
+        } else if (Bc250PhxMemSyncElideAllowed(
+                       pg->RingVmFlushElideGate,
+                       pg->SystemMtypeUcActive,
+                       vmFlushNeeded,
+                       ctxSwitchNeeded,
+                       ((scratch->View.flags & BC250_SUBMIT_FLAG_NO_MEM_SYNC) != 0u) ? TRUE : FALSE)) {
+            submitPdAddr = 0ULL;
+            submitFlags = 0u;
+            memSyncElided = TRUE;
+        } else {
+            submitPdAddr = 0ULL;
+            submitFlags = NAGI_PHX_SUBMIT_MEM_SYNC;
+        }
     }
 
     KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
@@ -3833,8 +3908,10 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                           ? (PHOENIX_EARLY_BATCH_MAX - earlyCount)
                           : 0u;
 
-        Bc250VmFlushClearVmid(flushState, vmid);
-        Bc250RingCtxClear(flushState);
+        if (flushState != NULL) {
+            Bc250VmFlushClearVmid(flushState, vmid);
+            Bc250RingCtxClear(flushState);
+        }
 
         KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
         (void)Bc250PhxBridgeAbort(&state->NodeBridges[NodeOrdinal],
@@ -3857,32 +3934,36 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     /* A trap at commit cannot prove that the GPU missed the job. */
     HipJournalSubmitted(hipId, hwSeq, vmid, RootPhysical);
     if (rc != NAGI_PHX_OK) {
-        Bc250VmFlushClearVmid(flushState, vmid);
-        Bc250RingCtxClear(flushState);
+        if (flushState != NULL) {
+            Bc250VmFlushClearVmid(flushState, vmid);
+            Bc250RingCtxClear(flushState);
+        }
         goto publish;
     }
 
-    if (vmFlushNeeded) {
-        BOOLEAN pagingAfter = PhoenixPagingIsInFlight(state, pg);
-        LONG64 pteGenAfter = VidMmReadPteGen(Device);
-        Bc250VmFlushRecord(flushState,
-                           pagingBefore,
-                           pagingAfter,
-                           vmid,
-                           RootPhysical,
-                           claimGen,
-                           pteGenBefore,
-                           pteGenAfter);
-        (void)InterlockedIncrement(&pg->RingVmFlushes);
-    } else {
-        (void)InterlockedIncrement(&pg->RingVmFlushesElided);
-    }
-    Bc250RingCtxRecord(flushState, ContextId, vmid, RootPhysical, claimGen);
-    if (!ctxSwitchNeeded) {
-        (void)InterlockedIncrement(&pg->RingCtxSwitchesElided);
-    }
-    if (memSyncElided) {
-        (void)InterlockedIncrement(&pg->RingMemSyncsElided);
+    if (flushState != NULL) {
+        if (vmFlushNeeded) {
+            BOOLEAN pagingAfter = PhoenixPagingIsInFlight(state, pg);
+            LONG64 pteGenAfter = VidMmReadPteGen(Device);
+            Bc250VmFlushRecord(flushState,
+                               pagingBefore,
+                               pagingAfter,
+                               vmid,
+                               RootPhysical,
+                               claimGen,
+                               pteGenBefore,
+                               pteGenAfter);
+            (void)InterlockedIncrement(&pg->RingVmFlushes);
+        } else {
+            (void)InterlockedIncrement(&pg->RingVmFlushesElided);
+        }
+        Bc250RingCtxRecord(flushState, ContextId, vmid, RootPhysical, claimGen);
+        if (!ctxSwitchNeeded) {
+            (void)InterlockedIncrement(&pg->RingCtxSwitchesElided);
+        }
+        if (memSyncElided) {
+            (void)InterlockedIncrement(&pg->RingMemSyncsElided);
+        }
     }
 
     PhoenixPagingRecordLastSubmit(pg, NodeOrdinal, &scratch->Plan, SubmissionFenceId, hwSeq);
@@ -3970,6 +4051,8 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
     uint32_t resetVmid = 0u;
     uint32_t obsGfx = 0u;
     uint32_t obsCompute = 0u;
+    uint32_t obsVcn = 0u;
+    PKEVENT nodeRetireEvent;
     BC250_PHX_COMPLETION_EVENT compBatch[PHOENIX_EARLY_BATCH_MAX];
     BC250_PHX_RESUBMIT_ITEM resubBatch[PHOENIX_EARLY_BATCH_MAX];
     UINT compFences[BC250_GFX_PENDING_MAX + 1u];
@@ -4002,6 +4085,10 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
     if (Bc250PhxWddmNodeToQueueType(nodeOrdinal, &queueType) != BC250_PHX_SUBIB_OK) {
         return STATUS_INVALID_PARAMETER;
     }
+    if (nodeOrdinal == BC250_PHX_NODE_VCN && !state->VcnLive) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    nodeRetireEvent = PhoenixNodeRetireEvent(pg, nodeOrdinal);
 
     PhoenixPagingLogHangDiag(Device, nodeOrdinal, "reset-engine");
 
@@ -4021,16 +4108,13 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
 
     if (!WddmPhoenixResetBegin(Device, nodeOrdinal)) {
         GuardLog("phx: reset node=%u admission refused", nodeOrdinal);
-        KeSetEvent((nodeOrdinal == BC250_PHX_NODE_GFX) ? &pg->GfxRetireEvent : &pg->ComputeRetireEvent,
-                   IO_NO_INCREMENT, FALSE);
+        KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
         PhoenixPagingSignalVmid(pg);
         KeSetEvent(&Device->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
         return STATUS_NOT_SUPPORTED;
     }
 
-    submitMutex = (nodeOrdinal == BC250_PHX_NODE_GFX)
-                      ? &state->GfxSubmitMutex
-                      : &state->ComputeSubmitMutex;
+    submitMutex = PhoenixNodeSubmitMutex(state, nodeOrdinal);
 
     (void)KeWaitForSingleObject(submitMutex, Executive, KernelMode, FALSE, NULL);
 
@@ -4038,7 +4122,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
 
     {
         uint32_t v;
-        ULONG idx = (nodeOrdinal == BC250_PHX_NODE_GFX) ? 0u : 1u;
+        ULONG idx = PhoenixUmdNodeSlot(nodeOrdinal);
         resetVmid = 1u;
         KeAcquireSpinLock(&pg->VmidLock, &oldIrql);
         if (pg->LastSubmit[idx].Valid &&
@@ -4053,7 +4137,8 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
                     continue;
                 }
                 if ((nodeOrdinal == BC250_PHX_NODE_GFX && pg->VmidTable.LiveSeq[v] != 0u) ||
-                    (nodeOrdinal == BC250_PHX_NODE_COMPUTE && pg->VmidTable.LiveSeqCompute[v] != 0u))
+                    (nodeOrdinal == BC250_PHX_NODE_COMPUTE && pg->VmidTable.LiveSeqCompute[v] != 0u) ||
+                    (nodeOrdinal == BC250_PHX_NODE_VCN && pg->VmidTable.LiveSeqVcn[v] != 0u))
                 {
                     resetVmid = v;
                     break;
@@ -4064,16 +4149,17 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
     }
 
     rc = nagi_phx_queue_reset_legacy(state->Adapter, queueType, resetVmid);
-    Bc250VmFlushRingReset((nodeOrdinal == BC250_PHX_NODE_GFX)
-                              ? &pg->GfxFlushState
-                              : &pg->ComputeFlushState);
+    if (nodeOrdinal == BC250_PHX_NODE_GFX) {
+        Bc250VmFlushRingReset(&pg->GfxFlushState);
+    } else if (nodeOrdinal == BC250_PHX_NODE_COMPUTE) {
+        Bc250VmFlushRingReset(&pg->ComputeFlushState);
+    }
     (void)VidMmBumpPteGen(Device);
     GuardLog("phx: reset node=%u q=%u vmid=%u rc=%d", nodeOrdinal, queueType, resetVmid, rc);
     if (rc != NAGI_PHX_OK) {
         (void)KeReleaseMutex(submitMutex, FALSE);
         WddmPhoenixResetAbort(Device, nodeOrdinal);
-        KeSetEvent((nodeOrdinal == BC250_PHX_NODE_GFX) ? &pg->GfxRetireEvent : &pg->ComputeRetireEvent,
-                   IO_NO_INCREMENT, FALSE);
+        KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
         PhoenixPagingSignalVmid(pg);
         KeSetEvent(&Device->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
         return (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
@@ -4129,17 +4215,26 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
 
         {
             uint32_t v;
+            int ringKind = (nodeOrdinal == BC250_PHX_NODE_VCN)
+                               ? BC250_VMID_RING_VCN
+                               : ((nodeOrdinal == BC250_PHX_NODE_COMPUTE)
+                                      ? BC250_VMID_RING_COMPUTE
+                                      : BC250_VMID_RING_GFX);
             (void)nagi_phx_queue_read_fence(state->Adapter, NAGI_PHX_QUEUE_GFX, &obsGfx, NULL);
             (void)nagi_phx_queue_read_fence(state->Adapter, NAGI_PHX_QUEUE_COMPUTE, &obsCompute, NULL);
+            if (state->VcnLive) {
+                (void)nagi_phx_queue_read_fence(state->Adapter, NAGI_PHX_QUEUE_VCN, &obsVcn, NULL);
+            }
             KeAcquireSpinLock(&pg->VmidLock, &oldIrql);
             for (v = 1u; v <= 7u; v++) {
                 if ((pg->VmidMembers & (1u << v)) != 0u) {
-                    (void)Bc250VmidForgetRing(&pg->VmidTable,
-                                              &pg->VmidHistory,
-                                              v,
-                                              (nodeOrdinal == BC250_PHX_NODE_COMPUTE) ? 1 : 0,
-                                              obsGfx,
-                                              obsCompute);
+                    (void)Bc250VmidForgetRingEx(&pg->VmidTable,
+                                                &pg->VmidHistory,
+                                                v,
+                                                ringKind,
+                                                obsGfx,
+                                                obsCompute,
+                                                obsVcn);
                 }
             }
             KeReleaseSpinLock(&pg->VmidLock, oldIrql);
@@ -4176,8 +4271,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
             if (heldResetComp) {
                 PhoenixBridgeReleaseNodeCompletion(Device, state, nodeOrdinal, 1u);
             }
-            KeSetEvent((nodeOrdinal == BC250_PHX_NODE_GFX) ? &pg->GfxRetireEvent : &pg->ComputeRetireEvent,
-                       IO_NO_INCREMENT, FALSE);
+            KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
             PhoenixPagingSignalVmid(pg);
             KeSetEvent(&Device->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
             GuardLog("phx: reset node=%u fence guard refused cand=%u has=%u",
@@ -4187,8 +4281,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
         if (heldResetComp) {
             PhoenixBridgeReleaseNodeCompletion(Device, state, nodeOrdinal, 1u);
         }
-        KeSetEvent((nodeOrdinal == BC250_PHX_NODE_GFX) ? &pg->GfxRetireEvent : &pg->ComputeRetireEvent,
-                   IO_NO_INCREMENT, FALSE);
+        KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
         PhoenixPagingSignalVmid(pg);
         KeSetEvent(&Device->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
     }
@@ -4223,7 +4316,13 @@ PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
     if (state == NULL || !state->LiveWddmActive) {
         return FALSE;
     }
-    if (NodeOrdinal != BC250_PHX_NODE_GFX && NodeOrdinal != BC250_PHX_NODE_COMPUTE) {
+    if (NodeOrdinal != BC250_PHX_NODE_GFX &&
+        NodeOrdinal != BC250_PHX_NODE_COMPUTE &&
+        NodeOrdinal != BC250_PHX_NODE_VCN)
+    {
+        return FALSE;
+    }
+    if (NodeOrdinal == BC250_PHX_NODE_VCN && !state->VcnLive) {
         return FALSE;
     }
     if (Bc250PhxWddmNodeToQueueType(NodeOrdinal, &queueType) != BC250_PHX_SUBIB_OK) {
@@ -4270,10 +4369,12 @@ PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
         }
     }
     if (preDrained > 0u || earlyCount > 0u) {
-        PhoenixPagingSignalRetire(state,
-                                  (NodeOrdinal == BC250_PHX_NODE_GFX)
-                                      ? PHOENIX_RETIRE_GFX
-                                      : PHOENIX_RETIRE_COMPUTE);
+        ULONG rMask = (NodeOrdinal == BC250_PHX_NODE_VCN)
+                          ? PHOENIX_RETIRE_VCN
+                          : ((NodeOrdinal == BC250_PHX_NODE_GFX)
+                                 ? PHOENIX_RETIRE_GFX
+                                 : PHOENIX_RETIRE_COMPUTE);
+        PhoenixPagingSignalRetire(state, rMask);
     }
 
     if (bst != BC250_PHX_BRIDGE_OK) {

@@ -70,6 +70,10 @@ TestFaultAndPollClassification(void)
     CHECK(Bc250PhxIrqPollQueueMask(&st) == (1u << NAGI_PHX_QUEUE_SDMA));
 
     memset(&st, 0, sizeof(st));
+    st.vcn_unified_count = 1u;
+    CHECK(Bc250PhxIrqPollQueueMask(&st) == (1u << NAGI_PHX_QUEUE_VCN));
+
+    memset(&st, 0, sizeof(st));
     st.cp_fault_count = 1u;
     CHECK(Bc250PhxIrqClassifyFaults(&st) == BC250_PHX_IRQ_FAULT_CP);
     st.gfxhub_vm_fault_count = 2u;
@@ -84,9 +88,9 @@ TestFaultAndPollClassification(void)
 static void
 TestThreeQueueRoutingPartialMaskAndWrap(void)
 {
-    BC250_PHX_QUEUE_BRIDGE bGfx, bPag, bCmp;
-    BC250_PHX_QUEUE_BRIDGE *bridges[3];
-    uint64_t epochs[3] = { 1ull, 1ull, 1ull };
+    BC250_PHX_QUEUE_BRIDGE bGfx, bPag, bCmp, bVcn;
+    BC250_PHX_QUEUE_BRIDGE *bridges[BC250_PHX_IRQ_QUEUE_COUNT];
+    uint64_t epochs[BC250_PHX_IRQ_QUEUE_COUNT] = { 1ull, 1ull, 1ull, 1ull };
     BC250_PHX_SUBMIT_TICKET t;
     BC250_PHX_COMPLETION_EVENT ev[8];
     NagiPhxIrqDrainStats stats;
@@ -99,9 +103,11 @@ TestThreeQueueRoutingPartialMaskAndWrap(void)
     CHECK(Bc250PhxBridgeInit(&bGfx, adapterId, BC250_PHX_NODE_GFX, 0xFFFFFFFEu) == BC250_PHX_BRIDGE_OK);
     CHECK(Bc250PhxBridgeInit(&bPag, adapterId, BC250_PHX_NODE_PAGING, 100u) == BC250_PHX_BRIDGE_OK);
     CHECK(Bc250PhxBridgeInit(&bCmp, adapterId, BC250_PHX_NODE_COMPUTE, 200u) == BC250_PHX_BRIDGE_OK);
+    CHECK(Bc250PhxBridgeInit(&bVcn, adapterId, BC250_PHX_NODE_VCN, 300u) == BC250_PHX_BRIDGE_OK);
     bridges[BC250_PHX_NODE_GFX] = &bGfx;
     bridges[BC250_PHX_NODE_PAGING] = &bPag;
     bridges[BC250_PHX_NODE_COMPUTE] = &bCmp;
+    bridges[BC250_PHX_NODE_VCN] = &bVcn;
 
     /* Publish 2 GFX jobs across 0xFFFFFFFF -> 1 wrap, plus 1 PAGING and 1 COMPUTE job. */
     CHECK(Bc250PhxBridgeReserve(&bGfx, 0, &t) == BC250_PHX_BRIDGE_OK && t.Seq == 0xFFFFFFFFu);
@@ -159,8 +165,24 @@ TestThreeQueueRoutingPartialMaskAndWrap(void)
     CHECK(ev[0].NodeId == BC250_PHX_NODE_COMPUTE && ev[0].SubmissionFenceId == 3001u && ev[0].HardwareSeq == 201u);
     CHECK(bCmp.Pending.Count == 0u);
 
-    /* Inactive COMPUTE node (NULL bridge) on 2-node adapter + NULL DrainStats (timer poll). */
+    /* Publish & poll VCN unified queue (ValidMask == 0x8) -> retires WDDM node 3! */
+    CHECK(Bc250PhxBridgeReserve(&bVcn, 0, &t) == BC250_PHX_BRIDGE_OK && t.Seq == 301u);
+    CHECK(Bc250PhxBridgePublish(&bVcn, &t, 4001u, ev, 8u, &n) == BC250_PHX_BRIDGE_OK && n == 0u);
+    memset(&stats, 0, sizeof(stats));
+    stats.vcn_unified_count = 1u;
+    memset(&snap, 0, sizeof(snap));
+    snap.ValidMask = (1u << NAGI_PHX_QUEUE_VCN);
+    snap.CompletedSeq[NAGI_PHX_QUEUE_VCN] = 301u;
+    snap.SubmittedSeq[NAGI_PHX_QUEUE_VCN] = 301u;
+    CHECK(Bc250PhxIrqProcessDpc(adapterId, epochs, bridges, &stats, &snap, ev, 8u, &res) == BC250_PHX_IRQ_OK);
+    CHECK(res.PollQueueMask == (1u << NAGI_PHX_QUEUE_VCN));
+    CHECK(res.ObservedQueueMask == (1u << NAGI_PHX_QUEUE_VCN) && res.EventCount == 1u);
+    CHECK(ev[0].NodeId == BC250_PHX_NODE_VCN && ev[0].SubmissionFenceId == 4001u && ev[0].HardwareSeq == 301u);
+    CHECK(bVcn.Pending.Count == 0u);
+
+    /* Inactive COMPUTE and VCN nodes (NULL bridges) + NULL DrainStats (timer poll). */
     bridges[BC250_PHX_NODE_COMPUTE] = NULL;
+    bridges[BC250_PHX_NODE_VCN] = NULL;
     CHECK(Bc250PhxBridgeReserve(&bGfx, 0, &t) == BC250_PHX_BRIDGE_OK && t.Seq == 2u);
     CHECK(Bc250PhxBridgePublish(&bGfx, &t, 1003u, ev, 8u, &n) == BC250_PHX_BRIDGE_OK && n == 0u);
     memset(&snap, 0, sizeof(snap));
@@ -181,8 +203,8 @@ static void
 TestLosslessMoreDataDesyncFailClosedAndReset(void)
 {
     BC250_PHX_QUEUE_BRIDGE bGfx, bPag, bCmp;
-    BC250_PHX_QUEUE_BRIDGE *bridges[3];
-    uint64_t epochs[3] = { 1ull, 1ull, 1ull };
+    BC250_PHX_QUEUE_BRIDGE *bridges[BC250_PHX_IRQ_QUEUE_COUNT];
+    uint64_t epochs[BC250_PHX_IRQ_QUEUE_COUNT] = { 1ull, 1ull, 1ull, 1ull };
     BC250_PHX_SUBMIT_TICKET t, tReserved;
     BC250_PHX_COMPLETION_EVENT ev[2];
     BC250_PHX_COMPLETION_EVENT collected[16];
@@ -199,6 +221,7 @@ TestLosslessMoreDataDesyncFailClosedAndReset(void)
     bridges[BC250_PHX_NODE_GFX] = &bGfx;
     bridges[BC250_PHX_NODE_PAGING] = &bPag;
     bridges[BC250_PHX_NODE_COMPUTE] = &bCmp;
+    bridges[BC250_PHX_NODE_VCN] = NULL;
 
     /* Idle post-Init epoch (IssuedInEpoch == 0): stray writeback is STALE, zero desync. */
     memset(&snap, 0, sizeof(snap));
@@ -238,15 +261,15 @@ TestLosslessMoreDataDesyncFailClosedAndReset(void)
 
     CHECK(Bc250PhxIrqProcessDpc(adapterId, epochs, bridges, &stats, &snap, ev, 2u, &res) == BC250_PHX_IRQ_OK);
     CHECK(res.FaultMask == BC250_PHX_IRQ_FAULT_GFXHUB_VM);
-    CHECK(res.ObservedQueueMask == BC250_PHX_IRQ_QUEUE_MASK_ALL);
-    CHECK(res.MoreDataQueueMask == BC250_PHX_IRQ_QUEUE_MASK_ALL);
+    CHECK(res.ObservedQueueMask == 0x7u);
+    CHECK(res.MoreDataQueueMask == 0x7u);
     CHECK(res.EventCount == 2u);
     memcpy(&collected[total], ev, res.EventCount * sizeof(ev[0]));
     total += res.EventCount;
 
-    /* Probe DrainPending with MaxEvents == 0 (OutEvents == NULL): returns 0 events, full moreMask. */
+    /* Probe DrainPending with MaxEvents == 0 (OutEvents == NULL): returns 0 events, full 3-active-queue moreMask. */
     CHECK(Bc250PhxIrqDrainPending(bridges, NULL, 0u, &batch, &moreMask) == BC250_PHX_IRQ_OK);
-    CHECK(batch == 0u && moreMask == BC250_PHX_IRQ_QUEUE_MASK_ALL);
+    CHECK(batch == 0u && moreMask == 0x7u);
 
     while (moreMask != 0u) {
         CHECK(Bc250PhxIrqDrainPending(bridges, ev, 2u, &batch, &moreMask) == BC250_PHX_IRQ_OK);
@@ -328,10 +351,10 @@ static void
 TestFailClosedContracts(void)
 {
     BC250_PHX_QUEUE_BRIDGE bGfx, bPag;
-    BC250_PHX_QUEUE_BRIDGE *bridges[3] = { &bGfx, &bPag, NULL };
-    BC250_PHX_QUEUE_BRIDGE *dupBridges[3] = { &bGfx, &bGfx, NULL };
-    BC250_PHX_QUEUE_BRIDGE *swappedBridges[3] = { &bPag, &bGfx, NULL };
-    uint64_t epochs[3] = { 1ull, 1ull, 1ull };
+    BC250_PHX_QUEUE_BRIDGE *bridges[BC250_PHX_IRQ_QUEUE_COUNT] = { &bGfx, &bPag, NULL, NULL };
+    BC250_PHX_QUEUE_BRIDGE *dupBridges[BC250_PHX_IRQ_QUEUE_COUNT] = { &bGfx, &bGfx, NULL, NULL };
+    BC250_PHX_QUEUE_BRIDGE *swappedBridges[BC250_PHX_IRQ_QUEUE_COUNT] = { &bPag, &bGfx, NULL, NULL };
+    uint64_t epochs[BC250_PHX_IRQ_QUEUE_COUNT] = { 1ull, 1ull, 1ull, 1ull };
     BC250_PHX_QUEUE_FENCE_SNAPSHOT snap;
     NagiPhxIrqDrainStats stats;
     BC250_PHX_IRQ_DPC_RESULT res;
@@ -363,9 +386,9 @@ TestFailClosedContracts(void)
         union {
             BC250_PHX_QUEUE_FENCE_SNAPSHOT snap;
             NagiPhxIrqDrainStats stats;
-            uint64_t epochs[3];
+            uint64_t epochs[BC250_PHX_IRQ_QUEUE_COUNT];
             BC250_PHX_COMPLETION_EVENT ev[2];
-            BC250_PHX_QUEUE_BRIDGE *bridges[3];
+            BC250_PHX_QUEUE_BRIDGE *bridges[BC250_PHX_IRQ_QUEUE_COUNT];
             BC250_PHX_IRQ_DPC_RESULT res;
         } u;
 
@@ -413,15 +436,15 @@ TestFailClosedContracts(void)
                                     (BC250_PHX_COMPLETION_EVENT *)(void *)&bGfx, 1u, &res) == BC250_PHX_IRQ_ERR_NULL);
     }
 
-    /* Invalid AdapterId == 0, out-of-range ValidMask bits >= 3, and aliased NodeBridges[] fail closed. */
+    /* Invalid AdapterId == 0, out-of-range ValidMask bits >= 4, and aliased NodeBridges[] fail closed. */
     memset(&res, 0x5A, sizeof(res));
     CHECK(Bc250PhxIrqProcessDpc(0ull, epochs, bridges, NULL, &snap, ev, 2u, &res) == BC250_PHX_IRQ_ERR_INVALID &&
           IsAllZero(&res, sizeof(res)));
-    snap.ValidMask = 0x8u;
+    snap.ValidMask = 0x10u;
     memset(&res, 0x5A, sizeof(res));
     CHECK(Bc250PhxIrqProcessDpc(1ull, epochs, bridges, NULL, &snap, ev, 2u, &res) == BC250_PHX_IRQ_ERR_INVALID &&
           IsAllZero(&res, sizeof(res)));
-    snap.ValidMask = 0x7u;
+    snap.ValidMask = BC250_PHX_IRQ_QUEUE_MASK_ALL;
     memset(&res, 0x5A, sizeof(res));
     CHECK(Bc250PhxIrqProcessDpc(1ull, epochs, dupBridges, NULL, &snap, ev, 2u, &res) == BC250_PHX_IRQ_ERR_INVALID &&
           IsAllZero(&res, sizeof(res)));

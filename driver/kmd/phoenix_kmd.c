@@ -2568,6 +2568,9 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
         return (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
     }
 
+    /* Keep node 3 closed until the user and kernel drivers agree. */
+    State->VcnLive = FALSE;
+
     RtlZeroMemory(&Scratch->CapsHost, sizeof(Scratch->CapsHost));
     Scratch->CapsHost.PciDomain = 0u;
     PhoenixQueryPciBdf(Device,
@@ -2594,11 +2597,12 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
         Scratch->CapsHost.MecFeature = mecFeat;
     }
     Scratch->CapsHost.SmcVersion = Scratch->GfxCfg.smc_fw_version;
-    Scratch->CapsHost.NodeCount = 3u;
+    Scratch->CapsHost.NodeCount = State->VcnLive ? 4u : 3u;
     Scratch->CapsHost.ConformantTruncCoordProven = Scratch->GfxCfg.conformant_trunc_coord ? 1u : 0u;
     Scratch->CapsHost.UseGoldenGbAddrFlag = 0u;
     Scratch->CapsHost.ExposeSdmaIp = 0u;
     Scratch->CapsHost.ExplicitMaxSubmittedIbs = 1u;
+    Scratch->CapsHost.ExposeVcnIp = State->VcnLive ? 1u : 0u;
 
     capsIn = (struct bc250_phoenix_caps_input *)ExAllocatePool2(
         POOL_FLAG_NON_PAGED,
@@ -2623,22 +2627,29 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
     Device->PhoenixCaps = capsIn;
     Device->GpuCounterFreqKhz = PHX_GPU_COUNTER_FREQ_KHZ;
 
-    /* 5. Initialize WDDM node bridges (0=GFX, 1=PAGING/SDMA, 2=COMPUTE) and PASSIVE KMUTEXes. */
+    /* 5. Initialize WDDM node bridges (0=GFX, 1=PAGING/SDMA, 2=COMPUTE, 3=VCN) and PASSIVE KMUTEXes. */
     State->AdapterId = (ULONGLONG)(ULONG_PTR)Device;
     KeInitializeSpinLock(&State->BridgeLock);
     KeInitializeMutex(&State->GfxSubmitMutex, 0u);
     KeInitializeMutex(&State->ComputeSubmitMutex, 0u);
     KeInitializeMutex(&State->SdmaSubmitMutex, 0u);
+    KeInitializeMutex(&State->VcnSubmitMutex, 0u);
 
     {
-        static const uint32_t kNodeToQueue[3] = {
+        static const uint32_t kNodeToQueue[BC250_PHX_IRQ_QUEUE_COUNT] = {
             NAGI_PHX_QUEUE_GFX,
             NAGI_PHX_QUEUE_SDMA,
-            NAGI_PHX_QUEUE_COMPUTE
+            NAGI_PHX_QUEUE_COMPUTE,
+            NAGI_PHX_QUEUE_VCN
         };
+        uint32_t nodeCount = State->VcnLive ? 4u : 3u;
         uint32_t node;
 
-        for (node = 0u; node < 3u; node++) {
+        for (node = 0u; node < BC250_PHX_IRQ_QUEUE_COUNT; node++) {
+            State->UnreportedCompletions[node] = 0u;
+            State->BridgeResetFrozen[node] = FALSE;
+        }
+        for (node = 0u; node < nodeCount; node++) {
             compSeq = 0u;
             subSeq = 0u;
             rc = nagi_phx_queue_read_fence(State->Adapter, kNodeToQueue[node], &compSeq, &subSeq);
@@ -2653,8 +2664,6 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
                 GuardLog("phx: live wddm bridge init failed node=%u sub=%u", node, subSeq);
                 return STATUS_INTERNAL_ERROR;
             }
-            State->UnreportedCompletions[node] = 0u;
-            State->BridgeResetFrozen[node] = FALSE;
         }
     }
 
@@ -2752,6 +2761,9 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
     GuardLog("phx: live WDDM 2.9 started vram=0x%llX res_end=0x%llX kern_end=0x%llX inv_eng=%u",
              Device->VramLength, Device->DisplayReservationEnd,
              State->MaxKernelVramEnd, State->FlushInvEng);
+    if (State->VcnLive) {
+        GuardLog("phx: live WDDM video node open, mmhub inv_eng=%u", State->MmhubFlushInvEng);
+    }
     GuardLog("phx: live WDDM caps gb=0x%X rev=%u trunc=%u smc=0x%X smuio1=0x%X tsc_ok=%u feat=%u/%u/%u",
              Scratch->GfxCfg.gb_addr_config, Scratch->GfxCfg.external_rev,
              Scratch->GfxCfg.conformant_trunc_coord, Scratch->GfxCfg.smc_fw_version,
@@ -3000,6 +3012,8 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     KeInitializeMutex(&state->GfxSubmitMutex, 0u);
     KeInitializeMutex(&state->ComputeSubmitMutex, 0u);
     KeInitializeMutex(&state->SdmaSubmitMutex, 0u);
+    KeInitializeMutex(&state->VcnSubmitMutex, 0u);
+    KeInitializeMutex(&state->VcnPowerMutex, 0u);
     KeInitializeMutex(&state->StablePowerMutex, 0u);
     PhoenixGfxOffHysteresisInit(state);
     PhoenixPanelQueueInit(state);
@@ -3368,6 +3382,24 @@ fail:
 static __declspec(noinline) void
 PhoenixResetNodeBridge(_Inout_ PHOENIX_KMD_STATE *State, UINT NodeOrdinal);
 
+/* Give back the invalidation engines of both hubs. The paging worker must be stopped before this call. */
+static void PhoenixFreeFlushEngines(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    if (State->Adapter == NULL) {
+        return;
+    }
+    if (State->FlushInvEngAllocated) {
+        (void)nagi_phx_addr_free_vm_inv_eng(State->Adapter, NAGI_PHX_HUB_GFX0, State->FlushInvEng);
+        State->FlushInvEngAllocated = FALSE;
+        State->FlushInvEng = 0u;
+    }
+    if (State->MmhubFlushInvEngAllocated) {
+        (void)nagi_phx_addr_free_vm_inv_eng(State->Adapter, NAGI_PHX_HUB_MM0, State->MmhubFlushInvEng);
+        State->MmhubFlushInvEngAllocated = FALSE;
+        State->MmhubFlushInvEng = 0u;
+    }
+}
+
 NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
 {
     PHOENIX_KMD_STATE *state;
@@ -3417,7 +3449,10 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
 
+    (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
+    state->VcnLive = FALSE;
+    KeReleaseMutex(&state->VcnPowerMutex, FALSE);
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
 
@@ -3438,11 +3473,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
              state->GfxOffHyst.Acquires, state->GfxOffHyst.FastHits,
              state->GfxOffHyst.Releases, state->GfxOffHyst.Rearms);
 
-    if (state->FlushInvEngAllocated && state->Adapter != NULL) {
-        (void)nagi_phx_addr_free_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, state->FlushInvEng);
-        state->FlushInvEngAllocated = FALSE;
-        state->FlushInvEng = 0u;
-    }
+    PhoenixFreeFlushEngines(state);
 
     if (state->Adapter != NULL && state->HwProgrammed) {
         PhoenixKmdSampleSmuClocksThrottled(state, TRUE);
@@ -3713,6 +3744,7 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
         totalStats.cp_fault_count += passStats.cp_fault_count;
         totalStats.sdma_trap_count += passStats.sdma_trap_count;
         totalStats.sdma_fence_count += passStats.sdma_fence_count;
+        totalStats.vcn_unified_count += passStats.vcn_unified_count;
         totalStats.gfxhub_vm_fault_count += passStats.gfxhub_vm_fault_count;
         totalStats.mmhub_vm_fault_count += passStats.mmhub_vm_fault_count;
         totalStats.df_fault_count += passStats.df_fault_count;
@@ -3758,6 +3790,9 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
     if (anyOk && totalStats.cp_eop_count > 0u) {
         retireMask |= (PHOENIX_RETIRE_GFX | PHOENIX_RETIRE_COMPUTE);
     }
+    if (anyOk && totalStats.vcn_unified_count > 0u) {
+        retireMask |= PHOENIX_RETIRE_VCN;
+    }
 
     {
         BC250_PHX_COMPLETION_EVENT evBuf[32];
@@ -3778,12 +3813,17 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
         bridges[0] = state->BridgeResetFrozen[0] ? NULL : &state->NodeBridges[0];
         bridges[1] = state->BridgeResetFrozen[1] ? NULL : &state->NodeBridges[1];
         bridges[2] = state->BridgeResetFrozen[2] ? NULL : &state->NodeBridges[2];
+        bridges[3] = (state->VcnLive && !state->BridgeResetFrozen[3]) ? &state->NodeBridges[3] : NULL;
         epochs[0] = state->NodeBridges[0].ResetEpoch;
         epochs[1] = state->NodeBridges[1].ResetEpoch;
         epochs[2] = state->NodeBridges[2].ResetEpoch;
+        epochs[3] = state->NodeBridges[3].ResetEpoch;
         for (q = 0u; q < BC250_PHX_IRQ_QUEUE_COUNT; q++) {
             uint32_t compSeq = 0u;
             uint32_t subSeq = 0u;
+            if (q == NAGI_PHX_QUEUE_VCN && !state->VcnLive) {
+                continue;
+            }
             if (nagi_phx_queue_read_fence(state->Adapter, q, &compSeq, &subSeq) == NAGI_PHX_OK) {
                 snap.ValidMask |= (1u << q);
                 snap.CompletedSeq[q] = compSeq;
@@ -3800,6 +3840,7 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                                        &dpcRes);
         if (procRc == BC250_PHX_IRQ_OK) {
             uint32_t nodeIdx;
+            uint32_t nodeCount = state->VcnLive ? 4u : 3u;
             if (dpcRes.EventCount > 0u) {
                 for (i = 0u; i < dpcRes.EventCount; i++) {
                     if (evBuf[i].NodeId == BC250_PHX_NODE_PAGING) {
@@ -3809,7 +3850,7 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                 }
                 PhoenixBridgeHoldCompletionsLocked(state, evBuf, dpcRes.EventCount);
             }
-            for (nodeIdx = 0u; nodeIdx < 3u; nodeIdx++) {
+            for (nodeIdx = 0u; nodeIdx < nodeCount; nodeIdx++) {
                 if (!state->BridgeResetFrozen[nodeIdx] &&
                     state->NodeBridges[nodeIdx].DeferredValid != 0 &&
                     state->NodeBridges[nodeIdx].Pending.Count == 0u &&
@@ -3839,10 +3880,11 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                 if ((dpcRes.FaultMask & (BC250_PHX_IRQ_FAULT_MMHUB_VM | BC250_PHX_IRQ_FAULT_DF)) != 0u) {
                     faultNodeMask |= (1u << BC250_PHX_NODE_GFX) |
                                      (1u << BC250_PHX_NODE_PAGING) |
-                                     (1u << BC250_PHX_NODE_COMPUTE);
+                                     (1u << BC250_PHX_NODE_COMPUTE) |
+                                     (state->VcnLive ? (1u << BC250_PHX_NODE_VCN) : 0u);
                 }
                 if ((dpcRes.FaultMask & ~knownFaultBits) != 0u) {
-                    faultNodeMask |= 0x7u;
+                    faultNodeMask |= state->VcnLive ? 0xFu : 0x7u;
                 }
                 if ((dpcRes.SequenceDesyncMask & (1u << NAGI_PHX_QUEUE_GFX)) != 0u) {
                     faultNodeMask |= (1u << BC250_PHX_NODE_GFX);
@@ -3852,6 +3894,9 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                 }
                 if ((dpcRes.SequenceDesyncMask & (1u << NAGI_PHX_QUEUE_COMPUTE)) != 0u) {
                     faultNodeMask |= (1u << BC250_PHX_NODE_COMPUTE);
+                }
+                if (state->VcnLive && (dpcRes.SequenceDesyncMask & (1u << NAGI_PHX_QUEUE_VCN)) != 0u) {
+                    faultNodeMask |= (1u << BC250_PHX_NODE_VCN);
                 }
                 GuardLog("phx: dpc fault=0x%X desync=0x%X nodes=0x%X",
                          dpcRes.FaultMask, dpcRes.SequenceDesyncMask, faultNodeMask);
@@ -3872,6 +3917,8 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                     retireMask |= PHOENIX_RETIRE_SDMA;
                 } else if (evBuf[i].NodeId == BC250_PHX_NODE_COMPUTE) {
                     retireMask |= PHOENIX_RETIRE_COMPUTE;
+                } else if (evBuf[i].NodeId == BC250_PHX_NODE_VCN) {
+                    retireMask |= PHOENIX_RETIRE_VCN;
                 }
             }
             if (dpcRes.EventCount > 0u) {
@@ -3888,6 +3935,7 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                 bridges[0] = state->BridgeResetFrozen[0] ? NULL : &state->NodeBridges[0];
                 bridges[1] = state->BridgeResetFrozen[1] ? NULL : &state->NodeBridges[1];
                 bridges[2] = state->BridgeResetFrozen[2] ? NULL : &state->NodeBridges[2];
+                bridges[3] = (state->VcnLive && !state->BridgeResetFrozen[3]) ? &state->NodeBridges[3] : NULL;
                 drainRc = Bc250PhxIrqDrainPending(bridges,
                                                   evBuf,
                                                   (uint32_t)RTL_NUMBER_OF(evBuf),
@@ -3920,6 +3968,8 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                         retireMask |= PHOENIX_RETIRE_SDMA;
                     } else if (evBuf[i].NodeId == BC250_PHX_NODE_COMPUTE) {
                         retireMask |= PHOENIX_RETIRE_COMPUTE;
+                    } else if (evBuf[i].NodeId == BC250_PHX_NODE_VCN) {
+                        retireMask |= PHOENIX_RETIRE_VCN;
                     }
                 }
                 if (moreCount > 0u) {
@@ -4015,13 +4065,18 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_GFX, "tdr-reset");
     PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_PAGING, "tdr-reset");
     PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_COMPUTE, "tdr-reset");
+    if (state->VcnLive) {
+        PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_VCN, "tdr-reset");
+    }
 
     PhoenixPagingStop(Device);
 
     PhoenixSetPhase(state, PHOENIX_PHASE_STOPPING);
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
+    (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
+    KeReleaseMutex(&state->VcnPowerMutex, FALSE);
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
@@ -4036,11 +4091,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     (void)InterlockedExchange(&state->SmuSampleWorkQueued, 0L);
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
-    if (state->FlushInvEngAllocated) {
-        (void)nagi_phx_addr_free_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, state->FlushInvEng);
-        state->FlushInvEngAllocated = FALSE;
-        state->FlushInvEng = 0u;
-    }
+    PhoenixFreeFlushEngines(state);
 
     mode2Rc = nagi_phx_order_mode2_reset(state->Adapter);
     GuardLog("phx: ResetFromTimeout mode2_reset rc=%d", mode2Rc);
@@ -4069,6 +4120,9 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_GFX);
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_PAGING);
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_COMPUTE);
+        if (state->VcnLive) {
+            PhoenixResetNodeBridge(state, BC250_PHX_NODE_VCN);
+        }
         state->HwProgrammed = FALSE;
         PhoenixSetPhase(state, PHOENIX_PHASE_STOPPED);
         state->TdrResetPendingRestart = TRUE;
@@ -4091,14 +4145,16 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
 
 BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
 {
-    static const uint32_t kNodeToQueue[3] = {
+    static const uint32_t kNodeToQueue[BC250_PHX_IRQ_QUEUE_COUNT] = {
         NAGI_PHX_QUEUE_GFX,
         NAGI_PHX_QUEUE_SDMA,
-        NAGI_PHX_QUEUE_COMPUTE
+        NAGI_PHX_QUEUE_COMPUTE,
+        NAGI_PHX_QUEUE_VCN
     };
     PHOENIX_KMD_STATE *state;
     NagiPhxStatus st;
     uint32_t flushEng = 0u;
+    uint32_t nodeCount;
     uint32_t node;
     KIRQL oldIrql;
     NTSTATUS pgStatus;
@@ -4146,7 +4202,18 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
     state->FlushInvEng = (ULONG)flushEng;
     state->FlushInvEngAllocated = TRUE;
 
-    for (node = 0u; node < 3u; node++) {
+    if (state->VcnLive) {
+        uint32_t mmhubEng = 0u;
+        rc = nagi_phx_addr_alloc_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_MM0, &mmhubEng);
+        if (rc != NAGI_PHX_OK) {
+            goto fail;
+        }
+        state->MmhubFlushInvEng = (ULONG)mmhubEng;
+        state->MmhubFlushInvEngAllocated = TRUE;
+    }
+
+    nodeCount = state->VcnLive ? 4u : 3u;
+    for (node = 0u; node < nodeCount; node++) {
         uint32_t compSeq = 0u;
         uint32_t subSeq = 0u;
         BC250_PHX_BRIDGE_STATUS bst;
@@ -4218,8 +4285,18 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
                  gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
     }
 
+    (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
+    if (state->VcnLive && state->VcnContextRefCount > 0u) {
+        rc = nagi_phx_vcn_context_acquire(state->Adapter);
+        if (rc != NAGI_PHX_OK) {
+            KeReleaseMutex(&state->VcnPowerMutex, FALSE);
+            GuardLog("phx: RestartFromTimeout vcn re-acquire failed rc=%d", rc);
+            goto fail;
+        }
+    }
     KeMemoryBarrier();
     state->LiveWddmActive = TRUE;
+    KeReleaseMutex(&state->VcnPowerMutex, FALSE);
 
     pgStatus = PhoenixPagingStart(Device);
     if (!NT_SUCCESS(pgStatus)) {
@@ -4242,7 +4319,9 @@ fail:
     PhoenixSetPhase(state, PHOENIX_PHASE_STOPPING);
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
+    (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
+    KeReleaseMutex(&state->VcnPowerMutex, FALSE);
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
     PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
@@ -4253,11 +4332,7 @@ fail:
     (void)InterlockedExchange(&state->SmuSampleWorkQueued, 0L);
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
-    if (state->FlushInvEngAllocated) {
-        (void)nagi_phx_addr_free_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, state->FlushInvEng);
-        state->FlushInvEngAllocated = FALSE;
-        state->FlushInvEng = 0u;
-    }
+    PhoenixFreeFlushEngines(state);
 
     {
         NagiPhxAcquireJournal jr;
@@ -4344,6 +4419,67 @@ void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled
     }
     KeReleaseMutex(&state->StablePowerMutex, FALSE);
     ExReleaseRundownProtection(&state->SmuSampleRundown);
+}
+
+BOOLEAN PhoenixKmdHasVcn(_In_ const BC250_DEVICE *Device)
+{
+    const PHOENIX_KMD_STATE *state;
+
+    if (Device == NULL || Device->PhoenixKmd == NULL) {
+        return FALSE;
+    }
+    state = (const PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    return (state->LiveWddmActive && state->VcnLive) ? TRUE : FALSE;
+}
+
+NTSTATUS PhoenixKmdVcnContextAcquire(_Inout_ BC250_DEVICE *Device)
+{
+    PHOENIX_KMD_STATE *state;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || Device == NULL || Device->PhoenixKmd == NULL) {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
+    if (!state->LiveWddmActive || !state->VcnLive || state->Adapter == NULL) {
+        status = STATUS_DEVICE_NOT_READY;
+    } else {
+        if (state->VcnContextRefCount == 0u) {
+            int rc = nagi_phx_vcn_context_acquire(state->Adapter);
+            if (rc != NAGI_PHX_OK) {
+                GuardLog("phx: vcn context acquire failed rc=%d", rc);
+                status = (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
+            }
+        }
+        if (NT_SUCCESS(status)) {
+            state->VcnContextRefCount++;
+        }
+    }
+    KeReleaseMutex(&state->VcnPowerMutex, FALSE);
+    return status;
+}
+
+void PhoenixKmdVcnContextRelease(_Inout_ BC250_DEVICE *Device)
+{
+    PHOENIX_KMD_STATE *state;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || Device == NULL || Device->PhoenixKmd == NULL) {
+        return;
+    }
+    state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
+    if (state->VcnContextRefCount > 0u) {
+        state->VcnContextRefCount--;
+        if (state->VcnContextRefCount == 0u &&
+            state->LiveWddmActive &&
+            state->VcnLive &&
+            state->Adapter != NULL)
+        {
+            nagi_phx_vcn_context_release(state->Adapter);
+        }
+    }
+    KeReleaseMutex(&state->VcnPowerMutex, FALSE);
 }
 
 #endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */

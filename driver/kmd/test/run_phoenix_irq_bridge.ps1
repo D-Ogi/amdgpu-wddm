@@ -107,16 +107,16 @@ if (-not ($IdentityQueueToNode -or $DropFaultMask -or $StopOnMoreData -or $Ignor
 #include "phoenix_irq_bridge.h"
 typedef char phx_all_after_bool_ok[(sizeof(bool) == 1 && sizeof(((NagiPhxInventory *)0)->is_apu) == 1) ? 1 : -1];
 int bc250_phx_all_probe_after(uint64_t adapterId,
-                              const uint64_t epochs[3],
-                              BC250_PHX_QUEUE_BRIDGE *const bridges[3],
+                              const uint64_t epochs[BC250_PHX_IRQ_QUEUE_COUNT],
+                              BC250_PHX_QUEUE_BRIDGE *const bridges[BC250_PHX_IRQ_QUEUE_COUNT],
                               const NagiPhxIrqDrainStats *st,
                               const BC250_PHX_QUEUE_FENCE_SNAPSHOT *snap,
                               BC250_PHX_COMPLETION_EVENT *ev,
                               uint32_t maxEv,
                               BC250_PHX_IRQ_DPC_RESULT *res);
 int bc250_phx_all_probe_after(uint64_t adapterId,
-                              const uint64_t epochs[3],
-                              BC250_PHX_QUEUE_BRIDGE *const bridges[3],
+                              const uint64_t epochs[BC250_PHX_IRQ_QUEUE_COUNT],
+                              BC250_PHX_QUEUE_BRIDGE *const bridges[BC250_PHX_IRQ_QUEUE_COUNT],
                               const NagiPhxIrqDrainStats *st,
                               const BC250_PHX_QUEUE_FENCE_SNAPSHOT *snap,
                               BC250_PHX_COMPLETION_EVENT *ev,
@@ -141,12 +141,12 @@ int bc250_phx_all_probe_after(uint64_t adapterId,
 #include "phoenix_irq_bridge.h"
 #include "bc250_gfx.h"
 typedef char phx_all_before_bool_ok[(sizeof(bool) == 1 && sizeof(((NagiPhxInventory *)0)->is_apu) == 1) ? 1 : -1];
-int bc250_phx_all_probe_before(BC250_PHX_QUEUE_BRIDGE *const bridges[3],
+int bc250_phx_all_probe_before(BC250_PHX_QUEUE_BRIDGE *const bridges[BC250_PHX_IRQ_QUEUE_COUNT],
                                BC250_PHX_COMPLETION_EVENT *ev,
                                uint32_t maxEv,
                                uint32_t *outCnt,
                                uint32_t *outMore);
-int bc250_phx_all_probe_before(BC250_PHX_QUEUE_BRIDGE *const bridges[3],
+int bc250_phx_all_probe_before(BC250_PHX_QUEUE_BRIDGE *const bridges[BC250_PHX_IRQ_QUEUE_COUNT],
                                BC250_PHX_COMPLETION_EVENT *ev,
                                uint32_t maxEv,
                                uint32_t *outCnt,

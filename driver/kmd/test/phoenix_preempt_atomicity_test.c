@@ -30,7 +30,7 @@ typedef void *PVOID;
 #define FALSE ((BOOLEAN)0)
 #define PASSIVE_LEVEL  ((KIRQL)0)
 #define DISPATCH_LEVEL ((KIRQL)2)
-#define BC250_WDDM_NODE_COUNT_MAX 3u
+#define BC250_WDDM_NODE_COUNT_MAX 4u
 
 enum {
     LOCK_TAG_NONE   = 0,
@@ -69,9 +69,9 @@ typedef struct _MOCK_DEVICE {
 
 typedef struct _PHOENIX_KMD_STATE {
     KSPIN_LOCK BridgeLock;
-    BC250_PHX_QUEUE_BRIDGE NodeBridges[3];
-    ULONG UnreportedCompletions[3];
-    BOOLEAN BridgeResetFrozen[3];
+    BC250_PHX_QUEUE_BRIDGE NodeBridges[BC250_PHX_IRQ_QUEUE_COUNT];
+    ULONG UnreportedCompletions[BC250_PHX_IRQ_QUEUE_COUNT];
+    BOOLEAN BridgeResetFrozen[BC250_PHX_IRQ_QUEUE_COUNT];
     void *PagingState;
     NagiPhxAdapter *Adapter;
 } PHOENIX_KMD_STATE;
@@ -217,7 +217,7 @@ static void init_env(BC250_DEVICE *dev,
     dev->PhoenixKmd = state;
     state->PagingState = withPagingState ? (void *)pg : NULL;
 
-    for (n = 0u; n < 3u; n++) {
+    for (n = 0u; n < BC250_PHX_IRQ_QUEUE_COUNT; n++) {
         CHECK(Bc250PhxBridgeInit(&state->NodeBridges[n], TEST_ADAPTER_ID, n, 0u) == BC250_PHX_BRIDGE_OK);
     }
 }
@@ -296,9 +296,11 @@ static void test_exact_0x119_race(void)
     bridges[0] = &state.NodeBridges[0];
     bridges[1] = &state.NodeBridges[1];
     bridges[2] = &state.NodeBridges[2];
+    bridges[3] = &state.NodeBridges[3];
     epochs[0] = state.NodeBridges[0].ResetEpoch;
     epochs[1] = state.NodeBridges[1].ResetEpoch;
     epochs[2] = state.NodeBridges[2].ResetEpoch;
+    epochs[3] = state.NodeBridges[3].ResetEpoch;
     snap.ValidMask = (1u << NAGI_PHX_QUEUE_GFX);
     snap.CompletedSeq[NAGI_PHX_QUEUE_GFX] = seq1;
     snap.SubmittedSeq[NAGI_PHX_QUEUE_GFX] = seq1;
@@ -508,9 +510,11 @@ static void test_multinode_refcount(void)
         bridges[0] = &state.NodeBridges[0];
         bridges[1] = &state.NodeBridges[1];
         bridges[2] = &state.NodeBridges[2];
+        bridges[3] = &state.NodeBridges[3];
         epochs[0] = state.NodeBridges[0].ResetEpoch;
         epochs[1] = state.NodeBridges[1].ResetEpoch;
         epochs[2] = state.NodeBridges[2].ResetEpoch;
+        epochs[3] = state.NodeBridges[3].ResetEpoch;
         snap.ValidMask = (1u << NAGI_PHX_QUEUE_GFX) | (1u << NAGI_PHX_QUEUE_COMPUTE);
         snap.CompletedSeq[NAGI_PHX_QUEUE_GFX] = seqGfx;
         snap.SubmittedSeq[NAGI_PHX_QUEUE_GFX] = seqGfx;
@@ -676,15 +680,20 @@ static void test_bridge_reset_frozen(void)
         CHECK(state.BridgeResetFrozen[BC250_PHX_NODE_GFX] == FALSE);
         CHECK(PhoenixKmdNodeBusy(&dev, BC250_PHX_NODE_GFX) == FALSE);
         CHECK(PhoenixKmdTryFreezeForReset(NULL, 0u) == FALSE);
-        CHECK(PhoenixKmdTryFreezeForReset(&dev, 3u) == FALSE);
+        CHECK(PhoenixKmdTryFreezeForReset(&dev, BC250_PHX_NODE_VCN) == TRUE);
+        CHECK(state.BridgeResetFrozen[BC250_PHX_NODE_VCN] == TRUE);
+        PhoenixKmdUnfreezeReset(&dev, BC250_PHX_NODE_VCN);
+        CHECK(state.BridgeResetFrozen[BC250_PHX_NODE_VCN] == FALSE);
+        CHECK(PhoenixKmdTryFreezeForReset(&dev, 4u) == FALSE);
     }
 
     /* Per-node BridgeResetFrozen[node] makes ONLY that node busy. */
-    for (n = 0u; n < 3u; n++) {
+    for (n = 0u; n < BC250_PHX_IRQ_QUEUE_COUNT; n++) {
         state.BridgeResetFrozen[n] = TRUE;
         CHECK(PhoenixKmdNodeBusy(&dev, n) == TRUE);
-        CHECK(PhoenixKmdNodeBusy(&dev, (n + 1u) % 3u) == FALSE);
-        CHECK(PhoenixKmdNodeBusy(&dev, (n + 2u) % 3u) == FALSE);
+        CHECK(PhoenixKmdNodeBusy(&dev, (n + 1u) % BC250_PHX_IRQ_QUEUE_COUNT) == FALSE);
+        CHECK(PhoenixKmdNodeBusy(&dev, (n + 2u) % BC250_PHX_IRQ_QUEUE_COUNT) == FALSE);
+        CHECK(PhoenixKmdNodeBusy(&dev, (n + 3u) % BC250_PHX_IRQ_QUEUE_COUNT) == FALSE);
         state.BridgeResetFrozen[n] = FALSE;
         CHECK(PhoenixKmdNodeBusy(&dev, n) == FALSE);
     }
@@ -707,9 +716,11 @@ static void test_bridge_reset_frozen(void)
     bridges[0] = state.BridgeResetFrozen[0] ? NULL : &state.NodeBridges[0];
     bridges[1] = state.BridgeResetFrozen[1] ? NULL : &state.NodeBridges[1];
     bridges[2] = state.BridgeResetFrozen[2] ? NULL : &state.NodeBridges[2];
+    bridges[3] = state.BridgeResetFrozen[3] ? NULL : &state.NodeBridges[3];
     epochs[0] = state.NodeBridges[0].ResetEpoch;
     epochs[1] = state.NodeBridges[1].ResetEpoch;
     epochs[2] = state.NodeBridges[2].ResetEpoch;
+    epochs[3] = state.NodeBridges[3].ResetEpoch;
 
     memset(&snap, 0, sizeof(snap));
     memset(&dpcRes, 0, sizeof(dpcRes));

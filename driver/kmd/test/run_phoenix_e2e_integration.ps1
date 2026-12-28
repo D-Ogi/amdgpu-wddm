@@ -93,7 +93,8 @@ function Build-Msvc([string]$workDir, [string]$stageDir, [string]$exeName) {
     New-Item -ItemType Directory -Force $workDir | Out-Null
     $inc = Get-IncArgs $stageDir
     $exe = Join-Path $workDir $exeName
-    $buildOut = & (Join-Path $bin 'cl.exe') /nologo /TC /W4 /WX /wd4201 /wd4127 /O2 /Zp8 /MT /D_CRT_SECURE_NO_WARNINGS @inc `
+    $buildOut = & (Join-Path $bin 'cl.exe') /nologo /TC /W4 /WX /wd4201 /wd4127 /O2 /Zp8 /MT /D_CRT_SECURE_NO_WARNINGS `
+        /DAMDGPU_WDDM_LAB_FLAVOUR /DAMDGPU_WDDM_PHOENIX_KMD @inc `
         "/Fo$workDir\" "/Fe$exe" @sources `
         /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" $libPath 2>&1
     if ($LASTEXITCODE -ne 0) {
@@ -110,7 +111,8 @@ function Build-Clang([string]$workDir, [string]$exeName) {
     $objs = @()
     foreach ($src in $sources) {
         $obj = Join-Path $workDir ([IO.Path]::GetFileNameWithoutExtension($src) + '.obj')
-        $cOut = & $clang /nologo /c /TC /W4 /WX /clang:-Wall /clang:-Wextra /wd4201 /wd4127 /O2 /Zp8 /MT /D_CRT_SECURE_NO_WARNINGS @inc `
+        $cOut = & $clang /nologo /c /TC /W4 /WX /clang:-Wall /clang:-Wextra /wd4201 /wd4127 /O2 /Zp8 /MT /D_CRT_SECURE_NO_WARNINGS `
+            /DAMDGPU_WDDM_LAB_FLAVOUR /DAMDGPU_WDDM_PHOENIX_KMD @inc `
             "/Fo$obj" $src 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-Host ($cOut -join "`n")

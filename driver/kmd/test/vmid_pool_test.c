@@ -1004,6 +1004,70 @@ static void TestRefusals(void)
     CHECK(d.Verdict == BC250_VMID_ADMIT && d.Vmid == 0 && d.Claim == 0);
 }
 
+static void TestVcnLiveSeq(void)
+{
+    BC250_VMID_TABLE t;
+    BC250_VMID_HISTORY_RING h;
+    unsigned members = (1u << 1) | (1u << 3);
+    int claim = 0;
+
+    memset(&t, 0, sizeof(t));
+    memset(&h, 0, sizeof(h));
+
+    /* Each ring can retire first. The last outstanding ring owns the root. */
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        unsigned long gfx = (mask & 1u) ? 10u : 9u;
+        unsigned long compute = (mask & 2u) ? 30u : 29u;
+        unsigned long vcn = (mask & 4u) ? 5u : 4u;
+        memset(&t, 0, sizeof(t));
+        Bc250VmidClaim(&t, &h, 1, 0xA000);
+        Bc250VmidSubmitted(&t, 1, 10, 100);
+        Bc250VmidSubmittedCompute(&t, 1, 30, 100);
+        Bc250VmidSubmittedVcn(&t, 1, 5, 100);
+        Bc250VmidSweepEx(&t, gfx, compute, vcn);
+        CHECK(Bc250VmidRetiredEx(&t, 1, gfx, compute, vcn) == (mask == 7u));
+        CHECK(Bc250VmidMayProgramEx(&t, 1, 0xC000, gfx, compute, vcn) == (mask == 7u));
+        CHECK(Bc250VmidChooseEx(&t, 1u << 1, 0xC000, gfx, compute, vcn, &claim) ==
+              (mask == 7u ? 1u : BC250_VMID_NONE));
+        CHECK(Bc250VmidForgetRingEx(&t, &h, 1, BC250_VMID_RING_VCN, gfx, compute, vcn) ==
+              ((mask & 3u) == 3u));
+        CHECK(t.Root[1] == (((mask & 3u) == 3u) ? 0u : 0xA000u));
+    }
+    memset(&t, 0, sizeof(t));
+    memset(&h, 0, sizeof(h));
+
+    /* Claim VMID 1 for root A and submit GFX (seq 10) + VCN (seq 5). */
+    Bc250VmidClaim(&t, &h, 1, 0xA000);
+    Bc250VmidSubmitted(&t, 1, 10, 100);
+    Bc250VmidSubmittedVcn(&t, 1, 5, 100);
+
+    /* Claim VMID 3 for root B and submit VCN (seq 6) only. */
+    Bc250VmidClaim(&t, &h, 3, 0xB000);
+    Bc250VmidSubmittedVcn(&t, 3, 6, 200);
+
+    /* GFX seq 10 retired, Compute idle, but VCN observed at 4 -> BOTH VMID 1 and 3 are still busy! */
+    CHECK(!Bc250VmidRetiredEx(&t, 1, 10, 0, 4));
+    CHECK(!Bc250VmidRetiredEx(&t, 3, 10, 0, 4));
+    CHECK(!Bc250VmidMayProgramEx(&t, 1, 0xC000, 10, 0, 4));
+    CHECK(Bc250VmidChooseEx(&t, members, 0xC000, 10, 0, 4, &claim) == BC250_VMID_NONE);
+    /* Legacy 2-ring Retired(..., 0) also refuses to steal an active VCN VMID (fail-closed). */
+    CHECK(!Bc250VmidRetired(&t, 1, 10, 0));
+
+    /* VCN seq 5 retires -> VMID 1 frees and can be claimed by root C, while VMID 3 stays pinned by VCN seq 6. */
+    Bc250VmidSweepEx(&t, 10, 0, 5);
+    CHECK(t.LiveSeq[1] == 0 && t.LiveSeqVcn[1] == 0 && t.LiveSeqVcn[3] == 6);
+    CHECK(Bc250VmidChooseEx(&t, members, 0xC000, 10, 0, 5, &claim) == 1 && claim == 1);
+
+    /* Per-ring forget on GFX while VCN seq 6 is live preserves Root[3] and LiveSeqVcn[3]. */
+    Bc250VmidSubmitted(&t, 3, 20, 200);
+    CHECK(Bc250VmidForgetRingEx(&t, &h, 3, BC250_VMID_RING_GFX, 20, 0, 5) == 0);
+    CHECK(t.Root[3] == 0xB000 && t.LiveSeq[3] == 0 && t.LiveSeqVcn[3] == 6);
+
+    /* Per-ring forget on VCN clears LiveSeqVcn[3] and frees VMID 3 once GFX is also idle. */
+    CHECK(Bc250VmidForgetRingEx(&t, &h, 3, BC250_VMID_RING_VCN, 20, 0, 5) == 1);
+    CHECK(t.Root[3] == 0 && t.LiveSeqVcn[3] == 0);
+}
+
 int main(void)
 {
     TestWholePool();
@@ -1014,6 +1078,7 @@ int main(void)
     TestHistory();
     TestComputeOwes();
     TestPendingSubmitAndClaimGen();
+    TestVcnLiveSeq();
     TestExhaustive();
     TestExhaustiveTwoRings();
     TestRandom();

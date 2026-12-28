@@ -75,17 +75,19 @@ TestNodeQueueBijectionAndVmidRules(void)
     uint64_t enc = 0xDEADBEEFull;
     uint32_t vmid;
 
-    /* Exact bijection fixing the WDDM (0=GFX, 1=PAGING, 2=COMPUTE) vs Phoenix (0=GFX, 1=COMPUTE, 2=SDMA) swap. */
+    /* Exact bijection fixing the WDDM (0=GFX, 1=PAGING, 2=COMPUTE, 3=VCN) vs Phoenix (0=GFX, 1=COMPUTE, 2=SDMA, 3=VCN) swap. */
     CHECK(Bc250PhxWddmNodeToQueueType(BC250_PHX_NODE_GFX, &q) == BC250_PHX_SUBIB_OK && q == NAGI_PHX_QUEUE_GFX);
     CHECK(Bc250PhxWddmNodeToQueueType(BC250_PHX_NODE_PAGING, &q) == BC250_PHX_SUBIB_OK && q == NAGI_PHX_QUEUE_SDMA);
     CHECK(Bc250PhxWddmNodeToQueueType(BC250_PHX_NODE_COMPUTE, &q) == BC250_PHX_SUBIB_OK && q == NAGI_PHX_QUEUE_COMPUTE);
-    CHECK(Bc250PhxWddmNodeToQueueType(3u, &q) == BC250_PHX_SUBIB_ERR_NODE && q == 0u);
+    CHECK(Bc250PhxWddmNodeToQueueType(BC250_PHX_NODE_VCN, &q) == BC250_PHX_SUBIB_OK && q == NAGI_PHX_QUEUE_VCN);
+    CHECK(Bc250PhxWddmNodeToQueueType(4u, &q) == BC250_PHX_SUBIB_ERR_NODE && q == 0u);
     CHECK(Bc250PhxWddmNodeToQueueType(0u, NULL) == BC250_PHX_SUBIB_ERR_NULL);
 
     CHECK(Bc250PhxQueueTypeToWddmNode(NAGI_PHX_QUEUE_GFX, &n) == BC250_PHX_SUBIB_OK && n == BC250_PHX_NODE_GFX);
     CHECK(Bc250PhxQueueTypeToWddmNode(NAGI_PHX_QUEUE_COMPUTE, &n) == BC250_PHX_SUBIB_OK && n == BC250_PHX_NODE_COMPUTE);
     CHECK(Bc250PhxQueueTypeToWddmNode(NAGI_PHX_QUEUE_SDMA, &n) == BC250_PHX_SUBIB_OK && n == BC250_PHX_NODE_PAGING);
-    CHECK(Bc250PhxQueueTypeToWddmNode(3u, &n) == BC250_PHX_SUBIB_ERR_NODE && n == 0u);
+    CHECK(Bc250PhxQueueTypeToWddmNode(NAGI_PHX_QUEUE_VCN, &n) == BC250_PHX_SUBIB_OK && n == BC250_PHX_NODE_VCN);
+    CHECK(Bc250PhxQueueTypeToWddmNode(4u, &n) == BC250_PHX_SUBIB_ERR_NODE && n == 0u);
     CHECK(Bc250PhxQueueTypeToWddmNode(0u, NULL) == BC250_PHX_SUBIB_ERR_NULL);
 
     /* Default Phoenix driver VMID mask 0x00FA: admits ONLY 1, 3, 4, 5, 6, 7; refuses 0, 2, 8..15! */
@@ -185,6 +187,33 @@ TestRealBc2sParseAndBridgeLifecycle(void)
     CHECK(plan.VmPdAddr == (0x0000000800800000ull | BC250_PHX_PDE_VALID |
                             BC250_PHX_PDE_SYSTEM | BC250_PHX_PDE_SNOOPED));
     CHECK(plan.Ibs[3].length_dw == 28u);
+
+    /* Case 2b: Real VCN_ENC (IP 7) BC2S blob on WDDM node 3 (NodeCount == 4) -> NAGI_PHX_QUEUE_VCN (3). */
+    wireSize = BuildBc2sBlob(&blob, UMD_BLOB_IP_VCN_ENC, 2u);
+    CHECK(UmdBlobParseSubmit(&blob, wireSize, &view) == UMD_BLOB_OK);
+    CHECK(Bc250PhxTranslateUmdSubmit(&view, BC250_PHX_NODE_VCN, 4u, 5u,
+                                     BC250_PHX_DRIVER_VMID_MASK_DEFAULT,
+                                     0x0000000800400000ull, BC250_PHX_PD_DOMAIN_VRAM, 44u, &plan) ==
+          BC250_PHX_SUBIB_OK);
+    CHECK(plan.QueueType == NAGI_PHX_QUEUE_VCN);
+    CHECK(plan.WddmNode == BC250_PHX_NODE_VCN);
+    CHECK(plan.Vmid == 5u && plan.IbCount == 2u);
+    CHECK(plan.VmPdAddr == (0x0000000800400000ull | BC250_PHX_PDE_VALID));
+    /* Node 3 closed when NodeCount == 3; IP 7 rejected on GFX; GFX IP rejected on Node 3. */
+    CHECK(Bc250PhxTranslateUmdSubmit(&view, BC250_PHX_NODE_VCN, 3u, 5u,
+                                     BC250_PHX_DRIVER_VMID_MASK_DEFAULT,
+                                     0x0000000800400000ull, BC250_PHX_PD_DOMAIN_VRAM, 44u, &plan) ==
+          BC250_PHX_SUBIB_ERR_NODE);
+    CHECK(Bc250PhxTranslateUmdSubmit(&view, BC250_PHX_NODE_GFX, 4u, 5u,
+                                     BC250_PHX_DRIVER_VMID_MASK_DEFAULT,
+                                     0x0000000800400000ull, BC250_PHX_PD_DOMAIN_VRAM, 44u, &plan) ==
+          BC250_PHX_SUBIB_ERR_IP);
+    wireSize = BuildBc2sBlob(&blob, UMD_BLOB_IP_GFX, 1u);
+    CHECK(UmdBlobParseSubmit(&blob, wireSize, &view) == UMD_BLOB_OK);
+    CHECK(Bc250PhxTranslateUmdSubmit(&view, BC250_PHX_NODE_VCN, 4u, 5u,
+                                     BC250_PHX_DRIVER_VMID_MASK_DEFAULT,
+                                     0x0000000800400000ull, BC250_PHX_PD_DOMAIN_VRAM, 44u, &plan) ==
+          BC250_PHX_SUBIB_ERR_IP);
 
     /* Case 3: End-to-end phoenix_submit_bridge Reserve -> pre-commit Abort (zero drift) ->
      * Reserve -> VerifySubmittedSeq -> Publish -> ObserveIrq, plus post-commit desync -> ResetEpoch. */

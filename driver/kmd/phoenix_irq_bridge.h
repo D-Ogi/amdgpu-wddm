@@ -43,8 +43,8 @@ extern "C" {
 #define BC250_PHX_IRQ_INLINE static inline
 #endif
 
-#define BC250_PHX_IRQ_QUEUE_COUNT      3u
-#define BC250_PHX_IRQ_QUEUE_MASK_ALL   0x7u /* bits 0=GFX, 1=COMPUTE, 2=SDMA */
+#define BC250_PHX_IRQ_QUEUE_COUNT      4u
+#define BC250_PHX_IRQ_QUEUE_MASK_ALL   0xFu /* bits 0=GFX, 1=COMPUTE, 2=SDMA, 3=VCN */
 
 typedef char Bc250PhxIrqQueueCountParity[
     (BC250_PHX_IRQ_QUEUE_COUNT == BC250_PHX_SUBIB_MAX_NODES) ? 1 : -1];
@@ -54,6 +54,8 @@ typedef char Bc250PhxIrqQueueComputeParity[
     (NAGI_PHX_QUEUE_COMPUTE == 1u) ? 1 : -1];
 typedef char Bc250PhxIrqQueueSdmaParity[
     (NAGI_PHX_QUEUE_SDMA == 2u) ? 1 : -1];
+typedef char Bc250PhxIrqQueueVcnParity[
+    (NAGI_PHX_QUEUE_VCN == 3u) ? 1 : -1];
 
 /* Hardware fault classification bits surfaced from NagiPhxIrqDrainStats. */
 #define BC250_PHX_IRQ_FAULT_NONE       0u
@@ -173,6 +175,9 @@ Bc250PhxIrqPollQueueMask(const NagiPhxIrqDrainStats *Stats)
     }
     if (Stats->sdma_trap_count != 0u || Stats->sdma_fence_count != 0u) {
         mask |= (1u << NAGI_PHX_QUEUE_SDMA);
+    }
+    if (Stats->vcn_unified_count != 0u) {
+        mask |= (1u << NAGI_PHX_QUEUE_VCN);
     }
     return mask;
 }

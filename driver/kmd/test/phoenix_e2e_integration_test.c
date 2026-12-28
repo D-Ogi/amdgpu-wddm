@@ -1408,9 +1408,9 @@ TestFullLegionGoLifecycle(void)
     struct bc250_umd_private capsScratch;
     uint8_t capsBlob[4096];
     BC250_WDDM29_IOMMU_STATE iommu;
-    BC250_PHX_QUEUE_BRIDGE bridges[3];
-    BC250_PHX_QUEUE_BRIDGE *bridgePtrs[3];
-    uint64_t obsEpochs[3];
+    BC250_PHX_QUEUE_BRIDGE bridges[BC250_PHX_IRQ_QUEUE_COUNT];
+    BC250_PHX_QUEUE_BRIDGE *bridgePtrs[BC250_PHX_IRQ_QUEUE_COUNT];
+    uint64_t obsEpochs[BC250_PHX_IRQ_QUEUE_COUNT];
     int rc;
     uint32_t i;
 
@@ -1656,6 +1656,8 @@ TestFullLegionGoLifecycle(void)
 
     /* 6. Real BC2S multi-queue submission (GFX, COMPUTE, SDMA) + real nagi_phx_queue_submit_ibs() +
      *    real nagi_phx_irq_drain_dpc() (0 GC MMIO!) + Bc250PhxIrqProcessDpc() retirement across swapped nodes! */
+    memset(bridgePtrs, 0, sizeof(bridgePtrs));
+    memset(obsEpochs, 0, sizeof(obsEpochs));
     for (i = 0u; i < 3u; i++) {
         uint32_t qType = 0u;
         uint32_t comp = 0u, sub = 0u;
@@ -1738,7 +1740,7 @@ TestFullLegionGoLifecycle(void)
         h->Irql = NAGI_PHX_IRQL_DISPATCH;
         CHECK(nagi_phx_irq_drain_dpc(adapter, 16u, &dpcStats) == NAGI_PHX_OK);
         memset(&snap, 0, sizeof(snap));
-        snap.ValidMask = BC250_PHX_IRQ_QUEUE_MASK_ALL;
+        snap.ValidMask = 0x7u;
         for (i = 0u; i < 3u; i++) {
             CHECK(nagi_phx_queue_read_fence(adapter, i, &snap.CompletedSeq[i], &snap.SubmittedSeq[i]) == NAGI_PHX_OK);
         }
@@ -1750,8 +1752,8 @@ TestFullLegionGoLifecycle(void)
         CHECK(dpcStats.drained == 3u && dpcStats.cp_eop_count == 1u &&
               dpcStats.sdma_trap_count == 1u && dpcStats.gfxhub_vm_fault_count == 1u &&
               dpcStats.unhandled_count == 0u);
-        CHECK(dpcRes.PollQueueMask == BC250_PHX_IRQ_QUEUE_MASK_ALL &&
-              dpcRes.ObservedQueueMask == BC250_PHX_IRQ_QUEUE_MASK_ALL &&
+        CHECK(dpcRes.PollQueueMask == 0x7u &&
+              dpcRes.ObservedQueueMask == 0x7u &&
               dpcRes.StaleQueueMask == 0u);
         CHECK(dpcRes.EventCount == 3u && dpcRes.SequenceDesyncMask == 0u && dpcRes.MoreDataQueueMask == 0u);
         CHECK((dpcRes.FaultMask & BC250_PHX_IRQ_FAULT_GFXHUB_VM) != 0u);
@@ -1840,7 +1842,7 @@ TestFullLegionGoLifecycle(void)
             BC250_PHX_SUBMIT_TICKET hangTick;
             uint32_t hangSeq = 0u;
             unsigned hangEv = 0u;
-            uint64_t staleEpochs[3];
+            uint64_t staleEpochs[BC250_PHX_IRQ_QUEUE_COUNT];
             BC250_PHX_QUEUE_FENCE_SNAPSHOT staleSnap;
             BC250_PHX_IRQ_DPC_RESULT staleRes;
             unsigned hangWire = BuildBc2sBlob(&hangBlob, UMD_BLOB_IP_GFX, 1u, 0x000000F405280000ULL);
@@ -1857,6 +1859,7 @@ TestFullLegionGoLifecycle(void)
             staleEpochs[0] = obsEpochs[0];
             staleEpochs[1] = obsEpochs[1];
             staleEpochs[2] = obsEpochs[2];
+            staleEpochs[3] = obsEpochs[3];
 
             CHECK(Bc250PhxPowerBeginAdapterReset(&pwr, 0, &pwrPlan) == BC250_PHX_POWER_OK);
             CHECK(pwrPlan.Op == BC250_PHX_POWER_OP_ORDER_MODE2_RESET);
@@ -2120,9 +2123,9 @@ TestTwoConcurrentPhoenixAdapters(void)
     BC250_PHX_POWER_STATE pwrA, pwrB;
     BC250_PHX_POWER_PLAN plA, plB;
     BC250_WDDM29_IOMMU_STATE iommuA, iommuB;
-    BC250_PHX_QUEUE_BRIDGE brA[3], brB[3];
-    BC250_PHX_QUEUE_BRIDGE *bpA[3], *bpB[3];
-    uint64_t epA[3], epB[3];
+    BC250_PHX_QUEUE_BRIDGE brA[BC250_PHX_IRQ_QUEUE_COUNT], brB[BC250_PHX_IRQ_QUEUE_COUNT];
+    BC250_PHX_QUEUE_BRIDGE *bpA[BC250_PHX_IRQ_QUEUE_COUNT], *bpB[BC250_PHX_IRQ_QUEUE_COUNT];
+    uint64_t epA[BC250_PHX_IRQ_QUEUE_COUNT], epB[BC250_PHX_IRQ_QUEUE_COUNT];
     NagiPhxStatus stA, stB;
     uint32_t i;
 
@@ -2258,6 +2261,10 @@ TestTwoConcurrentPhoenixAdapters(void)
     }
 
     /* 6. Independent Submit / Submit-IB / IRQ bridges + cross-adapter IRQ rejection! */
+    memset(bpA, 0, sizeof(bpA));
+    memset(bpB, 0, sizeof(bpB));
+    memset(epA, 0, sizeof(epA));
+    memset(epB, 0, sizeof(epB));
     for (i = 0u; i < 3u; i++) {
         uint32_t qt = 0u, cA = 0u, sA = 0u, cB = 0u, sB = 0u;
         CHECK(Bc250PhxWddmNodeToQueueType(i, &qt) == BC250_PHX_SUBIB_OK);

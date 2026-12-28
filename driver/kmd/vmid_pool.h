@@ -61,6 +61,7 @@ typedef struct BC250_VMID_TABLE {
     unsigned long PendingSubmit[BC250_VMID_COUNT]; /* in-flight CPU submitters holding this VMID before doorbell/submit */
     unsigned long LiveSeq[BC250_VMID_COUNT];     /* newest gfx-ring job at this VMID not yet seen retired; 0 = none */
     unsigned long LiveSeqCompute[BC250_VMID_COUNT]; /* the same for the compute ring, against its own fence slot */
+    unsigned long LiveSeqVcn[BC250_VMID_COUNT];  /* the same for the Phoenix VCN unified ring (MMHUB0) */
     unsigned long FirstSeq[BC250_VMID_COUNT];    /* the current tenant's first job; 0 = none submitted yet */
     unsigned long LastSeq[BC250_VMID_COUNT];     /* the current tenant's newest job, kept after it retired */
     unsigned long Process[BC250_VMID_COUNT];     /* the process of the current tenant's newest job */
@@ -77,21 +78,28 @@ typedef struct BC250_VMID_HISTORY_RING {
     unsigned long Next;                          /* tenancies recorded; the newest is Entry[(Next - 1) % 16] */
 } BC250_VMID_HISTORY_RING;
 
-/* Has the last job submitted at Vmid retired on both rings, with no CPU submitter currently holding it?
- * Observed and ObservedCompute are the gfx and the compute fence slot as read once by the caller. */
-static __inline int Bc250VmidRetired(const BC250_VMID_TABLE* Table, unsigned Vmid, unsigned long Observed,
-                                     unsigned long ObservedCompute)
+/* Has the last job submitted at Vmid retired on all rings (GFX, compute, VCN), with no CPU submitter
+ * currently holding it? Observed/ObservedCompute/ObservedVcn are each ring's fence slot as read once. */
+static __inline int Bc250VmidRetiredEx(const BC250_VMID_TABLE* Table, unsigned Vmid, unsigned long Observed,
+                                       unsigned long ObservedCompute, unsigned long ObservedVcn)
 {
     return Table->PendingSubmit[Vmid] == 0 &&
            (Table->LiveSeq[Vmid] == 0 || bc250_fence_reached((unsigned)Observed, (unsigned)Table->LiveSeq[Vmid])) &&
            (Table->LiveSeqCompute[Vmid] == 0 ||
-            bc250_fence_reached((unsigned)ObservedCompute, (unsigned)Table->LiveSeqCompute[Vmid]));
+            bc250_fence_reached((unsigned)ObservedCompute, (unsigned)Table->LiveSeqCompute[Vmid])) &&
+           (Table->LiveSeqVcn[Vmid] == 0 ||
+            (ObservedVcn != 0 && bc250_fence_reached((unsigned)ObservedVcn, (unsigned)Table->LiveSeqVcn[Vmid])));
 }
 
-/* Forget every live sequence the fence has passed. Every submit calls it, so a sequence of a VMID nobody uses any
- * more is cleared long before it could age 2^31 submissions into the wrap window of bc250_fence_reached, where an
- * old retired job would read as live again (safe, but a VMID lost to the pool). */
-static __inline void Bc250VmidSweep(BC250_VMID_TABLE* Table, unsigned long Observed, unsigned long ObservedCompute)
+static __inline int Bc250VmidRetired(const BC250_VMID_TABLE* Table, unsigned Vmid, unsigned long Observed,
+                                     unsigned long ObservedCompute)
+{
+    return Bc250VmidRetiredEx(Table, Vmid, Observed, ObservedCompute, 0);
+}
+
+/* Forget every live sequence the fence has passed across GFX, compute, and VCN rings. */
+static __inline void Bc250VmidSweepEx(BC250_VMID_TABLE* Table, unsigned long Observed, unsigned long ObservedCompute,
+                                      unsigned long ObservedVcn)
 {
     unsigned v;
     for (v = 0; v < BC250_VMID_COUNT; v++) {
@@ -100,24 +108,37 @@ static __inline void Bc250VmidSweep(BC250_VMID_TABLE* Table, unsigned long Obser
         if (Table->LiveSeqCompute[v] != 0 &&
             bc250_fence_reached((unsigned)ObservedCompute, (unsigned)Table->LiveSeqCompute[v]))
             Table->LiveSeqCompute[v] = 0;
+        if (Table->LiveSeqVcn[v] != 0 && ObservedVcn != 0 &&
+            bc250_fence_reached((unsigned)ObservedVcn, (unsigned)Table->LiveSeqVcn[v]))
+            Table->LiveSeqVcn[v] = 0;
     }
 }
 
+static __inline void Bc250VmidSweep(BC250_VMID_TABLE* Table, unsigned long Observed, unsigned long ObservedCompute)
+{
+    Bc250VmidSweepEx(Table, Observed, ObservedCompute, 0);
+}
+
 /* THE RULE as a check: may Vmid be given Root now? Yes when it already holds Root (no change, nothing to
- * redirect) or when its last job has retired. The claim path asks this before every register write. */
+ * redirect) or when its last job has retired on all rings. */
+static __inline int Bc250VmidMayProgramEx(const BC250_VMID_TABLE* Table, unsigned Vmid, unsigned long long Root,
+                                          unsigned long Observed, unsigned long ObservedCompute,
+                                          unsigned long ObservedVcn)
+{
+    if (Vmid >= BC250_VMID_COUNT) return 0;
+    return Table->Root[Vmid] == Root || Bc250VmidRetiredEx(Table, Vmid, Observed, ObservedCompute, ObservedVcn);
+}
+
 static __inline int Bc250VmidMayProgram(const BC250_VMID_TABLE* Table, unsigned Vmid, unsigned long long Root,
                                         unsigned long Observed, unsigned long ObservedCompute)
 {
-    if (Vmid >= BC250_VMID_COUNT) return 0;
-    return Table->Root[Vmid] == Root || Bc250VmidRetired(Table, Vmid, Observed, ObservedCompute);
+    return Bc250VmidMayProgramEx(Table, Vmid, Root, Observed, ObservedCompute, 0);
 }
 
-/* The chooser. Members is the pool (reserved VMIDs are masked off here whatever the caller passes). Returns the
- * VMID and sets *Claim to 1 when the VMID must be given Root (a different root, or none yet), 0 when it holds Root
- * already; BC250_VMID_NONE when no member is free, which the caller answers with STATUS_DEVICE_BUSY. A root of 0 is
- * never "resident": an unused VMID has Root 0 too. */
-static __inline unsigned Bc250VmidChoose(const BC250_VMID_TABLE* Table, unsigned Members, unsigned long long Root,
-                                         unsigned long Observed, unsigned long ObservedCompute, int* Claim)
+/* The chooser (3-ring aware: GFX, compute, VCN). */
+static __inline unsigned Bc250VmidChooseEx(const BC250_VMID_TABLE* Table, unsigned Members, unsigned long long Root,
+                                           unsigned long Observed, unsigned long ObservedCompute,
+                                           unsigned long ObservedVcn, int* Claim)
 {
     unsigned v, best = BC250_VMID_NONE;
 
@@ -127,11 +148,17 @@ static __inline unsigned Bc250VmidChoose(const BC250_VMID_TABLE* Table, unsigned
         for (v = 0; v < BC250_VMID_COUNT; v++)
             if ((Members & (1u << v)) && Table->Root[v] == Root) return v;
     for (v = 0; v < BC250_VMID_COUNT; v++) {
-        if (!(Members & (1u << v)) || !Bc250VmidRetired(Table, v, Observed, ObservedCompute)) continue;
+        if (!(Members & (1u << v)) || !Bc250VmidRetiredEx(Table, v, Observed, ObservedCompute, ObservedVcn)) continue;
         if (best == BC250_VMID_NONE || Table->Order[v] < Table->Order[best]) best = v;
     }
     if (best != BC250_VMID_NONE) *Claim = 1;
     return best;
+}
+
+static __inline unsigned Bc250VmidChoose(const BC250_VMID_TABLE* Table, unsigned Members, unsigned long long Root,
+                                         unsigned long Observed, unsigned long ObservedCompute, int* Claim)
+{
+    return Bc250VmidChooseEx(Table, Members, Root, Observed, ObservedCompute, 0, Claim);
 }
 
 /* The whole admission decision of one graphics job, as SubmitIbsLocked makes it (gfx.c).
@@ -252,6 +279,17 @@ static __inline void Bc250VmidSubmittedCompute(BC250_VMID_TABLE* Table, unsigned
     Table->Order[Vmid] = ++Table->Clock;
 }
 
+/* A job of the current tenant reached the Phoenix VCN unified ring (MMHUB0) as Seq. */
+static __inline void Bc250VmidSubmittedVcn(BC250_VMID_TABLE* Table, unsigned Vmid, unsigned long Seq,
+                                           unsigned long Process)
+{
+    Table->LiveSeqVcn[Vmid] = Seq;
+    Table->LastSeq[Vmid] = Seq;
+    if (Table->FirstSeq[Vmid] == 0) Table->FirstSeq[Vmid] = Seq;
+    Table->Process[Vmid] = Process;
+    Table->Order[Vmid] = ++Table->Clock;
+}
+
 /* The engines are torn down or power-cycled: no root this instance programmed describes anything the next one will
  * submit. Every tenancy that ran a job goes to the history, then the table is empty. */
 static __inline void Bc250VmidResetAll(BC250_VMID_TABLE* Table, BC250_VMID_HISTORY_RING* History)
@@ -276,32 +314,48 @@ static __inline void Bc250VmidForget(BC250_VMID_TABLE* Table, BC250_VMID_HISTORY
     Table->LastSeq[Vmid] = 0;
     Table->LiveSeq[Vmid] = 0;
     Table->LiveSeqCompute[Vmid] = 0;
+    Table->LiveSeqVcn[Vmid] = 0;
     Table->Process[Vmid] = 0;
     Table->ClaimGen[Vmid]++;
 }
 
-/* Per-ring forget for single-node queue reset while the other ring remains open (Perf Wave 3B): clear only the reset
- * ring's live sequence, sweep the other ring against Observed/ObservedCompute, and forget Root[Vmid] only when no
- * other-ring job or pending CPU submit still holds Vmid. Otherwise preserve Root[Vmid] and the other ring's live
- * sequence, bumping ClaimGen[Vmid] so the reset ring forces a fresh VM flush on its next job. Returns 1 if Root[Vmid]
- * was fully forgotten, 0 if preserved for the other ring. */
-static __inline int Bc250VmidForgetRing(BC250_VMID_TABLE* Table, BC250_VMID_HISTORY_RING* History, unsigned Vmid,
-                                        int Compute, unsigned long Observed, unsigned long ObservedCompute)
+#define BC250_VMID_RING_GFX     0
+#define BC250_VMID_RING_COMPUTE 1
+#define BC250_VMID_RING_VCN     2
+
+/* Per-ring forget for single-node queue reset while other rings remain open: clear only the reset
+ * ring's live sequence, sweep all rings against Observed/ObservedCompute/ObservedVcn, and forget
+ * Root[Vmid] only when no other-ring job or pending CPU submit still holds Vmid. */
+static __inline int Bc250VmidForgetRingEx(BC250_VMID_TABLE* Table, BC250_VMID_HISTORY_RING* History, unsigned Vmid,
+                                          int RingKind, unsigned long Observed, unsigned long ObservedCompute,
+                                          unsigned long ObservedVcn)
 {
     if (Vmid >= BC250_VMID_COUNT) return 0;
-    if (Compute) Table->LiveSeqCompute[Vmid] = 0;
+    if (RingKind == BC250_VMID_RING_VCN) Table->LiveSeqVcn[Vmid] = 0;
+    else if (RingKind == BC250_VMID_RING_COMPUTE) Table->LiveSeqCompute[Vmid] = 0;
     else Table->LiveSeq[Vmid] = 0;
     if (Table->LiveSeq[Vmid] != 0 && bc250_fence_reached((unsigned)Observed, (unsigned)Table->LiveSeq[Vmid]))
         Table->LiveSeq[Vmid] = 0;
     if (Table->LiveSeqCompute[Vmid] != 0 &&
         bc250_fence_reached((unsigned)ObservedCompute, (unsigned)Table->LiveSeqCompute[Vmid]))
         Table->LiveSeqCompute[Vmid] = 0;
-    if (Table->PendingSubmit[Vmid] == 0 && Table->LiveSeq[Vmid] == 0 && Table->LiveSeqCompute[Vmid] == 0) {
+    if (Table->LiveSeqVcn[Vmid] != 0 && ObservedVcn != 0 &&
+        bc250_fence_reached((unsigned)ObservedVcn, (unsigned)Table->LiveSeqVcn[Vmid]))
+        Table->LiveSeqVcn[Vmid] = 0;
+    if (Table->PendingSubmit[Vmid] == 0 && Table->LiveSeq[Vmid] == 0 &&
+        Table->LiveSeqCompute[Vmid] == 0 && Table->LiveSeqVcn[Vmid] == 0) {
         Bc250VmidForget(Table, History, Vmid);
         return 1;
     }
     Table->ClaimGen[Vmid]++;
     return 0;
+}
+
+static __inline int Bc250VmidForgetRing(BC250_VMID_TABLE* Table, BC250_VMID_HISTORY_RING* History, unsigned Vmid,
+                                        int Compute, unsigned long Observed, unsigned long ObservedCompute)
+{
+    return Bc250VmidForgetRingEx(Table, History, Vmid, Compute ? BC250_VMID_RING_COMPUTE : BC250_VMID_RING_GFX,
+                                 Observed, ObservedCompute, 0);
 }
 /* The VMIDs that hold Root (any candidate, not only pool members: the IB_AT escape may program another one). */
 static __inline unsigned Bc250VmidHolders(const BC250_VMID_TABLE* Table, unsigned long long Root)

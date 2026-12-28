@@ -25,6 +25,7 @@
 #define BC250_PHX_NODE_GFX     0u
 #define BC250_PHX_NODE_PAGING  1u
 #define BC250_PHX_NODE_COMPUTE 2u
+#define BC250_PHX_NODE_VCN     3u
 
 /* Each of the 32 pending jobs can record both its original Fence and a folded ReportFence on reset. */
 #define BC250_PHX_RESET_HISTORY_MAX (2u * BC250_GFX_PENDING_MAX)
@@ -131,7 +132,7 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeInit(
     unsigned int InitialSeqSeed)
 {
     unsigned int i;
-    if (!Bridge || AdapterId == 0ull || NodeId > BC250_PHX_NODE_COMPUTE)
+    if (!Bridge || AdapterId == 0ull || NodeId > BC250_PHX_NODE_VCN)
         return BC250_PHX_BRIDGE_INVALID;
     Bridge->AdapterId = AdapterId;
     Bridge->ResetEpoch = 1ull;

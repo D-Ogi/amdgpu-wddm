@@ -78,7 +78,8 @@ $incUser = @(
     "/I$sdk\Include\$KitVersion\shared"
 )
 
-& (Join-Path $bin 'cl.exe') /nologo /TC /W4 /WX /wd4201 /wd4127 /O2 /MT @incUser `
+& (Join-Path $bin 'cl.exe') /nologo /TC /W4 /WX /wd4201 /wd4127 /O2 /MT `
+    /DAMDGPU_WDDM_LAB_FLAVOUR /DAMDGPU_WDDM_PHOENIX_KMD @incUser `
     "/Fo$Out\" "/Fe$Out\phoenix_submit_ib_bridge_test.exe" `
     "$PSScriptRoot\phoenix_submit_ib_bridge_test.c" "$repo\driver\kmd\umd_blob.c" `
     /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64"

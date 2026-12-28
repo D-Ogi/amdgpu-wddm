@@ -82,7 +82,7 @@ extern "C" {
 /* Default Phoenix driver VMID mask (VMIDs 1, 3..7; 0=GART, 2=reserved, 8..15=MES). */
 #define BC250_PHX_DRIVER_VMID_MASK_DEFAULT 0x00FAu
 #define BC250_PHX_DRIVER_VMID_ALLOWED_BITS 0x00FEu
-#define BC250_PHX_SUBIB_MAX_NODES          3u
+#define BC250_PHX_SUBIB_MAX_NODES          4u
 
 /* GFX11 root PDE flags matching AMDGPU_PTE_VALID/SYSTEM/SNOOPED and amdgpu_gmc_pd_addr(). */
 #define BC250_PHX_PDE_VALID                0x0000000000000001ull
@@ -97,11 +97,13 @@ extern "C" {
 typedef char Bc250PhxSubIbMaxCountParity[
     (NAGI_PHX_MAX_SUBMIT_IBS == UMD_BLOB_SUBMIT_MAX_IBS) ? 1 : -1];
 typedef char Bc250PhxSubIbNodeCountParity[
-    (BC250_PHX_NODE_COMPUTE + 1u == BC250_PHX_SUBIB_MAX_NODES) ? 1 : -1];
+    (BC250_PHX_NODE_VCN + 1u == BC250_PHX_SUBIB_MAX_NODES) ? 1 : -1];
 typedef char Bc250PhxSubIbGfxNodeParity[
     (BC250_PHX_NODE_GFX == UMD_BLOB_NODE_3D) ? 1 : -1];
 typedef char Bc250PhxSubIbComputeNodeParity[
     (BC250_PHX_NODE_COMPUTE == UMD_BLOB_NODE_COMPUTE) ? 1 : -1];
+typedef char Bc250PhxSubIbVcnNodeParity[
+    (BC250_PHX_NODE_VCN == UMD_BLOB_NODE_VCN) ? 1 : -1];
 
 /* Return codes (0 on success, negative on fail-closed refusal). */
 #define BC250_PHX_SUBIB_OK             0
@@ -153,7 +155,7 @@ Bc250PhxSubIbRangesOverlap(const void *A, size_t ABytes, const void *B, size_t B
 }
 
 /* Explicit WDDM node ordinal -> nagi_phoenix_api.h queue_type mapping.
- * WDDM: 0=GFX, 1=PAGING, 2=COMPUTE. Phoenix API: 0=GFX, 1=COMPUTE, 2=SDMA. */
+ * WDDM: 0=GFX, 1=PAGING, 2=COMPUTE, 3=VCN. Phoenix API: 0=GFX, 1=COMPUTE, 2=SDMA, 3=VCN. */
 BC250_PHX_SUBIB_INLINE int
 Bc250PhxWddmNodeToQueueType(uint32_t WddmNode, uint32_t *OutQueueType)
 {
@@ -170,6 +172,9 @@ Bc250PhxWddmNodeToQueueType(uint32_t WddmNode, uint32_t *OutQueueType)
         return BC250_PHX_SUBIB_OK;
     case BC250_PHX_NODE_COMPUTE:
         *OutQueueType = NAGI_PHX_QUEUE_COMPUTE;
+        return BC250_PHX_SUBIB_OK;
+    case BC250_PHX_NODE_VCN:
+        *OutQueueType = NAGI_PHX_QUEUE_VCN;
         return BC250_PHX_SUBIB_OK;
     default:
         return BC250_PHX_SUBIB_ERR_NODE;
@@ -193,6 +198,9 @@ Bc250PhxQueueTypeToWddmNode(uint32_t QueueType, uint32_t *OutWddmNode)
         return BC250_PHX_SUBIB_OK;
     case NAGI_PHX_QUEUE_SDMA:
         *OutWddmNode = BC250_PHX_NODE_PAGING;
+        return BC250_PHX_SUBIB_OK;
+    case NAGI_PHX_QUEUE_VCN:
+        *OutWddmNode = BC250_PHX_NODE_VCN;
         return BC250_PHX_SUBIB_OK;
     default:
         return BC250_PHX_SUBIB_ERR_NODE;
@@ -285,11 +293,14 @@ Bc250PhxTranslateUmdSubmit(const struct umd_submit_view *View,
 
     Bc250PhxSubIbZeroBytes(Out, (unsigned long)sizeof(*Out));
 
-    /* UMD BC2S runs strictly on GFX (node 0) or COMPUTE (node 2, only when NodeCount > 2). */
+    /* UMD BC2S runs strictly on GFX (node 0), COMPUTE (node 2, when NodeCount > 2),
+     * or VCN (node 3, when NodeCount > 3). */
     if (NodeCount == 0u || NodeCount > BC250_PHX_SUBIB_MAX_NODES || WddmNode >= NodeCount) {
         return BC250_PHX_SUBIB_ERR_NODE;
     }
-    if (WddmNode != BC250_PHX_NODE_GFX && WddmNode != BC250_PHX_NODE_COMPUTE) {
+    if (WddmNode != BC250_PHX_NODE_GFX &&
+        WddmNode != BC250_PHX_NODE_COMPUTE &&
+        WddmNode != BC250_PHX_NODE_VCN) {
         return BC250_PHX_SUBIB_ERR_NODE;
     }
     if (!UmdBlobIpRunsOnNode(View->ip_type, WddmNode)) {
