@@ -3,6 +3,7 @@
 // The Display page's choices (WU-031): resolution, refresh rate and GPU scaling of each monitor, from the modes
 // Windows lists. Edits stay in the window until Apply; Apply changes the monitor at once and asks to keep the new
 // settings (KeepDisplayDialog, 15 s), as Windows does. DisplayModes.cs makes the change.
+// The page draws here and decides nothing: its lists, its picks and what a pick records are in ScreenPage.cs.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -13,14 +14,8 @@ namespace AmdgpuWddmControl
 {
     public sealed partial class MainForm
     {
-        // One monitor's choice: the whole mode, and the scaling (null: as it is).
-        sealed class DisplayEdit
-        {
-            public int Width, Height, RefreshHz;
-            public string Scaling;
-        }
-
-        readonly Dictionary<string, DisplayEdit> _displayEdits = new Dictionary<string, DisplayEdit>(StringComparer.OrdinalIgnoreCase);
+        // ---- Screen model: the place holds it (ScreenPage.cs) ----
+        readonly ScreenPicks _screen = new ScreenPicks();
 
         string ScalingNow(string device)
         {
@@ -28,37 +23,10 @@ namespace AmdgpuWddmControl
             return raw == null ? null : DisplayInfo.ScalingOf(raw.Value);
         }
 
-        static bool ModeChanged(DisplayMode m, DisplayEdit e) { return e != null && (e.Width != m.Width || e.Height != m.Height || e.RefreshHz != m.RefreshHz); }
-
-        static bool ScalingChanged(DisplayEdit e, string now) { return e != null && e.Scaling != null && now != null && e.Scaling != now; }
-
         // The gates draw this page on a build machine, which has another graphics card.
         List<DisplayMode> Monitors() { var all = DisplayInfo.Current(); return _smoke ? all : DisplayInfo.Ours(all); }
 
-        bool DisplayDirty()
-        {
-            if (_displayEdits.Count == 0) return false;
-            foreach (var m in Monitors())
-            {
-                DisplayEdit e;
-                if (_displayEdits.TryGetValue(m.Device, out e) && (ModeChanged(m, e) || ScalingChanged(e, ScalingNow(m.Device)))) return true;
-            }
-            return false;
-        }
-
-        DisplayEdit EditOf(DisplayMode m)
-        {
-            DisplayEdit e;
-            if (!_displayEdits.TryGetValue(m.Device, out e)) _displayEdits[m.Device] = e = new DisplayEdit { Width = m.Width, Height = m.Height, RefreshHz = m.RefreshHz };
-            return e;
-        }
-
-        // An edit that changes nothing goes away.
-        void Settle(DisplayMode m, string scalingNow)
-        {
-            DisplayEdit e;
-            if (_displayEdits.TryGetValue(m.Device, out e) && !ModeChanged(m, e) && !ScalingChanged(e, scalingNow)) _displayEdits.Remove(m.Device);
-        }
+        bool DisplayDirty() { return ScreenPage.Dirty(_screen, Monitors(), ScalingNow); }
 
         // The rows of one monitor's card: resolution, refresh rate, scaling, and Apply / Discard for this monitor.
         // The picture on the start screen (BootLogoSetting.cs). The driver reads the
@@ -88,11 +56,9 @@ namespace AmdgpuWddmControl
         {
             var modes = DisplayInfo.Modes(m.Device);
             string scalingNow = ScalingNow(m.Device);
-            DisplayEdit edit;
-            _displayEdits.TryGetValue(m.Device, out edit);
-            int w = edit != null ? edit.Width : m.Width, h = edit != null ? edit.Height : m.Height, hz = edit != null ? edit.RefreshHz : m.RefreshHz;
+            var choices = ScreenPage.Choices(m, modes, scalingNow, _screen.Of(m.Device));
             int max = ChoiceMax(c.Inner);
-            if (modes.Count == 0)
+            if (choices.NoModes)
             {
                 c.Pair(Strings.T("display.resolution"), Strings.T("display.size", m.Width, m.Height));
                 c.Pair(Strings.T("display.refresh"), m.RefreshHz > 1 ? Strings.T("display.rate", m.RefreshHz) : Strings.T("perf.no-reading"));
@@ -100,55 +66,41 @@ namespace AmdgpuWddmControl
             }
             else
             {
-                var sizes = DisplayInfo.Resolutions(modes);
-                if (!sizes.Contains(new Size(w, h))) sizes.Insert(0, new Size(w, h));
+                var sizes = choices.Sizes;
                 var res = Choices(sizes.Select(s => Strings.T("display.size", s.Width, s.Height)).ToList(), Strings.T("display.resolution") + ": " + title, max);
-                res.SelectedIndex = sizes.IndexOf(new Size(w, h));
+                res.SelectedIndex = choices.SizeIndex;
                 res.SelectionChangeCommitted += (o, e) =>
                 {
                     if (res.SelectedIndex < 0) return;
-                    var pick = sizes[res.SelectedIndex];
-                    var d = EditOf(m);
-                    d.Width = pick.Width; d.Height = pick.Height;
-                    d.RefreshHz = DisplayInfo.RateFor(modes, pick.Width, pick.Height, d.RefreshHz);
-                    Settle(m, scalingNow);
+                    ScreenPage.PickSize(_screen, m, modes, scalingNow, sizes[res.SelectedIndex]);
                     BeginInvoke((Action)(() => ShowPage(_page, null, false)));
                 };
                 if (number == 1) Mark("display.resolution", res);
                 c.Add(Ui.WrapRow(c.Inner, RowLabel(Strings.T("display.resolution"), c.Inner), res, Explain("resolution", Strings.T("search.display.resolution"))));
 
-                var rates = DisplayInfo.Rates(modes, w, h);
-                if (!rates.Contains(hz)) rates.Insert(0, hz);
+                var rates = choices.Rates;
                 var rate = Choices(rates.Select(r => r > 1 ? Strings.T("display.rate", r) : Strings.T("perf.no-reading")).ToList(), Strings.T("display.refresh") + ": " + title, max);
-                rate.SelectedIndex = rates.IndexOf(hz);
+                rate.SelectedIndex = choices.RateIndex;
                 rate.SelectionChangeCommitted += (o, e) =>
                 {
                     if (rate.SelectedIndex < 0) return;
-                    var d = EditOf(m);
-                    d.Width = w; d.Height = h; d.RefreshHz = rates[rate.SelectedIndex];
-                    Settle(m, scalingNow);
+                    ScreenPage.PickRate(_screen, m, scalingNow, rates[rate.SelectedIndex]);
                     BeginInvoke((Action)(() => ShowPage(_page, null, false)));
                 };
                 c.Add(Ui.WrapRow(c.Inner, RowLabel(Strings.T("display.refresh"), c.Inner), rate));
             }
             AddFullResolution(c, m, modes);
 
-            if (scalingNow == null) c.Add(Ui.Dim(Strings.T("display.scaling.unknown"), c.Inner));
+            if (choices.Scalings.Count == 0) c.Add(Ui.Dim(Strings.T("display.scaling.unknown"), c.Inner));
             else
             {
-                var values = DisplayInfo.ScalingChoices.ToList();
-                var texts = values.Select(v => Strings.T("display.scaling." + v)).ToList();
-                if (scalingNow == "windows") { values.Add("windows"); texts.Add(Strings.T("display.scaling.windows")); }
-                string shown = edit != null && edit.Scaling != null ? edit.Scaling : scalingNow;
-                var scale = Choices(texts, Strings.T("search.display.scaling") + ": " + title, max);
-                scale.SelectedIndex = Math.Max(0, values.IndexOf(shown));
+                var values = choices.Scalings;
+                var scale = Choices(values.Select(v => Strings.T("display.scaling." + v)).ToList(), Strings.T("search.display.scaling") + ": " + title, max);
+                scale.SelectedIndex = choices.ScalingIndex;
                 scale.SelectionChangeCommitted += (o, e) =>
                 {
                     if (scale.SelectedIndex < 0) return;
-                    var pick = values[scale.SelectedIndex];
-                    var d = EditOf(m);
-                    d.Scaling = pick == "windows" || pick == scalingNow ? null : pick;
-                    Settle(m, scalingNow);
+                    ScreenPage.PickScaling(_screen, m, scalingNow, values[scale.SelectedIndex]);
                     BeginInvoke((Action)(() => ShowPage(_page, null, false)));
                 };
                 if (number == 1) Mark("display.scaling", scale);
@@ -156,13 +108,12 @@ namespace AmdgpuWddmControl
                 c.Add(RowDetail(Strings.T("display.scaling.note"), c.Inner));
             }
 
-            bool changed = ModeChanged(m, edit) || ScalingChanged(edit, scalingNow);
-            if (changed)
+            if (choices.Changed)
             {
                 c.Add(Ui.Label(Strings.T("display.changed", ModeText(m)), null, Theme.Warn, c.Inner));
                 var apply = Ui.Button(Strings.T("ui.apply"), (o, e) => ApplyDisplay(m.Device), true);
                 apply.AccessibleName = Strings.T("ui.apply") + ": " + title;
-                var discard = Ui.Button(Strings.T("ui.discard"), (o, e) => { _displayEdits.Remove(m.Device); ShowPage(_page, null, false); });
+                var discard = Ui.Button(Strings.T("ui.discard"), (o, e) => { _screen.Forget(m.Device); ShowPage(_page, null, false); });
                 discard.AccessibleName = Strings.T("ui.discard") + ": " + title;
                 c.Add(Ui.WrapRow(c.Inner, apply, discard));
             }
@@ -193,11 +144,11 @@ namespace AmdgpuWddmControl
             foreach (var m in Monitors())
             {
                 if (device != null && !m.Device.Equals(device, StringComparison.OrdinalIgnoreCase)) continue;
-                DisplayEdit e;
-                if (!_displayEdits.TryGetValue(m.Device, out e)) continue;
+                var e = _screen.Of(m.Device);
+                if (e == null) continue;
                 string now = ScalingNow(m.Device);
-                bool mode = ModeChanged(m, e), scaling = ScalingChanged(e, now);
-                _displayEdits.Remove(m.Device);
+                bool mode = ScreenPage.ModeChanged(m, e), scaling = ScreenPage.ScalingChanged(e, now);
+                _screen.Forget(m.Device);
                 if (!mode && !scaling) continue;
                 string error;
                 var change = DisplayModes.Apply(m.Device, mode ? new DisplayChoice { Width = e.Width, Height = e.Height, RefreshHz = e.RefreshHz } : null,

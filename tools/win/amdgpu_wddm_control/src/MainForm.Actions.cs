@@ -145,7 +145,7 @@ namespace AmdgpuWddmControl
         {
             if (page == "games") _games.Discard();
             if (page == "graphics") { _autoEdit = null; _ceilEdit = null; _ceilEdited = false; _cuEdit = null; _cuMaskEdit = null; _gfxGlobalEdits.Clear(); }
-            if (page == "display") _displayEdits.Clear();
+            if (page == "display") _screen.Discard();
         }
 
         // The modal helper run is synchronous for Save in the three-way dialog: it waits for the action to finish.
