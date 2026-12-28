@@ -123,6 +123,7 @@ typedef struct _BC250_PHX_CAPS_HOST_INFO {
     uint32_t UseGoldenGbAddrFlag;        /* 1 only when gb_addr_config is amdgpu's golden constant, not a raw register read */
     uint32_t ExposeSdmaIp;               /* 1 to emit AMDGPU_HW_IP_DMA from PRESENT SDMA0 IP row */
     uint32_t ExplicitMaxSubmittedIbs;    /* 1 to copy positive per-IP limits; 0 leaves Mesa defaults */
+    uint32_t ExposeVcnIp;                /* 1 to emit AMDGPU_HW_IP_VCN_ENC + BC25 v4 when VCN live & NodeCount >= 4 */
 } BC250_PHX_CAPS_HOST_INFO;
 
 BC250_PHX_CAPS_BRIDGE_INLINE void
@@ -216,7 +217,8 @@ Bc250PhxCapsResolveIpVersion(const NagiPhxInventory *Inv, uint16_t HwId, uint32_
 /* Compute submittable_node_mask from WDDM node count:
  *   NodeCount == 0 -> error
  *   NodeCount 1..2 -> 0x1 (GFX node 0 only; bit 1 SDMA stays strictly clear)
- *   NodeCount >= 3 -> 0x5 (GFX node 0 + COMPUTE node 2; bit 1 SDMA stays clear) */
+ *   NodeCount == 3 -> 0x5 (GFX node 0 + COMPUTE node 2; bit 1 SDMA stays clear)
+ *   NodeCount >= 4 -> 0xD (GFX node 0 + COMPUTE node 2 + VCN node 3; bit 1 SDMA stays clear) */
 BC250_PHX_CAPS_BRIDGE_INLINE int
 Bc250PhxCapsResolveNodeMask(uint32_t NodeCount, uint32_t *OutMask)
 {
@@ -227,7 +229,13 @@ Bc250PhxCapsResolveNodeMask(uint32_t NodeCount, uint32_t *OutMask)
     if (NodeCount == 0u) {
         return BC250_PHX_CAPS_ERR_NODE_COUNT;
     }
-    *OutMask = (NodeCount > 2u) ? 0x5u : 0x1u;
+    if (NodeCount >= 4u) {
+        *OutMask = 0xDu;
+    } else if (NodeCount == 3u) {
+        *OutMask = 0x5u;
+    } else {
+        *OutMask = 0x1u;
+    }
     return BC250_PHX_BRIDGE_CAPS_OK;
 }
 
@@ -253,6 +261,7 @@ Bc250PhxCapsTranslate(const NagiPhxGfxConfig *GfxCfg,
     uint32_t se, sa;
     uint32_t totalRbs;
     uint32_t flags;
+    uint32_t vcnActive;
     int rc;
 
     Bc250PhxCapsZeroBytes(Out, (unsigned long)sizeof(*Out));
@@ -263,7 +272,8 @@ Bc250PhxCapsTranslate(const NagiPhxGfxConfig *GfxCfg,
     if (Host->ConformantTruncCoordProven > 1u ||
         Host->UseGoldenGbAddrFlag > 1u ||
         Host->ExposeSdmaIp > 1u ||
-        Host->ExplicitMaxSubmittedIbs > 1u) {
+        Host->ExplicitMaxSubmittedIbs > 1u ||
+        Host->ExposeVcnIp > 1u) {
         return BC250_PHX_CAPS_ERR_HOST_FLAGS;
     }
 
@@ -306,6 +316,10 @@ Bc250PhxCapsTranslate(const NagiPhxGfxConfig *GfxCfg,
     rc = Bc250PhxCapsResolveNodeMask(Host->NodeCount, &nodeMask);
     if (rc != BC250_PHX_BRIDGE_CAPS_OK) {
         return rc;
+    }
+    vcnActive = (Host->ExposeVcnIp != 0u && GfxCfg->vcn_fw_version != 0u && Host->NodeCount >= 4u) ? 1u : 0u;
+    if (vcnActive == 0u) {
+        nodeMask &= ~(1u << 3u);
     }
 
     /* Check VRAM presence before explicit CPU-visible extent so callers never pass
@@ -393,6 +407,8 @@ Bc250PhxCapsTranslate(const NagiPhxGfxConfig *GfxCfg,
 
     Out->submittable_node_mask = nodeMask;
     Out->flags = flags;
+    Out->vcn_fw_version = vcnActive ? GfxCfg->vcn_fw_version : 0u;
+    Out->expose_vcn_ip = vcnActive;
     if (Host->ExplicitMaxSubmittedIbs != 0u) {
         Out->max_submitted_ibs[AMDGPU_HW_IP_GFX] = GfxCfg->max_submitted_ibs_gfx;
         if ((nodeMask & (1u << 2u)) != 0u) {
@@ -400,6 +416,9 @@ Bc250PhxCapsTranslate(const NagiPhxGfxConfig *GfxCfg,
         }
         if (sdmaVer32 != 0u) {
             Out->max_submitted_ibs[AMDGPU_HW_IP_DMA] = GfxCfg->max_ibs_per_submit;
+        }
+        if (vcnActive != 0u) {
+            Out->max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] = 16u;
         }
     }
 

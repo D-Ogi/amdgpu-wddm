@@ -653,6 +653,35 @@ int main(void)
         printf("history_buffer: 9 contract cases passed\n");
     }
 
+    // P013 V2: Phoenix VCN_ENC (IP 7) on WDDM node 3 (lab Phoenix only; release rejects IP 7).
+    {
+        CHECK(UMD_BLOB_IP_VCN_ENC == AMDGPU_HW_IP_VCN_ENC);
+        FillContext(&ctx, AMDGPU_HW_IP_VCN_ENC, UMD_BLOB_NODE_VCN);
+        FillSubmit(&submit, 1);
+        submit.ip_type = AMDGPU_HW_IP_VCN_ENC;
+        submit.ib[0].ip_type = AMDGPU_HW_IP_VCN_ENC;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        CHECK(UmdBlobIpRunsOnNode(UMD_BLOB_IP_VCN_ENC, UMD_BLOB_NODE_VCN) == 1);
+        CHECK(UmdBlobIpRunsOnNode(UMD_BLOB_IP_VCN_ENC, UMD_BLOB_NODE_3D) == 0);
+        CHECK(UmdBlobIpRunsOnNode(UMD_BLOB_IP_VCN_ENC, UMD_BLOB_NODE_COMPUTE) == 0);
+        CHECK(UmdBlobIpRunsOnNode(UMD_BLOB_IP_GFX, UMD_BLOB_NODE_VCN) == 0);
+        CHECK(UmdBlobIpRunsOnNode(UMD_BLOB_IP_COMPUTE, UMD_BLOB_NODE_VCN) == 0);
+        CHECK(UmdBlobParseContext(&ctx, sizeof(ctx), UMD_BLOB_NODE_VCN, &cv) == UMD_BLOB_OK);
+        CHECK(cv.ip_type == UMD_BLOB_IP_VCN_ENC && cv.node_ordinal == UMD_BLOB_NODE_VCN);
+        CHECK(UmdBlobParseContext(&ctx, sizeof(ctx), UMD_BLOB_NODE_3D, &cv) == UMD_BLOB_BAD_NODE);
+        CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_OK);
+        CHECK(sv.ip_type == UMD_BLOB_IP_VCN_ENC && sv.num_ibs == 1 && sv.single_ib == 1);
+        submit.ib[0].ip_type = AMDGPU_HW_IP_GFX;
+        CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_BAD_IB);
+        printf("vcn_blob: lab Phoenix IP 7 / node 3 contract passed\n");
+#else
+        CHECK(UmdBlobIpRunsOnNode(UMD_BLOB_IP_VCN_ENC, UMD_BLOB_NODE_VCN) == 0);
+        CHECK(UmdBlobParseContext(&ctx, sizeof(ctx), UMD_BLOB_NODE_VCN, &cv) == UMD_BLOB_BAD_IP);
+        CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_BAD_IP);
+        printf("vcn_blob: release build strictly rejects IP 7\n");
+#endif
+    }
+
     CHECK(strcmp(UmdBlobStatusText(UMD_BLOB_OK), "ok") == 0);
     CHECK(strcmp(UmdBlobStatusText(UMD_BLOB_BAD_IB), "bad ib") == 0);
     CHECK(strcmp(UmdBlobStatusText(999), "unknown") == 0);

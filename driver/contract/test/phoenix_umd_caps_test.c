@@ -493,6 +493,90 @@ test_boundary_positives(void)
     CHECK(out.memory.gtt.total_heap_size == BC250_PHX_MAX_GTT_BYTES);
 }
 
+static void
+test_vcn_v4(void)
+{
+    struct bc250_phoenix_caps_input in;
+    struct bc250_umd_private out;
+
+    /* VCN live: BC25 v4, strictly 1472 bytes, IP 7 populated, submittable_node_mask 0xD. */
+    make_legion_go_input(&in, 1);
+    in.vcn_fw_version = 0x09118022u;
+    in.expose_vcn_ip = 1u;
+    in.submittable_node_mask = 0xDu;
+    CHECK(bc250_umd_caps_build_phoenix(&in, &out) == BC250_PHX_CAPS_OK);
+    CHECK(out.magic == BC250_UMD_PRIVATE_MAGIC);
+    CHECK(out.version == BC250_UMD_PRIVATE_VERSION_VCN);
+    CHECK(out.size == 1472u);
+    CHECK(out.submittable_node_mask == 0xDu);
+    CHECK((out.hw_ip_mask & (1u << AMDGPU_HW_IP_VCN_ENC)) != 0u);
+    CHECK(out.hw_ip[AMDGPU_HW_IP_VCN_ENC].hw_ip_version_major == 4u);
+    CHECK(out.hw_ip[AMDGPU_HW_IP_VCN_ENC].hw_ip_version_minor == 0u);
+    CHECK(out.hw_ip[AMDGPU_HW_IP_VCN_ENC].capabilities_flags == 0u);
+    CHECK(out.hw_ip[AMDGPU_HW_IP_VCN_ENC].ib_start_alignment == 16u);
+    CHECK(out.hw_ip[AMDGPU_HW_IP_VCN_ENC].ib_size_alignment == 16u);
+    CHECK(out.hw_ip[AMDGPU_HW_IP_VCN_ENC].available_rings == 1u);
+    CHECK(out.hw_ip_instances[AMDGPU_HW_IP_VCN_ENC] == 1u);
+    CHECK(out.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] == 16u);
+    CHECK(out.vcn_fw_version == 0x09118022u);
+    CHECK(out.vcn_dec_version == 9u);
+    /* Encoder 1.24. The revision is in the low twelve firmware bits. */
+    CHECK(out.vcn_enc_version == 0x00010018u);
+    CHECK(out.vcn_unified_queues == 1u);
+    CHECK(out.vcn_node_ordinal == 3u);
+
+    /* A synthetic version puts different bits on both sides of each field boundary. */
+    in.vcn_fw_version = 0x0ABCD123u;
+    CHECK(bc250_umd_caps_build_phoenix(&in, &out) == BC250_PHX_CAPS_OK);
+    CHECK(out.vcn_fw_version == 0x0ABCD123u);
+    CHECK(out.vcn_dec_version == 10u);
+    CHECK(out.vcn_enc_version == 0x000B00CDu);
+
+    /* expose_vcn_ip == 0 or vcn_fw_version == 0 keeps version 3 and zero VCN fields. */
+    make_legion_go_input(&in, 1);
+    in.vcn_fw_version = 0x09118022u;
+    in.expose_vcn_ip = 0u;
+    CHECK(bc250_umd_caps_build_phoenix(&in, &out) == BC250_PHX_CAPS_OK);
+    CHECK(out.version == BC250_UMD_PRIVATE_VERSION);
+    CHECK((out.hw_ip_mask & (1u << AMDGPU_HW_IP_VCN_ENC)) == 0u);
+    CHECK(out.vcn_fw_version == 0u && out.vcn_dec_version == 0u && out.vcn_enc_version == 0u);
+    CHECK(out.vcn_unified_queues == 0u && out.vcn_node_ordinal == 0u);
+
+    make_legion_go_input(&in, 1);
+    in.vcn_fw_version = 0u;
+    in.expose_vcn_ip = 1u;
+    CHECK(bc250_umd_caps_build_phoenix(&in, &out) == BC250_PHX_CAPS_OK);
+    CHECK(out.version == BC250_UMD_PRIVATE_VERSION);
+    CHECK(out.vcn_unified_queues == 0u && out.vcn_node_ordinal == 0u);
+
+    /* Explicit limits must cover each active IP and fit the unified ring. */
+    make_legion_go_input(&in, 1);
+    in.expose_vcn_ip = 1u;
+    in.vcn_fw_version = 0x09118022u;
+    in.submittable_node_mask = 0xDu;
+    in.max_submitted_ibs[AMDGPU_HW_IP_GFX] = 4u;
+    in.max_submitted_ibs[AMDGPU_HW_IP_COMPUTE] = 4u;
+    in.max_submitted_ibs[AMDGPU_HW_IP_DMA] = 2u;
+    check_fail_closed(&in, BC250_PHX_CAPS_ERR_MAX_IBS);
+    in.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] = 17u;
+    check_fail_closed(&in, BC250_PHX_CAPS_ERR_MAX_IBS);
+    in.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] = 1u;
+    CHECK(bc250_umd_caps_build_phoenix(&in, &out) == BC250_PHX_CAPS_OK);
+    CHECK(out.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] == 1u);
+    in.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] = 16u;
+    CHECK(bc250_umd_caps_build_phoenix(&in, &out) == BC250_PHX_CAPS_OK);
+    CHECK(out.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] == 16u);
+
+    /* Fail closed on invalid expose_vcn_ip or bit 3 without VCN active. */
+    make_legion_go_input(&in, 1);
+    in.expose_vcn_ip = 2u;
+    check_fail_closed(&in, BC250_PHX_CAPS_ERR_FLAGS);
+    make_legion_go_input(&in, 1);
+    in.submittable_node_mask = 0xDu;
+    in.expose_vcn_ip = 0u;
+    check_fail_closed(&in, BC250_PHX_CAPS_ERR_NODE_MASK);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -504,6 +588,7 @@ main(int argc, char **argv)
     test_positive_legion_go(dump_path);
     test_negative_fail_closed();
     test_boundary_positives();
+    test_vcn_v4();
 
     printf("phoenix_umd_caps_test: checks=%u failures=%u\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

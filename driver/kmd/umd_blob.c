@@ -255,7 +255,11 @@ int UmdBlobPlacement(const struct umd_alloc_view* allocation, unsigned long vram
 int UmdBlobIpRunsOnNode(unsigned long Ip, unsigned Node)
 {
     return (Ip == UMD_BLOB_IP_GFX && Node == UMD_BLOB_NODE_3D) ||
-           (Ip == UMD_BLOB_IP_COMPUTE && Node == UMD_BLOB_NODE_COMPUTE);
+           (Ip == UMD_BLOB_IP_COMPUTE && Node == UMD_BLOB_NODE_COMPUTE)
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+           || (Ip == UMD_BLOB_IP_VCN_ENC && Node == UMD_BLOB_NODE_VCN)
+#endif
+           ;
 }
 
 int UmdBlobParseContext(const void* bytes, unsigned len, unsigned ddi_node, struct umd_context_view* out)
@@ -281,7 +285,11 @@ int UmdBlobParseContext(const void* bytes, unsigned len, unsigned ddi_node, stru
     ring = Rd32(p + 24);
     priority = Rd32(p + 28);
     node = Rd32(p + UMD_BLOB_CONTEXT_V1);
-    if ((ip != UMD_BLOB_IP_GFX && ip != UMD_BLOB_IP_COMPUTE) || instance != 0 || ring != 0) return UMD_BLOB_BAD_IP;
+    if ((ip != UMD_BLOB_IP_GFX && ip != UMD_BLOB_IP_COMPUTE
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+         && ip != UMD_BLOB_IP_VCN_ENC
+#endif
+        ) || instance != 0 || ring != 0) return UMD_BLOB_BAD_IP;
     if (node != ddi_node || !UmdBlobIpRunsOnNode(ip, node)) return UMD_BLOB_BAD_NODE;
     if (out != 0)
     {
@@ -322,7 +330,11 @@ int UmdBlobParseSubmit(const void* bytes, unsigned len, struct umd_submit_view* 
     // struct, so a winsys that writes sizeof(the whole struct) is a malformed blob and not a submit.
     if (size != expect || len < size) return UMD_BLOB_BAD_SIZE;
     if ((flags & ~UMD_BLOB_S_KNOWN_MASK) != 0) return UMD_BLOB_BAD_FLAGS;
-    if (ip != UMD_BLOB_IP_GFX && ip != UMD_BLOB_IP_COMPUTE) return UMD_BLOB_BAD_IP;
+    if (ip != UMD_BLOB_IP_GFX && ip != UMD_BLOB_IP_COMPUTE
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        && ip != UMD_BLOB_IP_VCN_ENC
+#endif
+       ) return UMD_BLOB_BAD_IP;
     for (i = 0; i < num; i++)
     {
         const unsigned char* ib = p + UMD_BLOB_SUBMIT_PREFIX + i * UMD_BLOB_IB_BYTES;

@@ -173,6 +173,10 @@ extern "C" {
  * ADR 0013 (docs/adr/0013-node-layout-3d-plus-sdma.md). */
 #define BC250_UMD_PRIVATE_VERSION   3u
 
+/* 4: version 3 plus Phoenix VCN 4.0.2 metadata carved from reserved_v3 (strictly 1472 bytes).
+ * BC-250 keeps version 3 with all vcn_* fields zero. */
+#define BC250_UMD_PRIVATE_VERSION_VCN 4u
+
 /* Sized by the UAPI so a future IP type does not silently fall off the end. */
 #define BC250_UMD_HW_IP_MAX         AMDGPU_HW_IP_NUM   /* 10, amdgpu_drm.h:948 */
 
@@ -278,7 +282,14 @@ struct bc250_umd_private {
      * (UmdCapsOpenNode, docs/design/compute-node.md section 8). Node 2 accepts COMPUTE work only. */
     __u32 submittable_node_mask;
 
-    __u32 reserved_v3[15];
+    /* --- carved from reserved_v3 in version 4 (Phoenix VCN 4.0.2 unified queue) ---
+     * Zero on version 3 (BC-250 and Phoenix without VCN). */
+    __u32 vcn_fw_version;               /* offset 1412: raw VCN FW version (0x09118022 on Phoenix) */
+    __u32 vcn_dec_version;              /* offset 1416: (vcn_fw_version & 0x0F000000u) >> 24 */
+    __u32 vcn_enc_version;              /* offset 1420: (((vcn_fw_version & 0x00F00000u) >> 20) << 16) | ((vcn_fw_version & 0x000FF000u) >> 12) */
+    __u32 vcn_unified_queues;           /* offset 1424: 1 when Phoenix VCN live, else 0 */
+    __u32 vcn_node_ordinal;             /* offset 1428: 3 when Phoenix VCN live, else 0 */
+    __u32 reserved_v4[10];              /* offset 1432..1471: zero */
 };
 
 /* ---------------------------------------------------------------------------------------------
@@ -330,6 +341,13 @@ BC250_CTASSERT(sizeof(struct bc250_umd_private) == BC250_UMD_PRIVATE_SIZE_V3);
 BC250_CTASSERT(offsetof(struct bc250_umd_private, max_submitted_ibs) == BC250_UMD_PRIVATE_SIZE_V1);
 /* Version 3 likewise grew only at the end, after version 2's own reserved tail. */
 BC250_CTASSERT(offsetof(struct bc250_umd_private, submittable_node_mask) == BC250_UMD_PRIVATE_SIZE_V2);
+/* Version 4 carves 20 bytes from reserved_v3 without changing the 1472-byte total size. */
+BC250_CTASSERT(offsetof(struct bc250_umd_private, vcn_fw_version)     == 1412);
+BC250_CTASSERT(offsetof(struct bc250_umd_private, vcn_dec_version)    == 1416);
+BC250_CTASSERT(offsetof(struct bc250_umd_private, vcn_enc_version)    == 1420);
+BC250_CTASSERT(offsetof(struct bc250_umd_private, vcn_unified_queues) == 1424);
+BC250_CTASSERT(offsetof(struct bc250_umd_private, vcn_node_ordinal)   == 1428);
+BC250_CTASSERT(offsetof(struct bc250_umd_private, reserved_v4)        == 1432);
 
 /* DxgkDdiQueryAdapterInfo copies the blob into a user-mode buffer. Keep it small enough that the
  * copy is never the reason a query fails, and a round multiple of 64 so it does not straddle more

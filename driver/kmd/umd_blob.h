@@ -47,8 +47,10 @@
 #define UMD_BLOB_IP_GFX         0u
 #define UMD_BLOB_IP_COMPUTE     1u
 #define UMD_BLOB_IP_DMA         2u
+#define UMD_BLOB_IP_VCN_ENC     7u            // AMDGPU_HW_IP_VCN_ENC (Phoenix VCN 4.0.2 unified queue)
 #define UMD_BLOB_NODE_3D        0u
 #define UMD_BLOB_NODE_COMPUTE   2u            // WDDM node 2, the MEC compute ring (wddm.c BC250_WDDM_NODE_COMPUTE)
+#define UMD_BLOB_NODE_VCN       3u            // WDDM node 3, Phoenix VCN 4.0.2 unified ring (wddm.c BC250_WDDM_NODE_VCN)
 
 #define UMD_BLOB_A_EXACT_VA     0x00000001u
 #define UMD_BLOB_A_SPARSE       0x00000002u

@@ -100,6 +100,15 @@ BC250_UMD_CAPS_DISPATCH_INLINE int Bc250UmdCapsFillPhoenix(
             staged.submittable_node_mask |= (1u << 2u);
         }
     }
+    if (nodeCount <= 3u) {
+        if ((staged.submittable_node_mask & (1u << 3u)) != 0u) {
+            return BC250_PHX_CAPS_ERR_NODE_MASK;
+        }
+        staged.expose_vcn_ip = 0u;
+        staged.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] = 0u;
+    } else if (staged.expose_vcn_ip != 0u && staged.vcn_fw_version != 0u) {
+        staged.submittable_node_mask |= (1u << 3u);
+    }
     if ((staged.flags & ~BC250_PHX_ALLOWED_FLAGS) == 0u) {
         staged.flags |= BC250_UMD_F_MULTI_IB_SUBMIT;
     }

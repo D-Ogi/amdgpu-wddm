@@ -70,6 +70,19 @@ Write-Host 'run'
 & "$Out\umd_blob_test.exe"
 $code = $LASTEXITCODE
 
+if (-not $ProducerRoot) {
+    Write-Host 'compile, link and run (host, lab Phoenix VCN IP 7 / node 3, /Zp8)'
+    $phxObj = Join-Path $obj 'phoenix'
+    New-Item -ItemType Directory -Force $phxObj | Out-Null
+    Invoke-Tool (Join-Path $bin 'cl.exe') (@('/nologo', '/TC', '/std:c11', '/W4', '/WX', '/wd4201', '/wd4127', '/Od', '/Zi', '/Zp8',
+        '/DAMDGPU_WDDM_LAB_FLAVOUR', '/DAMDGPU_WDDM_PHOENIX_KMD') + $incUser +
+        @("/Fo$phxObj\", "/Fd$phxObj\cl.pdb", "/Fe$Out\umd_blob_phoenix_test.exe") +
+        @((Join-Path $kmd 'umd_blob.c'), $testSource) +
+        @("/link", "/LIBPATH:$sdklib\ucrt\x64", "/LIBPATH:$sdklib\um\x64", "/LIBPATH:$($msvc.FullName)\lib\x64"))
+    & "$Out\umd_blob_phoenix_test.exe"
+    if ($LASTEXITCODE -ne 0 -and $code -eq 0) { $code = $LASTEXITCODE }
+}
+
 # BD-352: the CpuVisibleOnDemand rule that the UMD blobs above and the type-0 LB7A records share (cpu_view_policy.h),
 # with every record class and the placement WddmGdiRecordPolicy gives it. Skipped for the producer mutation run.
 if (-not $ProducerRoot) {

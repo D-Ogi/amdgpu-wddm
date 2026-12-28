@@ -212,7 +212,7 @@ TestChipRevAndIpHelpers(void)
     CHECK(Bc250PhxCapsResolveNodeMask(1u, &mask) == BC250_PHX_BRIDGE_CAPS_OK && mask == 0x1u);
     CHECK(Bc250PhxCapsResolveNodeMask(2u, &mask) == BC250_PHX_BRIDGE_CAPS_OK && mask == 0x1u);
     CHECK(Bc250PhxCapsResolveNodeMask(3u, &mask) == BC250_PHX_BRIDGE_CAPS_OK && mask == 0x5u);
-    CHECK(Bc250PhxCapsResolveNodeMask(4u, &mask) == BC250_PHX_BRIDGE_CAPS_OK && mask == 0x5u);
+    CHECK(Bc250PhxCapsResolveNodeMask(4u, &mask) == BC250_PHX_BRIDGE_CAPS_OK && mask == 0xDu);
     CHECK(Bc250PhxCapsResolveNodeMask(3u, NULL) == BC250_PHX_CAPS_ERR_NULL);
 
     /* IP table resolution: present, duplicate identical, conflicting version, harvested, unknown, corrupt. */
@@ -444,6 +444,35 @@ TestPositiveLegionGoAndVariants(void)
     memset(&blob, 0xE1, sizeof(blob));
     CHECK(Bc250UmdCapsFillPhoenix(&capsIn, 2u, &scratch, &blob, sizeof(blob)) == BC250_PHX_CAPS_ERR_NODE_MASK);
     CHECK(IsAllByte(&blob, sizeof(blob), 0xE1u));
+
+    /* Case 6: Phoenix VCN 4.0.2 live (NodeCount == 4, ExposeVcnIp == 1, vcn_fw_version == 0x09118022) -> BC25 v4. */
+    SeedLegionGoFixture(&cfg, &inv, &host);
+    cfg.vcn_fw_version = 0x09118022u;
+    host.NodeCount = 4u;
+    host.ExposeVcnIp = 1u;
+    CHECK(TranslateAndFill(&cfg, &inv, &host, &capsIn, &scratch, &blob, sizeof(blob)) ==
+          BC250_PHX_BRIDGE_CAPS_OK);
+    CHECK(blob.version == BC250_UMD_PRIVATE_VERSION_VCN);
+    CHECK(blob.size == UMD_CAPS_BYTES);
+    CHECK(blob.submittable_node_mask == 0xDu);
+    CHECK((blob.hw_ip_mask & (1u << AMDGPU_HW_IP_VCN_ENC)) != 0u);
+    CHECK(blob.hw_ip[AMDGPU_HW_IP_VCN_ENC].hw_ip_version_major == 4u &&
+          blob.hw_ip[AMDGPU_HW_IP_VCN_ENC].hw_ip_version_minor == 0u &&
+          blob.hw_ip[AMDGPU_HW_IP_VCN_ENC].ib_start_alignment == 16u &&
+          blob.hw_ip[AMDGPU_HW_IP_VCN_ENC].ib_size_alignment == 16u &&
+          blob.hw_ip[AMDGPU_HW_IP_VCN_ENC].available_rings == 1u);
+    CHECK(blob.hw_ip_instances[AMDGPU_HW_IP_VCN_ENC] == 1u);
+    CHECK(blob.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] == 16u);
+    CHECK(blob.vcn_fw_version == 0x09118022u);
+    CHECK(blob.vcn_dec_version == 9u);
+    CHECK(blob.vcn_enc_version == 0x00010018u);
+    CHECK(blob.vcn_unified_queues == 1u && blob.vcn_node_ordinal == 3u);
+    /* NodeCount == 4 with ExposeVcnIp == 0 stays version 3 and clears bit 3. */
+    host.ExposeVcnIp = 0u;
+    CHECK(TranslateAndFill(&cfg, &inv, &host, &capsIn, &scratch, &blob, sizeof(blob)) ==
+          BC250_PHX_BRIDGE_CAPS_OK);
+    CHECK(blob.version == BC250_UMD_PRIVATE_VERSION && blob.submittable_node_mask == 0x5u);
+    CHECK(blob.vcn_fw_version == 0u && blob.vcn_unified_queues == 0u && blob.vcn_node_ordinal == 0u);
 }
 
 static void
@@ -767,6 +796,10 @@ TestFailClosedContracts(void)
 
     SeedLegionGoFixture(&cfg, &inv, &host);
     host.ExplicitMaxSubmittedIbs = 2u;
+    CheckTranslateFailsClosed(&cfg, &inv, &host, BC250_PHX_CAPS_ERR_HOST_FLAGS);
+
+    SeedLegionGoFixture(&cfg, &inv, &host);
+    host.ExposeVcnIp = 2u;
     CheckTranslateFailsClosed(&cfg, &inv, &host, BC250_PHX_CAPS_ERR_HOST_FLAGS);
 
     SeedLegionGoFixture(&cfg, &inv, &host);

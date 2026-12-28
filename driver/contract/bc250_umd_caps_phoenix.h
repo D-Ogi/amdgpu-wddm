@@ -32,9 +32,11 @@ extern "C" {
 #define BC250_PHX_MAX_GTT_BYTES        (0xFFFFFFFFull * 1024ull)
 #define BC250_PHX_MAX_VRAM_BYTES       ((0xFFFFFFFFull - (256ull * 1024ull)) * 1024ull)
 
-/* Node mask bits allowed for UMD submission: bit 0 (GFX) required, bit 2 (COMPUTE) optional.
- * Bit 1 (SDMA copy node without VMID SubmitCommandVirtual) and bits 3..31 stay strictly clear. */
-#define BC250_PHX_ALLOWED_NODE_MASK    0x5u
+/* Node mask bits allowed for UMD submission: bit 0 (GFX) required, bit 2 (COMPUTE) optional,
+ * and bit 3 (VCN) optional when expose_vcn_ip && vcn_fw_version != 0.
+ * Bit 1 (SDMA copy node without VMID SubmitCommandVirtual) and bits 4..31 stay strictly clear. */
+#define BC250_PHX_ALLOWED_NODE_MASK     0x5u
+#define BC250_PHX_ALLOWED_NODE_MASK_VCN 0xDu
 
 #define BC250_PHX_ALLOWED_FLAGS \
     (BC250_UMD_F_APU | BC250_UMD_F_ALL_VRAM_VISIBLE | BC250_UMD_F_GOLDEN_GB_ADDR | \
@@ -124,13 +126,17 @@ struct bc250_phoenix_caps_input {
     struct bc250_umd_firmware fw;
 
     /* WDDM node/submit policy and PCI BDF */
-    __u32 submittable_node_mask;      /* bit 0 (GFX) required; optional bit 2 (COMPUTE); other bits 0 */
+    __u32 submittable_node_mask;      /* bit 0 (GFX) required; optional bit 2 (COMPUTE), bit 3 (VCN); other bits 0 */
     __u32 flags;                      /* subset of BC250_PHX_ALLOWED_FLAGS */
     __u32 max_submitted_ibs[BC250_UMD_HW_IP_MAX]; /* 0 lets RADV use ac_get_default_max_submitted_ibs */
     __u32 pci_domain;
     __u32 pci_bus;
     __u32 pci_dev;
     __u32 pci_func;
+
+    /* VCN 4.0.2 unified queue (version 4 when expose_vcn_ip != 0 && vcn_fw_version != 0) */
+    __u32 vcn_fw_version;
+    __u32 expose_vcn_ip;
 };
 
 /* Validate a bc250_phoenix_caps_input without writing any output blob.
@@ -251,9 +257,16 @@ bc250_umd_caps_validate_phoenix(const struct bc250_phoenix_caps_input *in,
         in->cpu_visible_vram_bytes != in->vram_bytes) {
         return BC250_PHX_CAPS_ERR_VIS_VRAM;
     }
-    if ((in->submittable_node_mask & 1u) == 0u ||
-        (in->submittable_node_mask & ~BC250_PHX_ALLOWED_NODE_MASK) != 0u) {
-        return BC250_PHX_CAPS_ERR_NODE_MASK;
+    {
+        int vcn_active = (in->expose_vcn_ip != 0u && in->vcn_fw_version != 0u);
+        __u32 allowed_node_mask = vcn_active ? BC250_PHX_ALLOWED_NODE_MASK_VCN : BC250_PHX_ALLOWED_NODE_MASK;
+        if (in->expose_vcn_ip > 1u) {
+            return BC250_PHX_CAPS_ERR_FLAGS;
+        }
+        if ((in->submittable_node_mask & 1u) == 0u ||
+            (in->submittable_node_mask & ~allowed_node_mask) != 0u) {
+            return BC250_PHX_CAPS_ERR_NODE_MASK;
+        }
     }
     if ((in->flags & ~BC250_PHX_ALLOWED_FLAGS) != 0u ||
         in->conformant_trunc_coord > 1u) {
@@ -271,6 +284,7 @@ bc250_umd_caps_validate_phoenix(const struct bc250_phoenix_caps_input *in,
     if (any_max_ibs != 0u) {
         int has_compute = ((in->submittable_node_mask & (1u << 2)) != 0u);
         int has_dma = (in->sdma_ip_ver_32 != 0u);
+        int has_vcn = (in->expose_vcn_ip != 0u && in->vcn_fw_version != 0u);
         if (in->max_submitted_ibs[AMDGPU_HW_IP_GFX] == 0u) {
             return BC250_PHX_CAPS_ERR_MAX_IBS;
         }
@@ -281,6 +295,12 @@ bc250_umd_caps_validate_phoenix(const struct bc250_phoenix_caps_input *in,
             return BC250_PHX_CAPS_ERR_MAX_IBS;
         }
         for (i = 3u; i < BC250_UMD_HW_IP_MAX; i++) {
+            if (i == AMDGPU_HW_IP_VCN_ENC && has_vcn) {
+                if (in->max_submitted_ibs[i] == 0u || in->max_submitted_ibs[i] > 16u) {
+                    return BC250_PHX_CAPS_ERR_MAX_IBS;
+                }
+                continue;
+            }
             if (in->max_submitted_ibs[i] != 0u) {
                 return BC250_PHX_CAPS_ERR_MAX_IBS;
             }
@@ -293,7 +313,7 @@ bc250_umd_caps_validate_phoenix(const struct bc250_phoenix_caps_input *in,
     return BC250_PHX_CAPS_OK;
 }
 
-/* Populate a 1472-byte version-3 bc250_umd_private blob for Phoenix / Hawk Point.
+/* Populate a 1472-byte version-3 or version-4 bc250_umd_private blob for Phoenix / Hawk Point.
  * Fails closed and leaves *out zeroed on any invalid or incomplete input. */
 static __inline int
 bc250_umd_caps_build_phoenix(const struct bc250_phoenix_caps_input *in,
@@ -454,6 +474,30 @@ bc250_umd_caps_build_phoenix(const struct bc250_phoenix_caps_input *in,
         out->max_submitted_ibs[i] = in->max_submitted_ibs[i];
     }
     out->submittable_node_mask = in->submittable_node_mask;
+
+    if (in->expose_vcn_ip != 0u && in->vcn_fw_version != 0u) {
+        out->version = BC250_UMD_PRIVATE_VERSION_VCN;
+        out->hw_ip_mask |= (1u << AMDGPU_HW_IP_VCN_ENC);
+        out->hw_ip[AMDGPU_HW_IP_VCN_ENC].hw_ip_version_major = 4u;
+        out->hw_ip[AMDGPU_HW_IP_VCN_ENC].hw_ip_version_minor = 0u;
+        out->hw_ip[AMDGPU_HW_IP_VCN_ENC].capabilities_flags = 0u;
+        out->hw_ip[AMDGPU_HW_IP_VCN_ENC].ib_start_alignment = 16u;
+        out->hw_ip[AMDGPU_HW_IP_VCN_ENC].ib_size_alignment = 16u;
+        out->hw_ip[AMDGPU_HW_IP_VCN_ENC].available_rings = 1u;
+        out->hw_ip[AMDGPU_HW_IP_VCN_ENC].ip_discovery_version = 0x00040002u;
+        out->hw_ip_instances[AMDGPU_HW_IP_VCN_ENC] = 1u;
+        out->max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] =
+            (in->max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] != 0u)
+                ? in->max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC]
+                : 16u;
+        out->submittable_node_mask |= (1u << 3u);
+        out->vcn_fw_version = in->vcn_fw_version;
+        out->vcn_dec_version = (in->vcn_fw_version & 0x0F000000u) >> 24u;
+        out->vcn_enc_version = (((in->vcn_fw_version & 0x00F00000u) >> 20u) << 16u) |
+                               ((in->vcn_fw_version & 0x000FF000u) >> 12u);
+        out->vcn_unified_queues = 1u;
+        out->vcn_node_ordinal = 3u;
+    }
 
     return BC250_PHX_CAPS_OK;
 }
