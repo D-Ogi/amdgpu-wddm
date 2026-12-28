@@ -312,6 +312,90 @@ static void test_dmub_state_classifier(void)
           "DMUB_STATE_BUS_FAULT_ALL_ONES_UNINIT");
 }
 
+static void test_rx_reject(void *ws, size_t size, const NagiPhxDmlModeIn *mode)
+{
+    NagiPhxDmlModeOut out, empty;
+    NagiPhxDmlRqDlgTtu regs, zero;
+
+    memset(&out, 0xa5, sizeof(out));
+    memset(&regs, 0xa5, sizeof(regs));
+    memset(&empty, 0, sizeof(empty));
+    memset(&zero, 0, sizeof(zero));
+    CHECK(nagi_phx_dml314_model_rotated_rx(ws, size, mode, 24000u, &out, &regs) < 0,
+          "DML314_RX_INVALID");
+    CHECK(!memcmp(&out, &empty, sizeof(out)) && !memcmp(&regs, &zero, sizeof(regs)),
+          "DML314_RX_CLEAR_ON_FAILURE");
+}
+
+static void test_rx_panel(void *ws, size_t size, uint32_t vtotal, uint32_t vstart)
+{
+    NagiPhxDmlModeIn mode = make_legion_mode(1820u, vtotal, 704990u);
+    NagiPhxDmlModeIn bad;
+    NagiPhxDmlModeOut out, check;
+    NagiPhxDmlRqDlgTtu regs, other;
+    int rc;
+
+    mode.h_blank_start = 1760u;
+    mode.h_blank_end = 160u;
+    mode.v_blank_start = vstart;
+    mode.v_blank_end = vstart - mode.v_active;
+    mode.h_sync_width = 30u;
+    mode.v_sync_width = 4u;
+    mode.rotation_deg = 90u;
+    mode.pitch_pixels = 2560u;
+    rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &out, &regs);
+    CHECK(rc == 0 && out.supported && regs.min_ttu_vblank, "DML314_RX_90");
+    CHECK(out.dispclk_khz == 715600u && out.dppclk_khz == 708515u &&
+          out.dcfclk_khz == 400000u, "DML314_RX_CLOCKS");
+    rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &check, NULL);
+    CHECK(rc == 0 && !memcmp(&out, &check, sizeof(out)), "DML314_RX_VALIDATE");
+    rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 0u, &check, &other);
+    CHECK(rc == 0 && !memcmp(&out, &check, sizeof(out)) && !memcmp(&regs, &other, sizeof(regs)),
+          "DML314_RX_DEFAULT_REFCLK");
+    mode.rotation_deg = 270u;
+    rc = nagi_phx_dml314_calc_rq_dlg_ttu(ws, size, &mode, 24000u, &check, &other);
+    CHECK(rc == 0 && !check.supported, "DML314_RX_LEGACY_LINEAR");
+    rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &check, &other);
+    CHECK(rc == 0 && !memcmp(&out, &check, sizeof(out)) && !memcmp(&regs, &other, sizeof(regs)),
+          "DML314_RX_270");
+
+    test_rx_reject(ws, size - 1u, &mode);
+    test_rx_reject(ws, size, NULL);
+    bad = mode;
+    bad.pitch_pixels = 1600u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.pitch_pixels = 2559u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.pitch_pixels = 2688u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.rotation_deg = 0u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.rotation_deg = 180u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.rotation_deg = 360u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.h_active = 1664u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.bpp = 16u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.v_total = 6314u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.v_blank_end = 0u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.dram_channels = 0u;
+    test_rx_reject(ws, size, &bad);
+}
+
 static void test_dml314_modes_and_isolation(void)
 {
     size_t ws_size = nagi_phx_dml314_workspace_size();
@@ -343,6 +427,9 @@ static void test_dml314_modes_and_isolation(void)
         free(ws_b);
         return;
     }
+
+    test_rx_panel(ws_a, ws_size, 2690u, 2660u);
+    test_rx_panel(ws_a, ws_size, 6456u, 2657u);
 
     /* 1. Legion Go 1600x2560 @ 144 Hz (1820x2690 @ 704990 kHz). */
     m_144 = make_legion_mode(1820u, 2690u, 704990u);

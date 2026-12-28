@@ -575,21 +575,21 @@ def main() -> int:
             ] + inc_flags + [str(src)])
         disp_objs.append(obj)
 
+    svc_flags = [
+        str(clang_cl), "/nologo", "/c", "/TC", "/kernel", "/GS-", "/W4", "/WX", "/O2", "/Zp8",
+        "/GF", "/Gy", "/Brepro",
+        "-mno-avx", "-mno-avx2", "-mno-avx512f", "-mno-x87",
+        "-Wno-unused-parameter", "-Wno-gnu-statement-expression",
+        "-Wno-visibility", "-Wno-gnu-zero-variadic-macro-arguments",
+        "-Wno-sign-compare", "-Wno-missing-field-initializers",
+        "/D__KERNEL__", "/DLITTLEENDIAN_CPU",
+        "/DCONFIG_DRM_AMD_DC", "/DCONFIG_DRM_AMD_DC_FP", "/DBUILD_FEATURE_TIMING_SYNC=0",
+    ] + inc_flags
     svc_objs: list[Path] = []
     for rel in SVC_CLANG_SOURCES:
         src = phx_dir.joinpath(*rel.split("/"))
         obj = obj_raw / ("svc_" + rel.replace("/", "_")[:-2] + ".obj")
-        run([
-            str(clang_cl), "/nologo", "/c", "/TC", "/kernel", "/GS-", "/W4", "/WX", "/O2", "/Zp8",
-            "/GF", "/Gy", "/Brepro",
-            "-mno-avx", "-mno-avx2", "-mno-avx512f", "-mno-x87",
-            "-Wno-unused-parameter", "-Wno-gnu-statement-expression",
-            "-Wno-visibility", "-Wno-gnu-zero-variadic-macro-arguments",
-            "-Wno-sign-compare", "-Wno-missing-field-initializers",
-            "/D__KERNEL__", "/DLITTLEENDIAN_CPU",
-            "/DCONFIG_DRM_AMD_DC", "/DCONFIG_DRM_AMD_DC_FP", "/DBUILD_FEATURE_TIMING_SYNC=0",
-            f"/Fo{obj}",
-        ] + inc_flags + [str(src)])
+        run(svc_flags + [f"/Fo{obj}", str(src)])
         svc_objs.append(obj)
 
     print("=== 3. Compile plain-C firmware/IH module with MSVC cl.exe /kernel /W4 /WX ===")
@@ -1047,6 +1047,25 @@ def main() -> int:
     m6res = run([str(m6_exe)])
     print(m6res.stdout.strip())
 
+    # Keep the regular test on the library above. Observe the actual arguments
+    # to the DLG calculator in a second link with a copy of the service object.
+    obs_raw = out / "dlg_inputs_raw.obj"
+    obs = out / "dlg_inputs.obj"
+    observed = out / "dlg_service.obj"
+    obs_exe = out / "test_phoenix_dml_inputs.exe"
+    run(svc_flags + [f"/Fo{obs_raw}", str(phx_dir / "tests" / "test_phoenix_dml_inputs.c")])
+    run([str(objcopy), f"--redefine-syms={redef_map}", str(obs_raw), str(obs)])
+    target = to_rename["dml314_rq_dlg_get_dlg_reg"]
+    run([str(objcopy), f"--redefine-sym={target}=test_dlg_inputs",
+         str(obj_pref / "svc_svc_nagi_phx_svc_dml314.obj"), str(observed)])
+    run([
+        str(link_exe), "/nologo", "/SUBSYSTEM:CONSOLE", "/MACHINE:X64",
+        f"/LIBPATH:{vc_lib}", f"/LIBPATH:{ucrt_lib}", f"/LIBPATH:{um_lib}",
+        f"/OUT:{obs_exe}", str(obs), str(observed), str(lib_path), "libcmt.lib",
+    ])
+    obs_result = run([str(obs_exe)])
+    print("M6 DML314 inputs: PASS")
+
     report = {
         "lib_bytes": lib_path.stat().st_size,
         "sys_bytes": sys_out.stat().st_size,
@@ -1062,6 +1081,7 @@ def main() -> int:
         "test_rc": tres.returncode,
         "m5_test_rc": m5res.returncode,
         "m6_test_rc": m6res.returncode,
+        "m6_dlg_inputs_rc": obs_result.returncode,
     }
     (out / "m2_gate_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("\nALL M2 + M5 + M6b PHOENIX LIBRARY GATES PASSED!")

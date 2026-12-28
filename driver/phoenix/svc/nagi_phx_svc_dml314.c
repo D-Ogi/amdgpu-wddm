@@ -199,13 +199,29 @@ size_t nagi_phx_dml314_workspace_size(void)
     return sizeof(NagiPhxDml314Workspace);
 }
 
+/* This experiment accepts only the two measured panel timings. */
+static bool phx_dml314_rx_input(const NagiPhxDmlModeIn *m)
+{
+    return (m->rotation_deg == 90u || m->rotation_deg == 270u) &&
+           m->h_active == 1600u && m->v_active == 2560u &&
+           m->pitch_pixels == m->v_active &&
+           m->h_total == 1820u && m->pixel_clock_khz == 704990u &&
+           m->h_blank_start == 1760u && m->h_blank_end == 160u &&
+           m->h_sync_width == 30u && m->v_sync_width == 4u &&
+           ((m->v_total == 2690u && m->v_blank_start == 2660u && m->v_blank_end == 100u) ||
+            (m->v_total == 6456u && m->v_blank_start == 2657u && m->v_blank_end == 97u)) &&
+           m->dram_channels == 4u && m->dram_width_bits == 32u;
+}
+
 static int phx_dml314_run_common(void *workspace, size_t workspace_bytes,
                                  const NagiPhxDmlModeIn *in_mode,
                                  uint32_t dchub_refclk_khz,
                                  NagiPhxDmlModeOut *out_result,
-                                 NagiPhxDmlRqDlgTtu *out_regs)
+                                 NagiPhxDmlRqDlgTtu *out_regs, bool rotated_rx)
 {
     NagiPhxDml314Workspace *ws;
+    uint32_t source_width;
+    uint32_t source_height;
     uint32_t chans;
     uint32_t width_bits;
     uint32_t refclk_khz;
@@ -241,6 +257,12 @@ static int phx_dml314_run_common(void *workspace, size_t workspace_bytes,
         !in_mode || !out_result) {
         return NAGI_PHX_ERR_INVALID;
     }
+
+    if (rotated_rx && !phx_dml314_rx_input(in_mode)) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    source_width = rotated_rx ? in_mode->v_active : in_mode->h_active;
+    source_height = rotated_rx ? in_mode->h_active : in_mode->v_active;
 
     /* Validate basic geometry and supported arguments. */
     if (in_mode->h_active == 0u || in_mode->v_active == 0u ||
@@ -314,7 +336,7 @@ static int phx_dml314_run_common(void *workspace, size_t workspace_bytes,
     v_back_porch = (vblank_end > in_mode->v_sync_width) ? (vblank_end - in_mode->v_sync_width) : 0u;
 
     /* Undersized pitch or zero pitch is rejected cleanly (never divide by zero in DML). */
-    if (in_mode->pitch_pixels < in_mode->h_active) {
+    if (in_mode->pitch_pixels < source_width) {
         out_result->supported = 0u;
         return NAGI_PHX_OK;
     }
@@ -359,19 +381,27 @@ static int phx_dml314_run_common(void *workspace, size_t workspace_bytes,
     ws->pipe.pipe.src.source_format = dm_444_32;
     ws->pipe.pipe.src.source_scan =
         (in_mode->rotation_deg == 90u || in_mode->rotation_deg == 270u) ? dm_vert : dm_horz;
-    ws->pipe.pipe.src.sw_mode = dm_sw_linear;
-    ws->pipe.pipe.src.surface_width_y = in_mode->h_active;
-    ws->pipe.pipe.src.surface_height_y = in_mode->v_active;
-    ws->pipe.pipe.src.viewport_width = in_mode->h_active;
-    ws->pipe.pipe.src.viewport_height = in_mode->v_active;
-    ws->pipe.pipe.src.viewport_width_max = in_mode->h_active;
-    ws->pipe.pipe.src.viewport_height_max = in_mode->v_active;
+    ws->pipe.pipe.src.sw_mode = rotated_rx ? dm_sw_64kb_r_x : dm_sw_linear;
+    if (rotated_rx) {
+        ws->lib.ip.det_buffer_size_kbytes = 384u;
+        ws->lib.ip.gpuvm_enable = true;
+        ws->pipe.pipe.src.gpuvm = true;
+        ws->pipe.pipe.src.macro_tile_size = dm_64k_tile;
+        ws->pipe.pipe.src.source_rotation =
+            in_mode->rotation_deg == 90u ? dm_rotation_90 : dm_rotation_270;
+    }
+    ws->pipe.pipe.src.surface_width_y = source_width;
+    ws->pipe.pipe.src.surface_height_y = source_height;
+    ws->pipe.pipe.src.viewport_width = source_width;
+    ws->pipe.pipe.src.viewport_height = source_height;
+    ws->pipe.pipe.src.viewport_width_max = source_width;
+    ws->pipe.pipe.src.viewport_height_max = source_height;
     ws->pipe.pipe.src.data_pitch = in_mode->pitch_pixels;
     ws->pipe.pipe.src.cur0_src_width = 256;
     ws->pipe.pipe.src.cur0_bpp = dm_cur_32bit;
     ws->pipe.pipe.src.num_cursors = 1;
     ws->pipe.pipe.src.is_hsplit = false;
-    ws->pipe.pipe.src.immediate_flip = true;
+    ws->pipe.pipe.src.immediate_flip = !rotated_rx;
 
     ws->pipe.pipe.dest.hactive = in_mode->h_active;
     ws->pipe.pipe.dest.vactive = in_mode->v_active;
@@ -411,6 +441,9 @@ static int phx_dml314_run_common(void *workspace, size_t workspace_bytes,
     }
 
     mpc = ws->lib.vba.maxMpcComb;
+    if (rotated_rx && (mpc > 1u || ws->lib.vba.NoOfDPP[vl][mpc][0] != 1u)) {
+        return NAGI_PHX_OK;
+    }
     if (mpc > 1u) {
         mpc = 0u;
     }
@@ -427,6 +460,13 @@ static int phx_dml314_run_common(void *workspace, size_t workspace_bytes,
     ws->pipe.clks_cfg.refclk_mhz = (double)refclk_khz / 1000.0;
     ws->lib.vba.cache_pipes[0] = ws->pipe;
     dml314_recalculate(&ws->lib);
+
+    if (rotated_rx && (ws->lib.vba.DPPPerPlane[0] != 1u ||
+                       ws->lib.vba.DETBufferSizeInKByte[0] != 384u ||
+                       ws->lib.vba.UnboundedRequestEnabled ||
+                       ws->pipe.pipe.src.unbounded_req_mode)) {
+        return NAGI_PHX_OK;
+    }
 
     margin_us = ws->lib.vba.ActiveDRAMClockChangeLatencyMargin[0];
 
@@ -462,7 +502,7 @@ static int phx_dml314_run_common(void *workspace, size_t workspace_bytes,
         dml314_rq_dlg_get_rq_reg(&ws->lib, &ws->rq_regs, &ws->pipe.pipe);
         dml314_rq_dlg_get_dlg_reg(&ws->lib, &ws->dlg_regs, &ws->ttu_regs,
                                   &ws->pipe, 1u, 0u,
-                                  cstate_en, pstate_en, false, false, true);
+                                  cstate_en, pstate_en, rotated_rx, false, !rotated_rx);
 
         out_regs->plane1_base_address = ws->rq_regs.plane1_base_address;
         out_regs->drq_expansion_mode = ws->rq_regs.drq_expansion_mode;
@@ -553,7 +593,7 @@ int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
                                   const NagiPhxDmlModeIn *in_mode,
                                   NagiPhxDmlModeOut *out_result)
 {
-    return phx_dml314_run_common(workspace, workspace_bytes, in_mode, 0u, out_result, NULL);
+    return phx_dml314_run_common(workspace, workspace_bytes, in_mode, 0u, out_result, NULL, false);
 }
 
 int nagi_phx_dml314_calc_rq_dlg_ttu(void *workspace, size_t workspace_bytes,
@@ -569,7 +609,17 @@ int nagi_phx_dml314_calc_rq_dlg_ttu(void *workspace, size_t workspace_bytes,
         return NAGI_PHX_ERR_INVALID;
     }
     return phx_dml314_run_common(workspace, workspace_bytes, in_mode,
-                                 dchub_refclk_khz, out_mode, out_regs);
+                                 dchub_refclk_khz, out_mode, out_regs, false);
+}
+
+int nagi_phx_dml314_model_rotated_rx(void *workspace, size_t workspace_bytes,
+                                    const NagiPhxDmlModeIn *in_mode,
+                                    uint32_t dchub_refclk_khz,
+                                    NagiPhxDmlModeOut *out_mode,
+                                    NagiPhxDmlRqDlgTtu *out_regs)
+{
+    return phx_dml314_run_common(workspace, workspace_bytes, in_mode,
+                                 dchub_refclk_khz, out_mode, out_regs, true);
 }
 
 /* Unreachable HDMI FRL helper referenced by display_mode_vba_314.c (eDP only). */
