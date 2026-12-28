@@ -783,6 +783,21 @@ class ReleaseSetPlanAndGates(unittest.TestCase):
         self.assertEqual(result["status"], "PASS", json.dumps(result, indent=1))
         self.assertIn("1 commits, 0 hits", " ".join(gates["attribution"]["lines"]))
 
+    def test_an_input_has_each_path_at_its_commit(self):
+        before = self.ws.head
+        (self.ws.repo / "include").mkdir()
+        after = self.ws.commit("a header", name="include/api.h")
+        for commit, paths, lost in ((after, ["include", "stub.ps1", "include/api.h"], None),
+                                    (before, ["stub.ps1", "include"], "include"),
+                                    (after, ["include/none.h"], "include/none.h")):
+            with self.subTest(paths=paths, lost=lost):
+                row = self.ws.row("a", inputs={"engine": {"repo": "recipes", "commit": commit, "paths": paths}})
+                _, gates = self.gates(self.ws.manifest([row]), allow_unpushed=True)
+                self.assertEqual(gates["commits"]["status"], "FAIL" if lost else "PASS", gates["commits"])
+                if lost:
+                    self.assertEqual(gates["commits"]["lines"],
+                                     [f"recipes {commit[:8]} has no path {lost} (a input engine)"])
+
     def mod_manifest(self, commit, checkouts):
         manifest = self.ws.manifest([self.ws.row("a", inputs={"mod": {"repo": "mod", "commit": commit}})])
         manifest["repositories"]["mod"] = {"url": "https://example.invalid/mod", "checkouts": checkouts}

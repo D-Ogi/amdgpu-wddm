@@ -20,7 +20,8 @@
 # compiler, and the files the build makes with the package paths they ship as. build_release_set.py reads it and plans.
 #
 # 1. Gates, before any build (build_release_set.py gates, then the size guard):
-#    commits      every commit (build, recipe, pinned input, mapped submodule) is in a checkout;
+#    commits      every commit (build, recipe, pinned input, mapped submodule) is in a checkout, and each path that
+#                 an input takes is in its commit;
 #    published    a remote-tracking branch of the repository's URL holds it: the D-Ogi fork of each line. A commit
 #                 that is not pushed is refused, unless -AllowUnpushed (a local dry run: a warning in the report);
 #    attribution  no commit from the base (the commit the previous release pinned) to the pinned commit names an AI

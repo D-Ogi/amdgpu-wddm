@@ -1107,7 +1107,7 @@ def run_gates(plan, recipe_params, allow_unpushed=False):
     gates = []
     # Every commit the builds name: the build, the recipe, each pinned input, and each mapped submodule of a tree
     # that a build checks out whole (as provenance.py checks them: an input of listed paths has no submodules).
-    named, whole = {}, set()
+    named, whole, listed = {}, set(), {}
 
     def name(where, repo, commit, tree=True):
         named.setdefault((repo, commit), []).append(where)
@@ -1120,6 +1120,8 @@ def run_gates(plan, recipe_params, allow_unpushed=False):
         for n, spec in (b.get("inputs") or {}).items():
             if "repo" in spec:
                 name(f"{b['id']} input {n}", spec["repo"], spec["commit"], tree="paths" not in spec)
+                for path in spec.get("paths", ()):
+                    listed.setdefault((spec["repo"], spec["commit"]), {}).setdefault(path, []).append(f"{b['id']} input {n}")
     missing, unpushed, lines = [], [], []
     for (repo, commit), wheres in list(named.items()):
         checkout = repos.find(repo, commit)
@@ -1127,6 +1129,9 @@ def run_gates(plan, recipe_params, allow_unpushed=False):
             missing.append(f"{repo} {commit[:8]} ({', '.join(wheres)}) is in no checkout of "
                            f"{', '.join(str(c) for c in repos.checkouts(repo))}")
             continue
+        for path, users in listed.get((repo, commit), {}).items():
+            if provenance.git(checkout, "cat-file", "-e", f"{commit}:{path}")[0] != 0:
+                missing.append(f"{repo} {commit[:8]} has no path {path} ({', '.join(users)})")
         if (repo, commit) not in whole:
             continue
         # New-Tree makes the tree from the first checkout whose module stores hold every submodule commit (BD-285):
