@@ -103,18 +103,16 @@ void chunk_release(DeviceContext* c, MarkerQueryChunk* ch) noexcept {
     if (!ch) return;
     if (ch->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
     if (c && c->marker_pool && ch->capacity == kDefaultChunkSlots) {
-        AcquireSRWLockExclusive(&c->marker_pool->lock);
+        native12::SrwExclusive held(c->marker_pool->lock);
         auto& vec = (ch->type == D3D12_QUERY_HEAP_TYPE_COPY_QUEUE_TIMESTAMP) ? c->marker_pool->copy_chunks
                                                                              : c->marker_pool->timestamp_chunks;
         if (vec.size() < kMaxPooledChunksPerType) {
             try {
                 vec.push_back(ch);
-                ReleaseSRWLockExclusive(&c->marker_pool->lock);
                 return;
             } catch (...) {
             }
         }
-        ReleaseSRWLockExclusive(&c->marker_pool->lock);
     }
     if (ch->heap) ch->heap->Release();
     delete ch;
@@ -123,17 +121,15 @@ void chunk_release(DeviceContext* c, MarkerQueryChunk* ch) noexcept {
 MarkerQueryChunk* chunk_acquire(DeviceContext* c, D3D12_QUERY_HEAP_TYPE type, uint32_t min_slots) noexcept {
     const uint32_t wanted = std::max(min_slots, kDefaultChunkSlots);
     if (wanted == kDefaultChunkSlots && c->marker_pool) {
-        AcquireSRWLockExclusive(&c->marker_pool->lock);
+        native12::SrwExclusive held(c->marker_pool->lock);
         auto& vec = (type == D3D12_QUERY_HEAP_TYPE_COPY_QUEUE_TIMESTAMP) ? c->marker_pool->copy_chunks
                                                                          : c->marker_pool->timestamp_chunks;
         if (!vec.empty()) {
             MarkerQueryChunk* ch = vec.back();
             vec.pop_back();
-            ReleaseSRWLockExclusive(&c->marker_pool->lock);
             ch->refs.store(1, std::memory_order_relaxed);
             return ch;
         }
-        ReleaseSRWLockExclusive(&c->marker_pool->lock);
     }
     D3D12_QUERY_HEAP_DESC desc{};
     desc.Type = type;

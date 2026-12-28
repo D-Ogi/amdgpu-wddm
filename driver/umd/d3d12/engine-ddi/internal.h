@@ -7,6 +7,7 @@
 #include "shared-resource.h"
 #include "surface-layout.h"
 #include "../present-copy-sync.h"
+#include "../srw-lock.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>

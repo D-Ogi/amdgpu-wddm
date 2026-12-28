@@ -3200,11 +3200,8 @@ UINT stored_side(CommandListRecord* l, const D3D12DDIARG_BUFFER_PLACEMENT* p,
 
 // ---- BD-453: cross-adapter emulated texture copy & barrier helpers ----------------------------------------------
 HRESULT ensure_xa_swizzle_pipeline(DeviceContext* c) noexcept {
-    AcquireSRWLockExclusive(&c->xa_lock);
-    if (c->xa_swizzle_rs && c->xa_swizzle_pso) {
-        ReleaseSRWLockExclusive(&c->xa_lock);
-        return S_OK;
-    }
+    native12::SrwExclusive held(c->xa_lock);
+    if (c->xa_swizzle_rs && c->xa_swizzle_pso) return S_OK;
     D3D12DDI_ROOT_PARAMETER_0013 params[3]{};
     params[0].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_SRV;
     params[0].ShaderVisibility = D3D12DDI_SHADER_VISIBILITY_ALL;
@@ -3238,7 +3235,6 @@ HRESULT ensure_xa_swizzle_pipeline(DeviceContext* c) noexcept {
         if (rs) rs->Release();
         if (SUCCEEDED(hr)) hr = E_UNEXPECTED;
     }
-    ReleaseSRWLockExclusive(&c->xa_lock);
     return hr;
 }
 
