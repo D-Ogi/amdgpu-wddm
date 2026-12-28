@@ -2516,12 +2516,28 @@ static void flip_control_reads(void)
     const ULONG hubp = DCN(HUBP0_DCHUBP_CNTL), otg = DCN(OTG0_CONTROL);
     const ULONG blank = DCN(DCHUBP_CNTL_BLANK_EN), disable = DCN(DCHUBP_CNTL_TTU_DISABLE);
     const ULONG drained = blank | disable | DCN(DCHUBP_CNTL_NO_OUTSTANDING_REQ);
-    unsigned i, before;
+    unsigned i, bits, before;
 
     for (i = 0; i < 4; ++i) {
         reset();
         dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
         scanMock.irql = i == 3 ? 15 : i;
+        /* Vary each field independently. Only the last combination is drained. */
+        for (bits = 0; bits < 8; ++bits) {
+            registers[hubp] = ((bits & 1u) ? blank : 0u) |
+                              ((bits & 2u) ? disable : 0u) |
+                              ((bits & 4u) ? DCN(DCHUBP_CNTL_NO_OUTSTANDING_REQ) : 0u);
+            check(PhoenixDcn314PlaneBlanked(&dev) == ((bits & 1u) != 0u),
+                  "only BLANK_EN decides whether a plane is blanked");
+            check(PhoenixDcn314HubpDrained(&dev) == (bits == 7u),
+                  "drain needs blank, disabled TTU and no outstanding request");
+        }
+        dev.DcnWriteEnabled = FALSE;
+        registers[hubp] = 0;
+        before = readCount;
+        check(PhoenixDcn314FaultBlank(&dev) == STATUS_DEVICE_NOT_READY &&
+              readCount == before && writes == 0, "no register access without write permission");
+        dev.DcnWriteEnabled = TRUE;
         registers[hubp] = registers[otg] = UINT32_MAX;
         check(PhoenixDcn314PlaneBlanked(&dev) == -1, "unknown blank cannot retire an owed flip");
         check(PhoenixDcn314HubpDrained(&dev) == -1, "unknown drain");
