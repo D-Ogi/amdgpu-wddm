@@ -350,6 +350,27 @@ static long Attempt(BC250_AUX_SESSION* Session, unsigned long Action, unsigned l
     return BC250_DISP_STATUS_SUCCESS;
 }
 
+// A retry needs a fresh grant. A failed acquisition finishes its own cleanup.
+static long BeginAttempt(BC250_AUX_SESSION* Session, BC250_DISP_IO* Io)
+{
+    unsigned long result;
+    Session->LastStatus = Session->LastReply = 0;
+    Session->LastResult = BC250_AUX_REGISTER;
+    if (Session->ReleasePending || Session->CleanupStatus < 0 ||
+        (Io->AuxPath && (Io->AuxPath->RestoreFailure < 0 || Session->Generation != Io->AuxPath->Generation)))
+        return BC250_DISP_STATUS_DEVICE;
+    result = Acquire(Session);
+    if (result == BC250_AUX_OK) return BC250_DISP_STATUS_SUCCESS;
+    FinishGrant(Session);
+    Session->LastReply = 0;
+    Session->LastResult = result;
+    if (result == BC250_AUX_ENGINE_BUSY) {
+        Session->Busy++;
+        return BC250_DISP_STATUS_BUSY;
+    }
+    return BC250_DISP_STATUS_DEVICE;
+}
+
 long Bc250AuxTransfer(BC250_AUX_SESSION* Session, unsigned long Action, unsigned long Address, unsigned char* Data,
                       unsigned long Length, unsigned long* Got)
 {
@@ -363,19 +384,7 @@ long Bc250AuxTransfer(BC250_AUX_SESSION* Session, unsigned long Action, unsigned
         return BC250_DISP_STATUS_INVALID;
     Session->Transactions++;
     for (;;) {
-        Session->LastStatus = Session->LastReply = 0;
-        Session->LastResult = BC250_AUX_REGISTER;
-        if (Session->ReleasePending || Session->CleanupStatus < 0 ||
-            (io->AuxPath && (io->AuxPath->RestoreFailure < 0 || Session->Generation != io->AuxPath->Generation)))
-            return BC250_DISP_STATUS_DEVICE;
-        result = Acquire(Session);
-        if (result != BC250_AUX_OK) {
-            FinishGrant(Session);
-            Session->LastReply = 0;
-            Session->LastResult = result;
-            if (result == BC250_AUX_ENGINE_BUSY) { Session->Busy++; return BC250_DISP_STATUS_BUSY; }
-            return BC250_DISP_STATUS_DEVICE;
-        }
+        TRY(BeginAttempt(Session, io));
         s = Attempt(Session, Action, Address, Data, Length, isWrite, &result, &reply, &got);
         FinishGrant(Session);
         Session->LastResult = s < 0 ? BC250_AUX_REGISTER : result;

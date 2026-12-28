@@ -155,10 +155,19 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS PowerResumeClock(BC250_DEVICE* Device)
+{
+    struct bc250_clock_report clock;
+    NTSTATUS status=SmuOwnerStart(&Device->Smu,Device->Mmio);
+    if (!NT_SUCCESS(status)) return status;
+    status=DpmIsPassive(Device)?SmuObserveClock(&Device->Smu,&clock):SmuPrepareClock(&Device->Smu,&clock);
+    if (!NT_SUCCESS(status)) return status;
+    return clock.ready ? status : STATUS_DEVICE_NOT_READY;
+}
+
 NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POWER_ACTION Action)
 {
     BC250_ESCAPE_PSP* report;
-    struct bc250_clock_report clock;
     NTSTATUS status=STATUS_INVALID_DEVICE_STATE;
     LONG phase;
     BOOLEAN unsaved;
@@ -260,11 +269,8 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
         PspPowerLost(Device);
         GartPowerLost(Device);
     }
-    status=SmuOwnerStart(&Device->Smu,Device->Mmio);
+    status=PowerResumeClock(Device);
     if (!NT_SUCCESS(status)) goto Failed;
-    status=DpmIsPassive(Device)?SmuObserveClock(&Device->Smu,&clock):SmuPrepareClock(&Device->Smu,&clock);
-    if (!NT_SUCCESS(status)) goto Failed;
-    if (!clock.ready) {status=STATUS_DEVICE_NOT_READY;goto Failed;}
     if (verdict==BC250_POWER_WITNESS_LOST) Bc250AuxPathReset(&Device->Modeset.Aux0);
     status=PowerRestoreDisplay(Device);
     if (!NT_SUCCESS(status)) goto Failed;
