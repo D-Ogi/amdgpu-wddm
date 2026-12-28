@@ -112,7 +112,6 @@ typedef struct CONNECTOR_LINK {
     BOOLEAN PconFrlBlocked, UsedPconFrl, UsedPconColorConv;
     BC250_DP_PCON_RESULT PconResult;
     ULONG DscGeneration;
-    NTSTATUS DscCleanupStatus;
     BOOLEAN UsedDsc;
     NTSTATUS IoStatus;
     BC250_SCALER_RESULT ScalerResult;
@@ -1290,10 +1289,9 @@ static NTSTATUS ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
     // Do not mistake a power drain for a new receiver. Retire a stale
     // generation only when the replacement generation itself is current.
     if(!LinkOwned(c) || !c->DscGeneration || !ConnectorGenerationCurrent(c->Device,c->Generation))
-        return c->DscCleanupStatus=STATUS_RETRY;
+        return STATUS_RETRY;
     if(c->DscGeneration!=c->Generation) {
         c->UsedDsc=FALSE;c->DscGeneration=0;
-        c->DscCleanupStatus=STATUS_RETRY;
         return STATUS_SUCCESS;
     }
     savedFailure=c->Failure;savedStep=c->Step;
@@ -1313,7 +1311,7 @@ static NTSTATUS ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
     c->Failure=savedFailure;c->Step=savedStep;
     if(NT_SUCCESS(status) && !PconCurrent(c))status=STATUS_RETRY;
     if(NT_SUCCESS(status)) {c->UsedDsc=FALSE;c->DscGeneration=0;}
-    return c->DscCleanupStatus=status;
+    return status;
 }
 static int CecRead(void* Context,uint32_t Address,uint8_t* Data,uint32_t Length)
 {
@@ -2516,6 +2514,29 @@ BOOLEAN ConnectorLinkUsesDsc(BC250_DEVICE* Device)
     return c && c->UsedDsc;
 }
 
+static NTSTATUS SuspendStreamLocked(CONNECTOR_LINK* c,BOOLEAN LocalOnly)
+{
+    NTSTATUS status;
+    if(!c->UsedDsc && !c->UsedPconFrl && !c->UsedPconColorConv)return STATUS_SUCCESS;
+    LinkStep(c,BC250_LINK_STREAM_BLANK,FALSE);
+    status=Bc250DpStreamBlank(&c->Io);
+    if(NT_SUCCESS(status) && c->UsedDsc && !LocalOnly) {
+        LinkStep(c,BC250_LINK_DSC,FALSE);
+        status=ConnectorLinkDisarmDscLocked(c);
+    }
+    if(!NT_SUCCESS(status)) {
+        if(!LocalOnly)SaveFailure(c,status);
+        return status;
+    }
+    if(c->UsedPconFrl || c->UsedPconColorConv) {
+        // A local drain revoked the old generation. Only drop its converter
+        // state after a confirmed blank. DSC stays pending.
+        if(LocalOnly)ForgetPconLocked(c);
+        else ConnectorLinkDisarmPconLocked(c);
+    }
+    return status;
+}
+
 static NTSTATUS SuspendLink(BC250_DEVICE* Device,BOOLEAN LocalOnly)
 {
     CONNECTOR_LINK* c=Device->ConnectorLink;ULONG generation;NTSTATUS status,finish;
@@ -2530,26 +2551,10 @@ static NTSTATUS SuspendLink(BC250_DEVICE* Device,BOOLEAN LocalOnly)
     // A detached link is off and its plane blank: nothing to take or restore (BD-195, I6).
     if(!c->Active && !c->UsedDsc && !c->UsedPconFrl && !c->UsedPconColorConv) {Begin(c,c->Generation,TRUE);CecSuspendLocked(c,(BOOLEAN)!LocalOnly);End(c);c->Suspended=TRUE;return STATUS_SUCCESS;}
     if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_SUSPEND,&generation))return STATUS_DEVICE_BUSY;
-    status=STATUS_SUCCESS;
     Begin(c,c->Generation,TRUE);
     if(!LocalOnly && c->UsedVrr) ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
-    if(c->UsedDsc || c->UsedPconFrl || c->UsedPconColorConv) {
-        LinkStep(c,BC250_LINK_STREAM_BLANK,FALSE);
-        status=Bc250DpStreamBlank(&c->Io);
-        if(NT_SUCCESS(status) && c->UsedDsc && !LocalOnly) {
-            LinkStep(c,BC250_LINK_DSC,FALSE);
-            status=ConnectorLinkDisarmDscLocked(c);
-        }
-        if(!NT_SUCCESS(status)) {
-            if(!LocalOnly)SaveFailure(c,status);
-            c->Current.Valid=FALSE;
-        } else if(c->UsedPconFrl || c->UsedPconColorConv) {
-            // The drain revoked the old generation. Only drop its local
-            // converter state after a confirmed blank. DSC stays pending.
-            if(LocalOnly)ForgetPconLocked(c);
-            else ConnectorLinkDisarmPconLocked(c);
-        }
-    }
+    status=SuspendStreamLocked(c,LocalOnly);
+    if(!NT_SUCCESS(status))c->Current.Valid=FALSE;
     CecSuspendLocked(c,(BOOLEAN)!LocalOnly);
     End(c);
     if(NT_SUCCESS(status))status=c->Inherited?DcnRestorePostDisplay(Device):DcnRuntimeSurface(Device,FALSE);

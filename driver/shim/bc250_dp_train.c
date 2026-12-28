@@ -415,57 +415,79 @@ static int cleanup(struct dc_link *l)
     if(l->io->Disable(l->io->Context)) rc=1;
     l->r->CleanupFailed|=(unsigned)rc;return rc;
 }
+static int startRate(struct dc_link *l,const uint8_t caps[16],int (*prepareFec)(void *))
+{
+    const BC250_DP_TRAIN_IO *io=l->io;
+    BC250_DP_TRAIN_RESULT *r=l->r;
+    uint8_t b[2];
+    if(!checked(l,io->Enable(io->Context,r->Rate,r->Lanes,(int)r->Enhanced))) return 0;
+    if(caps[DP_DPCD_REV]>=DP_DPCD_REV_11) {
+        b[0]=DP_SET_POWER_D0;if(!wr(l,DP_SET_POWER,b,1)) return 0;
+        dp_wait_for_training_aux_rd_interval(l,1000);
+    }
+    // A power transition can lose receiver settings. Confirm both ends after the D0 wait.
+    if(prepareFec && (!current(l) || !checked(l,prepareFec(io->Context)))) return 0;
+    b[0]=(uint8_t)r->Rate;b[1]=(uint8_t)(r->Lanes|(r->Enhanced?DP_LANE_COUNT_ENHANCED_FRAME_EN:0));
+    if(!wr(l,DP_LINK_BW_SET,b,2)) return 0;
+    b[0]=0;b[1]=DP_SET_ANSI_8B10B;
+    return wr(l,DP_DOWNSPREAD_CTRL,b,2);
+}
+
+// Only a failed training sequence with successful cleanup permits a lower rate.
+static bool trainRate(struct dc_link *l,struct link_resource *resource,const uint8_t caps[16],
+    unsigned rate,int (*prepareFec)(void *))
+{
+    const BC250_DP_TRAIN_IO *io=l->io;
+    BC250_DP_TRAIN_RESULT *r=l->r;
+    struct link_training_settings s={0};
+    enum link_training_result result;
+    BC250_DP_TRAIN_ATTEMPT *tried=&r->Tried[r->Attempts++&3u];
+    unsigned interval=caps[DP_TRAINING_AUX_RD_INTERVAL]&DP_TRAINING_AUX_RD_MASK;
+    uint8_t off=DP_TRAINING_PATTERN_DISABLE;
+    r->Rate=rate;
+    s.link_settings.lane_count=(enum dc_lane_count)r->Lanes;s.link_settings.link_rate=rate;
+    s.pattern_for_cr=DP_TRAINING_PATTERN_SEQUENCE_1;s.pattern_for_eq=eqPattern(caps,rate);
+    r->EqPattern=(unsigned)s.pattern_for_eq+1u;tried->Rate=rate;tried->EqPattern=r->EqPattern;
+    s.eq_pattern_time=dp_translate_training_aux_read_interval(interval);
+    s.cr_pattern_time=interval?s.eq_pattern_time:100;
+    // DP 1.4 CR reads use 100 us irrespective of the EQ interval.
+    if(caps[DP_DPCD_REV]>=DP_DPCD_REV_14) s.cr_pattern_time=100;
+    if(!current(l)) return false;
+    if(!startRate(l,caps,prepareFec)) goto failed;
+    result=perform_8b_10b_clock_recovery_sequence(l,resource,&s,0);
+    if(result==LINK_TRAINING_SUCCESS) result=perform_8b_10b_channel_equalization_sequence(l,resource,&s,0);
+    r->AmdResult=(unsigned)result;tried->Phase=r->Phase;tried->AmdResult=r->AmdResult;
+    if(!current(l)) goto failed;
+    if(result!=LINK_TRAINING_SUCCESS) {
+        if(!cleanup(l)) return true;
+        r->Status=BC250_DP_TRAIN_IO_ERROR;
+        return false;
+    }
+    if(!wr(l,DP_TRAINING_PATTERN_SET,&off,1) || !current(l) || !checked(l,io->Pattern(io->Context,0))) goto failed;
+    r->Phase=3;
+    return false;
+failed:
+    (void)cleanup(l);
+    return false;
+}
+
 static enum BC250_DP_TRAIN_STATUS trainRates(const BC250_DP_TRAIN_IO *io,const uint8_t caps[16],
     unsigned lanes,unsigned rate,unsigned last,int (*prepareFec)(void *),BC250_DP_TRAIN_RESULT *r)
 {
     struct shim_dc dc={0};struct shim_ctx ctx={&dc};struct dc_link l={&ctx,io,r,0};
-    struct link_resource resource={0};struct link_training_settings s;
-    enum link_training_result result;unsigned next,interval;
-    BC250_DP_TRAIN_ATTEMPT *tried;
-    uint8_t b[2];int touched=0;
-    interval=caps[DP_TRAINING_AUX_RD_INTERVAL]&DP_TRAINING_AUX_RD_MASK;
+    struct link_resource resource={0};
     l.began=io->NowUs(io->Context);
     r->Lanes=lanes;r->Enhanced=(caps[DP_MAX_LANE_COUNT]&DP_ENHANCED_FRAME_CAP)!=0;
     r->FirstRate=rate;
     // Rates only go down, so there are at most four attempts and each has its own record.
-    for(;;) {
-        r->Rate=rate;tried=&r->Tried[r->Attempts++&3u];
-        memset(&s,0,sizeof(s));s.link_settings.lane_count=(enum dc_lane_count)lanes;s.link_settings.link_rate=rate;
-        s.pattern_for_cr=DP_TRAINING_PATTERN_SEQUENCE_1;s.pattern_for_eq=eqPattern(caps,rate);
-        r->EqPattern=(unsigned)s.pattern_for_eq+1u;tried->Rate=rate;tried->EqPattern=r->EqPattern;
-        s.eq_pattern_time=dp_translate_training_aux_read_interval(interval);
-        s.cr_pattern_time=interval?s.eq_pattern_time:100;
-        // DP 1.4 CR reads use 100 us irrespective of the EQ interval.
-        if(caps[DP_DPCD_REV]>=DP_DPCD_REV_14) s.cr_pattern_time=100;
-        if(!current(&l)) break;
-        touched=1;
-        if(!checked(&l,io->Enable(io->Context,rate,lanes,(int)r->Enhanced))) break;
-        if(caps[DP_DPCD_REV]>=DP_DPCD_REV_11) {
-            b[0]=DP_SET_POWER_D0;if(!wr(&l,DP_SET_POWER,b,1)) break;
-            dp_wait_for_training_aux_rd_interval(&l,1000);
+    while(trainRate(&l,&resource,caps,rate,prepareFec)) {
+        unsigned next=lowerRate(rate);
+        if(next<last) {
+            r->Status=r->Phase==1?BC250_DP_TRAIN_CR_FAILED:BC250_DP_TRAIN_EQ_FAILED;
+            break;
         }
-        // A power transition can lose receiver settings. Confirm both ends after the D0 wait.
-        if(prepareFec && (!current(&l) || !checked(&l,prepareFec(io->Context))))break;
-        b[0]=(uint8_t)rate;b[1]=(uint8_t)(lanes|(r->Enhanced?DP_LANE_COUNT_ENHANCED_FRAME_EN:0));
-        if(!wr(&l,DP_LINK_BW_SET,b,2)) break;
-        b[0]=0;b[1]=DP_SET_ANSI_8B10B;
-        if(!wr(&l,DP_DOWNSPREAD_CTRL,b,2)) break;
-        result=perform_8b_10b_clock_recovery_sequence(&l,&resource,&s,0);
-        if(result==LINK_TRAINING_SUCCESS) result=perform_8b_10b_channel_equalization_sequence(&l,&resource,&s,0);
-        r->AmdResult=(unsigned)result;tried->Phase=r->Phase;tried->AmdResult=r->AmdResult;
-        if(!current(&l)) break;
-        if(result==LINK_TRAINING_SUCCESS) {
-            b[0]=DP_TRAINING_PATTERN_DISABLE;
-            if(!wr(&l,DP_TRAINING_PATTERN_SET,b,1) || !current(&l) || !checked(&l,io->Pattern(io->Context,0))) break;
-            r->Phase=3;r->ElapsedUs=io->NowUs(io->Context)-l.began;return r->Status;
-        }
-        if(cleanup(&l)) { r->Status=BC250_DP_TRAIN_IO_ERROR;touched=0;break; }
-        touched=0;
-        next=lowerRate(rate);
-        if(next>=last) { rate=next;continue; }
-        r->Status=r->Phase==1?BC250_DP_TRAIN_CR_FAILED:BC250_DP_TRAIN_EQ_FAILED;break;
+        rate=next;
     }
-    if(touched) (void)cleanup(&l);
     r->ElapsedUs=io->NowUs(io->Context)-l.began;return r->Status;
 }
 static int trainIoValid(const BC250_DP_TRAIN_IO *io)

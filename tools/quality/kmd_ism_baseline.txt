@@ -13,6 +13,7 @@ cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.Phase
 cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.Suspended
 cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.UsedDpHdrPackets	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster BC250_ATOM_RESULT.Status CONNECTOR_LINK.UsedHdr10	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
+cluster BC250_ATOM_RESULT.Status LINK_MODE.Valid	CEC saves its own operation status. A failed stream shutdown invalidates the cached mode independently of CEC.
 cluster BC250_ATOM_RESULT.Status _BC250_DEVICE.SourceVisible
 cluster CONNECTOR_LINK.Active CONNECTOR_LINK.NeedsDisable
 cluster CONNECTOR_LINK.Active CONNECTOR_LINK.Phase
@@ -43,6 +44,7 @@ cluster CONNECTOR_LINK.UsedHdr10 _BC250_DEVICE.SourceVisible	Apply sets this sti
 cluster CONNECTOR_LINK.UsedHdr10 _vcs_dpi_display_pipe_dest_params_st.drr_display	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
 cluster CONNECTOR_LINK.UsedHdr10 _vcs_dpi_display_pipe_dest_params_st.synchronize_timings	Apply sets this sticky flag before its steps, and a step writes the other field in the same locked transaction; no code reads the two as one state
 cluster CONNECTOR_LINK.UsedPconColorConv CONNECTOR_LINK.UsedPconFrl	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
+cluster CONNECTOR_LINK.UsedVrr LINK_MODE.Valid	A VRR update needs both a valid mode and an armed VRR stream. Suspend can disarm VRR and keep the mode for resume.
 cluster LINK_MODE.Hdr10 LINK_MODE.Inherited	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster LINK_MODE.Hdr10 LINK_MODE.Valid	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster LINK_MODE.Hdr10 LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design

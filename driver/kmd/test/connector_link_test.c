@@ -3809,14 +3809,14 @@ static void dsc_lifecycle(void)
     persistent_aux_fail = 1u;
     Begin(&link, observed_generation, TRUE);
     CHECK(ConnectorLinkDisarmDscLocked(&link)==STATUS_IO_DEVICE_ERROR);
-    CHECK(link.DscCleanupStatus==STATUS_IO_DEVICE_ERROR && link.Aux.Open);
+    CHECK(link.Aux.Open);
     End(&link);
     persistent_aux_fail = 0u; dsc_rx_fail_write = 0u;
     CHECK(link.UsedDsc && link.DscGeneration == observed_generation);
     CHECK(link.Step == BC250_LINK_PIPE && link.Failure.Status == STATUS_DEVICE_DATA_ERROR);
 
     CHECK(ConnectorLinkDisable(&device,observed_generation)==STATUS_SUCCESS);
-    CHECK(!link.UsedDsc && !link.DscGeneration && link.DscCleanupStatus==STATUS_SUCCESS);
+    CHECK(!link.UsedDsc && !link.DscGeneration);
     balanced();
 
     /* A failed stream blank cannot authorize receiver or converter teardown. */
@@ -3849,7 +3849,7 @@ static void dsc_lifecycle(void)
     CHECK(ConnectorLinkSuspend(&device)==STATUS_RETRY);
     CHECK(fault_triggered && !dsc_rx_enable_calls && !pcon_reset_calls);
     CHECK(link.UsedDsc && link.UsedPconFrl && !link.Current.Valid);
-    CHECK(link.DscCleanupStatus==STATUS_RETRY && !link.Suspended && !link.Aux.Open);
+    CHECK(!link.Suspended && !link.Aux.Open);
     balanced();
 
     /* Simulate the invalidated generation after draining the connector for D3. */
@@ -3875,7 +3875,6 @@ static void dsc_lifecycle(void)
     dsc_rx_fail_write=0;
     CHECK(event_total("dp-blank")==1 && dsc_rx_enable_calls==1 && !pcon_reset_calls);
     CHECK(link.UsedDsc && link.UsedPconFrl && !link.Current.Valid && !link.Suspended);
-    CHECK(link.DscCleanupStatus==STATUS_IO_DEVICE_ERROR);
     balanced();
 
     /* Direct DP SST Handoff with UsedDsc == TRUE on a DSC-only timing (> 8-bit uncompressed link cap)
