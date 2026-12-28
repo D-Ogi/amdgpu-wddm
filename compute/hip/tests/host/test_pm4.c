@@ -1766,10 +1766,209 @@ static void check_against_kernel_emitter(void)
     }
 }
 
+static void check_phoenix(void)
+{
+    /* Fixed cases derived from the GFX11 register map and the packet specification.
+     * Each batch repeats the entire compute state. No GFX queue control packet. */
+    static const uint32_t one[] = {
+        0xc0065800u, 0x00000000u, 0xffffffffu, 0x00ffffffu, 0x00000000u, 0x00000000u,
+        0x0000000au, 0x0000c3b1u, 0xc0037602u, 0x00000204u, 0x00000000u, 0x00000000u,
+        0x00000000u, 0xc0017602u, 0x0000022au, 0x00000000u, 0xc0017602u, 0x00000222u,
+        0x00000000u, 0xc0047602u, 0x00000224u, 0x00000000u, 0x00000000u, 0x00000000u,
+        0x00000000u, 0xc0027602u, 0x00000216u, 0x003f003fu, 0x00000000u, 0xc0027602u,
+        0x00000219u, 0x00000000u, 0x00000000u, 0xc0047602u, 0x0000022bu, 0x00000000u,
+        0x00000000u, 0x00000000u, 0x00000000u, 0xc0017602u, 0x0000022fu, 0x00000000u,
+        0xc0027602u, 0x0000020cu, 0x12345678u, 0x0000002au, 0xc0027602u, 0x00000212u,
+        0x20000003u, 0x00010004u, 0xc0017602u, 0x00000228u, 0x00000020u, 0xc0017602u,
+        0x00000218u, 0x00000000u, 0xc0037602u, 0x00000207u, 0x00000040u, 0x00000001u,
+        0x00000001u, 0xc0027602u, 0x00000240u, 0x00002300u, 0x00000031u, 0xc0017602u,
+        0x00000215u, 0x00000000u, 0xc0031502u, 0x00000013u, 0x00000003u, 0x00000002u,
+        0x00008001u, 0xc0004600u, 0x00000407u, 0xc0064900u, 0x06603514u, 0x40000000u,
+        0x10203040u, 0x00000012u, 0x89abcdefu, 0x01234567u, 0x00000000u, 0xffff1000u,
+        0xffff1000u, 0xffff1000u, 0xffff1000u, 0xffff1000u,
+    };
+    static const uint32_t two[] = {
+        0xc0065800u, 0x00000000u, 0xffffffffu, 0x00ffffffu, 0x00000000u, 0x00000000u,
+        0x0000000au, 0x0000c3b1u, 0xc0037602u, 0x00000204u, 0x00000000u, 0x00000000u,
+        0x00000000u, 0xc0017602u, 0x0000022au, 0x00000000u, 0xc0017602u, 0x00000222u,
+        0x00000000u, 0xc0047602u, 0x00000224u, 0x00000000u, 0x00000000u, 0x00000000u,
+        0x00000000u, 0xc0027602u, 0x00000216u, 0x003f003fu, 0x00000000u, 0xc0027602u,
+        0x00000219u, 0x00000000u, 0x00000000u, 0xc0047602u, 0x0000022bu, 0x00000000u,
+        0x00000000u, 0x00000000u, 0x00000000u, 0xc0017602u, 0x0000022fu, 0x00000000u,
+        0xc0027602u, 0x0000020cu, 0x12345678u, 0x0000002au, 0xc0027602u, 0x00000212u,
+        0x20000003u, 0x00010004u, 0xc0017602u, 0x00000228u, 0x00000020u, 0xc0017602u,
+        0x00000218u, 0x00000000u, 0xc0037602u, 0x00000207u, 0x00000040u, 0x00000001u,
+        0x00000001u, 0xc0027602u, 0x00000240u, 0x00002300u, 0x00000031u, 0xc0017602u,
+        0x00000215u, 0x00000000u, 0xc0031502u, 0x00000013u, 0x00000003u, 0x00000002u,
+        0x00008001u, 0xc0004600u, 0x00000407u, 0xc0065800u, 0x00000000u, 0xffffffffu,
+        0x00ffffffu, 0x00000000u, 0x00000000u, 0x0000000au, 0x0000c3b1u, 0xc0037602u,
+        0x00000204u, 0x00000000u, 0x00000000u, 0x00000000u, 0xc0017602u, 0x0000022au,
+        0x00000000u, 0xc0017602u, 0x00000222u, 0x00000000u, 0xc0047602u, 0x00000224u,
+        0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0xc0027602u, 0x00000216u,
+        0x003f003fu, 0x00000000u, 0xc0027602u, 0x00000219u, 0x00000000u, 0x00000000u,
+        0xc0047602u, 0x0000022bu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+        0xc0017602u, 0x0000022fu, 0x00000000u, 0xc0027602u, 0x0000020cu, 0x12345678u,
+        0x0000002au, 0xc0027602u, 0x00000212u, 0x20000003u, 0x00010004u, 0xc0017602u,
+        0x00000228u, 0x00000020u, 0xc0017602u, 0x00000218u, 0x00000000u, 0xc0037602u,
+        0x00000207u, 0x00000040u, 0x00000001u, 0x00000001u, 0xc0027602u, 0x00000240u,
+        0x00002300u, 0x00000031u, 0xc0017602u, 0x00000215u, 0x00000000u, 0xc0031502u,
+        0x00000013u, 0x00000003u, 0x00000002u, 0x00008001u, 0xc0004600u, 0x00000407u,
+        0xc0064900u, 0x06603514u, 0x40000000u, 0x10203040u, 0x00000012u, 0x89abcdefu,
+        0x01234567u, 0x00000000u, 0xffff1000u, 0xffff1000u,
+    };
+    bc250hsa_gfx11_topology gpu = {1u, {0x003f003fu}, 65536u};
+    bc250hsa_kernel k = {0};
+    bc250hsa_dispatch d[2] = {0};
+    bc250hsa_pm4_env env = {0};
+    uint32_t out[256], used = 0u;
+    k.name = "fixture";
+    k.entry_va = 0x2a1234567800ull;
+    k.wave_size = 32u;
+    k.kernarg_bytes = 16u;
+    k.kernarg_align = 16u;
+    k.group_segment_bytes = 1u;
+    k.user_sgpr_count = 2u;
+    k.compute_pgm_rsrc1 = 0x20000003u;
+    k.workgroup_processor_mode = 1u;
+    k.compute_pgm_rsrc2 = 4u;
+    k.compute_pgm_rsrc3 = 0x20u;
+    k.kernel_code_properties = 0x408u;
+    d[0].struct_bytes = sizeof(d[0]);
+    d[0].kernel = &k;
+    d[0].kernarg_va = 0x3100002300ull;
+    d[0].launch.struct_bytes = sizeof(d[0].launch);
+    d[0].launch.block[0] = 64u;
+    d[0].launch.block[1] = d[0].launch.block[2] = 1u;
+    d[0].launch.grid[0] = 19u;
+    d[0].launch.grid[1] = 3u;
+    d[0].launch.grid[2] = 2u;
+    d[1] = d[0];
+    env.struct_bytes = sizeof(env);
+    env.fence_va = 0x1210203040ull;
+    env.fence_value = 0x0123456789abcdefull;
+    env.ib_pad_dwords = 8u;
+#define BUILD(n, cap) bc250hsa_pm4_gfx11_batch(&gpu, d, (n), &env, out, (cap), &used)
+    CHECK(BUILD(1u, TEST_COUNT(one)) == BC250HSA_OK);
+    CHECK(used == TEST_COUNT(one) && !memcmp(out, one, sizeof(one)));
+    CHECK(BUILD(2u, TEST_COUNT(two)) == BC250HSA_OK);
+    CHECK(used == TEST_COUNT(two) && !memcmp(out, two, sizeof(two)));
+    CHECK(BUILD(2u, TEST_COUNT(two) - 1u) == BC250HSA_ENOMEM);
+#define REJECT(field, bad) do { \
+        const uint32_t saved = (field); \
+        (field) = (bad); \
+        CHECK(BUILD(2u, TEST_COUNT(out)) != BC250HSA_OK); \
+        (field) = saved; \
+    } while (0)
+    /* Read the field from the packet. Include static and dynamic LDS in one allocation. */
+    {
+        static const uint32_t sizes[] = {0u, 1u, 511u, 512u, 513u, 1023u, 1024u, 1025u,
+                                         1536u, 2048u, 65535u, 65536u, 65537u};
+        for (uint32_t i = 0u; i < TEST_COUNT(sizes); ++i) {
+            for (uint32_t split = 0u; split < 2u; ++split) {
+                uint32_t bytes = sizes[i];
+                uint32_t field = 0u;
+                k.group_segment_bytes = split ? bytes / 2u : bytes;
+                d[0].launch.dynamic_group_bytes = bytes - k.group_segment_bytes;
+                if (bytes > gpu.lds_bytes) {
+                    CHECK(BUILD(1u, TEST_COUNT(out)) != BC250HSA_OK);
+                } else {
+                    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_OK);
+                    CHECK(stream_writes_reg(out, used, BC250HSA_REG_COMPUTE_PGM_RSRC1 + 1u, &field) == 1);
+                    CHECK_U64((field >> BC250HSA_RSRC2_LDS_SIZE_SHIFT) & BC250HSA_RSRC2_LDS_SIZE_MASK,
+                              ((bytes + 1023u) / 1024u) * 2u);
+                }
+            }
+        }
+        k.group_segment_bytes = 1u;
+        d[0].launch.dynamic_group_bytes = 0u;
+    }
+    /* The common batch builder accepts the shorter environment. GFX11 needs the full one. */
+    REJECT(env.struct_bytes, (uint32_t)offsetof(bc250hsa_pm4_env, scratch_va));
+    {
+        const uint32_t first[] = {BC250HSA_REG_COMPUTE_STATIC_THREAD_MGMT_SE0,
+                                  BC250HSA_REG_COMPUTE_STATIC_THREAD_MGMT_SE2,
+                                  BC250HSA_GFX11_STATIC_THREAD_MGMT_SE4};
+        bc250hsa_gfx11_topology original = gpu;
+        gpu.num_se = 8u;
+        for (uint32_t i = 0u; i < 8u; ++i) gpu.cu_mask[i] = (1u << i) | (1u << (16u + i));
+        CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_OK);
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            uint32_t value = 0u;
+            const uint32_t group = i < 4u ? i / 2u : 2u;
+            CHECK(stream_writes_reg(out, used, first[group] + i - group * 2u, &value) == 1 &&
+                  value == gpu.cu_mask[i]);
+        }
+        /* Isolate the SE bounds from the check for masks on inactive engines. */
+        REJECT(gpu.num_se, 9u);
+        memset(gpu.cu_mask, 0, sizeof(gpu.cu_mask));
+        REJECT(gpu.num_se, 0u);
+        gpu = original;
+    }
+    REJECT(env.struct_bytes, 0u);
+    REJECT(gpu.num_se, 0u);
+    REJECT(gpu.num_se, 9u);
+    REJECT(gpu.lds_bytes, 0u);
+    REJECT(gpu.lds_bytes, 1500u);
+    REJECT(gpu.lds_bytes, 66560u);
+    REJECT(k.compute_pgm_rsrc3, 0x800u);
+    k.compute_pgm_rsrc3 = BC250HSA_GFX11_RSRC3_INST_PREF_SIZE_MASK;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_OK);
+    k.compute_pgm_rsrc3 = 0x20u;
+    k.entry_va = 0x2a1234567840ull;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EINVAL);
+    k.entry_va = 0x2a1234567800ull;
+    d[0].kernarg_va |= 1ull << 48;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EINVAL);
+    d[0].kernarg_va = d[1].kernarg_va;
+    k.kernel_code_properties |= BC250HSA_KCP_DISPATCH_PTR;
+    k.user_sgpr_count = 4u;
+    k.compute_pgm_rsrc2 = 8u;
+    d[0].dispatch_packet_va = 0x3100002400ull;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_OK);
+    d[0].dispatch_packet_va += 32u;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EINVAL);
+    d[0].dispatch_packet_va = 1ull << 48;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EINVAL);
+    d[0] = d[1];
+    k.kernel_code_properties = 0x408u;
+    k.user_sgpr_count = 2u;
+    k.compute_pgm_rsrc2 = 4u;
+    k.entry_va = 0x1000000000000ull;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EINVAL);
+    k.entry_va = 0x1001u;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EINVAL);
+    k.entry_va = 0x2a1234567800ull;
+    k.wave_size = 64u;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EUNSUPPORTED);
+    k.wave_size = 32u;
+    k.kernel_code_properties = 0x409u;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EUNSUPPORTED);
+    k.kernel_code_properties = 0x428u;
+    CHECK(BUILD(1u, TEST_COUNT(out)) == BC250HSA_EUNSUPPORTED);
+    k.kernel_code_properties = 0x408u;
+    REJECT(k.private_segment_bytes, 4u);
+    REJECT(k.compute_pgm_rsrc2, 5u);
+    REJECT(k.compute_pgm_rsrc2, 6u);
+    REJECT(k.compute_pgm_rsrc3, 0x400u);
+    REJECT(k.compute_pgm_rsrc3, 1u);
+    REJECT(k.compute_pgm_rsrc3, 0x80000000u);
+    REJECT(d[1].launch.dynamic_group_bytes, 65536u);
+    REJECT(d[1].launch.dynamic_group_bytes, 0xffffffffu);
+    REJECT(gpu.cu_mask[0], 0u);
+    REJECT(gpu.cu_mask[7], 1u);
+    REJECT(env.ib_pad_dwords, 4u);
+    REJECT(env.flags, BC250HSA_DISPATCH_GFX_RING);
+    REJECT(env.flags, BC250HSA_DISPATCH_NO_FENCE);
+    REJECT(env.flags, BC250HSA_DISPATCH_LIGHT_BARRIER);
+#undef REJECT
+#undef BUILD
+}
+
 int main(int argc, char** argv)
 {
     const char* dir = test_data_dir(argc, argv);
 
+    check_phoenix();
     check_against_linux_headers();
     check_against_kernel_emitter();
     check_gpu_copy();

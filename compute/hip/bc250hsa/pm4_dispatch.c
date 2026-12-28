@@ -425,9 +425,47 @@ static int user_sgprs_differ(const bc250hsa_pm4_state* state,
  * in the same buffer writes only the registers whose value changed. The first dispatch
  * of a buffer, a NULL cache and BC250HSA_DISPATCH_FULL_STATE all write the whole
  * sequence, so the stream of one dispatch by itself is unchanged, dword for dword. */
-bc250hsa_status bc250hsa_pm4_ib_append(writer* w, const bc250hsa_dispatch* dispatch,
+static bc250hsa_status check_gfx11(const bc250hsa_dispatch* d, uint32_t limit)
+{
+    const bc250hsa_kernel* k = d->kernel;
+    const uint32_t allowed = BC250HSA_KCP_WAVEFRONT_SIZE32 | BC250HSA_KCP_KERNARG_SEGMENT_PTR |
+                             BC250HSA_KCP_DISPATCH_PTR;
+    if (!k || !k->entry_va || k->entry_va >> 48 || (k->entry_va & 255u) ||
+        d->kernarg_va >> 48 || d->dispatch_packet_va >> 48 ||
+        ((k->kernel_code_properties & BC250HSA_KCP_KERNARG_SEGMENT_PTR) && !d->kernarg_va)) {
+        return BC250HSA_EINVAL;
+    }
+    if (k->private_segment_bytes || (k->compute_pgm_rsrc2 & BC250HSA_SCRATCH_EN) ||
+        (k->kernel_code_properties & ~allowed) || (k->compute_pgm_rsrc3 & ~BC250HSA_GFX11_RSRC3_INST_PREF_SIZE_MASK) ||
+        ((k->compute_pgm_rsrc2 >> 1) & 31u) != k->user_sgpr_count) {
+        return BC250HSA_EUNSUPPORTED;
+    }
+    return bc250hsa_pm4_check_dispatch(d, limit);
+}
+
+static void gfx11_preamble(writer* w, const bc250hsa_gfx11_topology* topology)
+{
+    static const uint32_t zero[4] = {0};
+    static const uint32_t start[] = {BC250HSA_REG_COMPUTE_STATIC_THREAD_MGMT_SE0,
+                                     BC250HSA_REG_COMPUTE_STATIC_THREAD_MGMT_SE2,
+                                     BC250HSA_GFX11_STATIC_THREAD_MGMT_SE4};
+    uint32_t i, se = 0u;
+    /* Use separate writes for REQ_CTRL and USER_ACCUM_0. The gap is not a register. */
+    set_sh1(w, BC250HSA_REG_COMPUTE_REQ_CTRL, 0u);
+    set_sh(w, BC250HSA_GFX11_USER_ACCUM_0, zero, 4u);
+    /* Match Mesa ac_cmdbuf.c on GFX11. Use plain SET_SH_REG for each contiguous group. */
+    for (i = 0; i < 3u; ++i) {
+        const uint32_t count = i == 2u ? 4u : 2u;
+        set_sh(w, start[i], &topology->cu_mask[se], count);
+        se += count;
+    }
+    set_sh1(w, BC250HSA_GFX11_DISPATCH_INTERLEAVE, 0u);
+}
+
+static bc250hsa_status append_dispatch(writer* w, const bc250hsa_dispatch* dispatch,
                                        const bc250hsa_pm4_env* env, int first,
-                                       bc250hsa_pm4_state* state)
+                                       bc250hsa_pm4_state* state,
+                                       const bc250hsa_gfx11_topology* topology)
 {
     const bc250hsa_kernel*  k;
     bc250hsa_user_sgpr_plan plan;
@@ -476,7 +514,7 @@ bc250hsa_status bc250hsa_pm4_ib_append(writer* w, const bc250hsa_dispatch* dispa
     /* The whole sequence goes out when the hardware state behind this dispatch is not
      * known: the first dispatch of the buffer, a caller that keeps no cache, and the
      * switch that turns the mechanism off. */
-    full = first || state == NULL || state->valid == 0u ||
+    full = topology != NULL || first || state == NULL || state->valid == 0u ||
            (env->flags & BC250HSA_DISPATCH_FULL_STATE) != 0u;
 
     if (!first) {
@@ -490,28 +528,32 @@ bc250hsa_status bc250hsa_pm4_ib_append(writer* w, const bc250hsa_dispatch* dispa
          *    writes them. */
         set_sh(w, BC250HSA_REG_COMPUTE_START_X, zero, 3u);
         set_sh1(w, BC250HSA_REG_COMPUTE_SHADER_CHKSUM, 0u);
-        set_sh(w, BC250HSA_REG_COMPUTE_REQ_CTRL, zero, 6u);
+        if (topology) {
+            gfx11_preamble(w, topology);
+        } else {
+            set_sh(w, BC250HSA_REG_COMPUTE_REQ_CTRL, zero, 6u);
 
-        /* 6. The one uconfig write of the sequence, and the one packet with no
-         *    shader-type bit. A performance knob of ACQUIRE_MEM. */
-        put(w, BC250HSA_PACKET3(BC250HSA_PKT3_SET_UCONFIG_REG, 1u));
-        put(w, BC250HSA_REG_CP_COHER_START_DELAY);
-        put(w, BC250HSA_COHER_START_DELAY);
+            /* 6. The one uconfig write of the sequence, and the one packet with no
+             *    shader-type bit. A performance knob of ACQUIRE_MEM. */
+            put(w, BC250HSA_PACKET3(BC250HSA_PKT3_SET_UCONFIG_REG, 1u));
+            put(w, BC250HSA_REG_CP_COHER_START_DELAY);
+            put(w, BC250HSA_COHER_START_DELAY);
 
-        /* 7 and 8. Every compute unit of all four shader engines, through the command
-         *    processor's own mask path. The first two packets to drop when the command
-         *    processor refuses the opcode (open question 2 of the design). */
-        if ((env->flags & BC250HSA_DISPATCH_NO_CU_MASK) == 0u) {
-            put(w, BC250HSA_PACKET3_COMPUTE(BC250HSA_PKT3_SET_SH_REG_INDEX, 2u));
-            put(w,
-                (BC250HSA_SH_REG_INDEX_CU << 28) | BC250HSA_REG_COMPUTE_STATIC_THREAD_MGMT_SE0);
-            put(w, 0xFFFFFFFFu);
-            put(w, 0xFFFFFFFFu);
-            put(w, BC250HSA_PACKET3_COMPUTE(BC250HSA_PKT3_SET_SH_REG_INDEX, 2u));
-            put(w,
-                (BC250HSA_SH_REG_INDEX_CU << 28) | BC250HSA_REG_COMPUTE_STATIC_THREAD_MGMT_SE2);
-            put(w, 0xFFFFFFFFu);
-            put(w, 0xFFFFFFFFu);
+            /* 7 and 8. Every compute unit of all four shader engines, through the command
+             *    processor's own mask path. The first two packets to drop when the command
+             *    processor refuses the opcode (open question 2 of the design). */
+            if ((env->flags & BC250HSA_DISPATCH_NO_CU_MASK) == 0u) {
+                put(w, BC250HSA_PACKET3_COMPUTE(BC250HSA_PKT3_SET_SH_REG_INDEX, 2u));
+                put(w,
+                    (BC250HSA_SH_REG_INDEX_CU << 28) | BC250HSA_REG_COMPUTE_STATIC_THREAD_MGMT_SE0);
+                put(w, 0xFFFFFFFFu);
+                put(w, 0xFFFFFFFFu);
+                put(w, BC250HSA_PACKET3_COMPUTE(BC250HSA_PKT3_SET_SH_REG_INDEX, 2u));
+                put(w,
+                    (BC250HSA_SH_REG_INDEX_CU << 28) | BC250HSA_REG_COMPUTE_STATIC_THREAD_MGMT_SE2);
+                put(w, 0xFFFFFFFFu);
+                put(w, 0xFFFFFFFFu);
+            }
         }
     }
 
@@ -532,10 +574,15 @@ bc250hsa_status bc250hsa_pm4_ib_append(writer* w, const bc250hsa_dispatch* dispa
      *     0 (measured on reduce256, which has 1024 bytes of local memory). */
     rsrc2 = k->compute_pgm_rsrc2 &
             ~(uint32_t)(BC250HSA_RSRC2_LDS_SIZE_MASK << BC250HSA_RSRC2_LDS_SIZE_SHIFT);
-    rsrc2 |= (bc250hsa_lds_size_field(k->group_segment_bytes,
-                                      dispatch->launch.dynamic_group_bytes) &
-              BC250HSA_RSRC2_LDS_SIZE_MASK)
-             << BC250HSA_RSRC2_LDS_SIZE_SHIFT;
+    {
+        uint32_t units = bc250hsa_lds_size_field(k->group_segment_bytes,
+                                                 dispatch->launch.dynamic_group_bytes);
+        /* GFX11 allocates whole KiB and encodes the result in 512-byte units. */
+        if (topology) {
+            units = (units + 1u) & ~1u;
+        }
+        rsrc2 |= (units & BC250HSA_RSRC2_LDS_SIZE_MASK) << BC250HSA_RSRC2_LDS_SIZE_SHIFT;
+    }
     if (full || state->rsrc1 != k->compute_pgm_rsrc1 || state->rsrc2 != rsrc2) {
         values[0] = k->compute_pgm_rsrc1;
         values[1] = rsrc2;
@@ -625,9 +672,17 @@ bc250hsa_status bc250hsa_pm4_ib_append(writer* w, const bc250hsa_dispatch* dispa
     return BC250HSA_OK;
 }
 
-bc250hsa_status bc250hsa_pm4_build_batch(const bc250hsa_dispatch* dispatches, uint32_t count,
+bc250hsa_status bc250hsa_pm4_ib_append(writer* w, const bc250hsa_dispatch* dispatch,
+                                       const bc250hsa_pm4_env* env, int first,
+                                       bc250hsa_pm4_state* state)
+{
+    return append_dispatch(w, dispatch, env, first, state, NULL);
+}
+
+static bc250hsa_status build_batch(const bc250hsa_dispatch* dispatches, uint32_t count,
                                          const bc250hsa_pm4_env* env, uint32_t* dwords,
-                                         uint32_t dword_capacity, uint32_t* dwords_written)
+                                         uint32_t dword_capacity, uint32_t* dwords_written,
+                                         const bc250hsa_gfx11_topology* topology)
 {
     writer             w;
     bc250hsa_pm4_state state;
@@ -661,7 +716,7 @@ bc250hsa_status bc250hsa_pm4_build_batch(const bc250hsa_dispatch* dispatches, ui
 
     bc250hsa_pm4_ib_head(&w, env);
     for (i = 0; i < count; i++) {
-        status = bc250hsa_pm4_ib_append(&w, &dispatches[i], env, i == 0u, &state);
+        status = append_dispatch(&w, &dispatches[i], env, i == 0u, &state, topology);
         if (status != BC250HSA_OK) {
             return status;
         }
@@ -676,6 +731,41 @@ bc250hsa_status bc250hsa_pm4_build_batch(const bc250hsa_dispatch* dispatches, ui
     }
     *dwords_written = w.count;
     return BC250HSA_OK;
+}
+
+bc250hsa_status bc250hsa_pm4_build_batch(const bc250hsa_dispatch* dispatches, uint32_t count,
+                                         const bc250hsa_pm4_env* env, uint32_t* dwords,
+                                         uint32_t dword_capacity, uint32_t* dwords_written)
+{
+    return build_batch(dispatches, count, env, dwords, dword_capacity, dwords_written, NULL);
+}
+
+bc250hsa_status bc250hsa_pm4_gfx11_batch(const bc250hsa_gfx11_topology* topology,
+                                         const bc250hsa_dispatch* dispatches, uint32_t count,
+                                         const bc250hsa_pm4_env* env, uint32_t* dwords,
+                                         uint32_t capacity, uint32_t* written)
+{
+    uint32_t i;
+    if (!topology || !env || !written || !dwords || !dispatches || !count ||
+        count > BC250HSA_BATCH_DISPATCHES_MAX || env->struct_bytes != sizeof(*env) ||
+        !topology->num_se || topology->num_se > 8u ||
+        !topology->lds_bytes || topology->lds_bytes > 65536u || topology->lds_bytes % 1024u ||
+        env->ib_pad_dwords != 8u || env->fence_va >> 48 || !env->fence_va || (env->fence_va & 7u) ||
+        (env->flags & ~(BC250HSA_DISPATCH_START_AT_000 | BC250HSA_DISPATCH_FULL_STATE))) {
+        return BC250HSA_EINVAL;
+    }
+    for (i = 0; i < 8u; ++i) {
+        if ((i < topology->num_se) != (topology->cu_mask[i] != 0u)) {
+            return BC250HSA_EINVAL;
+        }
+    }
+    for (i = 0; i < count; ++i) {
+        bc250hsa_status status = check_gfx11(&dispatches[i], topology->lds_bytes);
+        if (status != BC250HSA_OK) {
+            return status;
+        }
+    }
+    return build_batch(dispatches, count, env, dwords, capacity, written, topology);
 }
 
 bc250hsa_status bc250hsa_pm4_build_dispatch(const bc250hsa_dispatch* dispatch,

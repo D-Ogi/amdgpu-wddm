@@ -410,4 +410,17 @@ typedef struct bc250hsa_fill_plan {
 
 bc250hsa_status bc250hsa_fill_split(uint64_t va, uint64_t bytes, bc250hsa_fill_plan* out);
 
+/* Internal compute stream fixture. No GFX11 context is opened by this build.
+ * Each active SE has one packed pair of CU masks. Unused SEs must be zero. */
+typedef struct bc250hsa_gfx11_topology {
+    uint32_t num_se;
+    uint32_t cu_mask[8];
+    uint32_t lds_bytes;
+} bc250hsa_gfx11_topology;
+
+bc250hsa_status bc250hsa_pm4_gfx11_batch(const bc250hsa_gfx11_topology* topology,
+                                         const bc250hsa_dispatch* dispatches, uint32_t count,
+                                         const bc250hsa_pm4_env* env, uint32_t* dwords,
+                                         uint32_t capacity, uint32_t* written);
+
 #endif /* BC250HSA_INTERNAL_H */
