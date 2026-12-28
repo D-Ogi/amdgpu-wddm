@@ -5236,10 +5236,15 @@ PhoenixDcn314PanelWake(_Inout_ BC250_DEVICE *Device)
     StartHealthEnter(Device);
     for (attempt = 0u; attempt < 3u && PhxDcnPlaneReady(Device, dcn); ++attempt) {
         status = PhxDcnConfirmPlane(kmd, dcn);
-        if (!PhxDcnPlaneReady(Device, dcn)) break;
+        if (!PhxDcnPlaneReady(Device, dcn)) {
+            GuardLog("phx-dcn314: panel wake skipped after plane check status=0x%08X", (ULONG)status);
+            break;
+        }
         if (NT_SUCCESS(status)) {
+            BOOLEAN ready;
             ExAcquireFastMutex(&dcn->BacklightLock);
-            if (PhxDcnPlaneReady(Device, dcn)) {
+            ready = PhxDcnPlaneReady(Device, dcn);
+            if (ready) {
                 if (dcn->PwmProfile == PhxPwmLen0001 && dcn->PwmWake != PhxPwmIdle) {
                     status = PhxDcnSetBacklightLevelHw(kmd, dcn, dcn->CurrentBrightness, FALSE);
                 }
@@ -5250,6 +5255,9 @@ PhoenixDcn314PanelWake(_Inout_ BC250_DEVICE *Device)
                 }
             }
             ExReleaseFastMutex(&dcn->BacklightLock);
+            if (!ready) {
+                GuardLog("phx-dcn314: panel wake skipped at backlight recheck");
+            }
             if (NT_SUCCESS(status)) break;
         }
         if (attempt == 2u) {
