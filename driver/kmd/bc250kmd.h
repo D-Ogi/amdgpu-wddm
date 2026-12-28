@@ -642,6 +642,7 @@ typedef struct _BC250_DEVICE {
     volatile LONG DesktopCompositorChanges;  // accepted changes of that word in this start
     volatile LONG DesktopCompositorRefused;  // refused escapes of this kind in this start
     volatile LONG GdiCpuCompositorPlaced;    // standard GDI textures placed with a CPU view in this start
+    volatile LONG GdiLocalWindowPlaced;      // GPU-only shared surfaces placed in the local segment in this start
     // BD-410: the OPM protected outputs (opm.c) and the log of DxgkDdiQueryInterface (query_interface.c). In the
     // device, not in a start: dxgkrnl may query and hold an interface across a stop and a start.
     BC250_OPM Opm;

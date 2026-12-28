@@ -892,6 +892,161 @@ static void PrivateGpuOnlyPolicy(void)
     CHECK(WddmGdiAllocationPolicy(2,0,0,&p) && p.CpuVisible && p.Cached && p.Aperture);
 }
 
+// The placement rule: a type-0 allocation of the private GPU-only group leaves the aperture for the local segment.
+// The aperture is system memory through the GART, and it exists so that a CPU opener can reach the bytes in
+// place. This group promises that no allocation of it gets a CPU view at all, so the aperture buys it nothing
+// and costs the engine the GART bandwidth on every read and every write.
+//   The negative cases matter more than the positive one here, so each of them says what must not move and why.
+static void LocalWindowPlacement(void)
+{
+    BC250_SURFACE_GPU_ONLY_RECORD gpuOnly;
+    unsigned long w[sizeof(BC250_SURFACE_RESOURCE_PRIVATE) / sizeof(unsigned long)];
+    BC250_GDI_ALLOCATION_POLICY p, before, old;
+    unsigned long type, klass;
+    unsigned int bytes;
+    const unsigned int v2 = 4 * (unsigned int)sizeof(unsigned long);
+    const unsigned int v3 = (unsigned int)sizeof(BC250_SURFACE_RESOURCE_PRIVATE);
+    const unsigned int v4 = (unsigned int)sizeof(BC250_SURFACE_GPU_ONLY_RECORD);
+
+    // (a) THE ONE CASE THAT MOVES: the group's record with the shared bit. The aperture goes, and nothing else
+    // in the policy does. The scan-out answers stay FALSE, on both sides of the asymmetric pair, because
+    // AccessedPhysically stays 0: that bit is what asks VidMm for the contiguous physical pages the display
+    // core is programmed with, and the display core never reads this surface.
+    CHECK(Bc250SurfaceGpuOnlyRecordInit(&gpuOnly, 1));
+    CHECK(WddmGdiRecordPolicy(&gpuOnly, v4, &p));
+    before = p;
+    CHECK(p.Aperture && !p.CpuVisible && !p.Cached && !p.AccessedPhysically);
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4), &p) == 1);
+    CHECK(!p.Aperture && !p.CpuVisible && !p.Cached && !p.AccessedPhysically);
+    CHECK(!WddmGdiScannable(&p) && !WddmGdiScannable(&before));
+    CHECK(!WddmGdiRecordScannable(&gpuOnly, v4) && !WddmGdiCreatedScannable(&gpuOnly, v4));
+    // Twice over the same policy is once: there is no aperture left to leave.
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4), &p) == 0 && !p.Aperture);
+    // The record derivation itself must not move: a new call gives what the first call gave. The compositor's
+    // user-mode driver calls WddmGdiRecordPolicy for its own answer and must keep reading the placement it
+    // reads today, and every memcmp against OldRecordPolicy in this file depends on the same thing.
+    //   Against OldRecordPolicy this group compares field by field and not whole, as PrivateGpuOnlyPolicy does
+    // above: the oracle is the derivation of the three assignments that WddmGdiRecordPolicy replaced, and it
+    // predates the no-CPU-access clause, so it still reports CpuVisible 1 here. The aperture and the physical
+    // bit are the two the oracle still covers, and they are the two this rule must leave to the record.
+    CHECK(WddmGdiRecordPolicy(&gpuOnly, v4, &p) && !memcmp(&p, &before, sizeof(p)));
+    CHECK(OldRecordPolicy(&gpuOnly, v4, &old) && p.Aperture == old.Aperture &&
+          p.AccessedPhysically == old.AccessedPhysically);
+
+    // (b) THE SAME GROUP WITHOUT THE SHARED BIT. It is in the local segment already, with AccessedPhysically 1,
+    // which is the placement a plain type-0 allocation gets. Nothing to do, and the bit that makes the display
+    // core able to read it must not be touched on the way past.
+    CHECK(Bc250SurfaceGpuOnlyRecordInit(&gpuOnly, 0));
+    CHECK(WddmGdiRecordPolicy(&gpuOnly, v4, &p) && !p.Aperture && p.AccessedPhysically);
+    before = p;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)));
+
+    // (c) THE D3D11 WINDOW BUFFER OF TODAY: a v3 texture record, shared, access word 0. It makes no promise
+    // about a CPU view, so this rule does not touch it, and it stays in the aperture. The shell cannot write
+    // the promise for a shared surface (driver/umd/dxvk/runtime-surface-allocation.cpp refuses the two
+    // together), so this negative is what the rule reads today for a D3D11 window buffer. It changes only
+    // when a later step gives the v3 record a no-CPU-access bit of its own, behind a capability the kernel
+    // driver publishes, as the DISPLAYABLE bit was given one.
+    bytes = Record(w, BC250_SURFACE_RESOURCE_TEXTURE_VERSION, 1ul, 0ul, v3);
+    CHECK(WddmGdiRecordPolicy(w, bytes, &p) && p.Aperture && p.CpuVisible);
+    before = p;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(w, bytes), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)));
+
+    // (d) A CACHED CPU READER. The CDD shadow and the staging surface carry CPU_READ, and they are mapped in
+    // place. Two clauses refuse them: no promise, and a policy that has a cached CPU view is not this case.
+    bytes = Record(w, 2ul, 1ul, BC250_SURFACE_RESOURCE_CPU_READ, v2);
+    CHECK(WddmGdiRecordPolicy(w, bytes, &p) && p.Aperture && p.Cached && p.CpuVisible);
+    before = p;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(w, bytes), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)));
+
+    // (e) A COMPOSED PRIMARY. v2 with PRIMARY: shared, in the aperture, and no promise.
+    bytes = Record(w, 2ul, 1ul, BC250_SURFACE_RESOURCE_PRIMARY, v2);
+    CHECK(WddmGdiRecordPolicy(w, bytes, &p) && p.Aperture);
+    before = p;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(w, bytes), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)));
+
+    // (f) A SCAN-OUT RECORD. WddmGdiScanoutPolicy has already placed it in the local segment with
+    // AccessedPhysically 1, because the display core reads it by physical address. This rule must leave that
+    // placement exactly as it is: it has no aperture to clear, and clearing anything else would take the
+    // contiguous pages away from a plane that is programmed with them.
+    bytes = Record(w, BC250_SURFACE_RESOURCE_TEXTURE_VERSION, 1ul,
+                   BC250_SURFACE_RESOURCE_PRIMARY | BC250_SURFACE_RESOURCE_SCANOUT, v3);
+    CHECK(WddmGdiRecordPolicy(w, bytes, &p) && !p.Aperture && p.AccessedPhysically && WddmGdiScannable(&p));
+    before = p;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(w, bytes), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)) && WddmGdiScannable(&p));
+
+    // (g) A CROSS-ADAPTER RESOURCE (BD-453). The aperture is its contract, not an accident: another adapter
+    // reads it there. It keeps CpuVisible, which is the clause that refuses it here.
+    bytes = Record(w, BC250_SURFACE_RESOURCE_TEXTURE_VERSION, 1ul, BC250_SURFACE_RESOURCE_CROSS_ADAPTER, v3);
+    CHECK(WddmGdiRecordPolicy(w, bytes, &p) && p.Aperture && p.CpuVisible);
+    before = p;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(w, bytes), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)));
+
+    // (h) EVERY STANDARD GDI TYPE. This rule reads a type-0 resource record; a standard allocation carries no
+    // such record, and types 1 to 8 are placed by WddmGdiAllocationPolicy and by the CPU compositor clause.
+    // The two clauses cannot both fire: that one acts on type 1 alone, this one on type 0 alone.
+    CHECK(Bc250SurfaceGpuOnlyRecordInit(&gpuOnly, 1));
+    for (type = 1ul; type <= 8ul; type++) {
+        if (!WddmGdiAllocationPolicy(type, 0, 0, &p)) continue;
+        before = p;
+        CHECK(Bc250GdiLocalWindowPlacement(type, Bc250CpuViewClassOfRecord(&gpuOnly, v4), &p) == 0);
+        CHECK(!memcmp(&p, &before, sizeof(p)));
+    }
+    CHECK(WddmGdiAllocationPolicy(1ul, 0, 0, &p) && Bc250GdiCompositorPlacement(1ul, 1, 1, &p));
+    before = p;
+    CHECK(p.CpuVisible && p.Aperture && p.Cached);
+    CHECK(Bc250GdiLocalWindowPlacement(1ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)));
+
+    // (i) NOTHING TO READ. A missing policy, a missing record, the wrong byte count and a record of another
+    // version all leave the placement alone. The promise is the whole admission, so a shape the parser
+    // refuses is a shape this rule refuses.
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4), NULL) == 0);
+    CHECK(WddmGdiRecordPolicy(&gpuOnly, v4, &p));
+    before = p;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(NULL, 0u), &p) == 0);
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4 - 1u), &p) == 0);
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4 + 1u), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)));
+    gpuOnly.Access = 0ul;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4), &p) == 0);
+    gpuOnly.Access = BC250_SURFACE_RESOURCE_NO_CPU_ACCESS;
+    gpuOnly.Version = BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4), &p) == 0);
+    gpuOnly.Version = BC250_SURFACE_RESOURCE_GPU_ONLY_VERSION;
+    gpuOnly.Magic = 0ul;
+    CHECK(Bc250GdiLocalWindowPlacement(0ul, Bc250CpuViewClassOfRecord(&gpuOnly, v4), &p) == 0);
+    CHECK(!memcmp(&p, &before, sizeof(p)));
+
+    // (j) THE COUPLING THIS RULE ACCEPTS, pinned. The CPU view class is the whole admission, so the rule's
+    // correctness now rests on cpu_view_policy.h. GPU_ONLY must be the only class that moves an aperture
+    // policy, and the v4 group must be the only record shape that gives that class. A change to
+    // Bc250CpuViewClassOfRecord that brings another class here, or that stops giving this one, fails below.
+    for (klass = BC250_CPU_VIEW_LEGACY; klass <= BC250_CPU_VIEW_LB7A_CROSS_ADAPTER; klass++) {
+        CHECK(WddmGdiAllocationPolicy(0ul, 1, 0, &p));
+        p.CpuVisible = 0;                       // what the no-CPU-access clause of the record policy does
+        before = p;
+        CHECK(p.Aperture && !p.Cached && !p.AccessedPhysically);
+        CHECK(Bc250GdiLocalWindowPlacement(0ul, klass, &p) == (klass == BC250_CPU_VIEW_GPU_ONLY));
+        if (klass == BC250_CPU_VIEW_GPU_ONLY) CHECK(!p.Aperture && !WddmGdiScannable(&p));
+        else CHECK(!memcmp(&p, &before, sizeof(p)));
+    }
+    CHECK(Bc250SurfaceGpuOnlyRecordInit(&gpuOnly, 1) &&
+          Bc250CpuViewClassOfRecord(&gpuOnly, v4) == BC250_CPU_VIEW_GPU_ONLY);
+    CHECK(Bc250SurfaceGpuOnlyRecordInit(&gpuOnly, 0) &&
+          Bc250CpuViewClassOfRecord(&gpuOnly, v4) == BC250_CPU_VIEW_GPU_ONLY);
+    // The D3D11 window buffer of today is LB7A_PLAIN, which is the class this rule refuses. That is the one
+    // line of this gate that says why the rule does not yet reach a D3D11 window buffer.
+    bytes = Record(w, BC250_SURFACE_RESOURCE_TEXTURE_VERSION, 1ul, 0ul, v3);
+    CHECK(Bc250CpuViewClassOfRecord(w, bytes) == BC250_CPU_VIEW_LB7A_PLAIN);
+}
+
 // BD-453, BD-454: GDI cross-adapter types 7 and 8 (buffer/ExistingHeap and 2D texture) and type-0 CROSS_ADAPTER record.
 static void CrossAdapterGdi(void)
 {
@@ -1112,6 +1267,7 @@ int main(int argc, char** argv)
     ScanoutPlacement();
     RecordDerivation();
     PrivateGpuOnlyPolicy();
+    LocalWindowPlacement();
     RefusalsCounted();
     ReceivedBlobs();
     CreateRollback();

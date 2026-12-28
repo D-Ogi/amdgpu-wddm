@@ -4,6 +4,7 @@
 #define BC250_GDI_ADMISSION_H
 #include "asic_ip.h"
 #include "gdi_private.h"
+#include "cpu_view_policy.h"
 
 // BD-060: the answer of DxgkDdiGetStandardAllocationDriverData, and what dxgkrnl asked for, per adapter start.
 // The old evidence counted successes only (Calls[] advances after the last refusal), so four GDI successes did not
@@ -412,5 +413,51 @@ static __inline int Bc250GdiCompositorPlacement(unsigned long Type, int CpuCompo
 {
     if (Type != 1ul || !CpuCompositor || !ApertureOffered || !Policy) return 0;
     return WddmGdiAllocationPolicy(2ul, 0, 0, Policy);
+}
+
+// The placement of one admitted type-0 LB7A allocation whose resource record carries the private group's promise
+// that no allocation of it gets a CPU view (surface_resource_private.h, the v4 NO_CPU_ACCESS group). 1 when it
+// moved Policy out of the aperture. 0 leaves Policy as Bc250Lb7aAdmit and the record derivation computed it.
+//
+// WHY. The aperture is system memory reached through the GART. It is there so that a CPU opener can read and
+// write the bytes in place, and the shared bit of a type-0 record is what puts a surface in it
+// (gdi_private.h, WddmGdiAllocationPolicy). A surface of this group has no CPU view at all to serve, so the
+// aperture buys it nothing, and it costs the engine the GART on every read and every write it makes of the
+// surface. The local segment needs no such translation, and on GFX11 it also keeps the GL2 cache, which the leaves
+// of system memory bypass (vidmm.c, system_mtype_uc). The bandwidth is the same: with unified memory both segments
+// are the same memory. The gain of this rule is not measured.
+//
+// THE APERTURE IS THE ONLY BIT THIS MOVES, and the other three are the argument that it is safe:
+//   CpuVisible         is already 0. The no-CPU-access clause of WddmGdiRecordPolicy cleared it when it read
+//                      the promise, so this rule takes no mapping away from anybody. It is a precondition
+//                      below, not an assignment, so a policy that still has a CPU view is left alone instead.
+//   Cached             is already 0. The parser of this group reports no cached CPU hint, and Cached needs
+//                      both that hint and the aperture. Also a precondition.
+//   AccessedPhysically STAYS AS IT IS, which for a shared type-0 record is 0. That bit is what asks VidMm for
+//                      the contiguous physical pages the display core is programmed with, and the display core
+//                      never reads this surface: it has no scan-out record, and a record that has one was
+//                      placed by WddmGdiScanoutPolicy before this rule sees it and keeps every bit of that
+//                      placement. Leaving the bit at 0 also keeps WddmGdiScannable 0, so no answer of the
+//                      DirectFlip rule moves in either direction (driver/contract/bc250_direct_flip.h).
+//
+// WHAT IT DOES NOT REACH. The class is the whole admission, and GPU_ONLY is the class of the v4 group alone, whose
+// parser admits the access word NO_CPU_ACCESS and no other. PRIMARY, CPU_READ, SCANOUT, DISPLAYABLE and
+// CROSS_ADAPTER records each have a class of their own, so none of them needs a clause here. Standard GDI
+// allocations carry no type-0 resource record and are refused by the type. The CPU compositor clause above acts
+// on type 1 alone and this one on type 0 alone, so the two can never both fire.
+//
+// WHY THE CLASS AND NOT THE RECORD BYTES. The alternative was to read the record here, as WddmGdiRecordPolicy
+// does. Both questions are "what did the creator say about CPU access", and cpu_view_policy.h is the one place
+// that answers it from a record, so a second parse here would be a second derivation of one fact and the two
+// could drift apart. The caller already carries the class for the CpuVisibleOnDemand rule (BD-352), so it costs
+// nothing to pass. The price of this choice is that a change to Bc250CpuViewClassOfRecord moves the placement
+// too; the gate pins the pair, case by case.
+static __inline int Bc250GdiLocalWindowPlacement(unsigned long Type, unsigned long CpuViewClass,
+                                                 BC250_GDI_ALLOCATION_POLICY* Policy)
+{
+    if (Type || !Policy || !Policy->Aperture || Policy->CpuVisible || Policy->Cached) return 0;
+    if (CpuViewClass != BC250_CPU_VIEW_GPU_ONLY) return 0;
+    Policy->Aperture = 0;
+    return 1;
 }
 #endif

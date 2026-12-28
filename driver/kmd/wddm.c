@@ -4925,6 +4925,20 @@ static BOOLEAN WddmMemoryLayout(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG
                                 _Out_ ULONGLONG* TableOffset, _Out_ ULONGLONG* TableLength);
 static void WddmSettleLargePageLayout(_Inout_ BC250_DEVICE* Device, ULONG SmallCarveout);
 
+// BD-296 part (b) / BD-223: the compositor report of the router (WddmDesktopCompositorEscape) and the witnesses of
+// the placement rules that read it belong to one start. Clear Reported first so a concurrent caps query never reads
+// stale GPU state across a restart.
+static void WddmResetDesktopStart(_Inout_ BC250_DEVICE* Device)
+{
+    InterlockedExchange(&Device->DesktopCompositorReported, 0);
+    InterlockedExchange(&Device->DesktopCpuCompositor, 0);
+    InterlockedExchange(&Device->DesktopCompositorChanges, 0);
+    InterlockedExchange(&Device->DesktopCompositorRefused, 0);
+    InterlockedExchange(&Device->GdiCpuCompositorPlaced, 0);
+    InterlockedExchange(&Device->GdiLocalWindowPlaced, 0);
+    InterlockedExchange(&Device->ApertureOffered, 0);
+}
+
 NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
 {
     BC250_WDDM* wddm;
@@ -5066,14 +5080,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     //   BD-296: the router's kill switch DwmForceCpu is a third route input. The KMD reads its copy in Parameters in
     // DriverEntry (GuardReadDesktopKillSwitch); on, the compositor is the CPU UMD whatever the two switches say.
     wddm->GdiHwAccelGate = (BOOLEAN)(GuardReadSetting(L"EnableGdiHwAccel", 1) != 0 || GuardLabGdiHwAccel());
-    // BD-296 part (b) / BD-223: the compositor report of the router (WddmDesktopCompositorEscape) belongs to one
-    // start. Clear Reported first so a concurrent caps query never reads stale GPU state across a restart.
-    InterlockedExchange(&Device->DesktopCompositorReported, 0);
-    InterlockedExchange(&Device->DesktopCpuCompositor, 0);
-    InterlockedExchange(&Device->DesktopCompositorChanges, 0);
-    InterlockedExchange(&Device->DesktopCompositorRefused, 0);
-    InterlockedExchange(&Device->GdiCpuCompositorPlaced, 0);
-    InterlockedExchange(&Device->ApertureOffered, 0);
+    WddmResetDesktopStart(Device);
     {
         int capability = 0;
         const int killSwitch = GuardDesktopKillSwitch();
@@ -7530,6 +7537,38 @@ typedef struct _BC250_CREATE_CALL {
     unsigned long CpuViewClass;
 } BC250_CREATE_CALL;
 
+// The two placement overrides of an admitted allocation, and the witness of each. Neither changes the object, its
+// private blob, its resource record or its type: each changes the segment the allocation is created in, which the
+// caller reads back from Policy. The two can never both fire, because one acts on a standard GDI texture (type 1)
+// and the other on a type-0 resource record, so the order of the two clauses carries no meaning.
+static void WddmPlacementOverrides(_Inout_ BC250_DEVICE* Device, unsigned long GdiType, int ApertureOffered,
+                                   unsigned long CpuViewClass,
+                                   _In_ const BC250_WDDM_ALLOCATION_PRIVATE* Private,
+                                   _Inout_ BC250_GDI_ALLOCATION_POLICY* Policy)
+{
+    // BD-296 part (b): with the CPU compositor reported for this start (WddmDesktopCompositorEscape), a standard
+    // texture gets the type 2 placement, the aperture with a cached CPU view, so that the CPU UMD can map the window
+    // contents that GDI draws into it. The GDI paths address the texture through its GPU virtual address in either
+    // segment (Bc250GdiCompositorPlacement).
+    if (Bc250GdiCompositorPlacement(GdiType, InterlockedCompareExchange(&Device->DesktopCpuCompositor, 0, 0) != 0,
+                                    ApertureOffered, Policy)) {
+        const LONG placed = InterlockedIncrement(&Device->GdiCpuCompositorPlaced);
+        if (Bc250LogFirst(placed, 4) || (ULONG)placed % 1000u == 0)
+            GuardLog("wddm: standard texture %lu with a CPU view for the CPU compositor (%lux%lu, %llu bytes)",
+                     (ULONG)placed, (ULONG)Private->Width, (ULONG)Private->Height, (ULONGLONG)Private->Size);
+    }
+    // A type-0 allocation of the private GPU-only group has no CPU view to serve, so the shared bit of
+    // its record need not keep it in the aperture. The aperture is system memory through the GART, and the engine
+    // pays that on every read and every write of the surface. Because AccessedPhysically stays as it is, the
+    // scan-out answer of the caller stays as it is too (Bc250GdiLocalWindowPlacement).
+    if (Bc250GdiLocalWindowPlacement(GdiType, CpuViewClass, Policy)) {
+        const LONG placed = InterlockedIncrement(&Device->GdiLocalWindowPlaced);
+        if (Bc250LogFirst(placed, 4) || (ULONG)placed % 1000u == 0)
+            GuardLog("wddm: gpu-only surface %lu in the local segment instead of the aperture (%lux%lu, %llu bytes)",
+                     (ULONG)placed, (ULONG)Private->Width, (ULONG)Private->Height, (ULONGLONG)Private->Size);
+    }
+}
+
 static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Slot)
 {
     BC250_CREATE_CALL* call = (BC250_CREATE_CALL*)Context;
@@ -7768,26 +7807,16 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     // bits move together in WddmGdiScanoutPolicy: AccessedPhysically is derived from Aperture, so
     // clearing Aperture here and not re-deriving it would declare a VRAM surface VidMm need not back
     // contiguously - which is exactly the surface the display core must not be given.
-    //   Since 0.7.209.1 the whole type-0 placement is one call of WddmGdiRecordPolicy, which the
-    // compositor's user-mode driver calls as well: the shell may only answer CheckDirectFlipSupport TRUE
-    // about a surface the display core can read, and it must derive that from the same record and the
-    // same arithmetic that place the allocation here. The call is made once per CreateAllocation, in
-    // Bc250WddmCreateAllocation, before any object exists - a record the derivation refuses fails the
-    // whole DDI there, not here, so no refusal can leave an allocation object and a published
-    // hAllocation behind. The values are the ones Bc250Lb7aAdmit computed above for a type-0 blob, and
-    // the gdi-admission gate asserts that equality for every record shape.
+    //   Since 0.7.209.1 the compositor's user-mode driver calls WddmGdiRecordPolicy as well: the shell may
+    // only answer CheckDirectFlipSupport TRUE about a surface the display core can read, so it derives that
+    // from the same record and the same arithmetic. The call is made once per CreateAllocation, in
+    // Bc250WddmCreateAllocation, before any object exists - a record it refuses fails the whole DDI there, not
+    // here, so no refusal leaves an allocation object and a published hAllocation behind. The gdi-admission
+    // gate asserts for every record shape that its values equal the ones Bc250Lb7aAdmit computed above.
+    //   WddmPlacementOverrides then clears Aperture for the GPU-only class, and user mode does not see that. It
+    // changes no WddmGdiScannable answer. A rule that changes one must be in the shared derivation instead.
     if (!gdiType) policy = call->RecordPolicy;
-    // BD-296 part (b): with the CPU compositor reported for this start (WddmDesktopCompositorEscape), a standard
-    // texture gets the type 2 placement, the aperture with a cached CPU view, so that the CPU UMD can map the window
-    // contents that GDI draws into it. Only the placement changes: the object keeps type 1 and its LB7A blob, and the
-    // GDI paths address the texture through its GPU virtual address in either segment (Bc250GdiCompositorPlacement).
-    if (Bc250GdiCompositorPlacement(gdiType, InterlockedCompareExchange(&device->DesktopCpuCompositor, 0, 0) != 0,
-                                    apertureOffered, &policy)) {
-        const LONG placed = InterlockedIncrement(&device->GdiCpuCompositorPlaced);
-        if (Bc250LogFirst(placed, 4) || (ULONG)placed % 1000u == 0)
-            GuardLog("wddm: standard texture %lu with a CPU view for the CPU compositor (%lux%lu, %llu bytes)",
-                     (ULONG)placed, (ULONG)private->Width, (ULONG)private->Height, (ULONGLONG)private->Size);
-    }
+    WddmPlacementOverrides(device, gdiType, apertureOffered, call->CpuViewClass, private, &policy);
     object->Scannable = (BOOLEAN)(!gdiType && WddmGdiScannable(&policy));
     info->PreferredSegment.SegmentId0 = policy.Aperture ? BC250_WDDM_SEGMENT_APERTURE : BC250_WDDM_SEGMENT_VRAM;
     info->SupportedReadSegmentSet = BC250_WDDM_SEGMENT_SET(info->PreferredSegment.SegmentId0);
