@@ -1081,6 +1081,41 @@ static void load_boost(void)
 	CHECK(ctl.applied_pct == 60u && !ctl.boost_raised);
 	CHECK(llm_tick(&io, &ec, &ctl, 70000) == 0 && ctl.applied_pct == 60u && !ctl.boost);
 
+	/* The performance profile still gets the raise. */
+	start(&ec, &io, &ctl);
+	memset(&r, 0, sizeof(r));
+	r.mode = BC250_FAN_MODE_CURVE;
+	r.profile = BC250_FAN_PROFILE_PERFORMANCE;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && !ctl.boost);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && ctl.boost && ctl.boost_raised && ctl.applied_pct == 100u);
+	/* The quiet profile gives the whole heavy-time account back, not only the flag. The next profile that gets
+	 * the raise earns it from the start again. */
+	r.profile = BC250_FAN_PROFILE_QUIET;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && !ctl.boost && ctl.boost_load_ms == 0u &&
+	      ctl.boost_hold_ms == 0u && ctl.boost_why == 0u);
+	r.profile = BC250_FAN_PROFILE_PERFORMANCE;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && !ctl.boost);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && ctl.boost);
+	/* The step that chooses a fixed duty or full speed in an emergency starts the wait of the slope
+	 * rule again, both halves of it. The quiet profile walks the fan down, which is when that wait runs. */
+	r.mode = BC250_FAN_MODE_CURVE;
+	r.profile = BC250_FAN_PROFILE_QUIET;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	for (i = 0; i < 11u; i++)
+		CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0);
+	/* The slope rule holds the duty for BC250_FAN_FALL_HOLD_MS and then walks it down a step at a time, so by
+	 * now the gap of the next step is running. */
+	CHECK(ctl.fall_wait_ms != 0u && ctl.applied_pct < 100u);
+	r.mode = BC250_FAN_MODE_FIXED;
+	r.profile = 0;
+	r.fixed_pct = 70;
+	r.lease_ms = 5000;
+	CHECK(bc250_fan_set(&ctl, &r) == BC250_FAN_ERROR_OK);
+	CHECK(llm_tick(&io, &ec, &ctl, 61000) == 0 && ctl.fall_wait_ms == 0u && ctl.below_ms == 0u);
+
 	/* The temperature's own rise is a heavy load too, even with the GPU quiet: 1 C a second with the load feed
 	 * present arms the boost. The window is BC250_FAN_BOOST_RISE_MS long, so the first one closes at 3 s. */
 	start(&ec, &io, &ctl);

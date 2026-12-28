@@ -690,7 +690,7 @@ help.setting.hdr|rev|af54494e|Wysoki zakres dynamiki: jaśniejsze rozbłyski i w
 help.setting.vrr|rev|4662d04f|Monitor dostosowuje się do liczby klatek gry, dzięki czemu ruch jest płynniejszy. Wkrótce.
 help.setting.power|rev|3659317e|Największa moc, jaką może pobierać układ. Wkrótce.
 help.setting.fan|rev|e5088079|Wybiera, kto steruje wentylatorem obudowy. Automatycznie zostawia to ustawieniu płyty w BIOS. Krzywa sterownika utrzymuje nieco wyższe obroty niż standardowe ustawienie płyty, gdy układ jest gorący. Tryb Cicho daje niższe obroty poniżej 80 °C, a Wydajność wyższe w całym zakresie. Od 87 °C wentylator zawsze pracuje na pełnych obrotach.
-help.setting.fan-boost|rev|6e077955|Pozwala sterownikowi przejść na pełne obroty wentylatora, gdy grafika zaczyna pracować intensywnie, zamiast czekać, aż układ się nagrzeje. Jest włączone domyślnie. Wyłącz je, jeśli o obrotach ma decydować sama krzywa; nowe ustawienie działa po ponownym uruchomieniu systemu Windows.
+help.setting.fan-boost|rev|1afc0a2c|Pozwala sterownikowi przejść na pełne obroty wentylatora, gdy grafika zaczyna pracować intensywnie, zamiast czekać, aż układ się nagrzeje. Jest włączone domyślnie. Cicha krzywa z tego nie korzysta. Wyłącz je, jeśli o obrotach ma decydować sama krzywa; nowe ustawienie działa po ponownym uruchomieniu systemu Windows.
 help.setting.cache-clear|rev|c75227ac|Usuwa pamięć podręczną shaderów. Wkrótce.
 # ---- advanced tuning: the voltage curve and the processor (0.7.210) ----
 graphics.tuning.title|rev|e6d2df01|Zaawansowane dostrajanie
@@ -867,7 +867,7 @@ perf.fan.boost.now|rev|1a7edb80|Wentylator pracuje teraz na pełnych obrotach, b
 perf.fan.boost.after-restart|rev|41495538|Nowe ustawienie działa po ponownym uruchomieniu systemu Windows.
 perf.fan.refuse.boost-on-already|rev|9da898c4|Pełne obroty przy dużym obciążeniu są już włączone.
 perf.fan.refuse.boost-off-already|rev|2076873d|Pełne obroty przy dużym obciążeniu są już wyłączone.
-plan.line.fan-boost-on|rev|0233bb62|Wentylator pracuje na pełnych obrotach, gdy grafika jest mocno obciążona.
+plan.line.fan-boost-on|rev|e6e5c5f9|Wentylator pracuje na pełnych obrotach, gdy grafika jest mocno obciążona. Cicha krzywa tego nie robi.
 plan.line.fan-boost-off|rev|043650b9|Wentylator trzyma się tylko krzywej, także gdy grafika jest mocno obciążona.
 plan.title.fan-boost-on|rev|60ac49bb|Włącz pełne obroty wentylatora przy dużym obciążeniu
 plan.title.fan-boost-off|rev|37126bef|Wyłącz pełne obroty wentylatora przy dużym obciążeniu
