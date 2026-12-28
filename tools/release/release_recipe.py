@@ -8,8 +8,9 @@ release and no commit that a release chooses. pins/<version>.json says only what
 commit for each repository, and each row or input that stays at another commit, with the reason. The pins carry the
 digest of the recipe that they belong to, so a later recipe cannot change what an old release contained.
 
-  release_recipe.py compose --pins <pins.json> --write <manifest.json> [--recipe <recipe.json>] [--report <file>]
+  release_recipe.py compose --pins <pins.json> --write <manifest.json> [--recipe <recipe.json>] [--receipt <file>]
       Writes the manifest that build_release_set.py plans from. A fault in the recipe or in the pins writes nothing.
+      The receipt holds the digest of the recipe and of the pins and the SHA-256 of the manifest.
   release_recipe.py digest [--recipe <recipe.json>]
       The digest that new pins must carry.
 """
@@ -129,26 +130,30 @@ def main():
     c = sub.add_parser("compose")
     c.add_argument("--pins", required=True)
     c.add_argument("--write", required=True)
-    c.add_argument("--report")
+    c.add_argument("--receipt")
     d = sub.add_parser("digest")
     for p in (c, d):
         p.add_argument("--recipe", default=str(RECIPE))
     args = parser.parse_args()
-    recipe = load_strict(args.recipe)
-    if args.command == "digest":
+    try:
+        recipe = load_strict(args.recipe)
+        pins = None if args.command == "digest" else load_strict(args.pins)
+    except (OSError, ValueError) as e:
+        print(f"FAIL {e}")
+        return 1
+    if pins is None:
         print(digest(recipe))
         return 0
-    pins = load_strict(args.pins)
     manifest, errors = compose(recipe, pins)
     for e in errors:
         print(f"FAIL {e}")
     if errors:
         return 1
     build_release_set.write_json(args.write, manifest)
-    if args.report:
-        build_release_set.write_json(args.report, {"tool": "release_recipe", "version": pins["version"],
-                                                   "recipe_sha256": digest(recipe), "pins_sha256": digest(pins),
-                                                   "manifest_sha256": build_release_set.sha256_file(args.write)})
+    if args.receipt:
+        build_release_set.write_json(args.receipt, {"tool": "release_recipe", "version": pins["version"],
+                                                    "recipe_sha256": digest(recipe), "pins_sha256": digest(pins),
+                                                    "manifest_sha256": build_release_set.sha256_file(args.write)})
     print(f"composed {pins['version']}: {len(manifest['rows'])} rows -> {args.write}")
     return 0
 

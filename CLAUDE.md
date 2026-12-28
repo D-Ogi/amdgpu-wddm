@@ -123,5 +123,5 @@ pwsh -NoProfile -File tools/quality/quick.ps1 -Workspace $env:BC250_ROOT -RepoRo
 pwsh -NoProfile -File driver/kmd/build.ps1 -Kits <kits> -Out <out> -Flavour release -CompileOnly
 pwsh -NoProfile -File tools/build/build-umd-d3d12.ps1 -OutputDir <out> -Flavour release
 python tools/quality/flavour_gate.py --flavour release --kmd <bc250kmd.sys> --pe <dir>
-pwsh -NoProfile -File tools/release/build-release-set.ps1 -Manifest <manifest> -Root $env:BC250_ROOT -Out <out> -Sources tools/release/release-sources.json -Plan
+pwsh -NoProfile -File tools/release/build-release-set.ps1 -Pins tools/release/pins/<version>.json -Root $env:BC250_ROOT -Out <out> -Sources tools/release/release-sources.json -Plan
 ```

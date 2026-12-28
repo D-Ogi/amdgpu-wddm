@@ -52,7 +52,7 @@ is `docs/testing/INSTALL.md`. It is copied into the package as `INSTALL.md`. The
 | `JsonReceipt.psm1` | The receipt writer of `build-release-set.ps1`: a part file moved over the receipt, with a short retry while a reader holds the receipt. |
 | `ReleasePreflight.psm1` | The checks of a release whose inputs are in place before the first step, with one implementation each. The release notes of the version. The flavour gate on the source pins of a flavour. The PE image identity of a signed EFI kit stage against the file that its row pins. The marker guard and the both-lines gate, which read this repository and the pinned commits only. `build-release.ps1`, a package round of `build-release-set.ps1` and its `-Register` step all call them. One more check is for the package round only. It reads `hardware-smoke.json` of the set directory. That file must have a passed test on a board for each user-mode API, with the driver files of this release. `-NoHardwareSmoke <reason>` skips it and puts the reason into `package-report.json`. Each check gives its failures back to the caller. The round can thus name every failure in one message, before its first step. Host test `test-release-preflight.ps1`, the `release-preflight` check of `tools\quality\quick.ps1`. |
 | `test_provenance.py` | Host test of `provenance.py` in temporary repositories. It is the `release-provenance` check of `tools\quality\quick.ps1`. |
-| `build-release-set.ps1`, `build_release_set.py` | Builds every component of a release set from a release manifest, in parallel, after its gates, and writes the `release-sources.json` rows of the result. See "Release set builds" below. |
+| `build-release-set.ps1`, `build_release_set.py` | Builds every component of a release set from the pins of a release, in parallel, after its gates, and writes the `release-sources.json` rows of the result. See "Release set builds" below. |
 | `containment.py`, `test_build_containment.py` | Gate (release set plan). The `containment` list of the manifest names the commit of each defect row of the release. Each such commit must be an ancestor of every row commit of its repository that the entry names. A pinned input commit of that repository counts as a row commit. The name `@recipe` stands for `recipe_commit`. From tester.38 on, a manifest without the list fails. An empty list says that the release names no such commits. `python tools\release\containment.py <manifest>` runs the gate alone. |
 | `release-manifest.schema.json`, `release-tester.32.json` | The contract of a release manifest, and the manifest of tester.32 as an example. |
 | `release-recipe.json`, `pins\<version>.json`, `release-pins.schema.json` | The recipe of every release and the pins of one release. The recipe says how each component is built, tested and packed. The pins give the version and the commits. |
@@ -383,8 +383,14 @@ the same commit that records the result.
 
 ## Release set builds
 
-`build-release-set.ps1` builds the components of a release set with one command. Its input is a release manifest. The
-contract is `release-manifest.schema.json`, and `release-tester.32.json` is the example. The manifest has one row for each component
+`build-release-set.ps1` builds the components of a release set with one command. Its input is the pins of one release,
+`pins\<version>.json`: the version, one commit for each repository, and each row that stays at another commit, with the
+reason. All other facts are in `release-recipe.json`, the one recipe of every release. `release_recipe.py` composes the
+release manifest from the two, one time for each run, into `<Out>\release-manifest.json`. The pins name the digest of
+their recipe. When the recipe changes, the pins of an older release do not compose with it. Build an old release from
+the checkout of its own time.
+
+The contract of the manifest is `release-manifest.schema.json`. The manifest has one row for each component
 build: the repository and the commit, the recipe of this repository and its arguments, the flavour, the
 architecture, the compiler, and the files of the build with the package path of each. `build_release_set.py` reads the
 manifest, makes the plan and runs the gates. The script runs the builds.
@@ -418,18 +424,19 @@ submodules (BD-264).
 The `tests` of a row are its host tests. They run on the output of the build before its tree is removed. The numbers
 of their summary lines go into the report.
 
-The script writes three files into `-Out`:
+The script writes these files into `-Out`:
 
 | File | Content |
 |---|---|
+| `release-manifest.json`, `release-manifest-receipt.json` | The manifest of this run, and the SHA-256 of the recipe, of the pins and of the manifest. |
 | `release-sources.rows.json` | A `release-sources.json` row for each output, and the PDB and the image digest of each output. |
 | `release-sources.json` | Only with `-MergeInto <file>`: a copy of that file, with these rows in place of the old rows. Give it to `build-release.ps1`, with `-BuildRecords <Out>\artifacts`. |
 | `release-report.json` | Each gate, build, test and time. |
 
 ```
-pwsh -File tools\release\build-release-set.ps1 -Manifest tools\release\release-tester.32.json -Out <dir> -Plan
-pwsh -File tools\release\build-release-set.ps1 -Manifest tools\release\release-tester.32.json -Out <dir> -Compare <release-sources.json>
-pwsh -File tools\release\build-release-set.ps1 -Manifest tools\release\release-tester.32.json -Out <dir> -Only hosted-*
+pwsh -File tools\release\build-release-set.ps1 -Pins tools\release\pins\<version>.json -Out <dir> -Plan
+pwsh -File tools\release\build-release-set.ps1 -Pins tools\release\pins\<version>.json -Out <dir> -Compare <release-sources.json>
+pwsh -File tools\release\build-release-set.ps1 -Pins tools\release\pins\<version>.json -Out <dir> -Only hosted-*
 ```
 
 `-Plan` prints the gates and each build with its command line, and builds nothing. `-Only` builds only the rows that
@@ -483,7 +490,7 @@ checks the fourth:
    Only the first release with the self-update (tester.37) uses `-FirstUpdate` in place of `-PinsFrom`.
 
 ```
-pwsh -File tools\release\build-release-set.ps1 -Manifest tools\release\release-tester.32.json -Out <dir> -Register
+pwsh -File tools\release\build-release-set.ps1 -Pins tools\release\pins\<version>.json -Out <dir> -Register
 git commit --only -- tools/release/release-sources.json docs/testing/THIRD-PARTY.md   (then push)
 pwsh -File tools\release\build-release-set.ps1 -Package -From <dir> -UmdSource <Mesa tree> -UmdBuild <its build>
 git show v<previous release>:tools/release/installer/nagi-update.ps1 > <dir>\previous-nagi-update.ps1

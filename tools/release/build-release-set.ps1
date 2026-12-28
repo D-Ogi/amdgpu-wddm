@@ -1,18 +1,21 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
-# The one-command build of a release set: every component build that a release manifest names, from the commits it
-# pins, after the gates, in parallel within the disk budget of this workspace, with the host tests of each line, and
-# the release-sources.json rows of what it built.
+# The one-command build of a release set: every component build of the release recipe, from the commits that the
+# pins of the release name, after the gates, in parallel within the disk budget of this workspace, with the host
+# tests of each line, and the release-sources.json rows of what it built.
 #
-#   pwsh -File tools\release\build-release-set.ps1 -Manifest <release.json> -Out <dir under BC250_ROOT>
+#   pwsh -File tools\release\build-release-set.ps1 -Pins tools\release\pins\<version>.json -Out <dir under BC250_ROOT>
 #        [-Root <BC250_ROOT>] [-Sources <release-sources.json>] [-Only <id or pattern>[,...]] [-Plan]
-#        [-AllowUnpushed] [-MaxParallel <n>] [-Jobs <n>] [-Version <v>] [-Work <dir>] [-Tool name=path[,...]]
+#        [-AllowUnpushed] [-MaxParallel <n>] [-Jobs <n>] [-Work <dir>] [-Tool name=path[,...]]
 #        [-PackageCache <dir>] [-SizeGuard <size-guard.py>] [-GuardMaxAge <s>] [-BuildTimeout <s>] [-KeepGoing]
 #        [-Keep] [-Compare <release-sources.json>] [-MergeInto <release-sources.json>] [-Register]
 #        [-LedgerDebtReason <text>]
 #
-# The manifest (release-manifest.schema.json; release-tester.32.json is an example) has one row per component build:
+# The pins hold what one release chooses: its version and its commits. release_recipe.py composes the manifest from
+# them and from the one recipe (release-recipe.json), one time, when this run owns -Out: <Out>\release-manifest.json.
+# Every later step reads that file. <Out>\release-manifest-receipt.json holds the SHA-256 of the three.
+# The manifest (release-manifest.schema.json) has one row per component build:
 # the repository and commit, the recipe of this repository and its arguments, the flavour, the architecture, the
 # compiler, and the files the build makes with the package paths they ship as. build_release_set.py reads it and plans.
 #
@@ -25,7 +28,7 @@
 #    compiler     each row names its compiler, the recipe's command line names it too where the recipe takes
 #                 -Compiler, and the compiler policy allows it (clang-cl for user mode, msvc with a reason);
 #    state-history  for each row that builds the state worker (driver/state/installer-build.ps1), the state catalog
-#                 of every published tester tag with a version below -Version is in driver/state/history at
+#                 of every published tester tag with a version below this one is in driver/state/history at
 #                 the row's commit, and each history file is named by its catalog identity
 #                 (tools/state/check_history.py): else the worker moves the removal record of that release aside;
 #    size         the size guard (scratch\cleanup-250\size-guard.py) says the workspace is under its warning lines.
@@ -110,7 +113,7 @@
 # build matches); 1 otherwise.
 [CmdletBinding(DefaultParameterSetName = 'Set')]
 param(
-    [Parameter(ParameterSetName = 'Set', Mandatory)][string]$Manifest,
+    [Parameter(ParameterSetName = 'Set', Mandatory)][string]$Pins,
     [Parameter(ParameterSetName = 'Set', Mandatory)][string]$Out,
     [Parameter(ParameterSetName = 'Set')]
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { Split-Path (Split-Path (Split-Path $PSScriptRoot)) }),
@@ -127,8 +130,8 @@ param(
     [Parameter(ParameterSetName = 'Set')][Parameter(ParameterSetName = 'Package')][switch]$AllowUnpushed,
     [Parameter(ParameterSetName = 'Set')][ValidateRange(1, 64)][int]$MaxParallel = 3,
     [Parameter(ParameterSetName = 'Set')][int]$Jobs = 0,
-    # The release version for {version}; the manifest's own by default.
-    [Parameter(ParameterSetName = 'Set')][string]$Version = '',
+    # The recipe that the pins belong to. They name its digest, so another recipe is refused. For the host tests.
+    [Parameter(ParameterSetName = 'Set')][string]$Recipe = (Join-Path $PSScriptRoot 'release-recipe.json'),
     [Parameter(ParameterSetName = 'Set')][string]$Work,
     [Parameter(ParameterSetName = 'Set')][string[]]$Tool,
     [Parameter(ParameterSetName = 'Set')][string]$ContextInputs = (Join-Path $PSScriptRoot 'build-context-inputs.json'),
@@ -902,7 +905,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
 $started = [DateTime]::UtcNow
 $Root = [IO.Path]::GetFullPath($Root)
 $Out = [IO.Path]::GetFullPath($Out)
-$Manifest = [IO.Path]::GetFullPath($Manifest)
+$Pins = [IO.Path]::GetFullPath($Pins)
 if (-not $Work) { $Work = Join-Path $Root 'scratch\repro-builds\bt' }
 $Work = [IO.Path]::GetFullPath($Work)
 if (-not $PackageCache) { $PackageCache = Join-Path $Root 'scratch\repro-builds\packagecache' }
@@ -914,35 +917,6 @@ if ($Flavour -ne 'all' -and $Register) {
 }
 if ($UmdSource) { $env:BC250_UMD_SOURCE = [IO.Path]::GetFullPath($UmdSource) }
 if ($UmdBuild) { $env:BC250_UMD_BUILD = [IO.Path]::GetFullPath($UmdBuild) }
-# Fail fast on umd-gate before hashing toolchains or running multi-minute preflight gates when a selected KMD row needs it.
-if (Test-Path -LiteralPath $Manifest) {
-    $rawManifest = Read-Json $Manifest
-    $candidateRows = @($rawManifest.rows)
-    if ($Flavour -ne 'all') {
-        $candidateRows = @($candidateRows | Where-Object { $_.flavour -in @($Flavour, 'shared') })
-    }
-    if ($Only.Count) {
-        $candidateRows = @($candidateRows | Where-Object {
-            $rid = $_.id
-            @($Only | Where-Object { $rid -like $_ }).Count -gt 0
-        })
-    }
-    $kmdPreRows = @($candidateRows | Where-Object { $_.recipe -eq 'driver/kmd/build.ps1' -or $_.recipe -eq 'driver\kmd\build.ps1' })
-    if ($kmdPreRows.Count) {
-        $preUmdErrors = [Collections.Generic.List[string]]::new()
-        foreach ($n in 'BC250_UMD_SOURCE', 'BC250_UMD_BUILD') {
-            $v = [Environment]::GetEnvironmentVariable($n)
-            if (-not $v) { $preUmdErrors.Add("$n is not set: set it (or pass -UmdSource / -UmdBuild) to the umd-gate tree of the release (Mesa at the zink-umd row commit, and its configured build)") }
-            elseif (-not (Test-Path -LiteralPath $v -PathType Container)) { $preUmdErrors.Add("$n=$v is not a folder") }
-        }
-        if ($preUmdErrors.Count) {
-            'gate umd-gate: FAIL (fail-fast precheck before context hashing and preflight gates)'
-            foreach ($line in $preUmdErrors) { "  $line" }
-            'build-release-set: umd-gate failed fast, so nothing is built'
-            exit 1
-        }
-    }
-}
 $tools = @{ kits = (Join-Path $Root 'toolchain\nuget') }
 foreach ($t in @($Tool | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
     $k, $v = $t -split '=', 2
@@ -959,7 +933,38 @@ $planFile = Join-Path $Out 'plan.json'
 $reportFile = Join-Path $Out 'release-report.json'
 $rowsFile = Join-Path $Out 'release-sources.rows.json'
 
-"$(Get-Utc) build-release-set: $Manifest"
+"$(Get-Utc) build-release-set: $Pins"
+$Manifest = Join-Path $Out 'release-manifest.json'
+$manifestReceipt = Join-Path $Out 'release-manifest-receipt.json'
+& $python -B (Join-Path $PSScriptRoot 'release_recipe.py') compose --pins $Pins --recipe ([IO.Path]::GetFullPath($Recipe)) --write $Manifest --receipt $manifestReceipt
+if ($LASTEXITCODE -ne 0) { 'build-release-set: the pins and the recipe give no manifest (see above), so nothing is built'; exit 1 }
+# Fail fast on umd-gate before hashing toolchains or running multi-minute preflight gates when a selected KMD row needs it.
+$rawManifest = Read-Json $Manifest
+$candidateRows = @($rawManifest.rows)
+if ($Flavour -ne 'all') {
+    $candidateRows = @($candidateRows | Where-Object { $_.flavour -in @($Flavour, 'shared') })
+}
+if ($Only.Count) {
+    $candidateRows = @($candidateRows | Where-Object {
+        $rid = $_.id
+        @($Only | Where-Object { $rid -like $_ }).Count -gt 0
+    })
+}
+$kmdPreRows = @($candidateRows | Where-Object { $_.recipe -eq 'driver/kmd/build.ps1' -or $_.recipe -eq 'driver\kmd\build.ps1' })
+if ($kmdPreRows.Count) {
+    $preUmdErrors = [Collections.Generic.List[string]]::new()
+    foreach ($n in 'BC250_UMD_SOURCE', 'BC250_UMD_BUILD') {
+        $v = [Environment]::GetEnvironmentVariable($n)
+        if (-not $v) { $preUmdErrors.Add("$n is not set: set it (or pass -UmdSource / -UmdBuild) to the umd-gate tree of the release (Mesa at the zink-umd row commit, and its configured build)") }
+        elseif (-not (Test-Path -LiteralPath $v -PathType Container)) { $preUmdErrors.Add("$n=$v is not a folder") }
+    }
+    if ($preUmdErrors.Count) {
+        'gate umd-gate: FAIL (fail-fast precheck before context hashing and preflight gates)'
+        foreach ($line in $preUmdErrors) { "  $line" }
+        'build-release-set: umd-gate failed fast, so nothing is built'
+        exit 1
+    }
+}
 $contextFile = Join-Path $Out 'build-context.json'
 $contextArgs = @('-B', (Join-Path $PSScriptRoot 'build_context.py'), '--root', $Root, '--repo', $repo, '--manifest', $Manifest, '--declarations', $ContextInputs, '--flavour', $Flavour, '--write', $contextFile)
 foreach ($t in @($Tool | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) { $contextArgs += @('--tool', $t) }
@@ -975,7 +980,6 @@ $planArgs = @($buildReleaseSet, 'plan', '--manifest', $Manifest, '--root', $Root
 if ($Sources) { $planArgs += @('--sources', [IO.Path]::GetFullPath($Sources)) }
 if ($Only.Count) { $planArgs += @('--only', ($Only -join ',')) }
 if ($Rebuild) { $planArgs += '--rebuild' }
-if ($Version) { $planArgs += @('--version', $Version) }
 if ($KeepFrom) { $planArgs += @('--keep-from', [IO.Path]::GetFullPath($KeepFrom)) }
 & $python @planArgs
 if ($LASTEXITCODE -ne 0) { "build-release-set: the manifest does not plan (see above)"; exit 1 }
@@ -1173,8 +1177,8 @@ foreach ($b in $planData.builds) {
 }
 foreach ($s in $planData.shared_trees) { "  shared tree $($s.repo) $($s.commit.Substring(0, 8)) at $($s.path), read by $($s.rows -join ', ')" }
 
-$report = [ordered]@{ tool = 'build-release-set'; schema = 1; worker_guard_schema = 1; release = $planData.release; version = $planData.version; manifest = $Manifest
-    manifest_sha256 = $planData.manifest_sha256; root = $Root; out = $Out; work = $Work; only = $Only; flavour_filter = $planData.flavour_filter; plan = [bool]$Plan
+$report = [ordered]@{ tool = 'build-release-set'; schema = 1; worker_guard_schema = 1; release = $planData.release; version = $planData.version; pins = $Pins; manifest = $Manifest
+    composition = (Read-Json $manifestReceipt); manifest_sha256 = $planData.manifest_sha256; root = $Root; out = $Out; work = $Work; only = $Only; flavour_filter = $planData.flavour_filter; plan = [bool]$Plan
     started_utc = $started.ToString('yyyy-MM-ddTHH:mm:ssZ'); finished_utc = $null; seconds = 0; status = $null
     host = [ordered]@{ logical_processors = $planData.logical_processors; max_parallel = $MaxParallel; jobs_per_slot = $planData.jobs_per_slot }
     gates = $gateList; ledger_debt_reason = $(if (@($gateList | Where-Object { $_.status -eq 'DEBT' }).Count) { $LedgerDebtReason.Trim() } else { $null })

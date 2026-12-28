@@ -32,6 +32,7 @@ import unittest
 import build_release_set
 import compile_cpu
 import build_context
+import release_recipe
 from test_provenance import git, remove_tree
 from test_symbols import msf_pdb_bytes, pe_bytes
 
@@ -195,6 +196,26 @@ class Workspace:
         self.manifest_path.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
         return self.manifest_path
 
+    def pins(self, manifest):
+        """The arguments that give this manifest to the tool: its recipe and its pins, in two files."""
+        recipe, commits, held, inputs = copy.deepcopy(manifest), {}, [], []
+        reason = "The fixture chooses this commit for this row alone."
+        for row in recipe["rows"]:
+            commit, own = row.pop("commit"), row.pop("recipe_commit", None)
+            if commits.setdefault(row["repo"], commit) != commit or own:
+                held.append({"rows": [row["id"]], "commit": commit, "reason": reason, **({"recipe_commit": own} if own else {})})
+            for name, spec in (row.get("inputs") or {}).items():
+                commit = spec.pop("commit", None)
+                if commit and commits.setdefault(spec["repo"], commit) != commit:
+                    inputs.append({"rows": [row["id"]], "input": name, "commit": commit, "reason": reason})
+        pins = {"schema": 1, "commits": commits, "held": held, "inputs": inputs,
+                **{n: recipe.pop(n) for n in release_recipe.RELEASE_FIELDS if n in recipe},
+                "upstream": {n: r["upstream"].pop("commit") for n, r in recipe["repositories"].items() if "upstream" in r},
+                "recipe_sha256": release_recipe.digest(recipe)}
+        for name, document in (("recipe.json", recipe), ("pins.json", pins)):
+            (self.base / name).write_text(json.dumps(document, indent=1), encoding="utf-8")
+        return ["-Recipe", str(self.base / "recipe.json"), "-Pins", str(self.base / "pins.json")]
+
     def plan(self, manifest, **kw):
         self.write(manifest)
         kw.setdefault('reuse_context', build_context.capture_context(self.root, HERE.parents[1], environ={},
@@ -220,9 +241,8 @@ class Workspace:
         return declarations
 
     def run(self, manifest, *extra, timeout=600):
-        self.write(manifest)
         declarations = self.context_inputs(manifest)
-        r = subprocess.run(["pwsh", "-NoProfile", "-File", str(TOOL), "-Manifest", str(self.manifest_path),
+        r = subprocess.run(["pwsh", "-NoProfile", "-File", str(TOOL), *self.pins(manifest),
                             "-Out", str(self.out), "-Root", str(self.root), "-Work", str(self.work),
                             "-ContextInputs", str(declarations),
                             "-SizeGuard", str(self.guard_dir / "size-guard.py"),

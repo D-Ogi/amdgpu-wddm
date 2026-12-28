@@ -196,22 +196,29 @@ class ComposeTest(unittest.TestCase):
 
     def test_the_program(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("BC250_TEST_TMP")) as tmp:
-            pins, out, report = (Path(tmp) / n for n in ("pins.json", "manifest.json", "report.json"))
+            pins, out, receipt = (Path(tmp) / n for n in ("pins.json", "manifest.json", "receipt.json"))
 
             def run():
-                build_release_set.write_json(pins, self.pins)
+                if self.pins:
+                    build_release_set.write_json(pins, self.pins)
                 return subprocess.run([sys.executable, str(HERE / "release_recipe.py"), "compose", "--pins", str(pins),
-                                       "--write", str(out), "--report", str(report)], capture_output=True, text=True)
+                                       "--write", str(out), "--receipt", str(receipt)], capture_output=True, text=True)
+            chosen, self.pins = self.pins, None
+            result = run()
+            self.assertEqual((result.returncode, result.stderr), (1, ""))
+            self.assertIn("FAIL ", result.stdout)
+            self.assertIn("pins.json", result.stdout)
+            self.pins = chosen
             good, wrong = self.pins["commits"]["dxvk"], OTHER[:12]
             self.pins["commits"]["dxvk"] = wrong
             result = run()
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("FAIL pins.commits.dxvk", result.stdout)
-            self.assertFalse(out.exists() or report.exists())
+            self.assertFalse(out.exists() or receipt.exists())
             self.pins["commits"]["dxvk"] = good
             self.assertEqual(run().returncode, 0)
             self.assertEqual(build_release_set.load_json(out), release_recipe.compose(self.recipe, self.pins)[0])
-            written = build_release_set.load_json(report)
+            written = build_release_set.load_json(receipt)
             self.assertEqual(written["manifest_sha256"], build_release_set.sha256_file(out))
             self.assertEqual(written["pins_sha256"], release_recipe.digest(self.pins))
             self.assertEqual(written["recipe_sha256"], release_recipe.digest(self.recipe))

@@ -188,14 +188,13 @@ class BuildSetSpeedupTests(unittest.TestCase):
                               args=["-Out", "{out}", "-Flavour", "release"])
         m = self.ws.manifest([kmd_row])
         # Ensure BC250_UMD_SOURCE / BC250_UMD_BUILD are unset in child environment.
-        self.ws.write(m)
         declarations = self.ws.context_inputs(m)
         env = self.ws.child_environment()
         env.pop("BC250_UMD_SOURCE", None)
         env.pop("BC250_UMD_BUILD", None)
         tool = HERE / "build-release-set.ps1"
         r = subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(tool), "-Manifest", str(self.ws.manifest_path),
+            ["pwsh", "-NoProfile", "-File", str(tool), *self.ws.pins(m),
              "-Out", str(self.ws.out), "-Root", str(self.ws.root), "-Work", str(self.ws.work),
              "-ContextInputs", str(declarations), "-SizeGuard", str(self.ws.guard_dir / "size-guard.py"), "-Plan"],
             capture_output=True, text=True, timeout=60, env=env)
@@ -211,7 +210,7 @@ class BuildSetSpeedupTests(unittest.TestCase):
         umd_src.mkdir()
         umd_bld.mkdir()
         r2 = subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(tool), "-Manifest", str(self.ws.manifest_path),
+            ["pwsh", "-NoProfile", "-File", str(tool), *self.ws.pins(m),
              "-Out", str(self.ws.out), "-Root", str(self.ws.root), "-Work", str(self.ws.work),
              "-ContextInputs", str(declarations), "-SizeGuard", str(self.ws.guard_dir / "size-guard.py"),
              "-UmdSource", str(umd_src), "-UmdBuild", str(umd_bld), "-Plan"],

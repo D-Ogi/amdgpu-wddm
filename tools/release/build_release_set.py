@@ -5,10 +5,10 @@
 
 tools/release/build-release-set.ps1 is the tool a person runs. It calls this script for everything that is data and runs
 the builds itself. The release manifest has one row per component build; release-manifest.schema.json is its contract
-and release-tester.32.json an example.
+and release_recipe.py composes it from the recipe and the pins of the release.
 
   build_release_set.py plan    --manifest <release.json> --root <BC250_ROOT> --repo <recipe repository> --out <dir>
-                         --work <dir> [--sources <release-sources.json>] [--only <id or pattern>,...] [--version <v>]
+                         --work <dir> [--sources <release-sources.json>] [--only <id or pattern>,...]
                          [--max-parallel <n>] [--jobs <n>] [--logical <n>] --write <plan.json>
       The manifest against the schema and its own rules; the builds in dependency order with their directories,
       jobs, disk peaks and payload inputs. With --only, the rows that are not rebuilt and that a selected row needs
@@ -551,7 +551,7 @@ def import_kept(plan):
     return errors
 
 
-def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None, version=None, max_parallel=3,
+def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None, max_parallel=3,
               jobs=0, logical=None, keep_from=None, rebuild=False, reuse_context=None, flavour="all"):
     manifest = load_json(manifest_path)
     errors = check_manifest(manifest)
@@ -573,7 +573,7 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
     if max_parallel < 1:
         return None, ["--max-parallel must be at least 1"]
     jobs_per_slot = jobs or max(1, logical // max_parallel)
-    version = version or manifest["version"]
+    version = manifest["version"]
     rows = manifest["rows"]
     by_id = {r["id"]: r for r in rows}
     manifest_index = {r["id"]: idx for idx, r in enumerate(rows)}
@@ -1738,7 +1738,6 @@ def main():
                    help="restrict the plan to one flavour (dev/iteration only; cannot be registered or packaged)")
     p.add_argument("--rebuild", action="store_true", help="force every row; default reuses verified outputs")
     p.add_argument("--context", help="content receipt captured by build_context.py for this invocation")
-    p.add_argument("--version")
     p.add_argument("--max-parallel", type=int, default=3)
     p.add_argument("--jobs", type=int, default=0)
     p.add_argument("--logical", type=int)
@@ -1796,7 +1795,7 @@ def main():
     if args.command == "plan":
         only = [x.strip() for x in args.only.split(",") if x.strip()]
         plan, errors = make_plan(args.manifest, args.root, args.repo, args.out, args.work, args.sources, only,
-                                 args.version, args.max_parallel, args.jobs, args.logical, args.keep_from, args.rebuild,
+                                 args.max_parallel, args.jobs, args.logical, args.keep_from, args.rebuild,
                                  load_json(args.context) if args.context else None, flavour=args.flavour)
         for e in errors:
             print(f"FAIL {e}")

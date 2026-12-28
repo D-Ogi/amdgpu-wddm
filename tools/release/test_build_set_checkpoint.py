@@ -50,7 +50,6 @@ class Checkpoints(unittest.TestCase):
         remove_tree(self.tmp)
 
     def start(self, manifest, fail_stop=False):
-        self.ws.write(manifest)
         self.log = open(Path(self.tmp) / "scheduler.log", "wb")
         entry = TOOL
         if fail_stop:
@@ -58,7 +57,7 @@ class Checkpoints(unittest.TestCase):
             entry.write_text("function taskkill.exe { $global:LASTEXITCODE = 5; 'fixture stop denied' }\n"
                              f"& '{TOOL}' @args -BuildTimeout 3\nexit $LASTEXITCODE\n")
         self.process = subprocess.Popen([
-            "pwsh", "-NoProfile", "-File", str(entry), "-Manifest", str(self.ws.manifest_path),
+            "pwsh", "-NoProfile", "-File", str(entry), *self.ws.pins(manifest),
             "-Out", str(self.ws.out), "-Root", str(self.ws.root), "-Work", str(self.ws.work),
             "-ContextInputs", str(self.ws.context_inputs(manifest)),
             "-SizeGuard", str(self.ws.guard_dir / "size-guard.py"), "-LedgerTool", str(self.ws.ledger_tool),

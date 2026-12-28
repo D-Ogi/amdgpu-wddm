@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Build a release set
 
-Use `tools/release/build-release-set.ps1` to build the components named by a release
-manifest. The default is incremental: reuse eligible results in the same output
+Use `tools/release/build-release-set.ps1` to build the components of a release.
+The default is incremental: reuse eligible results in the same output
 directory, build changed or missing components, and rebuild their consumers.
 Start with `-Plan` so you can inspect the work before compilation starts.
 
@@ -19,23 +19,33 @@ Complete the component tests before packaging.
 ## 1. Select the inputs and output directory
 
 Set `BC250_ROOT` to the workspace containing the repository, portable tools and
-companion source repositories. Choose the manifest for the release you are working
-on. Keep its output directory for subsequent attempts.
+companion source repositories. Choose the pins of the release you are working on.
+Keep its output directory for subsequent attempts.
 
 ```powershell
 if (-not $env:BC250_ROOT) { throw 'Set BC250_ROOT to your workspace first.' }
 $set = @{
-    Manifest = 'tools\release\release-tester.38.json'
+    Pins = 'tools\release\pins\<version>.json'
     Root = $env:BC250_ROOT
     Out = Join-Path $env:BC250_ROOT 'scratch\release-set'
     Sources = 'tools\release\release-sources.json'
 }
 ```
 
-The manifest pins source and recipe revisions, arguments, outputs and host tests.
-`Sources` supplies payload inputs that the manifest does not build itself. Update
-the relevant pins when changing code. Editing a checkout alone does not change a
-manifest's pinned source.
+Two files in `tools/release` make a release. `release-recipe.json` is the one recipe
+of every release: the arguments, outputs, host tests and required fixes of each
+component. `pins/<version>.json` holds what one release chooses: its version, one
+commit for each repository, and each row that stays at another commit, with the
+reason. Update the pins when you change code. An edit of a checkout alone does not
+change a pinned source.
+
+The script composes the release manifest from the two files into the output
+directory. The pins name the digest of their recipe. After a change of the recipe,
+write the new digest into the pins of the release in work. The command
+`release_recipe.py digest` prints it. The pins of a published release stay as they
+are: build that release from the checkout of its own time.
+
+`Sources` supplies payload inputs that the recipe does not build itself.
 
 Declare external workspace files and directories in each row's `inputs` with the
 `workspace` field. The planner checks their content before reuse and refuses missing
