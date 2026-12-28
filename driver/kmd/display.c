@@ -1656,6 +1656,33 @@ static NTSTATUS ConnectorPivotModes(BC250_DEVICE* Device, const BC250_CONNECTOR_
     return status;
 }
 
+// Only the topology interfaces are borrowed here. The caller owns any path
+// it acquires and decides when it can release that path.
+static NTSTATUS DisplayReadTopology(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
+    const DXGK_VIDPN_INTERFACE** VidPn, D3DKMDT_HVIDPNTOPOLOGY* TopologyHandle,
+    const DXGK_VIDPNTOPOLOGY_INTERFACE** Topology, SIZE_T* Count)
+{
+    const DXGK_VIDPN_INTERFACE* vidpn = NULL;
+    NTSTATUS status;
+
+    *Count = 0;
+    if (!Handle) return STATUS_SUCCESS;
+    if (!Device->Dxgk.DxgkCbQueryVidPnInterface) return STATUS_NOT_SUPPORTED;
+    status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+    if (!NT_SUCCESS(status)) return status;
+    status = vidpn->pfnGetTopology(Handle, TopologyHandle, Topology);
+    if (!NT_SUCCESS(status)) return status;
+    *VidPn = vidpn;
+    return (*Topology)->pfnGetNumPaths(*TopologyHandle, Count);
+}
+
+static NTSTATUS ConnectorCommitDetach(BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
+    ULONG PathFlags, BC250_PATH_RESULT* Result)
+{
+    if (!ConnectorGenerationCurrent(Device, Snapshot->Generation)) return STATUS_DEVICE_BUSY;
+    return ConnectorLinkCommitResult(Device, Snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
+}
+
 static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     const DXGKARG_ENUMVIDPNCOFUNCMODALITY* Enum, BOOLEAN Commit, BOOLEAN* Supported,
     ULONG PathFlags, BC250_PATH_RESULT* Result)
@@ -1668,7 +1695,8 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     D3DKMDT_VIDPN_SOURCE_MODE source;
     D3DKMDT_VIDEO_SIGNAL_INFO target;
     const BC250_TARGET_TIMING* timing;
-    SIZE_T count = 0;
+    SIZE_T count;
+    BC250_TOPOLOGY_PLAN plan;
     BOOLEAN sourcePinned = FALSE, targetPinned = FALSE;
     ULONGLONG eligible = ~0ull;
     NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
@@ -1680,35 +1708,20 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
         Result->Picture = BC250_PATH_PICTURE_KEPT;
     }
     if (!snapshot || snapshot->Sink.TargetCount > BC250_EDID_MAX_MODES) goto done;
-    if (Handle) {
-        status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
-        if (!NT_SUCCESS(status)) goto done;
-        status = vidpn->pfnGetTopology(Handle, &topologyHandle, &topology);
-        if (!NT_SUCCESS(status)) goto done;
-        status = topology->pfnGetNumPaths(topologyHandle, &count);
-        if (!NT_SUCCESS(status)) goto done;
-    } else {
-        status = STATUS_SUCCESS;
-    }
-    switch (Bc250PlanTopology(count, snapshot->Sink.Kind != BC250_SINK_NONE, PathFlags)) {
-    case BC250_TOPOLOGY_DETACH:
-        if (Commit && !ConnectorGenerationCurrent(Device, snapshot->Generation)) {
-            status = STATUS_DEVICE_BUSY;
-            goto done;
-        }
-        PathFlags &= ~BC250_PATH_CHECK_MONITOR;
-        if (Commit) status = ConnectorLinkCommitResult(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
-        *Supported = NT_SUCCESS(status);
-        goto done;
-    case BC250_TOPOLOGY_MISSING:
+    status = DisplayReadTopology(Device, Handle, &vidpn, &topologyHandle, &topology, &count);
+    if (!NT_SUCCESS(status)) goto done;
+    plan = Bc250PlanTopology(count, snapshot->Sink.Kind != BC250_SINK_NONE, PathFlags);
+    if (plan == BC250_TOPOLOGY_MISSING) {
         status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
         goto done;
-    case BC250_TOPOLOGY_SINGLE:
-        PathFlags &= ~BC250_PATH_CHECK_MONITOR;
-        break;
-    default:
-        goto unsupported;
     }
+    PathFlags &= ~BC250_PATH_CHECK_MONITOR;
+    if (plan == BC250_TOPOLOGY_DETACH) {
+        if (Commit) status = ConnectorCommitDetach(Device, snapshot, PathFlags, Result);
+        *Supported = NT_SUCCESS(status);
+        goto done;
+    }
+    if (plan != BC250_TOPOLOGY_SINGLE) goto unsupported;
     status = topology->pfnAcquireFirstPathInfo(topologyHandle, &path);
     if (!NT_SUCCESS(status)) goto done;
     if (!path || !ConnectorPathValid(Device, path)) goto unsupported;
@@ -2448,6 +2461,54 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
     return status;
 }
 
+// A power transition can bypass the mode reads. Check the endpoint even
+// when the caller ignores monitor connectivity. Do not retain the path.
+static NTSTATUS DisplayCheckCommitTarget(const DXGK_VIDPNTOPOLOGY_INTERFACE* Topology,
+    D3DKMDT_HVIDPNTOPOLOGY Handle)
+{
+    const D3DKMDT_VIDPN_PRESENT_PATH* target = NULL;
+    NTSTATUS status = Topology->pfnAcquireFirstPathInfo(Handle, &target);
+    BOOLEAN owned;
+
+    if (!NT_SUCCESS(status)) return status;
+    if (!target) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    owned = (BOOLEAN)(target->VidPnSourceId == 0 && target->VidPnTargetId == BC250_CHILD_UID);
+    Topology->pfnReleasePathInfo(Handle, target);
+    return owned ? STATUS_SUCCESS : STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+}
+
+// An empty power transition has no endpoint. An ordinary detach still
+// needs a path commit, so report that decision separately from the status.
+static NTSTATUS DisplayCheckCommitTopology(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
+    BOOLEAN Display, BOOLEAN Power, BOOLEAN Enforce, BOOLEAN* Proceed)
+{
+    const DXGK_VIDPN_INTERFACE* vidpn = NULL;
+    const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
+    D3DKMDT_HVIDPNTOPOLOGY topologyHandle = NULL;
+    SIZE_T count;
+    NTSTATUS status;
+
+    *Proceed = FALSE;
+    if (!Display) Device->ModeActive = FALSE;
+    if (!Handle) return STATUS_SUCCESS;
+    status = DisplayReadTopology(Device, Handle, &vidpn, &topologyHandle, &topology, &count);
+    if (!NT_SUCCESS(status)) return status;
+    if (!Display) return count == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+    if (!count) {
+        *Proceed = !Power;
+        return STATUS_SUCCESS;
+    }
+    if (count != 1) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    status = DisplayCheckCommitTarget(topology, topologyHandle);
+    if (!NT_SUCCESS(status)) return status;
+    if (Enforce && !ConnectorIsEnabled(Device)) {
+        status = ConnectorMonitorStatus(Device, NULL);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    *Proceed = TRUE;
+    return STATUS_SUCCESS;
+}
+
 // The DDI adapter of DxgkDdiCommitVidPn. The two power flags of this entry become the flags of the path, and
 // the functional VidPN goes to the path commit as it is.
 NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITVIDPN* const Commit)
@@ -2465,39 +2526,9 @@ NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITV
     // Power shortcuts can bypass both the mode reads and the link writer.
     // Even when connectivity is ignored, the path must be one we own.
     if (!display || power || (enforce && Commit->hFunctionalVidPn && !ConnectorIsEnabled(device))) {
-        const DXGK_VIDPN_INTERFACE* vidpn = NULL;
-        D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
-        const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
-        SIZE_T paths = 0;
-        NTSTATUS status;
-        if (!display) device->ModeActive = FALSE;
-        if (Commit->hFunctionalVidPn == NULL) return STATUS_SUCCESS;
-        if (device->Dxgk.DxgkCbQueryVidPnInterface == NULL) return STATUS_NOT_SUPPORTED;
-        status = device->Dxgk.DxgkCbQueryVidPnInterface(Commit->hFunctionalVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
-        if (!NT_SUCCESS(status)) return status;
-        status = vidpn->pfnGetTopology(Commit->hFunctionalVidPn, &hTopology, &topology);
-        if (!NT_SUCCESS(status)) return status;
-        status = topology->pfnGetNumPaths(hTopology, &paths);
-        if (!NT_SUCCESS(status)) return status;
-        if (!display) return paths == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
-        if (paths) {
-            const D3DKMDT_VIDPN_PRESENT_PATH* target = NULL;
-            BOOLEAN owned;
-            if (paths != 1) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-            status = topology->pfnAcquireFirstPathInfo(hTopology, &target);
-            if (!NT_SUCCESS(status)) return status;
-            if (!target) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-            owned = (BOOLEAN)(target->VidPnSourceId == 0 && target->VidPnTargetId == BC250_CHILD_UID);
-            topology->pfnReleasePathInfo(hTopology, target);
-            if (!owned) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-            if (enforce && !ConnectorIsEnabled(device)) {
-                status = ConnectorMonitorStatus(device, NULL);
-                if (!NT_SUCCESS(status)) return status;
-            }
-        } else if (power) {
-            // No endpoint follows an empty topology through a power transition.
-            return STATUS_SUCCESS;
-        }
+        BOOLEAN proceed;
+        NTSTATUS status = DisplayCheckCommitTopology(device, Commit->hFunctionalVidPn, display, power, enforce, &proceed);
+        if (!NT_SUCCESS(status) || !proceed) return status;
     }
     RtlZeroMemory(&path,sizeof(path));
     path.SourceId=(ULONG)Commit->AffectedVidPnSourceId;

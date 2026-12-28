@@ -46,7 +46,8 @@ if($OldPowerReturn){
 }
 # The DDI entry itself: the commit cases enter at it (display_commit_cases.h and the inherited case files).
 # Between the DDI entry and the route work is the commit of the display path, with the types of display_path.h.
-foreach($signature in @('NTSTATUS DisplayPathCommit(','NTSTATUS Bc250CommitVidPn(')){
+foreach($signature in @('NTSTATUS DisplayPathCommit(','static NTSTATUS DisplayReadTopology(',
+    'static NTSTATUS DisplayCheckCommitTarget(','static NTSTATUS DisplayCheckCommitTopology(','NTSTATUS Bc250CommitVidPn(')){
     $first=$source.IndexOf($signature)
     $last=$source.IndexOf("`n}",$first)+3
     if($first -lt 0 -or $last -lt $first){throw "Missing body: $signature"}
