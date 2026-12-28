@@ -1,0 +1,50 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* source_scanout.h - what one video present source shows, and what it still owes to Windows.
+ *
+ * The flip transaction, the writer sections and the VSync reports of wddm.c own these fields. They write them under
+ * the interrupt lock L of message 0 (docs/design/vidpn-flip.md section 7.2). One exception: the retained power pause
+ * sets PrimaryNeedsRestore after the flips stopped. A reader without L uses PrimarySequence as described below.
+ * Two sources can show the same address, so an address alone does not say whose flip a report completes.
+ *
+ * The including file supplies the Windows types. The driver and the flip test share this one definition. */
+#ifndef BC250_SOURCE_SCANOUT_H
+#define BC250_SOURCE_SCANOUT_H
+
+#include "mpo3_track.h"
+
+/* The driver reports one source. */
+#define BC250_SCANOUT_SOURCES 1u
+
+typedef struct _BC250_SOURCE_SCANOUT {
+    /* The published primary: the newest request that the driver answered with success, programmed or deposited. */
+    PHYSICAL_ADDRESS PrimaryAddress;    /* 0 = none */
+    ULONGLONG PrimaryBytes;
+    ULONG PrimaryPitch;
+    ULONG PrimaryPlaneFormat;           /* plane_format.h; 0 = none yet */
+    UINT PrimarySegment;
+    volatile LONG PrimarySequence;      /* even = published, odd = in change; a reader never waits for an even value */
+    volatile LONG PrimaryProgrammedSequence; /* the PrimarySequence of the last hardware write that succeeded */
+    BOOLEAN PrimaryNeedsRestore;        /* the hardware can show another address than the published one */
+
+    /* The writer that owns the pipe between Begin and End. */
+    BOOLEAN WriterActive;               /* PrimarySequence is odd for it */
+    BOOLEAN WriterReady;                /* the retirement of the old surface was proved outside L, then stored under L */
+    BOOLEAN WriterResumed;              /* the writer called Resume: a drained readback does not count any more */
+    BOOLEAN WriterDeposit;              /* a flip was deposited during this writer, with the hardware flips off */
+    ULONG WriterKind;                   /* BC250_WRITER_* */
+    ULONG DepositSequence;              /* counts the deposits, so that End can see which one is the newest */
+
+    /* What the next VSync reports still have to complete. */
+    BOOLEAN DesiredOwed;                /* the published primary is a next-VSync success that no report carried yet */
+    BOOLEAN RetireOwed;                 /* End could not program an owed flip: a software report completes it */
+    PHYSICAL_ADDRESS RetireAddress;     /* the address of that report */
+    BC250_MPO3_TRACK Mpo3;              /* plane 0 of the MPO3 DDIs, completed by its PresentId */
+
+    /* The BC250_WDDM_OBJECT::Serial of the application allocation that the plane reads; 0 = none. It is not the
+     * pointer: a refused programming restores the earlier value, and that object can be freed by then. A serial is
+     * never used again, so DestroyAllocation can only match the object that the plane reads. */
+    volatile LONG64 ScanoutObject;
+} BC250_SOURCE_SCANOUT;
+
+#endif

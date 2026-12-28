@@ -18,7 +18,10 @@ typedef unsigned long ULONG;
 typedef unsigned long long ULONGLONG;
 typedef long long LONGLONG;
 #define KernelMode 0
-typedef struct {long long QuadPart;} LARGE_INTEGER;
+typedef struct {long long QuadPart;} LARGE_INTEGER, PHYSICAL_ADDRESS;
+typedef long LONG;
+typedef long long LONG64;
+#include "source_scanout.h"
 #define TRUE 1
 #define FALSE 0
 #define PASSIVE_LEVEL 0
@@ -48,13 +51,11 @@ typedef struct {
  int ReportActive,ReportAgain;
  int ActiveSubmissions[3],CompletionPending[3],PreemptionPending[3];
  int RefusalPending[3],RejectedPending[3],WatchdogFaulted[3];
- int PrimaryNeedsRestore;
+ BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES];
  /* BD-188 D-2: the forced pause's record of lost work (before Objects: it may change, the fields after it may not). */
  ULONG PowerLostSeq[3],PowerLostWork;
  int VSyncArmed,VSyncTimer,PagingSubmitTimer,PagingDrainTimer;
  volatile long VSyncEnabled;
- BOOLEAN DesiredOwed,RetireOwed;
- struct { unsigned PendingValid; } Mpo3;
  int PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
  LARGE_INTEGER VSyncLast,VSyncFrequency;
  // Independent owner identities and fence history must survive byte for byte.
@@ -130,7 +131,7 @@ int main(void){
  const size_t arrays[]={offsetof(BC250_WDDM,ActiveSubmissions),offsetof(BC250_WDDM,CompletionPending),offsetof(BC250_WDDM,PreemptionPending),offsetof(BC250_WDDM,RefusalPending),offsetof(BC250_WDDM,RejectedPending),offsetof(BC250_WDDM,WatchdogFaulted)};
  setup(&d,&w);before=w;
  d.DcnPlaneFormats=1;d.DcnPlaneFormat=BC250_PLANE_FORMAT_ABGR8888;
- CHECK(WddmSuspendRetained(&d)==0 && w.Stopping && w.RetainedPowerPause && w.PrimaryNeedsRestore);
+ CHECK(WddmSuspendRetained(&d)==0 && w.Stopping && w.RetainedPowerPause && w.Source[0].PrimaryNeedsRestore);
  /* M15.14: the format registers may change with the address over power loss, so the next flip writes them. */
  CHECK(d.DcnPlaneFormat==BC250_PLANE_FORMAT_NONE);
  // KMD172: + paging drain timer; the compute node: + its poll timer and DPC.
@@ -161,13 +162,13 @@ int main(void){
  CHECK(WddmSuspendRetained(&d)==0 && !w.VSyncArmed);CHECK(WddmResumeRetained(&d)==0 && w.VSyncArmed && arms==1 && !mmio);retained(&w,&before);
  setup(&d,&w);w.VSyncEnabled=0;CHECK(WddmSuspendRetained(&d)==0);CHECK(WddmResumeRetained(&d)==0 && !d.DcnVsyncArmed && !arms);
  // BD-439: an owed next-VSync flip surviving suspend/power-loss must re-arm VSync on resume even when VSyncEnabled == 0.
- setup(&d,&w);w.VSyncEnabled=0;w.DesiredOwed=TRUE;CHECK(WddmSuspendRetained(&d)==0);
+ setup(&d,&w);w.VSyncEnabled=0;w.Source[0].DesiredOwed=TRUE;CHECK(WddmSuspendRetained(&d)==0);
  CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
- setup(&d,&w);d.VidPnFlipEnabled=0;d.DcnVsyncArmed=0;w.VSyncArmed=1;w.VSyncEnabled=0;w.DesiredOwed=TRUE;
+ setup(&d,&w);d.VidPnFlipEnabled=0;d.DcnVsyncArmed=0;w.VSyncArmed=1;w.VSyncEnabled=0;w.Source[0].DesiredOwed=TRUE;
  CHECK(WddmSuspendRetained(&d)==0 && !w.VSyncArmed);CHECK(WddmResumeRetained(&d)==0 && w.VSyncArmed && arms==1 && !mmio);
- setup(&d,&w);w.VSyncEnabled=0;w.RetireOwed=TRUE;CHECK(WddmSuspendRetained(&d)==0);
+ setup(&d,&w);w.VSyncEnabled=0;w.Source[0].RetireOwed=TRUE;CHECK(WddmSuspendRetained(&d)==0);
  CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
- setup(&d,&w);w.VSyncEnabled=0;w.Mpo3.PendingValid=1u;CHECK(WddmSuspendRetained(&d)==0);
+ setup(&d,&w);w.VSyncEnabled=0;w.Source[0].Mpo3.PendingValid=1u;CHECK(WddmSuspendRetained(&d)==0);
  CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
  setup(&d,&w);currentIrql=2;CHECK(WddmSuspendRetained(&d)==STATUS_INVALID_DEVICE_STATE && !flushes);CHECK(WddmResumeRetained(&d)==STATUS_INVALID_DEVICE_STATE);currentIrql=0;
  d.Wddm=NULL;CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_NOT_READY);CHECK(WddmResumeRetained(&d)==STATUS_DEVICE_NOT_READY);

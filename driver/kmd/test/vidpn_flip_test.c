@@ -334,13 +334,9 @@ typedef struct {
     BC250_WDDM_WITNESS_RECORD Last;
 } BC250_WDDM_WITNESS_COPY;
 #endif
+#include "source_scanout.h"    /* the state of one source, as the driver has it */
 typedef struct {
-    PHYSICAL_ADDRESS PrimaryAddress;
-    volatile LONG PrimarySequence, PrimaryProgrammedSequence;
-    BOOLEAN PrimaryNeedsRestore;
-    ULONG PrimaryPitch; ULONGLONG PrimaryBytes;
-    ULONG PrimaryPlaneFormat;       /* M15.14: plane_format.h format of the published primary, 0 = none yet */
-    unsigned PrimarySegment;
+    BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES];
     volatile LONG Flips, FlipsAboveDispatch, VSyncReports, ReportFailures;
     volatile LONG ImmediatePromotions, DmaFlipsRefused;     /* BD-170 */
     volatile LONG ExclusiveRefused, ExclusiveFailed;
@@ -352,11 +348,7 @@ typedef struct {
     ULONG WriterRefusedKind, WriterRefusedSite, WriterRefusedAnswer;
     NTSTATUS WriterRefusedStatus;
     volatile LONG WriterBridgePrograms, WriterBridgeRetired, WriterBridgeFailures;
-    BOOLEAN WriterReady;
-    /* BD-170 r6, the flip state machine's block (wddm.c says what each field is). */
-    BOOLEAN WriterActive, WriterResumed, WriterDeposit, DesiredOwed;
     volatile LONG WriterRecovery;
-    ULONG DepositSequence;
     volatile LONG Faulting;
     ULONG FaultCode;
     UINT FaultNode;
@@ -367,12 +359,8 @@ typedef struct {
     volatile LONG FlipFaults, FaultNotified, FaultNotifyFailed;
     volatile LONG WriterFaulting, WriterHigh, WriterSyncFailed, LowSyncFailed;
     volatile LONG DepositsResumed, EndPrograms, OwedInvalidated, OwedReported, FlipFlushes, DestroyUnsynchronized;
-    /* BD-407: an owed flip that End could not program, retired by the next CRTC_VSYNC report with its address. */
-    BOOLEAN RetireOwed;
-    PHYSICAL_ADDRESS RetireAddress;
     volatile LONG OwedRetired;
     volatile LONG FlipLockedMaxUs;
-    ULONG WriterKind;
     volatile LONG WuRecordNext, WuToEndMaxUs;
     BC250_WDDM_WU_RECORD WuRecords[BC250_WDDM_WU_RECORDS];
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -388,13 +376,11 @@ typedef struct {
     /* M15.14 increment 2: the OS's own flip mode, per bit, for every accepted address call. */
     volatile LONG ScanoutFlipFlags[4];
     volatile LONG ScanoutFlipsByFormat[BC250_PLANE_FORMATS];   /* M15.14: written flips by plane format */
-    volatile LONGLONG ScanoutObject;
     BOOLEAN ScanoutAdmitGate;       /* EnableScanoutAdmit, absent = on (WddmStart) */
     volatile LONG VSyncEnabled;
     volatile LONG VSyncOwedWhileDisabled;
     unsigned VSyncTargetId;
     /* BD-307: plane 0 of the MPO3 DDIs (wddm.c says what each field is). */
-    BC250_MPO3_TRACK Mpo3;
     volatile LONG Mpo3Checks[BC250_MPO3_VERDICTS];
     volatile LONG Mpo3Flips, Mpo3Kept, Mpo3Empty, Mpo3Refused, Mpo3Failed, Mpo3Converted;
     volatile LONG Mpo3FrameTimes[3], Mpo3FrameTimeLast, Mpo3FrameTimeOwn, Mpo3NoTearing;
@@ -775,7 +761,7 @@ static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG
     }
     /* The lifetime tie: the teardown record names the new buffer before the plane is written with it, so a destroy
      * that reads it on another processor now waits for L and then restores. */
-    if(expect_record){CHECK(d->Wddm->ScanoutObject==expect_record);++record_checked;expect_record=0;}
+    if(expect_record){CHECK(d->Wddm->Source[0].ScanoutObject==expect_record);++record_checked;expect_record=0;}
     *wrote=NT_SUCCESS(hardware_result) || hardware_wrote;
     if(NT_SUCCESS(hardware_result)){plane_card=(LONGLONG)address;programmed_pitch=pitch;programmed_format=format;
         d->DcnCurrentPitch=pitch;d->DcnPlaneFormat=format;shape_on=0;
@@ -819,7 +805,7 @@ static ULONG DcnImmediateObserve(BC250_DEVICE *d,ULONGLONG address,ULONGLONG phy
     LONGLONG programEnd,volatile LONG *generation,ULONG expected,ULONG flags)
 {
     CHECK(in_lock);
-    CHECK(generation==&d->Wddm->PrimarySequence && (ULONG)*generation==expected && (expected&1));
+    CHECK(generation==&d->Wddm->Source[0].PrimarySequence && (ULONG)*generation==expected && (expected&1));
     CHECK(plane_card==(LONGLONG)address && physical==PHYS(address));
     CHECK(programmed_immediate && programStart>1000 && programStart<programEnd && programEnd<=qpc);
     CHECK(programStart==qpc_at_program && programEnd==qpc);
@@ -874,7 +860,7 @@ static BOOLEAN DcnFlipPending(const BC250_DEVICE *d, ULONGLONG expected)
 static NTSTATUS DcnReadScanoutAddress(BC250_DEVICE *d, ULONGLONG *out)
 {
     *out=(ULONGLONG)displayed;
-    if(inject_fallback_update){inject_fallback_update=0;d->Wddm->PrimarySequence+=2;}
+    if(inject_fallback_update){inject_fallback_update=0;d->Wddm->Source[0].PrimarySequence+=2;}
     return STATUS_SUCCESS;
 }
 static int DcnHubpDrained(const BC250_DEVICE *d)
@@ -893,8 +879,8 @@ static NTSTATUS DcnFaultBlank(BC250_DEVICE *d){(void)d;CHECK(in_lock);++fault_bl
 static NTSTATUS DcnWriterBridge(BC250_DEVICE *d,volatile LONG *generation,ULONG expected,BOOLEAN *wrote,
                               BC250_DCN_WRITER_BRIDGE *bridge)
 {
-    CHECK(in_lock && generation==&d->Wddm->PrimarySequence && (ULONG)*generation==expected && (expected&1));
-    CHECK(d->Wddm->WriterActive && !d->Wddm->WriterReady);
+    CHECK(in_lock && generation==&d->Wddm->Source[0].PrimarySequence && (ULONG)*generation==expected && (expected&1));
+    CHECK(d->Wddm->Source[0].WriterActive && !d->Wddm->Source[0].WriterReady);
     ++bridge_writes;*wrote=NT_SUCCESS(bridge_result) || bridge_wrote;
     memset(bridge,0,sizeof(*bridge));bridge->Physical=BRIDGE_CARD;
     if(NT_SUCCESS(bridge_result)){plane_card=(LONGLONG)BRIDGE_CARD;pending=0;}
@@ -903,8 +889,8 @@ static NTSTATUS DcnWriterBridge(BC250_DEVICE *d,volatile LONG *generation,ULONG 
 static NTSTATUS DcnWriterBridgeRetire(BC250_DEVICE *d,volatile LONG *generation,ULONG expected,
                                      const BC250_DCN_WRITER_BRIDGE *bridge)
 {
-    CHECK(!in_lock && irq==PASSIVE_LEVEL && d->Wddm->WriterActive && !d->Wddm->WriterReady);
-    CHECK(generation==&d->Wddm->PrimarySequence && (ULONG)*generation==expected);
+    CHECK(!in_lock && irq==PASSIVE_LEVEL && d->Wddm->Source[0].WriterActive && !d->Wddm->Source[0].WriterReady);
+    CHECK(generation==&d->Wddm->Source[0].PrimarySequence && (ULONG)*generation==expected);
     CHECK(bridge->Physical==BRIDGE_CARD);
     ++bridge_retires;
     if(retire_hook){void (*hook)(BC250_DEVICE*)=retire_hook;retire_hook=NULL;hook(d);}
@@ -923,8 +909,8 @@ static void KeStallExecutionProcessor(ULONG us)
     else {
         ++stalls10;
         if(delay_wddm && stall_release_at && stalls10==stall_release_at){
-            delay_wddm->WriterActive=FALSE;
-            delay_wddm->PrimarySequence++;
+            delay_wddm->Source[0].WriterActive=FALSE;
+            delay_wddm->Source[0].PrimarySequence++;
             stall_release_at=0;
         }
     }
@@ -936,8 +922,8 @@ static NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE mode,BOOLEAN alertable,co
     ++delays;
     if(!qpc_frozen)qpc+=delay_qpc_step;
     if(delay_wddm && delay_release_at && delays==delay_release_at){
-        delay_wddm->WriterActive=FALSE;
-        delay_wddm->PrimarySequence++;
+        delay_wddm->Source[0].WriterActive=FALSE;
+        delay_wddm->Source[0].PrimarySequence++;
         delay_release_at=0;
     }
     if(delay_wddm && delay_fault_at && delays==delay_fault_at){
@@ -979,8 +965,8 @@ static NTSTATUS WddmMpo3CheckGroup(BC250_DEVICE* Device, BC250_WDDM* Wddm,
 static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
 {
     memset(d,0,sizeof(*d));memset(w,0,sizeof(*w));
-    d->Post.Width=1366;d->Post.Height=768;d->Post.Pitch=5632;w->PrimaryPitch=5632;d->DcnQpcFrequency=1000000;
-    w->PrimaryBytes=5632ull*768;w->PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
+    d->Post.Width=1366;d->Post.Height=768;d->Post.Pitch=5632;w->Source[0].PrimaryPitch=5632;d->DcnQpcFrequency=1000000;
+    w->Source[0].PrimaryBytes=5632ull*768;w->Source[0].PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     d->Wddm=w;d->VidPnFlipEnabled=1;w->VSyncEnabled=1;w->ScanoutAdmitGate=TRUE;
     d->PciId=0x13FE1002ul;d->DcnCaps=Bc250DcnCapsForPciId(d->PciId);d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Profile=&test_profile_gc1013;d->WddmLevel=0x2900ul;d->Mmio=(volatile ULONG*)d;
     GpuClockResolveDesc(d->Profile->GcVersion,0u,1,0x80000ul,
@@ -990,7 +976,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     d->DcnFirmwareKnown=TRUE;d->DcnFirmwarePitch=d->Post.Pitch;d->DcnPlaneFormats=TRUE;
     d->DcnPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;phx_tsc_hi=0x000000ABul;phx_tsc_lo=0xCDEF1234ul;tsc_fail=0;tsc_mmio_reads=0;
-    w->PrimaryAddress.QuadPart=0x1000;w->PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
+    w->Source[0].PrimaryAddress.QuadPart=0x1000;w->Source[0].PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
     d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbSynchronizeExecution=TestSync;
     d->Dxgk.DxgkCbNotifyInterrupt=TestNotify;d->Dxgk.DxgkCbQueueDpc=TestQueueDpc;
     irq=level?TEST_DIRQL:0;in_lock=0;syncs=sync_refusals=sync_refuse_at=0;sync_no_callback=0;
@@ -1135,13 +1121,13 @@ static void PlaneFormatFlips(void)
     /* The Witcher 3 shape: an R8G8B8A8 swap chain (lab session 458). */
     request.hAllocation=&game;request.PrimaryAddress.QuadPart=0x10000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(hardware==1 && programmed_format==BC250_PLANE_FORMAT_ABGR8888 && w.PrimaryPlaneFormat==BC250_PLANE_FORMAT_ABGR8888);
-    CHECK(w.ScanoutFlips==1 && w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR8888]==1 && w.ScanoutObject==(LONGLONG)game.Serial);
+    CHECK(hardware==1 && programmed_format==BC250_PLANE_FORMAT_ABGR8888 && w.Source[0].PrimaryPlaneFormat==BC250_PLANE_FORMAT_ABGR8888);
+    CHECK(w.ScanoutFlips==1 && w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR8888]==1 && w.Source[0].ScanoutObject==(LONGLONG)game.Serial);
     /* Same address, same pitch, another format: a change, so the hardware is written. */
     game.ScanoutFormat=D3DDDIFMT_A2B10G10R10;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     CHECK(hardware==2 && programmed_format==BC250_PLANE_FORMAT_ABGR2101010);
-    CHECK(w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR2101010]==1 && w.PrimaryPlaneFormat==BC250_PLANE_FORMAT_ABGR2101010);
+    CHECK(w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR2101010]==1 && w.Source[0].PrimaryPlaneFormat==BC250_PLANE_FORMAT_ABGR2101010);
     /* The identical flip again is no change. */
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     CHECK(hardware==2);
@@ -1152,8 +1138,8 @@ static void PlaneFormatFlips(void)
     /* The compositor's own B8G8R8A8 primary takes the plane back to the firmware's format. */
     request.hAllocation=&desktop;request.PrimaryAddress.QuadPart=0x30000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(hardware==4 && programmed_format==BC250_PLANE_FORMAT_ARGB8888 && w.PrimaryPlaneFormat==BC250_PLANE_FORMAT_ARGB8888);
-    CHECK(w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ARGB8888]==1 && w.ScanoutObject==0);
+    CHECK(hardware==4 && programmed_format==BC250_PLANE_FORMAT_ARGB8888 && w.Source[0].PrimaryPlaneFormat==BC250_PLANE_FORMAT_ARGB8888);
+    CHECK(w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ARGB8888]==1 && w.Source[0].ScanoutObject==0);
     /* Refused before hardware: the composed-only rows and a pitch that is not whole pixels of the row. The
      * plane keeps the surface and the format it has. */
     {
@@ -1170,15 +1156,15 @@ static void PlaneFormatFlips(void)
         game.ScanoutPitch=5634;         /* not a whole number of 4-byte pixels */
         CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
         CHECK(w.ScanoutAdmits[BC250_SCANOUT_PITCH]==pitches+2);
-        CHECK(hardware==written && w.PrimaryPlaneFormat==BC250_PLANE_FORMAT_ARGB8888 && w.PrimaryAddress.QuadPart==0x30000);
+        CHECK(hardware==written && w.Source[0].PrimaryPlaneFormat==BC250_PLANE_FORMAT_ARGB8888 && w.Source[0].PrimaryAddress.QuadPart==0x30000);
         game.ScanoutPitch=5632;
     }
     /* The kernel refuses another format before its write sequence when the firmware's format was not captured
      * (dcn.c, STATUS_NOT_SUPPORTED): nothing is published and the format stays. */
     hardware_result=STATUS_NOT_SUPPORTED;
     CHECK(Flip(&d,&request)==STATUS_NOT_SUPPORTED);
-    CHECK(w.PrimaryPlaneFormat==BC250_PLANE_FORMAT_ARGB8888 && w.PrimaryAddress.QuadPart==0x30000);
-    CHECK(w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR8888]==1 && w.ScanoutObject==0);
+    CHECK(w.Source[0].PrimaryPlaneFormat==BC250_PLANE_FORMAT_ARGB8888 && w.Source[0].PrimaryAddress.QuadPart==0x30000);
+    CHECK(w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR8888]==1 && w.Source[0].ScanoutObject==0);
     CHECK(w.FlipResults[BC250_FLIP_RESULT_REFUSED]==1 && !w.Faulting);
     hardware_result=STATUS_SUCCESS;
     /* The game's buffer scanned out again, then destroyed: the firmware surface comes back and the next flip
@@ -1186,15 +1172,15 @@ static void PlaneFormatFlips(void)
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     CHECK(programmed_format==BC250_PLANE_FORMAT_ABGR8888 && w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR8888]==2);
     CHECK(Destroy(&d,&game)==STATUS_SUCCESS);
-    CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.PrimaryPlaneFormat==0 && w.PrimaryPitch==0);
-    request.hAllocation=NULL;request.PrimaryAddress.QuadPart=0x50000;w.PrimaryPitch=0;
+    CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.Source[0].PrimaryPlaneFormat==0 && w.Source[0].PrimaryPitch==0);
+    request.hAllocation=NULL;request.PrimaryAddress.QuadPart=0x50000;w.Source[0].PrimaryPitch=0;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     CHECK(programmed_format==BC250_PLANE_FORMAT_ARGB8888 && programmed_pitch==5632);
     /* A detached allocation has no private pitch; use the current runtime
      * handoff pitch rather than the immutable boot surface. */
-    d.RuntimePostValid=TRUE;d.RuntimePost.Pitch=5888;w.PrimaryPitch=0;
+    d.RuntimePostValid=TRUE;d.RuntimePost.Pitch=5888;w.Source[0].PrimaryPitch=0;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(programmed_pitch==5888 && w.PrimaryPitch==5888 && d.Post.Pitch==5632);
+    CHECK(programmed_pitch==5888 && w.Source[0].PrimaryPitch==5888 && d.Post.Pitch==5632);
 }
 /* The publication path through the actual DDI: a refusal before the write sequence publishes nothing, a programmed
  * next-VSync request is Desired and owed until a vblank report carries it, every vblank reports (the old buffer while
@@ -1209,32 +1195,32 @@ static void Publication(int level)
     unsigned before;
     int gapVsyncsBefore;
     Setup(&d,&w,level);
-    w.PrimaryAddress.QuadPart=10;w.PrimarySegment=1;plane_card=displayed=10;
+    w.Source[0].PrimaryAddress.QuadPart=10;w.Source[0].PrimarySegment=1;plane_card=displayed=10;
     request.PrimaryAddress.QuadPart=20;request.PrimarySegment=2;
     /* dcn.c refused the request before its write sequence (Wrote FALSE): A after the fact. Nothing is published, the
      * plane keeps what it had, and the answer is dcn.c's. */
     hardware_result=STATUS_ACCESS_DENIED;
     CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED);
-    CHECK(w.PrimaryAddress.QuadPart==10 && w.PrimarySegment==1 && w.Flips==0);
-    CHECK(plane_card==10 && hardware==1 && !(w.PrimarySequence&1) && arms==(level?0u:1u));
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==10 && w.Source[0].PrimarySegment==1 && w.Flips==0);
+    CHECK(plane_card==10 && hardware==1 && !(w.Source[0].PrimarySequence&1) && arms==(level?0u:1u));
     CHECK(w.FlipEdges[BC250_FLIP_EDGE_PROGRAM]==1 && w.FlipResults[BC250_FLIP_RESULT_REFUSED]==1 && !w.Faulting);
-    CHECK(checks_at_vblank>0 && !w.DesiredOwed);
+    CHECK(checks_at_vblank>0 && !w.Source[0].DesiredOwed);
     before=reports;Vblank(&d);
     CHECK(reports==before+1 && reported==10);
     CHECK(healthCompletions==0); // rejected flip is not progress
     hardware_result=STATUS_SUCCESS;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(plane_card==20 && w.PrimaryAddress.QuadPart==20 && w.PrimarySegment==2);
-    CHECK(w.Flips==1 && hardware==2 && !(w.PrimarySequence&1) && w.FlipResults[BC250_FLIP_RESULT_SUCCESS]==1);
-    CHECK(w.DesiredOwed);   // a next-VSync success: owed until a report carries it
+    CHECK(plane_card==20 && w.Source[0].PrimaryAddress.QuadPart==20 && w.Source[0].PrimarySegment==2);
+    CHECK(w.Flips==1 && hardware==2 && !(w.Source[0].PrimarySequence&1) && w.FlipResults[BC250_FLIP_RESULT_SUCCESS]==1);
+    CHECK(w.Source[0].DesiredOwed);   // a next-VSync success: owed until a report carries it
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(hardware==2 && w.Flips==1 && w.DesiredOwed);
+    CHECK(hardware==2 && w.Flips==1 && w.Source[0].DesiredOwed);
     // Every vblank reports; neither pending nor cleared-before-inuse retires 20, and the old buffer completes nothing.
     before=reports;pending=1;Vblank(&d);
     CHECK(reports==before+1 && reported==10);
     before=reports;pending=0;Vblank(&d);
     CHECK(reports==before+1 && reported==10);
-    CHECK(d.DcnVsyncOldBufferReports==2 && w.DesiredOwed && w.OwedReported==0);
+    CHECK(d.DcnVsyncOldBufferReports==2 && w.Source[0].DesiredOwed && w.OwedReported==0);
     CHECK(healthCompletions==0); // old-buffer fallback is not progress
     // Fallback is also generation-protected, even for an ABA writer.
     before=reports;gapVsyncsBefore=ringGapVsyncs;pending=1;inject_fallback_update=1;Vblank(&d);
@@ -1247,7 +1233,7 @@ static void Publication(int level)
     // The report that carries 20 completes the owed success, inside L (WddmNotifyRoutine).
     pending=0;Vblank(&d);
     CHECK(reports==before+1 && reported==20);
-    CHECK(!w.DesiredOwed && w.OwedReported==1);
+    CHECK(!w.Source[0].DesiredOwed && w.OwedReported==1);
     CHECK(healthCompletions==1);
     Vblank(&d);
     CHECK(healthCompletions==1 && w.OwedReported==1); // repeated completed primary is not progress
@@ -1259,10 +1245,10 @@ static void Publication(int level)
     CHECK(!WddmReadCompletedPrimary(&d,&w,&sample,NULL));
     CHECK(sample.QuadPart==-1);
     CHECK(!WddmReadCompletedPrimary(&d,&w,&sample,NULL));
-    CHECK(sample.QuadPart==-1 && w.PrimaryAddress.QuadPart==30);
+    CHECK(sample.QuadPart==-1 && w.Source[0].PrimaryAddress.QuadPart==30);
     displayed=30;
     CHECK(WddmReadCompletedPrimary(&d,&w,&sample,NULL) && sample.QuadPart==30);
-    CHECK(w.PrimarySegment==3 && hardware==3);
+    CHECK(w.Source[0].PrimarySegment==3 && hardware==3);
     CHECK(level ? arms==0 : arms==4);
     request.VidPnSourceId=1;CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
     CHECK(hardware==3);
@@ -1276,16 +1262,16 @@ static void Publication(int level)
         request.hAllocation=&allocation;
         hardware_result=STATUS_ACCESS_DENIED;
         CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED);
-        CHECK(w.PrimaryPitch==5632 && hardware==4 && programmed_pitch==5632);
+        CHECK(w.Source[0].PrimaryPitch==5632 && hardware==4 && programmed_pitch==5632);
         hardware_result=STATUS_SUCCESS;
         CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-        CHECK(w.PrimaryPitch==5888 && hardware==5 && programmed_pitch==5888);
+        CHECK(w.Source[0].PrimaryPitch==5888 && hardware==5 && programmed_pitch==5888);
         request.hAllocation=NULL;request.PrimaryAddress.QuadPart=40;
         CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-        CHECK(programmed_pitch==5888 && w.PrimaryBytes==5888ull*768);
+        CHECK(programmed_pitch==5888 && w.Source[0].PrimaryBytes==5888ull*768);
         request.hAllocation=&allocation;allocation.Allocation.Size--;
         CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
-        CHECK(hardware==6 && !(w.PrimarySequence&1));
+        CHECK(hardware==6 && !(w.Source[0].PrimarySequence&1));
         {
             // Only the table's SCANOUT_PRIMARY rows with a plane encoding are scanned out (M15.14:
             // A8R8G8B8, X8R8G8B8, and from 0.7.216.20 A8B8G8R8 and A2B10G10R10, PlaneFormatFlips above).
@@ -1297,10 +1283,10 @@ static void Publication(int level)
                 allocation.Allocation.Format=refused[k];
                 CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
             }
-            CHECK(hardware==6 && w.PrimaryAddress.QuadPart==40 && !(w.PrimarySequence&1));
+            CHECK(hardware==6 && w.Source[0].PrimaryAddress.QuadPart==40 && !(w.Source[0].PrimarySequence&1));
             allocation.Allocation.Format=D3DDDIFMT_X8R8G8B8;
             CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-            CHECK(hardware==7 && w.PrimaryAddress.QuadPart==50 && programmed_pitch==5888);
+            CHECK(hardware==7 && w.Source[0].PrimaryAddress.QuadPart==50 && programmed_pitch==5888);
         }
         // M15.14: the inherited primary above asked for no scan-out, so none of these flips counted
         // as one, and dxgkrnl's shared primary reached the hardware all the same.
@@ -1316,14 +1302,14 @@ static void Publication(int level)
             request.hAllocation=&umd;request.PrimaryAddress.QuadPart=0x4000;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
             CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
             CHECK(w.ScanoutAdmits[BC250_SCANOUT_NOT_REQUESTED]==1 && w.ScanoutRequests==0);
-            CHECK(w.Flips==flips && (LONG)hardware==hw && !(w.PrimarySequence&1));
+            CHECK(w.Flips==flips && (LONG)hardware==hw && !(w.Source[0].PrimarySequence&1));
             // The same allocation, now asking for scan-out and describing the POST surface: the
             // first flip of an application buffer this driver has ever programmed.
             umd.ScanoutRequested=1;umd.Scannable=1;
             CHECK(Flip(&d,&request)==STATUS_SUCCESS);
             CHECK(w.ScanoutRequests==1 && w.ScanoutAdmits[BC250_SCANOUT_ADMIT_OK]>=1);
             CHECK(w.Flips==flips+1 && w.ScanoutFlips==1 && programmed_pitch==5632);
-            CHECK(w.PrimaryAddress.QuadPart==0x4000 && w.PrimaryBytes==5632ull*768);
+            CHECK(w.Source[0].PrimaryAddress.QuadPart==0x4000 && w.Source[0].PrimaryBytes==5632ull*768);
             // Each refusal of a described surface: the wrong segment, an unaligned address, a
             // composed-only format, and geometry that is not the POST mode's. None reaches the
             // hardware, none publishes, and the plane keeps the surface it has.
@@ -1345,8 +1331,8 @@ static void Publication(int level)
             CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
             CHECK(w.ScanoutAdmits[BC250_SCANOUT_SIZE]==sizes+1);
             }
-            CHECK((LONG)hardware==hw && w.Flips==flips && w.ScanoutFlips==1 && !(w.PrimarySequence&1));
-            CHECK(w.PrimaryAddress.QuadPart==0x4000 && w.PrimaryPitch==5632);
+            CHECK((LONG)hardware==hw && w.Flips==flips && w.ScanoutFlips==1 && !(w.Source[0].PrimarySequence&1));
+            CHECK(w.Source[0].PrimaryAddress.QuadPart==0x4000 && w.Source[0].PrimaryPitch==5632);
             // A handle that is not an allocation of this adapter.
             request.hAllocation=(HANDLE)&w;
             CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
@@ -1359,7 +1345,7 @@ static void Publication(int level)
                 BC250_WDDM_OBJECT good={0};
                 LONG aligned=w.ScanoutAdmits[BC250_SCANOUT_ALIGNMENT];
                 LONG notes;
-                LONGLONG record=w.ScanoutObject;   // a refusal must leave the teardown record alone
+                LONGLONG record=w.Source[0].ScanoutObject;   // a refusal must leave the teardown record alone
                 hardware_result=STATUS_SUCCESS;
                 good.Magic=BC250_WDDM_MAGIC_ALLOCATION;good.Serial=0x9001;good.UmdAlloc=1;good.ScanoutRequested=1;good.Scannable=1;
                 good.ScanoutWidth=1366;good.ScanoutHeight=768;good.ScanoutPitch=5632;
@@ -1368,14 +1354,14 @@ static void Publication(int level)
                 request.PrimaryAddress.QuadPart=0xC000;
                 d.VramPhysical.QuadPart=0x270000800;
                 CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
-                CHECK(w.ScanoutAdmits[BC250_SCANOUT_ALIGNMENT]==aligned+1 && w.ScanoutObject==record);
+                CHECK(w.ScanoutAdmits[BC250_SCANOUT_ALIGNMENT]==aligned+1 && w.Source[0].ScanoutObject==record);
                 d.VramPhysical.QuadPart=0x270000000;d.VramMcBase=0x800;
                 CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
                 CHECK(w.ScanoutAdmits[BC250_SCANOUT_ALIGNMENT]==aligned+2);
                 d.VramMcBase=0;
                 // Admitted, programmed, and recorded as the surface the plane is reading.
                 CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-                CHECK(w.ScanoutFlips==2 && w.ScanoutObject==(LONGLONG)good.Serial);
+                CHECK(w.ScanoutFlips==2 && w.Source[0].ScanoutObject==(LONGLONG)good.Serial);
                 {   // P5.4. The base a scan-out create asks VidMm for and the base this clause admits
                     // are one number, asserted here through the actual DDI and not only over the pure
                     // header: a create that asked for the wrong alignment would still pass the header
@@ -1392,7 +1378,7 @@ static void Publication(int level)
                     CHECK(w.ScanoutAdmits[BC250_SCANOUT_ALIGNMENT]==refusals+1 && w.ScanoutFlips==admitted+1);
                     request.PrimaryAddress.QuadPart=0xC000;
                     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-                    CHECK(w.ScanoutFlips==admitted+2 && w.ScanoutObject==(LONGLONG)good.Serial);
+                    CHECK(w.ScanoutFlips==admitted+2 && w.Source[0].ScanoutObject==(LONGLONG)good.Serial);
                 }
                 {   // With the flip gate closed this DDI still succeeds and still publishes, and
                     // no scan-out flip is counted: nothing was written to the display hardware,
@@ -1401,10 +1387,10 @@ static void Publication(int level)
                     LONG gated=w.ScanoutFlips;unsigned gatedHardware=hardware;
                     d.VidPnFlipEnabled=0;request.PrimaryAddress.QuadPart=0xD000;
                     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-                    CHECK(w.ScanoutFlips==gated && hardware==gatedHardware && w.ScanoutObject==0 && w.DesiredOwed);
+                    CHECK(w.ScanoutFlips==gated && hardware==gatedHardware && w.Source[0].ScanoutObject==0 && w.Source[0].DesiredOwed);
                     d.VidPnFlipEnabled=1;request.PrimaryAddress.QuadPart=0xC000;
                     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-                    CHECK(w.ScanoutFlips==gated+1 && w.ScanoutObject==(LONGLONG)good.Serial);
+                    CHECK(w.ScanoutFlips==gated+1 && w.Source[0].ScanoutObject==(LONGLONG)good.Serial);
                 }
                 // Freeing the surface the plane is reading restores the firmware surface before
                 // the object goes: an application swap-chain buffer has no lifetime tie to the
@@ -1418,14 +1404,14 @@ static void Publication(int level)
                 w.ScanoutNotes=notes=BC250_WDDM_LOG_CALLS*4;
                 CHECK(Destroy(&d,&good)==STATUS_SUCCESS);
                 CHECK(w.ScanoutTeardowns==1 && w.ScanoutNotes==notes);
-                CHECK(plane_card==(LONGLONG)BRIDGE_CARD && freed==1 && journaled==1 && w.ScanoutObject==0);
-                CHECK(w.PrimaryNeedsRestore && w.PrimaryAddress.QuadPart==0 && w.PrimaryPitch==0);
-                CHECK(w.PrimaryPlaneFormat==0);   // M15.14: the restore put the firmware's format back
-                CHECK(!w.DesiredOwed && !w.WriterActive && !(w.PrimarySequence&1) && w.DestroyUnsynchronized==0);
+                CHECK(plane_card==(LONGLONG)BRIDGE_CARD && freed==1 && journaled==1 && w.Source[0].ScanoutObject==0);
+                CHECK(w.Source[0].PrimaryNeedsRestore && w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].PrimaryPitch==0);
+                CHECK(w.Source[0].PrimaryPlaneFormat==0);   // M15.14: the restore put the firmware's format back
+                CHECK(!w.Source[0].DesiredOwed && !w.Source[0].WriterActive && !(w.Source[0].PrimarySequence&1) && w.DestroyUnsynchronized==0);
                 // Any other allocation's destroy touches neither the plane nor the record.
-                w.PrimaryNeedsRestore=FALSE;freed=0;
+                w.Source[0].PrimaryNeedsRestore=FALSE;freed=0;
                 CHECK(Destroy(&d,&umd)==STATUS_SUCCESS);
-                CHECK(freed==1 && !w.PrimaryNeedsRestore && w.ScanoutObject==0);
+                CHECK(freed==1 && !w.Source[0].PrimaryNeedsRestore && w.Source[0].ScanoutObject==0);
                 // The interleaving the tie exists for: dxgkrnl frees the buffer of a flip that is still
                 // inside SetVidPnSourceAddress, after the plane has been written with it. The record must
                 // already name that buffer while the plane is written, or a destroy on another processor
@@ -1443,17 +1429,17 @@ static void Publication(int level)
                     CHECK(record_checked==1 && !expect_record);
                     CHECK(Destroy(&d,&good)==STATUS_SUCCESS);
                     CHECK(plane_card==(LONGLONG)BRIDGE_CARD && freed==1 && journaled==1);
-                    CHECK(w.ScanoutTeardowns==teardowns+1 && w.ScanoutObject==0);
+                    CHECK(w.ScanoutTeardowns==teardowns+1 && w.Source[0].ScanoutObject==0);
                     // A programming refused before its write sequence gave the plane no address it keeps, so
                     // the record goes back to the object the previous flip left there.
-                    w.PrimaryNeedsRestore=FALSE;request.PrimaryAddress.QuadPart=0xC000;
+                    w.Source[0].PrimaryNeedsRestore=FALSE;request.PrimaryAddress.QuadPart=0xC000;
                     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-                    scanned=w.ScanoutObject;
+                    scanned=w.Source[0].ScanoutObject;
                     CHECK(scanned==(LONGLONG)good.Serial);
                     request.hAllocation=NULL;request.PrimaryAddress.QuadPart=0xF000;
                     hardware_result=STATUS_ACCESS_DENIED;
                     CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED);
-                    CHECK(w.ScanoutObject==scanned);
+                    CHECK(w.Source[0].ScanoutObject==scanned);
                     hardware_result=STATUS_SUCCESS;
                     // The operator's switch (EnableScanoutAdmit 0): a candidate that asks for scan-out is
                     // refused and named, dxgkrnl's own primary still reaches the hardware, and no record is
@@ -1465,11 +1451,11 @@ static void Publication(int level)
                         request.hAllocation=&good;request.PrimaryAddress.QuadPart=0xD000;
                         CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
                         CHECK(w.ScanoutAdmits[BC250_SCANOUT_GATED]==gated+1);
-                        CHECK(w.ScanoutFlips==gatedFlips && hardware==written && w.ScanoutObject==scanned);
+                        CHECK(w.ScanoutFlips==gatedFlips && hardware==written && w.Source[0].ScanoutObject==scanned);
                         request.hAllocation=&allocation;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
                         request.PrimaryAddress.QuadPart=0x50;
                         CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-                        CHECK(hardware==written+1 && w.ScanoutFlips==gatedFlips && w.ScanoutObject==0);
+                        CHECK(hardware==written+1 && w.ScanoutFlips==gatedFlips && w.Source[0].ScanoutObject==0);
                         w.ScanoutAdmitGate=TRUE;
                     }
                     CHECK(!strcmp(Bc250ScanoutStatusText(BC250_SCANOUT_GATED),"gated"));
@@ -1477,35 +1463,35 @@ static void Publication(int level)
                     request.hAllocation=&good;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
                     request.PrimaryAddress.QuadPart=0xC000;
                     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-                    CHECK(w.ScanoutObject==scanned);
+                    CHECK(w.Source[0].ScanoutObject==scanned);
                     // The record names the object's serial and not its address. The same storage with a
                     // new serial is what a freed object and the next allocation at its address look
                     // like, and it must not match: a pointer record would have matched and taken the
                     // plane back to the firmware surface for a buffer nobody destroyed.
                     good.Serial=0x9002;freed=journaled=0;
                     CHECK(Destroy(&d,&good)==STATUS_SUCCESS);
-                    CHECK(freed==1 && w.ScanoutObject==scanned);
+                    CHECK(freed==1 && w.Source[0].ScanoutObject==scanned);
                     // A serial of 0 is the record's own "nothing is being scanned out" and must never
                     // match either, whatever the record holds.
                     good.Serial=0;freed=journaled=0;
                     CHECK(Destroy(&d,&good)==STATUS_SUCCESS);
-                    CHECK(freed==1 && w.ScanoutObject==scanned);
+                    CHECK(freed==1 && w.Source[0].ScanoutObject==scanned);
                     good.Serial=0x9001;freed=journaled=0;
                     CHECK(Destroy(&d,&good)==STATUS_SUCCESS);
-                    CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.ScanoutObject==0);
-                    w.PrimaryNeedsRestore=FALSE;
+                    CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.Source[0].ScanoutObject==0);
+                    w.Source[0].PrimaryNeedsRestore=FALSE;
                 }
-                w.PrimaryPitch=5632;w.PrimaryAddress.QuadPart=0x4000;
+                w.Source[0].PrimaryPitch=5632;w.Source[0].PrimaryAddress.QuadPart=0x4000;
             }
             request.hAllocation=NULL;request.PrimarySegment=3;
         }
     }
-    request.hAllocation=NULL;request.PrimaryAddress=w.PrimaryAddress;
-    w.PrimaryNeedsRestore=TRUE;before=hardware;hardware_result=STATUS_ACCESS_DENIED;
-    CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED && w.PrimaryNeedsRestore);
+    request.hAllocation=NULL;request.PrimaryAddress=w.Source[0].PrimaryAddress;
+    w.Source[0].PrimaryNeedsRestore=TRUE;before=hardware;hardware_result=STATUS_ACCESS_DENIED;
+    CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED && w.Source[0].PrimaryNeedsRestore);
     CHECK(hardware==before+1);
     hardware_result=STATUS_SUCCESS;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && !w.PrimaryNeedsRestore);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && !w.Source[0].PrimaryNeedsRestore);
     CHECK(hardware==before+2); // identical OS address still reprograms lost hardware
     CHECK(!w.Faulting && w.FlipFaults==0 && faults_notified==0 && w.DestroyUnsynchronized==0);
 }
@@ -1529,7 +1515,7 @@ static void ImmediateFlips(int level)
     qpc_before=locked_qpc_reads;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     CHECK(locked_qpc_reads==qpc_before+2);
-    CHECK(hardware==1 && plane_card==0xA000 && !programmed_immediate && observed==0 && w.Flips==1 && w.DesiredOwed);
+    CHECK(hardware==1 && plane_card==0xA000 && !programmed_immediate && observed==0 && w.Flips==1 && w.Source[0].DesiredOwed);
     displayed=0xA000;
     /* Interval 0, rapid A-B-C and then A-B-A: each request is a change, programmed immediate and observed. An
      * immediate success owes no report. */
@@ -1539,7 +1525,7 @@ static void ImmediateFlips(int level)
         qpc_before=locked_qpc_reads;
         CHECK(Flip(&d,&request)==STATUS_SUCCESS);
         CHECK(locked_qpc_reads==qpc_before+4); /* Both ends of the programming interval. */
-        CHECK(plane_card==abc[i] && programmed_immediate && observed_address==abc[i] && !w.DesiredOwed);
+        CHECK(plane_card==abc[i] && programmed_immediate && observed_address==abc[i] && !w.Source[0].DesiredOwed);
         displayed=abc[i];
     }
     for(i=0;i<3;i++){
@@ -1548,7 +1534,7 @@ static void ImmediateFlips(int level)
         CHECK(plane_card==aba[i] && programmed_immediate && observed_address==aba[i]);
         displayed=aba[i];
     }
-    CHECK(hardware==7 && immediate_writes==6 && observed==6 && w.Flips==7 && !(w.PrimarySequence&1));
+    CHECK(hardware==7 && immediate_writes==6 && observed==6 && w.Flips==7 && !(w.Source[0].PrimarySequence&1));
     CHECK(w.ScanoutFlipFlags[1]==6 && w.ImmediatePromotions==0 && w.FlipResults[BC250_FLIP_RESULT_SUCCESS]==7);
     /* An immediate request for the surface the plane is already on: nothing to program, nothing to observe. */
     qpc_before=locked_qpc_reads;
@@ -1567,7 +1553,7 @@ static void ImmediateFlips(int level)
     request.Flags.Value=0;request.Flags.FlipImmediate=1;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     CHECK(hardware==9 && plane_card==0xE000 && programmed_immediate && observed==7 && observed_address==0xE000);
-    CHECK(w.ImmediatePromotions==1 && w.Flips==flips && w.PrimaryAddress.QuadPart==0xE000 && !w.DesiredOwed);
+    CHECK(w.ImmediatePromotions==1 && w.Flips==flips && w.Source[0].PrimaryAddress.QuadPart==0xE000 && !w.Source[0].DesiredOwed);
     /* The pending bit alone is enough (EARLIEST_INUSE may already name E), and so is EARLIEST_INUSE alone. */
     displayed=0xE000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
@@ -1583,8 +1569,8 @@ static void ImmediateFlips(int level)
      * observed. */
     pending=1;hardware_result=STATUS_ACCESS_DENIED;seen=observed;before=hardware;
     CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED);
-    CHECK(hardware==before+1 && observed==seen && w.ImmediatePromotions==3 && w.PrimaryAddress.QuadPart==0xE000);
-    CHECK(!(w.PrimarySequence&1) && !w.Faulting);
+    CHECK(hardware==before+1 && observed==seen && w.ImmediatePromotions==3 && w.Source[0].PrimaryAddress.QuadPart==0xE000);
+    CHECK(!(w.Source[0].PrimarySequence&1) && !w.Faulting);
     hardware_result=STATUS_SUCCESS;
     /* With the flip gate closed no hardware is written, so there is nothing to promote or observe. */
     d.VidPnFlipEnabled=0;before=hardware;
@@ -1592,7 +1578,7 @@ static void ImmediateFlips(int level)
     CHECK(hardware==before && observed==seen && w.ImmediatePromotions==3);
     request.PrimaryAddress.QuadPart=0xF000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(hardware==before && observed==seen && w.PrimaryAddress.QuadPart==0xF000);
+    CHECK(hardware==before && observed==seen && w.Source[0].PrimaryAddress.QuadPart==0xF000);
     d.VidPnFlipEnabled=1;pending=0;displayed=0xF000;
     /* After immediate flips, the next vsync flip carries the vsync type again. */
     request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x10000;
@@ -1604,12 +1590,12 @@ static void ImmediateFlips(int level)
     qpc_before=locked_qpc_reads;
     CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED);
     CHECK(locked_qpc_reads==qpc_before+3); /* The refusal leaves only the start stamp. */
-    CHECK(observed==seen && w.PrimaryAddress.QuadPart==0x10000);
+    CHECK(observed==seen && w.Source[0].PrimaryAddress.QuadPart==0x10000);
     hardware_result=STATUS_SUCCESS;
     /* DONE_LATE (the first sample already past the bound) is P' too: success. */
     observe_outcome=BC250_DCN_IMMEDIATE_DONE_LATE;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(observed==seen+1 && w.PrimaryAddress.QuadPart==0x11000 && !w.Faulting);
+    CHECK(observed==seen+1 && w.Source[0].PrimaryAddress.QuadPart==0x11000 && !w.Faulting);
     /* The observation is legal above DISPATCH_LEVEL; only the vsync arm is skipped there. */
     CHECK(level ? w.FlipsAboveDispatch>0 : w.FlipsAboveDispatch==0);
     CHECK(w.FlipResults[BC250_FLIP_RESULT_UNPROVEN]==0 && w.FlipFaults==0 && dpcs==0);
@@ -1640,12 +1626,12 @@ static void ImmediateUnproven(int level)
         observe_outcome=unproven[i];request.PrimaryAddress.QuadPart=0x20000;
         CHECK(Flip(&d,&request)==STATUS_DEVICE_HARDWARE_ERROR);
         CHECK(hardware==1 && observed==1 && plane_card==0x20000 && programmed_immediate);
-        CHECK(w.PrimaryAddress.QuadPart==0x20000 && w.Flips==1 && !w.PrimaryNeedsRestore && !w.DesiredOwed);
+        CHECK(w.Source[0].PrimaryAddress.QuadPart==0x20000 && w.Flips==1 && !w.Source[0].PrimaryNeedsRestore && !w.Source[0].DesiredOwed);
         CHECK(w.FlipEdges[BC250_FLIP_EDGE_PROGRAM]==1 && w.FlipResults[BC250_FLIP_RESULT_UNPROVEN]==1);
         CHECK(w.Faulting==1 && w.FaultCode==BC250_FLIP_FAULT_UNPROVEN && w.FaultNode==1 && w.FlipFaults==1);
         /* Inside L: the blank request and the DPC request, no notification yet (DxgkCbNotifyInterrupt is not made
          * inside dxgmms2's own DIRQL call). */
-        CHECK(fault_blanks==1 && dpcs==1 && w.FaultNotify==1 && faults_notified==0 && !(w.PrimarySequence&1));
+        CHECK(fault_blanks==1 && dpcs==1 && w.FaultNotify==1 && faults_notified==0 && !(w.Source[0].PrimarySequence&1));
         CHECK(arms==(level?0u:1u));
         /* F0: nothing programmed, the error answered, the fault not entered again. */
         request.PrimaryAddress.QuadPart=0x21000;
@@ -1653,7 +1639,7 @@ static void ImmediateUnproven(int level)
         request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x22000;
         CHECK(Flip(&d,&request)==STATUS_DEVICE_HARDWARE_ERROR);
         CHECK(hardware==1 && w.FlipEdges[BC250_FLIP_EDGE_FAULTING]==2 && w.FlipFaults==1 && dpcs==1);
-        CHECK(w.PrimaryAddress.QuadPart==0x20000 && fault_blanks==1);
+        CHECK(w.Source[0].PrimaryAddress.QuadPart==0x20000 && fault_blanks==1);
         /* The DPC: the notification once, with the drain record. */
         FaultDpc(&d);
         CheckFault(BC250_FLIP_FAULT_UNPROVEN,1);
@@ -1662,7 +1648,7 @@ static void ImmediateUnproven(int level)
         FaultDpc(&d);
         CHECK(faults_notified==1 && w.FaultNotified==1);
         /* No writer begins in FAULTING. */
-        CHECK(!Begin(&d,&generation) && generation==0 && w.WriterFaulting==1 && !w.WriterActive);
+        CHECK(!Begin(&d,&generation) && generation==0 && w.WriterFaulting==1 && !w.Source[0].WriterActive);
     }
 }
 /* BD-170 r6: E5's DPC. The node: the call's first context when it is one of this driver's with a node in range, else
@@ -1740,15 +1726,15 @@ static void FaultProgram(int level)
     game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutPitch=5632;game.UmdBytes=5632ull*768;
     game.ScanoutFormat=D3DDDIFMT_A8R8G8B8;
     context.Magic=BC250_WDDM_MAGIC_CONTEXT;context.NodeOrdinal=1;
-    w.ScanoutObject=0x6000;
+    w.Source[0].ScanoutObject=0x6000;
     hardware_result=STATUS_IO_TIMEOUT;hardware_wrote=1;
     request.hAllocation=&game;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;request.PrimaryAddress.QuadPart=0x61000;
     request.ContextCount=1;request.Context[0]=&context;
     CHECK(Flip(&d,&request)==STATUS_DEVICE_HARDWARE_ERROR);
     CHECK(hardware==1 && w.FlipResults[BC250_FLIP_RESULT_FAULT_PROGRAM]==1 && w.ScanoutFlips==0);
     CHECK(w.Faulting && w.FaultCode==BC250_FLIP_FAULT_PROGRAM && w.FaultNode==1 && fault_blanks==1 && dpcs==1);
-    CHECK(w.ScanoutObject==(LONGLONG)game.Serial && w.PrimaryAddress.QuadPart==0x1000 && !w.DesiredOwed);
-    CHECK(!(w.PrimarySequence&1));
+    CHECK(w.Source[0].ScanoutObject==(LONGLONG)game.Serial && w.Source[0].PrimaryAddress.QuadPart==0x1000 && !w.Source[0].DesiredOwed);
+    CHECK(!(w.Source[0].PrimarySequence&1));
     /* F0 from here on: the same request again programs nothing. */
     hardware_result=STATUS_SUCCESS;hardware_wrote=0;
     CHECK(Flip(&d,&request)==STATUS_DEVICE_HARDWARE_ERROR && hardware==1 && w.FlipEdges[BC250_FLIP_EDGE_FAULTING]==1);
@@ -1756,7 +1742,7 @@ static void FaultProgram(int level)
     CheckFault(BC250_FLIP_FAULT_PROGRAM,1);
     CHECK(!NT_SUCCESS(Destroy(&d,&game)));
     CHECK(freed==0 && w.DestroyUnsynchronized==0 && w.WriterFaulting==1);
-    CHECK(w.ScanoutObject==(LONGLONG)game.Serial && w.PrimaryAddress.QuadPart==0x1000);
+    CHECK(w.Source[0].ScanoutObject==(LONGLONG)game.Serial && w.Source[0].PrimaryAddress.QuadPart==0x1000);
 }
 /* BD-170 r6: F1. A request that meets an odd generation with no writer, or a writer with an even generation, was not
  * serialized by L, which facts M904 says cannot happen: E5 with BC250_FLIP_FAULT_OVERLAP, nothing programmed. */
@@ -1767,12 +1753,12 @@ static void Overlap(int level)
         BC250_WDDM w;BC250_DEVICE d;
         DXGKARG_SETVIDPNSOURCEADDRESS request={0};
         Setup(&d,&w,level);
-        if(k==0)w.PrimarySequence=3;else w.WriterActive=TRUE;
+        if(k==0)w.Source[0].PrimarySequence=3;else w.Source[0].WriterActive=TRUE;
         request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;request.PrimaryAddress.QuadPart=0x60000;
         CHECK(Flip(&d,&request)==STATUS_DEVICE_HARDWARE_ERROR);
-        CHECK(w.FlipEdges[BC250_FLIP_EDGE_OVERLAP]==1 && hardware==0 && w.PrimaryAddress.QuadPart==0x1000 && w.Flips==0);
+        CHECK(w.FlipEdges[BC250_FLIP_EDGE_OVERLAP]==1 && hardware==0 && w.Source[0].PrimaryAddress.QuadPart==0x1000 && w.Flips==0);
         CHECK(w.Faulting && w.FaultCode==BC250_FLIP_FAULT_OVERLAP && w.FaultNode==BC250_WDDM_NODE_3D);
-        CHECK(fault_blanks==1 && dpcs==1 && w.FaultNotify==1 && w.PrimarySequence==(k?0:3) && hubp_reads==0);
+        CHECK(fault_blanks==1 && dpcs==1 && w.FaultNotify==1 && w.Source[0].PrimarySequence==(k?0:3) && hubp_reads==0);
         FaultDpc(&d);
         CheckFault(BC250_FLIP_FAULT_OVERLAP,0);
     }
@@ -1800,98 +1786,98 @@ static void Writers(int level)
         request.Flags.Value=0;request.hAllocation=&game[0];request.PrimaryAddress.QuadPart=0x30000;
         CHECK(Flip(&d,&request)==STATUS_SUCCESS);
         displayed=0x30000;Vblank(&d);
-        CHECK(reported==0x30000 && !w.DesiredOwed);
+        CHECK(reported==0x30000 && !w.Source[0].DesiredOwed);
         hw=hardware;
         CHECK(Begin(&d,&generation));
-        CHECK(w.WriterActive && (w.PrimarySequence&1) && !w.WriterDeposit && !w.WriterResumed);
+        CHECK(w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1) && !w.Source[0].WriterDeposit && !w.Source[0].WriterResumed);
         CHECK(bridge_writes==1 && plane_card==(LONGLONG)BRIDGE_CARD && hardware==hw);
         /* W-u's old success could retire A without satisfying B's timing. Both timing modes keep A owned and
          * unchanged, irrespective of the reserved bridge's DRAINED readback. */
         hubp_state=(k%3)==0?1:(k%3)==1?0:-1;
         request.hAllocation=&game[1];request.PrimaryAddress.QuadPart=0x40000;
         request.Flags.Value=0;request.Flags.FlipImmediate=timing;request.Flags.FlipOnNextVSync=!timing;
-        CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY && !w.Faulting && !w.DesiredOwed);
-        CHECK(hardware==hw && plane_card==(LONGLONG)BRIDGE_CARD && w.ScanoutObject==(LONGLONG)game[0].Serial);
-        CHECK(w.PrimaryAddress.QuadPart==0x30000 && !w.WriterDeposit && w.WuRecordNext==0);
+        CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY && !w.Faulting && !w.Source[0].DesiredOwed);
+        CHECK(hardware==hw && plane_card==(LONGLONG)BRIDGE_CARD && w.Source[0].ScanoutObject==(LONGLONG)game[0].Serial);
+        CHECK(w.Source[0].PrimaryAddress.QuadPart==0x30000 && !w.Source[0].WriterDeposit && w.WuRecordNext==0);
         /* Resume authorizes reserved storage only. Neither a stale B nor C can become End's target. */
-        CHECK(Resume(&d)==STATUS_SUCCESS && w.WriterResumed);
+        CHECK(Resume(&d)==STATUS_SUCCESS && w.Source[0].WriterResumed);
         request.hAllocation=&game[2];request.PrimaryAddress.QuadPart=0x50000;
-        CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY && !w.Faulting && !w.WriterDeposit);
-        CHECK(w.PrimaryAddress.QuadPart==0x30000 && w.ScanoutObject==(LONGLONG)game[0].Serial && !w.DesiredOwed);
+        CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY && !w.Faulting && !w.Source[0].WriterDeposit);
+        CHECK(w.Source[0].PrimaryAddress.QuadPart==0x30000 && w.Source[0].ScanoutObject==(LONGLONG)game[0].Serial && !w.Source[0].DesiredOwed);
         CHECK(w.WriterBusy==2 && w.Flips==1 && w.WuRecordNext==0);
         CHECK(Destroy(&d,&game[2])==STATUS_SUCCESS && freed==1);
-        CHECK(plane_card==(LONGLONG)BRIDGE_CARD && hardware==hw && w.WriterActive);
+        CHECK(plane_card==(LONGLONG)BRIDGE_CARD && hardware==hw && w.Source[0].WriterActive);
         CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS);
-        CHECK(hardware==hw+1 && plane_card==0x30000 && w.PrimaryAddress.QuadPart==0x30000);
-        CHECK(!w.WriterActive && !w.WriterDeposit && !(w.PrimarySequence&1));
-        CHECK(w.ScanoutObject==(LONGLONG)game[0].Serial && !w.PrimaryNeedsRestore && !w.DesiredOwed);
+        CHECK(hardware==hw+1 && plane_card==0x30000 && w.Source[0].PrimaryAddress.QuadPart==0x30000);
+        CHECK(!w.Source[0].WriterActive && !w.Source[0].WriterDeposit && !(w.Source[0].PrimarySequence&1));
+        CHECK(w.Source[0].ScanoutObject==(LONGLONG)game[0].Serial && !w.Source[0].PrimaryNeedsRestore && !w.Source[0].DesiredOwed);
         CHECK(w.FlipFaults==0 && fault_blanks==0 && faults_notified==0);
         /* After End the OS can retry B. This real immediate completion can finally release A. */
         request.hAllocation=&game[1];request.PrimaryAddress.QuadPart=0x40000;
         request.Flags.Value=0;request.Flags.FlipImmediate=1;
-        CHECK(Flip(&d,&request)==STATUS_SUCCESS && plane_card==0x40000 && w.ScanoutObject==(LONGLONG)game[1].Serial);
+        CHECK(Flip(&d,&request)==STATUS_SUCCESS && plane_card==0x40000 && w.Source[0].ScanoutObject==(LONGLONG)game[1].Serial);
         CHECK(Destroy(&d,&game[0])==STATUS_SUCCESS && freed==2 && plane_card==0x40000);
     }
 
     /* A next-VSync flip accepted before Begin remains owed. Refusing a new request cannot consume that debt. */
     Setup(&d,&w,level);
     request.Flags.Value=0;request.hAllocation=NULL;request.PrimaryAddress.QuadPart=0x20000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.DesiredOwed);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed);
     CHECK(Begin(&d,&generation));
     request.PrimaryAddress.QuadPart=0x21000;
-    CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY && !w.WriterDeposit && w.DesiredOwed);
+    CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY && !w.Source[0].WriterDeposit && w.Source[0].DesiredOwed);
     CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS && plane_card==0x20000);
-    CHECK(w.PrimaryAddress.QuadPart==0x20000 && !w.PrimaryNeedsRestore);
-    CHECK(w.DesiredOwed && !programmed_immediate);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x20000 && !w.Source[0].PrimaryNeedsRestore);
+    CHECK(w.Source[0].DesiredOwed && !programmed_immediate);
     pending=0;displayed=0x20000;Vblank(&d);
-    CHECK(reported==0x20000 && !w.DesiredOwed && w.OwedReported==1);
+    CHECK(reported==0x20000 && !w.Source[0].DesiredOwed && w.OwedReported==1);
     CHECK(Begin(&d,&generation));
     request.Flags.FlipImmediate=1;request.PrimaryAddress.QuadPart=0x22000;
-    CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY && !w.DesiredOwed);
+    CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY && !w.Source[0].DesiredOwed);
     CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && plane_card==0x20000);
 
     /* Resume with no writer exports no app state; high IRQL cannot acquire its section. */
     sections=syncs;
-    CHECK(Resume(&d)==STATUS_INVALID_DEVICE_STATE && syncs==sections+1 && !w.WriterResumed);
+    CHECK(Resume(&d)==STATUS_INVALID_DEVICE_STATE && syncs==sections+1 && !w.Source[0].WriterResumed);
     irq=TEST_DIRQL;
     CHECK(!NT_SUCCESS(WddmWriterResume(&d)) && syncs==sections+1);
     irq=level?TEST_DIRQL:0;
 
     /* Invalidate removes the old Desired. A request refused during the writer cannot survive as a new Desired. */
     Setup(&d,&w,level);
-    w.ScanoutObject=0x55;w.PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
+    w.Source[0].ScanoutObject=0x55;w.Source[0].PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     CHECK(Begin(&d,&generation));
     CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS);
-    CHECK(w.PrimaryAddress.QuadPart==0 && w.PrimaryNeedsRestore && w.PrimaryPitch==0 && w.ScanoutObject==0);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].PrimaryNeedsRestore && w.Source[0].PrimaryPitch==0 && w.Source[0].ScanoutObject==0);
     CHECK(plane_card==(LONGLONG)BRIDGE_CARD && hardware==0);
-    w.PrimaryPitch=5632;
+    w.Source[0].PrimaryPitch=5632;
     CHECK(Begin(&d,&generation));
     request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x27000;
     CHECK(Flip(&d,&request)==STATUS_DEVICE_BUSY);
     CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS);
-    CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.PrimaryAddress.QuadPart==0 && w.PrimaryNeedsRestore);
+    CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].PrimaryNeedsRestore);
 
     /* A closed flip gate carries only software state. The timer still owns a next-VSync completion. */
     Setup(&d,&w,level);d.VidPnFlipEnabled=0;
     CHECK(Begin(&d,&generation) && bridge_writes==0);
     request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x28000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.DesiredOwed);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed);
     CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS);
-    CHECK(hardware==0 && otg_reads==0 && w.PrimaryAddress.QuadPart==0x28000 && w.DesiredOwed);
+    CHECK(hardware==0 && otg_reads==0 && w.Source[0].PrimaryAddress.QuadPart==0x28000 && w.Source[0].DesiredOwed);
     CHECK(Begin(&d,&generation) && bridge_writes==0);
     request.Flags.Value=0;request.Flags.FlipImmediate=1;request.PrimaryAddress.QuadPart=0x28500;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && !w.DesiredOwed);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && !w.Source[0].DesiredOwed);
     CHECK(hubp_reads==0 && w.FlipEdges[BC250_FLIP_EDGE_DEPOSIT_VSYNC]==2 && w.WuRecordNext==0);
     CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS);
-    CHECK(hardware==0 && otg_reads==0 && w.PrimaryAddress.QuadPart==0x28500);
+    CHECK(hardware==0 && otg_reads==0 && w.Source[0].PrimaryAddress.QuadPart==0x28500);
     /* D3 flush removes report debt before the power writer invalidates the primary. */
     Setup(&d,&w,level);
     request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x29000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.DesiredOwed);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed);
     irq=0;WddmFlipFlushed(&d);irq=level?TEST_DIRQL:0;
-    CHECK(!w.DesiredOwed && w.FlipFlushes==1);
+    CHECK(!w.Source[0].DesiredOwed && w.FlipFlushes==1);
     hw=hardware;CHECK(Begin(&d,&generation));CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS);
-    CHECK(hardware==hw && w.PrimaryAddress.QuadPart==0);
+    CHECK(hardware==hw && w.Source[0].PrimaryAddress.QuadPart==0);
 
     /* End cannot complete an owed application flip through a stopped or unreadable OTG. */
     for(k=0;k<2;k++){
@@ -1908,23 +1894,23 @@ static void Writers(int level)
     /* BD-195: a refused bridge (31v2's LINK_DISABLE) is counted by kind and logged with its site and status, outside
      * L and without E5; 31v2 left neither a counter nor a line. */
     Setup(&d,&w,level);bridge_result=STATUS_ACCESS_DENIED;begin_kind=BC250_WRITER_LINK_DISABLE;
-    CHECK(!Begin(&d,&generation) && !w.WriterActive && !(w.PrimarySequence&1));
+    CHECK(!Begin(&d,&generation) && !w.Source[0].WriterActive && !(w.Source[0].PrimarySequence&1));
     CHECK(plane_card==0x1000 && hardware==0 && !w.Faulting);
     CHECK(w.WriterRefused==1 && w.WriterRefusedByKind[BC250_WRITER_LINK_DISABLE]==1);
     CHECK(w.WriterRefusedKind==BC250_WRITER_LINK_DISABLE && w.WriterRefusedSite==BC250_WRITER_REFUSED_BRIDGE);
     CHECK(w.WriterRefusedAnswer==BC250_WRITER_BEGIN_REFUSED && w.WriterRefusedStatus==STATUS_ACCESS_DENIED);
     CHECK(logs==2 && w.FlipFaults==0 && faults_notified==0 && dpcs==0);
     Setup(&d,&w,level);bridge_result=STATUS_IO_TIMEOUT;bridge_wrote=TRUE;
-    CHECK(!Begin(&d,&generation) && w.WriterActive && (w.PrimarySequence&1) && w.Faulting && fault_blanks==1);
+    CHECK(!Begin(&d,&generation) && w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1) && w.Faulting && fault_blanks==1);
     CHECK(w.WriterRefused==1 && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING);
     CHECK(w.WriterRefusedStatus==STATUS_IO_TIMEOUT);
 
     /* A different writer owns the generation: Begin is bounded and never makes the interrupted writer progress. */
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;
-    CHECK(!Begin(&d,&generation) && syncs==121 && stalls10==20 && delays==100 && w.PrimarySequence==5 && bridge_writes==0);
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;
+    CHECK(!Begin(&d,&generation) && syncs==121 && stalls10==20 && delays==100 && w.Source[0].PrimarySequence==5 && bridge_writes==0);
     CHECK(w.WriterRefused==1 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY && logs==2);
     CHECK(w.WriterRefusedStatus==STATUS_DEVICE_BUSY && w.WriterRefusedAnswer==BC250_WRITER_BEGIN_RETRY);
-    w.PrimarySequence=6;w.WriterActive=FALSE;w.Faulting=1;sections=syncs;
+    w.Source[0].PrimarySequence=6;w.Source[0].WriterActive=FALSE;w.Faulting=1;sections=syncs;
     CHECK(!Begin(&d,&generation) && syncs==sections+1 && bridge_writes==0);
     CHECK(w.WriterRefused==2 && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && logs==4);
     /* Above PASSIVE_LEVEL the refusal is counted, never logged (GuardLog takes a spin lock). */
@@ -1934,33 +1920,33 @@ static void Writers(int level)
     CHECK(w.WriterRefusedSite==BC250_WRITER_REFUSED_IRQL && w.WriterHigh==1);
     irq=level?TEST_DIRQL:0;
     /* BD-575: a contending writer (for example, LINK_COMMIT after WddmDestroyRestore) waits out fast spin or 20/45 ms retirement. */
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_wddm=&w;stall_release_at=5;
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;delay_wddm=&w;stall_release_at=5;
     CHECK(Begin(&d,&generation) && generation==6 && stalls10==5 && delays==0 && syncs==7 && bridge_writes==1);
-    CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && !w.WriterActive && w.PrimarySequence==8);
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_wddm=&w;delay_release_at=20;
+    CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && !w.Source[0].WriterActive && w.Source[0].PrimarySequence==8);
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;delay_wddm=&w;delay_release_at=20;
     CHECK(Begin(&d,&generation) && generation==6 && stalls10==20 && delays==20 && syncs==42 && bridge_writes==1);
-    CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && !w.WriterActive && w.PrimarySequence==8);
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_wddm=&w;delay_release_at=45;
+    CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && !w.Source[0].WriterActive && w.Source[0].PrimarySequence==8);
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;delay_wddm=&w;delay_release_at=45;
     CHECK(Begin(&d,&generation) && generation==6 && stalls10==20 && delays==45 && bridge_writes==1);
-    CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && !w.WriterActive && w.PrimarySequence==8);
+    CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS && !w.Source[0].WriterActive && w.Source[0].PrimarySequence==8);
     /* Coarse 15.625 ms Windows timer ticks hit the 100 ms QPC wall-clock cap at 7 sleeps, not 100 sleeps (1.56 s). */
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_qpc_step=15625;
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;delay_qpc_step=15625;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==7 && syncs==28 && bridge_writes==0);
     CHECK(w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY && w.WriterRefusedStatus==STATUS_DEVICE_BUSY);
     /* Backward QPC jump and huge overflow-threshold delta terminate immediately before sleeping. */
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;qpc_jump_arm=2;qpc_jump_delta=-10;
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;qpc_jump_arm=2;qpc_jump_delta=-10;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==0 && syncs==21 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;qpc_jump_arm=2;qpc_jump_delta=(0x7FFFFFFFFFFFFFFFLL/1000000LL)+100LL;
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;qpc_jump_arm=2;qpc_jump_delta=(0x7FFFFFFFFFFFFFFFLL/1000000LL)+100LL;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==0 && syncs==21 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
     /* A frozen, zero-frequency, or negative-frequency QPC still terminates via the bounded iteration cap. */
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;qpc_frozen=1;
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;qpc_frozen=1;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==100 && syncs==121 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;d.DcnQpcFrequency=0;
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;d.DcnQpcFrequency=0;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==100 && syncs==121 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;d.DcnQpcFrequency=-1;
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;d.DcnQpcFrequency=-1;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==100 && syncs==121 && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY);
     /* Transition to FAULTING while sleeping refuses on the next wake without finishing the retry budget. */
-    Setup(&d,&w,level);w.PrimarySequence=5;w.WriterActive=TRUE;delay_wddm=&w;delay_fault_at=5;
+    Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;delay_wddm=&w;delay_fault_at=5;
     CHECK(!Begin(&d,&generation) && stalls10==20 && delays==5 && bridge_writes==0);
     CHECK(w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && w.WriterFaulting==1);
     d.Wddm=NULL;generation=9;
@@ -1990,18 +1976,18 @@ static void OwedAcrossDetach(int level)
      * on the bridge, and End's program of the owed flip is refused, so nothing is written. */
     Setup(&d,&w,level);begin_kind=BC250_WRITER_LINK_DISABLE;
     request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x20000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.DesiredOwed && ReportsOf(0x20000)==0);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed && ReportsOf(0x20000)==0);
     CHECK(Begin(&d,&generation));
     CHECK(plane_card==(LONGLONG)BRIDGE_CARD);
     plane_blanked=1;hardware_result=STATUS_NOT_SUPPORTED;
     CHECK(End(&d,generation,TRUE)==STATUS_NOT_SUPPORTED);
-    CHECK(w.EndPrograms==0 && w.OwedInvalidated==1 && !w.DesiredOwed && w.PrimaryAddress.QuadPart==0);
+    CHECK(w.EndPrograms==0 && w.OwedInvalidated==1 && !w.Source[0].DesiredOwed && w.Source[0].PrimaryAddress.QuadPart==0);
     CHECK(plane_card==(LONGLONG)BRIDGE_CARD && !w.Faulting && faults_notified==0);
     /* The debt is kept: the next vblank's report carries the flip's address, once. */
-    CHECK(w.RetireOwed && w.RetireAddress.QuadPart==0x20000 && ReportsOf(0x20000)==0);
+    CHECK(w.Source[0].RetireOwed && w.Source[0].RetireAddress.QuadPart==0x20000 && ReportsOf(0x20000)==0);
     Vblank(&d);
     CHECK(reports==1 && reported==0x20000 && ReportsOf(0x20000)==1);
-    CHECK(!w.RetireOwed && w.OwedRetired==1 && w.OwedReported==1);
+    CHECK(!w.Source[0].RetireOwed && w.OwedRetired==1 && w.OwedReported==1);
     /* Later vblanks report what the plane holds, the bridge, and never the retired address again. */
     for(i=0;i<3;i++)Vblank(&d);
     CHECK(reports==4 && reported==(LONGLONG)BRIDGE_CARD && ReportsOf(0x20000)==1 && w.OwedRetired==1);
@@ -2009,7 +1995,7 @@ static void OwedAcrossDetach(int level)
     /* 2. A flip that the hardware refuses while the link is detached is not accepted and owes nothing. */
     request.PrimaryAddress.QuadPart=0x21000;
     CHECK(Flip(&d,&request)==STATUS_NOT_SUPPORTED);
-    CHECK(!w.DesiredOwed && !w.RetireOwed && w.PrimaryAddress.QuadPart==0);
+    CHECK(!w.Source[0].DesiredOwed && !w.Source[0].RetireOwed && w.Source[0].PrimaryAddress.QuadPart==0);
     Vblank(&d);
     CHECK(reported==(LONGLONG)BRIDGE_CARD && ReportsOf(0x21000)==0 && w.OwedRetired==1 && w.OwedReported==1);
 
@@ -2017,11 +2003,11 @@ static void OwedAcrossDetach(int level)
      * pending bit stays set). The plane cannot show it, so the next vblank retires it in software, once. */
     hardware_result=STATUS_SUCCESS;pending=1;
     request.PrimaryAddress.QuadPart=0x22000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.DesiredOwed && plane_card==0x22000);
-    CHECK(displayed==(LONGLONG)BRIDGE_CARD && !w.RetireOwed);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed && plane_card==0x22000);
+    CHECK(displayed==(LONGLONG)BRIDGE_CARD && !w.Source[0].RetireOwed);
     Vblank(&d);
     CHECK(reported==0x22000 && ReportsOf(0x22000)==1);
-    CHECK(!w.DesiredOwed && w.OwedReported==2 && w.OwedRetired==2);
+    CHECK(!w.Source[0].DesiredOwed && w.OwedReported==2 && w.OwedRetired==2);
     for(i=0;i<3;i++)Vblank(&d);
     CHECK(reported==(LONGLONG)BRIDGE_CARD && ReportsOf(0x22000)==1 && w.OwedRetired==2);
 
@@ -2031,52 +2017,52 @@ static void OwedAcrossDetach(int level)
     begin_kind=BC250_WRITER_LINK_COMMIT;
     CHECK(Begin(&d,&generation));
     plane_blanked=0;
-    CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS && !w.RetireOwed && w.EndPrograms==0);
+    CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS && !w.Source[0].RetireOwed && w.EndPrograms==0);
     pending=0;displayed=(LONGLONG)BRIDGE_CARD;
     for(i=0;i<2;i++)Vblank(&d);
     CHECK(reported==(LONGLONG)BRIDGE_CARD);
     request.PrimaryAddress.QuadPart=0x23000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.DesiredOwed && plane_card==0x23000);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed && plane_card==0x23000);
     pending=1;Vblank(&d);
-    CHECK(reported==(LONGLONG)BRIDGE_CARD && w.DesiredOwed);   /* not latched yet: no software retirement */
+    CHECK(reported==(LONGLONG)BRIDGE_CARD && w.Source[0].DesiredOwed);   /* not latched yet: no software retirement */
     pending=0;displayed=0x23000;
     for(i=0;i<3;i++)Vblank(&d);
-    CHECK(reported==0x23000 && !w.DesiredOwed && w.OwedReported==3 && w.OwedRetired==2);
-    CHECK(ReportsOf(0x20000)==1 && ReportsOf(0x22000)==1 && !w.RetireOwed);
+    CHECK(reported==0x23000 && !w.Source[0].DesiredOwed && w.OwedReported==3 && w.OwedRetired==2);
+    CHECK(ReportsOf(0x20000)==1 && ReportsOf(0x22000)==1 && !w.Source[0].RetireOwed);
 
     /* 5. The D3 flush ends the unprogrammed debt with no report: the OS flushed the flip queue. */
     Setup(&d,&w,level);begin_kind=BC250_WRITER_LINK_DISABLE;
     request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x26000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS && Begin(&d,&generation));
     hardware_result=STATUS_NOT_SUPPORTED;
-    CHECK(End(&d,generation,TRUE)==STATUS_NOT_SUPPORTED && w.RetireOwed);
+    CHECK(End(&d,generation,TRUE)==STATUS_NOT_SUPPORTED && w.Source[0].RetireOwed);
     {const int saved=irq;irq=0;WddmFlipFlushed(&d);irq=saved;}
-    CHECK(!w.RetireOwed && w.FlipFlushes==1);
+    CHECK(!w.Source[0].RetireOwed && w.FlipFlushes==1);
     Vblank(&d);
     CHECK(ReportsOf(0x26000)==0 && w.OwedRetired==0 && w.OwedReported==0);
 
     /* 6. Control: a writer End that programs the owed flip leaves it to the hardware readback, as before. */
     Setup(&d,&w,level);begin_kind=BC250_WRITER_LINK_COMMIT;
     request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x24000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.DesiredOwed);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed);
     CHECK(Begin(&d,&generation));
     CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS && plane_card==0x24000 && w.EndPrograms==1);
-    CHECK(w.DesiredOwed && !w.RetireOwed && w.OwedInvalidated==0);
+    CHECK(w.Source[0].DesiredOwed && !w.Source[0].RetireOwed && w.OwedInvalidated==0);
     pending=1;Vblank(&d);
-    CHECK(ReportsOf(0x24000)==0 && w.DesiredOwed);
+    CHECK(ReportsOf(0x24000)==0 && w.Source[0].DesiredOwed);
     pending=0;displayed=0x24000;Vblank(&d);
-    CHECK(ReportsOf(0x24000)==1 && !w.DesiredOwed && w.OwedReported==1 && w.OwedRetired==0);
+    CHECK(ReportsOf(0x24000)==1 && !w.Source[0].DesiredOwed && w.OwedReported==1 && w.OwedRetired==0);
 
     /* 7. Control: SetVidPnSourceVisibility(FALSE) blanks the OTG data only (dcn.c DcnSetVisibility), so the plane is not
      * blanked and still latches. A flip that is not latched yet stays owed, and the hardware readback retires it. */
     Setup(&d,&w,level);
     request.Flags.Value=0;request.PrimaryAddress.QuadPart=0x25000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.DesiredOwed && plane_card==0x25000);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed && plane_card==0x25000);
     pending=1;Vblank(&d);Vblank(&d);
-    CHECK(ReportsOf(0x25000)==0 && reported==0x1000 && w.DesiredOwed && w.OwedRetired==0);
+    CHECK(ReportsOf(0x25000)==0 && reported==0x1000 && w.Source[0].DesiredOwed && w.OwedRetired==0);
     pending=0;displayed=0x25000;Vblank(&d);
-    CHECK(ReportsOf(0x25000)==1 && !w.DesiredOwed && w.OwedReported==1);
-    CHECK(w.OwedRetired==0 && !w.RetireOwed && w.OwedInvalidated==0);
+    CHECK(ReportsOf(0x25000)==1 && !w.Source[0].DesiredOwed && w.OwedReported==1);
+    CHECK(w.OwedRetired==0 && !w.Source[0].RetireOwed && w.OwedInvalidated==0);
 }
 /* A flip on another processor that wins L just before a section: interleave_request at PASSIVE_LEVEL. */
 static void FirstFlip(BC250_DEVICE *d)
@@ -2107,29 +2093,29 @@ static void DestroyWriter(void)
     Setup(&d,&w,0);
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
     request.hAllocation=&game[0];request.PrimaryAddress.QuadPart=0x30000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.ScanoutObject==(LONGLONG)game[0].Serial && w.DesiredOwed);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)game[0].Serial && w.Source[0].DesiredOwed);
     /* Begin proves the reserved bridge before Take clears the app Desired; End then closes ownership. */
     sections=syncs;
     CHECK(Destroy(&d,&game[0])==STATUS_SUCCESS);
     CHECK(bridge_writes==1 && plane_card==(LONGLONG)BRIDGE_CARD && syncs>sections && w.DestroyUnsynchronized==0);
-    CHECK(w.ScanoutObject==0 && w.PrimaryAddress.QuadPart==0 && w.PrimaryNeedsRestore && !w.DesiredOwed);
-    CHECK(!w.WriterActive && !(w.PrimarySequence&1) && w.ScanoutTeardowns==1 && freed==1);
+    CHECK(w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].PrimaryNeedsRestore && !w.Source[0].DesiredOwed);
+    CHECK(!w.Source[0].WriterActive && !(w.Source[0].PrimarySequence&1) && w.ScanoutTeardowns==1 && freed==1);
     /* A flip on another processor after Begin is refused. It cannot replace the destroyed Desired or make End
      * program a surface for which the caller never received success. */
-    w.PrimaryPitch=5632;
+    w.Source[0].PrimaryPitch=5632;
     request.hAllocation=&game[1];request.PrimaryAddress.QuadPart=0x31000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.ScanoutObject==(LONGLONG)game[1].Serial);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)game[1].Serial);
     memset(&interleave_request,0,sizeof(interleave_request));
     interleave_request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;interleave_request.PrimaryAddress.QuadPart=0x32000;
     after_section_routine=WddmWriterBeginLocked;after_section=RefusedFlip;
     CHECK(Destroy(&d,&game[1])==STATUS_SUCCESS);
     CHECK(after_section==NULL && w.FlipEdges[BC250_FLIP_EDGE_DEPOSIT_VSYNC]==1 && w.WriterBusy==1);
-    CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.EndPrograms==0 && w.PrimaryAddress.QuadPart==0 && w.PrimaryNeedsRestore);
-    CHECK(w.ScanoutObject==0 && !w.WriterActive && !(w.PrimarySequence&1));
+    CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.EndPrograms==0 && w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].PrimaryNeedsRestore);
+    CHECK(w.Source[0].ScanoutObject==0 && !w.Source[0].WriterActive && !(w.Source[0].PrimarySequence&1));
     /* The record moved on before the section: a flip on another processor won L first. Nothing taken, nothing
      * restored, and End does not invalidate the primary that flip published. */
     request.hAllocation=&game[2];request.PrimaryAddress.QuadPart=0x33000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.ScanoutObject==(LONGLONG)game[2].Serial);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)game[2].Serial);
     {
         static DXGKARG_SETVIDPNSOURCEADDRESS first;
         memset(&first,0,sizeof(first));
@@ -2138,16 +2124,16 @@ static void DestroyWriter(void)
         before_section=FirstFlip;
     }
     CHECK(Destroy(&d,&game[2])==STATUS_SUCCESS);
-    CHECK(w.ScanoutObject==0 && w.PrimaryAddress.QuadPart==0x34000 && !w.PrimaryNeedsRestore);
-    CHECK(w.DestroyUnsynchronized==0 && !w.WriterActive && !(w.PrimarySequence&1));
+    CHECK(w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0x34000 && !w.Source[0].PrimaryNeedsRestore);
+    CHECK(w.DestroyUnsynchronized==0 && !w.Source[0].WriterActive && !(w.Source[0].PrimarySequence&1));
     /* Another writer owns a proved bridge: taking its Desired is safe, needs no nested Begin, and leaves its
      * generation held. This is not the old unsynchronized restore after a failed Begin. */
     request.hAllocation=&game[3];request.PrimaryAddress.QuadPart=0x35000;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.ScanoutObject==(LONGLONG)game[3].Serial);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)game[3].Serial);
     CHECK(Begin(&d,&generation));sections=syncs;
     CHECK(Destroy(&d,&game[3])==STATUS_SUCCESS);
-    CHECK(w.DestroyUnsynchronized==0 && w.ScanoutObject==0 && w.PrimaryAddress.QuadPart==0);
-    CHECK(syncs>sections && stalls10==0 && w.WriterActive && (w.PrimarySequence&1));
+    CHECK(w.DestroyUnsynchronized==0 && w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0);
+    CHECK(syncs>sections && stalls10==0 && w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1));
     CHECK(plane_card==(LONGLONG)BRIDGE_CARD);
     CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS);
 }
@@ -2160,16 +2146,16 @@ static void DuringBridgeRetirement(BC250_DEVICE *d)
 {
     DXGKARG_SETVIDPNSOURCEADDRESS request={0};
     unsigned immediate;
-    CHECK(d->Wddm->WriterActive && !d->Wddm->WriterReady && (d->Wddm->PrimarySequence&1));
+    CHECK(d->Wddm->Source[0].WriterActive && !d->Wddm->Source[0].WriterReady && (d->Wddm->Source[0].PrimarySequence&1));
     CHECK(displayed==0x62000 && freed==0);
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;request.PrimaryAddress.QuadPart=0x63000;
     for(immediate=0;immediate<2;immediate++) {
         request.Flags.FlipImmediate=immediate;
         CHECK(Flip(d,&request)==STATUS_DEVICE_BUSY);
-        CHECK(d->Wddm->PrimaryAddress.QuadPart==0x62000 && displayed==0x62000);
+        CHECK(d->Wddm->Source[0].PrimaryAddress.QuadPart==0x62000 && displayed==0x62000);
     }
     CHECK(Destroy(d,retire_allocation)==STATUS_DEVICE_BUSY);
-    CHECK(freed==0 && d->Wddm->ScanoutObject==(LONGLONG)retire_allocation->Serial && !d->Wddm->Faulting);
+    CHECK(freed==0 && d->Wddm->Source[0].ScanoutObject==(LONGLONG)retire_allocation->Serial && !d->Wddm->Faulting);
 }
 
 static void WriterRetirement(int level)
@@ -2186,22 +2172,22 @@ static void WriterRetirement(int level)
         Setup(&d,&w,level);begin_kind=kind;
         CHECK(Flip(&d,&request)==STATUS_SUCCESS);displayed=0x62000;
         retire_allocation=&game;retire_hook=DuringBridgeRetirement;
-        CHECK(Begin(&d,&generation) && !retire_hook && bridge_retires==1 && w.WriterReady);
+        CHECK(Begin(&d,&generation) && !retire_hook && bridge_retires==1 && w.Source[0].WriterReady);
         CHECK(w.WriterBusyByKind[kind]==2 && w.WriterBridgePrograms==1 && w.WriterBridgeRetired==1);
         CHECK(w.WriterBridgeFailures==0 && freed==0 && displayed==(LONGLONG)BRIDGE_CARD);
         CHECK(Destroy(&d,&game)==STATUS_SUCCESS && freed==1);
-        CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS && !w.WriterReady && !w.WriterActive);
+        CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS && !w.Source[0].WriterReady && !w.Source[0].WriterActive);
     }
     Setup(&d,&w,level);CHECK(Flip(&d,&request)==STATUS_SUCCESS);displayed=0x62000;
     bridge_retire_result=STATUS_IO_TIMEOUT;
     CHECK(!Begin(&d,&generation));
-    CHECK(w.WriterActive && !w.WriterReady && (w.PrimarySequence&1) && freed==0);
+    CHECK(w.Source[0].WriterActive && !w.Source[0].WriterReady && (w.Source[0].PrimarySequence&1) && freed==0);
     CHECK(w.Faulting && w.FaultCode==BC250_FLIP_FAULT_BRIDGE && w.WriterBridgeFailures==1);
     CHECK(Destroy(&d,&game)==STATUS_DEVICE_BUSY && freed==0);
 
     Setup(&d,&w,level);CHECK(Flip(&d,&request)==STATUS_SUCCESS);displayed=0x62000;
     sync_refuse_routine=WddmWriterRetiredLocked;
-    CHECK(!Begin(&d,&generation) && bridge_retires==1 && w.WriterRecovery && !w.WriterReady);
+    CHECK(!Begin(&d,&generation) && bridge_retires==1 && w.WriterRecovery && !w.Source[0].WriterReady);
     CHECK(Destroy(&d,&game)==STATUS_DEVICE_BUSY && freed==0);
     FaultDpc(&d);CHECK(w.Faulting && w.FaultCode==BC250_FLIP_FAULT_SECTION);
 
@@ -2221,28 +2207,28 @@ static void WriterSynchronizationRefusals(void)
     Setup(&d,&w,0);
     sync_refusals=1;
     CHECK(!Begin(&d,&generation));
-    CHECK(w.WriterSyncFailed==1 && !w.WriterActive && w.PrimarySequence==0);
-    CHECK(hardware==0 && fault_blanks==0 && w.PrimaryAddress.QuadPart==0x1000);
+    CHECK(w.WriterSyncFailed==1 && !w.Source[0].WriterActive && w.Source[0].PrimarySequence==0);
+    CHECK(hardware==0 && fault_blanks==0 && w.Source[0].PrimaryAddress.QuadPart==0x1000);
     CHECK(!w.WriterRecovery && !w.Faulting && dpcs==0);
     FaultDpc(&d);
     CHECK(!w.Faulting && faults_notified==0 && fault_blanks==0);
-    CHECK(Begin(&d,&generation) && w.WriterReady);
+    CHECK(Begin(&d,&generation) && w.Source[0].WriterReady);
 
     Setup(&d,&w,0);
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;request.PrimaryAddress.QuadPart=0x60000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);CHECK(Begin(&d,&generation));
     before=hardware;sync_refusals=1;
     CHECK(!NT_SUCCESS(Resume(&d)));
-    CHECK(w.WriterActive && !w.WriterResumed && (w.PrimarySequence&1) && !w.WriterDeposit && w.DesiredOwed);
-    CHECK(w.WriterSyncFailed==1 && hardware==before && w.PrimaryAddress.QuadPart==0x60000);
+    CHECK(w.Source[0].WriterActive && !w.Source[0].WriterResumed && (w.Source[0].PrimarySequence&1) && !w.Source[0].WriterDeposit && w.Source[0].DesiredOwed);
+    CHECK(w.WriterSyncFailed==1 && hardware==before && w.Source[0].PrimaryAddress.QuadPart==0x60000);
 
     Setup(&d,&w,0);
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);CHECK(Begin(&d,&generation));
     before=hardware;sync_refusals=1;
     CHECK(!NT_SUCCESS(End(&d,generation,FALSE)));
     CHECK(w.WriterSyncFailed==1 && hardware==before && w.EndPrograms==0);
-    CHECK(w.WriterActive && (w.PrimarySequence&1) && !w.WriterDeposit && w.DesiredOwed);
-    CHECK(w.PrimaryAddress.QuadPart==0x60000);
+    CHECK(w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1) && !w.Source[0].WriterDeposit && w.Source[0].DesiredOwed);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x60000);
 
     game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0xA001;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
     game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutPitch=5632;game.UmdBytes=5632ull*768;
@@ -2253,8 +2239,8 @@ static void WriterSynchronizationRefusals(void)
     displayed=0x61000;Vblank(&d);
     before=hardware;sync_refusals=1;
     CHECK(!NT_SUCCESS(Destroy(&d,&game)));
-    CHECK(freed==0 && hardware==before && w.ScanoutObject==(LONGLONG)game.Serial);
-    CHECK(w.PrimaryAddress.QuadPart==0x61000 && !w.WriterActive && !(w.PrimarySequence&1));
+    CHECK(freed==0 && hardware==before && w.Source[0].ScanoutObject==(LONGLONG)game.Serial);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x61000 && !w.Source[0].WriterActive && !(w.Source[0].PrimarySequence&1));
 
     Setup(&d,&w,0);
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
@@ -2262,7 +2248,7 @@ static void WriterSynchronizationRefusals(void)
     sync_refuse_routine=WddmDestroyTakeLocked;
     CHECK(!NT_SUCCESS(Destroy(&d,&game)));
     CHECK(sync_refuse_routine==NULL && freed==0);
-    CHECK(w.ScanoutObject==(LONGLONG)game.Serial && w.PrimaryAddress.QuadPart==0x61000);
+    CHECK(w.Source[0].ScanoutObject==(LONGLONG)game.Serial && w.Source[0].PrimaryAddress.QuadPart==0x61000);
 
     /* The first member does not need retirement. A later failure must keep the complete list retryable, with no
      * journal or free of the earlier member and no partial resource destruction. */
@@ -2275,18 +2261,18 @@ static void WriterSynchronizationRefusals(void)
         unrelated.Serial=0xA002;destroy.NumAllocations=2;destroy.pAllocationList=list;
         destroy.Flags.DestroyResource=1;destroy.hResource=&resource;sync_refusals=1;
         CHECK(!NT_SUCCESS(Bc250WddmDestroyAllocation(&d,&destroy)));
-        CHECK(freed==0 && journaled==0 && w.ScanoutObject==(LONGLONG)game.Serial);
+        CHECK(freed==0 && journaled==0 && w.Source[0].ScanoutObject==(LONGLONG)game.Serial);
     }
 
     /* Destroy's initial Take, Begin and second Take fail independently. A failed later Take keeps the bridge
      * active, but still cannot free an object whose protected teardown did not complete. */
     Setup(&d,&w,0);CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     sync_refuse_routine=WddmWriterBeginLocked;
-    CHECK(!NT_SUCCESS(Destroy(&d,&game)) && freed==0 && bridge_writes==0 && w.ScanoutObject==(LONGLONG)game.Serial);
+    CHECK(!NT_SUCCESS(Destroy(&d,&game)) && freed==0 && bridge_writes==0 && w.Source[0].ScanoutObject==(LONGLONG)game.Serial);
     Setup(&d,&w,0);CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     sync_refuse_at=syncs+3;
     CHECK(!NT_SUCCESS(Destroy(&d,&game)) && freed==0 && bridge_writes==1);
-    CHECK(w.WriterActive && (w.PrimarySequence&1) && w.ScanoutObject==(LONGLONG)game.Serial);
+    CHECK(w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1) && w.Source[0].ScanoutObject==(LONGLONG)game.Serial);
     CHECK(plane_card==(LONGLONG)BRIDGE_CARD && w.WriterRecovery);
 
     /* The status alone is insufficient when the OS callback reports success without invoking the routine. */
@@ -2294,7 +2280,7 @@ static void WriterSynchronizationRefusals(void)
     request.hAllocation=NULL;CHECK(Flip(&d,&request)==STATUS_SUCCESS);CHECK(Begin(&d,&generation));
     before=hardware;sync_no_callback=1;
     CHECK(End(&d,generation,FALSE)==STATUS_UNSUCCESSFUL);
-    CHECK(w.WriterActive && (w.PrimarySequence&1) && !w.WriterDeposit && w.DesiredOwed && hardware==before && w.WriterRecovery);
+    CHECK(w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1) && !w.Source[0].WriterDeposit && w.Source[0].DesiredOwed && hardware==before && w.WriterRecovery);
 }
 
 static void WriterRecovery(int level)
@@ -2308,18 +2294,18 @@ static void WriterRecovery(int level)
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);CHECK(Begin(&d,&generation));
     before=hardware;sync_refusals=1;
     CHECK(End(&d,generation,FALSE)==STATUS_UNSUCCESSFUL);
-    CHECK(w.WriterRecovery && !w.Faulting && w.WriterActive && !w.WriterDeposit && w.DesiredOwed);
+    CHECK(w.WriterRecovery && !w.Faulting && w.Source[0].WriterActive && !w.Source[0].WriterDeposit && w.Source[0].DesiredOwed);
     CHECK(hardware==before && fault_blanks==0 && dpcs==1);
     /* A refused recovery section keeps the request pending and still touches no protected state or MMIO. */
     sync_refusals=1;FaultDpc(&d);
     CHECK(w.WriterRecovery && !w.Faulting && hardware==before && fault_blanks==0 && faults_notified==0);
     FaultDpc(&d);
     CHECK(!w.WriterRecovery && w.Faulting && w.FaultCode==BC250_FLIP_FAULT_SECTION);
-    CHECK(hardware==before && fault_blanks==1 && w.WriterActive && !w.WriterDeposit && w.DesiredOwed && (w.PrimarySequence&1));
+    CHECK(hardware==before && fault_blanks==1 && w.Source[0].WriterActive && !w.Source[0].WriterDeposit && w.Source[0].DesiredOwed && (w.Source[0].PrimarySequence&1));
     CheckFault(BC250_FLIP_FAULT_SECTION,0);
     FaultDpc(&d);CHECK(faults_notified==1);
     before=hardware;CHECK(End(&d,generation,FALSE)==STATUS_DEVICE_HARDWARE_ERROR);
-    CHECK(hardware==before && !w.WriterActive && !(w.PrimarySequence&1));
+    CHECK(hardware==before && !w.Source[0].WriterActive && !(w.Source[0].PrimarySequence&1));
     /* The next flip can instead consume the queued request, in either legal DDI entry. It must refuse this flip
      * before any hardware programming or Desired update. */
     Setup(&d,&w,level);CHECK(Begin(&d,&generation));sync_refusals=1;
@@ -2327,7 +2313,7 @@ static void WriterRecovery(int level)
     before=hardware;
     CHECK(Flip(&d,&request)==STATUS_DEVICE_HARDWARE_ERROR);
     CHECK(!w.WriterRecovery && w.Faulting && w.FaultCode==BC250_FLIP_FAULT_SECTION && hardware==before);
-    CHECK(w.PrimaryAddress.QuadPart==0x1000 && !w.WriterDeposit);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x1000 && !w.Source[0].WriterDeposit);
 }
 
 /* The two entries of the flip DDI. Above DISPATCH_LEVEL dxgmms2 holds L: the transaction runs directly, no
@@ -2345,12 +2331,12 @@ static void Entries(void)
     CHECK(Flip(&d,&request)==STATUS_SUCCESS && syncs==2 && arms==2 && w.FlipsAboveDispatch==0);
     irq=TEST_DIRQL;request.PrimaryAddress.QuadPart=0x42000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS && syncs==2 && arms==2 && w.FlipsAboveDispatch==1);
-    CHECK(plane_card==0x42000 && w.PrimaryAddress.QuadPart==0x42000);
+    CHECK(plane_card==0x42000 && w.Source[0].PrimaryAddress.QuadPart==0x42000);
     /* The transaction's time inside L is kept on both entries: here at least the two reads around a programming. */
     CHECK(w.FlipLockedMaxUs>=2);
     irq=0;sections=syncs;sync_refusals=1;request.PrimaryAddress.QuadPart=0x43000;
     CHECK(Flip(&d,&request)==STATUS_UNSUCCESSFUL && w.LowSyncFailed==1 && syncs==sections+1);
-    CHECK(w.PrimaryAddress.QuadPart==0x42000 && arms==2 && hardware==3);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x42000 && arms==2 && hardware==3);
     d.Dxgk.DxgkCbSynchronizeExecution=NULL;
     CHECK(Flip(&d,&request)==STATUS_DEVICE_NOT_READY && w.LowSyncFailed==2 && arms==2);
     d.Dxgk.DxgkCbSynchronizeExecution=TestSync;
@@ -2385,10 +2371,10 @@ static void GateClosed(int level)
     d.VidPnFlipEnabled=0;
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;request.PrimaryAddress.QuadPart=0x50000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(hardware==0 && w.PrimaryAddress.QuadPart==0x50000 && w.DesiredOwed && w.Flips==1 && w.PrimarySequence==2);
+    CHECK(hardware==0 && w.Source[0].PrimaryAddress.QuadPart==0x50000 && w.Source[0].DesiredOwed && w.Flips==1 && w.Source[0].PrimarySequence==2);
     request.Flags.FlipImmediate=1;request.PrimaryAddress.QuadPart=0x51000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(hardware==0 && observed==0 && hubp_reads==0 && !w.DesiredOwed && !w.Faulting && w.Flips==2);
+    CHECK(hardware==0 && observed==0 && hubp_reads==0 && !w.Source[0].DesiredOwed && !w.Faulting && w.Flips==2);
     CHECK(w.FlipEdges[BC250_FLIP_EDGE_PROGRAM]==2 && w.FlipResults[BC250_FLIP_RESULT_SUCCESS]==0);
 }
 /* IndependentFlipExclusive changes the counter, never a refused request into success. Admission and prewrite
@@ -2403,12 +2389,12 @@ static void Exclusive(int level)
     game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7101;game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;
     game.ScanoutWidth=1366;game.ScanoutHeight=768;game.ScanoutFormat=D3DDDIFMT_A16B16G16R16F;
     game.ScanoutPitch=1366*8;game.UmdBytes=1366ull*8*768;
-    w.ScanoutObject=0x7100;
+    w.Source[0].ScanoutObject=0x7100;
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;request.hAllocation=&game;request.PrimaryAddress.QuadPart=0x70000;
     request.Flags.Value=0x82u;
     CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
-    CHECK(w.ExclusiveRefused==1 && hardware==0 && w.PrimaryAddress.QuadPart==0x1000 && w.ScanoutObject==0x7100);
-    CHECK(w.FlipEdges[BC250_FLIP_EDGE_REFUSED]==1 && !(w.PrimarySequence&1));
+    CHECK(w.ExclusiveRefused==1 && hardware==0 && w.Source[0].PrimaryAddress.QuadPart==0x1000 && w.Source[0].ScanoutObject==0x7100);
+    CHECK(w.FlipEdges[BC250_FLIP_EDGE_REFUSED]==1 && !(w.Source[0].PrimarySequence&1));
     request.Flags.Value=0x80u;
     CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER && w.ExclusiveFailed==1);
     request.Flags.Value=0x2u;
@@ -2416,7 +2402,7 @@ static void Exclusive(int level)
     /* dcn.c's refusal before its write sequence: the same answers, and the record goes back. */
     request.hAllocation=NULL;hardware_result=STATUS_ACCESS_DENIED;request.Flags.Value=0x82u;
     CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED);
-    CHECK(w.ExclusiveRefused==2 && hardware==1 && w.PrimaryAddress.QuadPart==0x1000 && w.ScanoutObject==0x7100);
+    CHECK(w.ExclusiveRefused==2 && hardware==1 && w.Source[0].PrimaryAddress.QuadPart==0x1000 && w.Source[0].ScanoutObject==0x7100);
     CHECK(w.FlipResults[BC250_FLIP_RESULT_REFUSED]==1 && observed==0);
     request.Flags.Value=0x80u;
     CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED && w.ExclusiveFailed==2);
@@ -2425,7 +2411,7 @@ static void Exclusive(int level)
     hardware_result=STATUS_SUCCESS;
     /* P': success, the flags in the record as they came. */
     request.Flags.Value=0x182u;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && observed_flags==0x182u && w.PrimaryAddress.QuadPart==0x70000);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && observed_flags==0x182u && w.Source[0].PrimaryAddress.QuadPart==0x70000);
     /* Without P': U, E5. */
     observe_outcome=BC250_DCN_IMMEDIATE_PENDING;request.Flags.Value=0x82u;request.PrimaryAddress.QuadPart=0x71000;
     CHECK(Flip(&d,&request)==STATUS_DEVICE_HARDWARE_ERROR && w.Faulting && w.FaultCode==BC250_FLIP_FAULT_UNPROVEN);
@@ -2444,11 +2430,11 @@ static void VSyncControlHistory(void)
     CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,TRUE)==STATUS_SUCCESS && arms==1);
     CHECK(w.VSyncControlCalls==1 && w.VSyncControlOn==1 && w.VSyncControlOff==0);
     CHECK(w.VSyncControl[0].Call==1 && w.VSyncControl[0].On && w.VSyncControl[0].Qpc>before && w.VSyncControl[0].Owed==0);
-    w.DesiredOwed=TRUE;w.PrimaryAddress.QuadPart=0x9000;
+    w.Source[0].DesiredOwed=TRUE;w.Source[0].PrimaryAddress.QuadPart=0x9000;
     CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,FALSE)==STATUS_SUCCESS && !w.VSyncEnabled);
     CHECK(w.VSyncControl[1].Call==2 && !w.VSyncControl[1].On && w.VSyncControl[1].Owed==0x9000);
     CHECK(w.VSyncControl[1].Qpc>w.VSyncControl[0].Qpc && arms==1);
-    w.DesiredOwed=FALSE;
+    w.Source[0].DesiredOwed=FALSE;
     CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_DMA_COMPLETED,FALSE)==STATUS_SUCCESS && w.VSyncControlCalls==2);
     CHECK(Bc250WddmControlInterrupt(&d,7,TRUE)==STATUS_NOT_IMPLEMENTED && w.VSyncControlCalls==2 && !w.VSyncEnabled);
     for(i=0;i<20;i++) CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,(i&1)?TRUE:FALSE)==STATUS_SUCCESS);
@@ -2647,22 +2633,22 @@ static void InheritedFlipReports(int level)
     desktop.Allocation.Format=D3DDDIFMT_A8R8G8B8;desktop.Allocation.Size=5632ull*768;
     request.hAllocation=&desktop;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
     request.PrimaryAddress.QuadPart=0x70000;request.Flags.FlipImmediate=1;
-    watched_scanout=&w.ScanoutObject;watched_sequence=&w.PrimarySequence;even_publishes=0;
+    watched_scanout=&w.Source[0].ScanoutObject;watched_sequence=&w.Source[0].PrimarySequence;even_publishes=0;
     immediate=FALSE;
     CHECK(ReportedFlip(&d,&request,NULL,&immediate)==STATUS_SUCCESS && immediate);
-    CHECK(w.PrimaryAddress.QuadPart==0x70000 && !(w.PrimarySequence&1) && even_publishes==0 && hardware==0);
-    sequence=w.PrimarySequence;flips=w.Flips;
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x70000 && !(w.Source[0].PrimarySequence&1) && even_publishes==0 && hardware==0);
+    sequence=w.Source[0].PrimarySequence;flips=w.Flips;
     /* No pipe takes a shape here. */
     memset(&shape,0,sizeof(shape));
     shape.SourceWidth=1366;shape.SourceHeight=768;shape.TargetWidth=1366;shape.TargetHeight=768;
     shape.Scaling=BC250_SCALING_PLANE;shape.Recout.Width=1366;shape.Recout.Height=768;
     request.PrimaryAddress.QuadPart=0x80000;immediate=TRUE;
     CHECK(ReportedFlip(&d,&request,&shape,&immediate)==STATUS_NOT_SUPPORTED && !immediate);
-    CHECK(w.PrimaryAddress.QuadPart==0x70000 && w.PrimarySequence==sequence && w.Flips==flips);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x70000 && w.Source[0].PrimarySequence==sequence && w.Flips==flips);
     /* A kept surface with an unknown plane format has no size. */
-    request.hAllocation=NULL;w.PrimaryPlaneFormat=0xFFu;immediate=TRUE;
+    request.hAllocation=NULL;w.Source[0].PrimaryPlaneFormat=0xFFu;immediate=TRUE;
     CHECK(ReportedFlip(&d,&request,NULL,&immediate)==STATUS_INVALID_PARAMETER && !immediate);
-    CHECK(w.PrimaryAddress.QuadPart==0x70000 && w.PrimarySequence==sequence && w.Flips==flips && hardware==0);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x70000 && w.Source[0].PrimarySequence==sequence && w.Flips==flips && hardware==0);
     watched_scanout=NULL;
 }
 static void PlaneShapeFlips(int level)
@@ -2689,7 +2675,7 @@ static void PlaneShapeFlips(int level)
     /* Shaped, it is the plane's own size: programmed with the shape, published like any scan-out flip. */
     CHECK(ShapedFlip(&d,&request,&shape)==STATUS_SUCCESS);
     CHECK(hardware==1 && shaped_writes==1 && shape_on && plane_card==0x50000 && programmed_pitch==5632);
-    CHECK(w.PrimaryAddress.QuadPart==0x50000 && w.PrimaryBytes==5632ull*704 && w.ScanoutObject==(LONGLONG)game.Serial);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x50000 && w.Source[0].PrimaryBytes==5632ull*704 && w.Source[0].ScanoutObject==(LONGLONG)game.Serial);
     CHECK(!in_lock);
     /* The same flip again is no change; the same address in another shape is one. */
     CHECK(ShapedFlip(&d,&request,&shape)==STATUS_SUCCESS && hardware==1);
@@ -2701,8 +2687,8 @@ static void PlaneShapeFlips(int level)
     CHECK(ShapedFlip(&d,&request,&shape)==STATUS_NOT_SUPPORTED && hardware==3);
     /* The compositor's full-size primary at the published address ends the shape: a change, so written. */
     request.hAllocation=&desktop;
-    CHECK(Flip(&d,&request)==STATUS_SUCCESS && hardware==4 && !shape_on && w.ScanoutObject==0);
-    CHECK(w.PrimaryBytes==5632ull*768);
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && hardware==4 && !shape_on && w.Source[0].ScanoutObject==0);
+    CHECK(w.Source[0].PrimaryBytes==5632ull*768);
     /* The flip gate closed: no pipe to shape, refused; the full-size flip publishes as before. */
     request.hAllocation=&game;
     d.VidPnFlipEnabled=0;
@@ -2710,7 +2696,7 @@ static void PlaneShapeFlips(int level)
     d.VidPnFlipEnabled=1;
     /* A refused shaped write leaves the plane as it is. */
     hardware_result=STATUS_ACCESS_DENIED;
-    CHECK(ShapedFlip(&d,&request,&shape)==STATUS_ACCESS_DENIED && !shape_on && w.PrimaryAddress.QuadPart==0x60000);
+    CHECK(ShapedFlip(&d,&request,&shape)==STATUS_ACCESS_DENIED && !shape_on && w.Source[0].PrimaryAddress.QuadPart==0x60000);
     hardware_result=STATUS_SUCCESS;
     CHECK(!in_lock);
 }
@@ -2727,16 +2713,16 @@ static void LatchProbeOwner(void)
     CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation+2,TRUE)) && !w.Faulting);
     before=hardware;
     CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,TRUE)) && w.Faulting);
-    CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && hardware==before && !w.WriterActive);
+    CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && hardware==before && !w.Source[0].WriterActive);
     Setup(&d,&w,0);begin_kind=BC250_WRITER_LATCH_PROBE;
     CHECK(Begin(&d,&generation));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,TRUE)) && w.Faulting && !w.WriterResumed);
-    CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && !w.WriterActive);
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,TRUE)) && w.Faulting && !w.Source[0].WriterResumed);
+    CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && !w.Source[0].WriterActive);
     Setup(&d,&w,0);begin_kind=BC250_WRITER_LATCH_PROBE;
     CHECK(Begin(&d,&generation) && NT_SUCCESS(Resume(&d)));
     sync_refusals=1;before=hardware;
     CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,FALSE)) && w.WriterRecovery);
-    CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && w.Faulting && hardware==before && !w.WriterActive);
+    CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && w.Faulting && hardware==before && !w.Source[0].WriterActive);
     Setup(&d,&w,0);
     CHECK(Begin(&d,&generation) && NT_SUCCESS(Resume(&d)));
     CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,TRUE)) && !w.Faulting);
@@ -2815,7 +2801,7 @@ static void Mpo3Flips(int level)
     written=hardware;sections=syncs;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
     CHECK(hardware==written && plane.OutputFlags.Value==0x1u && set.OutputFlags.Value==0);
-    CHECK(w.Mpo3Kept==1 && w.Mpo3Converted==1 && w.Mpo3Flips==0 && w.PrimaryAddress.QuadPart==0x1000 && !w.DesiredOwed);
+    CHECK(w.Mpo3Kept==1 && w.Mpo3Converted==1 && w.Mpo3Flips==0 && w.Source[0].PrimaryAddress.QuadPart==0x1000 && !w.Source[0].DesiredOwed);
     CHECK(syncs==sections+(level?0u:1u) && !in_lock);       /* low: one section; high: inside dxgmms2's L */
     before=reports;Vblank(&d);
     CHECK(reports==before && mpo_reports==1 && mpo_id==100 && mpo_target==0);
@@ -2830,12 +2816,12 @@ static void Mpo3Flips(int level)
     plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=110;
     plane.ContextCount=1;plane.ppContextData=contexts;data.SegmentAddress.QuadPart=0x20000;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
-    CHECK(hardware==written+1 && plane_card==0x20000 && !programmed_immediate && w.PrimaryAddress.QuadPart==0x20000);
-    CHECK(w.DesiredOwed && plane.OutputFlags.Value==0 && w.Mpo3Flips==1 && w.Mpo3FlipVerdicts[BC250_MPO3_OK]==1);
+    CHECK(hardware==written+1 && plane_card==0x20000 && !programmed_immediate && w.Source[0].PrimaryAddress.QuadPart==0x20000);
+    CHECK(w.Source[0].DesiredOwed && plane.OutputFlags.Value==0 && w.Mpo3Flips==1 && w.Mpo3FlipVerdicts[BC250_MPO3_OK]==1);
     displayed=0x1000;pending=0;Vblank(&d);
-    CHECK(mpo_reports==3 && mpo_id==101 && w.DesiredOwed);
+    CHECK(mpo_reports==3 && mpo_id==101 && w.Source[0].DesiredOwed);
     displayed=0x20000;Vblank(&d);
-    CHECK(mpo_reports==4 && mpo_id==110 && !w.DesiredOwed && w.OwedReported==1);
+    CHECK(mpo_reports==4 && mpo_id==110 && !w.Source[0].DesiredOwed && w.OwedReported==1);
 
     /* An immediate one is complete on return: the next report names it. */
     plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;plane.PresentId=111;
@@ -2849,18 +2835,18 @@ static void Mpo3Flips(int level)
      * no FlipOnNextVSync of Windows, so HsyncInterruptCompletion says that the report of the blank completes it. */
     plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediateNoTearing=1;plane.PresentId=114;
     data.SegmentAddress.QuadPart=0x34000;
-    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !programmed_immediate && w.DesiredOwed && w.Mpo3NoTearing==1);
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !programmed_immediate && w.Source[0].DesiredOwed && w.Mpo3NoTearing==1);
     CHECK(plane.OutputFlags.Value==0x4u);
     displayed=0x30000;Vblank(&d);
-    CHECK(mpo_id==111 && w.DesiredOwed);
+    CHECK(mpo_id==111 && w.Source[0].DesiredOwed);
     displayed=0x34000;Vblank(&d);
-    CHECK(mpo_id==114 && !w.DesiredOwed);
+    CHECK(mpo_id==114 && !w.Source[0].DesiredOwed);
     plane.InputFlags.FlipImmediate=1;plane.PresentId=115;
     data.SegmentAddress.QuadPart=0x38000;
-    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !programmed_immediate && w.DesiredOwed && w.Mpo3NoTearing==2);
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !programmed_immediate && w.Source[0].DesiredOwed && w.Mpo3NoTearing==2);
     CHECK(plane.OutputFlags.Value==0x4u);
     displayed=0x38000;Vblank(&d);
-    CHECK(mpo_id==115 && !w.DesiredOwed);
+    CHECK(mpo_id==115 && !w.Source[0].DesiredOwed);
 
     /* A disable while a next-VSync flip is pending waits for that flip's surface, and then names the later id. */
     plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=120;
@@ -2884,7 +2870,7 @@ static void Mpo3Flips(int level)
     written=hardware;
     other.InputFlags.Enabled=1;plane.PresentId=131;data.SegmentAddress.QuadPart=0x50000;
     CHECK(Flip3(&d,&set)==STATUS_INVALID_PARAMETER && hardware==written && w.Mpo3Refused==1);
-    CHECK(w.PrimaryAddress.QuadPart==0x48000);
+    CHECK(w.Source[0].PrimaryAddress.QuadPart==0x48000);
     set.PlaneCount=1;
     /* A source other than 0, and planes with no array, are refused too. */
     set.VidPnSourceId=1;
@@ -2907,14 +2893,14 @@ static void Mpo3Flips(int level)
     CHECK(Flip3(&d,&set)==STATUS_ACCESS_DENIED && w.Mpo3Failed==1);
     hardware_result=STATUS_SUCCESS;
     Vblank(&d);
-    CHECK(mpo_id==140 && w.PrimaryAddress.QuadPart==0x58000);
+    CHECK(mpo_id==140 && w.Source[0].PrimaryAddress.QuadPart==0x58000);
 
     /* A legacy flip ends the mode: CRTC_VSYNC with the address again, no MPO3 report. */
     before=reports;written=mpo_reports;
     legacy.PrimaryAddress.QuadPart=0x68000;legacy.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;legacy.hAllocation=&desktop;
     CHECK(Flip(&d,&legacy)==STATUS_SUCCESS);
     displayed=0x68000;Vblank(&d);
-    CHECK(reports==before+1 && reported==0x68000 && mpo_reports==written && !w.Mpo3.Active);
+    CHECK(reports==before+1 && reported==0x68000 && mpo_reports==written && !w.Source[0].Mpo3.Active);
 
     /* PlaneCount 0: no plane at all. Success, nothing written, and the reports carry no plane. */
     Setup(&d,&w,level);
@@ -2929,7 +2915,7 @@ static void Mpo3Flips(int level)
         memset(&set,0,sizeof(set));memset(&plane,0,sizeof(plane));
         set.PlaneCount=1;set.ppPlanes=planes;planes[0]=&plane;plane.PresentId=5;
         sync_refusals=1;
-        CHECK(Flip3(&d,&set)==STATUS_UNSUCCESSFUL && w.LowSyncFailed==1 && !w.Mpo3.Active);
+        CHECK(Flip3(&d,&set)==STATUS_UNSUCCESSFUL && w.LowSyncFailed==1 && !w.Source[0].Mpo3.Active);
     }
 
     /* A writer owns the pipe: the transaction refuses the flip with STATUS_DEVICE_BUSY, which is outside the return
@@ -2948,7 +2934,7 @@ static void Mpo3Flips(int level)
         CHECK(Begin(&d,&generation));
         plane.PresentId=201;data.SegmentAddress.QuadPart=0x28000;
         CHECK(Flip3(&d,&set)==STATUS_RETRY && w.Mpo3Retries==1 && w.Mpo3Failed==1 && w.WriterBusy==1);
-        CHECK(w.PrimaryAddress.QuadPart==0x20000 && set.OutputFlags.Value==0);
+        CHECK(w.Source[0].PrimaryAddress.QuadPart==0x20000 && set.OutputFlags.Value==0);
         CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS);
         Vblank(&d);
         CHECK(mpo_id==200);
@@ -2961,10 +2947,10 @@ static void Mpo3Flips(int level)
          * or mutating FlipConvertedToImmediate; an invalidating End drops the stale PresentId across modeset. */
         CHECK(Begin(&d,&generation));
         plane.InputFlags.Enabled=0;plane.InputFlags.FlipImmediate=0;plane.PresentId=202;
-        CHECK(Flip3(&d,&set)==STATUS_RETRY && plane.OutputFlags.Value==0 && w.Mpo3Retries==2 && w.Mpo3.CurrentId==201);
+        CHECK(Flip3(&d,&set)==STATUS_RETRY && plane.OutputFlags.Value==0 && w.Mpo3Retries==2 && w.Source[0].Mpo3.CurrentId==201);
         CHECK(End(&d,generation,TRUE)==STATUS_SUCCESS);
         before=mpo_empty;written=mpo_reports;Vblank(&d);
-        CHECK(mpo_empty==before+1 && mpo_reports==written && w.Mpo3.Active && !w.Mpo3.CurrentValid && !w.Mpo3.PendingValid);
+        CHECK(mpo_empty==before+1 && mpo_reports==written && w.Source[0].Mpo3.Active && !w.Source[0].Mpo3.CurrentValid && !w.Source[0].Mpo3.PendingValid);
         /* A new lower PresentId after modeset reports cleanly. */
         plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;plane.PresentId=12;data.SegmentAddress.QuadPart=0x30000;
         CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
@@ -3280,11 +3266,11 @@ static void Mpo3ScaledFlips(int level)
     CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&check)==STATUS_SUCCESS && check.Supported);
     calls=dml_calls;irq=level;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && shape_on && shaped_writes==1 && hardware==written+1);
-    CHECK(w.Mpo3SetsScaled==1 && dml_calls==calls && !w.Mpo3.CurrentValid);
+    CHECK(w.Mpo3SetsScaled==1 && dml_calls==calls && !w.Source[0].Mpo3.CurrentValid);
     CHECK(shape_now.SourceWidth==1280 && shape_now.SourceHeight==720 &&
           shape_now.TargetWidth==1366 && shape_now.TargetHeight==768);
     displayed=0x20000;Vblank(&d);
-    CHECK(mpo_id==900 && w.Mpo3.CurrentValid);
+    CHECK(mpo_id==900 && w.Source[0].Mpo3.CurrentValid);
     /* A NULL allocation keeps the displayed surface and shape, including MPO3 reporting. */
     data.hAllocation=NULL;plane.PresentId=901;written=hardware;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && shape_on && hardware==written && dml_calls==calls);
@@ -3372,8 +3358,8 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;plane.PresentId=1001;
     obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
-    CHECK(programmed_immediate && observed==obsBefore+1 && !w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Mpo3.CurrentValid && !w.Mpo3.PendingValid);
+    CHECK(programmed_immediate && observed==obsBefore+1 && !w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Source[0].Mpo3.CurrentValid && !w.Source[0].Mpo3.PendingValid);
     displayed=0x20000;Vblank(&d);CHECK(mpo_id==1001);
 
     /* 2. Negative control (format change): ARGB8888 -> ABGR8888 immediate flip demotes to VSync + HsyncCompletion. */
@@ -3382,9 +3368,9 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     qpc_before=locked_qpc_reads;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
     CHECK(locked_qpc_reads==qpc_before+2 && plane_card==0x24000);
-    CHECK(!programmed_immediate && observed==obsBefore && w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1002);
-    displayed=0x24000;Vblank(&d);CHECK(mpo_id==1002 && !w.DesiredOwed && !w.Mpo3.PendingValid);
+    CHECK(!programmed_immediate && observed==obsBefore && w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Source[0].Mpo3.PendingValid && w.Source[0].Mpo3.PendingId==1002);
+    displayed=0x24000;Vblank(&d);CHECK(mpo_id==1002 && !w.Source[0].DesiredOwed && !w.Source[0].Mpo3.PendingValid);
 
     /* Restore ARGB8888 via VSync before scaled tests. */
     data.hAllocation=&desktop;data.SegmentAddress.QuadPart=0x20000;
@@ -3403,15 +3389,15 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;plane.PresentId=1004;
     obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
-    CHECK(shape_on && !programmed_immediate && observed==obsBefore && w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1004);
-    displayed=0x30000;Vblank(&d);CHECK(mpo_id==1004 && !w.DesiredOwed && !w.Mpo3.PendingValid);
+    CHECK(shape_on && !programmed_immediate && observed==obsBefore && w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Source[0].Mpo3.PendingValid && w.Source[0].Mpo3.PendingId==1004);
+    displayed=0x30000;Vblank(&d);CHECK(mpo_id==1004 && !w.Source[0].DesiredOwed && !w.Source[0].Mpo3.PendingValid);
 
     /* 4. Positive control (scaled steady-state): same scaled shape/pitch/format, new address -> stays immediate. */
     data.SegmentAddress.QuadPart=0x34000;plane.PresentId=1005;obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
-    CHECK(shape_on && programmed_immediate && observed==obsBefore+1 && !w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Mpo3.CurrentValid && !w.Mpo3.PendingValid);
+    CHECK(shape_on && programmed_immediate && observed==obsBefore+1 && !w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Source[0].Mpo3.CurrentValid && !w.Source[0].Mpo3.PendingValid);
     displayed=0x34000;Vblank(&d);CHECK(mpo_id==1005);
 
     /* 5. Negative control (pitch change): same scaled shape at new approved pitch 5376 -> demotes to VSync. */
@@ -3421,58 +3407,58 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     irq=level?TEST_DIRQL:0;
     data.hAllocation=&gamePitch;data.SegmentAddress.QuadPart=0x38000;plane.PresentId=1006;obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
-    CHECK(shape_on && !programmed_immediate && observed==obsBefore && w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1006);
-    displayed=0x38000;Vblank(&d);CHECK(mpo_id==1006 && !w.DesiredOwed);
+    CHECK(shape_on && !programmed_immediate && observed==obsBefore && w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Source[0].Mpo3.PendingValid && w.Source[0].Mpo3.PendingId==1006);
+    displayed=0x38000;Vblank(&d);CHECK(mpo_id==1006 && !w.Source[0].DesiredOwed);
 
     /* 6. Negative control (shape restore): scaled -> full-size immediate flip demotes to VSync + HsyncCompletion. */
     Mpo3Attributes(&plane.PlaneAttributes);
     data.hAllocation=&desktop;data.SegmentAddress.QuadPart=0x20000;plane.PresentId=1007;obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
-    CHECK(!shape_on && !programmed_immediate && observed==obsBefore && w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1007);
-    displayed=0x20000;Vblank(&d);CHECK(mpo_id==1007 && !w.DesiredOwed);
+    CHECK(!shape_on && !programmed_immediate && observed==obsBefore && w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Source[0].Mpo3.PendingValid && w.Source[0].Mpo3.PendingId==1007);
+    displayed=0x20000;Vblank(&d);CHECK(mpo_id==1007 && !w.Source[0].DesiredOwed);
 
     /* 7. Negative control (WDDM 2.1): demotion still happens on format change, HsyncInterruptCompletion stays 0. */
     d.WddmLevel=0x2100ul;
     data.hAllocation=&desktopRgba;data.SegmentAddress.QuadPart=0x24000;plane.PresentId=1008;obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
-    CHECK(!programmed_immediate && observed==obsBefore && w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1008);
-    displayed=0x24000;Vblank(&d);CHECK(mpo_id==1008 && !w.DesiredOwed);
+    CHECK(!programmed_immediate && observed==obsBefore && w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Source[0].Mpo3.PendingValid && w.Source[0].Mpo3.PendingId==1008);
+    displayed=0x24000;Vblank(&d);CHECK(mpo_id==1008 && !w.Source[0].DesiredOwed);
 
     /* Restore ARGB8888 at WDDM 2.9 before B1 retained-resume regressions. */
     d.WddmLevel=0x2900ul;
     data.hAllocation=&desktop;data.SegmentAddress.QuadPart=0x20000;
     plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=1009;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
-    displayed=0x20000;Vblank(&d);CHECK(mpo_id==1009 && !w.DesiredOwed);
+    displayed=0x20000;Vblank(&d);CHECK(mpo_id==1009 && !w.Source[0].DesiredOwed);
 
     /* 8. B1 regression (PrimaryNeedsRestore=TRUE): a restore flip is not steady-state address-only, so FlipImmediate
      * demotes to VSync + HsyncInterruptCompletion with zero DcnImmediateObserve and zero E5 fault. */
-    w.PrimaryNeedsRestore=TRUE;
+    w.Source[0].PrimaryNeedsRestore=TRUE;
     plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;
     data.hAllocation=&desktop;data.SegmentAddress.QuadPart=0x28000;plane.PresentId=1010;obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !w.Faulting);
-    CHECK(!programmed_immediate && observed==obsBefore && w.DesiredOwed && !w.PrimaryNeedsRestore);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1010);
-    displayed=0x28000;Vblank(&d);CHECK(mpo_id==1010 && !w.DesiredOwed && !w.Mpo3.PendingValid);
+    CHECK(!programmed_immediate && observed==obsBefore && w.Source[0].DesiredOwed && !w.Source[0].PrimaryNeedsRestore);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Source[0].Mpo3.PendingValid && w.Source[0].Mpo3.PendingId==1010);
+    displayed=0x28000;Vblank(&d);CHECK(mpo_id==1010 && !w.Source[0].DesiredOwed && !w.Source[0].Mpo3.PendingValid);
 
     /* 9. B1 regression (retained D3/D0 resume): Device->DcnPlaneFormat == BC250_PLANE_FORMAT_NONE while
-     * wddm->PrimaryPlaneFormat stays ARGB8888 and PrimaryNeedsRestore is FALSE. DcnFlipIsAddressOnly detects
+     * wddm->Source[0].PrimaryPlaneFormat stays ARGB8888 and PrimaryNeedsRestore is FALSE. DcnFlipIsAddressOnly detects
      * hardware format divergence and demotes FlipImmediate to VSync + HsyncInterruptCompletion (zero E5 fault),
      * after which the next flip at ARGB8888 executes immediate. */
     d.DcnPlaneFormat=BC250_PLANE_FORMAT_NONE;
     data.hAllocation=&desktop;data.SegmentAddress.QuadPart=0x2C000;plane.PresentId=1011;obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !w.Faulting);
-    CHECK(!programmed_immediate && observed==obsBefore && w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1011);
+    CHECK(!programmed_immediate && observed==obsBefore && w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Source[0].Mpo3.PendingValid && w.Source[0].Mpo3.PendingId==1011);
     CHECK(d.DcnPlaneFormat==BC250_PLANE_FORMAT_ARGB8888);
-    displayed=0x2C000;Vblank(&d);CHECK(mpo_id==1011 && !w.DesiredOwed && !w.Mpo3.PendingValid);
+    displayed=0x2C000;Vblank(&d);CHECK(mpo_id==1011 && !w.Source[0].DesiredOwed && !w.Source[0].Mpo3.PendingValid);
     data.SegmentAddress.QuadPart=0x30000;plane.PresentId=1012;obsBefore=observed;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !w.Faulting);
-    CHECK(programmed_immediate && observed==obsBefore+1 && !w.DesiredOwed);
-    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Mpo3.CurrentValid && !w.Mpo3.PendingValid);
+    CHECK(programmed_immediate && observed==obsBefore+1 && !w.Source[0].DesiredOwed);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Source[0].Mpo3.CurrentValid && !w.Source[0].Mpo3.PendingValid);
     displayed=0x30000;Vblank(&d);CHECK(mpo_id==1012);
 }
 /* Variable refresh. Windows sends an immediate flip of a full-screen program with Duration 0. The driver opens the
@@ -3534,7 +3520,7 @@ static void VrrFrameTimes(int level)
     CHECK(!programmed_immediate && programmed_vtotal_min==0 && programmed_vtotal_max==0);
     CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && d.LastProgrammedVTotalMax==(open?2291:1100));
     CHECK(vrr_state==(open?(ULONG)BC250_VRR_STATE_ACTIVE_VARIABLE:99u));
-    CHECK(w.DesiredOwed);displayed=0x2A000;Vblank(&d);CHECK(!w.DesiredOwed && mpo_id==2010);
+    CHECK(w.Source[0].DesiredOwed);displayed=0x2A000;Vblank(&d);CHECK(!w.Source[0].DesiredOwed && mpo_id==2010);
 
     /* 5. An immediate request without a new surface keeps the surface and the open range. */
     plane.ContextCount=0;plane.PresentId=2011;
@@ -3944,17 +3930,17 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
     /* 1. Legacy next-VSync flip queued -> DISABLE_KEEP_PHASE -> latches & retires -> idle vblanks silent. */
     Setup(&d,&w,0);
     req.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;req.PrimaryAddress.QuadPart=0x20000;
-    CHECK(Flip(&d,&req)==STATUS_SUCCESS && w.DesiredOwed);
+    CHECK(Flip(&d,&req)==STATUS_SUCCESS && w.Source[0].DesiredOwed);
     ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_KEEP_PHASE;
     CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && !w.VSyncEnabled);
     /* Still pending latch: no spurious old-buffer report while VSync is disabled. */
     r0=reports;d0=dpcs;
     Vblank(&d);
-    CHECK(reports==r0 && dpcs==d0 && w.DesiredOwed && w.VSyncOwedWhileDisabled==0);
+    CHECK(reports==r0 && dpcs==d0 && w.Source[0].DesiredOwed && w.VSyncOwedWhileDisabled==0);
     /* Latches on next vblank: retires owed flip, increments VSyncOwedWhileDisabled, clears DesiredOwed. */
     displayed=0x20000;
     Vblank(&d);
-    CHECK(reports==r0+1 && reported==0x20000 && dpcs==d0+1 && !w.DesiredOwed && w.VSyncOwedWhileDisabled==1);
+    CHECK(reports==r0+1 && reported==0x20000 && dpcs==d0+1 && !w.Source[0].DesiredOwed && w.VSyncOwedWhileDisabled==1);
     /* Subsequent idle vblank with VSyncEnabled == 0: completely suppressed (no sync, no notify, no DPC). */
     s0=syncs;
     Vblank(&d);
@@ -3971,12 +3957,12 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
     }
 
     /* 3. Unprogrammed RetireOwed drains on DISABLE_NO_PHASE, then subsequent vblanks are silent. */
-    w.RetireOwed=TRUE;w.RetireAddress.QuadPart=0x33000;
+    w.Source[0].RetireOwed=TRUE;w.Source[0].RetireAddress.QuadPart=0x33000;
     ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_NO_PHASE;
     CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && !w.VSyncEnabled);
     r0=reports;d0=dpcs;
     Vblank(&d);
-    CHECK(reports==r0+1 && reported==0x33000 && dpcs==d0+1 && !w.RetireOwed && w.OwedRetired==1 && w.VSyncOwedWhileDisabled==2);
+    CHECK(reports==r0+1 && reported==0x33000 && dpcs==d0+1 && !w.Source[0].RetireOwed && w.OwedRetired==1 && w.VSyncOwedWhileDisabled==2);
     Vblank(&d);
     CHECK(reports==r0+1 && dpcs==d0+1 && w.VSyncOwedWhileDisabled==2);
 
@@ -3990,18 +3976,18 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
     set.PlaneCount=1;set.ppPlanes=planes;
     plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=777;
     plane.ContextCount=1;plane.ppContextData=contexts;
-    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && w.DesiredOwed && w.Mpo3.PendingValid==1u);
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && w.Source[0].DesiredOwed && w.Source[0].Mpo3.PendingValid==1u);
     ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;ctrl.CrtcVsyncState=DXGK_VSYNC_DISABLE_NO_PHASE;
     CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_SUCCESS && !w.VSyncEnabled);
     /* Still pending latch: silent while disabled. */
     m0=mpo_reports;d0=dpcs;
     Vblank(&d);
-    CHECK(mpo_reports==m0 && dpcs==d0 && w.Mpo3.PendingValid==1u);
+    CHECK(mpo_reports==m0 && dpcs==d0 && w.Source[0].Mpo3.PendingValid==1u);
     /* Latches: retires PresentId 777 with SMUIO golden TSC counter (0x12:0x3456789A at 100 MHz). */
     tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;tsc_fail=0;mmio0=tsc_mmio_reads;
     displayed=0x44000;
     Vblank(&d);
-    CHECK(mpo_reports==m0+1 && mpo_id==777 && dpcs==d0+1 && !w.DesiredOwed && !w.Mpo3.PendingValid);
+    CHECK(mpo_reports==m0+1 && mpo_id==777 && dpcs==d0+1 && !w.Source[0].DesiredOwed && !w.Source[0].Mpo3.PendingValid);
     CHECK(w.VSyncOwedWhileDisabled==1);
     CHECK(mpo_gpu_freq==100000000ull && mpo_gpu_counter==0x000000123456789Aull && tsc_mmio_reads>mmio0);
     /* Next idle vblank with VSync disabled: completely suppressed. */

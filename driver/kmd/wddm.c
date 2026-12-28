@@ -48,6 +48,7 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "notify_pairing.h"      // C50: which pass pairs a completion report with DxgkCbNotifyDpc
 #include "flip_state.h"          // BD-170 r6: the decisions of the flip state machine
 #include "mpo3_track.h"          // BD-307: plane 0 of the WDDM 2.1 MPO3 DDIs, its PresentId and its plane rule
+#include "source_scanout.h"      // the published primary, the writer and the owed reports of one source
 #include "amd_identity.h"        // the 608-byte AMD identity answer per process (FSR 4)
 #include "umd_submit_guard.h"    // ADR 0022: KMD graphics-family admission guard for UMD contexts and submits
 #include "umd_caps_dispatch.h"   // ADR 0022: GC-family UMDRIVERPRIVATE capability dispatch
@@ -1000,14 +1001,7 @@ typedef struct _BC250_WDDM {
     LARGE_INTEGER VSyncLast;            // the performance counter at the last tick, for GetScanLine's phase
     LARGE_INTEGER VSyncFrequency;
 
-    BOOLEAN PrimaryNeedsRestore; // hardware address may change across retained power loss
-    ULONG PrimaryPitch;
-    ULONG PrimaryPlaneFormat;           // M15.14: plane_format.h format of the published primary; 0 = none yet
-    ULONGLONG PrimaryBytes;
-    PHYSICAL_ADDRESS PrimaryAddress;    // last successfully programmed address (retire only after flip pending clears)
-    volatile LONG PrimaryProgrammedSequence; // advances only after changed hardware programming succeeds
-    volatile LONG PrimarySequence;      // even = published; odd = programming, never spin at DIRQL
-    UINT PrimarySegment;
+    BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES]; // by VidPnSourceId
 
     // E20 (ADR 0011): the diagnostic CPU blit of a Blt present into the firmware framebuffer, behind EnablePresentBlit.
     volatile LONG GdiSurfaceTypesLogged;       // first size/fill request per GDI type, bounded to20 lines
@@ -1070,11 +1064,7 @@ typedef struct _BC250_WDDM {
     // block is written inside L, except the atomic WriterRecovery request. L is the interrupt lock of message 0: the flip transaction (WddmFlipLocked), the writer
     // sections (WddmPrimaryExclusiveBegin, WddmWriterResume, WddmPrimaryExclusiveEnd,
     // WddmFlipFlushed), E5 (WddmFlipFault) and WddmNotifyRoutine. The summary and the E5 DPC read them without L.
-    // Desired is the published primary above (PrimaryAddress, PrimaryPitch, PrimaryPlaneFormat, PrimaryBytes,
-    // PrimarySegment): the newest request this driver answered success for, programmed or deposited.
-    BOOLEAN WriterActive;               // a writer is between Begin and End; PrimarySequence is odd for it
-    BOOLEAN WriterResumed;              // the active writer called Resume: no DRAINED readback counts any more
-    BOOLEAN WriterDeposit;              // software-gate-closed Desired was deposited during the active writer
+    // Desired is the published primary of the source (Source above).
     volatile LONG WriterBusy;           // hardware flips refused while a long writer owns the pipe
     volatile LONG WriterBusyByKind[BC250_WRITER_KINDS];
     // BD-195: every FALSE of WddmPrimaryExclusiveBegin, by writer kind, and the last one's kind, site
@@ -1084,15 +1074,8 @@ typedef struct _BC250_WDDM {
     ULONG WriterRefusedKind, WriterRefusedSite, WriterRefusedAnswer;
     NTSTATUS WriterRefusedStatus;
     volatile LONG WriterBridgePrograms, WriterBridgeRetired, WriterBridgeFailures;
-    BOOLEAN WriterReady;                // bridge retirement proved outside L, then committed under L
     volatile LONG WriterRecovery;       // queued section failure; consumed only inside L
-    BOOLEAN DesiredOwed;                // Desired is a next-VSync success that no CRTC_VSYNC report carried yet
-    ULONG DepositSequence;              // advances at every deposit, so that a programmed deposit is the newest one
-    // BD-407: an owed flip that End could not program. The next vblank reports RetireAddress in software, and the
-    // report that carries it clears RetireOwed. OwedRetired counts the owed flips that a software report retired.
-    BOOLEAN RetireOwed;
-    PHYSICAL_ADDRESS RetireAddress;
-    volatile LONG OwedRetired;
+    volatile LONG OwedRetired;          // owed flips that End could not program and a software report completed
     volatile LONG Faulting;            // E5 was entered on this start (F0); this block is freed at the stop
     ULONG FaultCode;                    // the first fault's BC250_FLIP_FAULT_* code
     UINT FaultNode;                     // and its node ordinal
@@ -1125,7 +1108,6 @@ typedef struct _BC250_WDDM {
     volatile LONG FlipLockedMaxUs;      // the longest flip transaction inside L, programming and E5 included
     // W-u: the active writer's BC250_WRITER_* (Begin), the deposits' records and the longest time from a W-u deposit
     // to its writer's End. FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN] counts them.
-    ULONG WriterKind;
     volatile LONG WuRecordNext;
     volatile LONG WuToEndMaxUs;
     BC250_WDDM_WU_RECORD WuRecords[BC250_WDDM_WU_RECORDS];
@@ -1205,18 +1187,6 @@ typedef struct _BC250_WDDM {
     // train carries three changes at once and a lab failure must be attributable to one of them without a
     // rebuild (scratch/train/TRAIN-b18.md rule 4).
     BOOLEAN ScanoutAdmitGate;
-    // The application allocation the plane is reading, as its BC250_WDDM_OBJECT::Serial and never as its
-    // address: DestroyAllocation compares the serial of the allocation it is about to free against it and
-    // restores the firmware surface on a match, because nothing else ties an application swap-chain
-    // buffer's lifetime to the video present source.
-    //   The serial and not the pointer, because this value outlives the object it names in one path: a
-    // programming sequence that failed puts the previous flip's value back (see
-    // Bc250WddmSetVidPnSourceAddress), and a destroy may already have freed that object. A pointer would
-    // then be a stale address that the next object allocated at the same address would match, which would
-    // take the plane back to the firmware surface for a buffer nobody destroyed. A serial is
-    // adapter-unique, nonzero and never reused, so the compare can only ever match the object it means.
-    volatile LONG64 ScanoutObject;
-
     // HLK gap G1, kernel-mode GDI hardware acceleration (docs/design/gdi-hw-accel.md). The gate is
     // EnableGdiHwAccel, read once at WddmStart; GdiHwAccel is that gate AND a translator that can
     // perform every operation the OS may then send, which is what the capability bit promises.
@@ -1312,12 +1282,10 @@ typedef struct _BC250_WDDM {
     volatile LONG Mpo3PlaneChecks[BC250_PLANE_VERDICTS];
     volatile LONG Mpo3ChecksScaled;
     volatile LONG Mpo3SetsScaled, Mpo3SetsUnapproved;
-    // BD-307: plane 0 of the WDDM 2.1 MPO3 DDIs, both flavours. Mpo3 is written inside L only (WddmFlipLocked,
-    // WddmMpo3KeepLocked, WddmMpo3Notify). The counters: Check answers by verdict, flips handed to the transaction,
-    // requests with no new surface (a disabled plane, or none), refusals before the transaction, flips the transaction
-    // failed, next-VSync requests answered as immediate, the OVERLAY2 reports with and without a plane, and
+    // Plane 0 of the WDDM 2.1 MPO3 DDIs, both flavours. The counters: Check answers by verdict, flips handed to the
+    // transaction, requests with no new surface (a disabled plane, or none), refusals before the transaction, flips the
+    // transaction failed, next-VSync requests answered as immediate, the OVERLAY2 reports with and without a plane, and
     // PostMultiPlaneOverlayPresent calls. Mpo3Notes is the log budget of the three DDIs.
-    BC250_MPO3_TRACK Mpo3;
     volatile LONG Mpo3Checks[BC250_MPO3_VERDICTS];
     volatile LONG Mpo3Flips, Mpo3Kept, Mpo3Empty, Mpo3Refused, Mpo3Failed, Mpo3Converted;
     volatile LONG Mpo3Reports, Mpo3ReportsEmpty, Mpo3PostPresents, Mpo3Notes;
@@ -1719,9 +1687,9 @@ typedef struct _BC250_WDDM_NOTIFY {
 // (WddmDcnVsync, WddmVSyncDpcTick) so idle vblanks with VSyncEnabled == 0 skip DxgkCbSynchronizeExecution.
 static BOOLEAN WddmHasOwedFlip(_In_ const BC250_WDDM* Wddm)
 {
-    return (*(const volatile BOOLEAN*)&Wddm->DesiredOwed ||
-            *(const volatile BOOLEAN*)&Wddm->RetireOwed ||
-            *(const volatile unsigned*)&Wddm->Mpo3.PendingValid != 0u) ? TRUE : FALSE;
+    return (*(const volatile BOOLEAN*)&Wddm->Source[0].DesiredOwed ||
+            *(const volatile BOOLEAN*)&Wddm->Source[0].RetireOwed ||
+            *(const volatile unsigned*)&Wddm->Source[0].Mpo3.PendingValid != 0u) ? TRUE : FALSE;
 }
 
 static int CalibrateRead(void* Context, unsigned long Offset, unsigned long* Value)
@@ -1779,7 +1747,7 @@ static BOOLEAN WddmMpo3Notify(_In_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NO
     unsigned long long presentId = 0;
 
     if (wddm == NULL || Data->InterruptType != DXGK_INTERRUPT_CRTC_VSYNC) return FALSE;
-    if (!Bc250Mpo3Report(&wddm->Mpo3, Data->CrtcVsync.PhysicalAddress.QuadPart, &count, &presentId)) return FALSE;
+    if (!Bc250Mpo3Report(&wddm->Source[0].Mpo3, Data->CrtcVsync.PhysicalAddress.QuadPart, &count, &presentId)) return FALSE;
     RtlZeroMemory(&mpo, sizeof(mpo));
     RtlZeroMemory(&layer, sizeof(layer));
     layer.LayerIndex = 0;
@@ -1826,17 +1794,17 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
         InterlockedExchange64(&notify->Device->DcnVsyncNotifyTime, (LONG64)KeQueryInterruptTime());
         // BD-170 r6: inside L, like every write of DesiredOwed. The report that carries Desired completes the
         // next-VSync success the OS waits for, so a writer's End no longer owes it (WddmWriterEndLocked).
-        if (wddm != NULL && wddm->DesiredOwed &&
-            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == wddm->PrimaryAddress.QuadPart)
+        if (wddm != NULL && wddm->Source[0].DesiredOwed &&
+            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == wddm->Source[0].PrimaryAddress.QuadPart)
         {
-            wddm->DesiredOwed = FALSE;
+            wddm->Source[0].DesiredOwed = FALSE;
             InterlockedIncrement(&wddm->OwedReported);
         }
         // BD-407: the same for an owed flip that End could not program (WddmWriterEndLocked, WddmDcnVsync).
-        if (wddm != NULL && wddm->RetireOwed &&
-            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == wddm->RetireAddress.QuadPart)
+        if (wddm != NULL && wddm->Source[0].RetireOwed &&
+            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == wddm->Source[0].RetireAddress.QuadPart)
         {
-            wddm->RetireOwed = FALSE;
+            wddm->Source[0].RetireOwed = FALSE;
             InterlockedIncrement(&wddm->OwedReported);
         }
     }
@@ -3705,14 +3673,14 @@ static void WddmReportDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt
 static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
                                        _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* Sequence)
 {
-    LONG generation = InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0);
+    LONG generation = InterlockedCompareExchange(&Wddm->Source[0].PrimarySequence, 0, 0);
     LONGLONG address;
     ULONG programmedSequence;
     if (generation & 1) return FALSE;
-    address = InterlockedCompareExchange64(&Wddm->PrimaryAddress.QuadPart, 0, 0);
+    address = InterlockedCompareExchange64(&Wddm->Source[0].PrimaryAddress.QuadPart, 0, 0);
     if (Device->VidPnFlipEnabled && DcnFlipPending(Device, (ULONGLONG)address)) return FALSE;
-    programmedSequence=(ULONG)InterlockedCompareExchange(&Wddm->PrimaryProgrammedSequence,0,0);
-    if (InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0) != generation) return FALSE;
+    programmedSequence=(ULONG)InterlockedCompareExchange(&Wddm->Source[0].PrimaryProgrammedSequence,0,0);
+    if (InterlockedCompareExchange(&Wddm->Source[0].PrimarySequence, 0, 0) != generation) return FALSE;
     Address->QuadPart = address;
     if (Sequence!=NULL) *Sequence=programmedSequence;
     return TRUE;
@@ -3729,7 +3697,7 @@ static void WddmVSyncControlNote(_Inout_ BC250_WDDM* Wddm, BOOLEAN On)
     slot->Call = call;
     slot->On = On;
     slot->Qpc = KeQueryPerformanceCounter(NULL).QuadPart;
-    slot->Owed = Wddm->DesiredOwed ? InterlockedCompareExchange64(&Wddm->PrimaryAddress.QuadPart, 0, 0) : 0;
+    slot->Owed = Wddm->Source[0].DesiredOwed ? InterlockedCompareExchange64(&Wddm->Source[0].PrimaryAddress.QuadPart, 0, 0) : 0;
 }
 
 // ---- the software VSync ------------------------------------------------------------------------------------------
@@ -3860,14 +3828,14 @@ void WddmSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
 // block (an odd or changed generation).
 static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, _Out_ PHYSICAL_ADDRESS* Address)
 {
-    const LONG generation = InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0);
+    const LONG generation = InterlockedCompareExchange(&Wddm->Source[0].PrimarySequence, 0, 0);
     LONGLONG address;
     if ((generation & 1) || InterlockedCompareExchange(&Wddm->Faulting, 0, 0) != 0) return FALSE;
-    if (Wddm->RetireOwed) address = Wddm->RetireAddress.QuadPart;
-    else if (Wddm->DesiredOwed && DcnPlaneBlanked(Device) == 1)
-        address = InterlockedCompareExchange64(&Wddm->PrimaryAddress.QuadPart, 0, 0);
+    if (Wddm->Source[0].RetireOwed) address = Wddm->Source[0].RetireAddress.QuadPart;
+    else if (Wddm->Source[0].DesiredOwed && DcnPlaneBlanked(Device) == 1)
+        address = InterlockedCompareExchange64(&Wddm->Source[0].PrimaryAddress.QuadPart, 0, 0);
     else return FALSE;
-    if (InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0) != generation) return FALSE;
+    if (InterlockedCompareExchange(&Wddm->Source[0].PrimarySequence, 0, 0) != generation) return FALSE;
     Address->QuadPart = address;
     return TRUE;
 }
@@ -3909,7 +3877,7 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
         // BD-439: while CRTC_VSYNC is disabled, only a retiring flip report wakes dxgkrnl; wait for the next
         // vblank once the pending flip latches instead of emitting a non-retiring old-buffer interrupt.
         if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0)) return;
-        generation = InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0);
+        generation = InterlockedCompareExchange(&wddm->Source[0].PrimarySequence, 0, 0);
         if (generation & 1)
         {
             InterlockedIncrement(&Device->DcnVsyncSkipOddGeneration);
@@ -3925,13 +3893,13 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
         // If the pending bit outlives the address latch, reporting the requested
         // address would still retire the flip early. Only the distinct previous
         // buffer is safe here; a matching address needs the completed path above.
-        if (scanned == (ULONGLONG)InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0))
+        if (scanned == (ULONGLONG)InterlockedCompareExchange64(&wddm->Source[0].PrimaryAddress.QuadPart, 0, 0))
         {
             InterlockedIncrement(&Device->DcnVsyncSkipSameAddress);
             InterlockedExchange64(&Device->DcnVsyncSkipSameAddressTime, (LONG64)KeQueryInterruptTime());
             return;
         }
-        if (InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0) != generation)
+        if (InterlockedCompareExchange(&wddm->Source[0].PrimarySequence, 0, 0) != generation)
         {
             InterlockedIncrement(&Device->DcnVsyncSkipChangedGeneration);
             InterlockedExchange64(&Device->DcnVsyncSkipChangedGenerationTime, (LONG64)KeQueryInterruptTime());
@@ -4711,7 +4679,7 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  Wddm->EndPrograms, Wddm->OwedInvalidated, Wddm->OwedReported, Wddm->FlipFlushes,
                  Wddm->DestroyUnsynchronized);
         GuardLog("wddm summary: flip writer-busy %ld recovery-pending %ld owed-retired %ld retire-owed %u",
-                 Wddm->WriterBusy, Wddm->WriterRecovery, Wddm->OwedRetired, (unsigned)Wddm->RetireOwed);
+                 Wddm->WriterBusy, Wddm->WriterRecovery, Wddm->OwedRetired, (unsigned)Wddm->Source[0].RetireOwed);
         {
             ULONG kind;
             for (kind = 0; kind < BC250_WRITER_KINDS; kind++)
@@ -4944,10 +4912,10 @@ BOOLEAN WddmPrimaryProgrammed(_In_ const BC250_DEVICE* Device, _Out_ ULONG* Sequ
 
     *Sequence = 0;
     if (wddm == NULL) return FALSE;
-    generation = InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0);
+    generation = InterlockedCompareExchange(&wddm->Source[0].PrimarySequence, 0, 0);
     if (generation & 1) return FALSE;
-    programmed = (ULONG)InterlockedCompareExchange(&wddm->PrimaryProgrammedSequence, 0, 0);
-    if (InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0) != generation) return FALSE;
+    programmed = (ULONG)InterlockedCompareExchange(&wddm->Source[0].PrimaryProgrammedSequence, 0, 0);
+    if (InterlockedCompareExchange(&wddm->Source[0].PrimarySequence, 0, 0) != generation) return FALSE;
     *Sequence = programmed;
     return TRUE;
 }
@@ -5539,7 +5507,7 @@ static ULONG WddmPowerBusyLocked(const BC250_WDDM* Wddm)
 // Releases Lock. Device->Wddm, Objects, aperture, capture state and all fence values stay.
 static void WddmRetainedPauseTail(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm, KIRQL irql)
 {
-    wddm->PrimaryNeedsRestore=TRUE;
+    wddm->Source[0].PrimaryNeedsRestore=TRUE;
     // M15.14: the plane's format registers may change with its address. Unknown (NONE) makes the next flip
     // write the format, whatever it is, and keeps the CPU blit off the plane until then (dcn.c).
     if (Device->DcnPlaneFormats) Device->DcnPlaneFormat=BC250_PLANE_FORMAT_NONE;
@@ -8031,7 +7999,7 @@ static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
     for (i = 0; i < pDestroyAllocation->NumAllocations; i++) {
         BC250_WDDM_OBJECT* object = WddmObject(pDestroyAllocation->pAllocationList[i], BC250_WDDM_MAGIC_ALLOCATION);
         if (object != NULL && wddm != NULL && object->Serial != 0 &&
-            InterlockedCompareExchange64(&wddm->ScanoutObject, 0, 0) == (LONG64)object->Serial) {
+            InterlockedCompareExchange64(&wddm->Source[0].ScanoutObject, 0, 0) == (LONG64)object->Serial) {
             NTSTATUS retired = WddmDestroyRestore(device, wddm, object->Serial);
             if (!NT_SUCCESS(retired)) return retired;
         }
@@ -11637,7 +11605,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
         dstLength = (SIZE_T)d->Size;
         dstPitch = d->Pitch; dstWidth = d->Width; dstHeight = d->Height;
         destinationRedFirst = WddmRedFirst(d->Format);
-        destinationPrimary = DcnTranslateCardAddress((ULONGLONG)wddm->PrimaryAddress.QuadPart,
+        destinationPrimary = DcnTranslateCardAddress((ULONGLONG)wddm->Source[0].PrimaryAddress.QuadPart,
             device->VramMcBase, (ULONGLONG)device->VramPhysical.QuadPart,
             device->VramLength, &primaryPhysical) && primaryPhysical == dstFirst;
         toFlip = FALSE; // this mapping follows the requested destination, not the diagnostic flip fallback
@@ -13107,8 +13075,8 @@ static void WddmWuRecord(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSO
     r->Request = (ULONGLONG)Args->PrimaryAddress.QuadPart;
     r->Flags = Args->Flags.Value;
     r->Generation = Generation;
-    r->Writer = Wddm->WriterKind;
-    r->Deposit = Wddm->DepositSequence;
+    r->Writer = Wddm->Source[0].WriterKind;
+    r->Deposit = Wddm->Source[0].DepositSequence;
     r->End = BC250_WU_OPEN;
     r->DepositQpc = KeQueryPerformanceCounter(NULL).QuadPart;
     r->ToEndUs = -1;
@@ -13129,7 +13097,7 @@ static void WddmWuClose(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wdd
         if (r->Record == 0 || r->End != BC250_WU_OPEN || r->Generation != Generation) continue;
         us = Device->DcnQpcFrequency > 0 && us > 0 ? us * 1000000 / Device->DcnQpcFrequency : 0;
         r->ToEndUs = us > 0x7FFFFFFF ? 0x7FFFFFFF : (LONG)us;
-        r->End = Bc250WuEnd(r->Unblank ? 1u : 0u, r->Deposit == Wddm->DepositSequence ? 1u : 0u, Answer, Result);
+        r->End = Bc250WuEnd(r->Unblank ? 1u : 0u, r->Deposit == Wddm->Source[0].DepositSequence ? 1u : 0u, Answer, Result);
         if (r->ToEndUs > Wddm->WuToEndMaxUs) Wddm->WuToEndMaxUs = r->ToEndUs;
     }
 }
@@ -13256,7 +13224,7 @@ static BOOLEAN WddmWriterBeginLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     BC250_WDDM* wddm = w->Wddm;
-    const ULONG generation = (ULONG)wddm->PrimarySequence;
+    const ULONG generation = (ULONG)wddm->Source[0].PrimarySequence;
     (void)WddmWriterRecoveryLocked(w->Device);
     w->Answer = Bc250WriterBegin(wddm->Faulting != 0 ? 1u : 0u, generation & 1u);
     if (w->Answer != BC250_WRITER_BEGIN_TAKE) return TRUE;
@@ -13264,28 +13232,28 @@ static BOOLEAN WddmWriterBeginLocked(_In_ PVOID Context)
     // retained while EARLIEST catches up outside L, possibly at the next VSync.
     w->Generation = generation;
     w->Claimed = TRUE;
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));
-    wddm->WriterActive = TRUE;
-    wddm->WriterReady = FALSE;
-    wddm->WriterResumed = FALSE;
-    wddm->WriterDeposit = FALSE;
-    wddm->WriterKind = w->Kind;
+    InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)(generation + 1u));
+    wddm->Source[0].WriterActive = TRUE;
+    wddm->Source[0].WriterReady = FALSE;
+    wddm->Source[0].WriterResumed = FALSE;
+    wddm->Source[0].WriterDeposit = FALSE;
+    wddm->Source[0].WriterKind = w->Kind;
     w->Status = w->Device->VidPnFlipEnabled ?
-        DcnWriterBridge(w->Device, &wddm->PrimarySequence, generation + 1u, &w->Wrote, &w->Bridge) : STATUS_SUCCESS;
+        DcnWriterBridge(w->Device, &wddm->Source[0].PrimarySequence, generation + 1u, &w->Wrote, &w->Bridge) : STATUS_SUCCESS;
     if (w->Wrote) InterlockedIncrement(&wddm->WriterBridgePrograms);
     if (!NT_SUCCESS(w->Status)) {
         if (w->Wrote) {
             InterlockedIncrement(&wddm->WriterBridgeFailures);
             WddmFlipFault(w->Device, wddm, BC250_FLIP_FAULT_BRIDGE, BC250_WDDM_NODE_3D);
         } else {
-            wddm->WriterActive = FALSE;
-            InterlockedExchange(&wddm->PrimarySequence, (LONG)generation);
+            wddm->Source[0].WriterActive = FALSE;
+            InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)generation);
             w->Claimed = FALSE;
         }
         w->Answer = w->Wrote ? BC250_WRITER_BEGIN_FAULTING : BC250_WRITER_BEGIN_REFUSED;
         return TRUE;
     }
-    wddm->PrimaryNeedsRestore = TRUE;
+    wddm->Source[0].PrimaryNeedsRestore = TRUE;
     return TRUE;
 }
 
@@ -13296,7 +13264,7 @@ static BOOLEAN WddmWriterRetiredLocked(_In_ PVOID Context)
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     BC250_WDDM* wddm = w->Wddm;
     (void)WddmWriterRecoveryLocked(w->Device);
-    if (!wddm->WriterActive || (ULONG)wddm->PrimarySequence != w->Generation + 1u) {
+    if (!wddm->Source[0].WriterActive || (ULONG)wddm->Source[0].PrimarySequence != w->Generation + 1u) {
         w->Status = STATUS_INVALID_DEVICE_STATE;
         WddmFlipFault(w->Device, wddm, BC250_FLIP_FAULT_SECTION, BC250_WDDM_NODE_3D);
     } else if (wddm->Faulting) {
@@ -13306,7 +13274,7 @@ static BOOLEAN WddmWriterRetiredLocked(_In_ PVOID Context)
         WddmFlipFault(w->Device, wddm, BC250_FLIP_FAULT_BRIDGE, BC250_WDDM_NODE_3D);
     } else {
         if (w->Device->VidPnFlipEnabled) InterlockedIncrement(&wddm->WriterBridgeRetired);
-        wddm->WriterReady = TRUE;
+        wddm->Source[0].WriterReady = TRUE;
     }
     return TRUE;
 }
@@ -13359,7 +13327,7 @@ static void WddmWriterRefused(_Inout_ BC250_WDDM* Wddm, _In_ const BC250_WDDM_WR
     GuardLog("wddm: writer kind %lu refused at %s answer %lu status %08lX wrote %u",
              W->Kind, WddmWriterRefusedSite(Site), W->Answer, (ULONG)Status, W->Wrote);
     GuardLog("wddm: writer refused sequence %ld holder %lu faulting %ld changed %ld post-valid %ld pitch %lu",
-             Wddm->PrimarySequence, Wddm->WriterKind, Wddm->Faulting, W->Device->RuntimeDisplayChanged,
+             Wddm->Source[0].PrimarySequence, Wddm->Source[0].WriterKind, Wddm->Faulting, W->Device->RuntimeDisplayChanged,
              W->Device->RuntimePostValid, W->Device->RuntimePost.Pitch);
 }
 
@@ -13402,7 +13370,7 @@ BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out
         }
         if (w.Answer == BC250_WRITER_BEGIN_TAKE) {
             if (Device->VidPnFlipEnabled)
-                w.Status = DcnWriterBridgeRetire(Device, &wddm->PrimarySequence, w.Generation + 1u, &w.Bridge);
+                w.Status = DcnWriterBridgeRetire(Device, &wddm->Source[0].PrimarySequence, w.Generation + 1u, &w.Bridge);
             status = WddmSection(Device, WddmWriterRetiredLocked, &w);
             if (!NT_SUCCESS(status)) {
                 WddmWriterSectionFailure(Device, wddm, status);
@@ -13463,8 +13431,8 @@ static BOOLEAN WddmWriterResumeLocked(_In_ PVOID Context)
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     (void)WddmWriterRecoveryLocked(w->Device);
     w->Status = w->Wddm->Faulting ? STATUS_DEVICE_HARDWARE_ERROR :
-        (w->Wddm->WriterActive && w->Wddm->WriterReady ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
-    if (NT_SUCCESS(w->Status)) w->Wddm->WriterResumed = TRUE;
+        (w->Wddm->Source[0].WriterActive && w->Wddm->Source[0].WriterReady ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
+    if (NT_SUCCESS(w->Status)) w->Wddm->Source[0].WriterResumed = TRUE;
     return TRUE;
 }
 
@@ -13492,10 +13460,10 @@ static BOOLEAN WddmLatchProbeCheckLocked(_In_ PVOID Context)
     BC250_WDDM* d = w->Wddm;
     (void)WddmWriterRecoveryLocked(w->Device);
     w->Status = STATUS_INVALID_DEVICE_STATE;
-    if (!d->WriterActive || d->WriterKind != BC250_WRITER_LATCH_PROBE ||
-        (ULONG)d->PrimarySequence != w->Generation + 1u) return TRUE;
+    if (!d->Source[0].WriterActive || d->Source[0].WriterKind != BC250_WRITER_LATCH_PROBE ||
+        (ULONG)d->Source[0].PrimarySequence != w->Generation + 1u) return TRUE;
     if (w->Invalidate) WddmFlipFault(w->Device,d,BC250_FLIP_FAULT_SECTION,BC250_WDDM_NODE_3D);
-    if (!d->WriterReady || !d->WriterResumed) return TRUE;
+    if (!d->Source[0].WriterReady || !d->Source[0].WriterResumed) return TRUE;
     w->Status = d->Faulting ? STATUS_DEVICE_HARDWARE_ERROR : STATUS_SUCCESS;
     return TRUE;
 }
@@ -13517,12 +13485,12 @@ NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG Generation, BOOLEAN Fai
 // plane format included (M15.14): the firmware surface is ARGB8888 (DcnFlipToFirmwareSurface).
 static void WddmPrimaryInvalidate(_Inout_ BC250_WDDM* Wddm)
 {
-    Wddm->PrimaryNeedsRestore = TRUE;
-    InterlockedExchange64(&Wddm->PrimaryAddress.QuadPart, 0);
-    Wddm->PrimaryPitch = 0;
-    Wddm->PrimaryPlaneFormat = 0;
-    InterlockedExchange64(&Wddm->ScanoutObject, 0);
-    Bc250Mpo3Invalidate(&Wddm->Mpo3);
+    Wddm->Source[0].PrimaryNeedsRestore = TRUE;
+    InterlockedExchange64(&Wddm->Source[0].PrimaryAddress.QuadPart, 0);
+    Wddm->Source[0].PrimaryPitch = 0;
+    Wddm->Source[0].PrimaryPlaneFormat = 0;
+    InterlockedExchange64(&Wddm->Source[0].ScanoutObject, 0);
+    Bc250Mpo3Invalidate(&Wddm->Source[0].Mpo3);
 }
 
 // End chooses the latest Desired while holding L. The long writer used only
@@ -13535,12 +13503,12 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
     BC250_DEVICE* device = w->Device;
     BC250_WDDM* wddm = w->Wddm;
     BOOLEAN programmed = FALSE;
-    const BOOLEAN owes = wddm->WriterDeposit || wddm->DesiredOwed;
-    const BOOLEAN restore = !w->Invalidate && wddm->PrimaryAddress.QuadPart != 0 && wddm->PrimaryPitch != 0;
+    const BOOLEAN owes = wddm->Source[0].WriterDeposit || wddm->Source[0].DesiredOwed;
+    const BOOLEAN restore = !w->Invalidate && wddm->Source[0].PrimaryAddress.QuadPart != 0 && wddm->Source[0].PrimaryPitch != 0;
     ULONG result = BC250_FLIP_RESULT_REFUSED;
 
     w->Status = STATUS_SUCCESS;
-    if (!wddm->WriterActive || (ULONG)wddm->PrimarySequence != w->Generation + 1u) {
+    if (!wddm->Source[0].WriterActive || (ULONG)wddm->Source[0].PrimarySequence != w->Generation + 1u) {
         w->Status = STATUS_INVALID_DEVICE_STATE;
         return TRUE;
     }
@@ -13553,24 +13521,24 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
         w->Status = STATUS_DEVICE_HARDWARE_ERROR;
     } else if (w->Answer == BC250_WRITER_END_PROGRAM) {
         BOOLEAN wrote = FALSE;
-        const NTSTATUS status = DcnFlipSourceAddress(device, (ULONGLONG)wddm->PrimaryAddress.QuadPart,
-            wddm->PrimaryPitch, wddm->PrimaryPlaneFormat, wddm->PrimaryBytes, FALSE, NULL, &wrote);
+        const NTSTATUS status = DcnFlipSourceAddress(device, (ULONGLONG)wddm->Source[0].PrimaryAddress.QuadPart,
+            wddm->Source[0].PrimaryPitch, wddm->Source[0].PrimaryPlaneFormat, wddm->Source[0].PrimaryBytes, FALSE, NULL, &wrote);
         result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, 0u, 0u);
         if (result == BC250_FLIP_RESULT_SUCCESS) {
             programmed = TRUE;
-            wddm->PrimaryNeedsRestore = FALSE;
-            InterlockedExchange(&wddm->PrimaryProgrammedSequence, (LONG)(w->Generation + 2u));
+            wddm->Source[0].PrimaryNeedsRestore = FALSE;
+            InterlockedExchange(&wddm->Source[0].PrimaryProgrammedSequence, (LONG)(w->Generation + 2u));
             InterlockedIncrement(&wddm->EndPrograms);
         } else if (result == BC250_FLIP_RESULT_REFUSED) {
             // BD-407: nothing was written, so the plane cannot show the owed flip. The OS still waits for its
             // report: the debt moves to RetireOwed, and the next vblank reports the address in software.
             InterlockedIncrement(&wddm->OwedInvalidated);
-            if (wddm->DesiredOwed) {
-                wddm->RetireOwed = TRUE;
-                wddm->RetireAddress = wddm->PrimaryAddress;
+            if (wddm->Source[0].DesiredOwed) {
+                wddm->Source[0].RetireOwed = TRUE;
+                wddm->Source[0].RetireAddress = wddm->Source[0].PrimaryAddress;
             }
-            wddm->DesiredOwed = FALSE;
-            wddm->PrimaryNeedsRestore = TRUE;
+            wddm->Source[0].DesiredOwed = FALSE;
+            wddm->Source[0].PrimaryNeedsRestore = TRUE;
             w->Status = status;
         } else {
             WddmFlipFault(device, wddm, BC250_FLIP_FAULT_PROGRAM, BC250_WDDM_NODE_3D);
@@ -13580,11 +13548,11 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
     if (wddm->Faulting) w->Status = STATUS_DEVICE_HARDWARE_ERROR;
     if (w->Invalidate && !programmed && !(owes && !device->VidPnFlipEnabled)) WddmPrimaryInvalidate(wddm);
     WddmWuClose(device, wddm, w->Generation + 1u, w->Answer, result);
-    wddm->WriterDeposit = FALSE;
-    wddm->WriterResumed = FALSE;
-    wddm->WriterActive = FALSE;
-    wddm->WriterReady = FALSE;
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(w->Generation + 2u));
+    wddm->Source[0].WriterDeposit = FALSE;
+    wddm->Source[0].WriterResumed = FALSE;
+    wddm->Source[0].WriterActive = FALSE;
+    wddm->Source[0].WriterReady = FALSE;
+    InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)(w->Generation + 2u));
     return TRUE;
 }
 
@@ -13614,9 +13582,9 @@ NTSTATUS WddmPrimaryExclusiveEnd(_Inout_ BC250_DEVICE* Device, ULONG Generation,
 static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
-    w->Wddm->DesiredOwed = FALSE;
-    w->Wddm->RetireOwed = FALSE;
-    Bc250Mpo3Invalidate(&w->Wddm->Mpo3);
+    w->Wddm->Source[0].DesiredOwed = FALSE;
+    w->Wddm->Source[0].RetireOwed = FALSE;
+    Bc250Mpo3Invalidate(&w->Wddm->Source[0].Mpo3);
     InterlockedIncrement(&w->Wddm->FlipFlushes);
     return TRUE;
 }
@@ -13665,13 +13633,13 @@ static BOOLEAN WddmDestroyTakeLocked(_In_ PVOID Context)
     d->NeedWriter = FALSE;
     d->Taken = FALSE;
     d->Refused = FALSE;
-    if ((ULONGLONG)wddm->ScanoutObject != d->Serial) return TRUE;
-    if (!wddm->WriterActive) { d->NeedWriter = TRUE; return TRUE; }
+    if ((ULONGLONG)wddm->Source[0].ScanoutObject != d->Serial) return TRUE;
+    if (!wddm->Source[0].WriterActive) { d->NeedWriter = TRUE; return TRUE; }
     // Begin has published BUSY but may still be retiring the old application
     // surface at PASSIVE. Active alone does not authorize that object's free.
-    if (!wddm->WriterReady || wddm->Faulting) { d->Refused = TRUE; return TRUE; }
-    wddm->DesiredOwed = FALSE;
-    wddm->WriterDeposit = FALSE;
+    if (!wddm->Source[0].WriterReady || wddm->Faulting) { d->Refused = TRUE; return TRUE; }
+    wddm->Source[0].DesiredOwed = FALSE;
+    wddm->Source[0].WriterDeposit = FALSE;
     WddmPrimaryInvalidate(wddm);
     d->Taken = TRUE;
     return TRUE;
@@ -13760,11 +13728,11 @@ typedef struct _BC250_FLIP_REFRESH {
 static void WddmFlipPublish(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args,
                             _In_ const BC250_FLIP_SURFACE* Surface)
 {
-    InterlockedExchange64(&Wddm->PrimaryAddress.QuadPart, Args->PrimaryAddress.QuadPart);
-    Wddm->PrimarySegment = Args->PrimarySegment;
-    Wddm->PrimaryPitch = Surface->Pitch;
-    Wddm->PrimaryBytes = Surface->Bytes;
-    Wddm->PrimaryPlaneFormat = Surface->PlaneFormat;
+    InterlockedExchange64(&Wddm->Source[0].PrimaryAddress.QuadPart, Args->PrimaryAddress.QuadPart);
+    Wddm->Source[0].PrimarySegment = Args->PrimarySegment;
+    Wddm->Source[0].PrimaryPitch = Surface->Pitch;
+    Wddm->Source[0].PrimaryBytes = Surface->Bytes;
+    Wddm->Source[0].PrimaryPlaneFormat = Surface->PlaneFormat;
 }
 
 static void WddmLiftSoftwareBlank(_Inout_ BC250_DEVICE* Device)
@@ -13800,10 +13768,10 @@ static NTSTATUS WddmFlipKeptSurface(_In_ const BC250_WDDM_FLIP* Flip, _Out_ BC25
     Surface->Shape = shape;
     Surface->Width = shape ? shape->SourceWidth : DisplaySourceWidth(device);
     Surface->Height = shape ? shape->SourceHeight : DisplaySourceHeight(device);
-    Surface->Pitch = wddm->PrimaryPitch ? wddm->PrimaryPitch :
+    Surface->Pitch = wddm->Source[0].PrimaryPitch ? wddm->Source[0].PrimaryPitch :
         (device->RuntimePostValid ? device->RuntimePost.Pitch : device->Post.Pitch);
     Surface->Bytes = 0;
-    Surface->PlaneFormat = wddm->PrimaryPlaneFormat ? wddm->PrimaryPlaneFormat : BC250_PLANE_FORMAT_ARGB8888;
+    Surface->PlaneFormat = wddm->Source[0].PrimaryPlaneFormat ? wddm->Source[0].PrimaryPlaneFormat : BC250_PLANE_FORMAT_ARGB8888;
     Surface->Scanout = NULL;
     plane = Bc250PlaneEncoding(Surface->PlaneFormat);
     if (!plane || !DcnLinearSurfaceBytes(Surface->Width, Surface->Height, Surface->Pitch, plane->BytesPerPixel,
@@ -13877,15 +13845,15 @@ static NTSTATUS WddmFlipInherited(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC25
     if (Flip->Shape != NULL) return STATUS_NOT_SUPPORTED;
     if (!NT_SUCCESS(Status)) return Status;
     // The generation is odd while the primary is published here too: no way out between the two exchanges.
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(Generation + 1u));
+    InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)(Generation + 1u));
     device->PendingVrrVTotalMin = 0u;
     device->PendingVrrVTotalMax = 0u;
     WddmFlipPublish(wddm, Flip->Args, Surface);
-    wddm->PrimaryNeedsRestore = FALSE;
-    wddm->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
+    wddm->Source[0].PrimaryNeedsRestore = FALSE;
+    wddm->Source[0].DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     InterlockedIncrement(&wddm->Flips);
-    InterlockedExchange64(&wddm->ScanoutObject, 0);
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(Generation + 2u));
+    InterlockedExchange64(&wddm->Source[0].ScanoutObject, 0);
+    InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)(Generation + 2u));
     return STATUS_SUCCESS;
 }
 
@@ -13902,11 +13870,11 @@ static ULONG WddmFlipDecide(_In_ const BC250_WDDM_FLIP* Flip, NTSTATUS Status, U
     (void)WddmWriterRecoveryLocked(device);
     facts.Faulting = wddm->Faulting != 0 ? 1u : 0u;
     facts.GenerationOdd = Generation & 1u;
-    facts.WriterActive = wddm->WriterActive ? 1u : 0u;
+    facts.WriterActive = wddm->Source[0].WriterActive ? 1u : 0u;
     facts.Admitted = NT_SUCCESS(Status) ? 1u : 0u;
     // With the flip gate closed (EnableVidPnFlip) no request reaches the plane, so none is immediate for it.
     facts.Immediate = immediate && device->VidPnFlipEnabled ? 1u : 0u;
-    facts.Resumed = wddm->WriterResumed ? 1u : 0u;
+    facts.Resumed = wddm->Source[0].WriterResumed ? 1u : 0u;
     // A readback only where a rule uses it: an immediate request during a writer (W-i).
     if (facts.WriterActive && facts.Immediate) facts.Drained = DcnHubpDrained(device) == 1 ? 1u : 0u;
     edge = Bc250FlipEdge(&facts);
@@ -13921,9 +13889,9 @@ static BOOLEAN WddmFlipChanges(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC25
     BC250_DEVICE* device = Flip->Device;
     const BC250_WDDM* wddm = Flip->Wddm;
 
-    return wddm->PrimaryNeedsRestore || wddm->PrimaryAddress.QuadPart != Flip->Args->PrimaryAddress.QuadPart ||
-           Surface->Pitch != wddm->PrimaryPitch ||
-           Surface->PlaneFormat != wddm->PrimaryPlaneFormat ||
+    return wddm->Source[0].PrimaryNeedsRestore || wddm->Source[0].PrimaryAddress.QuadPart != Flip->Args->PrimaryAddress.QuadPart ||
+           Surface->Pitch != wddm->Source[0].PrimaryPitch ||
+           Surface->PlaneFormat != wddm->Source[0].PrimaryPlaneFormat ||
            InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 ||
            !DcnPlaneShapeIs(device, Surface->Shape);
 }
@@ -13949,15 +13917,15 @@ static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ cons
 
     if (Flip->Device->VidPnFlipEnabled) {
         InterlockedIncrement(&wddm->WriterBusy);
-        if (wddm->WriterKind < BC250_WRITER_KINDS) InterlockedIncrement(&wddm->WriterBusyByKind[wddm->WriterKind]);
+        if (wddm->Source[0].WriterKind < BC250_WRITER_KINDS) InterlockedIncrement(&wddm->WriterBusyByKind[wddm->Source[0].WriterKind]);
         return STATUS_DEVICE_BUSY;
     }
-    InterlockedExchange64(&wddm->ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
+    InterlockedExchange64(&wddm->Source[0].ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
     WddmFlipPublish(wddm, Flip->Args, Surface);
-    wddm->PrimaryNeedsRestore = TRUE;
-    wddm->WriterDeposit = TRUE;
-    wddm->DepositSequence++;
-    wddm->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
+    wddm->Source[0].PrimaryNeedsRestore = TRUE;
+    wddm->Source[0].WriterDeposit = TRUE;
+    wddm->Source[0].DepositSequence++;
+    wddm->Source[0].DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     if (Changed) InterlockedIncrement(&wddm->Flips);
     if (Edge == BC250_FLIP_EDGE_DEPOSIT_UNPROVEN) WddmWuRecord(wddm, Flip->Args, Generation);
     return STATUS_SUCCESS;
@@ -14005,8 +13973,8 @@ static NTSTATUS WddmFlipProgrammed(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC2
     if (Surface->PlaneFormat < BC250_PLANE_FORMATS)
         InterlockedIncrement(&wddm->ScanoutFlipsByFormat[Surface->PlaneFormat]);
     WddmFlipPublish(wddm, args, Surface);
-    wddm->PrimaryNeedsRestore = FALSE;
-    InterlockedExchange(&wddm->PrimaryProgrammedSequence, (LONG)(Generation + 2u));
+    wddm->Source[0].PrimaryNeedsRestore = FALSE;
+    InterlockedExchange(&wddm->Source[0].PrimaryProgrammedSequence, (LONG)(Generation + 2u));
     if (Changed) InterlockedIncrement(&wddm->Flips);
     if (Changed && Surface->Scanout != NULL)
     {
@@ -14025,7 +13993,7 @@ static NTSTATUS WddmFlipProgrammed(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC2
         return STATUS_DEVICE_HARDWARE_ERROR;
     }
     DcnCommitBlankLift(device);
-    wddm->DesiredOwed = immediate ? FALSE : TRUE;
+    wddm->Source[0].DesiredOwed = immediate ? FALSE : TRUE;
     return STATUS_SUCCESS;
 }
 
@@ -14044,7 +14012,7 @@ static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_
     // reset (facts M53). A record taken for a buffer the plane has not reached yet only restores the firmware surface
     // early, which the next flip undoes.
     const LONG64 record = (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull);
-    const LONG64 previous = InterlockedExchange64(&wddm->ScanoutObject, record);
+    const LONG64 previous = InterlockedExchange64(&wddm->Source[0].ScanoutObject, record);
     LONGLONG programStart;
     BOOLEAN wrote = FALSE;
     ULONG proof = 0, result, outcome = 0;
@@ -14072,7 +14040,7 @@ static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_
     {
         const LONGLONG programEnd = KeQueryPerformanceCounter(NULL).QuadPart;
         outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,
-                                      &wddm->PrimarySequence, Generation + 1u, args->Flags.Value);
+                                      &wddm->Source[0].PrimarySequence, Generation + 1u, args->Flags.Value);
         proof = (outcome == BC250_DCN_IMMEDIATE_DONE || outcome == BC250_DCN_IMMEDIATE_DONE_LATE) ? 1u : 0u;
     }
     result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, immediate ? 1u : 0u, proof);
@@ -14086,7 +14054,7 @@ static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_
     {
         // Nothing written: A after the fact (DcnFlipSourceAddress's own checks). The record goes back to the object
         // the previous flip left there, unless a destroy took it away meanwhile.
-        InterlockedCompareExchange64(&wddm->ScanoutObject, previous, record);
+        InterlockedCompareExchange64(&wddm->Source[0].ScanoutObject, previous, record);
         return WddmFlipRefuse(Flip, status);
     }
     if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)
@@ -14105,10 +14073,10 @@ static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC
     BC250_WDDM* wddm = Flip->Wddm;
 
     WddmFlipPublish(wddm, Flip->Args, Surface);
-    wddm->PrimaryNeedsRestore = FALSE;
-    wddm->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
+    wddm->Source[0].PrimaryNeedsRestore = FALSE;
+    wddm->Source[0].DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     WddmLiftSoftwareBlank(Flip->Device);
-    if (Changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->ScanoutObject, 0); }
+    if (Changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->Source[0].ScanoutObject, 0); }
     return STATUS_SUCCESS;
 }
 
@@ -14121,7 +14089,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     BC250_DEVICE* device = flip->Device;
     BC250_WDDM* wddm = flip->Wddm;
     const DXGKARG_SETVIDPNSOURCEADDRESS* args = flip->Args;
-    const ULONG generation = (ULONG)wddm->PrimarySequence;
+    const ULONG generation = (ULONG)wddm->Source[0].PrimarySequence;
     const LONGLONG address = args->PrimaryAddress.QuadPart;
     BC250_FLIP_SURFACE surface;
     BC250_FLIP_REFRESH refresh;
@@ -14173,12 +14141,12 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // predicate) and no restore is pending (retained D3/D0 resume or writer bridge). When the hardware flip gate is
     // closed no register write or DcnImmediateObserve occurs, so software-only reporting keeps the request.
     if (flip->EffectiveImmediate && device->VidPnFlipEnabled &&
-        (wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))
+        (wddm->Source[0].PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))
         flip->EffectiveImmediate = FALSE;
 
     // E: no writer, an even generation. The generation is odd while this transaction runs, so that the vblank DPC's
     // lock-free reads (WddmReadCompletedPrimary) never cross it.
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));
+    InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)(generation + 1u));
     if (!device->VidPnFlipEnabled)
         flip->Result = WddmFlipSoftware(flip, &surface, changed);
     else if (changed || (flip->EffectiveImmediate && DcnFlipPending(device, (ULONGLONG)address)))
@@ -14188,10 +14156,10 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         // The address is published already. A next-VSync request waits for the report that carries it; an immediate
         // one is complete by the stricter vblank test (DcnFlipPending: the pending bit clear and EARLIEST_INUSE on it).
         if (refresh.Valid) ConnectorQueueVrrState(device, refresh.State, refresh.FixedHz);
-        wddm->DesiredOwed = flip->EffectiveImmediate ? FALSE : TRUE;
+        wddm->Source[0].DesiredOwed = flip->EffectiveImmediate ? FALSE : TRUE;
         flip->Result = STATUS_SUCCESS;
     }
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 2u));
+    InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)(generation + 2u));
     return TRUE;
 }
 
@@ -14210,10 +14178,10 @@ static BOOLEAN WddmFlipLocked(_In_ PVOID Context)
     if (NT_SUCCESS(flip->Result))
     {
         if (flip->Mpo3)
-            Bc250Mpo3Flipped(&flip->Wddm->Mpo3, flip->Wddm->PrimaryAddress.QuadPart, flip->PresentId,
+            Bc250Mpo3Flipped(&flip->Wddm->Source[0].Mpo3, flip->Wddm->Source[0].PrimaryAddress.QuadPart, flip->PresentId,
                              flip->EffectiveImmediate ? 1u : 0u);
         else
-            Bc250Mpo3Legacy(&flip->Wddm->Mpo3);
+            Bc250Mpo3Legacy(&flip->Wddm->Source[0].Mpo3);
     }
     else
         flip->EffectiveImmediate = FALSE;  // The entry reports the type of an accepted flip only.
@@ -14345,13 +14313,13 @@ static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
 {
     BC250_WDDM_MPO3_KEEP* keep = (BC250_WDDM_MPO3_KEEP*)Context;
     BC250_DEVICE* device = keep->Device;
-    if (keep->Wddm->WriterActive) {
+    if (keep->Wddm->Source[0].WriterActive) {
         InterlockedIncrement(&keep->Wddm->WriterBusy);
         keep->Status = STATUS_RETRY;
         return TRUE;
     }
-    if (keep->Plane) Bc250Mpo3Kept(&keep->Wddm->Mpo3, keep->PresentId);
-    else Bc250Mpo3Enter(&keep->Wddm->Mpo3);
+    if (keep->Plane) Bc250Mpo3Kept(&keep->Wddm->Source[0].Mpo3, keep->PresentId);
+    else Bc250Mpo3Enter(&keep->Wddm->Source[0].Mpo3);
     if (device != NULL && device->VidPnFlipEnabled &&
         Bc250DcnCapsVrr(device->DcnCaps) &&
         InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0)

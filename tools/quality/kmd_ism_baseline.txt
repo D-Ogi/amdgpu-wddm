@@ -110,24 +110,24 @@ cluster _BC250_PSP.PowerSuspended _BC250_PSP.RingUp
 cluster _BC250_PSP.PowerSuspended _BC250_PSP.TmrUp
 cluster _BC250_PSP.RingUp _BC250_PSP.TmrUp
 cluster _BC250_SMU_METRICS.LoggedEnd bc250_smu_metrics_reader.state
-cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.PrimaryNeedsRestore
-cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.RetireOwed
-cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.WriterDeposit
+cluster _BC250_SOURCE_SCANOUT.DesiredOwed _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore
+cluster _BC250_SOURCE_SCANOUT.DesiredOwed _BC250_SOURCE_SCANOUT.RetireOwed
+cluster _BC250_SOURCE_SCANOUT.DesiredOwed _BC250_SOURCE_SCANOUT.WriterDeposit
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_SOURCE_SCANOUT.WriterActive
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_SOURCE_SCANOUT.WriterDeposit
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_SOURCE_SCANOUT.WriterReady
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_SOURCE_SCANOUT.WriterResumed
+cluster _BC250_SOURCE_SCANOUT.WriterActive _BC250_SOURCE_SCANOUT.WriterDeposit
+cluster _BC250_SOURCE_SCANOUT.WriterActive _BC250_SOURCE_SCANOUT.WriterReady
+cluster _BC250_SOURCE_SCANOUT.WriterActive _BC250_SOURCE_SCANOUT.WriterResumed
+cluster _BC250_SOURCE_SCANOUT.WriterDeposit _BC250_SOURCE_SCANOUT.WriterReady
+cluster _BC250_SOURCE_SCANOUT.WriterDeposit _BC250_SOURCE_SCANOUT.WriterResumed
+cluster _BC250_SOURCE_SCANOUT.WriterReady _BC250_SOURCE_SCANOUT.WriterResumed
 cluster _BC250_WDDM.PagingDiagnosticTaken _BC250_WDDM.PagingHwPending
-cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterActive
-cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterDeposit
-cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterReady
-cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterResumed
 cluster _BC250_WDDM.ReportActive _BC250_WDDM.ReportAgain
 cluster _BC250_WDDM.RetainedPowerPause _BC250_WDDM.Stopping
 cluster _BC250_WDDM.RetainedPowerPause _BC250_WDDM.VSyncArmed
 cluster _BC250_WDDM.Stopping _BC250_WDDM.VSyncArmed
-cluster _BC250_WDDM.WriterActive _BC250_WDDM.WriterDeposit
-cluster _BC250_WDDM.WriterActive _BC250_WDDM.WriterReady
-cluster _BC250_WDDM.WriterActive _BC250_WDDM.WriterResumed
-cluster _BC250_WDDM.WriterDeposit _BC250_WDDM.WriterReady
-cluster _BC250_WDDM.WriterDeposit _BC250_WDDM.WriterResumed
-cluster _BC250_WDDM.WriterReady _BC250_WDDM.WriterResumed
 cluster _DCN_CURSOR.ImageValid _DCN_CURSOR.Ready
 cluster _vcs_dpi_display_pipe_dest_params_st.drr_display _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
 dead BC250_DP_PCON_RESULT.AlreadyTrained	the negotiation answers through its return value, which the caller acts on; the record keeps this for a diagnostic reader
@@ -145,7 +145,7 @@ dead _BC250_DEVICE.CommittedVrrMinVTotal	the committed DRR range is recorded as 
 dead _BC250_DEVICE.RetainedDownState
 dead _BC250_DEVICE.TargetSdrWhiteLevel	the colorimetry DDI must take and keep the level; the colour pipeline stays in unity bypass, so nothing programs it yet
 dead _BC250_RING_GAP.LongestQpc
-dead _BC250_WDDM.PrimarySegment
+dead _BC250_SOURCE_SCANOUT.PrimarySegment
 dead _BC250_WDDM_OBJECT.UmdHeap
 dead dc_crtc_timing.flags
 int-state CONNECTOR_LINK.Phase
