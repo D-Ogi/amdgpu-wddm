@@ -4,9 +4,8 @@
 // ADR ("does dxgkrnl route D3DKMTEscape to a display-only driver?") and reads the driver's breadcrumbs when
 // there is no kernel debugger to ask.
 //
-//   bc250kmd_cli info [hardware-id]   D3DKMTEscape(BC250_ESCAPE_GET_INFO) to the adapter with that PnP
-//                                     hardware id (default PCI\VEN_1002&DEV_13FE, matched case-insensitively
-//                                     as a prefix); prints the reply, or exactly which call failed and its NTSTATUS
+//   bc250kmd_cli info [hardware-id]   query one adapter bound to the driver service
+//   bc250kmd_cli --adapter HHHHHHHH-LLLLLLLL info   select the current LUID explicitly
 //   bc250kmd_cli list                 every display adapter dxgkrnl knows, with its hardware id and LUID
 //   bc250kmd_cli stages               LastStage / StageHistory / UnconfirmedStarts from the registry, with names,
 //                                     and the start record (BD-122): why the last start failed, which step, with
@@ -30,9 +29,8 @@
 // Choosing the adapter. D3DKMTOpenAdapterFromGdiDisplayName ("\\.\DISPLAY1") only reaches an adapter that owns
 // a GDI display, and it names a display, not a device: with two adapters, or while ours is installed but not
 // driving the screen, it can silently open the wrong one. D3DKMTEnumAdapters2 gives handles but no way back to
-// the PnP device. So we go the other way round: SetupAPI enumerates device interfaces, we pick the device whose
-// SPDRP_HARDWAREID matches, and hand its interface path to D3DKMTOpenAdapterFromDeviceName. That is a direct
-// PnP-id-to-adapter mapping and does not care whether the adapter is driving a screen.
+// the PnP device. Count all present devices bound to the service, including failed starts.
+// The interface of each started device supplies its LUID and a new handle for this call.
 //
 // The interface class has to be GUID_DISPLAY_DEVICE_ARRIVAL, the one dxgkrnl registers for every graphics
 // device including display-only ones (ntddvdeo.h). Measured on the development PC, 2026-09-21: the paths of
@@ -45,6 +43,10 @@
 #include <winternl.h>       // NTSTATUS and NT_SUCCESS, which windows.h alone does not give a user-mode program
 #include <setupapi.h>
 #include <initguid.h>       // makes the DEFINE_GUID below emit the GUID itself, not just a declaration
+#include <devguid.h>
+#include <cfgmgr32.h>
+#include <cfg.h>
+#pragma comment(lib, "cfgmgr32.lib")
 #include <ntddvdeo.h>       // GUID_DISPLAY_DEVICE_ARRIVAL
 #include <d3dkmthk.h>
 #include <stdio.h>
@@ -57,7 +59,8 @@
 #include "../../../driver/kmd/regs.generated.h"      // `read <name>`: the named READ_REG offsets, from gen_regs.py
 #include "../../../third_party/linux-amdgpu/dcn_2_0_1_sh_mask.h"  // `dpaudio`: field masks to decode the reply
 
-#define BC250_DEFAULT_HWID L"PCI\\VEN_1002&DEV_13FE"
+#define BC250_DEFAULT_HWID L""
+#include "adapter_choice.h"
 
 // Mirrors enum BC250_STAGE in driver/kmd/bc250kmd.h; tools/win/bc250mon/test_stages.py watches that copy of
 // the same table, and this one is checked against it by tools/win/bc250kmd_cli/test_stages.py.
@@ -176,6 +179,242 @@ static int MatchesHardwareId(const WCHAR *hardwareId, const WCHAR *wanted)
     return _wcsnicmp(hardwareId, wanted, wcslen(wanted)) == 0;
 }
 
+// The snapshot is process-wide. Only the binding and compatibility decisions
+// belong to the calling thread. Never reuse a previous path on a failed scan.
+static SRWLOCK g_PickLock = SRWLOCK_INIT;
+static BC250_PICK_LIST g_PickCurrent, g_PickScan;
+static ULONGLONG g_PickGeneration;
+static __declspec(thread) BC250_PICK_BINDING g_PickBinding;
+static __declspec(thread) int g_ReadsHard, confirmLegacy, keepLegacy;
+static __declspec(thread) int g_Requested;
+static __declspec(thread) LUID g_CliLuid;
+typedef struct {
+    WCHAR Path[512];
+    LUID Id;
+    ULONGLONG Since;
+    NTSTATUS Miss;
+    ULONGLONG Generation;
+} BC250_READ_CACHE;
+static __declspec(thread) BC250_READ_CACHE g_LastRead;
+#ifndef BC250_CONTROL_DLL
+static int g_BoardWithoutService;
+#endif
+
+typedef struct {
+    WCHAR Path[512];
+    WCHAR HardwareId[512];
+    WCHAR Description[256];
+    D3DKMT_OPENADAPTERFROMDEVICENAME Open;
+} BC250_PICK_OPEN;
+static BC250_PICK_OPEN g_PickOpen[BC250_PICK_MAX];
+
+static void ReadPickInterface(SP_DEVINFO_DATA *info, BC250_PICK_ROW *row, BC250_PICK_OPEN *item)
+{
+    ULONG state = 0, problem = 0;
+    if (CM_Get_DevNode_Status(&state, &problem, info->DevInst, 0) != CR_SUCCESS) return;
+    row->Problem = problem;
+    if (!(state & DN_STARTED) || (state & DN_HAS_PROBLEM)) return;
+    if (CM_Get_Device_Interface_ListW((LPGUID)&GUID_DISPLAY_DEVICE_ARRIVAL, row->Instance, item->Path,
+                                     512, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS) return;
+    if (!item->Path[0] || wcsnlen(item->Path, 512) >= 511 || item->Path[wcslen(item->Path) + 1]) return;
+    item->Open.pDeviceName = item->Path;
+    if (!NT_SUCCESS(D3DKMTOpenAdapterFromDeviceName(&item->Open))) {
+        item->Open.hAdapter = 0;
+        return;
+    }
+    row->Id = item->Open.AdapterLuid;
+    row->Ready = item->Open.hAdapter != 0;
+}
+
+static NTSTATUS ReadPickList(void)
+{
+    HDEVINFO devices;
+    NTSTATUS result = BC250_PICK_INCOMPLETE;
+#ifndef BC250_CONTROL_DLL
+    g_BoardWithoutService = 0;
+#endif
+    memset(&g_PickScan, 0, sizeof(g_PickScan));
+    memset(g_PickOpen, 0, sizeof(g_PickOpen));
+    devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, NULL, NULL, DIGCF_PRESENT);
+    if (devices == INVALID_HANDLE_VALUE) return result;
+    for (DWORD i = 0; ; ++i) {
+        SP_DEVINFO_DATA info = { sizeof(info) };
+        WCHAR service[256] = {0};
+        DWORD type = 0, size = 0;
+        BC250_PICK_ROW *row;
+        BC250_PICK_OPEN *item;
+        if (!SetupDiEnumDeviceInfo(devices, i, &info)) {
+            if (GetLastError() == ERROR_NO_MORE_ITEMS) result = 0;
+            break;
+        }
+        if (!SetupDiGetDeviceRegistryPropertyW(devices, &info, SPDRP_SERVICE, &type,
+                                               (PBYTE)service, sizeof(service), &size)) {
+            if (GetLastError() != ERROR_INVALID_DATA) break;
+            service[0] = 0;
+        } else if (type != REG_SZ || size < sizeof(WCHAR) || size > sizeof(service) || size % sizeof(WCHAR) ||
+                   service[size / sizeof(WCHAR) - 1] || size / sizeof(WCHAR) != wcslen(service) + 1) break;
+        if (_wcsicmp(service, L"bc250kmd")) {
+#ifndef BC250_CONTROL_DLL
+            // A diagnostic only. Never open a device by this match.
+            static const WCHAR board[] = L"PCI\\VEN_1002&DEV_13FE";
+            WCHAR id[512] = {0};
+            const size_t n = _countof(board) - 1;
+            if (SetupDiGetDeviceRegistryPropertyW(devices, &info, SPDRP_HARDWAREID, NULL,
+                                                  (PBYTE)id, sizeof(id), NULL) &&
+                !_wcsnicmp(id, board, n) && (id[n] == 0 || id[n] == L'&'))
+                g_BoardWithoutService = 1;
+#endif
+            continue;
+        }
+        if (g_PickScan.Count == BC250_PICK_MAX) break;
+        row = &g_PickScan.Rows[g_PickScan.Count];
+        if (!SetupDiGetDeviceInstanceIdW(devices, &info, row->Instance, 200, NULL) || !row->Instance[0]) break;
+        item = &g_PickOpen[g_PickScan.Count++];
+        if (!SetupDiGetDeviceRegistryPropertyW(devices, &info, SPDRP_HARDWAREID, NULL,
+                                               (PBYTE)item->HardwareId, sizeof(item->HardwareId), NULL))
+            item->HardwareId[0] = 0;
+        if (!SetupDiGetDeviceRegistryPropertyW(devices, &info, SPDRP_DEVICEDESC, NULL,
+                                               (PBYTE)item->Description, sizeof(item->Description), NULL))
+            item->Description[0] = 0;
+        item->HardwareId[511] = item->Description[255] = 0;
+        ReadPickInterface(&info, row, item);
+    }
+    SetupDiDestroyDeviceInfoList(devices);
+    return result;
+}
+
+static void ReportPickError(NTSTATUS status)
+{
+#ifndef BC250_CONTROL_DLL
+    if (status == BC250_PICK_AMBIGUOUS) {
+        fprintf(stderr, "Multiple adapters. Specify --adapter HIGH-LOW.\n");
+        for (unsigned i = 0; i < g_PickScan.Count; ++i) {
+            const BC250_PICK_ROW *row = &g_PickScan.Rows[i];
+            if (row->Ready)
+                fprintf(stderr, "%08lX-%08lX  %ls\n", (ULONG)row->Id.HighPart, row->Id.LowPart,
+                        g_PickOpen[i].Description);
+            else fprintf(stderr, "Unavailable (problem %lu)  %ls\n", row->Problem, g_PickOpen[i].Description);
+        }
+    } else if (status == BC250_PICK_OFFLINE) fprintf(stderr, "Adapter present but unavailable.\n");
+    else if (status == BC250_PICK_CHANGED) fprintf(stderr, "Adapter list changed. Select again.\n");
+    else if (status == BC250_PICK_MISSING && !g_PickScan.Count && g_BoardWithoutService)
+        fprintf(stderr, "BC-250 present without the Nagi driver. Check the driver in Device Manager.\n");
+    else if (status == BC250_PICK_MISSING) fprintf(stderr, "No matching adapter.\n");
+    else fprintf(stderr, "Could not enumerate all adapters.\n");
+#else
+    (void)status;
+#endif
+}
+
+// Both the list export and an open observe topology changes. Hold the lock
+// from enumeration through transfer or closure of every temporary handle.
+static NTSTATUS RefreshSelectionLocked(void)
+{
+    NTSTATUS status = ReadPickList();
+    if (!NT_SUCCESS(status)) {
+        ++g_PickGeneration;
+        if (g_PickBinding.Generation) g_PickBinding.Invalid = 1;
+    } else if (!g_PickGeneration || !SameDeviceSet(&g_PickCurrent, &g_PickScan)) {
+        g_PickCurrent = g_PickScan;
+        ++g_PickGeneration;
+    }
+    return status;
+}
+
+static void CloseSelectionLocked(void)
+{
+    for (unsigned i = 0; i < g_PickScan.Count; ++i) {
+        D3DKMT_CLOSEADAPTER close = { g_PickOpen[i].Open.hAdapter };
+        if (close.hAdapter) D3DKMTCloseAdapter(&close);
+    }
+}
+
+static NTSTATUS OpenSelection(const LUID *requested, const WCHAR *hardwareId,
+                              D3DKMT_OPENADAPTERFROMDEVICENAME *open, BC250_ADAPTER *details)
+{
+    unsigned index;
+    NTSTATUS status;
+    memset(open, 0, sizeof(*open));
+    AcquireSRWLockExclusive(&g_PickLock);
+    if (!requested && g_Requested) {
+        requested = &g_CliLuid;
+        g_Requested = 0;
+    }
+    if (requested) g_PickBinding.Invalid = 1;
+    g_LastRead.Path[0] = 0;
+    g_LastRead.Miss = 0;
+    status = RefreshSelectionLocked();
+    if (NT_SUCCESS(status)) {
+        status = PickAdapter(&g_PickScan, g_PickGeneration, requested, &g_PickBinding, &index);
+        if (!requested && !hardwareId && !g_PickBinding.Generation &&
+            (status == BC250_PICK_MISSING || status == BC250_PICK_OFFLINE)) {
+            confirmLegacy = keepLegacy = g_ReadsHard = 0;
+            g_LastRead.Miss = status;
+            g_LastRead.Since = GetTickCount64();
+            g_LastRead.Generation = g_PickGeneration;
+        }
+        if (NT_SUCCESS(status)) {
+            BC250_PICK_OPEN *item = &g_PickOpen[index];
+            if (hardwareId && !MatchesHardwareId(item->HardwareId, hardwareId)) status = BC250_PICK_MISSING;
+            else {
+                if (details) {
+                    wcscpy_s(details->InterfacePath, 512, item->Path);
+                    wcscpy_s(details->HardwareId, 512, item->HardwareId);
+                    wcscpy_s(details->Description, 256, item->Description);
+                }
+                if (!SameLuid(g_LastRead.Id, item->Open.AdapterLuid) ||
+                    g_LastRead.Generation != g_PickGeneration) {
+                    confirmLegacy = keepLegacy = g_ReadsHard = 0;
+                }
+                g_LastRead.Id = item->Open.AdapterLuid;
+                g_LastRead.Since = GetTickCount64();
+                g_LastRead.Generation = g_PickGeneration;
+                wcscpy_s(g_LastRead.Path, 512, item->Path);
+                *open = item->Open;
+                open->pDeviceName = NULL;
+                item->Open.hAdapter = 0;
+            }
+        }
+    }
+    CloseSelectionLocked();
+    if (!NT_SUCCESS(status)) ReportPickError(status);
+    ReleaseSRWLockExclusive(&g_PickLock);
+    return status;
+}
+
+// Cache only read-only lookups. A hit does not extend the deadline.
+// A path is a hint. Check the LUID even when the path still opens.
+static int ReadCacheHit(const BC250_READ_CACHE *cache, D3DKMT_OPENADAPTERFROMDEVICENAME *open,
+                        NTSTATUS *status)
+{
+    if ((!cache->Miss && !cache->Path[0]) || GetTickCount64() - cache->Since >= 2000u) return 0;
+    memset(open, 0, sizeof(*open));
+    *status = cache->Miss;
+    if (cache->Miss) return 1;
+    open->pDeviceName = cache->Path;
+    *status = D3DKMTOpenAdapterFromDeviceName(open);
+    open->pDeviceName = NULL;
+    if (!NT_SUCCESS(*status) || !open->hAdapter) return 0;
+    if (!SameLuid(cache->Id, open->AdapterLuid)) {
+        D3DKMT_CLOSEADAPTER close = { open->hAdapter };
+        D3DKMTCloseAdapter(&close);
+        return 0;
+    }
+    return 1;
+}
+
+static NTSTATUS OpenTelemetryRead(D3DKMT_OPENADAPTERFROMDEVICENAME *open)
+{
+    NTSTATUS status = 0;
+    int hit;
+    AcquireSRWLockShared(&g_PickLock);
+    hit = !g_PickBinding.Invalid && g_LastRead.Generation == g_PickGeneration &&
+          ReadCacheHit(&g_LastRead, open, &status);
+    ReleaseSRWLockShared(&g_PickLock);
+    if (hit) return status;
+    return OpenSelection(NULL, NULL, open, NULL);
+}
+
 static int ListAdapters(void)
 {
     BC250_ADAPTER adapters[16];
@@ -209,32 +448,18 @@ static int ListAdapters(void)
 
 static int Info(const WCHAR *wantedId)
 {
-    BC250_ADAPTER adapters[16];
-    int count = FindAdapters(adapters, 16);
-    int chosen = -1;
+    BC250_ADAPTER adapter;
     D3DKMT_OPENADAPTERFROMDEVICENAME open = { 0 };
     D3DKMT_CLOSEADAPTER close = { 0 };
     D3DKMT_ESCAPE escape = { 0 };
     BC250_ESCAPE data;
     NTSTATUS status;
 
-    if (count < 0) return 1;
-    for (int i = 0; i < count && chosen < 0; i++)
-        if (MatchesHardwareId(adapters[i].HardwareId, wantedId)) chosen = i;
-
-    if (chosen < 0) {
-        fprintf(stderr, "no display adapter with hardware id %ls among the %d present:\n", wantedId, count);
-        for (int i = 0; i < count; i++) fprintf(stderr, "  %ls  (%ls)\n", adapters[i].HardwareId, adapters[i].Description);
-        return 1;
-    }
-    printf("# adapter    %ls\n", adapters[chosen].Description);
-    printf("# hardware   %ls\n", adapters[chosen].HardwareId);
-    printf("# interface  %ls\n", adapters[chosen].InterfacePath);
-
-    open.pDeviceName = adapters[chosen].InterfacePath;
-    status = D3DKMTOpenAdapterFromDeviceName(&open);
-    PrintStatus("D3DKMTOpenAdapterFromDeviceName", status);
+    status = OpenSelection(NULL, *wantedId ? wantedId : NULL, &open, &adapter);
     if (!NT_SUCCESS(status)) return 1;
+    printf("# adapter    %ls\n", adapter.Description);
+    printf("# hardware   %ls\n", adapter.HardwareId);
+    printf("# interface  %ls\n", adapter.InterfacePath);
     printf("# adapter    handle 0x%08lX luid %08lX-%08lX\n", (unsigned long)open.hAdapter,
            (unsigned long)open.AdapterLuid.HighPart, open.AdapterLuid.LowPart);
 
@@ -255,11 +480,7 @@ static int Info(const WCHAR *wantedId)
     D3DKMTCloseAdapter(&close);
 
     if (!NT_SUCCESS(status)) {
-        // Say what was seen, not what it means. Against a driver with no private escape the call is expected
-        // to fail; against bc250kmd, which does fill DxgkDdiEscape, the status decides ADR 0006's open
-        // question about the control channel for M4. Measured statuses are collected in docs/facts.md.
-        printf("# the escape failed. Expected against a driver that has no private escape of ours;\n"
-               "# against bc250kmd this status is the answer to ADR 0006's question about the control channel.\n");
+        printf("# The Nagi driver did not complete the information request. See the escape status above.\n");
         return 1;
     }
     if (data.Magic != BC250_ESCAPE_MAGIC) {
@@ -290,21 +511,13 @@ static int Info(const WCHAR *wantedId)
 // Offsets are BAR5 byte offsets and come from tools/regcalc (on the target: bc250rd's reglist.txt), never from
 // memory. The driver checks them against its own generated tables, so a wrong one is refused, not executed.
 
-// Finds the adapter whose hardware id matches and opens it: 0 with *handle set, or 1 after reporting why not.
+// Always overwrite both outputs. A prior capability check can have succeeded.
 static int OpenAdapterById(const WCHAR *wantedId, D3DKMT_HANDLE *handle, NTSTATUS *result)
 {
-    BC250_ADAPTER adapters[16];
-    int count = FindAdapters(adapters, 16);
-    int chosen = -1;
-    D3DKMT_OPENADAPTERFROMDEVICENAME open = { 0 };
-
-    for (int i = 0; i < count && chosen < 0; i++)
-        if (MatchesHardwareId(adapters[i].HardwareId, wantedId)) chosen = i;
-    if (chosen < 0) { fprintf(stderr, "no display adapter with hardware id %ls\n", wantedId); return 1; }
-
-    open.pDeviceName = adapters[chosen].InterfacePath;
-    *result = D3DKMTOpenAdapterFromDeviceName(&open);
-    if (!NT_SUCCESS(*result)) { PrintStatus("D3DKMTOpenAdapterFromDeviceName", *result); return 1; }
+    D3DKMT_OPENADAPTERFROMDEVICENAME open;
+    *handle = 0;
+    *result = OpenSelection(NULL, wantedId && *wantedId ? wantedId : NULL, &open, NULL);
+    if (!NT_SUCCESS(*result)) return 1;
     *handle = open.hAdapter;
     return 0;
 }
@@ -330,12 +543,38 @@ static void CloseAdapterHandle(D3DKMT_HANDLE adapter)
     D3DKMTCloseAdapter(&close);
 }
 
+// A write owns a fresh handle from capability checks through the last
+// request. Synchronous inner reads and the fan CLI share that handle.
+static __declspec(thread) D3DKMT_HANDLE g_ActionHandle;
+static __declspec(thread) unsigned g_ActionDepth;
+
+static NTSTATUS BeginControlAction(void)
+{
+    NTSTATUS status;
+    if (!g_ActionDepth && OpenAdapterById(BC250_DEFAULT_HWID, &g_ActionHandle, &status))
+        return status;
+    ++g_ActionDepth;
+    return 0;
+}
+
+static void EndControlAction(void)
+{
+    if (!--g_ActionDepth) {
+        CloseAdapterHandle(g_ActionHandle);
+        g_ActionHandle = 0;
+    }
+}
+
 // With softwareOnly the escape carries NoAdapterSynchronization and nothing else: the typed snapshots (DPM) that
 // the driver answers without idling the adapter refuse any other flag combination.
 static int SendEscapeFlags(const WCHAR *wantedId, void *data, unsigned size, int softwareOnly, NTSTATUS *result)
 {
     D3DKMT_HANDLE adapter = 0;
 
+    if (g_ActionHandle) {
+        *result = EscapeOn(g_ActionHandle, data, size, softwareOnly);
+        return 0;
+    }
     if (OpenAdapterById(wantedId, &adapter, result)) return 1;
     *result = EscapeOn(adapter, data, size, softwareOnly);
     CloseAdapterHandle(adapter);
@@ -366,7 +605,6 @@ static int SoftwareRead(unsigned long command)
 // own.) The first refused software read therefore sends the same request again with HardwareAccess on the same
 // handle, and every later read of this process does so at once; the held adapter of `journal follow` forgets it
 // when it reopens (a reloaded driver may be a newer one).
-static int g_ReadsHard;                     // a software read was refused: this driver wants HardwareAccess
 static unsigned long g_SoftReads, g_HardReads;
 
 typedef char BC250_CLI_READ_FITS[(sizeof(BC250_ESCAPE_PAGING_JOURNAL) <= sizeof(BC250_ESCAPE_LOG)) ? 1 : -1];
@@ -400,6 +638,10 @@ static int SendReadEscape(const WCHAR *wantedId, unsigned long command, void *da
 {
     D3DKMT_HANDLE adapter = 0;
 
+    if (g_ActionHandle) {
+        *result = ReadEscapeOn(g_ActionHandle, command, data, size);
+        return 0;
+    }
     if (OpenAdapterById(wantedId, &adapter, result)) return 1;
     *result = ReadEscapeOn(adapter, command, data, size);
     CloseAdapterHandle(adapter);
@@ -441,9 +683,62 @@ static int SendEscape(const WCHAR *wantedId, void *data, unsigned size, NTSTATUS
 #else
 #define BC250_CONTROL_API
 #endif
+// API row layout is the same on x86 and x64. No instance paths or kernel handles.
+typedef struct {
+    ULONG High, Low, Ready, Problem;
+    WCHAR Description[256];
+} BC250_CONTROL_ADAPTER;
+
+BC250_CONTROL_API LONG WINAPI Bc250ListAdapters(BC250_CONTROL_ADAPTER *rows, ULONG bytes, ULONG *count)
+{
+    NTSTATUS status;
+    if (!count || (!rows && bytes) || bytes % sizeof(*rows)) return (LONG)0xC000000D;
+    *count = 0;
+    AcquireSRWLockExclusive(&g_PickLock);
+    status = RefreshSelectionLocked();
+    if (NT_SUCCESS(status)) {
+        *count = g_PickScan.Count;
+        if (bytes / sizeof(*rows) < *count) status = (NTSTATUS)0xC0000023;
+        else for (unsigned i = 0; i < *count; ++i) {
+            const BC250_PICK_ROW *row = &g_PickScan.Rows[i];
+            memset(&rows[i], 0, sizeof(rows[i]));
+            rows[i].High = (ULONG)row->Id.HighPart;
+            rows[i].Low = row->Id.LowPart;
+            rows[i].Ready = row->Ready ? 1u : 0u;
+            rows[i].Problem = row->Problem;
+            wcscpy_s(rows[i].Description, 256, g_PickOpen[i].Description);
+        }
+    }
+    CloseSelectionLocked();
+    ReleaseSRWLockExclusive(&g_PickLock);
+    return status;
+}
+
+// A caller that changes threads must select on the thread that runs the
+// operation. A failed selection never restores an old or default target.
+BC250_CONTROL_API LONG WINAPI Bc250SelectAdapter(ULONG high, ULONG low)
+{
+    LUID id = {low, (LONG)high};
+    D3DKMT_OPENADAPTERFROMDEVICENAME open;
+    NTSTATUS status;
+    confirmLegacy = keepLegacy = g_ReadsHard = 0;
+    status = OpenSelection(&id, NULL, &open, NULL);
+    if (NT_SUCCESS(status)) CloseAdapterHandle(open.hAdapter);
+    return status;
+}
+
 // Shared implementation for CLI and direct monitor P/Invoke, no subprocess or
 // raw bc250rd fallback. A new adapter handle each call survives PnP replacement.
 static NTSTATUS BoardCapabilityRequired(ULONG flag);
+
+static NTSTATUS BeginBoardAction(ULONG flag)
+{
+    NTSTATUS status = BeginControlAction();
+    if (!NT_SUCCESS(status)) return status;
+    status = BoardCapabilityRequired(flag);
+    if (!NT_SUCCESS(status)) EndControlAction();
+    return status;
+}
 
 BC250_CONTROL_API LONG WINAPI Bc250ClockControl(ULONG op,ULONG mhz,ULONG mv,
     BC250_ESCAPE_CLOCK* data,ULONG bytes)
@@ -451,13 +746,16 @@ BC250_CONTROL_API LONG WINAPI Bc250ClockControl(ULONG op,ULONG mhz,ULONG mv,
     NTSTATUS status=(NTSTATUS)0xC000000E; // STATUS_NO_SUCH_DEVICE before adapter lookup
     if(!data || bytes!=sizeof(*data) || (op!=BC250_CLOCK_OP_READ && op!=BC250_CLOCK_OP_SET))
         return (LONG)0xC000000D; // STATUS_INVALID_PARAMETER
-    if(op != BC250_CLOCK_OP_READ && !NT_SUCCESS(status = BoardCapabilityRequired(BC250_BOARD_CAPS_GPU)))
+    if(op != BC250_CLOCK_OP_READ && !NT_SUCCESS(status = BeginBoardAction(BC250_BOARD_CAPS_GPU)))
         return status;
     memset(data,0,sizeof(*data));
     data->Magic=BC250_ESCAPE_MAGIC;data->Command=BC250_ESCAPE_RUN_CLOCK;
     data->AbiVersion=BC250_CLOCK_ABI;data->Op=op;
     data->RequestedMHz=mhz;data->RequestedMv=mv;
-    if(SendEscapeFlags(BC250_DEFAULT_HWID,data,sizeof(*data),op!=BC250_CLOCK_OP_SET,&status))return status;
+    if(op == BC250_CLOCK_OP_SET) {
+        status = EscapeOn(g_ActionHandle, data, sizeof(*data), 0);
+        EndControlAction();
+    } else if (SendEscapeFlags(BC250_DEFAULT_HWID, data, sizeof(*data), 1, &status)) return status;
     if(!NT_SUCCESS(status))return status;
     if(data->Status==BC250_ESCAPE_STATUS_UNKNOWN_COMMAND)return (LONG)0xC00000BB;
     if(data->Status!=BC250_ESCAPE_STATUS_DONE || !data->Ready)
@@ -474,7 +772,6 @@ BC250_CONTROL_API LONG WINAPI Bc250ClockControl(ULONG op,ULONG mhz,ULONG mv,
 BC250_CONTROL_API LONG WINAPI Bc250StartHealth(ULONG op,ULONGLONG generation,ULONGLONG epoch,
     BC250_ESCAPE_START_HEALTH* data,ULONG bytes)
 {
-    static int confirmLegacy;       // a CONFIRM was refused without HardwareAccess: this driver is 0.7.212 or older
     BC250_ESCAPE_START_HEALTH request;
     const int confirm=op==BC250_START_HEALTH_CONFIRM;
     NTSTATUS status=(NTSTATUS)0xC000000E;
@@ -499,6 +796,9 @@ BC250_CONTROL_API LONG WINAPI Bc250StartHealth(ULONG op,ULONGLONG generation,ULO
     // run against the loaded old driver until the next start. Without the retry every one of them is refused for
     // 120 s and start-confirm.ps1 falls back to `bc250kmd_cli confirm`, which writes the boot-loop guard alone:
     // the CU-mode and DPM requests stay unconfirmed and the next start comes up at 24 CU and the floor clock.
+    // Pin the confirmation and its compatibility retry to one open.
+    // SendEscapeFlags cannot fail to open while the action owns the handle.
+    if(confirm && !NT_SUCCESS(status = BeginControlAction())) return status;
     if(confirm && confirmLegacy) {
         if(SendEscapeFlags(BC250_DEFAULT_HWID,data,sizeof(*data),0,&status))return status;
     } else {
@@ -510,6 +810,7 @@ BC250_CONTROL_API LONG WINAPI Bc250StartHealth(ULONG op,ULONGLONG generation,ULO
             if(SendEscapeFlags(BC250_DEFAULT_HWID,data,sizeof(*data),0,&status))return status;
         }
     }
+    if (confirm) EndControlAction();
     if(!NT_SUCCESS(status))return status;
     if(data->Status==BC250_ESCAPE_STATUS_UNKNOWN_COMMAND)return (LONG)0xC00000BB;
     if(data->Status!=BC250_ESCAPE_STATUS_DONE || data->NtStatus!=0)
@@ -997,6 +1298,12 @@ static int BoardMemoryBlockValid(const unsigned char *block, ULONG requested)
 
 // Query has no hardware access. Mutations cannot reach the hardware escape unless
 // the driver first advertises a qualified transport. An unqualified provider remains read-only.
+static NTSTATUS EndBoardFailure(NTSTATUS status)
+{
+    EndControlAction();
+    return status;
+}
+
 BC250_CONTROL_API LONG WINAPI Bc250BoardMemory(BC250_ESCAPE_BOARD_MEMORY *data, ULONG bytes,
                                       const BC250_CONTROL_BOARD_MEMORY_REQUEST *request)
 {
@@ -1021,18 +1328,18 @@ BC250_CONTROL_API LONG WINAPI Bc250BoardMemory(BC250_ESCAPE_BOARD_MEMORY *data, 
         BC250_CONTROL_BOARD_MEMORY_REQUEST query;
         memset(&query, 0, sizeof(query));
         query.Size = sizeof(query);
-        status = BoardCapabilityRequired(BC250_BOARD_CAPS_MEMORY);
+        status = BeginBoardAction(BC250_BOARD_CAPS_MEMORY);
         if (!NT_SUCCESS(status)) return status;
         status = Bc250BoardMemory(&capability, sizeof(capability), &query);
-        if (!NT_SUCCESS(status)) return status;
+        if (!NT_SUCCESS(status)) return EndBoardFailure(status);
         if ((capability.Flags & (BC250_BOARD_MEMORY_SUPPORTED | BC250_BOARD_MEMORY_READ_VALID | BC250_BOARD_MEMORY_WRITE_ALLOWED)) !=
-            (BC250_BOARD_MEMORY_SUPPORTED | BC250_BOARD_MEMORY_READ_VALID | BC250_BOARD_MEMORY_WRITE_ALLOWED)) return (LONG)0xC00000BB;
+            (BC250_BOARD_MEMORY_SUPPORTED | BC250_BOARD_MEMORY_READ_VALID | BC250_BOARD_MEMORY_WRITE_ALLOWED)) return EndBoardFailure((LONG)0xC00000BB);
         if (saved.Op == BC250_BOARD_MEMORY_OP_RESTORE && !(capability.Flags & BC250_BOARD_MEMORY_BACKUP_VALID))
-            return (LONG)0xC00000BB;
+            return EndBoardFailure((LONG)0xC00000BB);
         wanted = saved.Op == BC250_BOARD_MEMORY_OP_SET ? saved.TargetMiB : capability.PreviousMiB;
-        if (wanted != 8192 && wanted != 12288) return (LONG)0xC00000BB;
+        if (wanted != 8192 && wanted != 12288) return EndBoardFailure((LONG)0xC00000BB);
         if (memcmp(capability.ObservedBlock, saved.ExpectedBlock, sizeof(saved.ExpectedBlock)))
-            return (LONG)0xC000022D; // STATUS_RETRY: caller must confirm a fresh observation
+            return EndBoardFailure((LONG)0xC000022D); // STATUS_RETRY: caller must confirm a fresh observation
     }
     data->Magic = BC250_ESCAPE_MAGIC;
     data->Command = BC250_ESCAPE_RUN_BOARD_MEMORY;
@@ -1042,6 +1349,7 @@ BC250_CONTROL_API LONG WINAPI Bc250BoardMemory(BC250_ESCAPE_BOARD_MEMORY *data, 
     data->RequestedMiB = saved.TargetMiB;
     memcpy(data->ObservedBlock, saved.ExpectedBlock, sizeof(data->ObservedBlock));
     status = TelemetryEscapeFlags(data, sizeof(*data), saved.Op != BC250_BOARD_MEMORY_OP_READ);
+    if (saved.Op != BC250_BOARD_MEMORY_OP_READ) EndControlAction();
     if (!NT_SUCCESS(status)) return status;
     if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
     if (data->Magic != BC250_ESCAPE_MAGIC || data->Command != BC250_ESCAPE_RUN_BOARD_MEMORY ||
@@ -1196,6 +1504,19 @@ BC250_CONTROL_API LONG WINAPI Bc250Hwmon(BC250_ESCAPE_HWMON *data, ULONG bytes)
     return 0;
 }
 
+// FAN, CU_MODE, DPM_CURVE and CPU acquire one action for each nonzero
+// operation. Release it after the last attempt, including a failed transport.
+// Each caller checks its own command, ABI and operation on a successful reply.
+static NTSTATUS FinishBoardAction(ULONG op, NTSTATUS transport, ULONG result, ULONG ntStatus)
+{
+    if (op != 0) EndControlAction();
+    if (!NT_SUCCESS(transport)) return transport;
+    if (result == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
+    if (result != BC250_ESCAPE_STATUS_DONE || ntStatus != 0)
+        return ntStatus ? (LONG)ntStatus : (LONG)0xC00000A3;
+    return 0;
+}
+
 // The case fan control (BC250_ESCAPE_RUN_FAN, docs/archive/design/fan.md Part B): READ for anybody, and BOARD, CURVE,
 // FIXED and RENEW for an administrator with the Generation of a READ of the same start. Every operation is
 // adapter-owned software state answered with NoAdapterSynchronization alone: a write leaves a request that the governor
@@ -1212,7 +1533,7 @@ BC250_CONTROL_API LONG WINAPI Bc250Fan(const BC250_FAN_REQUEST *request, BC250_E
     op = request->Op;
     if (op > BC250_FAN_OP_RENEW || request->Points > BC250_FAN_CURVE_SLOTS || request->Reserved)
         return (LONG)0xC000000D;
-    if (op != 0 && !NT_SUCCESS(status = BoardCapabilityRequired(BC250_BOARD_CAPS_FAN))) return status;
+    if (op != 0 && !NT_SUCCESS(status = BeginBoardAction(BC250_BOARD_CAPS_FAN))) return status;
     memset(data, 0, sizeof(*data));
     data->Magic = BC250_ESCAPE_MAGIC;
     data->Command = BC250_ESCAPE_RUN_FAN;
@@ -1232,10 +1553,8 @@ BC250_CONTROL_API LONG WINAPI Bc250Fan(const BC250_FAN_REQUEST *request, BC250_E
         data->Store = request->Store;
     }
     status = TelemetryEscape(data, sizeof(*data));
-    if (!NT_SUCCESS(status)) return status;
-    if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
-    if (data->Status != BC250_ESCAPE_STATUS_DONE || data->NtStatus != 0)
-        return data->NtStatus ? (LONG)data->NtStatus : (LONG)0xC00000A3;
+    status = FinishBoardAction(op, status, data->Status, data->NtStatus);
+    if (status != 0) return status;
     if (data->Magic != BC250_ESCAPE_MAGIC || data->Command != BC250_ESCAPE_RUN_FAN ||
         data->AbiVersion != BC250_FAN_ABI || data->Op != op)
         return (LONG)0xC000000D;
@@ -1252,7 +1571,7 @@ BC250_CONTROL_API LONG WINAPI Bc250CuMode(ULONG op, ULONGLONG expectedGeneration
     (void)sizeof(CuModeAbiSizeCheck);
     if (!data || bytes != sizeof(*data) || (op != BC250_CU_MODE_OP_READ && op != BC250_CU_MODE_OP_CONFIRM))
         return (LONG)0xC000000D;
-    if (op != 0 && !NT_SUCCESS(status = BoardCapabilityRequired(BC250_BOARD_CAPS_GPU))) return status;
+    if (op != 0 && !NT_SUCCESS(status = BeginBoardAction(BC250_BOARD_CAPS_GPU))) return status;
     memset(data, 0, sizeof(*data));
     data->Magic = BC250_ESCAPE_MAGIC;
     data->Command = BC250_ESCAPE_RUN_CU_MODE;
@@ -1261,10 +1580,8 @@ BC250_CONTROL_API LONG WINAPI Bc250CuMode(ULONG op, ULONGLONG expectedGeneration
     data->Op = op;
     data->ExpectedGeneration = op == BC250_CU_MODE_OP_CONFIRM ? expectedGeneration : 0;
     status = TelemetryEscape(data, sizeof(*data));
-    if (!NT_SUCCESS(status)) return status;
-    if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
-    if (data->Status != BC250_ESCAPE_STATUS_DONE || data->NtStatus != 0)
-        return data->NtStatus ? (LONG)data->NtStatus : (LONG)0xC00000A3;
+    status = FinishBoardAction(op, status, data->Status, data->NtStatus);
+    if (status != 0) return status;
     if (data->Magic != BC250_ESCAPE_MAGIC || data->Command != BC250_ESCAPE_RUN_CU_MODE ||
         data->AbiVersion != BC250_CU_MODE_ABI || data->Op != op)
         return (LONG)0xC000000D;
@@ -1298,7 +1615,7 @@ BC250_CONTROL_API LONG WINAPI Bc250DpmCurveEx(ULONG op, ULONGLONG expectedGenera
     (void)sizeof(CurveAbiSizeCheck);
     if (!data || bytes != sizeof(*data) || op > BC250_DPM_CURVE_OP_RESET) return (LONG)0xC000000D;
     if (op == BC250_DPM_CURVE_OP_SET && (!mv || points != BC250_DPM_CURVE_POINTS)) return (LONG)0xC000000D;
-    if (op != 0 && !NT_SUCCESS(status = BoardCapabilityRequired(BC250_BOARD_CAPS_GPU))) return status;
+    if (op != 0 && !NT_SUCCESS(status = BeginBoardAction(BC250_BOARD_CAPS_GPU))) return status;
     memset(data, 0, sizeof(*data));
     data->Magic = BC250_ESCAPE_MAGIC;
     data->Command = BC250_ESCAPE_RUN_DPM_CURVE;
@@ -1313,10 +1630,8 @@ BC250_CONTROL_API LONG WINAPI Bc250DpmCurveEx(ULONG op, ULONGLONG expectedGenera
     // KEEP names the trial it keeps, so that the driver refuses a keep of a curve another writer replaced.
     if (op == BC250_DPM_CURVE_OP_KEEP) data->Serial = serial;
     status = TelemetryEscape(data, sizeof(*data));
-    if (!NT_SUCCESS(status)) return status;          // a KMD before 0.7.213 refuses the command: DEVICE_NOT_READY
-    if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
-    if (data->Status != BC250_ESCAPE_STATUS_DONE || data->NtStatus != 0)
-        return data->NtStatus ? (LONG)data->NtStatus : (LONG)0xC00000A3;
+    status = FinishBoardAction(op, status, data->Status, data->NtStatus);
+    if (status != 0) return status;
     if (data->Magic != BC250_ESCAPE_MAGIC || data->Command != BC250_ESCAPE_RUN_DPM_CURVE ||
         data->AbiVersion != BC250_DPM_CURVE_ABI || data->Op != op)
         return (LONG)0xC000000D;
@@ -1332,7 +1647,6 @@ BC250_CONTROL_API LONG WINAPI Bc250DpmCurveEx(ULONG op, ULONGLONG expectedGenera
 // deadline and the revert, so a window that stops calling loses the trial and nothing else.
 BC250_CONTROL_API LONG WINAPI Bc250Cpu(const BC250_CPU_REQUEST *request, BC250_ESCAPE_CPU *data, ULONG bytes)
 {
-    static int keepLegacy;          // a KEEP was refused without HardwareAccess: this driver is 0.7.212 or older
     BC250_ESCAPE_CPU sent;
     NTSTATUS status;
     ULONG op;
@@ -1341,7 +1655,7 @@ BC250_CONTROL_API LONG WINAPI Bc250Cpu(const BC250_CPU_REQUEST *request, BC250_E
     if (!request || !data || bytes != sizeof(*data) || request->Size != sizeof(*request)) return (LONG)0xC000000D;
     op = request->Op;
     if (op > BC250_CPU_OP_SEARCH_STEP) return (LONG)0xC000000D;
-    if (op != 0 && !NT_SUCCESS(status = BoardCapabilityRequired(BC250_BOARD_CAPS_CPU))) return status;
+    if (op != 0 && !NT_SUCCESS(status = BeginBoardAction(BC250_BOARD_CAPS_CPU))) return status;
     memset(data, 0, sizeof(*data));
     data->Magic = BC250_ESCAPE_MAGIC;
     data->Command = BC250_ESCAPE_RUN_CPU;
@@ -1382,10 +1696,8 @@ BC250_CONTROL_API LONG WINAPI Bc250Cpu(const BC250_CPU_REQUEST *request, BC250_E
             status = TelemetryEscapeFlags(data, sizeof(*data), 1);
         }
     }
-    if (!NT_SUCCESS(status)) return status;          // a KMD before 0.7.213 refuses the command: DEVICE_NOT_READY
-    if (data->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) return (LONG)0xC00000BB;
-    if (data->Status != BC250_ESCAPE_STATUS_DONE || data->NtStatus != 0)
-        return data->NtStatus ? (LONG)data->NtStatus : (LONG)0xC00000A3;
+    status = FinishBoardAction(op, status, data->Status, data->NtStatus);
+    if (status != 0) return status;
     if (data->Magic != BC250_ESCAPE_MAGIC || data->Command != BC250_ESCAPE_RUN_CPU ||
         data->AbiVersion != BC250_CPU_ABI || data->Op != op)
         return (LONG)0xC000000D;
@@ -1449,8 +1761,8 @@ static void TelemetryRetryNote(char *out, size_t bytes, ULONGLONG askedGeneratio
     }
 }
 
-// Any adapter by hardware id prefix (NULL or empty: the BC-250), so the same code has a positive control on a
-// GPU whose numbers Task Manager also shows.
+// A null or empty ID uses the selected Nagi adapter. An explicit prefix
+// selects one public statistics provider and can match another vendor.
 BC250_CONTROL_API LONG WINAPI Bc250VideoMemory(const WCHAR *hardwareId, BC250_VIDEO_MEMORY *data, ULONG bytes)
 {
     D3DKMT_QUERYSTATISTICS query;
@@ -1502,39 +1814,60 @@ BC250_CONTROL_API LONG WINAPI Bc250VideoMemory(const WCHAR *hardwareId, BC250_VI
 // ---- telemetry: adapter access --------------------------------------------------------------------------------
 
 static SRWLOCK g_TelemetryLock = SRWLOCK_INIT;
-static BC250_ADAPTER g_TelemetryAdapters[16];      // FindAdapters' list, 40 KB: not on a caller's stack
-static WCHAR g_TelemetryId[128], g_TelemetryPath[512];
-static ULONGLONG g_TelemetryMiss;                   // GetTickCount64 of the last lookup that found nothing to open
+// Keep an explicit public VRAM query for another vendor separate from
+// all private driver commands. Never pick the first of several matches.
+static BC250_ADAPTER g_TelemetryAdapters[16];
 
-// With g_TelemetryLock held. The path is resolved once per hardware id; a failed open of a cached path resolves
-// it again at once (the device was replaced). An adapter that is not there, or does not open (another PC, or
-// ours between a PnP stop and start), is looked for again at most every two seconds: one SetupAPI walk costs
-// ~0.7 ms of CPU, a cached open plus four statistics queries ~6 us (development PC, 2026-09-30).
+// One public hardware-id key, under g_TelemetryLock. No private escape
+// uses this cache. A key change drops both positive and negative results.
+static WCHAR g_PublicId[512];
+static BC250_READ_CACHE g_PublicRead;
+
+static NTSTATUS OpenPublicMemory(const WCHAR *wantedId, D3DKMT_OPENADAPTERFROMDEVICENAME *open)
+{
+    int count = FindAdapters(g_TelemetryAdapters, 16), chosen = -1;
+    NTSTATUS status;
+    if (count < 0 || count == 16) return BC250_PICK_INCOMPLETE;
+    for (int i = 0; i < count; ++i) {
+        if (!MatchesHardwareId(g_TelemetryAdapters[i].HardwareId, wantedId)) continue;
+        if (chosen >= 0) return BC250_PICK_AMBIGUOUS;
+        chosen = i;
+    }
+    if (chosen < 0) return BC250_PICK_MISSING;
+    open->pDeviceName = g_TelemetryAdapters[chosen].InterfacePath;
+    status = D3DKMTOpenAdapterFromDeviceName(open);
+    open->pDeviceName = NULL;
+    if (!NT_SUCCESS(status)) return status;
+    if (!open->hAdapter) return BC250_PICK_OFFLINE;
+    wcscpy_s(g_PublicRead.Path, 512, g_TelemetryAdapters[chosen].InterfacePath);
+    return status;
+}
+
 static NTSTATUS TelemetryOpenLocked(const WCHAR *wantedId, D3DKMT_OPENADAPTERFROMDEVICENAME *open)
 {
-    NTSTATUS status = (NTSTATUS)0xC000000E;         // STATUS_NO_SUCH_DEVICE
-    for (int attempt = 0; attempt < 2; attempt++) {
-        ULONGLONG now = GetTickCount64();
-        int fresh = 0;
-        if (!g_TelemetryPath[0] || _wcsicmp(g_TelemetryId, wantedId)) {
-            int count, chosen = -1;
-            if (!_wcsicmp(g_TelemetryId, wantedId) && now - g_TelemetryMiss < 2000) return status;
-            count = FindAdapters(g_TelemetryAdapters, 16);
-            for (int i = 0; i < count && chosen < 0; i++)
-                if (MatchesHardwareId(g_TelemetryAdapters[i].HardwareId, wantedId)) chosen = i;
-            wcsncpy_s(g_TelemetryId, 128, wantedId, _TRUNCATE);
-            g_TelemetryPath[0] = 0;
-            if (chosen < 0) { g_TelemetryMiss = now; return status; }
-            wcscpy_s(g_TelemetryPath, 512, g_TelemetryAdapters[chosen].InterfacePath);
-            fresh = 1;
-        }
-        memset(open, 0, sizeof(*open));
-        open->pDeviceName = g_TelemetryPath;
-        status = D3DKMTOpenAdapterFromDeviceName(open);
-        if (NT_SUCCESS(status)) return status;
-        g_TelemetryPath[0] = 0;
-        if (fresh) { g_TelemetryMiss = now; return status; }
-        g_TelemetryMiss = 0;                        // a cached path went stale: look again now
+    NTSTATUS status;
+    if (!wantedId || !*wantedId) return OpenTelemetryRead(open);
+    memset(open, 0, sizeof(*open));
+    if (g_PickBinding.Invalid) return BC250_PICK_CHANGED;
+    if (g_Requested || wcsnlen(wantedId, 512) >= 512) return (NTSTATUS)0xC000000D;
+    // Stamp the lookup before enumeration. If another thread publishes a
+    // change during this scan, the next poll must enumerate again.
+    AcquireSRWLockShared(&g_PickLock);
+    if (g_PublicRead.Generation == g_PickGeneration && !_wcsicmp(g_PublicId, wantedId) &&
+        ReadCacheHit(&g_PublicRead, open, &status)) {
+        ReleaseSRWLockShared(&g_PickLock);
+        return status;
+    }
+    memset(&g_PublicRead, 0, sizeof(g_PublicRead));
+    g_PublicRead.Generation = g_PickGeneration;
+    ReleaseSRWLockShared(&g_PickLock);
+    memset(open, 0, sizeof(*open));
+    status = OpenPublicMemory(wantedId, open);
+    if (status != BC250_PICK_INCOMPLETE && status != BC250_PICK_AMBIGUOUS) {
+        wcscpy_s(g_PublicId, 512, wantedId);
+        g_PublicRead.Since = GetTickCount64();
+        if (NT_SUCCESS(status)) g_PublicRead.Id = open->AdapterLuid;
+        else g_PublicRead.Miss = status;
     }
     return status;
 }
@@ -1552,7 +1885,14 @@ static NTSTATUS TelemetryEscapeFlags(void *data, unsigned size, int hardware)
     NTSTATUS status;
 
     AcquireSRWLockExclusive(&g_TelemetryLock);
-    status = TelemetryOpenLocked(BC250_DEFAULT_HWID, &open);
+    if (g_ActionHandle) {
+        open.hAdapter = g_ActionHandle;
+        status = 0;
+    } else if (hardware) {
+        status = OpenSelection(NULL, NULL, &open, NULL);
+    } else {
+        status = TelemetryOpenLocked(BC250_DEFAULT_HWID, &open);
+    }
     if (NT_SUCCESS(status)) {
         escape.hAdapter = open.hAdapter;
         escape.Type = D3DKMT_ESCAPE_DRIVERPRIVATE;
@@ -1562,7 +1902,7 @@ static NTSTATUS TelemetryEscapeFlags(void *data, unsigned size, int hardware)
         escape.PrivateDriverDataSize = size;
         status = D3DKMTEscape(&escape);
         close.hAdapter = open.hAdapter;
-        D3DKMTCloseAdapter(&close);
+        if (!g_ActionHandle) D3DKMTCloseAdapter(&close);
     }
     ReleaseSRWLockExclusive(&g_TelemetryLock);
     return status;
@@ -1772,7 +2112,7 @@ static void FanCtlLine(const BC250_ESCAPE_FAN *f)
 // "fan renew <seconds>". Each one reads first for the Generation, sends the request and prints the state the driver
 // answered with. The governor thread applies the request at its next step, so a second "fan" a second later shows it
 // in the chip. "store" makes "auto" or a durable curve the choice of every start; a fixed duty is never stored.
-static int FanControl(int argc, WCHAR **argv)
+static int FanControlBound(int argc, WCHAR **argv)
 {
     BC250_FAN_REQUEST r;
     BC250_ESCAPE_FAN f;
@@ -1830,6 +2170,15 @@ static int FanControl(int argc, WCHAR **argv)
     }
     FanCtlLine(&f);
     return 0;
+}
+
+static int FanControl(int argc, WCHAR **argv)
+{
+    int result;
+    if (!NT_SUCCESS(BeginControlAction())) return 1;
+    result = FanControlBound(argc, argv);
+    EndControlAction();
+    return result;
 }
 
 // "fan [count [interval ms]]". The interval has a floor of one second, because the chip caches its registers for
@@ -3765,7 +4114,7 @@ static void TuneWaitApplied(BC250_ESCAPE_DPM_TUNE *t)
                 t->Serial, t->Applied);
 }
 
-static int TuneWrite(unsigned long op, const BC250_ESCAPE_DPM_TUNE *in, const char *name)
+static int TuneWriteBound(unsigned long op, const BC250_ESCAPE_DPM_TUNE *in, const char *name)
 {
     BC250_ESCAPE_DPM_TUNE before, t;
     char floorBefore[32], floorAfter[32];
@@ -3822,6 +4171,15 @@ static int TuneWrite(unsigned long op, const BC250_ESCAPE_DPM_TUNE *in, const ch
     printf("\n");
     TuneWaitApplied(&t);
     return 0;
+}
+
+static int TuneWrite(unsigned long op, const BC250_ESCAPE_DPM_TUNE *in, const char *name)
+{
+    int result;
+    if (!NT_SUCCESS(BeginControlAction())) return 1;
+    result = TuneWriteBound(op, in, name);
+    EndControlAction();
+    return result;
 }
 
 static int ParseNumber(const WCHAR *text, unsigned long *value)
@@ -3987,7 +4345,10 @@ static void CurvePrint(const BC250_ESCAPE_DPM_CURVE *c)
            c->Cancels, c->Reverts);
 }
 
-static int CurveWrite(unsigned long op, const unsigned long *mv, unsigned long windowMs, const char *name)
+static void CurveOffset(const BC250_ESCAPE_DPM_CURVE *c, unsigned long off, unsigned long *mv);
+
+static int CurveWriteBound(unsigned long op, const unsigned long *mv, unsigned long windowMs, const char *name,
+                           const unsigned long *offset)
 {
     BC250_ESCAPE_DPM_CURVE before, c;
     unsigned long i;
@@ -3995,7 +4356,12 @@ static int CurveWrite(unsigned long op, const unsigned long *mv, unsigned long w
     if (status < 0) { PrintStatus("board curve capability", status); return 1; }
     if (CurveRead(&before, 0)) return 1;
     memset(&c, 0, sizeof(c));
-    if (mv != NULL) for (i = 0; i < BC250_DPM_CURVE_POINTS; i++) c.CandidateMv[i] = mv[i];
+    if (offset != NULL) {
+        CurveOffset(&before, *offset, c.CandidateMv);
+        printf("dpm curve: %lu mV off the line where the band allows it\n", *offset);
+    } else if (mv != NULL) {
+        for (i = 0; i < BC250_DPM_CURVE_POINTS; i++) c.CandidateMv[i] = mv[i];
+    }
     c.TrialMs = windowMs;
     // A keep names the trial of the read that this command printed, and of no other: a second writer between the
     // two requests gets STATUS_RETRY instead of a stored curve that nobody saw.
@@ -4031,6 +4397,16 @@ static int CurveWrite(unsigned long op, const unsigned long *mv, unsigned long w
     return 0;
 }
 
+static int CurveWrite(unsigned long op, const unsigned long *mv, unsigned long windowMs, const char *name,
+                           const unsigned long *offset)
+{
+    int result;
+    if (!NT_SUCCESS(BeginControlAction())) return 1;
+    result = CurveWriteBound(op, mv, windowMs, name, offset);
+    EndControlAction();
+    return result;
+}
+
 // The GUI's three steps, as millivolts off the table's line. The driver bounds the depth per level, so a preset
 // that asks for more than a level allows is clamped to that level's floor here and not refused there.
 static void CurveOffset(const BC250_ESCAPE_DPM_CURVE *c, unsigned long off, unsigned long *mv)
@@ -4051,9 +4427,9 @@ static int DpmCurve(int argc, WCHAR **argv)
         CurvePrint(&c);
         return 0;
     }
-    if (!_wcsicmp(argv[3], L"keep")) return CurveWrite(BC250_DPM_CURVE_OP_KEEP, NULL, 0, "dpm curve keep");
-    if (!_wcsicmp(argv[3], L"cancel")) return CurveWrite(BC250_DPM_CURVE_OP_CANCEL, NULL, 0, "dpm curve cancel");
-    if (!_wcsicmp(argv[3], L"reset")) return CurveWrite(BC250_DPM_CURVE_OP_RESET, NULL, 0, "dpm curve reset");
+    if (!_wcsicmp(argv[3], L"keep")) return CurveWrite(BC250_DPM_CURVE_OP_KEEP, NULL, 0, "dpm curve keep", NULL);
+    if (!_wcsicmp(argv[3], L"cancel")) return CurveWrite(BC250_DPM_CURVE_OP_CANCEL, NULL, 0, "dpm curve cancel", NULL);
+    if (!_wcsicmp(argv[3], L"reset")) return CurveWrite(BC250_DPM_CURVE_OP_RESET, NULL, 0, "dpm curve reset", NULL);
     if (!_wcsicmp(argv[3], L"offset") || !_wcsicmp(argv[3], L"preset")) {
         unsigned long off = 0;
         if (argc < 5) {
@@ -4074,10 +4450,7 @@ static int DpmCurve(int argc, WCHAR **argv)
             fprintf(stderr, "dpm curve: [window ms] is a decimal number\n");
             return 2;
         }
-        if (CurveRead(&c, 0)) return 1;
-        CurveOffset(&c, off, mv);
-        printf("dpm curve: %lu mV off the line where the band allows it\n", off);
-        return CurveWrite(BC250_DPM_CURVE_OP_SET, mv, window, "dpm curve set");
+        return CurveWrite(BC250_DPM_CURVE_OP_SET, NULL, window, "dpm curve set", &off);
     }
     if (!_wcsicmp(argv[3], L"set")) {
         if (argc != 4 + (int)BC250_DPM_CURVE_POINTS && argc != 5 + (int)BC250_DPM_CURVE_POINTS) {
@@ -4096,7 +4469,7 @@ static int DpmCurve(int argc, WCHAR **argv)
             fprintf(stderr, "dpm curve set: [window ms] is a decimal number\n");
             return 2;
         }
-        return CurveWrite(BC250_DPM_CURVE_OP_SET, mv, window, "dpm curve set");
+        return CurveWrite(BC250_DPM_CURVE_OP_SET, mv, window, "dpm curve set", NULL);
     }
     fprintf(stderr, "usage: bc250kmd_cli dpm curve [set <mV>... | offset <mV> | preset mild|medium|deep | keep | "
                     "cancel | reset] [window ms]\n");
@@ -4129,7 +4502,7 @@ static const char *const g_CpuFail[CPU_FAILS] = {
 
 static int CpuQuery(BC250_ESCAPE_CPU *c, unsigned long op, unsigned long long generation, int quiet)
 {
-    static int keepLegacy;          // a KEEP was refused without HardwareAccess: this driver is 0.7.212 or older
+    // Reuse a refusal only for this binding.
     BC250_ESCAPE_CPU sent;
     NTSTATUS status;
     c->Magic = BC250_ESCAPE_MAGIC;
@@ -4254,7 +4627,7 @@ static int CpuSample(int argc, WCHAR **argv, int first, BC250_ESCAPE_CPU *c)
     return 0;
 }
 
-static int CpuWrite(unsigned long op, const BC250_ESCAPE_CPU *in, const char *name)
+static int CpuWriteBound(unsigned long op, const BC250_ESCAPE_CPU *in, const char *name)
 {
     BC250_ESCAPE_CPU before, c;
     NTSTATUS status = BoardCapabilityRequired(BC250_BOARD_CAPS_CPU);
@@ -4298,6 +4671,15 @@ static int CpuWrite(unsigned long op, const BC250_ESCAPE_CPU *in, const char *na
     printf("%s: done, serial %lu\n", name, c.Serial);
     CpuPrint(&c);
     return 0;
+}
+
+static int CpuWrite(unsigned long op, const BC250_ESCAPE_CPU *in, const char *name)
+{
+    int result;
+    if (!NT_SUCCESS(BeginControlAction())) return 1;
+    result = CpuWriteBound(op, in, name);
+    EndControlAction();
+    return result;
 }
 
 static int Cpu(int argc, WCHAR **argv)
@@ -4960,6 +5342,23 @@ static int ConnectorReplug(void)
 
 int wmain(int argc, wchar_t **argv)
 {
+    if (argc > 1 && !_wcsicmp(argv[1], L"--adapter")) {
+        LUID id;
+        if (argc < 4 || !ParseAdapterLuid(argv[2], &id) ||
+            !_wcsicmp(argv[3], L"list") || !_wcsicmp(argv[3], L"state") ||
+            !_wcsicmp(argv[3], L"stages") || !_wcsicmp(argv[3], L"confirm") ||
+            (!_wcsicmp(argv[3], L"waves") && argc > 4 && !_wcsicmp(argv[4], L"saved")) ||
+            ((!_wcsicmp(argv[3], L"info") || !_wcsicmp(argv[3], L"vram")) && argc > 4) ||
+            (!_wcsicmp(argv[3], L"budget") && argc > 5)) {
+            fprintf(stderr, "Use --adapter HHHHHHHH-LLLLLLLL with an adapter command and no hardware id.\n");
+            return 2;
+        }
+        // Resolve only after the verb and its arguments have passed validation.
+        g_CliLuid = id;
+        g_Requested = 1;
+        argc -= 2;
+        argv += 2;
+    }
     if (argc < 2) {
         fprintf(stderr, "usage: bc250kmd_cli info [hardware-id] | list | stages | confirm\n"
                         "       bc250kmd_cli state catalog | paths | snapshot | get <name> [path] [--override] | set <name> <DWORD> [path] | clear <name> [path]\n"
@@ -5002,7 +5401,7 @@ int wmain(int argc, wchar_t **argv)
                         "       bc250kmd_cli interop                      (GPU DWM interop switches)\n"
                         "       bc250kmd_cli journal [from]               (the paging journal)\n"
                         "       bc250kmd_cli journal follow SECONDS [MS]  (one process printing new records every MS, default 1000)\n"
-                        "       default hardware id: %ls\n", BC250_DEFAULT_HWID);
+                        "       use --adapter HHHHHHHH-LLLLLLLL before the command to select one adapter\n");
         return 2;
     }
     if (!_wcsicmp(argv[1], L"state")) return StateCommand(argc,argv);

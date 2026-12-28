@@ -42,6 +42,9 @@ static int SendEscapeFlags(const WCHAR* id,void* p,unsigned size,int softwareOnl
     }
     return 0;
 }
+static int confirmLegacy;
+#define BeginControlAction() 0
+#define EndControlAction() ((void)0)
 // ACTUAL_START_HEALTH
 static void Check(int ok,int line,const char* text){checks++;if(!ok){failures++;printf("FAIL line%d: %s\n",line,text);}}
 #define CHECK(x) Check((x),__LINE__,#x)

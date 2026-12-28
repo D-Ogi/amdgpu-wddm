@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5851,
+  "ours": 5853,
   "mixed": 79,
   "foreign": 120
  },
@@ -25269,6 +25269,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/bc250kmd_cli/adapter_choice.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/bc250kmd_cli/analyze-dcn-latch.py": {
    "state": "tracked",
    "class": "ours",
@@ -25395,6 +25400,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/bc250kmd_cli/test-verbs.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/bc250kmd_cli/test/adapter_fake.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

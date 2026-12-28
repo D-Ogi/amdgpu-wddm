@@ -7,8 +7,8 @@ one of the open questions of ADR 0006 - **does `D3DKMTEscape` reach a display-on
 read the driver's breadcrumbs on a machine with no kernel debugger.
 
 ```
-bc250kmd_cli info [hardware-id]   the escape, to the adapter with that PnP hardware id
-                                  (default PCI\VEN_1002&DEV_13FE)
+bc250kmd_cli info [hardware-id]   query the selected device, optionally checking its hardware ID prefix
+bc250kmd_cli --adapter HHHHHHHH-LLLLLLLL info    query the device with this current LUID
 bc250kmd_cli list                 every graphics adapter, with hardware id, interface path, handle and LUID
 bc250kmd_cli board-caps           board capabilities and limits from the driver, without hardware access
 bc250kmd_cli oc                   the overclock tier of this start, its reason, the stored tier and board, and
@@ -106,9 +106,12 @@ records an explicit human decision and does not claim automatic health proof.
 
 `D3DKMTOpenAdapterFromGdiDisplayName` names a *display*, not a device, so with more than one adapter, or while
 ours is installed but not driving the screen, it can open the wrong one. `D3DKMTEnumAdapters2` hands out
-handles with no way back to the PnP device. So the tool enumerates device interfaces with SetupAPI, matches
-`SPDRP_HARDWAREID` against the id it was given, and opens that device's interface path with
-`D3DKMTOpenAdapterFromDeviceName`.
+handles with no way back to the PnP device. For private requests, the tool enumerates present display devices
+with SetupAPI and checks the service. It opens each ready device with
+`D3DKMTOpenAdapterFromDeviceName` to obtain its LUID. A hardware ID
+argument to `info` only checks the selected device. Public memory
+queries with an explicit ID search display interfaces by hardware ID
+prefix and require exactly one match.
 
 The interface class must be **`GUID_DISPLAY_DEVICE_ARRIVAL`**, which dxgkrnl registers for every graphics
 device, display-only ones included. Measured on the development PC on 2026-09-21: paths of
@@ -125,9 +128,11 @@ full WDDM table), presents (the display-only path's own counter) plus blits/flip
 outside it - `wddm.c`'s `WddmCounters`, `BC250_ESCAPE.Reserved[0]`/`[1]`), and which gates are open (`Flags`).
 `tools/win/bc250mon`'s overlay runs this every few seconds for its "bc250kmd live" panel. See its README.
 
-- against a driver that has no such escape, the call fails and the hex status is the answer.
-- against bc250kmd, a failure means dxgkrnl does not route escapes to a display-only miniport, and M4 needs
-  another control channel (ADR 0006, open questions).
+Only a selected device bound to the Nagi service receives this request.
+If the request fails, use the reported status to investigate the control
+channel. An error alone does not identify the cause.
+
+The following measurements used the earlier hardware ID lookup.
 
 Measured on unit A, 2026-09-21, same request every time, evidence
 `evidence/windows/2026-09-21-escape-probe/`:
@@ -139,9 +144,7 @@ Measured on unit A, 2026-09-21, same request every time, evidence
 | Microsoft Basic Render Driver | `ROOT\BasicRender` | `0xC00000BB` STATUS_NOT_SUPPORTED |
 
 `D3DKMTOpenAdapterFromDeviceName` returned STATUS_SUCCESS in all three, so the adapter was reached and the
-escape itself is what failed. None of these drivers has a private escape of ours to answer with, so this is
-a baseline, not an answer: the question is settled by the same command against bc250kmd, which does fill
-`DxgkDdiEscape`.
+escape itself is what failed. These historical drivers did not implement the private request.
 
 ## fbdump: what the display controller is actually scanning out
 
@@ -227,7 +230,7 @@ Two more `bc250control.dll` exports feed the monitor's GPU telemetry line (`tool
   0.7.177's stays in the source for a header that predates the escape, and `tools/win/bc250mon/test_telemetry.py`
   checks it against the header.
 - `Bc250VideoMemory(hardware-id or NULL, BC250_VIDEO_MEMORY*, 264)`: `D3DKMTQueryStatistics` per segment of
-  the adapter (default the BC-250), summed into memory and aperture segments, with the adapter's
+  the adapter (the selected Nagi device for a null or empty ID), summed into memory and aperture segments, with the adapter's
   `KMTQAITYPE_GETSEGMENTSIZE` dedicated size. Limits saturate: an aperture may report a commit limit of 2^64-1
   (measured on the development PC's RTX 4090, 2026-09-30).
 
@@ -240,9 +243,14 @@ the same `NoAdapterSynchronization`-only flags:
   the adapter lock from 0.7.184.1. No `HardwareAccess` fallback and no `LOG_SUMMARY`: an older driver's refusal is
   returned as it is.
 
-All of them open the adapter per call and close it again. The interface path is looked up once and cached. An absent
-adapter is looked for again at most every 2 s, since the SetupAPI walk costs ~0.8 ms of CPU against ~6-9 us
-for a cached call (development PC, `vram`). `test-telemetry.ps1`, run by `build.ps1`, tests both exports with
+Each successful call opens and closes an adapter. Read-only calls can reuse
+a path for less than two seconds. A missing or offline default can also be
+remembered for that interval. The public memory query has a separate entry
+for the last explicit hardware ID, including a failed lookup. A different ID
+forces a full lookup. Both caches expire on an observed change to the
+Nagi adapter set. A change to another vendor's devices can go unnoticed
+until expiry if the old path still opens with the same LUID.
+Test both exports with test-telemetry.ps1. The build runs this test with
 the D3DKMT calls replaced.
 
 ## Wave state
@@ -292,7 +300,7 @@ python tools/win/bc250kmd_cli/gen_wave_decode.py --check
 `--expect-pc` takes hexadecimal GPU addresses and uses the interval `[START, END)`.
 It requires a complete successful scan and at least one stable wave inside that interval.
 Other desktop waves can remain outside the interval. An empty snapshot fails this positive control.
-Both checks return 1 on failure. Invalid arguments return 2, and an unelevated caller gets 3.
+Both checks return 1 on failure. The command returns 2 for invalid arguments and 3 without administrator rights.
 A plain read also returns 1 for an incomplete capture, after it prints the available records.
 
 `waves_test.c` checks fixed register values, damaged saved blobs, capture failures and the control checks.
@@ -337,3 +345,33 @@ Scripts must check the status of every value they use.
 Exit codes are 0 for success, 1 for a failed operation, 2 for invalid arguments, and 3 for an absent `get` value.
 Only Win32 error 1060 identifies an uninstalled service. A missing store is an error, not an uninstalled service.
 The state commands, `stages`, `confirm` and `waves saved` do not open a GPU adapter.
+
+## Choose a display adapter
+
+Use the LUID from the current list. It can change at restart. Put the option
+before the command. Do not combine it with a hardware ID or a shared state
+command. The default is the sole present device bound to the driver service.
+A device with a start error still counts. With two devices, select one even
+if the other one is offline. An explicit hardware ID on a public video
+memory query can still name an adapter from another vendor.
+
+The control DLL adds two WINAPI exports returning NTSTATUS. Call
+Bc250ListAdapters(rows, bytes, &count) with room for 16 rows. Each row
+holds four ULONG fields (LUID high, LUID low, ready, problem) followed
+by 256 WCHARs for the description. A short buffer returns 0xC0000023
+and the required row count. Call Bc250SelectAdapter(high, low) on the
+same thread as the operations. Pass the two ULONG halves of a ready row.
+A changed device set invalidates an explicit binding. List and select again.
+Never store a LUID as a persistent identity.
+
+An implicit choice does not bind the thread. After a driver restart the
+sole device can have a different LUID. Telemetry may reuse its interface
+path for less than two seconds. Each open checks the returned LUID. A
+failed open, different LUID, expired entry or observed change requires
+a full scan. A write starts with a fresh scan. The capability check and
+the command use one adapter handle until the operation ends.
+
+If no device has the Nagi service, the CLI distinguishes a present BC-250
+with another driver or no service from an absent adapter. This PCI ID
+check only explains the error. The CLI never sends a private request to
+a driver selected by that ID alone.

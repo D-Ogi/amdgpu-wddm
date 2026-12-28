@@ -47,6 +47,8 @@ SHELLS = [s for s in (str(PS51) if PS51.exists() else None, PWSH) if s]
 
 def fake_inputs():
     names = [HERE / 'test' / 'fake_driver.c', HERE / 'test' / 'build-fake.ps1',
+             REPO / 'tools' / 'win' / 'bc250kmd_cli' / 'adapter_choice.h',
+             REPO / 'tools' / 'win' / 'bc250kmd_cli' / 'test' / 'adapter_fake.h',
              REPO / 'tools' / 'win' / 'bc250kmd_cli' / 'bc250kmd_cli.c', REPO / 'driver' / 'kmd' / 'bc250kmd_escape.h']
     h = hashlib.sha256()
     for n in names:

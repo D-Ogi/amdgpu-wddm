@@ -57,6 +57,7 @@ static int TestFprintf(FILE *stream, const char *format, ...)
     return n;
 }
 
+#include "test/adapter_fake.h"
 #define _SETUPAPI_                  // the fakes are defined here, not imported
 #define SetupDiGetClassDevsW FakeSetupDiGetClassDevsW
 #define SetupDiEnumDeviceInterfaces FakeSetupDiEnumDeviceInterfaces
@@ -82,9 +83,17 @@ static int TestFprintf(FILE *stream, const char *format, ...)
 
 // ---- the fake adapter: what the tool asked for ------------------------------------------------------------------
 
+enum HealthReply {
+    HealthIdle, HealthOk, HealthTransport, HealthUnknown, HealthRefused,
+    HealthNotReady, HealthBadAbi, HealthStale, HealthLegacy, HealthCached, HealthLostOnRetry
+};
+static unsigned fakeTarget, fakeNoService, publicCount = 1, fakeServiceType = REG_SZ;
+static const WCHAR *fakePciId = L"PCI\\VEN_1002&DEV_13FE";
 static struct {
     unsigned long Lists, Opens, Closes, Escapes;
     unsigned long Magic, Command;   // the head of the first escape
+    enum HealthReply Health;
+    D3DKMT_HANDLE Live;
 } g_seen;
 
 HDEVINFO WINAPI FakeSetupDiGetClassDevsW(const GUID *ClassGuid, PCWSTR Enumerator, HWND hwndParent, DWORD Flags)
@@ -94,12 +103,30 @@ HDEVINFO WINAPI FakeSetupDiGetClassDevsW(const GUID *ClassGuid, PCWSTR Enumerato
     return (HDEVINFO)(ULONG_PTR)0x1234;
 }
 
+BOOL WINAPI FakeEnumInfo(HDEVINFO set, DWORD index, PSP_DEVINFO_DATA info)
+{
+    (void)set;
+    if (index >= fakeCount || index == fakeFailAt) {
+        SetLastError(index == fakeFailAt ? ERROR_INVALID_DATA : ERROR_NO_MORE_ITEMS);
+        return FALSE;
+    }
+    fakeIndex = fakeReverse ? fakeCount - index - 1 : index;
+    info->DevInst = fakeIndex;
+    return TRUE;
+}
+
+BOOL WINAPI FakeInstanceId(HDEVINFO set, PSP_DEVINFO_DATA info, PWSTR buffer, DWORD size, PDWORD needed)
+{
+    (void)set; (void)needed;
+    return FakeInstance(info->DevInst, buffer, size);
+}
+
 BOOL WINAPI FakeSetupDiEnumDeviceInterfaces(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
                                             const GUID *InterfaceClassGuid, DWORD MemberIndex,
                                             PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
 {
     (void)DeviceInfoSet; (void)DeviceInfoData; (void)InterfaceClassGuid; (void)DeviceInterfaceData;
-    if (MemberIndex == 0) return TRUE;
+    if (MemberIndex < publicCount) return TRUE;
     SetLastError(ERROR_NO_MORE_ITEMS);
     return FALSE;
 }
@@ -121,7 +148,16 @@ BOOL WINAPI FakeSetupDiGetDeviceRegistryPropertyW(HDEVINFO DeviceInfoSet, PSP_DE
                                                   DWORD Property, PDWORD PropertyRegDataType, PBYTE PropertyBuffer,
                                                   DWORD PropertyBufferSize, PDWORD RequiredSize)
 {
-    const WCHAR *value = (Property == SPDRP_HARDWAREID) ? BC250_DEFAULT_HWID : L"fake BC-250";
+    const WCHAR *value = (Property == SPDRP_HARDWAREID) ? fakePciId : L"fake BC-250";
+    if (Property == SPDRP_SERVICE) {
+        if (fakeNoService) {
+            SetLastError(ERROR_INVALID_DATA);
+            return FALSE;
+        }
+        value = (fakeOther & (1u << fakeIndex)) ? L"other" : L"bc250kmd";
+        if (PropertyRegDataType) *PropertyRegDataType = fakeServiceType;
+        if (RequiredSize) *RequiredSize = (DWORD)((wcslen(value) + 1u) * sizeof(WCHAR));
+    }
 
     (void)DeviceInfoSet; (void)DeviceInfoData; (void)PropertyRegDataType; (void)RequiredSize;
     wcscpy_s((WCHAR *)PropertyBuffer, PropertyBufferSize / sizeof(WCHAR), value);
@@ -136,14 +172,71 @@ BOOL WINAPI FakeSetupDiDestroyDeviceInfoList(HDEVINFO DeviceInfoSet)
 
 NTSTATUS APIENTRY FakeD3DKMTOpenAdapterFromDeviceName(D3DKMT_OPENADAPTERFROMDEVICENAME *open)
 {
-    open->hAdapter = 0x40000040;
+    open->AdapterLuid.LowPart = fakeOpened + 1u + fakeIdOffset;
+    open->AdapterLuid.HighPart = 5;
+    open->hAdapter = 0x40000040 + fakeOpened;
+    if (g_seen.Health != HealthIdle) {
+        // Distinguish two opens of the same card during one CONFIRM.
+        static D3DKMT_HANDLE next;
+        open->hAdapter = g_seen.Live = ++next;
+    }
     g_seen.Opens++;
+    return STATUS_SUCCESS;
+}
+
+static void Check(int ok, const char *what, const WCHAR *const *args);
+
+static NTSTATUS HealthEscape(const D3DKMT_ESCAPE *escape)
+{
+    BC250_ESCAPE_START_HEALTH *d = (BC250_ESCAPE_START_HEALTH *)escape->pPrivateDriverData;
+    BC250_ESCAPE_START_HEALTH request = { 0 };
+    D3DDDI_ESCAPEFLAGS flags = { 0 };
+    const enum HealthReply reply = g_seen.Health;
+    const int legacy = reply == HealthLegacy || reply == HealthLostOnRetry;
+
+    Check(g_seen.Live && escape->hAdapter == g_seen.Live && g_seen.Live == g_ActionHandle &&
+          g_ActionDepth == 1 && g_seen.Opens == 1 && !g_seen.Closes, "CONFIRM borrows one live handle", NULL);
+    if (!d || escape->PrivateDriverDataSize != sizeof(*d)) return STATUS_NOT_SUPPORTED;
+    request.Magic = BC250_ESCAPE_MAGIC;
+    request.Command = BC250_ESCAPE_RUN_START_HEALTH;
+    request.Status = BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;
+    request.AbiVersion = BC250_START_HEALTH_ABI;
+    request.Op = BC250_START_HEALTH_CONFIRM;
+    request.ExpectedGeneration = 0x100000007ULL;
+    request.ExpectedEpoch = 0x200000009ULL;
+    Check(!memcmp(d, &request, sizeof(*d)), "CONFIRM original request on every send", NULL);
+    if ((legacy && g_seen.Escapes == 2) || reply == HealthCached) flags.HardwareAccess = 1;
+    else flags.NoAdapterSynchronization = 1;
+    Check(escape->Type == D3DKMT_ESCAPE_DRIVERPRIVATE && escape->Flags.Value == flags.Value,
+          "CONFIRM exact flag word", NULL);
+    if (legacy && g_seen.Escapes == 1) {
+        memset(d, 0, sizeof(*d));
+        d->Version = 0x000700D4;
+        d->Status = BC250_ESCAPE_STATUS_REFUSED;
+        d->NtStatus = 0xC000000D;
+        return STATUS_SUCCESS;
+    }
+    if (reply == HealthTransport || reply == HealthLostOnRetry) return (NTSTATUS)0xC000009D;
+    if (reply == HealthUnknown) return STATUS_SUCCESS;
+    d->Status = BC250_ESCAPE_STATUS_DONE;
+    d->Generation = d->ExpectedGeneration;
+    d->Epoch = d->ExpectedEpoch;
+    d->Flags = BC250_START_HEALTH_REQUIRED | BC250_START_HEALTH_CONFIRMED;
+    if (reply == HealthBadAbi) ++d->AbiVersion;
+    if (reply == HealthStale) ++d->Epoch;
+    if (reply == HealthRefused || reply == HealthNotReady) {
+        d->Status = BC250_ESCAPE_STATUS_REFUSED;
+        if (reply == HealthRefused) d->NtStatus = 0xC0000185;
+    }
     return STATUS_SUCCESS;
 }
 
 NTSTATUS APIENTRY FakeD3DKMTCloseAdapter(const D3DKMT_CLOSEADAPTER *close)
 {
-    (void)close;
+    if (g_seen.Health != HealthIdle) {
+        Check(g_seen.Live && close->hAdapter == g_seen.Live, "CONFIRM closes its own handle once", NULL);
+        g_seen.Live = 0;
+    }
     g_seen.Closes++;
     return STATUS_SUCCESS;
 }
@@ -153,6 +246,11 @@ NTSTATUS APIENTRY FakeD3DKMTEscape(const D3DKMT_ESCAPE *escape)
 {
     const unsigned long *head = (const unsigned long *)escape->pPrivateDriverData;
 
+    if (g_seen.Health != HealthIdle) {
+        g_seen.Escapes++;
+        return HealthEscape(escape);
+    }
+    fakeTarget = escape->hAdapter - 0x40000040;
     if (g_seen.Escapes++ == 0 && head != NULL && escape->PrivateDriverDataSize >= 2 * sizeof(unsigned long)) {
         g_seen.Magic = head[0];
         g_seen.Command = head[1];
@@ -240,6 +338,8 @@ static int Run(const WCHAR *const *args)
     argv[argc++] = L"bc250kmd_cli";
     for (int i = 0; i < 5 && args[i]; i++) argv[argc++] = (WCHAR *)args[i];
     argv[argc] = NULL;
+    g_Requested = 0;
+    memset(&g_PickBinding, 0, sizeof(g_PickBinding));
     memset(&g_seen, 0, sizeof(g_seen));
     g_outLen = g_errLen = 0;
     g_out[0] = g_err[0] = 0;
@@ -281,6 +381,261 @@ static void Case(const DISPATCH_CASE *c, int upper)
     Check(!FileExists(g_bmp), "no BMP file written", args);
 }
 
+static void ReadCases(const WCHAR *const *info)
+{
+    D3DKMT_OPENADAPTERFROMDEVICENAME open;
+    BC250_PICK_LIST a = {0}, b = {0};
+    unsigned long scans;
+    a.Count = b.Count = 2;
+    b.Rows[1].Id.LowPart = 1;
+    Check(!SameDeviceSet(&a, &b) && !SameDeviceSet(&b, &a),
+          "two equal rows cannot match one device twice", info);
+    a.Rows[0].Id.LowPart = 1;
+    Check(SameDeviceSet(&a, &b), "list order does not matter", info);
+
+    fakeOther = 1;
+    Check(Run(info) == 1 && !g_seen.Opens && !g_seen.Escapes && strstr(g_err, "BC-250 present"),
+          "report a board with a different service", info);
+    fakeOther = 0;
+    fakeNoService = 1;
+    fakePciId = L"pci\\ven_1002&dev_13fe&subsys_00000000";
+    Check(Run(info) == 1 && !g_seen.Opens && strstr(g_err, "BC-250 present"),
+          "report a board without a service", info);
+    fakePciId = L"PCI\\VEN_1002&DEV_13FE0";
+    Check(Run(info) == 1 && !g_seen.Opens && strstr(g_err, "No matching"),
+          "do not diagnose a longer device ID as the board", info);
+    fakeNoService = 0;
+    fakePciId = L"PCI\\VEN_1002&DEV_13FE";
+    fakeCount = 0;
+    memset(&g_LastRead, 0, sizeof(g_LastRead));
+    scans = g_seen.Lists;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i == 2) g_LastRead.Since -= 2000u;
+        Check(OpenTelemetryRead(&open) == BC250_PICK_MISSING && !open.hAdapter &&
+              !open.pDeviceName && g_seen.Lists == scans + 1 + (i == 2),
+              "bound the lookup rate when no adapter is present", info);
+    }
+    fakeCount = 1;
+    Check(!OpenSelection(NULL, NULL, &open, NULL) && !open.pDeviceName,
+          "a full lookup bypasses a previous miss", info);
+    if (open.hAdapter) CloseAdapterHandle(open.hAdapter);
+    Check(!OpenTelemetryRead(&open) && !open.pDeviceName, "a hit cannot leak the cached path", info);
+    if (open.hAdapter) CloseAdapterHandle(open.hAdapter);
+
+    fakePciId = L"PCI\\VEN_1234&DEV_0001";
+    scans = g_seen.Lists;
+    for (unsigned i = 0; i < 5; ++i) {
+        if (i == 2) ++fakeIdOffset;
+        if (i == 4) g_PublicRead.Since -= 2000u;
+        Check(!TelemetryOpenLocked(L"PCI\\VEN_1234", &open) && !open.pDeviceName &&
+              open.AdapterLuid.LowPart == 1 + fakeIdOffset && g_seen.Lists == scans + 1 + i / 2,
+              "check the LUID and expire the public path", info);
+        if (open.hAdapter) CloseAdapterHandle(open.hAdapter);
+    }
+    scans = g_seen.Lists;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i == 2) g_PublicRead.Since -= 2000u;
+        Check(TelemetryOpenLocked(L"PCI\\VEN_9999", &open) == BC250_PICK_MISSING &&
+              !open.hAdapter && !open.pDeviceName && g_seen.Lists == scans + 1 + (i == 2),
+              "a public miss is specific to one hardware ID and expires", info);
+    }
+    Check(!TelemetryOpenLocked(L"PCI\\VEN_1234", &open) && g_seen.Lists == scans + 3,
+          "a new public key cannot reuse a miss", info);
+    if (open.hAdapter) CloseAdapterHandle(open.hAdapter);
+    {
+        BC250_CONTROL_ADAPTER rows[2];
+        ULONG count;
+        publicCount = fakeCount = 2;
+        Check(!Bc250ListAdapters(rows, sizeof(rows), &count) && count == 2,
+              "observe a second matching adapter", info);
+        fakeOpened = 0; // The original interface still opens with the original LUID.
+        Check(TelemetryOpenLocked(L"PCI\\VEN_1234", &open) == BC250_PICK_AMBIGUOUS && !open.hAdapter,
+              "an observed change invalidates the public path", info);
+        publicCount = fakeCount = 1;
+    }
+    Check(g_seen.Opens == g_seen.Closes && !g_seen.Escapes,
+          "a public query closes mismatched handles without a private command", info);
+    fakePciId = L"PCI\\VEN_1002&DEV_13FE";
+    fakeIdOffset = 0;
+}
+
+static void AdapterCases(void)
+{
+    static const WCHAR *const info[] = { L"info", NULL };
+    static const WCHAR *const explicitId[] = { L"--adapter", L"00000005-00000002", L"info", NULL };
+    static const WCHAR *const badId[] = { L"--adapter", L"00000005-00000002x", L"info", NULL };
+    static const WCHAR *const conflict[] = { L"--adapter", L"00000005-00000002", L"info", L"PCI", NULL };
+    D3DKMT_HANDLE handle;
+    NTSTATUS result;
+    LUID id;
+
+    BC250_CONTROL_ADAPTER rows[2];
+    BC250_ESCAPE_CLOCK data;
+    ULONG count;
+    memset(&g_PickBinding, 0, sizeof(g_PickBinding));
+    ReadCases(info);
+    {
+        BC250_PICK_LIST a = {0}, b = {0};
+        unsigned opened = g_seen.Opens;
+        a.Count = b.Count = 1;
+        a.Rows[0].Problem = 31;
+        b.Rows[0].Problem = 43;
+        Check(!SameDeviceSet(&a, &b), "a new problem on the same offline device changes the set", info);
+        fakeServiceType = REG_EXPAND_SZ;
+        Check(Bc250ListAdapters(rows, sizeof(rows), &count) == BC250_PICK_INCOMPLETE &&
+              g_seen.Opens == opened, "reject a different service value type", info);
+        fakeServiceType = REG_SZ;
+        fakeTwoPaths = 1;
+        Check(!Bc250ListAdapters(rows, sizeof(rows), &count) && count == 1 && !rows[0].Ready &&
+              g_seen.Opens == opened, "do not select the first of two interfaces", info);
+        fakeTwoPaths = 0;
+    }
+    {
+        D3DKMT_OPENADAPTERFROMDEVICENAME open;
+        unsigned long scans = g_seen.Lists;
+        g_LastRead.Path[0] = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            if (i == 2) fakeIdOffset = 1u;
+            if (i == 3) g_LastRead.Since -= 2000u;
+            Check(!OpenTelemetryRead(&open) && open.AdapterLuid.LowPart == 1u + fakeIdOffset,
+                  "telemetry follows the new default LUID", info);
+            if (open.hAdapter) CloseAdapterHandle(open.hAdapter);
+            Check(g_seen.Lists == scans + (i == 0 ? 1u : i),
+                  "reuse the path only for the same LUID before expiry", info);
+        }
+        fakeIdOffset = 0u;
+        Check(!BeginControlAction(), "acquire action handle", info);
+        handle = g_ActionHandle;
+        scans = g_seen.Lists;
+        Check(!BeginControlAction() && g_ActionDepth == 2 && g_ActionHandle == handle,
+              "an inner call borrows the same handle", info);
+        EndControlAction();
+        Check(g_ActionHandle == handle && g_seen.Lists == scans, "keep the outer action handle", info);
+        EndControlAction();
+        Check(!g_ActionDepth && !g_ActionHandle && g_seen.Opens == g_seen.Closes,
+              "the outer call closes the handle exactly once", info);
+    }
+    Check(!OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && !g_PickBinding.Generation,
+          "default does not bind a thread", info);
+    if (handle) CloseAdapterHandle(handle);
+    fakeIdOffset = 1u;
+    Check(!OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && !g_PickBinding.Invalid &&
+          !g_PickBinding.Generation, "default recovers after a new LUID", info);
+    if (handle) CloseAdapterHandle(handle);
+    fakeIdOffset = 0u;
+    fakeCount = 0;
+    Check(Run(info) == 1 && !g_seen.Escapes && strstr(g_err, "No matching"), "missing device", info);
+    fakeCount = 1;
+    fakeOff = 1;
+    Check(Run(info) == 1 && !g_seen.Escapes && strstr(g_err, "present but"), "single broken device", info);
+    fakeCount = 2;
+    Check(Bc250ListAdapters(NULL, 0, &count) == (LONG)0xC0000023 && count == 2,
+          "list capacity counts an offline card", info);
+    Check(!Bc250ListAdapters(rows, sizeof(rows), &count) && count == 2 && !rows[0].Ready &&
+          rows[0].Problem == 31 && rows[1].Ready && rows[1].High == 5 && rows[1].Low == 2 &&
+          g_seen.Opens == g_seen.Closes, "list ready and offline cards", info);
+    Check(Run(info) == 1 && !g_seen.Escapes && strstr(g_err, "Multiple") && strstr(g_err, "00000005-00000002") &&
+          strstr(g_err, "problem 31") && g_seen.Opens == g_seen.Closes, "count a broken device", info);
+    Check(Run(explicitId) == 1 && g_seen.Escapes == 1 && fakeTarget == 1 && g_seen.Opens == g_seen.Closes,
+          "explicit choice with a broken peer", explicitId);
+    fakeOff = 0;
+    for (fakeReverse = 0; fakeReverse <= 1; ++fakeReverse) {
+        Check(Run(info) == 1 && !g_seen.Escapes && g_seen.Opens == g_seen.Closes,
+              "no choice from enumeration order", info);
+        Check(Run(explicitId) == 1 && g_seen.Escapes == 1 && fakeTarget == 1 && g_seen.Opens == g_seen.Closes,
+              "choose by both halves of LUID", explicitId);
+    }
+    fakeReverse = 0;
+    Check(Run(badId) == 2 && !g_seen.Opens, "reject malformed LUID", badId);
+    Check(Run(conflict) == 2 && !g_seen.Opens, "reject a conflicting id", conflict);
+    Check(ParseAdapterLuid(L"FFFFFFFF-89abcdef", &id) && id.HighPart == -1 && id.LowPart == 0x89abcdefUL,
+          "full 64-bit LUID", info);
+    fakeOther = 1;
+    Check(Run(info) == 1 && g_seen.Escapes == 1 && fakeTarget == 1 && g_seen.Opens == g_seen.Closes,
+          "ignore a different service", info);
+    fakeOther = 0;
+    fakeFailAt = 1;
+    Check(Run(info) == 1 && !g_seen.Escapes && g_seen.Opens == g_seen.Closes,
+          "never pick from a partial list", info);
+    fakeFailAt = ~0u;
+    fakeCount = BC250_PICK_MAX + 1u;
+    Check(Run(info) == 1 && !g_seen.Escapes && g_seen.Opens == g_seen.Closes, "refuse overflow", info);
+    fakeCount = 2;
+    Check(!Bc250SelectAdapter(5, 2), "bind a known device", info);
+    fakeReverse = 1;
+    Check(!OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && handle == 0x40000041,
+          "reorder preserves the binding", info);
+    if (handle) CloseAdapterHandle(handle);
+    fakeReverse = 0;
+    fakeCount = 1;
+    result = 0;
+    handle = 123;
+    Check(OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && result == BC250_PICK_CHANGED && !handle,
+          "removal replaces earlier success before SET", info);
+    Check(OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && result == BC250_PICK_CHANGED && !handle,
+          "stale binding cannot become the default", info);
+    Check(!Bc250SelectAdapter(5, 1), "explicitly select the remaining card", info);
+    fakeIdOffset = 1;
+    Check(OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && result == BC250_PICK_CHANGED && !handle,
+          "same path but new LUID", info);
+    fakeIdOffset = 0;
+    Check(Bc250SelectAdapter(4, 1) == BC250_PICK_MISSING &&
+          OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && !handle, "wrong high part invalidates", info);
+    Check(!Bc250SelectAdapter(5, 1), "rebind before arrival", info);
+    fakeCount = 2;
+    Check(OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && result == BC250_PICK_CHANGED && !handle,
+          "addition invalidates the old choice", info);
+    Check(Bc250ClockControl(BC250_CLOCK_OP_READ, 0, 0, &data, sizeof(data)) == BC250_PICK_CHANGED &&
+          !g_seen.Escapes, "clock export refuses an invalidated selection", info);
+    Check(!Bc250SelectAdapter(5, 2), "select again after arrival", info);
+    fakeOther = 2;
+    Check(Bc250ListAdapters(rows, sizeof(rows), &count) == 0 && count == 1, "service changed", info);
+    fakeOther = 0;
+    Check(OpenAdapterById(BC250_DEFAULT_HWID, &handle, &result) && result == BC250_PICK_CHANGED && !handle,
+          "a device returning does not repair an invalidated choice", info);
+    Check(g_seen.Opens == g_seen.Closes, "all handles balanced", info);
+    fakeCount = 1;
+}
+
+static void ConfirmCase(enum HealthReply reply, LONG status, unsigned sends, const char *name)
+{
+    BC250_ESCAPE_START_HEALTH data;
+    LONG result;
+    memset(&g_seen, 0, sizeof(g_seen));
+    g_seen.Health = reply;
+    result = Bc250StartHealth(BC250_START_HEALTH_CONFIRM, 0x100000007ULL, 0x200000009ULL, &data, sizeof(data));
+    g_seen.Health = HealthIdle;
+    Check(result == status && g_seen.Escapes == sends, name, NULL);
+    Check(g_seen.Opens == (sends ? 1u : 0u) && g_seen.Opens == g_seen.Closes &&
+          !g_seen.Live && !g_ActionHandle && !g_ActionDepth, "CONFIRM releases the action", NULL);
+}
+
+static void ConfirmCases(void)
+{
+    BC250_ESCAPE_START_HEALTH data;
+    memset(&g_PickBinding, 0, sizeof(g_PickBinding));
+    memset(&g_seen, 0, sizeof(g_seen));
+    Check(Bc250StartHealth(BC250_START_HEALTH_CONFIRM, 1, 2, NULL, sizeof(data)) == (LONG)0xC000000D &&
+          Bc250StartHealth(BC250_START_HEALTH_CONFIRM, 1, 2, &data, sizeof(data) - 1) == (LONG)0xC000000D &&
+          !g_seen.Lists && !g_seen.Escapes && !g_ActionDepth && !g_ActionHandle, "CONFIRM rejects bad output", NULL);
+    fakeCount = 0;
+    ConfirmCase(HealthOk, BC250_PICK_MISSING, 0, "CONFIRM no device");
+    fakeCount = 1;
+    ConfirmCase(HealthTransport, (LONG)0xC000009D, 1, "CONFIRM transport error");
+    ConfirmCase(HealthUnknown, STATUS_NOT_SUPPORTED, 1, "CONFIRM unknown command");
+    ConfirmCase(HealthRefused, (LONG)0xC0000185, 1, "CONFIRM driver refusal");
+    ConfirmCase(HealthNotReady, (LONG)0xC00000A3, 1, "CONFIRM refusal without status");
+    ConfirmCase(HealthBadAbi, (LONG)0xC000000D, 1, "CONFIRM invalid reply");
+    ConfirmCase(HealthStale, (LONG)0xC00000A3, 1, "CONFIRM stale epoch");
+    ConfirmCase(HealthOk, STATUS_SUCCESS, 1, "CONFIRM current driver");
+    ConfirmCase(HealthLegacy, STATUS_SUCCESS, 2, "CONFIRM legacy retry");
+    ConfirmCase(HealthCached, STATUS_SUCCESS, 1, "CONFIRM cached legacy uses a fresh handle");
+    Check(!Bc250SelectAdapter(5, 1), "select again before failed retry", NULL);
+    ConfirmCase(HealthLostOnRetry, (LONG)0xC000009D, 2, "CONFIRM device lost on retry");
+    Check(!Bc250SelectAdapter(5, 1), "select again after failed retry", NULL);
+    ConfirmCase(HealthOk, STATUS_SUCCESS, 1, "CONFIRM recovers on the same thread");
+}
+
 int main(void)
 {
     static const WCHAR *const info[] = { L"info", NULL };
@@ -320,6 +675,8 @@ int main(void)
         Case(&g_cases[i], 1);
     }
 
+    AdapterCases();
+    ConfirmCases();
     printf("verbs_test (%s): %zu command lines, %d checks, %d failures\n",
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
            "lab",

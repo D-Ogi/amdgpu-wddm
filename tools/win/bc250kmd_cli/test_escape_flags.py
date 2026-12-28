@@ -553,7 +553,7 @@ def client_flag_problems(display_source, cli_source):
 # the host test cannot reach the two commands that call it (they are outside the block it compiles), so this test
 # reads the call sites out of the source. A call that hands the reply's serial in place of the read's one prints the
 # trial that runs as the trial a person showed, which sends that person back to the wrong reading.
-RETRY_NOTE_CALLERS = (("CurveWrite", "BC250_DPM_CURVE_OP_KEEP"), ("CpuWrite", "BC250_CPU_OP_KEEP"))
+RETRY_NOTE_CALLERS = (("CurveWriteBound", "BC250_DPM_CURVE_OP_KEEP"), ("CpuWriteBound", "BC250_CPU_OP_KEEP"))
 RETRY_NOTE_PRINT = 'printf("# STATUS_RETRY: %s\\n", note);'
 
 

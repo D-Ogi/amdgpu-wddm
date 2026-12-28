@@ -24,6 +24,9 @@
 #pragma clang diagnostic ignored "-Wunused-const-variable"
 #pragma clang diagnostic ignored "-Wunneeded-internal-declaration"
 #endif
+static int keepLegacy;
+#define BeginBoardAction BoardCapabilityRequired
+#define EndControlAction() ((void)0)
 // ACTUAL_TELEMETRY
 #ifdef __clang__
 #pragma clang diagnostic pop

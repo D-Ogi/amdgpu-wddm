@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../../bc250kmd_cli/test/adapter_fake.h"
 #define _SETUPAPI_                  // the fakes are defined here, not imported
 #define SetupDiGetClassDevsW FakeSetupDiGetClassDevsW
 #define SetupDiEnumDeviceInterfaces FakeSetupDiEnumDeviceInterfaces
@@ -47,6 +48,24 @@ HDEVINFO WINAPI FakeSetupDiGetClassDevsW(const GUID *ClassGuid, PCWSTR Enumerato
 {
     (void)ClassGuid; (void)Enumerator; (void)hwndParent; (void)Flags;
     return (HDEVINFO)(ULONG_PTR)0x1234;
+}
+
+BOOL WINAPI FakeEnumInfo(HDEVINFO set, DWORD index, PSP_DEVINFO_DATA info)
+{
+    (void)set;
+    if (index >= fakeCount || index == fakeFailAt) {
+        SetLastError(index == fakeFailAt ? ERROR_INVALID_DATA : ERROR_NO_MORE_ITEMS);
+        return FALSE;
+    }
+    fakeIndex = fakeReverse ? fakeCount - index - 1 : index;
+    info->DevInst = fakeIndex;
+    return TRUE;
+}
+
+BOOL WINAPI FakeInstanceId(HDEVINFO set, PSP_DEVINFO_DATA info, PWSTR buffer, DWORD size, PDWORD needed)
+{
+    (void)set; (void)needed;
+    return FakeInstance(info->DevInst, buffer, size);
 }
 
 BOOL WINAPI FakeSetupDiEnumDeviceInterfaces(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
@@ -77,6 +96,11 @@ BOOL WINAPI FakeSetupDiGetDeviceRegistryPropertyW(HDEVINFO DeviceInfoSet, PSP_DE
                                                   DWORD PropertyBufferSize, PDWORD RequiredSize)
 {
     const WCHAR *value = (Property == SPDRP_HARDWAREID) ? BC250_DEFAULT_HWID : L"fake BC-250";
+    if (Property == SPDRP_SERVICE) {
+        value = (fakeOther & (1u << fakeIndex)) ? L"other" : L"bc250kmd";
+        if (PropertyRegDataType) *PropertyRegDataType = REG_SZ;
+        if (RequiredSize) *RequiredSize = (DWORD)((wcslen(value) + 1u) * sizeof(WCHAR));
+    }
 
     (void)DeviceInfoSet; (void)DeviceInfoData; (void)PropertyRegDataType; (void)RequiredSize;
     wcscpy_s((WCHAR *)PropertyBuffer, PropertyBufferSize / sizeof(WCHAR), value);
@@ -91,7 +115,9 @@ BOOL WINAPI FakeSetupDiDestroyDeviceInfoList(HDEVINFO DeviceInfoSet)
 
 NTSTATUS APIENTRY FakeD3DKMTOpenAdapterFromDeviceName(D3DKMT_OPENADAPTERFROMDEVICENAME *open)
 {
-    open->hAdapter = 0x40000040;
+    open->AdapterLuid.LowPart = fakeOpened + 1u + fakeIdOffset;
+    open->AdapterLuid.HighPart = 5;
+    open->hAdapter = 0x40000040 + fakeOpened;
     return STATUS_SUCCESS;
 }
 
