@@ -24,6 +24,7 @@
 #include "log-lines-test.h"
 #include "memory-budget.h"
 #include "scanout-primary.h"
+#include "../../kmd/scanout_admit.h"
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -602,6 +603,37 @@ void adapter_policy() {
         without_fl12(fl12_1_caps()),BC250_HOST_POLICY_SPARSE)==E_INVALIDARG && !handle.owner && !failed.owner);
 }
 }
+// Pass the actual shared primary to the kernel rules. A compositor
+// primary must reach the plane even when rotation closes client DirectFlip.
+static void check_primary_flip(const RuntimeSurfaceRequest &request,UINT width,UINT height,int expected) {
+    constexpr unsigned long local=1,aperture=2; // The segment IDs of the display driver.
+    const auto &record=request.texture;
+    const auto &surface=request.surface;
+    CHECK(request.primary && request.shared);
+    BC250_GDI_ALLOCATION_POLICY policy{};
+    CHECK(WddmGdiRecordPolicy(&record,sizeof(record),&policy));
+    BC250_SCANOUT_CANDIDATE c{};
+    c.ScanoutRequested=Bc250SurfaceResourceScanout(&record,sizeof(record));
+    c.Scannable=WddmGdiScannable(&policy);
+    c.Segment=policy.Aperture ? aperture : local;
+    c.Width=surface.Width; c.Height=surface.Height; c.Pitch=surface.Pitch;
+    c.Format=surface.Format; c.Size=surface.Size;
+    c.Address=BC250_SCANOUT_ADDRESS_ALIGNMENT;
+    unsigned long pitch=1;
+    unsigned long long bytes=1;
+    CHECK(Bc250ScanoutAdmit(&c,width,height,local,&pitch,&bytes)==expected);
+    if (expected==BC250_SCANOUT_ADMIT_OK) {
+        CHECK(c.ScanoutRequested && c.Scannable && c.Segment==local);
+        CHECK(pitch==surface.Pitch && bytes==static_cast<unsigned long long>(pitch)*height);
+        // Keep the record and change only residency. The plane must refuse it.
+        c.Segment=aperture;
+        CHECK(Bc250ScanoutAdmit(&c,width,height,local,&pitch,&bytes)==BC250_SCANOUT_SEGMENT);
+    } else {
+        CHECK(!c.ScanoutRequested && !c.Scannable && c.Segment==aperture);
+        CHECK(pitch==1 && bytes==1);
+    }
+}
+
 // M15.14 increment 3: the D3D11 shell's scan-out primary (scanout-primary.h). The switch and the router's
 // DwmForceCpu reading, then a fullscreen primary through convert_runtime_resource against the trailer of
 // each create, one stand-down per clause, and the record the compositor's side must take.
@@ -981,16 +1013,23 @@ void scanout_primary() {
         const UINT savedFlags=trailerFlags;
         const UINT savedW=trailerWidth,savedH=trailerHeight;
         const UINT savedMipW=mip.TexelWidth,savedMipH=mip.TexelHeight;
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
+        ScanoutSource dwm=on; dwm.compositor=true;
+        trailerFlags=BC250_SCANOUT_CAPS_DESKTOP_GPU|BC250_SCANOUT_CAPS_DIRECT_FLIP;
+        trailerWidth=mip.TexelWidth=1920; trailerHeight=mip.TexelHeight=1200;
+        CHECK(convert(&dwm)==S_OK);
+        check_primary_flip(request,1920,1200,BC250_SCANOUT_ADMIT_OK);
         trailerWidth=1600; trailerHeight=2560;
         mip.TexelWidth=1600; mip.TexelHeight=2560;
         trailerFlags=BC250_SCANOUT_CAPS_DESKTOP_GPU; // DIRECT_FLIP == 0
-        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
-        ScanoutSource dwm=on; dwm.compositor=true;
         // (a) Non-compositor primary with DIRECT_FLIP == 0 -> CapsClosed (BD-247 untouched).
         CHECK(composed(&on) && !WddmGdiRecordScannable(&request.texture,sizeof(request.texture)));
+        check_primary_flip(request,1600,2560,BC250_SCANOUT_SEGMENT);
         CHECK(scanout_primary_decide(&on,true,0,87,1600,2560,6400).reason==R::CapsClosed);
         // (b) Compositor primary with DIRECT_FLIP == 0, valid trailer, desktop_gpu -> Admitted (PRIMARY | SCANOUT).
-        CHECK(convert(&dwm)==S_OK && request.scanout && request.primary && request.vidpn_source==0 &&
+        CHECK(convert(&dwm)==S_OK);
+        check_primary_flip(request,1600,2560,BC250_SCANOUT_ADMIT_OK);
+        CHECK(request.scanout && request.primary && request.vidpn_source==0 &&
               request.texture.Access==(BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT) &&
               request.surface.Pitch==6400 && WddmGdiRecordScannable(&request.texture,sizeof(request.texture)));
         CHECK(scanout_primary_decide(&dwm,true,0,87,1600,2560,6400).reason==R::Admitted);
