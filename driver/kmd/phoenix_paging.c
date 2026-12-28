@@ -176,7 +176,7 @@ typedef struct _PHOENIX_PAGING_STATE {
     KEVENT                  ComputeRetireEvent; /* SynchronizationEvent (single-waiter under ComputeSubmitMutex) */
     KEVENT                  VcnRetireEvent;     /* SynchronizationEvent (single-waiter under VcnSubmitMutex) */
     ULONG                   VmidMembers;
-    ULONG                   QuarantinedVmids;
+    volatile LONG           QuarantinedVmids; /* Set under BridgeLock, also read under VmidLock. */
     BC250_VMID_TABLE        VmidTable;
     BC250_VMID_HISTORY_RING VmidHistory;
 
@@ -795,6 +795,7 @@ PhoenixPagingVmidAcquire(_Inout_ PHOENIX_KMD_STATE *State,
         uint32_t obsVcn = 0u;
         KIRQL oldIrql;
         unsigned vmid;
+        ULONG eligible;
         int claim = 0;
 
         if (Pg->Stopping) {
@@ -808,10 +809,11 @@ PhoenixPagingVmidAcquire(_Inout_ PHOENIX_KMD_STATE *State,
 
         KeAcquireSpinLock(&Pg->VmidLock, &oldIrql);
         Bc250VmidSweepEx(&Pg->VmidTable, obsGfx, obsCompute, obsVcn);
-        vmid = Bc250VmidChooseEx(&Pg->VmidTable, Pg->VmidMembers & ~Pg->QuarantinedVmids, RootPhysical,
+        eligible = Pg->VmidMembers & ~(ULONG)ReadAcquire(&Pg->QuarantinedVmids);
+        vmid = Bc250VmidChooseEx(&Pg->VmidTable, eligible, RootPhysical,
                                  obsGfx, obsCompute, obsVcn, &claim);
         if (vmid != BC250_VMID_NONE &&
-            Bc250PhxVmidAllowedForUmd(vmid, Pg->VmidMembers & ~Pg->QuarantinedVmids) &&
+            Bc250PhxVmidAllowedForUmd(vmid, eligible) &&
             Bc250VmidMayProgramEx(&Pg->VmidTable, vmid, RootPhysical, obsGfx, obsCompute, obsVcn))
         {
             ULONGLONG claimGen;
@@ -859,8 +861,7 @@ static void
 PhoenixPagingVmidRecordSubmitted(_Inout_ PHOENIX_PAGING_STATE *Pg,
                                  UINT NodeOrdinal,
                                  uint32_t Vmid,
-                                 uint32_t HwSeq,
-                                 BOOLEAN Quarantine)
+                                 uint32_t HwSeq)
 {
     KIRQL oldIrql;
     ULONG pid = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
@@ -873,10 +874,6 @@ PhoenixPagingVmidRecordSubmitted(_Inout_ PHOENIX_PAGING_STATE *Pg,
     } else {
         Bc250VmidSubmitted(&Pg->VmidTable, Vmid, HwSeq, pid);
     }
-    /* Keep this VMID out of both queues even after fence observation.
-     * The paging pool is replaced only after a confirmed adapter halt. */
-    if (Quarantine)
-        Pg->QuarantinedVmids |= 1u << Vmid;
     Bc250VmidEndSubmit(&Pg->VmidTable, Vmid);
     KeReleaseSpinLock(&Pg->VmidLock, oldIrql);
 }
@@ -3890,7 +3887,10 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     }
 
     KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+    /* A different queue can quarantine a shared VMID after we acquire it.
+     * Order final admission against publication failure on every queue. */
     admitted = (BOOLEAN)(!pg->Stopping && !state->BridgeResetFrozen[NodeOrdinal] &&
+                         !((ULONG)ReadAcquire(&pg->QuarantinedVmids) & (1u << vmid)) &&
                          ticket.ResetEpoch == state->NodeBridges[NodeOrdinal].ResetEpoch);
     KeReleaseSpinLock(&state->BridgeLock, oldIrql);
     rc = admitted ? nagi_phx_queue_submit_ibs_tracked(state->Adapter,
@@ -3989,6 +3989,9 @@ publish:
                                                space, &pubCount);
         }
         if (!PhoenixHipPublished(&state->HipRecovery[NodeOrdinal], &ticket, published, vmid)) {
+            /* Retain the bit until the paging pool is replaced after a confirmed halt.
+             * The allocator reads it under a different lock. Do not nest the locks. */
+            InterlockedOr(&pg->QuarantinedVmids, (LONG)(1u << vmid));
             state->BridgeResetFrozen[NodeOrdinal] = TRUE;
             status = STATUS_DEVICE_DATA_ERROR;
         }
@@ -3998,7 +4001,7 @@ publish:
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
         earlyCount += pubCount;
     }
-    PhoenixPagingVmidRecordSubmitted(pg, NodeOrdinal, vmid, hwSeq, (BOOLEAN)!NT_SUCCESS(status));
+    PhoenixPagingVmidRecordSubmitted(pg, NodeOrdinal, vmid, hwSeq);
 
     (void)KeReleaseMutex(submitMutex, FALSE);
 
