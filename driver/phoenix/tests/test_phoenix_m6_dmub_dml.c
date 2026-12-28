@@ -341,6 +341,25 @@ static void test_rx_panel(void *ws, size_t size, uint32_t vtotal, uint32_t vstar
     mode.v_blank_end = vstart - mode.v_active;
     mode.h_sync_width = 30u;
     mode.v_sync_width = 4u;
+    mode.rotation_deg = 0u;
+    mode.pitch_pixels = 1664u;
+    rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &out, &regs);
+    CHECK(rc == 0 && out.supported && regs.min_ttu_vblank, "DML314_RX_0");
+    rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &check, NULL);
+    CHECK(rc == 0 && !memcmp(&out, &check, sizeof(out)), "DML314_RX_0_VALIDATE");
+    bad = mode;
+    bad.pitch_pixels = 1600u;
+    test_rx_reject(ws, size, &bad);
+    bad.pitch_pixels = 1663u;
+    test_rx_reject(ws, size, &bad);
+    bad.pitch_pixels = 1665u;
+    test_rx_reject(ws, size, &bad);
+    bad = mode;
+    bad.rotation_deg = 90u;
+    test_rx_reject(ws, size, &bad);
+    bad.rotation_deg = 270u;
+    test_rx_reject(ws, size, &bad);
+
     mode.rotation_deg = 90u;
     mode.pitch_pixels = 2560u;
     rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &out, &regs);

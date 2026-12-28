@@ -177,9 +177,10 @@ int nagi_phx_dml314_calc_rq_dlg_ttu(void *workspace, size_t workspace_bytes,
                                     NagiPhxDmlModeOut *out_mode,
                                     NagiPhxDmlRqDlgTtu *out_regs);
 
-/* Host model only. One full 64KB_R_X RGB32 plane with a quarter turn,
- * no DCC, GPUVM, 384 KiB DET and a flip at vblank. The source size is
- * the transposed active area. Pass NULL for out_regs to validate only.
+/* Host model only. One full 64KB_R_X RGB32 plane with GPUVM, no DCC,
+ * 384 KiB DET, 256 KiB COMPBUF and a flip at vblank. For 0 degrees use
+ * 1600 x 2560 with pitch 1664. For 90 or 270 degrees use 2560 x 1600
+ * with pitch 2560. Pass NULL for out_regs to validate only.
  * Set dram_channels to 4 and dram_width_bits to 32 explicitly.
  * A supported mode does not qualify an allocation for scan-out. */
 int nagi_phx_dml314_model_rotated_rx(void *workspace, size_t workspace_bytes,
