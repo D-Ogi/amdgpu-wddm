@@ -717,7 +717,7 @@ static void track_boost(struct bc250_fan_ctl *ctl, const struct bc250_fan_input 
 	unsigned int why;
 
 	/* Every step starts with "nothing is raised": the one place that raises a duty is the curve branch of
-	 * bc250_fan_tick(), and it says so there. A step that never reaches it (a fault, a fixed duty, the board's
+	 * wanted_duty(), and it says so there. A step that never reaches it (a fault, a fixed duty, the board's
 	 * own curve, an emergency that drives full speed for its own reason) therefore reports no boost. */
 	ctl->boost_raised = 0;
 	track_rise(ctl, dt);
@@ -773,6 +773,30 @@ static void track_boost(struct bc250_fan_ctl *ctl, const struct bc250_fan_input 
 	ctl->boost = 0;
 	ctl->boost_why = 0;
 	ctl->boost_hold_ms = 0;
+}
+
+/* The duty that a step without doubt and without a fault asks for: full speed in an emergency, then the fixed duty of
+ * a lease, then the curve with the feed-forward. The first two start the wait of slope() again. */
+static unsigned int wanted_duty(struct bc250_fan_ctl *ctl)
+{
+	unsigned int target;
+
+	if (ctl->emergency || ctl->mode == BC250_FAN_MODE_FIXED) {
+		ctl->below_ms = 0;
+		ctl->fall_wait_ms = 0;
+		return ctl->emergency ? BC250_FAN_FULL_PCT : ctl->fixed_pct;
+	}
+	target = bc250_fan_curve_eval(&ctl->curve, ctl->effective_mc);
+	/* Rule 10. The feed-forward only ever raises: the curve's own answer stands wherever it is the higher one, and
+	 * every rule before this line (doubt, a fault, the emergency, a fixed duty) keeps its place. This is the one
+	 * branch in which the rule decides a duty, so it is also the one that may report it. A lease can end after the
+	 * account of this step and leave the quiet curve in force. */
+	if (ctl->boost && boost_allowed(ctl)) {
+		ctl->boost_raised = 1;
+		if (target < BC250_FAN_FULL_PCT)
+			target = BC250_FAN_FULL_PCT;
+	}
+	return target;
 }
 
 /* Raise fast, fall slowly. A first duty after a takeover, an emergency and a fixed duty skip the rule. */
@@ -965,26 +989,7 @@ int bc250_fan_tick(const struct bc250_hwmon_io *io, struct bc250_fan_ctl *ctl, c
 		}
 	}
 
-	if (ctl->emergency) {
-		target = BC250_FAN_FULL_PCT;
-		ctl->below_ms = 0;
-		ctl->fall_wait_ms = 0;
-	} else if (ctl->mode == BC250_FAN_MODE_FIXED) {
-		target = ctl->fixed_pct;
-		ctl->below_ms = 0;
-		ctl->fall_wait_ms = 0;
-	} else {
-		target = bc250_fan_curve_eval(&ctl->curve, ctl->effective_mc);
-		/* Rule 10. The feed-forward only ever raises: the curve's own answer stands wherever it is the higher
-		 * one, and every rule above this line (the emergency, a fixed duty, doubt, a fault) keeps its place.
-		 * This is the one branch in which the rule decides a duty, so it is also the one that may report it.
-		 * A lease can end above, after the account of this step, and leave the quiet curve in force. */
-		if (ctl->boost && boost_allowed(ctl)) {
-			ctl->boost_raised = 1;
-			if (target < BC250_FAN_FULL_PCT)
-				target = BC250_FAN_FULL_PCT;
-		}
-	}
+	target = wanted_duty(ctl);
 	ctl->target_pct = target;
 	if (ctl->mode == BC250_FAN_MODE_CURVE && !ctl->emergency)
 		target = slope(ctl, target, dt);
