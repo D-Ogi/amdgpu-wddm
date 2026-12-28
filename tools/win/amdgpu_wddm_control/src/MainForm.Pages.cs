@@ -119,7 +119,7 @@ namespace AmdgpuWddmControl
                 var name = Ui.Label(game.Image, Theme.Bold, null, recent.Inner / 2);
                 name.MinimumSize = new Size(recent.Inner / 2, 0);
                 var when = Ui.Dim(Strings.T("games.launched", When(game.LastLaunchUtc), Strings.T(game.D3D12 ? "games.api.d3d12" : "games.api.d3d11")), recent.Inner / 2 - Theme.S(110));
-                var open = Ui.Button(Strings.T("home.recent.settings"), (s, e) => { _game = game.Image; Navigate("games"); });
+                var open = Ui.Button(Strings.T("home.recent.settings"), (s, e) => { _games.Shown = game.Image; Navigate("games"); });
                 open.AccessibleName = Strings.T("home.recent.settings") + ": " + game.Image;
                 recent.Add(Ui.WrapRow(recent.Inner, name, when, open));
             }

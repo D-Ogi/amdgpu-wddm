@@ -4,6 +4,7 @@
 // WU-055 restore defaults). Edits stay in the window until Apply; leaving with edits asks Save / Discard / Keep.
 // Every write is one planned action through the elevated helper (game-profile, set-clocks, cu-mode, reset-defaults,
 // graphics-defaults). The graphics settings rows are in MainForm.GfxSettings.cs.
+// The Games page draws here and decides nothing: its list, its picks and its actions are in GamesPage.cs.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -15,11 +16,8 @@ namespace AmdgpuWddmControl
 {
     public sealed partial class MainForm
     {
-        // ---- Games model ----
-        string _game;                                   // the image shown in the editor
-        readonly Dictionary<string, Dictionary<string, bool>> _gameEdits = new Dictionary<string, Dictionary<string, bool>>(StringComparer.OrdinalIgnoreCase);
-        readonly HashSet<string> _addedGames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        bool _gameSortName, _showHidden;
+        // ---- Games model: the place holds it (GamesPage.cs) ----
+        readonly GamePicks _games = new GamePicks();
 
         // ---- Graphics model ----
         bool? _autoEdit;                                // null: as stored
@@ -30,101 +28,9 @@ namespace AmdgpuWddmControl
         bool _cuMapOpen;                                // the map of the pairs is unfolded
         bool _keepGames = true;
 
-        sealed class GameEntry
-        {
-            public string Image, Path, Stored, Recommended;
-            public DateTime? LastLaunch;
-            public bool D3D12;
-            public bool Hidden;
-            public bool OwnGfx;                         // has graphics or Vulkan settings of its own
-            public LaunchKind Kind;                     // BD-140: what its last recorded launch is; Game when none
-        }
+        List<GameEntry> GameList() { return GamesPage.Entries(_snap, _recent, _prefs, _games, Environment.GetFolderPath(Environment.SpecialFolder.Windows)); }
 
-        // The changes of one game that Apply sends as one game-profile action: its switches, its graphics settings or both.
-        sealed class GamePending
-        {
-            public string Image;
-            public ProfileWrite Profile;                // null: the switches do not change
-            public Dictionary<string, string> Gfx;      // null: the graphics settings do not change
-        }
-
-        bool GameEdited(string image) { return _gameEdits.ContainsKey(image) || _gfxGameEdits.ContainsKey(image); }
-
-        bool AnyGameEdits { get { return _gameEdits.Count > 0 || _gfxGameEdits.Count > 0; } }
-
-        // One entry per file name: profiles are per file name (B3), so two folders with the same exe share one entry.
-        List<GameEntry> GameList()
-        {
-            var map = new Dictionary<string, GameEntry>(StringComparer.OrdinalIgnoreCase);
-            Func<string, GameEntry> get = image =>
-            {
-                GameEntry e;
-                if (!map.TryGetValue(image, out e)) map[image] = e = new GameEntry { Image = image };
-                return e;
-            };
-            foreach (var r in _recent)
-            {
-                if (!Profiles.IsValidImage(r.Image)) continue;
-                var e = get(r.Image);
-                if (e.LastLaunch == null || r.LastLaunchUtc > e.LastLaunch) { e.LastLaunch = r.LastLaunchUtc; e.Path = r.Path; e.D3D12 = r.D3D12; }
-            }
-            if (_snap.GameProfiles != null) foreach (var kv in _snap.GameProfiles) if (Profiles.IsValidImage(kv.Key)) get(kv.Key).Stored = kv.Value.Length == 0 ? null : kv.Value;
-            if (_snap.DefaultApplications != null) foreach (var kv in _snap.DefaultApplications) if (Profiles.IsValidImage(kv.Key)) get(kv.Key).Recommended = kv.Value;
-            if (_snap.GfxKeys != null)
-                foreach (var image in GraphicsSettings.Games(_snap.GfxKeys)) if (GraphicsSettings.HasOwn(_snap.GfxKeys, image)) get(image).OwnGfx = true;
-            foreach (var a in _addedGames) get(a);
-            foreach (var g in _gameEdits.Keys.Concat(_gfxGameEdits.Keys)) get(g);
-            // BD-140: a web browser, a part of Windows or a game store's client is not offered as a game, unless the
-            // person asked to see it (ShownGames) or added it by hand. Only the recorded path decides (LaunchKinds).
-            var hidden = _prefs.HiddenGames;
-            var shownAnyway = _prefs.ShownGames;
-            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            foreach (var e in map.Values)
-            {
-                e.Kind = e.Path == null || _addedGames.Contains(e.Image) ? LaunchKind.Game : LaunchKinds.Of(e.Path, windows);
-                e.Hidden = LaunchKinds.Hidden(e.Image, e.Kind, hidden, shownAnyway);
-            }
-            var list = map.Values.ToList();
-            if (_gameSortName) list.Sort((a, b) => string.Compare(a.Image, b.Image, StringComparison.OrdinalIgnoreCase));
-            else list = list.OrderByDescending(e => e.LastLaunch ?? DateTime.MinValue).ThenBy(e => e.Image, StringComparer.OrdinalIgnoreCase).ToList();
-            return list;
-        }
-
-        string StoredOf(string image)
-        {
-            string v;
-            return _snap.GameProfiles != null && _snap.GameProfiles.TryGetValue(image, out v) && v.Length > 0 ? v : null;
-        }
-
-        string RecommendedOf(string image)
-        {
-            string v;
-            return _snap.DefaultApplications != null && _snap.DefaultApplications.TryGetValue(image, out v) ? v : null;
-        }
-
-        // The pending changes of the Games page, one per edited game that changes something.
-        List<GamePending> GamePendings()
-        {
-            var list = new List<GamePending>();
-            var images = new HashSet<string>(_gameEdits.Keys.Concat(_gfxGameEdits.Keys), StringComparer.OrdinalIgnoreCase);
-            foreach (var image in images.OrderBy(i => i, StringComparer.OrdinalIgnoreCase))
-            {
-                var g = new GamePending { Image = image };
-                Dictionary<string, bool> changes;
-                _gameEdits.TryGetValue(image, out changes);
-                Dictionary<string, string> gfx;
-                _gfxGameEdits.TryGetValue(image, out gfx);
-                try
-                {
-                    var w = GameGroups.Plan(image, StoredOf(image), changes ?? new Dictionary<string, bool>(), OldShaderModel.Edited(gfx));
-                    if (w.Kind != ProfileWriteKind.None) g.Profile = w;
-                }
-                catch (ArgumentException) { }
-                if (GfxGameWrites(image).Count > 0) g.Gfx = _gfxGameEdits[image];
-                if (g.Profile != null || g.Gfx != null) list.Add(g);
-            }
-            return list;
-        }
+        List<GamePending> GamePendings() { return GamesPage.Pendings(_snap, _games); }
 
         bool ApplyGames()
         {
@@ -135,29 +41,17 @@ namespace AmdgpuWddmControl
                 if (g.Profile != null) more.Value = g.Profile.Kind == ProfileWriteKind.Set ? g.Profile.Value : "";
                 if (g.Gfx != null) more.Gfx = GraphicsSettings.FormatEdits(g.Gfx);
                 bool ok = RunActionAndWait("game-profile", more);
-                if (ok) { _gameEdits.Remove(g.Image); _gfxGameEdits.Remove(g.Image); }
+                if (ok) _games.Saved(g.Image);
                 else { all = false; break; }
             }
             ShowPage(_page, null, false);
             return all;
         }
 
-        void EditGroup(string image, GameGroup g, bool on)
-        {
-            Dictionary<string, bool> changes;
-            if (!_gameEdits.TryGetValue(image, out changes)) _gameEdits[image] = changes = new Dictionary<string, bool>();
-            var stored = GameGroups.State(g, StoredOf(image));
-            if (stored == (on ? GroupState.On : GroupState.Off)) changes.Remove(g.Id); else changes[g.Id] = on;
-            if (changes.Count == 0) _gameEdits.Remove(image);
-        }
-
         // "Recommended" or "None" for one game (WU-054): every visible group follows the choice.
         void ResetGame(string image, bool recommended)
         {
-            string rec = recommended ? RecommendedOf(image) : null;
-            foreach (var g in GameGroups.All.Where(x => !x.SupportOnly || _prefs.ShowSupportOptions))
-                EditGroup(image, g, rec != null && GameGroups.State(g, rec) != GroupState.Off);
-            if (!recommended) ResetGameGfx(image);
+            GamesPage.Reset(_snap, _prefs, _games, image, recommended);
             ShowPage(_page, null, false);
         }
 
@@ -168,10 +62,10 @@ namespace AmdgpuWddmControl
             var games = GameList();
             var filter = new TextBox { Width = Math.Min(Theme.S(280), list.Inner), Font = Theme.Body, BackColor = Theme.Nav, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, AccessibleName = Strings.T("games.filter"), Margin = Theme.Pad(0, 6, 10, 6) };
             filter.HandleCreated += (s, e) => SendMessage(filter.Handle, EM_SETCUEBANNER, (IntPtr)1, Strings.T("games.filter"));
-            var sort = Ui.Button(Strings.T(_gameSortName ? "games.sort.recent" : "games.sort.name"), (s, e) => { _gameSortName = !_gameSortName; ShowPage(_page, null, false); });
+            var sort = Ui.Button(Strings.T(_games.SortByName ? "games.sort.recent" : "games.sort.name"), (s, e) => { _games.SortByName = !_games.SortByName; ShowPage(_page, null, false); });
             var hidden = Ui.Check(Strings.T("games.show-hidden"));
-            hidden.Checked = _showHidden;
-            hidden.CheckedChanged += (s, e) => { _showHidden = hidden.Checked; ShowPage(_page, null, false); };
+            hidden.Checked = _games.ShowHidden;
+            hidden.CheckedChanged += (s, e) => { _games.ShowHidden = hidden.Checked; ShowPage(_page, null, false); };
             var add = Ui.Button(Strings.T("games.add"), (s, e) => AddGame());
             Mark("games.add", add);
             list.Add(Ui.WrapRow(list.Inner, filter, sort, hidden, add));
@@ -180,12 +74,12 @@ namespace AmdgpuWddmControl
             foreach (var g in games)
             {
                 if (g.Hidden && g.Kind != LaunchKind.Game) notGames++;
-                if (g.Hidden && !_showHidden) continue;
+                if (g.Hidden && !_games.ShowHidden) continue;
                 var entry = g;
-                var name = Ui.Button(entry.Image + (GameEdited(entry.Image) ? "  *" : ""), (s, e) => { _game = entry.Image; ShowPage(_page, null, false); }, entry.Image.Equals(_game, StringComparison.OrdinalIgnoreCase));
+                var name = Ui.Button(entry.Image + (_games.Edited(entry.Image) ? "  *" : ""), (s, e) => { _games.Shown = entry.Image; ShowPage(_page, null, false); }, entry.Image.Equals(_games.Shown, StringComparison.OrdinalIgnoreCase));
                 name.MinimumSize = new Size(Math.Min(Theme.S(200), list.Inner / 3), 0);
                 name.TextAlign = ContentAlignment.MiddleLeft;
-                name.AccessibleName = entry.Image + (GameEdited(entry.Image) ? ", " + Strings.T("games.unsaved") : "");
+                name.AccessibleName = entry.Image + (_games.Edited(entry.Image) ? ", " + Strings.T("games.unsaved") : "");
                 string about = entry.LastLaunch != null ? Strings.T("games.launched", When(entry.LastLaunch.Value), Strings.T(entry.D3D12 ? "games.api.d3d12" : "games.api.d3d11")) : entry.Stored != null || entry.OwnGfx ? Strings.T("games.has-settings") : Strings.T("games.no-settings");
                 var kind = LaunchKinds.TextId(entry.Kind);
                 if (kind != null) about = Strings.T(kind) + "\n" + about;
@@ -214,10 +108,10 @@ namespace AmdgpuWddmControl
                 foreach (var r in rows) r.Value.Visible = q.Length == 0 || SettingsSearch.Normalize(r.Key).Contains(q);
             };
             list.Add(Ui.Dim(Strings.T("games.hide.note"), list.Inner));
-            if (notGames > 0 && !_showHidden) list.Add(Ui.Dim(Strings.T("games.not-games.note", notGames), list.Inner));
+            if (notGames > 0 && !_games.ShowHidden) list.Add(Ui.Dim(Strings.T("games.not-games.note", notGames), list.Inner));
             p.Controls.Add(list);
 
-            var shown = games.FirstOrDefault(g => g.Image.Equals(_game, StringComparison.OrdinalIgnoreCase));
+            var shown = games.FirstOrDefault(g => g.Image.Equals(_games.Shown, StringComparison.OrdinalIgnoreCase));
             if (shown == null) { p.Controls.Add(Ui.Dim(Strings.T("games.select"), width)); return p; }
             p.Controls.Add(BuildGameEditor(shown, width));
             return p;
@@ -230,7 +124,7 @@ namespace AmdgpuWddmControl
             if (Hints.Read(_recent).RunningGames.Any(r => r.Equals(game.Image, StringComparison.OrdinalIgnoreCase)))
                 c.Add(Ui.Label(Strings.T("games.running", game.Image), null, Theme.Warn, c.Inner));
             Dictionary<string, bool> changes;
-            _gameEdits.TryGetValue(game.Image, out changes);
+            _games.Groups.TryGetValue(game.Image, out changes);
             var now = GameGroups.Apply(game.Stored, changes);
             string nowValue = string.Join(",", now);
             c.Add(SectionLabel(Strings.T("games.section.d3d12"), c.Inner));
@@ -243,7 +137,7 @@ namespace AmdgpuWddmControl
                 box.CheckState = state == GroupState.On ? CheckState.Checked : state == GroupState.Partial ? CheckState.Indeterminate : CheckState.Unchecked;
                 string origin = changes != null && changes.ContainsKey(group.Id) ? Strings.T("games.changed") : GameGroups.OriginText(GameGroups.Origin(group, game.Stored, game.Recommended));
                 box.AccessibleDescription = origin + (state == GroupState.Partial ? ", " + Strings.T("game.state.partial") : "");
-                box.CheckedChanged += (s, e) => { EditGroup(game.Image, group, box.Checked); ShowPage(_page, null, false); };
+                box.CheckedChanged += (s, e) => { GamesPage.EditGroup(_snap, _games, game.Image, group, box.Checked); ShowPage(_page, null, false); };
                 if (group.Id == "rt" || group.Id == "present" || group.Id == "cpu") Mark("games." + group.Id, box);
                 c.Add(Ui.Row(box, Explain(group.Id, group.Title)));
                 var detail = Ui.Dim(origin + (state == GroupState.Partial ? " - " + Strings.T("game.state.partial") : "") + ". " + group.Cost, c.Inner - Theme.S(26));
@@ -261,11 +155,11 @@ namespace AmdgpuWddmControl
 
             var writes = GamePendings();
             bool dirty = writes.Any(w => w.Image.Equals(game.Image, StringComparison.OrdinalIgnoreCase));
-            if (AnyGameEdits) c.Add(Ui.Label(Strings.T(writes.Count > 0 ? "games.unsaved.count" : "games.unsaved.none", writes.Count), null, writes.Count > 0 ? Theme.Warn : Theme.Dim, c.Inner));
+            if (_games.HasEdits) c.Add(Ui.Label(Strings.T(writes.Count > 0 ? "games.unsaved.count" : "games.unsaved.none", writes.Count), null, writes.Count > 0 ? Theme.Warn : Theme.Dim, c.Inner));
             var apply = Ui.Button(Strings.T("ui.apply"), (s, e) => ApplyGames(), true);
             apply.Enabled = writes.Count > 0;
             var discard = Ui.Button(Strings.T("ui.discard"), (s, e) => { DiscardPage("games"); ShowPage(_page, null, false); });
-            discard.Enabled = AnyGameEdits;
+            discard.Enabled = _games.HasEdits;
             c.Add(Ui.WrapRow(c.Inner, apply, discard));
 
             var backups = RecoveryProbe.Backups();
@@ -292,8 +186,8 @@ namespace AmdgpuWddmControl
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 var image = Path.GetFileName(dialog.FileName);
                 if (!Profiles.IsValidImage(image)) { Result(Strings.T("games.add.invalid"), false); return; }
-                _addedGames.Add(image);
-                _game = image;
+                _games.Added.Add(image);
+                _games.Shown = image;
                 ShowPage(_page, null, false);
             }
         }

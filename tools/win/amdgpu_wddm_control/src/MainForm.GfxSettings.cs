@@ -13,9 +13,9 @@ namespace AmdgpuWddmControl
 {
     public sealed partial class MainForm
     {
-        // name -> the chosen value, null for "Application decides" / "Same as all games"; only real changes are kept.
+        // name -> the chosen value, null for "Application decides"; only real changes are kept. The settings of one
+        // game belong to the Games place and live in GamePicks.Gfx (GamesPage.cs).
         readonly Dictionary<string, string> _gfxGlobalEdits = new Dictionary<string, string>(StringComparer.Ordinal);
-        readonly Dictionary<string, Dictionary<string, string>> _gfxGameEdits = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
 
         static readonly string[] GfxGraphicsNames = { "FrameRateLimit", "VSync", "Anisotropy", "MaxFrameLatency", "PerformanceOverlay", "RenderOnCpu", "FsrUpgrade", "LinearAlgebraEmulation", "ShaderModelLimit" };
         // MemoryOverflow waits for its ICD (GraphicsSettings.AwaitingIcd). WsiRoute is for all games only, so a game's
@@ -26,14 +26,6 @@ namespace AmdgpuWddmControl
         {
             if (_snap.GfxKeys == null || _gfxGlobalEdits.Count == 0) return new List<RegWrite>();
             try { return GraphicsSettings.PlanWrites(_snap.GfxKeys, null, _gfxGlobalEdits); }
-            catch (ArgumentException) { return new List<RegWrite>(); }
-        }
-
-        List<RegWrite> GfxGameWrites(string image)
-        {
-            Dictionary<string, string> edits;
-            if (_snap.GfxKeys == null || !_gfxGameEdits.TryGetValue(image, out edits) || edits.Count == 0) return new List<RegWrite>();
-            try { return GraphicsSettings.PlanWrites(_snap.GfxKeys, image, edits); }
             catch (ArgumentException) { return new List<RegWrite>(); }
         }
 
@@ -75,7 +67,7 @@ namespace AmdgpuWddmControl
 
         GfxView GfxViewOf(GfxSetting s, string image)
         {
-            return GraphicsSettings.View(s, _snap.GfxKeys, image, image == null ? null : OldShaderModel.Limit(s, StoredOf(image)));
+            return image == null ? GraphicsSettings.View(s, _snap.GfxKeys, null) : GamesPage.ViewOf(_snap, s, image);
         }
 
         // One setting: its name, its choices and its "?", then where the value comes from (a game) and its note.
@@ -85,7 +77,7 @@ namespace AmdgpuWddmControl
             var view = GfxViewOf(s, image);
             Dictionary<string, string> edits;
             if (image == null) edits = _gfxGlobalEdits;
-            else if (!_gfxGameEdits.TryGetValue(image, out edits)) edits = new Dictionary<string, string>(StringComparer.Ordinal);
+            else if (!_games.Gfx.TryGetValue(image, out edits)) edits = new Dictionary<string, string>(StringComparer.Ordinal);
             string edit;
             bool edited = edits.TryGetValue(s.Name, out edit);
             Control input;
@@ -99,9 +91,9 @@ namespace AmdgpuWddmControl
                     if (combo.SelectedIndex < 0) return;
                     Dictionary<string, string> target;
                     if (gameImage == null) target = _gfxGlobalEdits;
-                    else if (!_gfxGameEdits.TryGetValue(gameImage, out target)) _gfxGameEdits[gameImage] = target = new Dictionary<string, string>(StringComparer.Ordinal);
+                    else if (!_games.Gfx.TryGetValue(gameImage, out target)) _games.Gfx[gameImage] = target = new Dictionary<string, string>(StringComparer.Ordinal);
                     GraphicsSettings.Choose(target, s, view.Here, items[combo.SelectedIndex]);
-                    if (gameImage != null && target.Count == 0) _gfxGameEdits.Remove(gameImage);
+                    if (gameImage != null && target.Count == 0) _games.Gfx.Remove(gameImage);
                     BeginInvoke((Action)(() => ShowPage(_page, null, false)));
                 };
                 input = combo;
@@ -153,15 +145,5 @@ namespace AmdgpuWddmControl
             return l;
         }
 
-        // "Use the driver defaults" for one game: every graphics and Vulkan setting of the game back to "Same as all
-        // games". "Use the recommended settings" leaves them: the installer recommends none.
-        void ResetGameGfx(string image)
-        {
-            if (_snap.GfxKeys == null) return;
-            var edits = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var s in GraphicsSettings.All.Where(x => !x.GlobalOnly))
-                if (GfxViewOf(s, image).Game.State != GfxState.Absent) edits[s.Name] = null;
-            if (edits.Count > 0) _gfxGameEdits[image] = edits; else _gfxGameEdits.Remove(image);
-        }
     }
 }

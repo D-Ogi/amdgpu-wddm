@@ -1454,6 +1454,7 @@ static partial class UnitTests
         LaunchTests(args[0]);
         WallpaperTests(args[0]);
         GraphicsSettingsTests(args[0]);
+        GamesPageTests();
         TdrTests(args[0]);
         OcUnlockTests();
         CpuSpeedTests(args[0]);

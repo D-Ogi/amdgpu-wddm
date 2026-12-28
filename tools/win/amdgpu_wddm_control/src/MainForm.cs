@@ -354,7 +354,7 @@ namespace AmdgpuWddmControl
 
         public string CurrentPage { get { return _page; } }
 
-        Place Here() { return new Place { Page = _page, Game = _game, Scroll = _content != null ? -_content.AutoScrollPosition.Y : 0 }; }
+        Place Here() { return new Place { Page = _page, Game = _games.Shown, Scroll = _content != null ? -_content.AutoScrollPosition.Y : 0 }; }
 
         // Leaving a page with unsaved changes asks Save / Discard / Keep editing; Escape keeps editing.
         bool LeaveAllowed()
@@ -384,7 +384,7 @@ namespace AmdgpuWddmControl
             if (_back.Count == 0) return;
             if (_back.Peek().Page != _page && !LeaveAllowed()) return;
             var p = _back.Pop();
-            if (p.Game != null) _game = p.Game;
+            if (p.Game != null) _games.Shown = p.Game;
             _explainId = null;
             ShowPage(p.Page, null, true);
             if (p.Page == "system") ReadSystemTuning();

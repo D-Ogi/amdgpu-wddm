@@ -123,8 +123,8 @@ namespace AmdgpuWddmControl
                     d.GfxMv = d.CurrentMv; d.SocMv = 900;
                 }
             }
-            _game = "witcher3.exe";
-            _gameEdits["witcher3.exe"] = new Dictionary<string, bool> { { "cpu", true } };
+            _games.Shown = "witcher3.exe";
+            _games.Groups["witcher3.exe"] = new Dictionary<string, bool> { { "cpu", true } };
             // The graphics settings at their widest: a frame rate limit and the compatibility route for all games, an
             // overlay value outside the contract (drawn as not valid), witcher3 with values of its own (one not
             // valid), a changed shader model, and one edit in each scope. A fixture with keys of its own keeps them.
@@ -145,7 +145,7 @@ namespace AmdgpuWddmControl
                 _snap.GfxKeys.AddRange(new[] { all, vk, w3, w3vk });
             }
             _gfxGlobalEdits["MaxFrameLatency"] = "1";
-            _gfxGameEdits["witcher3.exe"] = new Dictionary<string, string> { { "FrameRateLimit", "144" }, { "ShaderModelLimit", "607" } };
+            _games.Gfx["witcher3.exe"] = new Dictionary<string, string> { { "FrameRateLimit", "144" }, { "ShaderModelLimit", "607" } };
             var monitor = DisplayInfo.Current().FirstOrDefault();
             if (monitor != null) _displayEdits[monitor.Device] = new DisplayEdit { Width = monitor.Width, Height = monitor.Height, RefreshHz = monitor.RefreshHz, Scaling = "center" };
             _ceilEdited = true; _ceilEdit = 1800;
