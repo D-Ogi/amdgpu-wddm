@@ -1066,7 +1066,7 @@ namespace AmdgpuWddmSetup
                 switch (id)
                 {
                     case "plan.change.kernel-signers": steps.Row(Icons.Check, Theme.Good, Strings.T(id)); break;
-                    case "plan.change.kernel-signers.code52": steps.Row(Icons.Warning, Theme.Warn, Strings.T(id), Strings.T("plan.change.efi-cks.note")); break;
+                    case "plan.change.kernel-signers.code52": steps.Row(Icons.Warning, Theme.Warn, Strings.T(id), Strings.T("plan.change.kernel-signers.code52.note")); break;
                     case "plan.change.efi-cks": steps.Row(Icons.Shield, Theme.Teal, Strings.T(id), Strings.T("plan.change.efi-cks.note")); break;
                     case "plan.change.test-mode": steps.Row(Icons.Lock, Theme.Teal, Strings.T(id), Strings.T("plan.change.test-mode.note")); break;
                     case "plan.change.test-mode.on": steps.Row(Icons.Check, Theme.Good, Strings.T(id)); break;

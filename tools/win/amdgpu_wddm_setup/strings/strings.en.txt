@@ -146,6 +146,7 @@ plan.change.test-mode.note|src|-|"Test Mode" then shows in a corner of the deskt
 plan.change.test-mode.on|src|-|Windows already runs in test mode, so nothing changes there.
 plan.change.kernel-signers|src|-|Windows test mode stays off: the signed Code Integrity policy of this PC lets Windows load the driver.
 plan.change.kernel-signers.code52|src|-|Custom Kernel Signers is active, but Windows is currently blocking the driver (Code 52).
+plan.change.kernel-signers.code52.note|src|-|To keep your apps and files, turn off Secure Boot and turn on Windows test mode. To keep Secure Boot, use "Reset this PC" or install Windows again from Nagi Windows 11 USB. Both remove your apps, and a new installation also removes your files, so make a backup first.
 plan.change.bitlocker|src|-|BitLocker protection is paused for the restarts of this installation and turns itself on again, so Windows does not ask for the recovery key.
 plan.change.bitlocker.unknown|src|-|Setup could not read the BitLocker state of this PC. It goes on anyway: keep your recovery key at hand in case Windows asks for it after a restart.
 plan.change.smartappcontrol|src|-|Smart App Control will be turned off. Windows can turn it back on only by a reset of the system.
@@ -392,7 +393,7 @@ apply.driver-handoff.body|src|-|Setup now opens the installer of the new version
 apply.failed.title|src|-|The update did not finish
 apply.failed.body|src|-|The update stopped before it was finished, and the version on this computer stays in use. Try again, or download the full release from the release page and install it.
 plan.change.efi-cks|src|-|Nagi EFI starts before Windows to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores. Windows test mode stays off.
-plan.change.efi-cks.note|src|-|On an existing Windows installation, switching to Nagi EFI requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without test mode; otherwise turn off Nagi EFI to keep Windows test mode.
+plan.change.efi-cks.note|src|-|On an existing Windows installation, switching to Nagi EFI requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without test mode; otherwise turn off Nagi EFI to keep Windows test mode. "Reset this PC" and a new installation both remove your apps, and a new installation also removes your files, so make a backup first.
 efi.disk|src|-|Target system disk for Nagi EFI
 result.restart-efi-cks.title|src|-|Restart Windows to activate Nagi EFI
 result.restart-efi-cks.body|src|-|Nagi EFI enables TPM 2.0, Secure Boot, IOMMU, and full CPU cores at the next start so Windows can load the signed driver without test mode. On an existing Windows installation, Custom Kernel Signers takes effect only after "Reset this PC" or a fresh install from Nagi Windows 11 USB; otherwise turn off Nagi EFI to use Windows test mode. After you log on again, setup continues by itself.

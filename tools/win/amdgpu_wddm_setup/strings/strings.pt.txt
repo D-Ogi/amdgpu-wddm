@@ -145,6 +145,7 @@ plan.change.test-mode.note|mt|9a9c5086|Aí aparece "Modo de Teste" em um canto d
 plan.change.test-mode.on|mt|cf315297|O Windows já roda em modo de teste, então nada muda aí.
 plan.change.kernel-signers|mt|ad5b4221|O modo de teste do Windows continua desligado: a política assinada de Integridade de Código deste PC permite que o Windows carregue o driver.
 plan.change.kernel-signers.code52|mt|cc0c9dae|O Custom Kernel Signers está ativo, mas o Windows está bloqueando o driver no momento (Código 52).
+plan.change.kernel-signers.code52.note|mt|77b29b8f|Para manter seus aplicativos e arquivos, desative o Secure Boot e ative o modo de teste do Windows. Para manter o Secure Boot, use "Restaurar o PC" ou instale o Windows novamente pelo Nagi Windows 11 USB. Ambos removem seus aplicativos, e uma nova instalação também remove seus arquivos, então faça um backup primeiro.
 plan.change.bitlocker|mt|f43553fa|A proteção do BitLocker é pausada durante as reinicializações desta instalação e volta a ligar sozinha, para que o Windows não peça a chave de recuperação.
 plan.change.bitlocker.unknown|mt|67f2277e|O Setup não conseguiu ler o estado do BitLocker deste PC. Ele continua mesmo assim: tenha sua chave de recuperação à mão caso o Windows a peça após uma reinicialização.
 plan.change.smartappcontrol|mt|90e7f550|O Controle Inteligente de Aplicativos será desligado. O Windows só pode ligá-lo de novo com uma redefinição do sistema.
@@ -391,7 +392,7 @@ apply.driver-handoff.body|mt|ebef72f8|Agora o Setup abre o instalador da nova ve
 apply.failed.title|mt|e3b2ad5f|A atualização não terminou
 apply.failed.body|mt|f7d37c9d|A atualização parou antes de terminar, e a versão deste computador continua em uso. Tente de novo ou baixe a versão completa na página da versão e instale-a.
 plan.change.efi-cks|mt|cc2c364f|O Nagi EFI inicia antes do Windows para ativar TPM 2.0, Secure Boot, IOMMU e todos os núcleos da CPU. O modo de teste do Windows permanece desativado.
-plan.change.efi-cks.note|mt|373390d2|Em uma instalação existente do Windows, mudar para o Nagi EFI exige "Restaurar o PC" ou uma instalação limpa pelo Nagi Windows 11 USB antes que o Windows confie no driver sem o modo de teste; caso contrário, desative o Nagi EFI para manter o modo de teste do Windows.
+plan.change.efi-cks.note|mt|e98bcc10|Em uma instalação existente do Windows, mudar para o Nagi EFI exige "Restaurar o PC" ou uma instalação limpa pelo Nagi Windows 11 USB antes que o Windows confie no driver sem o modo de teste; caso contrário, desative o Nagi EFI para manter o modo de teste do Windows. Tanto "Restaurar o PC" quanto uma nova instalação removem seus aplicativos, e uma nova instalação também remove seus arquivos, então faça um backup primeiro.
 efi.disk|mt|4ae850c9|Disco do sistema de destino para o Nagi EFI
 result.restart-efi-cks.title|mt|89bbdc47|Reinicie o Windows para ativar o Nagi EFI
 result.restart-efi-cks.body|mt|5a195be8|O Nagi EFI ativa TPM 2.0, Secure Boot, IOMMU e todos os núcleos da CPU na próxima inicialização para que o Windows carregue o driver assinado sem o modo de teste. Em uma instalação existente do Windows, o Custom Kernel Signers só entra em vigor após "Restaurar o PC" ou uma instalação limpa pelo Nagi Windows 11 USB; caso contrário, desative o Nagi EFI para usar o modo de teste do Windows. Após entrar novamente, a instalação continua sozinha.
