@@ -20,8 +20,6 @@
 1	bugprone-assignment-in-if-condition	driver/shim/bc250_hpd.c	eb5cd70b20d581be	an assignment within an 'if' condition is bug-prone
 1	bugprone-assignment-in-if-condition	driver/shim/bc250_hpd.c	f65fefe64af51270	an assignment within an 'if' condition is bug-prone
 1	bugprone-branch-clone	driver/kmd/board_memory_detect.c	3c4853e95a3e33a8	repeated branch body in conditional chain
-1	bugprone-branch-clone	driver/kmd/cpu.c	9d7718b7c8023446	repeated branch body in conditional chain
-1	bugprone-branch-clone	driver/kmd/gfx.c	10dc86b7679f6765	repeated branch body in conditional chain
 1	bugprone-branch-clone	driver/shim/atom_interpreter.inc	07fd21ff319a4aa2	repeated branch body in conditional chain
 2	bugprone-branch-clone	driver/shim/atom_interpreter.inc	554fb03d2f9d423b	switch has 8 consecutive identical branches
 1	bugprone-branch-clone	driver/shim/atom_interpreter.inc	a08a72e37418bece	if with identical then and else branches
@@ -70,7 +68,6 @@
 2	bugprone-suspicious-memory-comparison	driver/shim/dml201/display_mode_vba.c	3060b49556f3cf65	comparing object representation of type 'struct _vcs_dpi_ip_params_st' which does not have a unique object representation; consider comparing the members of the object manually
 1	bugprone-suspicious-memory-comparison	driver/shim/dml201/display_mode_vba.c	3db75c86ebf88b33	comparing object representation of type 'struct _vcs_dpi_soc_bounding_box_st' which does not have a unique object representation; consider comparing the members of the object manually
 1	bugprone-suspicious-memory-comparison	driver/shim/dml201/display_mode_vba.c	ac20e4e3764534e9	comparing object representation of type 'struct _vcs_dpi_soc_bounding_box_st' which does not have a unique object representation; consider comparing the members of the object manually
-1	bugprone-switch-missing-default-case	driver/kmd/gfx.c	720f5a934b289c2d	switching on non-enum value without default case may not cover all cases
 1	bugprone-switch-missing-default-case	driver/kmd/ih.c	720f5a934b289c2d	switching on non-enum value without default case may not cover all cases
 1	bugprone-switch-missing-default-case	driver/kmd/psp.c	720f5a934b289c2d	switching on non-enum value without default case may not cover all cases
 1	bugprone-switch-missing-default-case	driver/kmd/surface_format.h	dd46ad3579afef98	switching on non-enum value without default case may not cover all cases
@@ -81,7 +78,6 @@
 1	bugprone-unhandled-code-paths	driver/kmd/surface_format.h	d01f5f88478f1ee5	potential uncovered code path; add a default label
 5	bugprone-unhandled-code-paths	driver/shim/atom_interpreter.inc	1645f4d629e3aff8	potential uncovered code path; add a default label
 5	bugprone-unhandled-code-paths	driver/shim/atom_interpreter.inc	ddb4597fbb70b155	potential uncovered code path; add a default label
-1	clang-analyzer-core.NullDereference	driver/kmd/connector_link.c	183c95959dbb3acd	Access to field 'Owner' results in a dereference of a null pointer (loaded from variable 'c')
 1	clang-analyzer-core.NullDereference	driver/kmd/wddm.c	266570ac24740a52	Dereference of null pointer (loaded from variable 'private')
 1	clang-analyzer-core.NullDereference	driver/kmd/wddm.c	33b2d99c276eca72	Access to field 'Pitch' results in a dereference of a null pointer (loaded from field 'pCreateShadowSurfaceData')
 1	clang-analyzer-core.NullDereference	driver/kmd/wddm.c	ab2c9aa0d9ec5a57	Access to field 'Pitch' results in a dereference of a null pointer (loaded from field 'pCreateStagingSurfaceData')
@@ -90,7 +86,6 @@
 1	clang-analyzer-deadcode.DeadStores	driver/kmd/amd_identity.c	04fa6be5e640b760	Value stored to 'before' is never read
 1	clang-analyzer-deadcode.DeadStores	driver/kmd/gfx.c	d62a3b6b77b18385	Value stored to 'wptrBytes' is never read
 1	clang-analyzer-deadcode.DeadStores	driver/kmd/wddm.c	854b8f6a56c9d25e	Value stored to 'begun' is never read
-1	clang-analyzer-deadcode.DeadStores	driver/kmd/wddm.c	eccf86d27625746d	Value stored to 'why' during its initialization is never read
 2	clang-analyzer-deadcode.DeadStores	driver/shim/atom_interpreter.inc	87629d36d5ed1a9a	Value stored to 'dst' is never read
 2	clang-analyzer-deadcode.DeadStores	driver/shim/atom_interpreter.inc	d14320ed59c5dbcd	Value stored to 'val' during its initialization is never read
 1	clang-analyzer-deadcode.DeadStores	driver/shim/atom_interpreter.inc	e7003bb1fadc816f	Value stored to 'old_val' is never read
