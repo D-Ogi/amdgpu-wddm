@@ -5,7 +5,8 @@
 
 namespace native12 {
 // An SRW lock for one scope. Every way out of the scope gives the lock back, an early return included.
-class SrwExclusive final {
+// nodiscard: a guard without a name would give the lock back at its own semicolon.
+class [[nodiscard]] SrwExclusive final {
     SRWLOCK& lock_;
 
 public:
@@ -14,7 +15,7 @@ public:
     SrwExclusive(const SrwExclusive&) = delete;
     SrwExclusive& operator=(const SrwExclusive&) = delete;
 };
-class SrwShared final {
+class [[nodiscard]] SrwShared final {
     SRWLOCK& lock_;
 
 public:
@@ -23,4 +24,11 @@ public:
     SrwShared(const SrwShared&) = delete;
     SrwShared& operator=(const SrwShared&) = delete;
 };
+// For an assert in a function whose caller holds the lock: true when a thread holds it, in either mode. An SRW lock is
+// not recursive, so the try fails on the caller's own hold too.
+inline bool srw_is_held(SRWLOCK& lock) noexcept {
+    if (!TryAcquireSRWLockExclusive(&lock)) return true;
+    ReleaseSRWLockExclusive(&lock);
+    return false;
+}
 } // namespace native12

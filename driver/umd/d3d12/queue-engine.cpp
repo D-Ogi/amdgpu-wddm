@@ -5,9 +5,11 @@
 #include "queue-request.h"
 #include "srw-lock.h"
 #include <d3dkmthk.h>
+#include <cassert>
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 
 namespace native12 {
 struct QueueEngineOwner {
@@ -36,19 +38,19 @@ struct QueueEngineOwner {
 class QueueEngineRegistry::Held final {
     SrwShared registry_;
     QueueEngineOwner* const q_;
+    std::optional<SrwExclusive> state_;   // the last member: it is given back before the registry
 
 public:
-    Held(QueueEngineRegistry& registry, QueueEngineOwner* known) noexcept : registry_(registry.lock_), q_(known) {
-        AcquireSRWLockExclusive(&q_->state_lock);
-    }
+    Held(QueueEngineRegistry& registry, QueueEngineOwner* known) noexcept :
+        registry_(registry.lock_), q_(known), state_(std::in_place, known->state_lock) {}
     Held(QueueEngineRegistry& registry, void* cookie, UINT64 serial) noexcept :
         registry_(registry.lock_), q_(registry.find(cookie, serial)) {
-        if (q_) AcquireSRWLockExclusive(&q_->state_lock);
+        if (q_) state_.emplace(q_->state_lock);
     }
-    ~Held() { if (q_) ReleaseSRWLockExclusive(&q_->state_lock); }
-    Held(const Held&) = delete;
-    Held& operator=(const Held&) = delete;
-    QueueEngineOwner* queue() const noexcept { return q_; }
+    QueueEngineOwner* queue() const noexcept {
+        assert(!q_ || srw_is_held(q_->state_lock));   // the caller reads and changes the state of this queue
+        return q_;
+    }
 };
 QueueEngineOps QueueEngineOps::native() noexcept {
     QueueEngineOps ops{engine_ddi::create_engine_queue, engine_ddi::execute_command_lists};
@@ -62,6 +64,7 @@ QueueEngineRegistry::QueueEngineRegistry(Device& device, engine_ddi::DeviceConte
 
 // Caller holds lock_. Comparing the opaque cookie does not dereference it.
 QueueEngineOwner* QueueEngineRegistry::find(void* cookie, UINT64 serial) noexcept {
+    assert(srw_is_held(lock_));   // without it erase() can delete the queue under the caller
     for (auto q = head_; q; q = q->next)
         if (q == cookie && (!serial || q->serial == serial)) return q;
     return nullptr;
@@ -121,13 +124,11 @@ HRESULT QueueEngineRegistry::create(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& a
     if (device_.lost.load()) return D3DDDIERR_DEVICEREMOVED;
     HRESULT health = ops_.check_health(ops_.health_cookie);
     if (health != S_OK) { device_.remove(); return FAILED(health) ? health : E_UNEXPECTED; }
-    ContextRequest request;
-    HRESULT hr = request.prepare(args);
-    if (hr != S_OK) return hr;
     std::unique_ptr<QueueEngineOwner> created(new(std::nothrow) QueueEngineOwner(runtime, device_.callbacks));
     if (!created) return E_OUTOFMEMORY;
+    HRESULT hr = created->request.prepare(args);
+    if (hr != S_OK) return hr;
     created->desc = args; created->opened_at_bind = ContextRequest::opened_at_bind(args);
-    (void)created->request.prepare(args);   // the same arguments that request.prepare admitted
     created->operation_thread = GetCurrentThreadId();
     QueueEngineOwner* q;
     {

@@ -531,6 +531,8 @@ int main() {
         assert(f.registry.execute(stale, 0, nullptr) == E_INVALIDARG);
         unsigned unresolved = 99;
         assert(f.registry.discard_retired_metadata(unresolved) == E_PENDING && !unresolved);
+        native12::QueueEngineSlot no_serial{a.cookie, 0, &f.device};   // a live queue, but not a slot that create() filled
+        assert(f.registry.destroy(no_serial) == E_INVALIDARG && no_serial.cookie && !f.closes);
         const auto gone = a;
         assert(f.registry.destroy(a) == S_OK && !a.cookie && !a.serial && f.closes == 1);
         context = f.runtime[1].context;
