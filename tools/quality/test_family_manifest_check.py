@@ -98,9 +98,17 @@ class FamilyManifestCheckTest(unittest.TestCase):
         errs = fmc.check_repo(self.tmp)
         self.assertTrue(any("GcVersion == 0" in e for e in errs), errs)
 
+    def _before_phoenix(self, manifest: Path) -> dict:
+        # These tests supply their own Phoenix row. A duplicate would mask the intended error.
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        phoenix, = [f for f in data["families"] if f["id"] == "phoenix"]
+        self.assertEqual(phoenix["status"], "lab-only")
+        data["families"].remove(phoenix)
+        return data
+
     def test_second_release_inf_missing_fails(self) -> None:
         manifest = self.tmp / "driver/families.json"
-        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data = self._before_phoenix(manifest)
         data["families"].append(
             {
                 "id": "phoenix",
@@ -125,7 +133,7 @@ class FamilyManifestCheckTest(unittest.TestCase):
 
     def test_lab_only_pci_leaked_into_release_inf_fails(self) -> None:
         manifest = self.tmp / "driver/families.json"
-        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data = self._before_phoenix(manifest)
         data["families"].append(
             {
                 "id": "phoenix",
@@ -159,7 +167,7 @@ class FamilyManifestCheckTest(unittest.TestCase):
 
     def test_release_pci_missing_from_device_profile_fails(self) -> None:
         manifest = self.tmp / "driver/families.json"
-        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data = self._before_phoenix(manifest)
         data["families"][0]["pci_ids"].append(
             {
                 "vendor": "1002",
@@ -184,7 +192,7 @@ class FamilyManifestCheckTest(unittest.TestCase):
 
     def test_lab_only_profile_with_nonzero_gc_not_counted_for_release(self) -> None:
         manifest = self.tmp / "driver/families.json"
-        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data = self._before_phoenix(manifest)
         data["families"][0]["pci_ids"].append(
             {
                 "vendor": "1002",
@@ -222,7 +230,7 @@ class FamilyManifestCheckTest(unittest.TestCase):
 
     def test_board_features_without_board_provider_fails(self) -> None:
         manifest = self.tmp / "driver/families.json"
-        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data = self._before_phoenix(manifest)
         data["families"].append(
             {
                 "id": "phoenix",

@@ -48,15 +48,17 @@ namespace AmdgpuWddmControl
         public readonly string Service;
         public readonly string DisplayClassGuid;
         public readonly IList<DriverFamilyPciEntry> ReleaseEntries;
+        internal readonly IList<string> OwnerOnlyPrefixes;
         public readonly IList<string> ReleaseAudioPrefixes;
         public readonly IList<string> ReleaseAudioSubKeyTokens;
 
         public DriverFamilyManifest(string service, string displayClassGuid,
-            DriverFamilyPciEntry[] entries, string[] audioPrefixes, string[] audioTokens)
+            DriverFamilyPciEntry[] entries, string[] audioPrefixes, string[] audioTokens, string[] ownerOnly = null)
         {
             Service = service ?? "";
             DisplayClassGuid = displayClassGuid ?? "";
             ReleaseEntries = Array.AsReadOnly(entries ?? new DriverFamilyPciEntry[0]);
+            OwnerOnlyPrefixes = Array.AsReadOnly(ownerOnly ?? new string[0]);
             ReleaseAudioPrefixes = Array.AsReadOnly(audioPrefixes ?? new string[0]);
             ReleaseAudioSubKeyTokens = Array.AsReadOnly(audioTokens ?? new string[0]);
         }
@@ -114,6 +116,13 @@ namespace AmdgpuWddmControl
                     return true;
             }
             return false;
+        }
+
+        // A lab package can share the service. Check ownership without adding a release target.
+        internal static bool MatchesOwnerOnly(string id)
+        {
+            return !string.IsNullOrEmpty(id) && Manifest.OwnerOnlyPrefixes.Any(prefix =>
+                id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && HasHardwareIdBoundary(id, prefix.Length));
         }
 
         public static bool ContainsAnyHardwareId(string text)
@@ -198,12 +207,13 @@ namespace AmdgpuWddmControl
             var list = new List<DriverFamilyPciEntry>();
             var audioPrefixes = new List<string>();
             var audioTokens = new List<string>();
+            var ownerOnly = new List<string>();
             foreach (object famObj in families)
             {
                 var fam = famObj as IDictionary<string, object>;
                 if (fam == null) continue;
                 string status = fam.ContainsKey("status") ? Convert.ToString(fam["status"]) : "";
-                if (!string.Equals(status, "release", StringComparison.Ordinal)) continue;
+                if (status != "release" && status != "lab-only") continue;
                 string fid = fam.ContainsKey("id") ? Convert.ToString(fam["id"]) : "";
                 var pciList = fam.ContainsKey("pci_ids") ? fam["pci_ids"] as object[] : null;
                 if (pciList == null) continue;
@@ -215,6 +225,18 @@ namespace AmdgpuWddmControl
                     string dev = pci.ContainsKey("device") ? Convert.ToString(pci["device"]).ToUpperInvariant() : "";
                     if (!IsHex4(ven) || !IsHex4(dev))
                         throw new InvalidOperationException("Invalid PCI ID in families.json: " + ven + ":" + dev);
+                    if (status == "lab-only")
+                    {
+                        // Only an explicit subsystem and revision participate in the ownership check.
+                        if (!pci.ContainsKey("subsystem") && !pci.ContainsKey("revision")) continue;
+                        string sub = pci.ContainsKey("subsystem") ? pci["subsystem"] as string : null;
+                        string rev = pci.ContainsKey("revision") ? pci["revision"] as string : null;
+                        if (sub == null || rev == null || sub.Length != 8 || !IsHex4(sub.Substring(0, 4)) || !IsHex4(sub.Substring(4)) ||
+                            rev.Length != 2 || !IsHex4("00" + rev))
+                            throw new InvalidOperationException("Invalid lab PCI subsystem or revision in families.json.");
+                        ownerOnly.Add(@"PCI\VEN_" + ven + "&DEV_" + dev + "&SUBSYS_" + sub + "&REV_" + rev);
+                        continue;
+                    }
                     string aud = "";
                     if (pci.ContainsKey("audio_device") && pci["audio_device"] != null)
                     {
@@ -237,7 +259,7 @@ namespace AmdgpuWddmControl
             }
             if (list.Count == 0)
                 throw new InvalidOperationException("Invalid families.json manifest: no release PCI IDs declared.");
-            return new DriverFamilyManifest(service, displayClassGuid, list.ToArray(), audioPrefixes.ToArray(), audioTokens.ToArray());
+            return new DriverFamilyManifest(service, displayClassGuid, list.ToArray(), audioPrefixes.ToArray(), audioTokens.ToArray(), ownerOnly.ToArray());
         }
     }
 }

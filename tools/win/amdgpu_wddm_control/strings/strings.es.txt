@@ -60,6 +60,8 @@ drv.installed.none|mt|f9cee8f4|Versión instalada: desconocida.
 drv.installed.stopped|mt|58f52a20|La última instalación se detuvo antes de terminar.
 drv.owner.foreign|mt|764d72bd|Este controlador no es una versión oficial de Nagi (proveedor: {0}). Las copias no oficiales de Nagi pueden contener un virus. Use solo las versiones oficiales de Nagi.
 drv.owner.unknown|mt|f1161b91|La aplicación no pudo leer de quién es el controlador que usa la tarjeta gráfica. Por eso ahora no ofrece actualización ni reparación. Reinicie Windows y vuelva a mirar aquí.
+drv.owner.no-target|mt|57a34151|Esta versión no puede actualizar ni reparar el controlador con esta configuración de tarjetas gráficas.
+drv.owner.provider|mt|bd3972b8|Proveedor del controlador: {0}
 drv.verify.ok|mt|af4213e7|Verificación: verificado.
 drv.verify.failed|mt|d9c038fd|Verificación: no verificado (falló una comprobación).
 drv.verify.unknown|mt|72256755|Verificación: no se pudo comprobar.

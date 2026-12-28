@@ -60,6 +60,8 @@ drv.installed.none|mt|f9cee8f4|Versão instalada: desconhecida.
 drv.installed.stopped|mt|58f52a20|A última instalação parou antes de terminar.
 drv.owner.foreign|mt|764d72bd|Este driver não é uma versão oficial do Nagi (fornecedor: {0}). Cópias não oficiais do Nagi podem conter um vírus. Use somente as versões oficiais do Nagi.
 drv.owner.unknown|mt|f1161b91|O aplicativo não conseguiu ler de quem é o driver que a placa de vídeo usa. Por isso não oferece atualização nem reparo agora. Reinicie o Windows e veja aqui de novo.
+drv.owner.no-target|mt|57a34151|Esta versão não pode atualizar nem reparar o driver com esta configuração de placas de vídeo.
+drv.owner.provider|mt|bd3972b8|Fornecedor do driver: {0}
 drv.verify.ok|mt|af4213e7|Verificação: verificado.
 drv.verify.failed|mt|d9c038fd|Verificação: não verificado (uma verificação falhou).
 drv.verify.unknown|mt|72256755|Verificação: não foi possível verificar.

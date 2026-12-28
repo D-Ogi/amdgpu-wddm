@@ -11,9 +11,94 @@ using AmdgpuWddmControl;
 
 static partial class UnitTests
 {
+    static void DriverOwnerSelectionTests()
+    {
+        const string legion = @"PCI\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04\A";
+        const string cyan = @"PCI\VEN_1002&DEV_13FE&SUBSYS_00001022\B";
+        const string other = @"PCI\VEN_10DE&DEV_1234\C";
+        var amd = DriverOwner.Decide(null, "oem31.inf", "u0202094.inf", "Advanced Micro Devices, Inc.", "amdkmdag");
+        var lab = DriverOwner.Decide(null, "oem32.inf", "bc250kmd_phoenix.inf", "Nagi (amdgpu-wddm)", "bc250kmd");
+        var release = DriverOwner.Decide(null, "oem33.inf", "bc250kmd.inf", "amdgpu-wddm", "bc250kmd");
+        var basic = DriverOwner.Decide(null, "display.inf", "", "Microsoft", "BasicDisplay");
+        var failed = DriverOwner.Decide("test", null, null, null, null);
+        var map = new Dictionary<string, DriverOwner>(StringComparer.OrdinalIgnoreCase) { { legion, amd }, { cyan, release } };
+        var calls = new List<string>();
+        Func<string, DriverOwner> read = id => { calls.Add(id); return map[id]; };
+        Func<string[], DriverOwner> select = ids => DriverOwner.ReadDevices(() => ids, read);
+        Action<DriverOwner, string> blocked = (entry, name) => {
+            Check(!entry.AllowsChange, name + " blocks update");
+            Check(entry.RepairNotice(false) != null, name + " blocks repair");
+            Check(entry.RepairNotice(true) != null, name + " cannot resume on an unsupported card");
+        };
+        var unreadable = DriverOwner.ReadDevices(() => { throw new InvalidOperationException("test"); }, read);
+        Check(unreadable.State == DriverOwnerState.Unknown && unreadable.Notice == Strings.T("drv.owner.unknown"), "enumeration failed");
+        blocked(unreadable, "enumeration failed");
+        blocked(select(new string[0]), "empty enumeration");
+        blocked(select(new[] { other }), "unrelated card");
+        Check(calls.Count == 0, "does not query unrelated packages");
+        foreach (var ids in new[] { new[] { legion }, new[] { other, legion }, new[] { cyan, legion }, new[] { legion, cyan } })
+        {
+            calls.Clear();
+            var owner = select(ids);
+            string label = string.Join("+", ids.Select(i => i == legion ? "Legion" : i == cyan ? "release" : "other"));
+            Check(calls.Count(i => i == legion) == 1 && !calls.Contains(other), label + " reads the correct adapter");
+            Check(owner.State == DriverOwnerState.Foreign && owner.Provider == amd.Provider, label + " identifies stock AMD");
+            blocked(owner, label);
+        }
+        foreach (var entry in new[] { lab, basic, failed })
+        {
+            map[legion] = entry;
+            calls.Clear();
+            string lower = legion.ToLowerInvariant();
+            var card = select(new[] { lower });
+            Check(calls.SequenceEqual(new[] { lower }) && card.State == entry.State, "reads lower-case ID for " + entry.State);
+            blocked(card, "lab-only " + entry.State);
+        }
+        Check(!DriverFamilies.MatchesHardwareId(legion) && !DriverFamilies.BuildPnpWqlWhere().Contains("DEV_15BF"), "ownership does not enable release installation");
+        Check(select(new[] { cyan, other }).AllowsChange, "release beside unrelated card");
+        map[cyan] = basic;
+        Check(select(new[] { cyan }).AllowsChange, "release on BasicDisplay");
+        map[cyan] = DriverOwner.Decide(null, "", "", "", "");
+        Check(select(new[] { cyan }).AllowsChange, "present release card without a driver");
+        blocked(select(new[] { other }), "release card removed before launch");
+        map[cyan] = release;
+        map[legion] = lab;
+        blocked(select(new[] { cyan, legion }), "release and lab share the service");
+        blocked(select(new[] { legion, cyan }), "shared service in reverse order");
+        blocked(select(new[] { cyan, cyan.ToLowerInvariant() }), "ambiguous release targets");
+        foreach (var id in new[] { legion.Replace("381217AA", "380317AA"), legion.Replace("REV_04", "REV_05"),
+                                    legion.Replace("REV_04", "REV_040"), legion.Replace("DEV_15BF", "DEV_15BF0") })
+        {
+            calls.Clear();
+            Check(select(new[] { id, cyan }).AllowsChange && calls.SequenceEqual(new[] { cyan }), "wrong subsystem, revision or boundary: " + id);
+        }
+        map[legion] = amd;
+        foreach (var ids in new[] { new[] { legion }, new string[0], new[] { cyan } })
+        {
+            var owner = select(ids);
+            bool repair = ids.Contains(cyan);
+            var card = HomeStatus.Compute(new StatusInputs { Driver = new DriverCardView { InstallStopped = true }, Owner = owner });
+            var line = card.Items.Single(i => i.Text == Strings.T("status.install-stopped"));
+            string label = ids.Length == 0 ? "removed" : ids[0];
+            Check(repair ? line.Action == "repair" && line.ActionLabel != null : line.Action == null && line.ActionLabel == null, "stopped action " + label);
+            Check(line.Next == (repair ? Strings.T("status.install-stopped.next") : owner.RepairNotice(true)), "stopped reason " + label);
+            Check(card.Causes.Contains(GuideCause.InstallStopped) == repair, "stopped cause " + label);
+        }
+        foreach (string language in Strings.Languages)
+        {
+            Strings.Language = language;
+            string notice = select(new[] { legion }).Notice;
+            Check(notice.Contains(amd.Provider) && !notice.Contains("Nagi") && notice.Contains(Strings.T("drv.owner.no-target")), "neutral provider in " + language);
+            var missing = select(new string[0]);
+            Check(missing.Notice == Strings.T("drv.owner.no-target") && !string.IsNullOrEmpty(missing.Notice), "no target in " + language);
+        }
+        Strings.Language = "en";
+    }
+
     static void DriverOwnerTests(string root)
     {
         Strings.Language = "en";
+        DriverOwnerSelectionTests();
         var cases = SelfUpdate.Parse(File.ReadAllText(Path.Combine(root, @"tools\release\test-driver-owner-cases.json")));
         var seen = new HashSet<DriverOwnerState>();
         int n = 0;
@@ -33,7 +118,7 @@ static partial class UnitTests
         var foreign = DriverOwner.Decide(null, "oem12.inf", "ps5gpu.inf", "Other Program", "bc250kmd");
         var none = DriverOwner.Decide(null, "display.inf", "", "Microsoft", "BasicDisplay");
         var unknown = DriverOwner.Decide("synthetic", null, null, null, null);
-        Equal(DriverOwnerState.None, DriverOwner.Of(new DriverOwner[0]).State, "driver owner: no card is no driver");
+        Check(!DriverOwner.Of(new DriverOwner[0]).AllowsChange, "driver owner: no card to change");
         Equal(DriverOwnerState.Ours, DriverOwner.Of(new[] { none, ours }).State, "driver owner: our driver on one of two cards");
         Equal(DriverOwnerState.Foreign, DriverOwner.Of(new[] { ours, foreign, none }).State, "driver owner: ours on one card does not speak for the other one");
         Equal(DriverOwnerState.Unknown, DriverOwner.Of(new[] { ours, foreign, unknown }).State, "driver owner: one failed reading decides");
@@ -92,7 +177,7 @@ static partial class UnitTests
                 Func<string, bool> virus = text => Regex.IsMatch(text, "virus|wirus|v\u00EDrus|\u30A6\u30A4\u30EB\u30B9|\uBC14\uC774\uB7EC\uC2A4");
                 Check(parts.Length == 3 && parts[0].Contains("PROVIDER") && !virus(parts[0]) && virus(parts[1]) && parts[1].Contains("Nagi") && parts[2].Contains("Nagi") && !virus(parts[2]), "driver owner: " + lang + " warns about copies of Nagi, not about the driver of " + p);
             }
-            foreach (var x in PlainWords.Findings(new[] { foreign.Notice, unknown.Notice, Strings.T("upd.self.refused-driver-owner"), Strings.T("plan.scope.shared") }))
+            foreach (var x in PlainWords.Findings(new[] { foreign.Notice, unknown.Notice, Strings.T("drv.owner.no-target"), Strings.T("upd.self.refused-driver-owner"), Strings.T("plan.scope.shared") }))
                 Check(false, "G-NOINT: " + lang + " driver owner: " + x);
         }
         Strings.Language = "en";

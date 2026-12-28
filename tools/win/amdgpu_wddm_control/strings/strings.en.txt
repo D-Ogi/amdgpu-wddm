@@ -61,6 +61,8 @@ drv.installed.none|src|-|Installed version: not known.
 drv.installed.stopped|src|-|The last installation stopped before it finished.
 drv.owner.foreign|src|-|This driver is not an official Nagi release (provider: {0}). Unofficial copies of Nagi can contain a virus. Use only the official releases of Nagi.
 drv.owner.unknown|src|-|The app could not read whose driver the graphics card uses. So it offers no update and no repair now. Restart Windows and look here again.
+drv.owner.no-target|src|-|This release cannot update or repair the driver for this combination of graphics cards.
+drv.owner.provider|src|-|Driver provider: {0}
 drv.verify.ok|src|-|Verification: verified.
 drv.verify.failed|src|-|Verification: not verified (a check failed).
 drv.verify.unknown|src|-|Verification: could not be checked.

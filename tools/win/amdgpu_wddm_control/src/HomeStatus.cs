@@ -93,10 +93,14 @@ namespace AmdgpuWddmControl
             // the same button as the sign-in notice (StartNotice.cs), so a person who closed that window finds it here.
             else if (Recovery.GuardRefused(s)) Item(c, GuideCause.DriverNotRunning, "driver-refused", "problem", "enable-driver");
             else if (!s.DriverRunning) Item(c, GuideCause.DriverNotRunning, "driver-not-running", "problem", "restart");
-            if (d != null && d.InstallStopped) Item(c, GuideCause.InstallStopped, "install-stopped", "problem", "repair");
             // The verification checked our package. It says nothing about a card that uses the driver of another program, and
             // it is no verdict while nobody knows whose driver runs, as with a report from an earlier start of Windows.
             string noRepair = d == null || x.Owner == null ? null : x.Owner.RepairNotice(d.InstallStopped);
+            if (d != null && d.InstallStopped)
+            {
+                if (noRepair == null) Item(c, GuideCause.InstallStopped, "install-stopped", "problem", "repair");
+                else Item(c, null, "install-stopped", "attention").Next = noRepair;
+            }
             if (d != null && (noRepair == null || x.Owner.State != DriverOwnerState.Foreign))
             {
                 if (d.Verification == VerifyKind.Failed && noRepair == null) Item(c, GuideCause.VerificationFailed, "verification-failed", "problem", "repair");

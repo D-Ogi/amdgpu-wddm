@@ -61,26 +61,34 @@ namespace AmdgpuWddmControl
 
         static bool IsPublishedName(string inf) { return Regex.IsMatch(inf, @"\Aoem[0-9]+\.inf\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
 
-        // One answer for all cards. No card is the same as no driver: there is nothing that an update could replace.
+        // Package ownership and a target for this release are separate questions.
+        bool noTarget;
+
+        // Only a supported card with no installed driver permits a first install.
         public static DriverOwner Of(IEnumerable<DriverOwner> cards)
         {
-            return cards.OrderBy(c => c.State).FirstOrDefault() ?? new DriverOwner { State = DriverOwnerState.None, Detail = "no graphics card" };
+            return cards.OrderBy(c => c.State).FirstOrDefault() ?? new DriverOwner { State = DriverOwnerState.None, noTarget = true, Detail = "no supported graphics card" };
         }
 
-        public bool AllowsChange { get { return State == DriverOwnerState.Ours || State == DriverOwnerState.None; } }
+        public bool AllowsChange { get { return !noTarget && (State == DriverOwnerState.Ours || State == DriverOwnerState.None); } }
 
         // What the window says in place of an update and a repair, or null when it offers both.
         public string Notice
         {
             get
             {
+                if (noTarget && State != DriverOwnerState.Unknown)
+                {
+                    string reason = Strings.T("drv.owner.no-target");
+                    return State == DriverOwnerState.Foreign ? reason + " " + Strings.T("drv.owner.provider", Provider) : reason;
+                }
                 return AllowsChange ? null : State == DriverOwnerState.Foreign ? Strings.T("drv.owner.foreign", Provider) : Strings.T("drv.owner.unknown");
             }
         }
 
         // What Help says in place of a repair, or null. An installation of ours that stopped in the middle stays
         // repairable: the person agreed to replace the other driver, and the setup window names it again.
-        public string RepairNotice(bool installStopped) { return installStopped ? null : Notice; }
+        public string RepairNotice(bool installStopped) { return installStopped && !noTarget ? null : Notice; }
 
         // A text that can come from another program: one line of at most 100 characters, without control characters, line
         // breaks, characters that change the direction of a text, and halves of a character.
@@ -104,11 +112,31 @@ namespace AmdgpuWddmControl
 
         // ---- this computer --------------------------------------------------------------------------------------
 
-        // The answer for the supported cards that are present now. It never throws: a failed reading is Unknown.
-        public static DriverOwner ReadHere()
+        // Match Setup's single release target. A lab adapter can use the same service.
+        // Until Setup can select an adapter, do not offer a change on a mixed system.
+        static DriverOwner ForDevices(IEnumerable<string> ids, Func<string, DriverOwner> read)
         {
-            try { return Of(DisplayDevices().Where(DriverFamilies.MatchesHardwareId).Select(Read).ToList()); }
-            catch (Exception e) { return Decide(e.Message, null, null, null, null); }
+            var cards = new List<DriverOwner>();
+            int targets = 0;
+            foreach (string id in ids)
+            {
+                if (DriverFamilies.MatchesHardwareId(id)) targets++;
+                else if (!DriverFamilies.MatchesOwnerOnly(id)) continue;
+                cards.Add(read(id));
+            }
+            var owner = Of(cards);
+            if (targets == 1 && cards.Count == 1) return owner;
+            return new DriverOwner { State = owner.State, Provider = owner.Provider, noTarget = true,
+                Detail = "release targets " + targets + ", cards checked " + cards.Count + ": " + owner.Detail };
+        }
+
+        // The answer for the supported cards that are present now. It never throws: a failed reading is Unknown.
+        public static DriverOwner ReadHere() { return ReadDevices(DisplayDevices, Read); }
+
+        internal static DriverOwner ReadDevices(Func<IEnumerable<string>> devices, Func<string, DriverOwner> read)
+        {
+            try { return ForDevices(devices(), read); }
+            catch (Exception e) { return new DriverOwner { noTarget = true, Detail = Plain("device list: " + e.Message) }; }
         }
 
         static DriverOwner Read(string instance)

@@ -65,6 +65,24 @@
           "board_features": false
         }
       ]
+    },
+    {
+      "id": "phoenix",
+      "name": "AMD Phoenix",
+      "inf": "driver/phoenix/inf/bc250kmd_phoenix.inf",
+      "status": "lab-only",
+      "board_provider": "none",
+      "pci_ids": [
+        {
+          "vendor": "1002",
+          "device": "15BF",
+          "subsystem": "381217AA",
+          "revision": "04",
+          "model": "DeviceName",
+          "name": "AMD Radeon Graphics",
+          "board_features": false
+        }
+      ]
     }
   ]
 }
