@@ -39,6 +39,11 @@ static long Write(void* ctx,unsigned long reg,unsigned long value)
     MODEL* m=ctx;unsigned i=slot(reg);long status=access(m);
     if(i==NREGS)return BC250_DISP_STATUS_ACCESS_DENIED;
     if(status<0)return status;
+    // Pattern changes share the word with FEC. Check every write, including intermediate values.
+    if(reg==REG(DP_DPHY_CNTL)) {
+        const unsigned long fec=MASK(DP_DPHY_CNTL,DPHY_FEC_READY_SHADOW)|MASK(DP_DPHY_CNTL,DPHY_FEC_EN);
+        CHECK(((value^m->value[i])&fec)==0);
+    }
     m->value[i]=value;return 0;
 }
 static void reset(MODEL* m)
@@ -86,6 +91,18 @@ int main(void)
         CHECK(field(&m,REG(DP_DPHY_SCRAM_CNTL),MASK(DP_DPHY_SCRAM_CNTL,DPHY_SCRAMBLER_BS_COUNT))==0x1ff);
         CHECK(Bc250DpPhyDisableTraining(&io)==0);
         CHECK(field(&m,REG(DP_LINK_CNTL),MASK(DP_LINK_CNTL,DP_LINK_TRAINING_COMPLETE))==0);
+    }
+    // Exercise both values of each software control. Hardware owns the active status.
+    for(op=0;op<8;++op) {
+        unsigned bits;
+        for(bits=0;bits<4;++bits) {
+            unsigned long ready=MASK(DP_DPHY_CNTL,DPHY_FEC_READY_SHADOW),en=MASK(DP_DPHY_CNTL,DPHY_FEC_EN);
+            unsigned long *word;
+            reset(&m);
+            word=&m.value[slot(REG(DP_DPHY_CNTL))];
+            *word=(*word&~(ready|en))|((bits&1u)?ready:0ul)|((bits&2u)?en:0ul);
+            CHECK(operation(&io,op)==0);
+        }
     }
     // Every access failure aborts all later writes: never advertise trained after a failed control access.
     for(op=0;op<8;++op) {
