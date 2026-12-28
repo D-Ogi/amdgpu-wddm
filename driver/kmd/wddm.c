@@ -6649,6 +6649,64 @@ static void WddmResolvePreStartIommuPolicy(int DmaRemappingCapable, ULONG Device
                                 ExclusiveAccessImpl, MapAperture2Impl, OutPolicy);
 }
 
+// M15.14 increment 2: the second optional trailer of the UMDRIVERPRIVATE answer, by the rule of the first one.
+// Two start-latched facts the compositor's user-mode driver must have before it may answer
+// CheckDirectFlipSupport TRUE: the operator's switch (ANDed at WddmStart with the kernel gate and with every
+// start-latched fact the flip path needs) and the source geometry Bc250ScanoutAdmit admits now. That is the
+// committed source mode (display modes, modeset.c), or the POST geometry when none is committed; the field
+// names keep "post" for the ABI. Both are read at each query, so the trailer and the admission change together
+// when a mode is committed. A reader that queried the shorter buffer gets exactly what it got before, and a
+// shell against a driver without this trailer reads zeros and refuses.
+//   Nothing is written at all while the handshake is off, not even a header with flags 0: a start with the
+// switch closed is then byte for byte 0.7.207.1 for every buffer size, and a reader that keys on the magic and
+// forgets the flag cannot act on a closed switch or read a live geometry out of a start that offers no flip.
+static void WddmWriteScanoutCapsTrailer(_Inout_ BC250_DEVICE* Device, BC250_WDDM* Wddm,
+                                        _In_ const DXGKARG_QUERYADAPTERINFO* QueryAdapterInfo)
+{
+    PUCHAR trailer = (PUCHAR)QueryOutput(QueryAdapterInfo, BC250_SCANOUT_CAPS_TOTAL);
+    struct bc250_scanout_caps scanout = {0};
+    if (Wddm == NULL || !Wddm->DirectFlipHandshake || trailer == NULL) return;
+    scanout.magic = BC250_SCANOUT_CAPS_MAGIC;
+    scanout.version = BC250_SCANOUT_CAPS_VERSION;
+    scanout.size = sizeof(scanout);
+    // BD-247: no DirectFlip while the path is rotated. The plane does not rotate, so only a chain that its
+    // application drew already rotated could be scanned out, and the shells cannot tell one from another;
+    // with the flag clear they compose (rule "gated"), and the compositor rotates the chain with the
+    // desktop. The scan-out primaries of the shells follow the same flag.
+    scanout.flags = Bc250RotationAngle((ULONG)Device->Rotation, TRUE) == 0 ? BC250_SCANOUT_CAPS_DIRECT_FLIP : 0u;
+    // M15.14 (0.7.216.20): the plane takes the table's non-firmware SCANOUT_PRIMARY rows (R8G8B8A8,
+    // R10G10B10A2) only after the firmware's format was captured at WddmStart, which ran before this.
+    // BD-197: and only while the flip path programs them, which is the rule of DcnPlaneFormatsOpen.
+    if (DcnPlaneFormatsOpen(Device)) scanout.flags |= BC250_SCANOUT_CAPS_PLANE_FORMATS;
+    if (Bc250DcnCapsHdr10(Device->DcnCaps) &&
+        (scanout.flags & BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
+        InterlockedCompareExchange(&Device->CommittedWireBpc, 0, 0) == 10 &&
+        ReadULongNoFence(&Device->CommittedSourceFormat) == (ULONG)D3DDDIFMT_A2B10G10R10)
+        scanout.flags |= BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
+    // BD-223 step R3: this parser admits the scan-out record of a displayable surface
+    // (surface_resource_private.h). A version answer, so both flavours say it, and only with DIRECT_FLIP.
+    if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) scanout.flags |= BC250_SCANOUT_CAPS_DISPLAYABLE;
+    // BD-223 Part S (docs/design/mpo.md): the user-mode half of the MPO contract follows DRIVERCAPS
+    // SupportMultiPlaneOverlay (WddmDriverCaps), with the same plane count, and rides only with DIRECT_FLIP
+    // so BD-247 rotation closes both together. Release never emits MPO_PLANE1.
+    if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)
+        scanout.flags |= WddmMpoFlags(Wddm->ScaledPlane, Device->WddmLevel);
+    if (WddmDesktopOnGpu(Device))
+        scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    scanout.flags = bc250_scanout_window_flags(scanout.flags, GuardLabComposeWindows(), Wddm->ScaledPlane);
+#endif
+    scanout.post_width = (unsigned int)DisplaySourceWidth(Device);
+    scanout.post_height = (unsigned int)DisplaySourceHeight(Device);
+    RtlCopyMemory(trailer+BC250_SCANOUT_CAPS_OFFSET,
+                  &scanout,sizeof(scanout));
+    // BD-247: one line each time the answer changes (a rotation opens or closes DirectFlip), not one per query.
+    if (InterlockedExchange(&Wddm->ScanoutCapsLogged, (LONG)scanout.flags + 1) != (LONG)scanout.flags + 1)
+        GuardLog("wddm: scan-out caps trailer flags 0x%X direct-flip %u rotation %u source %ux%u", scanout.flags,
+                 (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) ? 1u : 0u,
+                 Bc250RotationAngle((ULONG)Device->Rotation, TRUE), scanout.post_width, scanout.post_height);
+}
+
 static DXGKDDI_QUERYADAPTERINFO Bc250WddmQueryAdapterInfo;
 static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const DXGKARG_QUERYADAPTERINFO* QueryAdapterInfo)
 {
@@ -6887,62 +6945,8 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             RtlCopyMemory(trailer+BC250_ADAPTER_IDENTITY_OFFSET,
                           &identity,sizeof(identity));
         }
-        // M15.14 increment 2: the second optional trailer, by the same rule. Two start-latched facts the
-        // compositor's user-mode driver must have before it may answer CheckDirectFlipSupport TRUE: the
-        // operator's switch (ANDed at WddmStart with the kernel gate and with every start-latched fact
-        // the flip path needs) and the source geometry Bc250ScanoutAdmit admits now. That is the committed
-        // source mode (display modes, modeset.c), or the POST geometry when none is committed; the field
-        // names keep "post" for the ABI. Both are read at each query, so the trailer and the admission
-        // change together when a mode is committed. A reader that queried
-        // the shorter buffer gets exactly what it got before, and a shell against a driver without this
-        // trailer reads zeros and refuses.
-        //   Nothing is written at all while the handshake is off, not even a header with flags 0: a start
-        // with the switch closed is then byte for byte 0.7.207.1 for every buffer size, and a reader that
-        // keys on the magic and forgets the flag cannot act on a closed switch or read a live geometry
-        // out of a start that offers no flip.
-        trailer = (PUCHAR)QueryOutput(QueryAdapterInfo, BC250_SCANOUT_CAPS_TOTAL);
-        if (wddm != NULL && wddm->DirectFlipHandshake && trailer != NULL) {
-            struct bc250_scanout_caps scanout = {0};
-            scanout.magic = BC250_SCANOUT_CAPS_MAGIC;
-            scanout.version = BC250_SCANOUT_CAPS_VERSION;
-            scanout.size = sizeof(scanout);
-            // BD-247: no DirectFlip while the path is rotated. The plane does not rotate, so only a chain that its
-            // application drew already rotated could be scanned out, and the shells cannot tell one from another;
-            // with the flag clear they compose (rule "gated"), and the compositor rotates the chain with the
-            // desktop. The scan-out primaries of the shells follow the same flag.
-            scanout.flags = Bc250RotationAngle((ULONG)device->Rotation, TRUE) == 0 ? BC250_SCANOUT_CAPS_DIRECT_FLIP : 0u;
-            // M15.14 (0.7.216.20): the plane takes the table's non-firmware SCANOUT_PRIMARY rows (R8G8B8A8,
-            // R10G10B10A2) only after the firmware's format was captured at WddmStart, which ran before this.
-            // BD-197: and only while the flip path programs them, which is the rule of DcnPlaneFormatsOpen.
-            if (DcnPlaneFormatsOpen(device)) scanout.flags |= BC250_SCANOUT_CAPS_PLANE_FORMATS;
-            if (Bc250DcnCapsHdr10(device->DcnCaps) &&
-                (scanout.flags & BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
-                InterlockedCompareExchange(&device->CommittedWireBpc, 0, 0) == 10 &&
-                ReadULongNoFence(&device->CommittedSourceFormat) == (ULONG)D3DDDIFMT_A2B10G10R10)
-                scanout.flags |= BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
-            // BD-223 step R3: this parser admits the scan-out record of a displayable surface
-            // (surface_resource_private.h). A version answer, so both flavours say it, and only with DIRECT_FLIP.
-            if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) scanout.flags |= BC250_SCANOUT_CAPS_DISPLAYABLE;
-            // BD-223 Part S (docs/design/mpo.md): the user-mode half of the MPO contract follows DRIVERCAPS
-            // SupportMultiPlaneOverlay (WddmDriverCaps), with the same plane count, and rides only with DIRECT_FLIP
-            // so BD-247 rotation closes both together. Release never emits MPO_PLANE1.
-            if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)
-                scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
-            if (WddmDesktopOnGpu(device))
-                scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-            scanout.flags = bc250_scanout_window_flags(scanout.flags, GuardLabComposeWindows(), wddm->ScaledPlane);
-#endif
-            scanout.post_width = (unsigned int)DisplaySourceWidth(device);
-            scanout.post_height = (unsigned int)DisplaySourceHeight(device);
-            RtlCopyMemory(trailer+BC250_SCANOUT_CAPS_OFFSET,
-                          &scanout,sizeof(scanout));
-            // BD-247: one line each time the answer changes (a rotation opens or closes DirectFlip), not one per query.
-            if (InterlockedExchange(&wddm->ScanoutCapsLogged, (LONG)scanout.flags + 1) != (LONG)scanout.flags + 1)
-                GuardLog("wddm: scan-out caps trailer flags 0x%X direct-flip %u rotation %u source %ux%u", scanout.flags,
-                         (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) ? 1u : 0u,
-                         Bc250RotationAngle((ULONG)device->Rotation, TRUE), scanout.post_width, scanout.post_height);
-        }
+        // M15.14 increment 2: the second optional trailer, by the same rule. The function above states it.
+        WddmWriteScanoutCapsTrailer(device, wddm, QueryAdapterInfo);
         break;
     }
     default:

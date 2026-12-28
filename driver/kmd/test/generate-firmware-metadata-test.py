@@ -26,6 +26,8 @@ mpo_a=wddm.index('#define BC250_WDDM_SCALED_PLANE_CHECK ')
 mpo_b=wddm.index('static ULONG WddmScaledPlaneStart(',mpo_a)
 code+=wddm[mpo_a:mpo_b]+'\n'
 code+=function(wddm,'static int WddmDesktopOnGpu(')
+# The scan-out caps trailer of the branch is its own function in wddm.c; the branch only calls it.
+code+=function(wddm,'static void WddmWriteScanoutCapsTrailer(')
 a=wddm.index('    case DXGKQAITYPE_UMDRIVERPRIVATE:');b=wddm.index('    default:',a)
 code+='static NTSTATUS QueryCaps(BC250_DEVICE* device, QUERY* QueryAdapterInfo) {\n NTSTATUS status=STATUS_INVALID_PARAMETER;\n switch(DXGKQAITYPE_UMDRIVERPRIVATE) {\n'+wddm[a:b]+' }\n return status;\n}\n'
 if '--omit-runtime-firmware' in sys.argv[3:]:
