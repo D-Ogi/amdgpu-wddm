@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5857,
+  "ours": 5861,
   "mixed": 79,
   "foreign": 120
  },
@@ -3769,6 +3769,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/phoenix_dcn314_routes.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/phoenix_dcn314_scanout.h": {
    "state": "tracked",
    "class": "ours",
@@ -3820,6 +3825,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/phoenix_paging.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_port_status.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -9012,6 +9022,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/state/history/02c7eed429a46a20825918b23c7adc364f5748f57bacc97b342bfac60d961860.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/state/history/10a842d7bc8cc70f80a65bbb4583ea2dc60e72395444b997d1eae76e85688e3c.json": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
