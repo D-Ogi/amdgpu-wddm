@@ -4,7 +4,7 @@
 
 The development file swap. It puts new user-mode driver files of a rebuild into the active driver package of the lab unit, and puts the installed files back. A fix gets to the lab without a release set and without a package.
 
-The swap changes only the user-mode files of the active `bc250kmd` package in the DriverStore. It does not run pnputil. It does not restart the device or the operating system. It does not change the kernel driver. When a running process holds a file, the swap renames that file aside to `<name>.swap-aside-<utc>` and writes the new file under the old name. The process keeps the old image until it ends, and a new process loads the new file.
+The swap changes only the user-mode files of the active driver package in the DriverStore. The package is `bc250kmd.inf_<id>`, or `bc250kmd_<family>.inf_<id>` for another GPU family. It does not run pnputil. It does not restart the device or the operating system. It does not change the kernel driver. When a running process holds a file, the swap renames that file aside to `<name>.swap-aside-<utc>` and writes the new file under the old name. The process keeps the old image until it ends, and a new process loads the new file.
 
 ## Commands
 
@@ -73,6 +73,7 @@ The swap refuses, with one line, and writes nothing, when:
   - the guard's `config.json` cannot be read, or it names no client service or no client directory
   - a management action of `guard.ps1` runs. A swap keeps the mutex of these actions until it ends.
 - a process runs from a directory of the HLK client, or a process with a client name has no readable path. The directories are `%SystemDrive%\WTT`, `%ProgramFiles%\Windows Kits\10\Hardware Lab Kit\Client`, and the ones in the guard's `config.json`. The client names come from `config.json` only.
+- a file of the table is not in the package. A package can have no `x86` file at all, and then only `x64` roles can change.
 - the record control fails (see above)
 - the lab state belongs to another package (see State)
 

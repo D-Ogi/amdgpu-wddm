@@ -4,7 +4,7 @@
 """Development file swap: new user-mode driver files into the active driver package of the lab, and back.
 
 A fix reaches the lab by a rebuild of the changed components and a swap of their files, with no release set and
-no package. The swap changes user-mode files of the active bc250kmd package in the DriverStore and nothing else:
+no package. The swap changes user-mode files of the active driver package in the DriverStore and nothing else:
 no pnputil, no device restart, no OS restart, no KMD change. A held file is renamed aside, so a running process
 keeps its old image and a new process loads the new file.
 
@@ -426,7 +426,7 @@ def main(argv=None, lab=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('step', choices=('plan', 'swap', 'status', 'restore'))
     p.add_argument('--file', action='append', default=[], help='<x64|x86>:<role>=<path>')
-    p.add_argument('--package', help='refuse unless the lab runs this package (bc250kmd.inf_<id>)')
+    p.add_argument('--package', help='refuse unless the lab runs this package (bc250kmd.inf_<id>, bc250kmd_<family>.inf_<id>)')
     p.add_argument('--drop-stale', action='store_true', help='restore: delete a state of another package')
     p.add_argument('--lab-base', default=LAB_BASE, help=argparse.SUPPRESS)
     p.add_argument('--work', type=Path, default=REPO / 'scratch' / 'dev-swap', help='host staging directory')

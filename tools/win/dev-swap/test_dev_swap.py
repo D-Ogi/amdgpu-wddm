@@ -47,6 +47,7 @@ from image_identity import image_digest  # noqa: E402
 
 PACKAGE = 'bc250kmd.inf_amd64_0123456789abcdef'
 OTHER = 'bc250kmd.inf_amd64_fedcba9876543210'
+FAMILY = 'bc250kmd_phoenix.inf_amd64_0011223344556677'
 CAPS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
 
 
@@ -131,14 +132,14 @@ class DevSwapTests(unittest.TestCase):
         self.installed = {k: sha(p) for k, p in self.paths(self.pkg).items()}
 
     # ---- the fake tree ----
-    def make_package(self, name, tag):
+    def make_package(self, name, tag, arches=('x64', 'x86')):
         pkg = self.root / 'repo' / name
-        for r in self.table:
+        for r in (r for r in self.table if r.arch in arches):
             sub = pkg / ('wow64' if r.arch == 'x86' else '') / r.role.split('-')[0].replace('dxvk', 'd3d11').replace('vkd3d', 'd3d12')
             sub.mkdir(parents=True, exist_ok=True)
             if r.pe:
                 make_image(sub / r.name, r, f'{tag}-{r.key}')
-        for arch in ('x64', 'x86'):
+        for arch in arches:
             rec = self.by_key[f'{arch}:d3d11-record']
             eng = next(pkg.rglob(self.by_key[f'{arch}:dxvk'].name))
             icd = next(pkg.rglob(self.by_key[f'{arch}:d3d11-icd'].name))
@@ -179,7 +180,7 @@ class DevSwapTests(unittest.TestCase):
 
     def paths(self, pkg=None):
         pkg = pkg or self.pkg
-        return {r.key: next(pkg.rglob(r.name)) for r in self.table}
+        return {r.key: p for r in self.table for p in pkg.rglob(r.name)}
 
     def new(self, key, tag, **kw):
         r = self.by_key[key]
@@ -542,6 +543,44 @@ class DevSwapTests(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn(f'dropped the stale state of package {PACKAGE}', text)
         self.assertFalse((self.base / 'state').exists())
+
+    # The package of another GPU family has its own INF name, and it can have no WoW64 lane.
+    def test_a_family_package_without_the_wow64_lane(self):
+        self.pkg = self.make_package(FAMILY, 'family', arches=('x64',))
+        self.installed = {k: sha(p) for k, p in self.paths().items()}
+        self.facts(FAMILY)
+        code, text = self.main('status')
+        self.assertEqual(code, 0, text)
+        self.assertIn(f'package {FAMILY}', text)
+        self.assertIn('a swap can run now', text)
+        icd, shell = self.new('x64:d3d11-icd', 'icd'), self.new('x86:d3d12-shell', 'x')
+        self.refused('swap', '--file', f'x64:icd={icd}', '--file', f'x86:d3d12={shell}',
+                     says='x86:d3d12-shell: 0 copies in the package')
+        code, text = self.main('swap', '--file', f'x64:icd={icd}', '--package', FAMILY)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(sha(self.paths()['x64:d3d11-icd']), sha(icd))
+        self.assertEqual(sha(self.paths()['x64:d3d12-icd']), sha(icd))
+        self.assertEqual(self.main('restore')[0], 0, self.last)
+        self.assert_installed()
+
+    def test_a_lane_with_a_missing_file_is_refused(self):
+        icd = self.new('x64:d3d11-icd', 'icd')
+        for key in ('x86:vkd3d', 'x64:vkd3d'):
+            with self.subTest(key):
+                gone = self.paths()[key]
+                kept = gone.read_bytes()
+                gone.unlink()
+                self.installed.pop(key)
+                self.refused('swap', '--file', f'x64:icd={icd}', says=f'{key} {gone.name}: 0 copies in the package')
+                gone.write_bytes(kept)
+                self.installed[key] = sha(gone)
+
+    def test_a_package_of_another_name_is_not_ours(self):
+        icd = self.new('x64:d3d11-icd', 'icd')
+        for name in ('bc250kmdx.inf_amd64_0', 'bc250kmd_.inf_amd64_0', 'xbc250kmd_phoenix.inf_amd64_0', 'bc250kmd_a.b.inf_amd64_0'):
+            with self.subTest(name):
+                self.facts(name)
+                self.refused('swap', '--file', f'x64:icd={icd}', says='names no DriverStore package')
 
     def test_output_masks_lab_addresses(self):
         self.assertEqual(dev_swap.mask('ssh 10.1.2.3 refused'), 'ssh <ip> refused')

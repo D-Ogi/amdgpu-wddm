@@ -145,7 +145,8 @@ function Package-FromImagePath([string]$imagePath) {
     $i = $p.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase)
     if ($i -lt 0) { return $null }
     $parts = $p.Substring($i + $marker.Length).Split('\')
-    if ($parts.Count -ne 2 -or $parts[1] -ne "$service.sys" -or $parts[0] -notlike "$service.inf_*") { return $null }
+    # The INF of another GPU family has the name of the family after the service name.
+    if ($parts.Count -ne 2 -or $parts[1] -ne "$service.sys" -or $parts[0] -notmatch "^$service(_[a-z0-9]+)?\.inf_") { return $null }
     return $parts[0]
 }
 # The active package directory name, or a reason in .problem: the service ImagePath and every present adapter of
@@ -388,7 +389,12 @@ if ($Action -eq 'status') {
 "DEVSWAP-JSON $($report | ConvertTo-Json -Depth 6 -Compress)"
 if (-not $pkg.name) { Result 'REFUSED' "the active package is not known: $($pkg.problem)" }
 if ($guard.refusal) { Result 'REFUSED' $guard.refusal }
-foreach ($r in $roles) { if (-not $report.roles[$r.key].found) { Result 'REFUSED' "$($r.key) $($r.name): $($report.roles[$r.key].problem)" } }
+# A package can have no WoW64 lane at all. Each lane that it has must be complete.
+$wow = @($roles | Where-Object { $_.arch -eq 'x86' -and $report.roles[$_.key].found }).Count
+foreach ($r in $roles) {
+    if ($report.roles[$r.key].found -or ($r.arch -eq 'x86' -and -not $wow -and -not ($state -and $state.roles.Contains($r.key)))) { continue }
+    Result 'REFUSED' "$($r.key) $($r.name): $($report.roles[$r.key].problem)"
+}
 
 if ($Action -eq 'restore') {
     if (-not $state) { Result 'PASS' 'nothing is swapped, nothing to restore' }
@@ -435,6 +441,7 @@ $new = @{}
 foreach ($m in @($man.files)) {
     $r = @($roles | Where-Object { $_.key -eq $m.key })
     if (-not $r.Count) { Result 'REFUSED' "the manifest names $($m.key), which is not in the role table" }
+    if (-not $report.roles[$r[0].key].found) { Result 'REFUSED' "$($m.key): $($report.roles[$r[0].key].problem)" }
     $src = Join-Path $InDir ([string]$m.file)
     if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { Result 'REFUSED' "$($m.key): the staged file $($m.file) is missing" }
     if ((Sha $src) -ne ([string]$m.sha256).ToUpperInvariant()) { Result 'REFUSED' "$($m.key): the staged file is $(Sha $src), the host sent $($m.sha256)" }
