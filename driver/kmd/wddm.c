@@ -4043,6 +4043,17 @@ static const char* WddmImmediateOutcomeText(ULONG Outcome)
     return Outcome < BC250_DCN_IMMEDIATE_OUTCOMES ? text[Outcome] : "unknown";
 }
 
+// Variable refresh: the frame time of the flips, and the lines of a frame that the display engine has now.
+static void WddmSummaryRefresh(_In_ const BC250_WDDM* Wddm)
+{
+    GuardLog("wddm summary: MPO3 frame time mode %ld fixed %ld (last %lu) variable %ld (none given %ld), no-tearing %ld",
+             Wddm->Mpo3FrameTimes[0], Wddm->Mpo3FrameTimes[1], (ULONG)Wddm->Mpo3FrameTimeLast, Wddm->Mpo3FrameTimes[2],
+             Wddm->Mpo3FrameTimeOwn, Wddm->Mpo3NoTearing);
+    GuardLog("wddm summary: VRR armed %ld lines %ld-%ld now %ld-%ld", Wddm->Device->CommittedVrrActive,
+             Wddm->Device->CommittedVrrMinVTotal, Wddm->Device->CommittedVrrMaxVTotal,
+             Wddm->Device->LastProgrammedVTotalMin, Wddm->Device->LastProgrammedVTotalMax);
+}
+
 static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
 {
     ULONG i;
@@ -4444,13 +4455,7 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  Wddm->Mpo3Converted, Wddm->Mpo3PostPresents);
         GuardLog("wddm summary: MPO3 reports %ld without a plane %ld, flips with odd planes %ld retried %ld, checks %ld ok %ld",
                  Wddm->Mpo3Reports, Wddm->Mpo3ReportsEmpty, odd, Wddm->Mpo3Retries, checks, check[BC250_MPO3_OK]);
-        // Variable refresh: the frame time of the flips, and the lines of a frame that the display engine has now.
-        GuardLog("wddm summary: MPO3 frame time mode %ld fixed %ld (last %lu) variable %ld (none given %ld), no-tearing %ld",
-                 Wddm->Mpo3FrameTimes[0], Wddm->Mpo3FrameTimes[1], (ULONG)Wddm->Mpo3FrameTimeLast, Wddm->Mpo3FrameTimes[2],
-                 Wddm->Mpo3FrameTimeOwn, Wddm->Mpo3NoTearing);
-        GuardLog("wddm summary: VRR armed %ld lines %ld-%ld now %ld-%ld", Wddm->Device->CommittedVrrActive,
-                 Wddm->Device->CommittedVrrMinVTotal, Wddm->Device->CommittedVrrMaxVTotal,
-                 Wddm->Device->LastProgrammedVTotalMin, Wddm->Device->LastProgrammedVTotalMax);
+        WddmSummaryRefresh(Wddm);
         // Two lines: one with all eleven refusal counts is wider than BC250_LOG_TEXT (guardlog-width).
         GuardLog("wddm summary: MPO3 check no count/src/layer/geom/rot/flags %ld/%ld/%ld/%ld/%ld/%ld",
                  check[BC250_MPO3_COUNT], check[BC250_MPO3_SOURCE], check[BC250_MPO3_LAYER],
@@ -13744,6 +13749,7 @@ static void WddmLiftSoftwareBlank(_Inout_ BC250_DEVICE* Device)
 
 // The flip transaction, inside L: at DIRQL from dxgmms2's own synchronized call, or inside the low entry's section.
 // The edges of flip_state.h in their order: F0 FAULTING, F1 overlap, A admission, W a writer (deposit), E program.
+// Args->Duration is the frame time of the flip: from the MPO3 entry after the rule of Bc250VrrFlipFrameTime.
 static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
 {
     BC250_WDDM_FLIP* flip = (BC250_WDDM_FLIP*)Context;
@@ -13937,7 +13943,6 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // strictly serialized against every WddmPrimaryExclusiveBegin/ClearDeviceVrrState writer.
     // A VRR Duration change that moves OTG_V_TOTAL_MIN/MAX is also a hardware change so
     // same-address flips still program OPTC DRR and notify ConnectorWorker.
-    // args->Duration is the frame time of the flip: from the MPO3 entry after the rule of Bc250VrrFlipFrameTime.
     device->PendingVrrVTotalMin = 0u;
     device->PendingVrrVTotalMax = 0u;
     if (device->VidPnFlipEnabled &&
@@ -14817,6 +14822,20 @@ static void WddmMpo3CountFrameTime(_Inout_ BC250_WDDM* Wddm, UINT FrameTime, UIN
     if (FrameTime != Requested) InterlockedIncrement(&Wddm->Mpo3FrameTimeOwn);
 }
 
+// A plane that programs nothing is complete on the return of the request: a next-VSync one is answered as converted to
+// immediate (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS). Flipped: the plane that the flip answers itself, or NULL.
+static void WddmMpo3ConvertPlanes(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet,
+                                  _In_opt_ const DXGK_MULTIPLANE_OVERLAY_PLANE3* Flipped)
+{
+    UINT i;
+    for (i = 0; i < pSet->PlaneCount; i++) {
+        DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
+        if (p == Flipped || p->InputFlags.FlipImmediate) continue;
+        p->OutputFlags.FlipConvertedToImmediate = 1;
+        InterlockedIncrement(&Wddm->Mpo3Converted);
+    }
+}
+
 static DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3;
 static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const HANDLE hAdapter,
     _Inout_ DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet)
@@ -14862,10 +14881,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         status = WddmMpo3Keep(device, wddm, FALSE, 0, frameTime);
         if (NT_SUCCESS(status)) {
             WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
-            for (i = 0; i < pSet->PlaneCount; i++) {
-                DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
-                if (!p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-            }
+            WddmMpo3ConvertPlanes(wddm, pSet, NULL);
             WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
         return status;
@@ -14874,17 +14890,12 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         plane->ppContextData[0] == NULL)
     {
         // The disable-planes flip, or an enabled plane with no surface: nothing to program. The plane keeps what it
-        // shows, so the request is complete now; a next-VSync one is answered as converted to immediate
-        // (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS), and the reports name its PresentId from now on.
+        // shows, so the request is complete now, and the reports name its PresentId from now on.
         InterlockedIncrement(&wddm->Mpo3Kept);
         status = WddmMpo3Keep(device, wddm, TRUE, plane->PresentId, frameTime);
         if (!NT_SUCCESS(status)) { InterlockedIncrement(&wddm->Mpo3Failed); return status; }
         WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
-        if (!plane->InputFlags.FlipImmediate) { plane->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-        for (i = 0; i < pSet->PlaneCount; i++) {
-            DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
-            if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-        }
+        WddmMpo3ConvertPlanes(wddm, pSet, NULL);
         WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
         return status;
     }
@@ -14960,10 +14971,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
             if (soon && !effectiveImmediate &&
                 device->WddmLevel >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)
                 plane->OutputFlags.HsyncInterruptCompletion = 1;
-            for (i = 0; i < pSet->PlaneCount; i++) {
-                DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
-                if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-            }
+            WddmMpo3ConvertPlanes(wddm, pSet, plane);
             WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
     }
