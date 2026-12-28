@@ -258,9 +258,12 @@ static struct {
     unsigned resumes,writes_at_resume;
     int blank_at_resume;ULONGLONG requested_at_resume;
 } writer;
-static NTSTATUS WddmWriterResume(BC250_DEVICE*d)
+#ifndef BC250_SCANOUT_SOURCE_UNBOUND
+#define BC250_SCANOUT_SOURCE_UNBOUND 0u
+#endif
+static NTSTATUS WddmWriterResume(BC250_DEVICE*d,ULONG sourceId)
 {
-    (void)d;
+    (void)d;(void)sourceId;
     ++writer.resumes;writer.blank_at_resume=plane_is_blank;writer.requested_at_resume=model.requested;
     writer.writes_at_resume=model.writes;
     return writer.status;

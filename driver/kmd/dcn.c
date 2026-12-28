@@ -1336,7 +1336,7 @@ static NTSTATUS DcnFirmwareSurfaceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Unb
     NTSTATUS status;
     ULONG waited=0;
     if (!Serialized) {
-        status = WddmWriterResume(Device);
+        status = WddmWriterResume(Device, BC250_SCANOUT_SOURCE_UNBOUND);
         if (!NT_SUCCESS(status)) return status;
     }
     // Captured before any address write, so this also covers a bugcheck midway
@@ -1988,7 +1988,7 @@ static NTSTATUS DcnReservedSurfaceCore(_Inout_ BC250_DEVICE* Device, ULONG Width
         !DcnPlaneFormatRegisters(Device,BC250_PLANE_FORMAT_ARGB8888,&format))
         return STATUS_DEVICE_NOT_READY;
     if (!Serialized) {
-        status = WddmWriterResume(Device);
+        status = WddmWriterResume(Device, BC250_SCANOUT_SOURCE_UNBOUND);
         if (!NT_SUCCESS(status)) return status;
     }
     io.Context=Device; io.Read=RuntimeRead; io.Write=RuntimeWrite; io.Stall=RuntimeStall;

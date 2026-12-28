@@ -41,9 +41,9 @@ if($WrongSavedSurface) {
 if($ResumeRefusalIgnored) {
     $path="$Out\post_display_actual.c"
     $text=[IO.File]::ReadAllText($path)
-    $pattern='status = WddmWriterResume\(Device\);\r?\n        if \(!NT_SUCCESS\(status\)\) return status;'
+    $pattern='status = WddmWriterResume\(Device, BC250_SCANOUT_SOURCE_UNBOUND\);\r?\n        if \(!NT_SUCCESS\(status\)\) return status;'
     if(([regex]::Matches($text,$pattern)).Count -ne 2){throw 'Resume refusal mutation anchor changed'}
-    $text=[regex]::Replace($text,$pattern,'status = WddmWriterResume(Device); (void)status;')
+    $text=[regex]::Replace($text,$pattern,'status = WddmWriterResume(Device, BC250_SCANOUT_SOURCE_UNBOUND); (void)status;')
     [IO.File]::WriteAllText($path,$text)
 }
 if($SavedApplicationSurface) {

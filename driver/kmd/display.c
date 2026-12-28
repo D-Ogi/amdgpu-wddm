@@ -2241,7 +2241,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
             device->DcnWriteEnabled && device->VidPnFlipEnabled) {
             const BOOLEAN mutated = Result->Outcome == BC250_PATH_PLANE_PLAN;
             ULONG primary = 0;
-            if (!WddmPrimaryExclusiveBegin(device, BC250_WRITER_MODESET_COMMIT, &primary)) {
+            if (!WddmPrimaryExclusiveBegin(device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &primary)) {
                 status = STATUS_DEVICE_BUSY;
                 device->ModeActive = FALSE;
                 Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
@@ -2257,7 +2257,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Outcome = BC250_PATH_PLANE_PLAN;
                     Result->Picture = BC250_PATH_PICTURE_DRIVER;
                 }
-                finish = WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                finish = WddmPrimaryExclusiveEnd(device, BC250_SCANOUT_SOURCE_UNBOUND, primary, TRUE);
                 if (!NT_SUCCESS(finish)) {
                     status = finish;
                     device->ModeActive = FALSE;
@@ -2265,7 +2265,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Status = status;
                 }
             } else {
-                (void)WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                (void)WddmPrimaryExclusiveEnd(device, BC250_SCANOUT_SOURCE_UNBOUND, primary, TRUE);
                 device->ModeActive = FALSE;
                 Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                 Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
@@ -2351,14 +2351,14 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                 device->DcnWriteEnabled && device->VidPnFlipEnabled) {
                 const BOOLEAN mutated = Result->Outcome == BC250_PATH_PLANE_PLAN;
                 ULONG primary = 0;
-                if (!WddmPrimaryExclusiveBegin(device, BC250_WRITER_MODESET_COMMIT, &primary)) {
+                if (!WddmPrimaryExclusiveBegin(device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &primary)) {
                     Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                     Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
                     return STATUS_DEVICE_BUSY;
                 }
                 status = DcnSetVisibility(device, FALSE);
                 if (!NT_SUCCESS(status)) {
-                    (void)WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                    (void)WddmPrimaryExclusiveEnd(device, BC250_SCANOUT_SOURCE_UNBOUND, primary, TRUE);
                     Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                     Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
                     return status;
@@ -2368,7 +2368,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Outcome = BC250_PATH_PLANE_PLAN;
                     Result->Picture = BC250_PATH_PICTURE_DRIVER;
                 }
-                status = WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                status = WddmPrimaryExclusiveEnd(device, BC250_SCANOUT_SOURCE_UNBOUND, primary, TRUE);
                 if (!NT_SUCCESS(status)) {
                     Result->Outcome = BC250_PATH_INCOMPLETE;
                     return status;

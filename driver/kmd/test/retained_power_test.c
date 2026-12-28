@@ -51,6 +51,7 @@ typedef struct {
  int ReportActive,ReportAgain;
  int ActiveSubmissions[3],CompletionPending[3],PreemptionPending[3];
  int RefusalPending[3],RejectedPending[3],WatchdogFaulted[3];
+ ULONG SourceCount;
  BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES];
  /* BD-188 D-2: the forced pause's record of lost work (before Objects: it may change, the fields after it may not). */
  ULONG PowerLostSeq[3],PowerLostWork;
@@ -113,6 +114,7 @@ static void WddmRequeuePagingDrain(BC250_WDDM*w){(void)w;CHECK(!lockHeld&&!obser
 static void setup(BC250_DEVICE*d,BC250_WDDM*w){
  memset(w,0,sizeof(*w));memset(d,0,sizeof(*d));d->Wddm=w;observed=w;
  d->DcnBlanked=1;d->VidPnFlipEnabled=1;d->DcnVsyncArmed=1;
+ w->SourceCount=1u;
  w->VSyncEnabled=1;w->Objects=d;w->Aperture=&w->Lock;w->CaptureOwner=&w->Objects;
  w->SubmittedFence[0]=123;w->SubmittedFence[1]=456;
  w->LastReportedFence[0]=123;w->LastReportedFence[1]=456;w->LastCompletedFence=456;
@@ -170,6 +172,15 @@ int main(void){
  CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
  setup(&d,&w);w.VSyncEnabled=0;w.Source[0].Mpo3.PendingValid=1u;CHECK(WddmSuspendRetained(&d)==0);
  CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
+ // Two active sources: retained pause marks every active source needing restore, and an owed flip on source 1
+ // alone still re-arms VSync on resume when VSyncEnabled == 0.
+ setup(&d,&w);w.SourceCount=2u;w.VSyncEnabled=0;w.Source[1].DesiredOwed=TRUE;
+ CHECK(WddmSuspendRetained(&d)==0 && w.Source[0].PrimaryNeedsRestore && w.Source[1].PrimaryNeedsRestore);
+ CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
+ setup(&d,&w);w.SourceCount=2u;w.VSyncEnabled=0;w.Source[1].RetireOwed=TRUE;
+ CHECK(WddmSuspendRetained(&d)==0);CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
+ setup(&d,&w);w.SourceCount=2u;w.VSyncEnabled=0;w.Source[1].Mpo3.PendingValid=1u;
+ CHECK(WddmSuspendRetained(&d)==0);CHECK(WddmResumeRetained(&d)==0 && d.DcnVsyncArmed && !arms);
  setup(&d,&w);currentIrql=2;CHECK(WddmSuspendRetained(&d)==STATUS_INVALID_DEVICE_STATE && !flushes);CHECK(WddmResumeRetained(&d)==STATUS_INVALID_DEVICE_STATE);currentIrql=0;
  d.Wddm=NULL;CHECK(WddmSuspendRetained(&d)==STATUS_DEVICE_NOT_READY);CHECK(WddmResumeRetained(&d)==STATUS_DEVICE_NOT_READY);
  // BD-188 drain: a job that completes on its normal path inside the bound lets the way down go on.

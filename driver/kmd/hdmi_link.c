@@ -142,7 +142,7 @@ void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
     if (!c || !plan || !workspace) { GuardLog("hdmilink: refused: workspace allocation");goto done; }
     c->Device=Device;c->Owner=KeGetCurrentThread();
     io.Context=c;io.Owned=Owned;io.Allowed=Allowed;io.Read=Read;io.Write=Write;io.NowUs=NowUs;io.DelayUs=Delay;
-    if (!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_HDMI_START,&generation)) {
+    if (!WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_START,&generation)) {
         GuardLog("hdmilink: refused: primary busy");goto done;
     }
     exclusive=TRUE;
@@ -171,7 +171,7 @@ void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
         Device->InheritedSignal.PixelRate,c->Link.Count);
 done:
     if (exclusive) {
-        status=WddmPrimaryExclusiveEnd(Device,generation,FALSE);
+        status=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE);
         if (!NT_SUCCESS(status)) {
             // End kept the ownership state and queued recovery. Do not start
             // audio after a primary transaction that could not finish.
@@ -230,11 +230,11 @@ BOOLEAN HdmiLinkStop(BC250_DEVICE *Device)
     ULONG generation;BOOLEAN restored;NTSTATUS finish;
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL) return FALSE;
     if (!Device->HdmiLinkContext) return TRUE;
-    if (!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_HDMI_STOP,&generation)) {
+    if (!WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_STOP,&generation)) {
         GuardLog("hdmilink: restore deferred: primary busy");return FALSE;
     }
     restored=HdmiLinkStopOwned(Device);
-    finish=WddmPrimaryExclusiveEnd(Device,generation,FALSE);
+    finish=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE);
     if (!NT_SUCCESS(finish)) GuardLog("hdmilink: restore primary transaction end failed 0x%08lX",finish);
     return restored && NT_SUCCESS(finish);
 }

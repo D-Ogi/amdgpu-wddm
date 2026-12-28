@@ -1651,11 +1651,11 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
         DcnCursorPipeGone(Device);
         DpAudioStop(Device);
         if(!DpAudioQuiesced(Device))return STATUS_DEVICE_NOT_READY;
-        if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_DISABLE,&primary))return STATUS_DEVICE_BUSY;
+        if(!WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_DISABLE,&primary))return STATUS_DEVICE_BUSY;
         if(Device->DisplayBridgeOps->BlankOutput!=NULL)
             bridgeStatus=Device->DisplayBridgeOps->BlankOutput(Device,Device->DisplayBridgeContext,TRUE);
         Device->SourceVisible=FALSE;Device->ModeActive=FALSE;
-        finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
+        finish=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,primary,TRUE);
         if(!NT_SUCCESS(finish))bridgeStatus=finish;
         return bridgeStatus;
     }
@@ -1666,7 +1666,7 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     // .35's journal belongs to the inherited timing only. Discharge it before
     // this owner changes any clocks; otherwise stop could replay it over HDMI.
     if(!HdmiLinkStop(Device))return STATUS_DEVICE_DATA_ERROR;
-    if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_DISABLE,&primary))return STATUS_DEVICE_BUSY;
+    if(!WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_DISABLE,&primary))return STATUS_DEVICE_BUSY;
     // I3 before the flag below: later writers find this bridge current with HUBP blank.
     DcnLinkSurfaceAdopt(Device);
     // c->Generation is this operation's generation while it runs (LinkOwned), and, after it, the sink generation of
@@ -1686,7 +1686,7 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     KeReleaseSpinLock(&Device->Connector.CecLock,irql);
     InterlockedExchange(&Device->RuntimeDisplayChanged,1);
     InterlockedExchange(&Device->RuntimePostValid,0);
-    finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
+    finish=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,primary,TRUE);
     if(!NT_SUCCESS(finish))status=finish;
     return status;
 }
@@ -2094,7 +2094,7 @@ static NTSTATUS CommitBridge(BC250_DEVICE* Device,const LINK_REQUEST* r,BC250_PA
 {
     const BC250_DISPLAY_BRIDGE_OPS* ops=Device->DisplayBridgeOps;
     ULONG primary=0;NTSTATUS status,finish;
-    if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary))return STATUS_DEVICE_BUSY;
+    if(!WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_COMMIT,&primary))return STATUS_DEVICE_BUSY;
     if(r->Timing) {
         D3DKMDT_VIDEO_SIGNAL_INFO signal;
         SignalFor(r->Timing,&signal);
@@ -2112,7 +2112,7 @@ static NTSTATUS CommitBridge(BC250_DEVICE* Device,const LINK_REQUEST* r,BC250_PA
         if(NT_SUCCESS(status))PathAnswer(Out,BC250_PATH_OFF,BC250_PATH_PICTURE_OFF,0);
         else PathAnswer(Out,BC250_PATH_DARK,BC250_PATH_PICTURE_UNKNOWN,0);
     }
-    finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
+    finish=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,primary,TRUE);
     if(NT_SUCCESS(finish))return status;
     if(NT_SUCCESS(status))Out->Outcome=BC250_PATH_INCOMPLETE;
     else PathAnswer(Out,BC250_PATH_REFUSED,BC250_PATH_PICTURE_UNKNOWN,0);
@@ -2344,7 +2344,7 @@ static NTSTATUS CommitLink(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RE
     TargetRecord(c,r->Snapshot,r->Timing,r->SourceWidth,r->SourceHeight,(ULONG)r->Scaling);
     status=CommitAdmit(c,r,Out,&action);
     if(NT_SUCCESS(status) && action!=LINK_ACTION_NONE) {
-        writer=WddmPrimaryExclusiveBegin(d,BC250_WRITER_LINK_COMMIT,&primary);
+        writer=WddmPrimaryExclusiveBegin(d,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_COMMIT,&primary);
         if(writer)status=action==LINK_ACTION_BLANK?CommitBlank(c,Out):CommitChange(c,r,Out);
         else {Out->Picture=BC250_PATH_PICTURE_UNKNOWN;status=STATUS_DEVICE_BUSY;}
     }
@@ -2357,7 +2357,7 @@ static NTSTATUS CommitLink(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RE
     if(writer) {
         // Rollback restored the reserved bridge. Only End may select the latest
         // application surface, under the interrupt lock that also accepts deposits.
-        finish=WddmPrimaryExclusiveEnd(d,primary,
+        finish=WddmPrimaryExclusiveEnd(d,BC250_SCANOUT_SOURCE_UNBOUND,primary,
             Out->Outcome!=BC250_PATH_REFUSED && Out->Outcome!=BC250_PATH_RECOVERED);
         if(!NT_SUCCESS(finish)) {
             if(NT_SUCCESS(status))Out->Outcome=BC250_PATH_INCOMPLETE;
@@ -2551,7 +2551,7 @@ static NTSTATUS SuspendLink(BC250_DEVICE* Device,BOOLEAN LocalOnly)
     if(!DpAudioQuiesced(Device))return STATUS_DEVICE_NOT_READY;
     // A detached link is off and its plane blank: nothing to take or restore (BD-195, I6).
     if(!c->Active && !c->UsedDsc && !c->UsedPconFrl && !c->UsedPconColorConv) {Begin(c,c->Generation,TRUE);CecSuspendLocked(c,(BOOLEAN)!LocalOnly);End(c);c->Suspended=TRUE;return STATUS_SUCCESS;}
-    if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_SUSPEND,&generation))return STATUS_DEVICE_BUSY;
+    if(!WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_SUSPEND,&generation))return STATUS_DEVICE_BUSY;
     Begin(c,c->Generation,TRUE);
     if(!LocalOnly && c->UsedVrr) ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
     status=SuspendStreamLocked(c,LocalOnly);
@@ -2562,7 +2562,7 @@ static NTSTATUS SuspendLink(BC250_DEVICE* Device,BOOLEAN LocalOnly)
     if(NT_SUCCESS(status))status=DcnSetVisibility(Device,FALSE);
     if(NT_SUCCESS(status))Device->SourceVisible=FALSE;
     if(NT_SUCCESS(status))c->Suspended=TRUE;
-    finish=WddmPrimaryExclusiveEnd(Device,generation,TRUE);
+    finish=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,generation,TRUE);
     return NT_SUCCESS(finish)?status:finish;
 }
 
@@ -2590,11 +2590,11 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
     // An inactive link stays off; the next commit, full or power-on, applies a mode (BD-195, I6).
     if(!c->Active) {c->Suspended=FALSE;CecResumeReapplyLocked(c,Generation);return STATUS_SUCCESS;}
     if(!c->Current.Valid)return STATUS_DEVICE_NOT_READY;
-    if(!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_RESUME,&primary))return STATUS_DEVICE_BUSY;
+    if(!WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_RESUME,&primary))return STATUS_DEVICE_BUSY;
     Begin(c,Generation,FALSE);c->Next=c->Current;
     status=ClockSessionEnter(c);
     if(!NT_SUCCESS(status)) {
-        End(c);finish=WddmPrimaryExclusiveEnd(Device,primary,FALSE);
+        End(c);finish=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,primary,FALSE);
         return NT_SUCCESS(finish)?status:finish;
     }
     InterlockedExchange(&Device->RuntimePostValid,0);
@@ -2617,7 +2617,7 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
         Bc250DpCecResumeChanged(&Device->Connector.Cec);
         KeReleaseSpinLock(&Device->Connector.CecLock,cecIrql);
     }
-    ClockSessionLeave(c);End(c);finish=WddmPrimaryExclusiveEnd(Device,primary,TRUE);
+    ClockSessionLeave(c);End(c);finish=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,primary,TRUE);
     return NT_SUCCESS(finish)?status:finish;
 }
 
@@ -2767,7 +2767,7 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE* Device,BC250_LINK_HANDOFF* Handoff)
         ConnectorOperationAcquire(Device);
         c=Device->ConnectorLink;
         if((c && c->UsedVrr) || InterlockedCompareExchange(&Device->CommittedVrrActive,0,0)!=0) {
-            if(WddmPrimaryExclusiveBegin(Device,BC250_WRITER_LINK_COMMIT,&primary)) {
+            if(WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_COMMIT,&primary)) {
                 if(c && c->UsedVrr) {
                     Begin(c,c->Generation,TRUE);
                     ConnectorLinkDisarmVrrLocked(c,Device,TRUE);
@@ -2775,7 +2775,7 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE* Device,BC250_LINK_HANDOFF* Handoff)
                 } else {
                     ClearDeviceVrrState(Device);
                 }
-                (void)WddmPrimaryExclusiveEnd(Device,primary,TRUE);
+                (void)WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,primary,TRUE);
             } else {
                 Handoff->Status=STATUS_DEVICE_BUSY;
                 Handoff->Action=BC250_LINK_HANDOFF_FAILED;

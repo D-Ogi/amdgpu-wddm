@@ -70,8 +70,8 @@ if ($Mutations) {
         @('runtime-post-size', 'C->Width!=d->RuntimePost.Width || C->Height!=d->RuntimePost.Height', 'C->Width!=d->RuntimePost.Width'),
         @('cleanup-unlock', 'if (c.LockOwned) Result->UnlockStatus=LatchUnlock(&c,&Result->Unlock[1]);',
           'if (c.LockOwned && Arm==Bc250LatchUnlocked) Result->UnlockStatus=LatchUnlock(&c,&Result->Unlock[1]);'),
-        @('cleanup-fault', 'WddmLatchProbeCheck(Device,c.Generation,TRUE)',
-          'WddmLatchProbeCheck(Device,c.Generation,FALSE)'),
+        @('cleanup-fault', 'WddmLatchProbeCheck(Device,BC250_SCANOUT_SOURCE_UNBOUND,c.Generation,TRUE)',
+          'WddmLatchProbeCheck(Device,BC250_SCANOUT_SOURCE_UNBOUND,c.Generation,FALSE)'),
         @('late-lock', 'if (Arm==Bc250LatchLockAfterProgram) {', 'if (Arm==Bc250LatchArmCount) {'),
         @('end-failure', 'return Result->EndStatus;', 'return STATUS_SUCCESS;')
     )

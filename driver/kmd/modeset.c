@@ -657,7 +657,7 @@ NTSTATUS ModesetCommitResult(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG He
         out->Status = STATUS_SUCCESS;
         return STATUS_SUCCESS;
     }
-    if (!WddmPrimaryExclusiveBegin(Device, BC250_WRITER_MODESET_COMMIT, &generation))
+    if (!WddmPrimaryExclusiveBegin(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &generation))
     {
         m->Busy++;
         ExReleaseFastMutex(&m->Lock);
@@ -687,7 +687,7 @@ NTSTATUS ModesetCommitResult(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG He
         out->Picture = BC250_PATH_PICTURE_UNKNOWN;
     }
     {
-        const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, generation, invalidate);
+        const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, BC250_SCANOUT_SOURCE_UNBOUND, generation, invalidate);
         if (!NT_SUCCESS(finish)) {
             if (status >= 0) out->Outcome = BC250_PATH_INCOMPLETE;
             status = finish;
@@ -785,12 +785,12 @@ void ModesetPowerDown(_Inout_ BC250_DEVICE* Device)
     ExAcquireFastMutex(&m->Lock);
     if (m->PipeChanged && !m->Suspended)
     {
-        if (WddmPrimaryExclusiveBegin(Device, BC250_WRITER_MODESET_D3, &generation))
+        if (WddmPrimaryExclusiveBegin(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_D3, &generation))
         {
             if (Device->DcnDiverged) flip = DcnFlipToFirmwareSurface(Device);
             status = NT_SUCCESS(flip) ? RestoreNative(Device, &result) : flip;
             {
-                const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, generation, TRUE);
+                const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, BC250_SCANOUT_SOURCE_UNBOUND, generation, TRUE);
                 if (!NT_SUCCESS(finish)) status=finish;
             }
         }
@@ -831,7 +831,7 @@ void ModesetPowerUp(_Inout_ BC250_DEVICE* Device)
     if (status >= 0) verdict = Bc250PipeShapeCheck(&shape, Device->Post.Width, Device->Post.Height, &maxLevel);
     if (NT_SUCCESS(status) && maxLevel < m->Level) status=STATUS_NOT_SUPPORTED;
     if (NT_SUCCESS(status) &&
-        !WddmPrimaryExclusiveBegin(Device, BC250_WRITER_MODESET_D0, &generation)) status=STATUS_DEVICE_BUSY;
+        !WddmPrimaryExclusiveBegin(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_D0, &generation)) status=STATUS_DEVICE_BUSY;
     if (!NT_SUCCESS(status))
     {
         m->PipeChanged = FALSE;
@@ -848,7 +848,7 @@ void ModesetPowerUp(_Inout_ BC250_DEVICE* Device)
     DcnPlaneShapeModeset(Device, FALSE);       // BD-223
     status = Bc250ScalerProgram(&io, &m->Plan, &m->LastResult);
     {
-        const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, generation, FALSE);
+        const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, BC250_SCANOUT_SOURCE_UNBOUND, generation, FALSE);
         if (!NT_SUCCESS(finish)) status=finish;
         m->LastStatus=status;
     }

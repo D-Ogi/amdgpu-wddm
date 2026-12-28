@@ -54,7 +54,9 @@ param(
                  'mpo3-describe-scannable-dropped', 'flip-scannable-dropped',
                  'mpo-caps-render-only-guard', 'mpo3-flip-render-only-guard', 'vsync-ctrl-render-only-guard',
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
-                 'group-post-ignored', 'group-source-ignored')][string]$Mutation = '',
+                 'group-post-ignored', 'group-source-ignored',
+                 'source-notify-wrong-slot', 'source-destroy-only-zero', 'source-destroy-scan-only-zero',
+                 'source-wu-ignores-id', 'source-mpo3-id-dropped', 'source-late-vsync-same-addr')][string]$Mutation = '',
     [switch]$Lab,
     [ValidateRange(0, 32)][int]$MaxParallel = 0
 )
@@ -71,17 +73,17 @@ $mutations = [ordered]@{
     'low-sync-ignored' = @{ find = 'if (!NT_SUCCESS(section)) { InterlockedIncrement(&wddm->LowSyncFailed); return section; }'
         with = 'if (!NT_SUCCESS(section)) { InterlockedIncrement(&wddm->LowSyncFailed); }'
         why = 'a low call whose section ran nothing is answered as if it ran' }
-    'even-during-program' = @{ find = "never cross it.`n    InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)(generation + 1u));"
+    'even-during-program' = @{ find = "never cross it.`n    InterlockedExchange(&source->PrimarySequence, (LONG)(generation + 1u));"
         with = 'never cross it.'
         why = 'the generation stays even while the plane is written' }
-    'inherited-even' = @{ find = "between the two exchanges.`n    InterlockedExchange(&wddm->Source[0].PrimarySequence, (LONG)(Generation + 1u));"
+    'inherited-even' = @{ find = "between the two exchanges.`n    InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));"
         with = 'between the two exchanges.'
         why = 'the generation stays even while the primary of a kept mode is published' }
     'refused-stays-immediate' = @{ find = "else`n        flip->EffectiveImmediate = FALSE;"
         with = "else`n        (void)flip;"
         why = 'a refused flip reports the type that the request asked for' }
-    'writer-not-a-fact' = @{ find = 'facts.WriterActive = wddm->Source[0].WriterActive ? 1u : 0u;'
-        with = 'facts.WriterActive = wddm->Source[0].WriterActive && !wddm->Source[0].WriterActive ? 1u : 0u;'
+    'writer-not-a-fact' = @{ find = 'facts.WriterActive = source->WriterActive ? 1u : 0u;'
+        with = 'facts.WriterActive = source->WriterActive && !source->WriterActive ? 1u : 0u;'
         why = 'a request during a writer is programmed under it' }
     'gate-closed-immediate' = @{ find = 'facts.Immediate = immediate && device->VidPnFlipEnabled ? 1u : 0u;'
         with = 'facts.Immediate = immediate ? 1u : 0u;'
@@ -95,12 +97,12 @@ $mutations = [ordered]@{
     'program-fault-success' = @{ find = 'if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)'
         with = 'if (result == BC250_FLIP_RESULT_FAULT_PROGRAM && !wrote)'
         why = 'a failed write sequence is published as a programmed flip' }
-    'refused-keeps-new-record' = @{ find = 'InterlockedCompareExchange64(&wddm->Source[0].ScanoutObject, previous, record);'
+    'refused-keeps-new-record' = @{ find = 'InterlockedCompareExchange64(&source->ScanoutObject, previous, record);'
         with = '(void)previous;'
         why = 'a refusal leaves the teardown record on a buffer the plane never had' }
-    'deposit-not-owed' = @{ find = 'wddm->Source[0].WriterDeposit = TRUE;'; with = ''
+    'deposit-not-owed' = @{ find = 'source->WriterDeposit = TRUE;'; with = ''
         why = 'a software-only deposit is lost when End invalidates the old Desired' }
-    'resume-not-marked' = @{ find = 'if (NT_SUCCESS(w->Status)) w->Wddm->Source[0].WriterResumed = TRUE;'; with = ''
+    'resume-not-marked' = @{ find = 'if (NT_SUCCESS(w->Status)) source->WriterResumed = TRUE;'; with = ''
         why = 'a DRAINED readback counts after the writer resumed the plane' }
     'end-ignores-otg' = @{ find = 'DcnOtgRunning(device))'; with = 'DcnOtgRunning(device) | 1)'
         why = 'End restores an owed Desired with the OTG stopped, where no report follows' }
@@ -116,20 +118,20 @@ $mutations = [ordered]@{
     'invalidate-gate-closed' = @{ find = '!(owes && !device->VidPnFlipEnabled)'
         with = '!(owes && !device->VidPnFlipEnabled && !owes)'
         why = 'End invalidates a Desired owed to the software timer' }
-    'flush-keeps-owed' = @{ find = 'w->Wddm->Source[0].DesiredOwed = FALSE;'; with = ''
+    'flush-keeps-owed' = @{ find = 'w->Wddm->Source[s].DesiredOwed = FALSE;'; with = ''
         why = 'the D3 flush leaves a success owed, and the D3 writers program it' }
-    'owed-not-reported' = @{ find = "            wddm->Source[0].DesiredOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported);"
-        with = "            wddm->Source[0].DesiredOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported); wddm->Source[0].DesiredOwed = TRUE;"
+    'owed-not-reported' = @{ find = "            source->DesiredOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported);"
+        with = "            source->DesiredOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported); source->DesiredOwed = TRUE;"
         why = 'the report that carries Desired does not complete the owed success' }
-    'end-drops-owed' = @{ find = '                wddm->Source[0].RetireOwed = TRUE;'; with = ''
+    'end-drops-owed' = @{ find = '                source->RetireOwed = TRUE;'; with = ''
         why = 'End drops the owed flip that it could not program, and no report ever carries it (BD-407)' }
-    'unshown-blank-ignored' = @{ find = 'else if (Wddm->Source[0].DesiredOwed && DcnPlaneBlanked(Device) == 1)'
-        with = 'else if (Wddm->Source[0].DesiredOwed && DcnPlaneBlanked(Device) == 2)'
+    'unshown-blank-ignored' = @{ find = 'else if (Source->DesiredOwed && DcnPlaneBlanked(Device) == 1)'
+        with = 'else if (Source->DesiredOwed && DcnPlaneBlanked(Device) == 2)'
         why = 'an owed flip on a blanked plane waits for a latch that never comes (BD-407)' }
-    'retire-reported-twice' = @{ find = "            wddm->Source[0].RetireOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported);"
+    'retire-reported-twice' = @{ find = "            source->RetireOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported);"
         with = '            InterlockedIncrement(&wddm->OwedReported);'
         why = 'the software report does not clear the debt, so every vblank reports the retired address again (BD-407)' }
-    'flush-keeps-retire' = @{ find = '    w->Wddm->Source[0].RetireOwed = FALSE;'; with = ''
+    'flush-keeps-retire' = @{ find = '        w->Wddm->Source[s].RetireOwed = FALSE;'; with = ''
         why = 'the D3 flush leaves the unprogrammed debt, and a later vblank reports a flip the OS flushed (BD-407)' }
     'fault-no-dpc' = @{ find = "InterlockedExchange(&Wddm->FaultNotify, 1);`n    if (Device->Dxgk.DxgkCbQueueDpc != NULL) Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);"
         with = "InterlockedExchange(&Wddm->FaultNotify, 1);`n    if (Device->Dxgk.DxgkCbQueueDpc != NULL) (void)Device->Dxgk.DeviceHandle;"
@@ -163,10 +165,10 @@ $mutations = [ordered]@{
     'retirement-failure-ignored' = @{ find = 'else if (!NT_SUCCESS(w->Status)) {'
         with = 'else if (!NT_SUCCESS(w->Status) && NT_SUCCESS(w->Status)) {'
         why = 'an unretired old application surface is made available to a long writer' }
-    'retirement-ready-too-soon' = @{ find = "wddm->Source[0].WriterActive = TRUE;`n    wddm->Source[0].WriterReady = FALSE;"
-        with = "wddm->Source[0].WriterActive = TRUE;`n    wddm->Source[0].WriterReady = TRUE;"
+    'retirement-ready-too-soon' = @{ find = "source->WriterActive = TRUE;`n    source->WriterReady = FALSE;"
+        with = "source->WriterActive = TRUE;`n    source->WriterReady = TRUE;"
         why = 'the long operation is authorized before bridge programming and retirement' }
-    'destroy-before-retirement' = @{ find = 'if (!wddm->Source[0].WriterReady || wddm->Faulting) { d->Refused = TRUE; return TRUE; }'
+    'destroy-before-retirement' = @{ find = 'if (!source->WriterReady || wddm->Faulting) { d->Refused = TRUE; return TRUE; }'
         with = 'if (wddm->Faulting) { d->Refused = TRUE; return TRUE; }'
         why = 'a concurrent destroy frees the application surface before retirement' }
     'resume-unlocked-fallback' = @{ find = "status = WddmSection(Device, WddmWriterResumeLocked, &w);`n    if (!NT_SUCCESS(status)) {"
@@ -212,13 +214,13 @@ $mutations = [ordered]@{
         with = ''
         why = 'a shape is programmed with no allocation to hold it to' }
     # BD-307: plane 0 of the MPO3 DDIs.
-    'mpo3-report-off' = @{ find = 'if (!WddmMpo3Notify(notify->Device, &notify->Data)) WddmNotifyCall(notify->Device, &notify->Data);'
+    'mpo3-report-off' = @{ find = 'if (!WddmMpo3Notify(notify->Device, source, &notify->Data)) WddmNotifyCall(notify->Device, &notify->Data);'
         with = 'if (((void)WddmMpo3Notify, 1)) WddmNotifyCall(notify->Device, &notify->Data);'
         why = 'an MPO3 flip is reported by its address, which does not retire it' }
     'mpo3-report-type' = @{ find = 'mpo.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2;'
         with = 'mpo.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;'
         why = 'the PresentId report goes out under the CRTC_VSYNC type' }
-    'mpo3-legacy-kept' = @{ find = '            Bc250Mpo3Legacy(&flip->Wddm->Source[0].Mpo3);'; with = '            (void)0;'
+    'mpo3-legacy-kept' = @{ find = '            Bc250Mpo3Legacy(&flip->Source->Mpo3);'; with = '            (void)0;'
         why = 'a legacy flip leaves the MPO3 report on' }
     'mpo3-refused-tracked' = @{ find = '    if (NT_SUCCESS(flip->Result))'; with = '    if (((void)flip->Result, 1))'
         why = 'the PresentId of a flip the transaction refused is reported' }
@@ -255,11 +257,11 @@ $mutations = [ordered]@{
     'scaled-level21-stretch' = @{ find = '        if (Level >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)'
         with = '        if (Level >= BC250_WDDM_MPO3_DDI_LEVEL)'
         why = 'release emits STRETCH_CAPS at WDDM 2.1 before GetMultiPlaneOverlayCaps is live' }
-    'vsync-drops-owed' = @{ find = '    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(wddm)) return;'
+    'vsync-drops-owed' = @{ find = '    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(source)) return;'
         with = '    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0)) return;'
         why = 'WddmDcnVsync drops an owed next-VSync flip when VSyncEnabled is 0 (BD-439)' }
-    'vsync-notify-no-suppress' = @{ find = "            if (!WddmHasOwedFlip(wddm))`n            {`n                notify->Suppressed = TRUE;`n                return TRUE;`n            }"
-        with = '            if (!WddmHasOwedFlip(wddm)) (void)notify;'
+    'vsync-notify-no-suppress' = @{ find = "            if (!WddmHasOwedFlip(source))`n            {`n                notify->Suppressed = TRUE;`n                return TRUE;`n            }"
+        with = '            if (!WddmHasOwedFlip(source)) (void)notify;'
         why = 'WddmNotifyRoutine emits a spurious CRTC_VSYNC interrupt when VSyncEnabled is 0 and no flip is owed' }
     'vsync-ctrl2-no-phase' = @{ find = "        case DXGK_VSYNC_DISABLE_KEEP_PHASE:`n        case DXGK_VSYNC_DISABLE_NO_PHASE:"
         with = '        case DXGK_VSYNC_DISABLE_KEEP_PHASE:'
@@ -267,6 +269,24 @@ $mutations = [ordered]@{
     'mpo3-gpu-clock-zero' = @{ find = "    WddmReadGpuClockDirql(Device, &mpo.CrtcVsyncWithMultiPlaneOverlay2.GpuFrequency,`n                          &mpo.CrtcVsyncWithMultiPlaneOverlay2.GpuClockCounter);"
         with = '    (void)WddmReadGpuClockDirql;'
         why = 'WddmMpo3Notify leaves GpuFrequency and GpuClockCounter zero (BD-412)' }
+    'source-notify-wrong-slot' = @{ find = '    BC250_SOURCE_SCANOUT* source = notify->Source;'
+        with = '    BC250_SOURCE_SCANOUT* source = notify->Source != NULL && wddm != NULL ? &wddm->Source[0] : NULL;'
+        why = 'VSync notification clears owed state on source 0 instead of the reported source' }
+    'source-destroy-only-zero' = @{ find = "    ULONG s, count = WddmActiveSources(Wddm);`n    BOOLEAN anyTaken = FALSE;"
+        with = "    ULONG s, count = WddmActiveSources(Wddm) > 0u ? 1u : 0u;`n    BOOLEAN anyTaken = FALSE;"
+        why = 'WddmDestroyRestore retires only source 0 and leaves source 1 scanning freed memory' }
+    'source-destroy-scan-only-zero' = @{ find = "    ULONG s, count = WddmActiveSources(Wddm);`n    for (s = 0; s < count; s++)`n        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject"
+        with = "    ULONG s, count = WddmActiveSources(Wddm) > 0u ? 1u : 0u;`n    for (s = 0; s < count; s++)`n        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject"
+        why = 'WddmAllocationScanned checks only source 0 and misses an allocation scanned by source 1' }
+    'source-wu-ignores-id' = @{ find = 'if (r->Record == 0 || r->End != BC250_WU_OPEN || r->SourceId != sourceId || r->Generation != Generation) continue;'
+        with = 'if (r->Record == 0 || r->End != BC250_WU_OPEN || ((void)sourceId, 0) || r->Generation != Generation) continue;'
+        why = 'WddmWuClose matches equal generations across different sources' }
+    'source-mpo3-id-dropped' = @{ find = "    RtlZeroMemory(&flip, sizeof(flip));`n    flip.VidPnSourceId = pSet->VidPnSourceId;`n    flip.hAllocation = data->hAllocation;"
+        with = "    RtlZeroMemory(&flip, sizeof(flip));`n    flip.VidPnSourceId = 0;`n    flip.hAllocation = data->hAllocation;"
+        why = 'MPO3 flip drops VidPnSourceId and always flips source 0' }
+    'source-late-vsync-same-addr' = @{ find = 'if (notify->CheckSequence && (ULONG)source->PrimarySequence != notify->Sequence &&'
+        with = 'if (((void)notify->CheckSequence, 0) && (ULONG)source->PrimarySequence != notify->Sequence &&'
+        why = 'a late VSync sampled before detach retires a newly flipped surface at the same address' }
     'mpo3-gpu-clock-no-ip' = @{ find = 'Device->Mmio != NULL && Device->ClockTsc.MmioValid != 0 &&'
         with = 'Device->Mmio != NULL &&'
         why = 'WddmReadGpuClockDirql ignores ClockTsc.MmioValid and reads MMIO when no TSC descriptor is valid' }
@@ -375,11 +395,11 @@ $planeMutations = [ordered]@{
     'mpo3-imm-cap-ignored' = @{ find = 'return (SupportMpo && FlipImmediateMmIo != 0u && Level >= BC250_WDDM_MPO3_DDI_LEVEL) ? TRUE : FALSE;'
         with = 'return (SupportMpo && FlipImmediateMmIo != 0u && ((void)Level, 1)) ? TRUE : FALSE;'
         why = 'WddmMpoImmediateFlipSupported ignores WDDM level gating' }
-    'mpo3-imm-guard-dropped' = @{ find = '(wddm->Source[0].PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
-        with = '(wddm->Source[0].PrimaryNeedsRestore || ((void)DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat), 0)))'
+    'mpo3-imm-guard-dropped' = @{ find = '(source->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
+        with = '(source->PrimaryNeedsRestore || ((void)DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat), 0)))'
         why = 'WddmFlipTransaction allows immediate flips across shape, pitch or format changes' }
-    'mpo3-imm-restore-dropped' = @{ find = '(wddm->Source[0].PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
-        with = '(((void)wddm->Source[0].PrimaryNeedsRestore, 0) || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
+    'mpo3-imm-restore-dropped' = @{ find = '(source->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
+        with = '(((void)source->PrimaryNeedsRestore, 0) || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
         why = 'WddmFlipTransaction allows immediate flips while PrimaryNeedsRestore is pending' }
     'mpo3-imm-dcnfmt-dropped' = @{ find = 'return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && PlaneFormat == currentFormat)'
         with = 'return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && ((void)PlaneFormat, (void)currentFormat, 1))'

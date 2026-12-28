@@ -241,11 +241,14 @@ static void ConnectorOperationAcquire(BC250_DEVICE* d)
 static void ConnectorOperationRelease(BC250_DEVICE* d)
 { CHECK(d==&device && operation_locks==1);--operation_locks; }
 static int scanout_object=1,last_invalidate;
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG k,ULONG* g)
-{ CHECK(d==&device && k>BC250_WRITER_NONE && k<BC250_WRITER_KINDS);if(primary_locks){++nested_primary;return 0;}if(acquire_fail)return 0;*g=77;++primary_locks;++primary_enters;scanned_surface=2;return 1; }
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG g,BOOLEAN changed)
+#ifndef BC250_SCANOUT_SOURCE_UNBOUND
+#define BC250_SCANOUT_SOURCE_UNBOUND 0u
+#endif
+static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG sourceId,ULONG k,ULONG* g)
+{ CHECK(d==&device && sourceId==BC250_SCANOUT_SOURCE_UNBOUND && k>BC250_WRITER_NONE && k<BC250_WRITER_KINDS);if(primary_locks){++nested_primary;return 0;}if(acquire_fail)return 0;*g=77;++primary_locks;++primary_enters;scanned_surface=2;return 1; }
+static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG sourceId,ULONG g,BOOLEAN changed)
 {
-    CHECK(d==&device && primary_locks==1 && g==77);
+    CHECK(d==&device && sourceId==BC250_SCANOUT_SOURCE_UNBOUND && primary_locks==1 && g==77);
     // BD-195, invariant I3: no writer leaves the runtime display flag over an empty RuntimePost.
     CHECK(!d->RuntimeDisplayChanged || d->RuntimePost.Pitch);
     if(primary_end_fail)return STATUS_IO_DEVICE_ERROR;
@@ -1455,9 +1458,9 @@ static void inherited_journal_controls(void)
     CHECK(!device.HdmiLinkContext && !primary_locks && !inherited_hdmi.Owner);
     HdmiLinkGetRestoreFailure(&device,&detail);CHECK(!detail.Valid && !detail.ReadbackValid);
     device.HdmiLinkContext=&inherited_hdmi;
-    CHECK(WddmPrimaryExclusiveBegin(&device,BC250_WRITER_HDMI_STOP,&generation));
+    CHECK(WddmPrimaryExclusiveBegin(&device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_STOP,&generation));
     CHECK(HdmiLinkStopOwned(&device) && !nested_primary && inherited_frees==2);
-    CHECK(primary_locks==1);WddmPrimaryExclusiveEnd(&device,generation,FALSE);
+    CHECK(primary_locks==1);WddmPrimaryExclusiveEnd(&device,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE);
     prepare_cold(BC250_SINK_HDMI);hdmi_fail_once=1;
     CHECK(commit()==STATUS_DEVICE_DATA_ERROR);
     CHECK(!nested_primary && inherited_restores==2 && inherited_frees==1);
@@ -3249,7 +3252,7 @@ static LINK_MODE mode_of(unsigned kind,ULONG bpc,BOOLEAN hdr10)
 static NTSTATUS put_on(LINK_MODE* m)
 {
     ULONG primary=0;NTSTATUS status;
-    CHECK(WddmPrimaryExclusiveBegin(&device,BC250_WRITER_LINK_COMMIT,&primary));Begin(&link,7,FALSE);
+    CHECK(WddmPrimaryExclusiveBegin(&device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_COMMIT,&primary));Begin(&link,7,FALSE);
     CHECK(ClockSessionEnter(&link)==STATUS_SUCCESS && DisableOwned(&link)==STATUS_SUCCESS);
     link.Previous=*m;link.HdrMetaValid=show.metadata;
     link.RecoveryVisible=show.was_visible;link.RecoveryModeActive=show.was_active;
@@ -3262,7 +3265,7 @@ static NTSTATUS put_on(LINK_MODE* m)
     status=Apply(&link,m,snapshot.Sink.Dpcd,show.restore,show.blank_until);
     telling=0;fail_step=cancel_after=0;
     if(!NT_SUCCESS(status) && link.Aux.Open)CHECK(CloseAux(&link)==STATUS_SUCCESS);    /* the caller does it in DisableOwned */
-    ClockSessionLeave(&link);End(&link);CHECK(WddmPrimaryExclusiveEnd(&device,primary,TRUE)==STATUS_SUCCESS);
+    ClockSessionLeave(&link);End(&link);CHECK(WddmPrimaryExclusiveEnd(&device,BC250_SCANOUT_SOURCE_UNBOUND,primary,TRUE)==STATUS_SUCCESS);
     balanced();
     if(NT_SUCCESS(status)) {
         const BOOLEAN dp=m->Protocol==BC250_LINK_DP;

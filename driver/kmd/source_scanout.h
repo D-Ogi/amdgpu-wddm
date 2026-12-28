@@ -13,8 +13,11 @@
 
 #include "mpo3_track.h"
 
-/* The driver reports one source. */
-#define BC250_SCANOUT_SOURCES 1u
+/* Largest known display block (DCN 3.1.4 has 4 pipes/OTGs; DCN 2.01 has 2). Active count is Wddm->SourceCount. */
+#define BC250_SCANOUT_SOURCES 4u
+
+/* Named source id for a writer that does not carry its source id yet; later multi-monitor wiring replaces each use. */
+#define BC250_SCANOUT_SOURCE_UNBOUND 0u
 
 typedef struct _BC250_SOURCE_SCANOUT {
     /* The published primary: the newest request that the driver answered with success, programmed or deposited. */

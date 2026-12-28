@@ -139,27 +139,30 @@ static NTSTATUS MmioDcnWriteEx(BC250_DEVICE *d,ULONG offset,ULONG value,BOOLEAN 
     }
     return writes==fail_write?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS;
 }
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE *d,ULONG kind,ULONG *g)
+#ifndef BC250_SCANOUT_SOURCE_UNBOUND
+#define BC250_SCANOUT_SOURCE_UNBOUND 0u
+#endif
+static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE *d,ULONG sourceId,ULONG kind,ULONG *g)
 {
-    CHECK(kind==BC250_WRITER_LATCH_PROBE);if(begin_fail)return FALSE;owner=1;*g=12;
+    CHECK(sourceId==BC250_SCANOUT_SOURCE_UNBOUND && kind==BC250_WRITER_LATCH_PROBE);if(begin_fail)return FALSE;owner=1;*g=12;
     if(refuse_after_begin==1)otg=0;
     if(refuse_after_begin==2) {d->RuntimeDisplayChanged=1;d->RuntimePostValid=0;}
     if(refuse_after_begin==3) {d->RuntimeDisplayChanged=1;d->RuntimePost.Height++;}
     if(refuse_after_begin==4)d->InheritedSignal.VSyncFreq.Numerator=0;
     return TRUE;
 }
-static NTSTATUS WddmWriterResume(BC250_DEVICE *d)
-{ (void)d;if(resume_fail)return STATUS_IO_DEVICE_ERROR;resumed=1;return STATUS_SUCCESS; }
-static NTSTATUS WddmLatchProbeCheck(BC250_DEVICE *d,ULONG gen,BOOLEAN fail)
+static NTSTATUS WddmWriterResume(BC250_DEVICE *d,ULONG sourceId)
+{ (void)d;CHECK(sourceId==BC250_SCANOUT_SOURCE_UNBOUND);if(resume_fail)return STATUS_IO_DEVICE_ERROR;resumed=1;return STATUS_SUCCESS; }
+static NTSTATUS WddmLatchProbeCheck(BC250_DEVICE *d,ULONG sourceId,ULONG gen,BOOLEAN fail)
 {
-    (void)d;++guards;CHECK(gen==12);
+    (void)d;++guards;CHECK(sourceId==BC250_SCANOUT_SOURCE_UNBOUND && gen==12);
     if(fail)fault=1;
     if(guards==fail_guard || !owner || !resumed || fault)return STATUS_INVALID_DEVICE_STATE;
     return STATUS_SUCCESS;
 }
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE *d,ULONG gen,BOOLEAN invalidate)
+static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE *d,ULONG sourceId,ULONG gen,BOOLEAN invalidate)
 {
-    (void)d;CHECK(gen==12 && !invalidate && owner);ended++;owner=0;
+    (void)d;CHECK(sourceId==BC250_SCANOUT_SOURCE_UNBOUND && gen==12 && !invalidate && owner);ended++;owner=0;
     return end_fail || fault?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS;
 }
 static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG card,ULONG pitch,ULONG format,

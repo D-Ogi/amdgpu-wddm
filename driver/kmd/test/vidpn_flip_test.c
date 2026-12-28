@@ -311,7 +311,7 @@ typedef struct { LONG Call; BOOLEAN On; LONGLONG Qpc; LONGLONG Owed; } BC250_WDD
 /* BD-170 r6: wddm.c's W-u record and the summary's copy of the records. */
 #define BC250_WDDM_WU_RECORDS 8u
 typedef struct {
-    LONG Record; ULONG Code; ULONGLONG Request; ULONG Flags; ULONG Generation; ULONG Writer; ULONG Deposit;
+    LONG Record; ULONG Code; ULONGLONG Request; ULONG Flags; ULONG SourceId; ULONG Generation; ULONG Writer; ULONG Deposit;
     BOOLEAN Unblank; ULONG End; LONGLONG DepositQpc; LONG ToEndUs;
 } BC250_WDDM_WU_RECORD;
 typedef struct { LONG Next; LONG ToEndMaxUs; BC250_WDDM_WU_RECORD Records[BC250_WDDM_WU_RECORDS]; } BC250_WDDM_WU_COPY;
@@ -336,6 +336,7 @@ typedef struct {
 #endif
 #include "source_scanout.h"    /* the state of one source, as the driver has it */
 typedef struct {
+    ULONG SourceCount;
     BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES];
     volatile LONG Flips, FlipsAboveDispatch, VSyncReports, ReportFailures;
     volatile LONG ImmediatePromotions, DmaFlipsRefused;     /* BD-170 */
@@ -640,13 +641,20 @@ static void WddmRingGapVsync(BC250_WDDM *w){++ringGapVsyncs;w->RingGapLastVsyncQ
 /* C50: a CRTC_VSYNC report owes the same DPC-level notification as any other, so this path has to count one. The stub
  * insists on the vsync flavour, because the only paired reports this fixture can produce are vblank ones. */
 static void WddmPairingReport(BC250_WDDM *w,BOOLEAN vsync){(void)w;CHECK(vsync);++pairedVsyncReports;}
-static BOOLEAN WddmReadCompletedPrimary(BC250_DEVICE*,BC250_WDDM*,PHYSICAL_ADDRESS*,ULONG*);
+static BOOLEAN WddmReadCompletedPrimary(BC250_DEVICE*,BC250_SOURCE_SCANOUT*,PHYSICAL_ADDRESS*,ULONG*,ULONG*);
+static BC250_SOURCE_SCANOUT* FindOddSource(BC250_DEVICE *d)
+{
+    ULONG s;
+    for(s=0;s<BC250_SCANOUT_SOURCES;s++)
+        if(d->Wddm->Source[s].PrimarySequence&1) return &d->Wddm->Source[s];
+    return NULL;
+}
 static NTSTATUS Bc250WddmSetVidPnSourceAddress(const HANDLE,const DXGKARG_SETVIDPNSOURCEADDRESS*);
 void WddmDcnVsync(BC250_DEVICE*);
 void WddmFlipFaultDpc(BC250_DEVICE*);
-BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE*,ULONG,ULONG*);
-NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE*,ULONG,BOOLEAN);
-NTSTATUS WddmWriterResume(BC250_DEVICE*);
+BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE*,ULONG,ULONG,ULONG*);
+NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE*,ULONG,ULONG,BOOLEAN);
+NTSTATUS WddmWriterResume(BC250_DEVICE*,ULONG);
 void WddmFlipFlushed(BC250_DEVICE*);
 /* The flip DDI as dxgmms2 calls it: at or below DISPATCH_LEVEL without L, above it inside L (facts M904). */
 static NTSTATUS Flip(BC250_DEVICE *d,const DXGKARG_SETVIDPNSOURCEADDRESS *request)
@@ -746,18 +754,22 @@ static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG
     hardware++;
     /* The generation is odd while the plane is written: the lock-free completion read refuses it, and a vblank DPC on
      * another processor reports nothing and never waits for L. Its stamp is put back, so this check is no vblank. */
-    CHECK(!WddmReadCompletedPrimary(d,d->Wddm,&sample,NULL));
-    CHECK(sample.QuadPart==-1);
     {
-        const LONG64 stamp=d->Wddm->RingGapLastVsyncQpc;
-        const unsigned before=reports,sections=syncs;
-        const int held=in_lock,level=irq;
-        in_lock=0;irq=DISPATCH_LEVEL;
-        d->DcnVsyncAcked=1;WddmDcnVsync(d);
-        CHECK(reports==before && syncs==sections);
-        in_lock=held;irq=level;
-        d->Wddm->RingGapLastVsyncQpc=stamp;
-        ++checks_at_vblank;
+        BC250_SOURCE_SCANOUT *odd=FindOddSource(d);
+        CHECK(odd!=NULL && !WddmReadCompletedPrimary(d,odd,&sample,NULL,NULL));
+        CHECK(sample.QuadPart==-1);
+        if(odd==&d->Wddm->Source[0])
+        {
+            const LONG64 stamp=d->Wddm->RingGapLastVsyncQpc;
+            const unsigned before=reports,sections=syncs;
+            const int held=in_lock,level=irq;
+            in_lock=0;irq=DISPATCH_LEVEL;
+            d->DcnVsyncAcked=1;WddmDcnVsync(d);
+            CHECK(reports==before && syncs==sections);
+            in_lock=held;irq=level;
+            d->Wddm->RingGapLastVsyncQpc=stamp;
+            ++checks_at_vblank;
+        }
     }
     /* The lifetime tie: the teardown record names the new buffer before the plane is written with it, so a destroy
      * that reads it on another processor now waits for L and then restores. */
@@ -876,11 +888,19 @@ static int DcnOtgRunning(const BC250_DEVICE *d){(void)d;CHECK(in_lock);++otg_rea
 static NTSTATUS DcnFaultBlank(BC250_DEVICE *d){(void)d;CHECK(in_lock);++fault_blanks;return fault_blank_status;}
 /* Programming is not retirement. The separate actual-DCN suite measures full-frame EARLIEST lag. This boundary
  * leaves the old displayed surface until the PASSIVE retirement operation; the hook injects OS work meanwhile. */
+static BC250_SOURCE_SCANOUT* FindWriterSource(BC250_DEVICE *d,volatile LONG *generation)
+{
+    ULONG s;
+    for(s=0;s<BC250_SCANOUT_SOURCES;s++)
+        if(generation==&d->Wddm->Source[s].PrimarySequence) return &d->Wddm->Source[s];
+    return NULL;
+}
 static NTSTATUS DcnWriterBridge(BC250_DEVICE *d,volatile LONG *generation,ULONG expected,BOOLEAN *wrote,
                               BC250_DCN_WRITER_BRIDGE *bridge)
 {
-    CHECK(in_lock && generation==&d->Wddm->Source[0].PrimarySequence && (ULONG)*generation==expected && (expected&1));
-    CHECK(d->Wddm->Source[0].WriterActive && !d->Wddm->Source[0].WriterReady);
+    BC250_SOURCE_SCANOUT *src=FindWriterSource(d,generation);
+    CHECK(in_lock && src!=NULL && (ULONG)*generation==expected && (expected&1));
+    CHECK(src!=NULL && src->WriterActive && !src->WriterReady);
     ++bridge_writes;*wrote=NT_SUCCESS(bridge_result) || bridge_wrote;
     memset(bridge,0,sizeof(*bridge));bridge->Physical=BRIDGE_CARD;
     if(NT_SUCCESS(bridge_result)){plane_card=(LONGLONG)BRIDGE_CARD;pending=0;}
@@ -889,8 +909,9 @@ static NTSTATUS DcnWriterBridge(BC250_DEVICE *d,volatile LONG *generation,ULONG 
 static NTSTATUS DcnWriterBridgeRetire(BC250_DEVICE *d,volatile LONG *generation,ULONG expected,
                                      const BC250_DCN_WRITER_BRIDGE *bridge)
 {
-    CHECK(!in_lock && irq==PASSIVE_LEVEL && d->Wddm->Source[0].WriterActive && !d->Wddm->Source[0].WriterReady);
-    CHECK(generation==&d->Wddm->Source[0].PrimarySequence && (ULONG)*generation==expected);
+    BC250_SOURCE_SCANOUT *src=FindWriterSource(d,generation);
+    CHECK(!in_lock && irq==PASSIVE_LEVEL && src!=NULL && src->WriterActive && !src->WriterReady);
+    CHECK(src!=NULL && (ULONG)*generation==expected);
     CHECK(bridge->Physical==BRIDGE_CARD);
     ++bridge_retires;
     if(retire_hook){void (*hook)(BC250_DEVICE*)=retire_hook;retire_hook=NULL;hook(d);}
@@ -965,6 +986,7 @@ static NTSTATUS WddmMpo3CheckGroup(BC250_DEVICE* Device, BC250_WDDM* Wddm,
 static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
 {
     memset(d,0,sizeof(*d));memset(w,0,sizeof(*w));
+    w->SourceCount=1u;
     d->Post.Width=1366;d->Post.Height=768;d->Post.Pitch=5632;w->Source[0].PrimaryPitch=5632;d->DcnQpcFrequency=1000000;
     w->Source[0].PrimaryBytes=5632ull*768;w->Source[0].PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     d->Wddm=w;d->VidPnFlipEnabled=1;w->VSyncEnabled=1;w->ScanoutAdmitGate=TRUE;
@@ -1018,14 +1040,14 @@ static NTSTATUS Destroy(BC250_DEVICE *d,HANDLE allocation)
     return status;
 }
 static BOOLEAN Begin(BC250_DEVICE *d,ULONG *generation)
-{const int level=irq;BOOLEAN taken;irq=0;taken=WddmPrimaryExclusiveBegin(d,begin_kind,generation);irq=level;return taken;}
+{const int level=irq;BOOLEAN taken;irq=0;taken=WddmPrimaryExclusiveBegin(d,BC250_SCANOUT_SOURCE_UNBOUND,begin_kind,generation);irq=level;return taken;}
 /* The summary's copy of the W-u records, from PASSIVE_LEVEL. */
 static BOOLEAN WuCopy(BC250_DEVICE *d,BC250_WDDM_WU_COPY *copy)
 {const int level=irq;BOOLEAN copied;irq=0;copied=WddmWuCopy(d,d->Wddm,copy);irq=level;return copied;}
 static NTSTATUS Resume(BC250_DEVICE *d)
-{const int level=irq;NTSTATUS status;irq=0;status=WddmWriterResume(d);irq=level;return status;}
+{const int level=irq;NTSTATUS status;irq=0;status=WddmWriterResume(d,BC250_SCANOUT_SOURCE_UNBOUND);irq=level;return status;}
 static NTSTATUS End(BC250_DEVICE *d,ULONG generation,BOOLEAN invalidate)
-{const int level=irq;NTSTATUS status;irq=0;status=WddmPrimaryExclusiveEnd(d,generation,invalidate);irq=level;return status;}
+{const int level=irq;NTSTATUS status;irq=0;status=WddmPrimaryExclusiveEnd(d,BC250_SCANOUT_SOURCE_UNBOUND,generation,invalidate);irq=level;return status;}
 /* E5's notification as the DPC made it: DMA_PAGE_FAULTED with the payload of section 7.2. */
 static void CheckFault(ULONG code,UINT node)
 {
@@ -1242,12 +1264,12 @@ static void Publication(int level)
     CHECK(pairedVsyncReports==reports && dpcs==reports);
     // A whole new transaction during the observation invalidates completion.
     inject_update=1;
-    CHECK(!WddmReadCompletedPrimary(&d,&w,&sample,NULL));
+    CHECK(!WddmReadCompletedPrimary(&d,&w.Source[0],&sample,NULL,NULL));
     CHECK(sample.QuadPart==-1);
-    CHECK(!WddmReadCompletedPrimary(&d,&w,&sample,NULL));
+    CHECK(!WddmReadCompletedPrimary(&d,&w.Source[0],&sample,NULL,NULL));
     CHECK(sample.QuadPart==-1 && w.Source[0].PrimaryAddress.QuadPart==30);
     displayed=30;
-    CHECK(WddmReadCompletedPrimary(&d,&w,&sample,NULL) && sample.QuadPart==30);
+    CHECK(WddmReadCompletedPrimary(&d,&w.Source[0],&sample,NULL,NULL) && sample.QuadPart==30);
     CHECK(w.Source[0].PrimarySegment==3 && hardware==3);
     CHECK(level ? arms==0 : arms==4);
     request.VidPnSourceId=1;CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
@@ -1840,7 +1862,7 @@ static void Writers(int level)
     sections=syncs;
     CHECK(Resume(&d)==STATUS_INVALID_DEVICE_STATE && syncs==sections+1 && !w.Source[0].WriterResumed);
     irq=TEST_DIRQL;
-    CHECK(!NT_SUCCESS(WddmWriterResume(&d)) && syncs==sections+1);
+    CHECK(!NT_SUCCESS(WddmWriterResume(&d,BC250_SCANOUT_SOURCE_UNBOUND)) && syncs==sections+1);
     irq=level?TEST_DIRQL:0;
 
     /* Invalidate removes the old Desired. A request refused during the writer cannot survive as a new Desired. */
@@ -1915,7 +1937,7 @@ static void Writers(int level)
     CHECK(w.WriterRefused==2 && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && logs==4);
     /* Above PASSIVE_LEVEL the refusal is counted, never logged (GuardLog takes a spin lock). */
     w.Faulting=0;irq=TEST_DIRQL;
-    CHECK(!WddmPrimaryExclusiveBegin(&d,BC250_WRITER_HDMI_START,&generation) && syncs==sections+1);
+    CHECK(!WddmPrimaryExclusiveBegin(&d,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_START,&generation) && syncs==sections+1);
     CHECK(w.WriterRefused==3 && w.WriterRefusedByKind[BC250_WRITER_HDMI_START]==1 && logs==4);
     CHECK(w.WriterRefusedSite==BC250_WRITER_REFUSED_IRQL && w.WriterHigh==1);
     irq=level?TEST_DIRQL:0;
@@ -2705,27 +2727,27 @@ static void LatchProbeOwner(void)
 {
     BC250_WDDM w;BC250_DEVICE d;ULONG generation;unsigned before;
     Setup(&d,&w,0);begin_kind=BC250_WRITER_LATCH_PROBE;
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,0,FALSE)));
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,0,FALSE)));
     CHECK(Begin(&d,&generation));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,FALSE)) && !w.Faulting);
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE)) && !w.Faulting);
     CHECK(NT_SUCCESS(Resume(&d)));
-    CHECK(NT_SUCCESS(WddmLatchProbeCheck(&d,generation,FALSE)));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation+2,TRUE)) && !w.Faulting);
+    CHECK(NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE)));
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation+2,TRUE)) && !w.Faulting);
     before=hardware;
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,TRUE)) && w.Faulting);
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,TRUE)) && w.Faulting);
     CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && hardware==before && !w.Source[0].WriterActive);
     Setup(&d,&w,0);begin_kind=BC250_WRITER_LATCH_PROBE;
     CHECK(Begin(&d,&generation));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,TRUE)) && w.Faulting && !w.Source[0].WriterResumed);
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,TRUE)) && w.Faulting && !w.Source[0].WriterResumed);
     CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && !w.Source[0].WriterActive);
     Setup(&d,&w,0);begin_kind=BC250_WRITER_LATCH_PROBE;
     CHECK(Begin(&d,&generation) && NT_SUCCESS(Resume(&d)));
     sync_refusals=1;before=hardware;
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,FALSE)) && w.WriterRecovery);
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE)) && w.WriterRecovery);
     CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && w.Faulting && hardware==before && !w.Source[0].WriterActive);
     Setup(&d,&w,0);
     CHECK(Begin(&d,&generation) && NT_SUCCESS(Resume(&d)));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,generation,TRUE)) && !w.Faulting);
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,TRUE)) && !w.Faulting);
     CHECK(NT_SUCCESS(End(&d,generation,FALSE)));
 }
 #endif
@@ -3952,7 +3974,7 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
         data.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;
         data.CrtcVsync.PhysicalAddress.QuadPart=0x20000;
         r0=reports;d0=dpcs;
-        CHECK(!WddmReport(&d,&data,FALSE));
+        CHECK(!WddmReport(&d,&data,&w.Source[0],FALSE));
         CHECK(reports==r0 && dpcs==d0 && w.VSyncOwedWhileDisabled==1);
     }
 
@@ -4142,6 +4164,257 @@ static void Mpo3ScannableAdmission(void)
     plane.PresentId=4202;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS && hardware==hwBefore+2);
 }
+/* P019.3: independent per-source scanout state across two active sources, plus count 0 and out-of-range bounds. */
+static void MultiSourceState(void)
+{
+    BC250_DEVICE d; BC250_WDDM w;
+    DXGKARG_SETVIDPNSOURCEADDRESS req;
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA vsync;
+    PHYSICAL_ADDRESS sample;
+    ULONG gen0 = 0, gen1 = 0;
+
+    /* 1. Same address on A and B, two presents pending (both legacy and MPO3): VSync of A does not retire B. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632;
+    w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    w.Source[1].PrimaryAddress.QuadPart = 0x1000;
+    w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x2000;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed && !w.Source[1].DesiredOwed);
+    req.VidPnSourceId = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed && w.Source[1].DesiredOwed);
+    memset(&vsync, 0, sizeof(vsync));
+    vsync.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+    vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x2000;
+    CHECK(WddmReport(&d, &vsync, &w.Source[0], FALSE));
+    CHECK(!w.Source[0].DesiredOwed && w.Source[1].DesiredOwed);
+    CHECK(WddmReport(&d, &vsync, &w.Source[1], FALSE));
+    CHECK(!w.Source[1].DesiredOwed);
+
+    /* Same address on A and B via MPO3: PresentId 101 on source 0, PresentId 202 on source 1. */
+    {
+        DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 m3;
+        DXGK_MULTIPLANE_OVERLAY_PLANE3 p3, *pp3[1];
+        DXGK_PRIMARYCONTEXTDATA ctx, *pctx[1];
+        BC250_WDDM_OBJECT desktop;
+        Mpo3Desktop(&desktop);
+        memset(&ctx, 0, sizeof(ctx)); ctx.hAllocation = &desktop; ctx.SegmentId = BC250_WDDM_SEGMENT_VRAM; ctx.SegmentAddress.QuadPart = 0x3000;
+        pctx[0] = &ctx;
+        memset(&p3, 0, sizeof(p3)); p3.LayerIndex = 0; p3.PresentId = 101; p3.InputFlags.Enabled = 1;
+        p3.ContextCount = 1; p3.ppContextData = pctx; Mpo3Attributes(&p3.PlaneAttributes);
+        pp3[0] = &p3;
+        memset(&m3, 0, sizeof(m3)); m3.VidPnSourceId = 0; m3.PlaneCount = 1; m3.ppPlanes = pp3;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(&d, &m3) == STATUS_SUCCESS);
+        p3.PresentId = 202; m3.VidPnSourceId = 1;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(&d, &m3) == STATUS_SUCCESS);
+        CHECK(w.Source[0].Mpo3.PendingValid && w.Source[1].Mpo3.PendingValid);
+        vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x3000;
+        mpo_reports = 0; mpo_id = 0;
+        CHECK(WddmReport(&d, &vsync, &w.Source[0], FALSE));
+        CHECK(mpo_reports == 1 && mpo_id == 101 && !w.Source[0].Mpo3.PendingValid && w.Source[1].Mpo3.PendingValid);
+        CHECK(WddmReport(&d, &vsync, &w.Source[1], FALSE));
+        CHECK(mpo_reports == 2 && mpo_id == 202 && !w.Source[1].Mpo3.PendingValid);
+    }
+
+    /* Lab flavour: LatchProbeCheck binds to its own source id and refuses an out-of-range id. */
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    {
+        ULONG pgen = 0;
+        CHECK(WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_LATCH_PROBE, &pgen));
+        CHECK(WddmWriterResume(&d, 1) == STATUS_SUCCESS);
+        CHECK(WddmLatchProbeCheck(&d, 1, pgen, FALSE) == STATUS_SUCCESS);
+        CHECK(WddmLatchProbeCheck(&d, 0, pgen, FALSE) == STATUS_INVALID_DEVICE_STATE);
+        CHECK(WddmLatchProbeCheck(&d, 2, pgen, FALSE) == STATUS_INVALID_PARAMETER);
+        CHECK(WddmPrimaryExclusiveEnd(&d, 1, pgen, FALSE) == STATUS_SUCCESS);
+    }
+#endif
+
+    /* 2. Source A in a mode change (writer active) while Source B flips freely. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    w.Source[1].PrimaryAddress.QuadPart = 0x1000; w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    CHECK(WddmPrimaryExclusiveBegin(&d, 0, BC250_WRITER_MODESET_COMMIT, &gen0));
+    CHECK(w.Source[0].WriterActive && !w.Source[1].WriterActive);
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x4100;
+    CHECK(Flip(&d, &req) == STATUS_DEVICE_BUSY);
+    req.VidPnSourceId = 1; req.PrimaryAddress.QuadPart = 0x4200;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[1].PrimaryAddress.QuadPart == 0x4200 &&
+          w.Source[0].PrimaryAddress.QuadPart == 0x1000);
+    CHECK(WddmPrimaryExclusiveEnd(&d, 0, gen0, FALSE) == STATUS_SUCCESS && !w.Source[0].WriterActive);
+
+    /* 3. One scan-out allocation read by both sources is destroyed: both restore before free; if source 1 refuses
+     *    BUSY after source 0 retired, the allocation is NOT freed and a retry completes cleanly. */
+    {
+        BC250_WDDM_OBJECT alloc = { 0 };
+        alloc.Magic = BC250_WDDM_MAGIC_ALLOCATION; alloc.Serial = 777;
+        alloc.UmdAlloc = TRUE; alloc.ScanoutRequested = TRUE; alloc.Scannable = TRUE;
+        alloc.ScanoutWidth = 1366; alloc.ScanoutHeight = 768; alloc.ScanoutPitch = 5632;
+        alloc.ScanoutFormat = D3DDDIFMT_A8R8G8B8; alloc.UmdBytes = 5632ull * 768;
+
+        /* 3a. Both sources scanning alloc -> both retired, then freed. */
+        Setup(&d, &w, 0);
+        w.SourceCount = 2u;
+        w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+        w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        memset(&req, 0, sizeof(req));
+        req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x5000; req.hAllocation = &alloc;
+        req.VidPnSourceId = 0; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+        req.VidPnSourceId = 1; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+        CHECK(w.Source[0].ScanoutObject == 777 && w.Source[1].ScanoutObject == 777);
+        CHECK(Destroy(&d, &alloc) == STATUS_SUCCESS && freed == 1 &&
+              w.Source[0].ScanoutObject == 0 && w.Source[1].ScanoutObject == 0 &&
+              w.Source[0].PrimaryNeedsRestore && w.Source[1].PrimaryNeedsRestore);
+
+        /* 3b. Source 0 retires, Source 1 has an un-ready writer -> BUSY, memory NOT freed; retry succeeds. */
+        Setup(&d, &w, 0);
+        w.SourceCount = 2u;
+        w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+        w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        req.VidPnSourceId = 0; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+        req.VidPnSourceId = 1; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+        w.Source[1].WriterActive = TRUE; w.Source[1].WriterReady = FALSE; w.Source[1].PrimarySequence = 3;
+        CHECK(Destroy(&d, &alloc) == STATUS_DEVICE_BUSY && freed == 0 &&
+              w.Source[0].ScanoutObject == 0 && w.Source[1].ScanoutObject == 777);
+        w.Source[1].WriterReady = TRUE;
+        CHECK(Destroy(&d, &alloc) == STATUS_SUCCESS && freed == 1 &&
+              w.Source[0].ScanoutObject == 0 && w.Source[1].ScanoutObject == 0);
+
+        /* 3c. Allocation scanned ONLY by source 1 (not source 0) is still detected and retired. */
+        Setup(&d, &w, 0);
+        w.SourceCount = 2u;
+        w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+        w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        req.VidPnSourceId = 1; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+        CHECK(w.Source[0].ScanoutObject == 0 && w.Source[1].ScanoutObject == 777);
+        CHECK(Destroy(&d, &alloc) == STATUS_SUCCESS && freed == 1 && w.Source[1].ScanoutObject == 0);
+    }
+
+    /* 4. Target detached and reused (both different address 0x6200 and SAME address 0x6100 ABA), then a late VSync
+     *    sampled before the detach arrives: must not retire the new flip even when the address matches 0x6100. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 1; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x6100;
+    req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[1].DesiredOwed);
+    {
+        ULONG oldSampleGen = 0u, newSampleGen = 0u;
+        displayed = 0x6100; pending = 0;
+        CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, &oldSampleGen) && sample.QuadPart == 0x6100);
+        memset(&vsync, 0, sizeof(vsync));
+        vsync.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+        vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6100;
+        CHECK(WddmReportVsync(&d, &vsync, &w.Source[1], oldSampleGen) && !w.Source[1].DesiredOwed);
+        CHECK(WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_LINK_DISABLE, &gen1));
+        CHECK(WddmPrimaryExclusiveEnd(&d, 1, gen1, TRUE) == STATUS_SUCCESS);
+        CHECK(w.Source[1].PrimaryAddress.QuadPart == 0);
+        /* 4a. Reuse the SAME address 0x6100 on the same slot: late VSync carrying oldSampleGen must be suppressed
+         *     before WddmMpo3Notify or DesiredOwed clearing. */
+        req.PrimaryAddress.QuadPart = 0x6100;
+        CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[1].DesiredOwed && w.Source[1].PrimaryAddress.QuadPart == 0x6100);
+        Bc250Mpo3Flipped(&w.Source[1].Mpo3, 0x6100, 404, 0);
+        mpo_reports = 0; mpo_id = 0;
+        displayed = 0x6100; pending = 0;
+        CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, &newSampleGen) && newSampleGen != oldSampleGen);
+        vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6100;
+        CHECK(!WddmReportVsync(&d, &vsync, &w.Source[1], oldSampleGen));
+        CHECK(w.Source[1].DesiredOwed && w.Source[1].Mpo3.PendingValid && mpo_reports == 0);
+        CHECK(WddmReportVsync(&d, &vsync, &w.Source[1], newSampleGen));
+        CHECK(!w.Source[1].DesiredOwed && !w.Source[1].Mpo3.PendingValid && mpo_reports == 1 && mpo_id == 404);
+        /* 4b. Reuse with a different address 0x6200: late VSync for 0x6100 must not retire 0x6200. */
+        req.PrimaryAddress.QuadPart = 0x6200;
+        CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[1].DesiredOwed && w.Source[1].PrimaryAddress.QuadPart == 0x6200);
+        vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6100;
+        CHECK(WddmReport(&d, &vsync, &w.Source[1], FALSE));
+        CHECK(w.Source[1].DesiredOwed);
+        vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6200;
+        CHECK(WddmReport(&d, &vsync, &w.Source[1], FALSE));
+        CHECK(!w.Source[1].DesiredOwed);
+    }
+
+    /* 5. Two sources showing the same address (0x7000) where only one hardware update is complete: A completes, B stays
+     *    pending. (Per-target OTG tracking for a single cloned source feeding two targets belongs to step 5.) */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    memset(&req, 0, sizeof(req));
+    req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x7000; req.Flags.FlipOnNextVSync = 1;
+    req.VidPnSourceId = 0; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    req.VidPnSourceId = 1; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    displayed = 0x7000; pending = 0;
+    CHECK(WddmReadCompletedPrimary(&d, &w.Source[0], &sample, NULL, NULL) && sample.QuadPart == 0x7000);
+    memset(&vsync, 0, sizeof(vsync));
+    vsync.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC; vsync.CrtcVsync.PhysicalAddress = sample;
+    CHECK(WddmReport(&d, &vsync, &w.Source[0], FALSE));
+    pending = 1;
+    CHECK(!WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, NULL));
+    CHECK(!w.Source[0].DesiredOwed && w.Source[1].DesiredOwed);
+    pending = 0;
+    CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, NULL) && sample.QuadPart == 0x7000);
+    CHECK(WddmReport(&d, &vsync, &w.Source[1], FALSE) && !w.Source[1].DesiredOwed);
+
+    /* 6. Equal generations of two sources in W-u records: End on source 0 closes only source 0's record. */
+    {
+        BC250_WDDM_WU_COPY wu;
+        DXGKARG_SETVIDPNSOURCEADDRESS req0, req1;
+        Setup(&d, &w, 0);
+        d.VidPnFlipEnabled = 0;
+        w.SourceCount = 2u;
+        w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+        w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        CHECK(WddmPrimaryExclusiveBegin(&d, 0, BC250_WRITER_MODESET_COMMIT, &gen0));
+        CHECK(WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_MODESET_COMMIT, &gen1));
+        CHECK(gen0 == gen1);
+        memset(&req0, 0, sizeof(req0)); memset(&req1, 0, sizeof(req1));
+        req0.VidPnSourceId = 0; req0.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req0.PrimaryAddress.QuadPart = 0x8100;
+        req1.VidPnSourceId = 1; req1.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req1.PrimaryAddress.QuadPart = 0x8200;
+        w.Source[0].DepositSequence = 1; w.Source[1].DepositSequence = 1;
+        in_lock = 1;
+        WddmWuRecord(&w, &w.Source[0], &req0, gen0 + 1u);
+        WddmWuRecord(&w, &w.Source[1], &req1, gen1 + 1u);
+        in_lock = 0;
+        CHECK(WuCopy(&d, &wu) && wu.Next == 2);
+        CHECK(wu.Records[0].SourceId == 0 && wu.Records[0].Generation == gen0 + 1u && wu.Records[0].End == BC250_WU_OPEN);
+        CHECK(wu.Records[1].SourceId == 1 && wu.Records[1].Generation == gen1 + 1u && wu.Records[1].End == BC250_WU_OPEN);
+        CHECK(WddmPrimaryExclusiveEnd(&d, 0, gen0, FALSE) == STATUS_SUCCESS);
+        CHECK(WuCopy(&d, &wu));
+        CHECK(wu.Records[0].End != BC250_WU_OPEN && wu.Records[1].End == BC250_WU_OPEN);
+        CHECK(WddmPrimaryExclusiveEnd(&d, 1, gen1, FALSE) == STATUS_SUCCESS);
+        CHECK(WuCopy(&d, &wu) && wu.Records[1].End != BC250_WU_OPEN);
+    }
+
+    /* 7. SourceCount == 0 (render-only): flips fail closed, unbound writer keeps full transaction and mutual exclusion,
+     *    and out-of-range SourceId fails closed on both flips and writers. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 0u;
+    memset(&req, 0, sizeof(req));
+    req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x9000;
+    CHECK(Flip(&d, &req) == STATUS_INVALID_PARAMETER);
+    CHECK(!WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_MODESET_COMMIT, &gen1));
+    CHECK(WddmPrimaryExclusiveBegin(&d, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &gen0));
+    CHECK(w.Source[0].WriterActive && (w.Source[0].PrimarySequence & 1));
+    {
+        ULONG genSecond = 0xDEADBEEFu;
+        CHECK(!WddmPrimaryExclusiveBegin(&d, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_LINK_COMMIT, &genSecond));
+        CHECK(w.Source[0].WriterActive && (ULONG)w.Source[0].PrimarySequence == gen0 + 1u &&
+              w.Source[0].WriterKind == BC250_WRITER_MODESET_COMMIT && genSecond == 0u);
+    }
+    CHECK(WddmWriterResume(&d, BC250_SCANOUT_SOURCE_UNBOUND) == STATUS_SUCCESS && w.Source[0].WriterResumed);
+    CHECK(WddmWriterResume(&d, 1) == STATUS_INVALID_PARAMETER);
+    CHECK(WddmPrimaryExclusiveEnd(&d, 1, gen0, FALSE) == STATUS_INVALID_PARAMETER);
+    CHECK(WddmPrimaryExclusiveEnd(&d, BC250_SCANOUT_SOURCE_UNBOUND, gen0, FALSE) == STATUS_SUCCESS && !w.Source[0].WriterActive);
+}
+
 int main(void)
 {
     int level;
@@ -4194,6 +4467,7 @@ int main(void)
     VSyncOwedFlipDrainAndGpuClock();
     RecordCopies();
     DmaFlips();
+    MultiSourceState();
     /* Render-only adapter (DisplayBackend == NONE): display/MPO/flip/CRTC_VSYNC DDIs fail closed cleanly while
      * DXGK_INTERRUPT_DMA_COMPLETED stays enabled. */
     {

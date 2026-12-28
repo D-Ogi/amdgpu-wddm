@@ -176,18 +176,21 @@ static int primaryDepth;
 static unsigned primaryBegins,primaryEnds;
 static BOOLEAN primaryBeginFail,primaryLastInvalidate;
 static NTSTATUS primaryEndStatus;
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* dv,ULONG kind,ULONG* gen)
+#ifndef BC250_SCANOUT_SOURCE_UNBOUND
+#define BC250_SCANOUT_SOURCE_UNBOUND 0u
+#endif
+static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* dv,ULONG sourceId,ULONG kind,ULONG* gen)
 {
     (void)dv;
-    CHECK(kind==BC250_WRITER_MODESET_COMMIT && !primaryDepth);
+    CHECK(sourceId==BC250_SCANOUT_SOURCE_UNBOUND && kind==BC250_WRITER_MODESET_COMMIT && !primaryDepth);
     primaryBegins++;
     if(primaryBeginFail)return FALSE;
     primaryDepth++;*gen=41u;return TRUE;
 }
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* dv,ULONG gen,BOOLEAN invalidate)
+static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* dv,ULONG sourceId,ULONG gen,BOOLEAN invalidate)
 {
     (void)dv;
-    CHECK(primaryDepth==1 && gen==41u);
+    CHECK(sourceId==BC250_SCANOUT_SOURCE_UNBOUND && primaryDepth==1 && gen==41u);
     primaryEnds++;primaryLastInvalidate=invalidate;primaryDepth--;
     return primaryEndStatus;
 }

@@ -1913,15 +1913,16 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
 // section never runs its operation: the caller receives failure and recovery is queued for a later legal section.
 // Invalidate keeps the reserved surface unless a new deposit must be programmed. No application address escapes L.
 #include "flip_state.h"
-BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out_ ULONG* Generation);
-NTSTATUS WddmPrimaryExclusiveEnd(_Inout_ BC250_DEVICE* Device, ULONG Generation, BOOLEAN Invalidate);
+#include "source_scanout.h"
+BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation);
+NTSTATUS WddmPrimaryExclusiveEnd(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Generation, BOOLEAN Invalidate);
 // Resume authorizes only reserved-buffer writes. An error prohibits those writes as well. Bugcheck/stop callbacks
 // use a distinct, explicitly OS-serialized entry; IRQL or a failed section never selects that entry implicitly.
-NTSTATUS WddmWriterResume(_Inout_ BC250_DEVICE* Device);
+NTSTATUS WddmWriterResume(_Inout_ BC250_DEVICE* Device, ULONG SourceId);
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 // Probe calls remain inside one OS-synchronized escape. A failure requests
 // display recovery before End, so failed cleanup cannot restore an app buffer.
-NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG Generation, BOOLEAN Fail);
+NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG SourceId, ULONG Generation, BOOLEAN Fail);
 #endif
 // pnp.c's Bc250SetPowerState at the start of D3: dxgmms2 flushed the flip queue, so nothing is owed any more.
 void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device);

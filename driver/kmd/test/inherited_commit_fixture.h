@@ -12,9 +12,12 @@ static void ExAcquireFastMutex(int* lock){++*lock;}
 static void ExReleaseFastMutex(int* lock){--*lock;}
 static LONG InterlockedExchange(volatile LONG* value,LONG next){LONG old=*value;*value=next;return old;}
 static LONG InterlockedIncrement(volatile LONG* value){return ++*value;}
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG kind,ULONG* gen)
-{(void)d;(void)kind;*gen=0;commitTransactions++;return TRUE;}
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG gen,BOOLEAN invalid)
-{(void)d;(void)gen;(void)invalid;return STATUS_SUCCESS;}
+#ifndef BC250_SCANOUT_SOURCE_UNBOUND
+#define BC250_SCANOUT_SOURCE_UNBOUND 0u
+#endif
+static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG sourceId,ULONG kind,ULONG* gen)
+{(void)d;(void)sourceId;(void)kind;*gen=0;commitTransactions++;return TRUE;}
+static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG sourceId,ULONG gen,BOOLEAN invalid)
+{(void)d;(void)sourceId;(void)gen;(void)invalid;return STATUS_SUCCESS;}
 static long ProgramLocked(BC250_DEVICE* d,const BC250_SCALER_PLAN* p,BOOLEAN grow,BOOLEAN* invalid)
 {(void)d;(void)p;(void)grow;*invalid=FALSE;commitPrograms++;return STATUS_NOT_SUPPORTED;}
