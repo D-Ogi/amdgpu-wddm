@@ -215,8 +215,8 @@ $mutations = [ordered]@{
         why = 'a legacy flip leaves the MPO3 report on' }
     'mpo3-refused-tracked' = @{ find = '    if (NT_SUCCESS(flip->Result))'; with = '    if (((void)flip->Result, 1))'
         why = 'the PresentId of a flip the transaction refused is reported' }
-    'mpo3-not-converted' = @{ find = '        if (!plane->InputFlags.FlipImmediate) { plane->OutputFlags.FlipConvertedToImmediate = 1;'
-        with = '        if (((void)plane, 0)) { plane->OutputFlags.FlipConvertedToImmediate = 1;'
+    'mpo3-not-converted' = @{ find = 'p->OutputFlags.FlipConvertedToImmediate = 1;'
+        with = 'p->OutputFlags.FlipConvertedToImmediate = 0;'
         why = 'a next-VSync disable completes on return without saying so' }
     'mpo3-keep-unlocked' = @{ find = '    section = WddmSection(Device, WddmMpo3KeepLocked, &keep);'
         with = '    section = ((void)Device, (void)WddmMpo3KeepLocked(&keep), STATUS_SUCCESS);'
