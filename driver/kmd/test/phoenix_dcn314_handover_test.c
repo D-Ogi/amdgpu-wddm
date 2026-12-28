@@ -2215,6 +2215,71 @@ static void initial_success(unsigned h, unsigned v)
           otg.GlobalCtrl2 == VALUE(OTG0_GLOBAL_CONTROL2) && otg.Keepout == VALUE(OTG0_VUPDATE_KEEPOUT), "initial restore inputs");
 }
 
+/* A failed read must not supply a valid zero to the preflight checks. */
+static void initial_planes(void)
+{
+    static const struct {
+        ULONG offset;
+        unsigned sample;
+    } words[] = {
+        {DCN(HUBP0_DCSURF_SURFACE_CONFIG), 1u},
+        {DCN(HUBP0_DCSURF_TILING_CONFIG), 1u},
+        {DCN(HUBP0_PRI_VIEWPORT_START), 1u},
+        {DCN(HUBP0_PRI_VIEWPORT_DIMENSION), 1u},
+        {DCN(HUBPREQ0_SURFACE_PITCH), 1u},
+        {DCN(HUBPREQ0_VMID_SETTINGS_0), 1u},
+        {DCN(HUBPREQ0_PRI_ADDR), 1u},
+        {DCN(HUBPREQ0_PRI_ADDR_HI), 1u},
+        {DCN(HUBPREQ0_SURFACE_CONTROL), 1u},
+        {DCN(HUBPREQ0_FLIP_CONTROL), 1u},
+        {DCN(HUBPREQ0_EARLIEST_INUSE_HI), 1u},
+        {DCN(HUBPREQ0_EARLIEST_INUSE), 1u},
+        {DCN(HUBPREQ0_EARLIEST_INUSE_HI), 2u}
+    };
+    BC250_PHX_DCN314_PREFLIGHT_IN input = {0};
+    PHX_DCN_INITIAL_OTG otg = {0};
+    unsigned i, fault, pipe;
+    NTSTATUS status;
+
+    for (i = 0u; i < sizeof(words) / sizeof(words[0]); ++i) {
+        ULONG offset = words[i].offset;
+        for (fault = 0u; fault < 2u; ++fault) {
+            initial_reset();
+            if (fault == 0u) {
+                failRead = offset;
+                readNumber = words[i].sample;
+            } else {
+                corruptRead = offset;
+                nthCorrupt = words[i].sample;
+                corruptMask = ~registers[offset];
+            }
+            status = PhxDcnReadInitialDisplay(&testKmd, &display, &input, &otg);
+            check(status == (fault == 0u ? FAULT : STATUS_DEVICE_DATA_ERROR), "initial plane read refused");
+            check(lastRead == offset && reads[offset] == words[i].sample && !writes && !stalls,
+                  "stop at the invalid plane word");
+        }
+    }
+    for (pipe = 0u; pipe < DCN(HUBP_COUNT); ++pipe) {
+        for (i = 0u; i < 2u; ++i) {
+            ULONG offset = (i ? DCN(CURSOR0_0_CURSOR_CONTROL) : DCN(HUBP0_DCHUBP_CNTL)) + pipe * DCN(PIPE_STRIDE);
+            initial_reset();
+            failRead = offset;
+            status = PhxDcnReadInitialDisplay(&testKmd, &display, &input, &otg);
+            check(status == FAULT && lastRead == offset && !writes, "plane controls required on all pipes");
+            initial_reset();
+            registers[offset] = UINT32_MAX;
+            status = PhxDcnReadInitialDisplay(&testKmd, &display, &input, &otg);
+            check(status == STATUS_DEVICE_DATA_ERROR && lastRead == offset && !writes, "invalid plane controls");
+        }
+    }
+    initial_reset();
+    failRead = DCN(HUBP0_DCSURF_TILING_CONFIG) + DCN(PIPE_STRIDE);
+    initial_success(1u, 1u);
+    initial_reset();
+    failRead = DCN(HUBPREQ0_SURFACE_FLIP_INTERRUPT);
+    initial_success(1u, 1u);
+}
+
 static void initial_display(void)
 {
     unsigned i, fault;
@@ -3666,6 +3731,7 @@ void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
     timing_paths();
     refresh_retry();
     initial_display();
+    initial_planes();
     otg_lock_controls();
     master_lock();
     scan_state();

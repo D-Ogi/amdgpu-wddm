@@ -3885,30 +3885,49 @@ PhxDcnReadInitialDisplay(_In_ const PHOENIX_KMD_STATE *Kmd,
 
     for (pipe = 0u; pipe < BC250_PHX_DCN314_HUBP_COUNT; pipe++) {
         BC250_PHX_DCN314_PREFLIGHT_PIPE *p = &Input->Pipes[pipe];
-        ULONG flipInt = 0u;
+        uint32_t flipInt = 0u;
+        const BOOLEAN primary = (pipe == 0u) ? TRUE : FALSE;
+        const struct {
+            uint32_t *Word;
+            ULONG Reg;
+            BOOLEAN Required;
+        } fields[] = {
+            {&p->SurfaceConfig, BC250_PHX_DCN314_HUBP0_DCSURF_SURFACE_CONFIG, primary},
+            {&p->AddrConfig, BC250_PHX_DCN314_HUBP0_DCSURF_ADDR_CONFIG, FALSE},
+            {&p->TilingConfig, BC250_PHX_DCN314_HUBP0_DCSURF_TILING_CONFIG, primary},
+            {&p->ViewportStart, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, primary},
+            {&p->ViewportDim, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION, primary},
+            {&p->DchubpCntl, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, TRUE},
+            {&p->SurfacePitch, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH, primary},
+            {&p->VmidSettings0, BC250_PHX_DCN314_HUBPREQ0_VMID_SETTINGS_0, primary},
+            {&p->PrimaryAddrLo, BC250_PHX_DCN314_HUBPREQ0_PRI_ADDR, primary},
+            {&p->PrimaryAddrHi, BC250_PHX_DCN314_HUBPREQ0_PRI_ADDR_HI, primary},
+            {&p->MetaAddrLo, BC250_PHX_DCN314_HUBPREQ0_META_ADDR, FALSE},
+            {&p->MetaAddrHi, BC250_PHX_DCN314_HUBPREQ0_META_ADDR_HI, FALSE},
+            {&p->SurfaceControl, BC250_PHX_DCN314_HUBPREQ0_SURFACE_CONTROL, primary},
+            {&p->FlipControl, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, primary},
+            {&flipInt, BC250_PHX_DCN314_HUBPREQ0_SURFACE_FLIP_INTERRUPT, FALSE},
+            {&p->EarliestInuseHi1, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, primary},
+            {&p->EarliestInuseLo, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE, primary},
+            {&p->EarliestInuseHi2, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, primary},
+            {&p->CursorControl, BC250_PHX_DCN314_CURSOR0_0_CURSOR_CONTROL, TRUE}
+        };
+        ULONG i;
 
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_SURFACE_CONFIG, &p->SurfaceConfig);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_ADDR_CONFIG, &p->AddrConfig);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_TILING_CONFIG, &p->TilingConfig);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, &p->ViewportStart);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION, &p->ViewportDim);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &p->DchubpCntl);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH, &p->SurfacePitch);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_VMID_SETTINGS_0, &p->VmidSettings0);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_PRI_ADDR, &p->PrimaryAddrLo);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_PRI_ADDR_HI, &p->PrimaryAddrHi);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_META_ADDR, &p->MetaAddrLo);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_META_ADDR_HI, &p->MetaAddrHi);
-        status = PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_CONTROL, &p->SurfaceControl);
-        if (!NT_SUCCESS(status) && pipe == 0u) {
-            return status;
+        /* All pipes supply blank and cursor state. Only pipe 0 supplies the
+         * layout and address pair. Keep the two high reads around the low. */
+        for (i = 0u; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+            status = PhxDcnReadPipeU32(Kmd, Dcn, pipe, fields[i].Reg, fields[i].Word);
+            if (!fields[i].Required) continue;
+            if (NT_SUCCESS(status) && *fields[i].Word == 0xFFFFFFFFu) {
+                status = STATUS_DEVICE_DATA_ERROR;
+            }
+            if (!NT_SUCCESS(status)) {
+                GuardLog("phx-dcn314: start refused: pipe%u register=0x%X status=0x%08X",
+                         pipe, fields[i].Reg, (ULONG)status);
+                return status;
+            }
         }
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &p->FlipControl);
-        (void)PhxDcnReadPipe(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_SURFACE_FLIP_INTERRUPT, &flipInt);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &p->EarliestInuseHi1);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE, &p->EarliestInuseLo);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &p->EarliestInuseHi2);
-        (void)PhxDcnReadPipeU32(Kmd, Dcn, pipe, BC250_PHX_DCN314_CURSOR0_0_CURSOR_CONTROL, &p->CursorControl);
         /* An unreadable peer must not look like a disabled OTG. */
         status = PhxDcnReadInitialOtgWord(Kmd, Dcn, pipe, BC250_PHX_DCN314_OTG0_CONTROL, &p->OtgControl);
         if (!NT_SUCCESS(status)) {
@@ -3922,7 +3941,7 @@ PhxDcnReadInitialDisplay(_In_ const PHOENIX_KMD_STATE *Kmd,
                  pipe, p->PrimaryAddrHi, p->PrimaryAddrLo, p->EarliestInuseHi1, p->EarliestInuseLo,
                  p->EarliestInuseHi2, p->MetaAddrHi, p->MetaAddrLo);
         GuardLog("phx-dcn314: pipe%u sctrl=0x%08X fctrl=0x%08X fint=0x%08X cur=0x%08X otg=0x%08X",
-                 pipe, p->SurfaceControl, p->FlipControl, flipInt, p->CursorControl, p->OtgControl);
+                 pipe, p->SurfaceControl, p->FlipControl, (ULONG)flipInt, p->CursorControl, p->OtgControl);
     }
     Otg->Regs.OtgControl = Input->Pipes[0].OtgControl;
     return PhxDcnReadInitialTiming(Kmd, Dcn, Otg);
