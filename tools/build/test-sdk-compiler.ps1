@@ -38,19 +38,75 @@ if('--target=i686-pc-windows-msvc' -notin $script:captured -or '/link' -in $scri
 if ((@(Get-Bc250HipHostFlags) -join ' ') -cne '-Xarch_host -march=x86-64-v3 -Xarch_host -mtune=znver2') {
     throw 'Wrong CPU options for the host pass of a HIP module'
 }
-$compute = Join-Path $PSScriptRoot '../../compute'
-$sources = @(Get-ChildItem $compute -Recurse -File -Filter *.ps1) + @(Get-Item (Join-Path $PSScriptRoot 'umd-compiler.ps1'))
-$recipes = @($sources | ForEach-Object {
-    $code = @(Get-Content -LiteralPath $_.FullName | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
-    $lists = [regex]::Matches($code, "'-x',\s*'hip'").Count
-    if ($lists) {
-        $safe = [regex]::Matches($code, "@\(Get-Bc250HipHostFlags\) \+ @\('-x',\s*'hip'").Count
-        if ($safe -ne $lists) { throw "$($_.Name): a HIP compile without the CPU baseline ($safe of $lists)" }
-        $_.Name
+# The faults of one recipe. It reads the words of the PowerShell syntax, so quotes, commas and comments do not matter.
+# A statement that names '-x hip' must take the helper, or make graphics code only.
+function Get-HipRecipeFault([string]$Code, [switch]$OwnsHelper) {
+    $tokens = $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseInput($Code, [ref]$tokens, [ref]$errors)
+    $words = @($tokens | Where-Object Kind -notin 'Comment', 'NewLine', 'LineContinuation', 'Comma' | ForEach-Object {
+        [pscustomobject]@{ At = $_.Extent.StartOffset
+            Text = if ($_ -is [Management.Automation.Language.StringToken]) { $_.Value } else { $_.Text } }
+    })
+    $blocks = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.StatementAst] -and
+        ($n.Parent -is [Management.Automation.Language.NamedBlockAst] -or
+         ($n.Parent -is [Management.Automation.Language.StatementBlockAst] -and
+          $n.Parent.Parent -isnot [Management.Automation.Language.ArrayExpressionAst] -and
+          $n.Parent.Parent -isnot [Management.Automation.Language.SubExpressionAst])) }, $true))
+    $script:hipCompiles = 0
+    for ($i = 0; $i -lt $words.Count; $i++) {
+        $pair = $words[$i].Text -ceq '-x' -and $i + 1 -lt $words.Count -and $words[$i + 1].Text -match '^hip(\s|$)'
+        if (-not $pair -and $words[$i].Text -cnotmatch '(^|\s)-x\s*hip(\s|$)') { continue }
+        $script:hipCompiles++
+        $at = $words[$i].At
+        $statement = $blocks | Where-Object { $_.Extent.StartOffset -le $at -and $_.Extent.EndOffset -gt $at } | Select-Object -Last 1
+        $own = @($words | Where-Object { $_.At -ge $statement.Extent.StartOffset -and $_.At -lt $statement.Extent.EndOffset }).Text
+        if ('Get-Bc250HipHostFlags' -notin $own -and -not ($own -match '(^|\s)--offload-device-only(\s|$)')) {
+            "line $($statement.Extent.StartLineNumber): a HIP compile without the CPU baseline"
+        }
     }
+    $all = @($words.Text)
+    if (-not $script:hipCompiles -and $all -match '\.hip$' -and 'Get-Bc250HipProbeFlags' -notin $all) {
+        'a HIP source, and no compile options for it'
+    }
+    if ($OwnsHelper) { return }
+    if ($script:hipCompiles -and $all -match '(^|\s)-m(arch=|tune=|no-)') { 'its own CPU options beside the baseline' }
+    if (@($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $n.Name -match 'Get-Bc250(Cpu|HipHost|HipProbe)Flags$' }, $true)).Count) { 'its own copy of a baseline helper' }
+}
+$good = @(
+    '$f = @(Get-Bc250HipHostFlags) + @(''-x'', ''hip'', ''-O2'')',
+    '$f = @(Get-Bc250HipHostFlags)+@("-x","hip")',
+    '& $clang -x hip --offload-arch=gfx1013 --offload-device-only a.hip',
+    '# clang -x hip is only named here')
+$bad = @(
+    '& $clang -x hip --offload-arch=gfx1013 a.hip', '& $clang ''-x'' ''hip'' a.hip', '$f = @("-x", "hip", "-O2")',
+    '$f = @(''-xhip'', ''-O2'')', '& $clang -O2 -o a.exe a.hip', 'Start-Process $clang -ArgumentList "-O2 -x hip a.hip"',
+    '$f = @(Get-Bc250HipHostFlags) + @(''-x'', ''hip''); $f += @(''-Xarch_host'', ''-march=x86-64'')',
+    'function Get-Bc250HipHostFlags { }; $f = @(Get-Bc250HipHostFlags) + @(''-x'', ''hip'')',
+    '$f = @(''-x'', ''hip''); $g = @(Get-Bc250HipHostFlags)')
+foreach ($code in $good) { if (@(Get-HipRecipeFault $code).Count) { throw "The HIP recipe check refuses: $code" } }
+foreach ($code in $bad) { if (-not @(Get-HipRecipeFault $code).Count) { throw "The HIP recipe check admits: $code" } }
+
+# Two files are not our host code: the CMake package gives options to projects of other people, and the script of the
+# built-in values makes graphics code only. The recipe of the llama.cpp asset builds foreign code through CMake: its
+# test holds a compile line as data.
+$foreign = 'hip-config.cmake', 'test_builtin_values.py', 'test-pack-llama-asset.ps1'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$recipes = @(foreach ($file in Get-ChildItem (Join-Path $repo 'compute'), (Join-Path $repo 'tools'), (Join-Path $repo 'driver') -Recurse -File |
+        Where-Object { $_.Extension -in '.ps1', '.psm1', '.cmd', '.bat', '.sh', '.py', '.cmake', '.ninja', '.mk' -or $_.Name -eq 'CMakeLists.txt' }) {
+    if ($file.Name -in $foreign -or $file.FullName -eq $PSCommandPath) { continue }
+    $code = [IO.File]::ReadAllText($file.FullName)
+    if ($code -notmatch 'hip') { continue }
+    if ($file.Extension -notin '.ps1', '.psm1') {
+        if ($code -cmatch '-x["'',;\s]*hip\b') { throw "$($file.Name): a HIP compile outside a PowerShell recipe" }
+        continue
+    }
+    $faults = @(Get-HipRecipeFault $code -OwnsHelper:($file.Name -eq 'umd-compiler.ps1'))
+    if ($faults.Count) { throw "$($file.Name): $($faults -join '; ')" }
+    if ($script:hipCompiles) { $file.Name }
 })
-if ('build-rebuilt-controls.ps1' -notin $recipes -or 'build-hipblas.ps1' -notin $recipes -or 'umd-compiler.ps1' -notin $recipes) {
-    throw 'The recipes of the shipped HIP modules, or the options of the probes, were not found'
+foreach ($name in 'build-rebuilt-controls.ps1', 'build-hipblas.ps1', 'build-runtime.ps1', 'build.ps1', 'umd-compiler.ps1') {
+    if ($name -notin $recipes) { throw "The HIP compile of $name was not found" }
 }
 if ((@(Get-Bc250HipProbeFlags 'X') -join ' ') -cne ('-Xarch_host -march=x86-64-v3 -Xarch_host -mtune=znver2 -x hip ' +
         '--offload-arch=gfx1013 --target=x86_64-pc-windows-msvc -nogpuinc -nogpulib -O2 -std=c++17 -Wall -Wextra -Werror -IX')) {
