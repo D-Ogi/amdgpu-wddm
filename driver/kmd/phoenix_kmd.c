@@ -3277,10 +3277,6 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
             int unlockRc;
             RtlZeroMemory(&unlock, sizeof(unlock));
             unlockRc = nagi_phx_smu_unlock_auto_dpm(state->Adapter, &unlock);
-            if (unlockRc == NAGI_PHX_OK && (unlock.unlocked_mask & NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK)) {
-                state->FloorMin = unlock.gfxclk_min_mhz;
-                state->FloorMax = unlock.gfxclk_max_mhz;
-            }
             GuardLog("phx: smu auto dpm unlock rc=%d mask=0x%X err=%d fclk=%u..%u gfx=%u..%u soc=%u..%u MHz",
                      unlockRc, unlock.unlocked_mask, unlock.first_error,
                      unlock.fclk_min_mhz, unlock.fclk_max_mhz,
@@ -3359,7 +3355,6 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
             GuardLog("phx: runtime gfxoff enabled rc=%d hyst_wi=%u",
                      gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
         }
-        PhoenixFloorOpen(state);
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_SUCCESS;
     }
@@ -3450,7 +3445,6 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
      * while keeping Phase != STOPPED so PhxOpAllowMmio still permits order_stop teardown
      * MMIO writes. Flush DPCs twice: pass 1 drains any DPC that entered before the phase
      * change (and may have called DxgkCbQueueDpc), pass 2 drains that re-queued DPC. */
-    PhoenixFloorClose(state);
     PhoenixSetPhase(state, PHOENIX_PHASE_STOPPING);
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
@@ -4077,7 +4071,6 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
 
     PhoenixPagingStop(Device);
 
-    PhoenixFloorClose(state);
     PhoenixSetPhase(state, PHOENIX_PHASE_STOPPING);
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
@@ -4247,10 +4240,6 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         int unlockRc;
         RtlZeroMemory(&unlock, sizeof(unlock));
         unlockRc = nagi_phx_smu_unlock_auto_dpm(state->Adapter, &unlock);
-        if (unlockRc == NAGI_PHX_OK && (unlock.unlocked_mask & NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK)) {
-            state->FloorMin = unlock.gfxclk_min_mhz;
-            state->FloorMax = unlock.gfxclk_max_mhz;
-        }
         if (unlockRc == NAGI_PHX_OK) {
             state->SmuTableReady = TRUE;
         }
@@ -4322,13 +4311,11 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
             goto fail;
         }
     }
-    PhoenixFloorOpen(state);
     GuardLog("phx: RestartFromTimeout succeeded (live recovery)");
     return TRUE;
 
 fail:
     PhoenixPagingStop(Device);
-    PhoenixFloorClose(state);
     PhoenixSetPhase(state, PHOENIX_PHASE_STOPPING);
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();

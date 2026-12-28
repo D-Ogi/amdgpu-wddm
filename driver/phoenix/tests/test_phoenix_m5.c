@@ -5376,7 +5376,6 @@ static void test_m5_wave3d_smu_unlock_auto_dpm(void)
     EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u,
            "W3D_START_OK");
 
-    EXPECT(nagi_phx_smu_set_gfx_floor(a, 1600u) == NAGI_PHX_ERR_NOT_READY, "FLOOR_NO_AUTO");
     /* 1. Happy path: TABLE_DPMCLOCKS has GFX 800..2700, FCLK 400..1800, SOC 400..1200.
      *    Must emit exact Linux AUTO sequence: SetHardMinGfxClk(800), SetSoftMaxGfxClk(2700),
      *    SetHardMinFclkByFreq(400), SetSoftMaxFclkByFreq(1800),
@@ -5410,19 +5409,6 @@ static void test_m5_wave3d_smu_unlock_auto_dpm(void)
             }
         }
         EXPECT(matched == 6u, "W3D_EXACT_LINUX_AUTO_SMU_SEQUENCE_AND_ARGS");
-        smu_before = h->smu_msg_count;
-        EXPECT(nagi_phx_smu_set_gfx_floor(a, 799u) == NAGI_PHX_ERR_INVALID &&
-               nagi_phx_smu_set_gfx_floor(a, 2701u) == NAGI_PHX_ERR_INVALID &&
-               h->smu_msg_count == smu_before, "FLOOR_RANGE");
-        EXPECT(nagi_phx_smu_set_gfx_floor(a, 1600u) == NAGI_PHX_OK &&
-               h->smu_msg_count == smu_before + 1u &&
-               h->smu_msgs[smu_before] == PPSMC_MSG_SET_HARD_MIN_GFXCLK &&
-               h->smu_msg_args[smu_before] == 1600u, "FLOOR_MIN_ONLY");
-        h->smu_reject_msg = PPSMC_MSG_SET_HARD_MIN_GFXCLK;
-        EXPECT(nagi_phx_smu_set_gfx_floor(a, 1200u) != NAGI_PHX_OK, "FLOOR_REFUSAL");
-        h->smu_reject_msg = 0u;
-        EXPECT(nagi_phx_smu_set_gfx_floor(a, 800u) == NAGI_PHX_OK &&
-               h->smu_msg_args[h->smu_msg_count - 1u] == 800u, "FLOOR_RESTORE");
     }
 
     /* 2. out == NULL is accepted cleanly. */

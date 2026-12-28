@@ -20,7 +20,6 @@
 #include "phoenix_irq_bridge.h"
 #include "phoenix_hip.h"
 #include "phoenix_power_bridge.h"
-#include "phoenix_gfx_floor.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -137,13 +136,6 @@ typedef struct _PHOENIX_KMD_STATE {
 
     BOOLEAN SmuSampleRundownActive;
     EX_RUNDOWN_REF SmuSampleRundown;
-    PHX_FLOOR Floor;
-    uint32_t FloorMin, FloorMax;
-    KTIMER FloorTimer;
-    KDPC FloorDpc;
-    PIO_WORKITEM FloorItem;
-    EX_RUNDOWN_REF FloorRundown;
-    BOOLEAN FloorQueued;
     PIO_WORKITEM SmuSampleWorkItem;
     volatile LONG SmuSampleWorkQueued;
     volatile LONG StablePowerActive;
@@ -218,12 +210,6 @@ typedef struct _PHOENIX_KMD_STATE {
     /* M6a native DCN 3.1.4 eDP display state (zero file-scope globals). */
     PHOENIX_DCN314_STATE Dcn314;
 } PHOENIX_KMD_STATE;
-
-void PhoenixFloorOpen(PHOENIX_KMD_STATE *State);
-void PhoenixFloorClose(PHOENIX_KMD_STATE *State);
-void PhoenixFloorSubmit(PHOENIX_KMD_STATE *State);
-NTSTATUS PhoenixFloorTune(BC250_DEVICE *Device, const struct _BC250_ESCAPE_DPM_TUNE *In,
-                          struct _BC250_ESCAPE_DPM_TUNE *Reply);
 
 BOOLEAN PhoenixKmdIsTargetProfile(_In_ const BC250_DEVICE *Device);
 BOOLEAN PhoenixKmdIsActive(_In_ const BC250_DEVICE *Device);

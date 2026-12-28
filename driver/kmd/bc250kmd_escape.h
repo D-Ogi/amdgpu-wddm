@@ -798,11 +798,6 @@ typedef struct _BC250_ESCAPE_DPM_V4 {
 #define BC250_DPM_TUNE_FLAG_ZONE 32u         // ABI 3: the soft zone's values are not the defaults
 #define BC250_DPM_TUNE_FLAG_ZONE_OFF 64u     // ABI 3: the soft zone is off for this start (ZoneDeltaMc 0)
 #define BC250_DPM_TUNE_FLAG_POWER_CAP 128u   // ABI 4: a non-zero software socket-power ceiling is configured
-#define BC250_DPM_TUNE_FLAG_FLOOR_HELD 1024u // SMU accepted a minimum above AUTO
-#define BC250_DPM_TUNE_FLAG_FLOOR_UNKNOWN 2048u // no confirmation after a failed change
-#define BC250_DPM_TUNE_FLAG_FLOOR_BUSY 4096u // worker pending or active
-#define BC250_DPM_TUNE_FLAG_PHOENIX 256u     // only a load-dependent GFX minimum is available
-#define BC250_DPM_TUNE_FLAG_FLOOR_ERROR 512u // last SMU change failed, clear with off after recovery
 typedef struct _BC250_ESCAPE_DPM_TUNE {
     unsigned long Magic, Command, Status, Version;
     unsigned long NtStatus, AbiVersion, Op, Flags;

@@ -97,9 +97,6 @@
 // fallback for a tick without samples. SDMA0 (the paging node) is sampled as well, for the telemetry only.
 #include "bc250kmd.h"
 #include "bc250kmd_escape.h"
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-#include "phoenix_kmd.h"
-#endif
 #include "bc250_board_envelope.h"
 #include "state_kernel.h"
 #include "log_rate.h"               // BD-127: the compute set's transition line, which a client could make hot
@@ -2963,15 +2960,8 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
     } else if (!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
         status = STATUS_DELETE_PENDING;
     } else {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (PhoenixKmdIsTargetProfile(Device)) {
-            status = PhoenixFloorTune(Device, &in, &reply);
-        } else
-#endif
-        {
-            status = in.Op == BC250_DPM_TUNE_OP_READ ? STATUS_SUCCESS : DpmTuneWrite(&Device->Dpm, &in, &error);
-            DpmTuneReply(&Device->Dpm, abi, &reply);
-        }
+        status = in.Op == BC250_DPM_TUNE_OP_READ ? STATUS_SUCCESS : DpmTuneWrite(&Device->Dpm, &in, &error);
+        DpmTuneReply(&Device->Dpm, abi, &reply);
         ExReleaseRundownProtection(&Device->StartHealth.Readers);
         if (NT_SUCCESS(status)) reply.Status = BC250_ESCAPE_STATUS_DONE;
     }
