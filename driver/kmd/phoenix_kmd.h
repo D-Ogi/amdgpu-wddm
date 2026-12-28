@@ -130,6 +130,7 @@ typedef struct _PHOENIX_KMD_STATE {
     EX_RUNDOWN_REF PanelWakeRundown;
     BOOLEAN PanelWakeOpen; /* Owned by the serialized passive lifecycle calls. */
     volatile LONG PanelWakeGate;
+    volatile LONG PendingSerializedPwmError; /* Last failed restore, until a passive report. */
     volatile LONG PanelWakeQueued;
     volatile LONG64 PanelWakeRequested;
     volatile LONG64 PanelWakeHandled;

@@ -87,7 +87,7 @@ typedef struct {
 } BC250_DEVICE;
 #include "phoenix_dcn314_refresh_actual.inc"
 typedef struct {
-    unsigned stub;
+    volatile long PendingSerializedPwmError;
 } PHOENIX_KMD_STATE;
 #include "phoenix_dcn314_pwm_actual.inc"
 typedef struct {
@@ -437,7 +437,13 @@ static long mock_compare(volatile long *word, long value, long expected)
     return old;
 }
 #define InterlockedCompareExchange(p, v, c) mock_compare((volatile long *)(p), (v), (c))
-#define InterlockedExchange(p, v) (*(p) = (v))
+static long mock_exchange(volatile long *word, long value)
+{
+    long old = *word;
+    *word = value;
+    return old;
+}
+#define InterlockedExchange(p, v) mock_exchange((volatile long *)(p), (v))
 #define WddmCommitBlankClear(d) ((void)((d)->CommitBlankPending = 0u))
 NTSTATUS PhoenixDcn314VsyncEnable(BC250_DEVICE *d, BOOLEAN enable);
 static void timing_pair(ULONG irql, ULONG position);
@@ -538,6 +544,7 @@ static void reset(void)
     memset(attempts, 0, sizeof(attempts));
     memset(first, 0, sizeof(first));
     memset(last, 0, sizeof(last));
+    memset(&testKmd, 0, sizeof(testKmd));
     memset(&dev, 0, sizeof(dev));
     memset(&display, 0, sizeof(display));
     verifyPanelLock = 0u;
@@ -1825,7 +1832,15 @@ static void resume(void)
     check(level(72) == 0 && PhxDcnPwmModified(&display), "duty differs before stop");
     failWrite = PWM_CNTL;
     writeNumber = attempts[PWM_CNTL] + 1u;
-    PhxDcnRestoreGopBacklight(&testKmd, &display, FALSE);
+    {
+        unsigned before = logs;
+        scanMock.capturePanelLog = 1u;
+        check(PhxDcnRestoreGopBacklight(&testKmd, &display, FALSE) == FAULT &&
+                  logs == before + 1u && !testKmd.PendingSerializedPwmError &&
+                  !strcmp(scanMock.panelLog, "phx-dcn314: GOP PWM restore failed 0xFFFFFFF9"),
+              "normal stop logs the exact PWM failure once");
+        scanMock.capturePanelLog = 0u;
+    }
     check(PhxDcnPwmModified(&display) && !display.BacklightLock, "failed stop keeps the restore request");
     PhxDcnRestoreGopBacklight(&testKmd, &display, TRUE);
     check(!PhxDcnPwmModified(&display) && registers[PWM_CNTL] == display.GopBlPwmCntl &&
@@ -2566,6 +2581,57 @@ static void flip_control_reads(void)
         check(PhoenixDcn314PlaneBlanked(&dev) == -1 && PhoenixDcn314HubpDrained(&dev) == -1 &&
               PhoenixDcn314OtgRunning(&dev) == -1 && !NT_SUCCESS(PhoenixDcn314FaultBlank(&dev)) &&
               readCount == before && writes == 2, "no register access after loss");
+    }
+    reset();
+}
+
+static void serialized_pwm_errors(void)
+{
+    static const unsigned levels[] = { PASSIVE_LEVEL, DISPATCH_LEVEL, 3u, 15u };
+    unsigned i, before, savedReads, savedWrites;
+
+    for (i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+        setup_post();
+        scanMock.irql = levels[i];
+        verifyPanelLock = 0;
+        before = logs;
+        failRead = PWM_CNTL2;
+        readNumber = reads[PWM_CNTL2] + 1u;
+        check(PhoenixDcn314RestorePostDisplaySerialized(&dev) == FAULT &&
+                  testKmd.PendingSerializedPwmError == FAULT && logs == before,
+              "serialized restore keeps the first PWM error without logging");
+        registers[PWM_CNTL2] = UINT32_MAX;
+        check(PhoenixDcn314RestorePostDisplaySerialized(&dev) == STATUS_DEVICE_DATA_ERROR &&
+                  testKmd.PendingSerializedPwmError == STATUS_DEVICE_DATA_ERROR && logs == before,
+              "serialized restore replaces the pending error");
+        registers[PWM_CNTL2] = 0u;
+        check(PhoenixDcn314RestorePostDisplaySerialized(&dev) == STATUS_SUCCESS &&
+                  testKmd.PendingSerializedPwmError == STATUS_DEVICE_DATA_ERROR && logs == before,
+              "successful retry preserves the pending error");
+        savedReads = readCount;
+        savedWrites = writes;
+        scanMock.irql = DISPATCH_LEVEL;
+        PhxDcnReportPwmError(&testKmd);
+        check(logs == before && testKmd.PendingSerializedPwmError == STATUS_DEVICE_DATA_ERROR,
+              "only a passive caller can take the error");
+        scanMock.irql = PASSIVE_LEVEL;
+        scanMock.capturePanelLog = 1u;
+        if (i == 0u) {
+            PhoenixDcn314PanelWake(&dev);
+        } else if (i == 1u) {
+            (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0);
+        } else {
+            display.Unwound = TRUE;
+            display.HwAccessLost = TRUE;
+            (void)PhoenixDcn314Stop(&dev);
+        }
+        check(logs == before + 1u && !testKmd.PendingSerializedPwmError,
+              "passive panel entry consumes the error before early return");
+        PhxDcnReportPwmError(&testKmd);
+        check(logs == before + 1u && !testKmd.PendingSerializedPwmError &&
+                  !strcmp(scanMock.panelLog, "phx-dcn314: serialized GOP PWM restore failed 0xFFFFFFFA") &&
+                  savedReads == readCount && savedWrites == writes,
+              "one passive PWM record after handoff without register access");
     }
     reset();
 }
@@ -3805,6 +3871,7 @@ static void monitor_vsync_retry(void)
 void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
 {
     flip_control_reads();
+    serialized_pwm_errors();
     panel_stop();
     require_unchanged_post();
     vertical_timing();

@@ -85,7 +85,7 @@ $actual = @(
                       'ReadPanelPwm', 'CheckPanelOn',
                       'PreparePwmWrite', 'CheckInheritedPwm', 'CommitPwmLevel',
                       'ApplyBacklight', 'SetBacklightLevelHw', 'WakeVisiblePanel', 'MonitorBacklight', 'ProgramDpg', 'SetVisibilityCore',
-                      'RestorePwmRegs', 'RestoreGopBacklight',
+                      'RestorePwmRegs', 'RestoreGopBacklight', 'ReportPwmError',
                       'ReadFlipControl', 'CheckDisplayReg', 'CheckOtgMasterIdle', 'WaitOtgMaster',
                       'ReadOtgGlobals', 'WriteOtgLockWord', 'RestoreOtgGlobals', 'RestoreOtgLockControls', 'AbortOtgStart',
                       'ClearOtgLockControls', 'ReleaseOtgMaster', 'ReleaseHotswapMaster', 'CheckOtgTiming',

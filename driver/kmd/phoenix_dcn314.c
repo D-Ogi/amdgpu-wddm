@@ -5233,6 +5233,18 @@ PhxDcnPlaneFailed(_Inout_ BC250_DEVICE *Device,
              (ULONG)Error, (ULONG)off);
 }
 
+static void
+PhxDcnReportPwmError(_Inout_opt_ PHOENIX_KMD_STATE *Kmd)
+{
+    LONG error;
+
+    if (!Kmd || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    error = InterlockedExchange(&Kmd->PendingSerializedPwmError, 0L);
+    if (error != 0L) {
+        GuardLog("phx-dcn314: serialized GOP PWM restore failed 0x%08X", (ULONG)error);
+    }
+}
+
 /* No historical brightness or plane travels through the queue. Serialize
  * the complete decision with OS visibility, monitor power and commits. */
 void
@@ -5245,6 +5257,7 @@ PhoenixDcn314PanelWake(_Inout_ BC250_DEVICE *Device)
     ULONG attempt;
 
     if (!kmd || !dcn || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    PhxDcnReportPwmError(kmd);
     delay.QuadPart = -200000LL; /* 20 ms, at least one 60 Hz frame. */
     StartHealthEnter(Device);
     for (attempt = 0u; attempt < 3u && PhxDcnPlaneReady(Device, dcn); ++attempt) {
@@ -5341,7 +5354,7 @@ PhxDcnRestorePwmRegs(_In_ const PHOENIX_KMD_STATE *Kmd,
 /* Drain in-flight callbacks before checking the PWM source. The serialized
  * stop path already excludes callbacks and cannot take a fast mutex. */
 static NTSTATUS
-PhxDcnRestoreGopBacklight(_In_ const PHOENIX_KMD_STATE *Kmd,
+PhxDcnRestoreGopBacklight(_Inout_ PHOENIX_KMD_STATE *Kmd,
                          _Inout_ PHOENIX_DCN314_STATE *Dcn,
                          BOOLEAN Serialized)
 {
@@ -5357,6 +5370,10 @@ PhxDcnRestoreGopBacklight(_In_ const PHOENIX_KMD_STATE *Kmd,
                 (uint32_t)Dcn->GopBlPwmCntl, (uint32_t)Dcn->GopBlPwmPeriodCntl);
             Dcn->SavedBrightness = Dcn->CurrentBrightness;
             Dcn->PwmSource = PhxPwmOriginal;
+        } else if (Serialized) {
+            /* The system display path can run above DISPATCH_LEVEL. Keep
+             * the last failure even if a later restore succeeds. */
+            InterlockedExchange(&Kmd->PendingSerializedPwmError, (LONG)blStatus);
         } else {
             GuardLog("phx-dcn314: GOP PWM restore failed 0x%08X", (ULONG)blStatus);
         }
@@ -5578,6 +5595,7 @@ PhoenixDcn314Stop(_Inout_ BC250_DEVICE *Device)
     if (Device == NULL || Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         return STATUS_SUCCESS;
     }
+    PhxDcnReportPwmError(PhxDcnKmdState(Device));
     dcn = PhxDcnState(Device);
     if (dcn == NULL || !dcn->Initialized) {
         return STATUS_SUCCESS;
@@ -6636,6 +6654,7 @@ PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
         return STATUS_INVALID_PARAMETER;
     }
     kmd = PhxDcnKmdState(Device);
+    PhxDcnReportPwmError(kmd);
     dcn = PhxDcnState(Device);
     if (kmd == NULL || dcn == NULL || !dcn->Initialized || !dcn->Admitted ||
         dcn->Unwound || !Device->DcnWriteEnabled) {
