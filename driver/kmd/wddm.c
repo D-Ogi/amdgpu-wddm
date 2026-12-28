@@ -13739,21 +13739,378 @@ static UINT WddmFlipNode(_In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args)
     return context != NULL && context->NodeOrdinal < BC250_WDDM_NODE_COUNT_MAX ? context->NodeOrdinal : BC250_WDDM_NODE_3D;
 }
 
+// The surface that a flip asks the plane to read, and how the plane would read it.
+typedef struct _BC250_FLIP_SURFACE {
+    const BC250_SCALER_PLAN* Shape;     // source size and place on the screen, NULL for a full-size flip
+    BC250_SCALER_PLAN Kept;             // the shape that the plane has, when Shape points here
+    ULONG Width, Height;                // of the surface itself
+    ULONG Pitch;
+    ULONGLONG Bytes;
+    ULONG PlaneFormat;
+    BC250_WDDM_OBJECT* Scanout;         // the allocation that asked for scan-out, NULL for every other surface
+} BC250_FLIP_SURFACE;
+
+// The state of variable refresh that the frame time of a flip asks for, for ConnectorQueueVrrState.
+typedef struct _BC250_FLIP_REFRESH {
+    BOOLEAN Valid;
+    unsigned State, FixedHz;
+} BC250_FLIP_REFRESH;
+
 // The request published as Desired (section 7.2): the address, the segment, the pitch, the bytes and the format.
-static void WddmFlipPublish(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args, ULONG Pitch,
-                            ULONGLONG Bytes, ULONG PlaneFormat)
+static void WddmFlipPublish(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args,
+                            _In_ const BC250_FLIP_SURFACE* Surface)
 {
     InterlockedExchange64(&Wddm->PrimaryAddress.QuadPart, Args->PrimaryAddress.QuadPart);
     Wddm->PrimarySegment = Args->PrimarySegment;
-    Wddm->PrimaryPitch = Pitch;
-    Wddm->PrimaryBytes = Bytes;
-    Wddm->PrimaryPlaneFormat = PlaneFormat;
+    Wddm->PrimaryPitch = Surface->Pitch;
+    Wddm->PrimaryBytes = Surface->Bytes;
+    Wddm->PrimaryPlaneFormat = Surface->PlaneFormat;
 }
 
 static void WddmLiftSoftwareBlank(_Inout_ BC250_DEVICE* Device)
 {
     // Only DCN 2.01 lifts a commit blank on a software flip.
     if (Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) DcnCommitBlankLift(Device);
+}
+
+// The kernel-side witness of the OS's flip mode, counted for every call, admitted or refused: these flags describe the
+// video present source's mode, not this allocation. The bitfields are read, never a mask: the trailing comments of
+// DXGK_SETVIDPNSOURCEADDRESS_FLAGS repeat 0x10 twice and are shifted by a bit from FlipStereoPreferRight on, so a
+// transcribed number would report a run that did enter independent flip as a run that never did.
+static void WddmFlipCountFlags(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args)
+{
+    if (Args->Flags.ModeChange) InterlockedIncrement(&Wddm->ScanoutFlipFlags[0]);
+    if (Args->Flags.FlipImmediate) InterlockedIncrement(&Wddm->ScanoutFlipFlags[1]);
+    if (Args->Flags.SharedPrimaryTransition) InterlockedIncrement(&Wddm->ScanoutFlipFlags[2]);
+    if (Args->Flags.IndependentFlipExclusive) InterlockedIncrement(&Wddm->ScanoutFlipFlags[3]);
+}
+
+// The surface as far as the request gives it without its allocation. A NULL allocation keeps the properties of the
+// plane (the DDI's rule), its shape among them. Before the first flip they are the firmware's, whose format is
+// ARGB8888. The size is the source size of the shape, else the committed source mode's (modeset.c). The bytes follow
+// the format's own size, never a literal 4.
+static NTSTATUS WddmFlipKeptSurface(_In_ const BC250_WDDM_FLIP* Flip, _Out_ BC250_FLIP_SURFACE* Surface)
+{
+    BC250_DEVICE* device = Flip->Device;
+    const BC250_WDDM* wddm = Flip->Wddm;
+    const BC250_SCALER_PLAN* shape = Flip->Shape;
+    const BC250_PLANE_ENCODING* plane;
+
+    if (shape == NULL && Flip->Args->hAllocation == NULL && DcnPlaneShapeCurrent(device, &Surface->Kept)) shape = &Surface->Kept;
+    Surface->Shape = shape;
+    Surface->Width = shape ? shape->SourceWidth : DisplaySourceWidth(device);
+    Surface->Height = shape ? shape->SourceHeight : DisplaySourceHeight(device);
+    Surface->Pitch = wddm->PrimaryPitch ? wddm->PrimaryPitch :
+        (device->RuntimePostValid ? device->RuntimePost.Pitch : device->Post.Pitch);
+    Surface->Bytes = 0;
+    Surface->PlaneFormat = wddm->PrimaryPlaneFormat ? wddm->PrimaryPlaneFormat : BC250_PLANE_FORMAT_ARGB8888;
+    Surface->Scanout = NULL;
+    plane = Bc250PlaneEncoding(Surface->PlaneFormat);
+    if (!plane || !DcnLinearSurfaceBytes(Surface->Width, Surface->Height, Surface->Pitch, plane->BytesPerPixel,
+                                         &Surface->Bytes))
+        return STATUS_INVALID_PARAMETER;
+    return STATUS_SUCCESS;
+}
+
+// The allocation as the admission rule reads it. A BC2A allocation has no LB7A description, so its scan-out words are
+// the description; an LB7A one describes itself and left those words zero.
+static void WddmFlipCandidate(_In_ const BC250_WDDM_OBJECT* Allocation, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args,
+                              _Out_ BC250_SCANOUT_CANDIDATE* Candidate)
+{
+    Candidate->UmdAlloc=Allocation->UmdAlloc?1:0;
+    Candidate->ScanoutRequested=Allocation->ScanoutRequested?1:0;
+    Candidate->Scannable=Allocation->Scannable?1:0;
+    Candidate->Width=Allocation->UmdAlloc?Allocation->ScanoutWidth:Allocation->Allocation.Width;
+    Candidate->Height=Allocation->UmdAlloc?Allocation->ScanoutHeight:Allocation->Allocation.Height;
+    Candidate->Pitch=Allocation->UmdAlloc?Allocation->ScanoutPitch:Allocation->Allocation.Pitch;
+    Candidate->Format=Allocation->UmdAlloc?Allocation->ScanoutFormat:Allocation->Allocation.Format;
+    Candidate->Size=Allocation->UmdAlloc?Allocation->UmdBytes:Allocation->Allocation.Size;
+    Candidate->Segment=Args->PrimarySegment;
+    Candidate->Address=(ULONGLONG)Args->PrimaryAddress.QuadPart;
+}
+
+// The surface of a request that names an allocation. The rule lives in scanout_admit.h, is host-tested through each of
+// its refusals, and is still followed by dcn.c's AddressAllowed, which holds the address itself against the firmware
+// plane and the VRAM carve-out. dxgkrnl's own shared primary asks for no scan-out and is admitted by the same checks.
+// A refusal publishes nothing: the plane keeps the surface it has.
+static NTSTATUS WddmFlipAdmit(_Inout_ BC250_WDDM_FLIP* Flip, _Inout_ BC250_FLIP_SURFACE* Surface)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_WDDM_OBJECT* allocation = WddmObject(Flip->Args->hAllocation, BC250_WDDM_MAGIC_ALLOCATION);
+    BC250_SCANOUT_CANDIDATE candidate;
+    int admit;
+
+    RtlZeroMemory(&candidate, sizeof(candidate));
+    if (allocation) WddmFlipCandidate(allocation, Flip->Args, &candidate);
+    // The predicate holds the candidate's 4 KiB alignment against the card address, which is what this DDI carries; the
+    // plane is given the translated physical one (dcn_translate.c). Page alignment survives that subtraction only while
+    // both bases are page-aligned themselves, so the invariant is checked here.
+    if (candidate.ScanoutRequested && !wddm->ScanoutAdmitGate)
+        admit = BC250_SCANOUT_GATED;        // the operator's switch: no scan-out of an application surface in this start
+    else if (candidate.ScanoutRequested && ((device->VramMcBase | (ULONGLONG)device->VramPhysical.QuadPart) & 0xFFFull))
+        admit = BC250_SCANOUT_ALIGNMENT;
+    else
+        admit = Bc250ScanoutAdmit(allocation ? &candidate : NULL, Surface->Width, Surface->Height,
+                                  BC250_WDDM_SEGMENT_VRAM, &Surface->Pitch, &Surface->Bytes);
+    InterlockedIncrement(&wddm->ScanoutAdmits[admit]);
+    if (candidate.ScanoutRequested) InterlockedIncrement(&wddm->ScanoutRequests);
+    if (admit != BC250_SCANOUT_ADMIT_OK) {
+        // The line is logged after L, with a budget of its own (a refusal recurs for the life of the swap chain).
+        if (candidate.ScanoutRequested) { Flip->LogRefusal = TRUE; Flip->Admit = admit; Flip->Candidate = candidate; }
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (candidate.ScanoutRequested) Surface->Scanout = allocation;
+    // Admission guarantees a plane encoding of the row's own size (scanout_admit.h).
+    Surface->PlaneFormat = Bc250PlaneFormatOf(candidate.Format);
+    return STATUS_SUCCESS;
+}
+
+// A panel that keeps the firmware's mode (DCN 3.1.4 with the flip gate closed): no write to the display unit. The
+// primary is published for the software VSync timer, which reports it.
+static NTSTATUS WddmFlipInherited(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface, NTSTATUS Status,
+                                  ULONG Generation)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    const BOOLEAN immediate = Flip->Args->Flags.FlipImmediate ? TRUE : FALSE;
+
+    if (Flip->Shape != NULL) return STATUS_NOT_SUPPORTED;
+    if (!NT_SUCCESS(Status)) return Status;
+    Flip->EffectiveImmediate = immediate;
+    InterlockedExchange(&wddm->PrimarySequence, (LONG)(Generation + 1u));
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    WddmFlipPublish(wddm, Flip->Args, Surface);
+    wddm->PrimaryNeedsRestore = FALSE;
+    wddm->DesiredOwed = immediate ? FALSE : TRUE;
+    InterlockedIncrement(&wddm->Flips);
+    InterlockedExchange64(&wddm->ScanoutObject, 0);
+    InterlockedExchange(&wddm->PrimarySequence, (LONG)(Generation + 2u));
+    return STATUS_SUCCESS;
+}
+
+// The edge of flip_state.h that this request takes.
+static ULONG WddmFlipDecide(_In_ const BC250_WDDM_FLIP* Flip, NTSTATUS Status, ULONG Generation)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    const BOOLEAN immediate = Flip->EffectiveImmediate;
+    BC250_FLIP_FACTS facts;
+    ULONG edge;
+
+    RtlZeroMemory(&facts, sizeof(facts));
+    (void)WddmWriterRecoveryLocked(device);
+    facts.Faulting = wddm->Faulting != 0 ? 1u : 0u;
+    facts.GenerationOdd = Generation & 1u;
+    facts.WriterActive = wddm->WriterActive ? 1u : 0u;
+    facts.Admitted = NT_SUCCESS(Status) ? 1u : 0u;
+    // With the flip gate closed (EnableVidPnFlip) no request reaches the plane, so none is immediate for it.
+    facts.Immediate = immediate && device->VidPnFlipEnabled ? 1u : 0u;
+    facts.Resumed = wddm->WriterResumed ? 1u : 0u;
+    // A readback only where a rule uses it: an immediate request during a writer (W-i).
+    if (facts.WriterActive && facts.Immediate) facts.Drained = DcnHubpDrained(device) == 1 ? 1u : 0u;
+    edge = Bc250FlipEdge(&facts);
+    InterlockedIncrement(&wddm->FlipEdges[edge]);
+    return edge;
+}
+
+// Whether the request changes what the plane shows. The format is part of it: the same address in another format is a
+// change, and so is the same address in another pipe shape.
+static BOOLEAN WddmFlipChanges(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface)
+{
+    BC250_DEVICE* device = Flip->Device;
+    const BC250_WDDM* wddm = Flip->Wddm;
+
+    return wddm->PrimaryNeedsRestore || wddm->PrimaryAddress.QuadPart != Flip->Args->PrimaryAddress.QuadPart ||
+           Surface->Pitch != wddm->PrimaryPitch ||
+           Surface->PlaneFormat != wddm->PrimaryPlaneFormat ||
+           InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 ||
+           !DcnPlaneShapeIs(device, Surface->Shape);
+}
+
+// A refusal cannot report completion: an immediate SUCCESS retires the OS primary. The exclusive queue assertion of the
+// OS is a risk of its error path (facts M904), not permission to acknowledge a request that was not carried out.
+static NTSTATUS WddmFlipRefuse(_In_ const BC250_WDDM_FLIP* Flip, NTSTATUS Status)
+{
+    BC250_WDDM* wddm = Flip->Wddm;
+
+    if (Flip->Args->Flags.IndependentFlipExclusive)
+        InterlockedIncrement(Flip->EffectiveImmediate ? &wddm->ExclusiveRefused : &wddm->ExclusiveFailed);
+    return Status;
+}
+
+// A request while a writer owns the pipe. A safe bridge does not implement the requested flip, so neither an immediate
+// nor a next-VSync presentation is promised: the refusal keeps the ownership with the OS and is ordinary contention,
+// not E5. With the flip gate closed the request goes to Desired, which the software timer reports.
+static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface, ULONG Edge,
+                                     ULONG Generation, BOOLEAN Changed)
+{
+    BC250_WDDM* wddm = Flip->Wddm;
+
+    if (Flip->Device->VidPnFlipEnabled) {
+        InterlockedIncrement(&wddm->WriterBusy);
+        if (wddm->WriterKind < BC250_WRITER_KINDS) InterlockedIncrement(&wddm->WriterBusyByKind[wddm->WriterKind]);
+        return STATUS_DEVICE_BUSY;
+    }
+    InterlockedExchange64(&wddm->ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
+    WddmFlipPublish(wddm, Flip->Args, Surface);
+    wddm->PrimaryNeedsRestore = TRUE;
+    wddm->WriterDeposit = TRUE;
+    wddm->DepositSequence++;
+    wddm->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
+    if (Changed) InterlockedIncrement(&wddm->Flips);
+    if (Edge == BC250_FLIP_EDGE_DEPOSIT_UNPROVEN) WddmWuRecord(wddm, Flip->Args, Generation);
+    return STATUS_SUCCESS;
+}
+
+// The variable refresh of a flip, on edge E only (no writer, under L), so that it never crosses a
+// WddmPrimaryExclusiveBegin or ClearDeviceVrrState. TRUE when OTG_V_TOTAL_MIN or MAX moves: that is a hardware change,
+// so a flip to the same address still programs the OPTC and tells the connector worker.
+static BOOLEAN WddmFlipRefresh(_In_ const BC250_WDDM_FLIP* Flip, _Out_ BC250_FLIP_REFRESH* Refresh)
+{
+    BC250_DEVICE* device = Flip->Device;
+    uint32_t low = 0u, high = 0u;
+
+    Refresh->Valid = FALSE;
+    Refresh->State = BC250_VRR_STATE_INACTIVE;
+    Refresh->FixedHz = 0u;
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    if (!device->VidPnFlipEnabled || !Bc250DcnCapsVrr(device->DcnCaps) ||
+        InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) == 0 ||
+        !Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming, Flip->Args->Duration,
+                                          &low, &high, &Refresh->State, &Refresh->FixedHz))
+        return FALSE;
+    Refresh->Valid = TRUE;
+    if ((LONG)low == InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) &&
+        (LONG)high == InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
+        return FALSE;
+    device->PendingVrrVTotalMin = low;
+    device->PendingVrrVTotalMax = high;
+    return TRUE;
+}
+
+// The plane has the request: SUCCESS, or U (E3 without P'), which is E5 (section 7.2; facts M903: P' held in the call
+// for every immediate flip measured, the vertical blank included). Desired is the request in both cases, because the
+// hardware has it.
+static NTSTATUS WddmFlipProgrammed(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface, ULONG Generation,
+                                   BOOLEAN Changed, ULONG Result, ULONGLONG Physical)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    const DXGKARG_SETVIDPNSOURCEADDRESS* args = Flip->Args;
+    const BOOLEAN immediate = Flip->EffectiveImmediate;
+
+    if (!Changed) InterlockedIncrement(&wddm->ImmediatePromotions);
+    if (Surface->PlaneFormat < BC250_PLANE_FORMATS)
+        InterlockedIncrement(&wddm->ScanoutFlipsByFormat[Surface->PlaneFormat]);
+    WddmFlipPublish(wddm, args, Surface);
+    wddm->PrimaryNeedsRestore = FALSE;
+    InterlockedExchange(&wddm->PrimaryProgrammedSequence, (LONG)(Generation + 2u));
+    if (Changed) InterlockedIncrement(&wddm->Flips);
+    if (Changed && Surface->Scanout != NULL)
+    {
+        // Only a flip the hardware was written with counts as a scan-out flip, and its line gives the address the
+        // plane was given, so that the display side of an ETW capture can be matched to this allocation.
+        InterlockedIncrement(&wddm->ScanoutFlips);
+        Flip->LogScanout = TRUE;
+        Flip->Physical = Physical;
+        Flip->Pitch = Surface->Pitch;
+        Flip->Bytes = Surface->Bytes;
+        Flip->PlaneFormat = Surface->PlaneFormat;
+    }
+    if (Result == BC250_FLIP_RESULT_UNPROVEN)
+    {
+        WddmFlipFault(device, wddm, BC250_FLIP_FAULT_UNPROVEN, WddmFlipNode(args));
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    }
+    DcnCommitBlankLift(device);
+    wddm->DesiredOwed = immediate ? FALSE : TRUE;
+    return STATUS_SUCCESS;
+}
+
+// E2 and E3: the plane is written. An immediate request for the address already published but still pending after a
+// next-VSync request for it is programmed again with the immediate type (same-address promotion).
+static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface,
+                                _In_ const BC250_FLIP_REFRESH* Refresh, ULONG Generation, BOOLEAN Changed)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    const DXGKARG_SETVIDPNSOURCEADDRESS* args = Flip->Args;
+    const LONGLONG address = args->PrimaryAddress.QuadPart;
+    const BOOLEAN immediate = Flip->EffectiveImmediate;
+    // The teardown record is taken before the plane is programmed, not after: a record published after the write would
+    // leave a window in which DestroyAllocation frees a buffer the plane reads, with no way back on a part with no GPU
+    // reset (facts M53). A record taken for a buffer the plane has not reached yet only restores the firmware surface
+    // early, which the next flip undoes.
+    const LONG64 record = (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull);
+    const LONG64 previous = InterlockedExchange64(&wddm->ScanoutObject, record);
+    LONGLONG programStart;
+    BOOLEAN wrote = FALSE;
+    ULONG proof = 0, result, outcome = 0;
+    ULONGLONG physical = 0;
+    NTSTATUS status;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    // Lab flavour (WddmWitness): the flip event cleared before the programming and outside the observation's
+    // bound, so that an event read after the decision is this flip's.
+    BC250_DCN_WITNESS_ARM witnessArm;
+    DcnWitnessArm(device, immediate, &witnessArm);
+#endif
+    // Only the effective immediate flip needs the observation interval.
+    programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;
+    status = DcnFlipSourceAddressShaped(device, (ULONGLONG)address, Surface->Pitch, Surface->PlaneFormat, Surface->Bytes,
+                                        immediate, Surface->Shape, &physical, &wrote);
+    if (NT_SUCCESS(status) && device->PendingVrrVTotalMin != 0u)
+    {
+        InterlockedExchange(&device->LastProgrammedVTotalMin, (LONG)device->PendingVrrVTotalMin);
+        InterlockedExchange(&device->LastProgrammedVTotalMax, (LONG)device->PendingVrrVTotalMax);
+    }
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    if (NT_SUCCESS(status) && Refresh->Valid) ConnectorQueueVrrState(device, Refresh->State, Refresh->FixedHz);
+    if (wrote && NT_SUCCESS(status) && immediate)
+    {
+        const LONGLONG programEnd = KeQueryPerformanceCounter(NULL).QuadPart;
+        outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,
+                                      &wddm->PrimarySequence, Generation + 1u, args->Flags.Value);
+        proof = (outcome == BC250_DCN_IMMEDIATE_DONE || outcome == BC250_DCN_IMMEDIATE_DONE_LATE) ? 1u : 0u;
+    }
+    result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, immediate ? 1u : 0u, proof);
+    InterlockedIncrement(&wddm->FlipResults[result]);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    // Lab flavour: the witnesses, after the decision and never before it.
+    if (wrote && NT_SUCCESS(status) && immediate)
+        WddmWitness(device, wddm, &witnessArm, args, physical, Generation + 1u, outcome, result);
+#endif
+    if (result == BC250_FLIP_RESULT_REFUSED)
+    {
+        // Nothing written: A after the fact (DcnFlipSourceAddress's own checks). The record goes back to the object
+        // the previous flip left there, unless a destroy took it away meanwhile.
+        InterlockedCompareExchange64(&wddm->ScanoutObject, previous, record);
+        return WddmFlipRefuse(Flip, status);
+    }
+    if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)
+    {
+        // The write sequence ran and failed: unknown, never proof that nothing was written. E5; the record keeps
+        // the new object, which the plane may now read.
+        WddmFlipFault(device, wddm, BC250_FLIP_FAULT_PROGRAM, WddmFlipNode(args));
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    }
+    return WddmFlipProgrammed(Flip, Surface, Generation, Changed, result, physical);
+}
+
+// Edge E with the flip gate closed (EnableVidPnFlip): publish only. The software timer reports Desired.
+static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface, BOOLEAN Changed)
+{
+    BC250_WDDM* wddm = Flip->Wddm;
+
+    WddmFlipPublish(wddm, Flip->Args, Surface);
+    wddm->PrimaryNeedsRestore = FALSE;
+    wddm->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
+    WddmLiftSoftwareBlank(Flip->Device);
+    if (Changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->ScanoutObject, 0); }
+    return STATUS_SUCCESS;
 }
 
 // The flip transaction, inside L: at DIRQL from dxgmms2's own synchronized call, or inside the low entry's section.
@@ -13766,146 +14123,29 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     BC250_WDDM* wddm = flip->Wddm;
     const DXGKARG_SETVIDPNSOURCEADDRESS* args = flip->Args;
     const ULONG generation = (ULONG)wddm->PrimarySequence;
-    BOOLEAN immediate = args->Flags.FlipImmediate ? TRUE : FALSE;
-    // A refusal cannot report completion: immediate SUCCESS retires the OS
-    // primary. M904's legacy exclusive queue assertion is an OS error-path
-    // risk, not permission to acknowledge an unimplemented request.
-    const BOOLEAN exclusive = args->Flags.IndependentFlipExclusive ? TRUE : FALSE;
     const LONGLONG address = args->PrimaryAddress.QuadPart;
-    BC250_FLIP_FACTS facts;
-    ULONG edge, pitch, planeFormat;
-    const BC250_PLANE_ENCODING* plane;
-    ULONGLONG bytes = 0;
-    BOOLEAN changed, scanout = FALSE, vrrValid = FALSE;
-    ULONG vrrState = BC250_VRR_STATE_INACTIVE, vrrFixedHz = 0u;
-    uint32_t vrrMin = 0u, vrrMax = 0u;
-    BC250_WDDM_OBJECT* scanoutObject = NULL;
-    NTSTATUS status = STATUS_SUCCESS;
-    // BD-223: the surface has the shape's source size. A full-size flip with no allocation keeps the properties of
-    // the plane (the DDI's rule for a NULL hAllocation), and the shape is one of them: its surface is the same.
-    BC250_SCALER_PLAN kept;
-    const BC250_SCALER_PLAN* shape = flip->Shape;
-    ULONG width, height;
-    if (shape == NULL && args->hAllocation == NULL && DcnPlaneShapeCurrent(device, &kept)) shape = &kept;
-    width = shape ? shape->SourceWidth : DisplaySourceWidth(device);
-    height = shape ? shape->SourceHeight : DisplaySourceHeight(device);
+    BOOLEAN immediate = args->Flags.FlipImmediate ? TRUE : FALSE;
+    BC250_FLIP_SURFACE surface;
+    BC250_FLIP_REFRESH refresh;
+    BOOLEAN changed;
+    ULONG edge;
+    NTSTATUS status;
 
-    // M15.14 increment 2, the kernel-side witness of the OS's flip mode, counted for every call, admitted or refused:
-    // these flags describe the video present source's mode, not this allocation. The bitfields are read, never a
-    // mask: the trailing comments of DXGK_SETVIDPNSOURCEADDRESS_FLAGS repeat 0x10 twice and are shifted by a bit from
-    // FlipStereoPreferRight on, so a transcribed number would report a run that did enter independent flip as a run
-    // that never did.
-    if (args->Flags.ModeChange) InterlockedIncrement(&wddm->ScanoutFlipFlags[0]);
-    if (args->Flags.FlipImmediate) InterlockedIncrement(&wddm->ScanoutFlipFlags[1]);
-    if (args->Flags.SharedPrimaryTransition) InterlockedIncrement(&wddm->ScanoutFlipFlags[2]);
-    if (args->Flags.IndependentFlipExclusive) InterlockedIncrement(&wddm->ScanoutFlipFlags[3]);
-    // A NULL allocation preserves current private properties; initially POST, whose format is the firmware's
-    // ARGB8888. The surface has the committed source mode's size (modeset.c). The bytes follow the format's own size,
-    // never a literal 4 (M15.14).
-    pitch=wddm->PrimaryPitch?wddm->PrimaryPitch:
-        (device->RuntimePostValid?device->RuntimePost.Pitch:device->Post.Pitch);
-    planeFormat=wddm->PrimaryPlaneFormat?wddm->PrimaryPlaneFormat:BC250_PLANE_FORMAT_ARGB8888;
-    plane=Bc250PlaneEncoding(planeFormat);
-    if (!plane || !DcnLinearSurfaceBytes(width,height,pitch,plane->BytesPerPixel,&bytes))
-        status=STATUS_INVALID_PARAMETER;
+    WddmFlipCountFlags(wddm, args);
+    status = WddmFlipKeptSurface(flip, &surface);
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && !device->VidPnFlipEnabled)
     {
-        // Phase 1 DCN 3.1.4 inherited SDR: zero DMU writes; publish primary for software VSync timer retirement.
-        if (flip->Shape != NULL) {
-            flip->Result = STATUS_NOT_SUPPORTED;
-            return TRUE;
-        }
-        if (!NT_SUCCESS(status)) {
-            flip->Result = status;
-            return TRUE;
-        }
-        flip->EffectiveImmediate = immediate;
-        InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
-        WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
-        wddm->PrimaryNeedsRestore = FALSE;
-        wddm->DesiredOwed = immediate ? FALSE : TRUE;
-        InterlockedIncrement(&wddm->Flips);
-        InterlockedExchange64(&wddm->ScanoutObject, 0);
-        flip->Result = STATUS_SUCCESS;
-        InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 2u));
+        flip->Result = WddmFlipInherited(flip, &surface, status, generation);
         return TRUE;
     }
-    if (args->hAllocation)
-    {
-        // M15.14. The rule lives in scanout_admit.h, is host-tested through each of its refusals, and is still
-        // followed by dcn.c's AddressAllowed, which holds the address itself against the firmware plane and the VRAM
-        // carve-out. dxgkrnl's own shared primary asks for no scan-out and is admitted by the same four checks.
-        BC250_WDDM_OBJECT* allocation=WddmObject(args->hAllocation,BC250_WDDM_MAGIC_ALLOCATION);
-        BC250_SCANOUT_CANDIDATE candidate;
-        int admit;
-        RtlZeroMemory(&candidate,sizeof(candidate));
-        if (allocation) {
-            // A BC2A allocation has no LB7A description, so its scan-out words are the description; an LB7A one
-            // describes itself and left those words zero.
-            candidate.UmdAlloc=allocation->UmdAlloc?1:0;
-            candidate.ScanoutRequested=allocation->ScanoutRequested?1:0;
-            candidate.Scannable=allocation->Scannable?1:0;
-            candidate.Width=allocation->UmdAlloc?allocation->ScanoutWidth:allocation->Allocation.Width;
-            candidate.Height=allocation->UmdAlloc?allocation->ScanoutHeight:allocation->Allocation.Height;
-            candidate.Pitch=allocation->UmdAlloc?allocation->ScanoutPitch:allocation->Allocation.Pitch;
-            candidate.Format=allocation->UmdAlloc?allocation->ScanoutFormat:allocation->Allocation.Format;
-            candidate.Size=allocation->UmdAlloc?allocation->UmdBytes:allocation->Allocation.Size;
-            candidate.Segment=args->PrimarySegment;
-            candidate.Address=(ULONGLONG)args->PrimaryAddress.QuadPart;
-        }
-        // The predicate holds the candidate's 4 KiB alignment against the card address, which is what this DDI
-        // carries; the plane is given the translated physical one (dcn_translate.c). Page alignment survives that
-        // subtraction only while both bases are page-aligned themselves, so the invariant is checked here.
-        if (allocation && allocation->ScanoutRequested && !wddm->ScanoutAdmitGate)
-            admit=BC250_SCANOUT_GATED;      // the operator's switch: 0.7.205.1 behaviour for this start
-        else if (allocation && allocation->ScanoutRequested &&
-            ((device->VramMcBase | (ULONGLONG)device->VramPhysical.QuadPart) & 0xFFFull))
-            admit=BC250_SCANOUT_ALIGNMENT;
-        else
-            admit=Bc250ScanoutAdmit(allocation?&candidate:NULL,width,height,BC250_WDDM_SEGMENT_VRAM,&pitch,&bytes);
-        InterlockedIncrement(&wddm->ScanoutAdmits[admit]);
-        if (candidate.ScanoutRequested) InterlockedIncrement(&wddm->ScanoutRequests);
-        if (admit!=BC250_SCANOUT_ADMIT_OK) {
-            // A refusal publishes nothing: the plane keeps the surface it has. The line is logged after L, with a
-            // budget of its own (a refusal recurs for the life of the swap chain).
-            status=STATUS_INVALID_PARAMETER;
-            if (candidate.ScanoutRequested) { flip->LogRefusal=TRUE; flip->Admit=admit; flip->Candidate=candidate; }
-        }
-        else {
-            scanout=candidate.ScanoutRequested?TRUE:FALSE;
-            if (scanout) scanoutObject=allocation;
-            // Admission guarantees a plane encoding of the row's own size (scanout_admit.h).
-            planeFormat=Bc250PlaneFormatOf(candidate.Format);
-            status=STATUS_SUCCESS;
-        }
-    }
-    // BD-223: a shape of the multiplane-overlay DDI needs its allocation and the flip path; the deposit of a closed
-    // flip gate has no pipe to shape.
+    if (args->hAllocation) status = WddmFlipAdmit(flip, &surface);
+    // A shape of the multiplane-overlay DDI needs its allocation and the flip path; the deposit of a closed flip gate
+    // has no pipe to shape.
     if (flip->Shape && (args->hAllocation == NULL || !device->VidPnFlipEnabled)) status = STATUS_NOT_SUPPORTED;
     flip->EffectiveImmediate = immediate;
 
-    RtlZeroMemory(&facts, sizeof(facts));
-    (void)WddmWriterRecoveryLocked(device);
-    facts.Faulting = wddm->Faulting != 0 ? 1u : 0u;
-    facts.GenerationOdd = generation & 1u;
-    facts.WriterActive = wddm->WriterActive ? 1u : 0u;
-    facts.Admitted = NT_SUCCESS(status) ? 1u : 0u;
-    // With the flip gate closed (EnableVidPnFlip) no request reaches the plane, so none is immediate for it.
-    facts.Immediate = immediate && device->VidPnFlipEnabled ? 1u : 0u;
-    facts.Resumed = wddm->WriterResumed ? 1u : 0u;
-    // A readback only where a rule uses it: an immediate request during a writer (W-i).
-    if (facts.WriterActive && facts.Immediate) facts.Drained = DcnHubpDrained(device) == 1 ? 1u : 0u;
-    edge = Bc250FlipEdge(&facts);
-    InterlockedIncrement(&wddm->FlipEdges[edge]);
-    // The format is part of what the plane shows: the same address in another format is a change.
-    // BD-223: so is the same address in another pipe shape.
-    changed = wddm->PrimaryNeedsRestore || wddm->PrimaryAddress.QuadPart != address || pitch != wddm->PrimaryPitch ||
-              planeFormat != wddm->PrimaryPlaneFormat ||
-              InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 ||
-              !DcnPlaneShapeIs(device, shape);
-
+    edge = WddmFlipDecide(flip, status, generation);
+    changed = WddmFlipChanges(flip, &surface);
     switch (edge)
     {
     case BC250_FLIP_EDGE_FAULTING:
@@ -13917,66 +14157,24 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
         return TRUE;
     case BC250_FLIP_EDGE_REFUSED:
-        if (exclusive && immediate) { InterlockedIncrement(&wddm->ExclusiveRefused); flip->Result = status; }
-        else { if (exclusive) InterlockedIncrement(&wddm->ExclusiveFailed); flip->Result = status; }
+        flip->Result = WddmFlipRefuse(flip, status);
         return TRUE;
     case BC250_FLIP_EDGE_DEPOSIT_VSYNC:
     case BC250_FLIP_EDGE_DEPOSIT_DRAINED:
     case BC250_FLIP_EDGE_DEPOSIT_UNPROVEN:
-        // A safe bridge does not implement the requested flip. Do not promise
-        // immediate or next-VSync presentation while a long writer owns the pipe.
-        // Refusal preserves OS ownership and is ordinary contention, not E5.
-        if (device->VidPnFlipEnabled) {
-            InterlockedIncrement(&wddm->WriterBusy);
-            if (wddm->WriterKind < BC250_WRITER_KINDS)
-                InterlockedIncrement(&wddm->WriterBusyByKind[wddm->WriterKind]);
-            flip->Result = STATUS_DEVICE_BUSY;
-            return TRUE;
-        }
-        // Gate-closed software reporting keeps its existing Desired route.
-        InterlockedExchange64(&wddm->ScanoutObject, (LONG64)(scanoutObject ? scanoutObject->Serial : 0ull));
-        WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
-        wddm->PrimaryNeedsRestore = TRUE;
-        wddm->WriterDeposit = TRUE;
-        wddm->DepositSequence++;
-        wddm->DesiredOwed = immediate ? FALSE : TRUE;
-        if (changed) InterlockedIncrement(&wddm->Flips);
-        if (edge == BC250_FLIP_EDGE_DEPOSIT_UNPROVEN) WddmWuRecord(wddm, args, generation);
-        flip->Result = STATUS_SUCCESS;
+        flip->Result = WddmFlipDuringWriter(flip, &surface, edge, generation, changed);
         return TRUE;
     default:
         break;
     }
 
-    // Wave D2c: evaluate VRR Duration only on edge E (WriterActive == 0 under interrupt lock L),
-    // strictly serialized against every WddmPrimaryExclusiveBegin/ClearDeviceVrrState writer.
-    // A VRR Duration change that moves OTG_V_TOTAL_MIN/MAX is also a hardware change so
-    // same-address flips still program OPTC DRR and notify ConnectorWorker.
-    device->PendingVrrVTotalMin = 0u;
-    device->PendingVrrVTotalMax = 0u;
-    if (device->VidPnFlipEnabled &&
-        Bc250DcnCapsVrr(device->DcnCaps) &&
-        InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0 &&
-        Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
-                                         args->Duration, &vrrMin, &vrrMax,
-                                         (unsigned*)&vrrState, (unsigned*)&vrrFixedHz))
-    {
-        vrrValid = TRUE;
-        if ((LONG)vrrMin != InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) ||
-            (LONG)vrrMax != InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
-        {
-            device->PendingVrrVTotalMin = vrrMin;
-            device->PendingVrrVTotalMax = vrrMax;
-            changed = TRUE;
-        }
-    }
-
-    // BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: on edge E, an immediate flip is safe only when the hardware
+    if (WddmFlipRefresh(flip, &refresh)) changed = TRUE;
+    // The rule of SupportMultiPlaneOverlayImmediateFlip: on edge E an immediate flip is safe only when the hardware
     // plane already matches (shape, requestor/display plan, pitch, format via the single shared DcnFlipIsAddressOnly
     // predicate) and no restore is pending (retained D3/D0 resume or writer bridge). When the hardware flip gate is
     // closed no register write or DcnImmediateObserve occurs, so software-only reporting keeps the request.
     if (immediate && device->VidPnFlipEnabled &&
-        (wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, shape, pitch, planeFormat)))
+        (wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))
         immediate = FALSE;
     flip->EffectiveImmediate = immediate;
 
@@ -13984,126 +14182,16 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // lock-free reads (WddmReadCompletedPrimary) never cross it.
     InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));
     if (!device->VidPnFlipEnabled)
-    {
-        // The flip gate is closed (EnableVidPnFlip): publish only. The software timer reports Desired.
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
-        WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
-        wddm->PrimaryNeedsRestore = FALSE;
-        wddm->DesiredOwed = immediate ? FALSE : TRUE;
-        WddmLiftSoftwareBlank(device);
-        if (changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->ScanoutObject, 0); }
-        flip->Result = STATUS_SUCCESS;
-    }
-    else if (!changed && !(immediate && DcnFlipPending(device, (ULONGLONG)address)))
+        flip->Result = WddmFlipSoftware(flip, &surface, changed);
+    else if (changed || (immediate && DcnFlipPending(device, (ULONGLONG)address)))
+        flip->Result = WddmFlipProgram(flip, &surface, &refresh, generation, changed);
+    else
     {
         // The address is published already. A next-VSync request waits for the report that carries it; an immediate
         // one is complete by the stricter vblank test (DcnFlipPending: the pending bit clear and EARLIEST_INUSE on it).
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
-        if (vrrValid) ConnectorQueueVrrState(device, vrrState, vrrFixedHz);
+        if (refresh.Valid) ConnectorQueueVrrState(device, refresh.State, refresh.FixedHz);
         wddm->DesiredOwed = immediate ? FALSE : TRUE;
         flip->Result = STATUS_SUCCESS;
-    }
-    else
-    {
-        // E2 and E3. An immediate request for the address already published but still pending after a next-VSync
-        // request for it is programmed again with the immediate type (same-address promotion). The teardown record
-        // is taken before the plane is programmed, not after: a record published after the write would leave a window
-        // in which DestroyAllocation frees a buffer the plane reads, with no way back on a part with no GPU reset
-        // (facts M53). A record taken for a buffer the plane has not reached yet only restores the firmware surface
-        // early, which the next flip undoes.
-        const LONG64 record = (LONG64)(scanoutObject ? scanoutObject->Serial : 0ull);
-        const LONG64 previous = InterlockedExchange64(&wddm->ScanoutObject, record);
-        LONGLONG programStart;
-        BOOLEAN wrote = FALSE;
-        ULONG proof = 0, result, outcome = 0;
-        ULONGLONG physical = 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        // Lab flavour (WddmWitness): the flip event cleared before the programming and outside the observation's
-        // bound, so that an event read after the decision is this flip's.
-        BC250_DCN_WITNESS_ARM witnessArm;
-        DcnWitnessArm(device, immediate, &witnessArm);
-#endif
-        {
-            // Only the effective immediate flip needs the observation interval.
-            programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;
-            status = DcnFlipSourceAddressShaped(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
-                                                shape, &physical, &wrote);
-            if (NT_SUCCESS(status) && device->PendingVrrVTotalMin != 0u)
-            {
-                InterlockedExchange(&device->LastProgrammedVTotalMin, (LONG)device->PendingVrrVTotalMin);
-                InterlockedExchange(&device->LastProgrammedVTotalMax, (LONG)device->PendingVrrVTotalMax);
-            }
-            device->PendingVrrVTotalMin = 0u;
-            device->PendingVrrVTotalMax = 0u;
-            if (NT_SUCCESS(status) && vrrValid)
-                ConnectorQueueVrrState(device, vrrState, vrrFixedHz);
-        }
-        if (wrote && NT_SUCCESS(status) && immediate)
-        {
-            const LONGLONG programEnd = KeQueryPerformanceCounter(NULL).QuadPart;
-            outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,
-                                          &wddm->PrimarySequence, generation + 1u, args->Flags.Value);
-            proof = (outcome == BC250_DCN_IMMEDIATE_DONE || outcome == BC250_DCN_IMMEDIATE_DONE_LATE) ? 1u : 0u;
-        }
-        result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, immediate ? 1u : 0u, proof);
-        InterlockedIncrement(&wddm->FlipResults[result]);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        // Lab flavour: the witnesses, after the decision and never before it.
-        if (wrote && NT_SUCCESS(status) && immediate)
-            WddmWitness(device, wddm, &witnessArm, args, physical, generation + 1u, outcome, result);
-#endif
-        if (result == BC250_FLIP_RESULT_REFUSED)
-        {
-            // Nothing written: A after the fact (DcnFlipSourceAddress's own checks). The record goes back to the object
-            // the previous flip left there, unless a destroy took it away meanwhile.
-            InterlockedCompareExchange64(&wddm->ScanoutObject, previous, record);
-            if (exclusive && immediate) InterlockedIncrement(&wddm->ExclusiveRefused);
-            else if (exclusive) InterlockedIncrement(&wddm->ExclusiveFailed);
-            flip->Result = status;
-        }
-        else if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)
-        {
-            // The write sequence ran and failed: unknown, never proof that nothing was written. E5; the record keeps
-            // the new object, which the plane may now read.
-            WddmFlipFault(device, wddm, BC250_FLIP_FAULT_PROGRAM, WddmFlipNode(args));
-            flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
-        }
-        else
-        {
-            // Programmed. Desired is the request in both cases, because the hardware has it: SUCCESS, or U (E3
-            // without P'), which is E5 (section 7.2; facts M903: P' held in the call for every immediate flip
-            // measured, the vertical blank included).
-            if (!changed) InterlockedIncrement(&wddm->ImmediatePromotions);
-            if (planeFormat < BC250_PLANE_FORMATS) InterlockedIncrement(&wddm->ScanoutFlipsByFormat[planeFormat]);
-            WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
-            wddm->PrimaryNeedsRestore = FALSE;
-            InterlockedExchange(&wddm->PrimaryProgrammedSequence, (LONG)(generation + 2u));
-            if (changed) InterlockedIncrement(&wddm->Flips);
-            if (changed && scanout)
-            {
-                // Only a flip the hardware was written with counts as a scan-out flip, and its line gives the address
-                // the plane was given, so that the display side of an ETW capture can be matched to this allocation.
-                InterlockedIncrement(&wddm->ScanoutFlips);
-                flip->LogScanout = TRUE;
-                flip->Physical = physical;
-                flip->Pitch = pitch;
-                flip->Bytes = bytes;
-                flip->PlaneFormat = planeFormat;
-            }
-            if (result == BC250_FLIP_RESULT_UNPROVEN)
-            {
-                WddmFlipFault(device, wddm, BC250_FLIP_FAULT_UNPROVEN, WddmFlipNode(args));
-                flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
-            }
-            else
-            {
-                DcnCommitBlankLift(device);
-                wddm->DesiredOwed = immediate ? FALSE : TRUE;
-                flip->Result = STATUS_SUCCESS;
-            }
-        }
     }
     InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 2u));
     return TRUE;

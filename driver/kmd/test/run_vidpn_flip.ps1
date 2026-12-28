@@ -82,11 +82,11 @@ $mutations = [ordered]@{
     'wu-faults' = @{ find = "    case BC250_FLIP_EDGE_DEPOSIT_UNPROVEN:`n"
         with = "    case BC250_FLIP_EDGE_DEPOSIT_UNPROVEN:`n        if (edge == BC250_FLIP_EDGE_DEPOSIT_UNPROVEN) { WddmFlipFault(device, wddm, BC250_FLIP_FAULT_UNPROVEN, WddmFlipNode(args)); flip->Result = STATUS_DEVICE_HARDWARE_ERROR; return TRUE; }`n"
         why = 'a writer conflict (W-u) enters E5 as a hardware fault' }
-    'unproven-success' = @{ find = 'if (result == BC250_FLIP_RESULT_UNPROVEN)'
-        with = 'if (result == BC250_FLIP_RESULT_UNPROVEN && !immediate)'
+    'unproven-success' = @{ find = 'if (Result == BC250_FLIP_RESULT_UNPROVEN)'
+        with = 'if (Result == BC250_FLIP_RESULT_UNPROVEN && !immediate)'
         why = 'an immediate request without P'' is answered success' }
-    'program-fault-success' = @{ find = 'else if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)'
-        with = 'else if (result == BC250_FLIP_RESULT_FAULT_PROGRAM && !wrote)'
+    'program-fault-success' = @{ find = 'if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)'
+        with = 'if (result == BC250_FLIP_RESULT_FAULT_PROGRAM && !wrote)'
         why = 'a failed write sequence is published as a programmed flip' }
     'refused-keeps-new-record' = @{ find = 'InterlockedCompareExchange64(&wddm->ScanoutObject, previous, record);'
         with = '(void)previous;'
@@ -171,8 +171,8 @@ $mutations = [ordered]@{
     'recovery-request-dropped' = @{ find = 'InterlockedExchange(&Wddm->WriterRecovery, 1);'
         with = 'InterlockedExchange(&Wddm->WriterRecovery, 0);'
         why = 'a refused writer section never reaches recovery at the next acquired section' }
-    'exclusive-refused-success' = @{ find = 'if (exclusive && immediate) { InterlockedIncrement(&wddm->ExclusiveRefused); flip->Result = status; }'
-        with = 'if (exclusive && immediate) { InterlockedIncrement(&wddm->ExclusiveRefused); flip->Result = STATUS_SUCCESS; }'
+    'exclusive-refused-success' = @{ find = "&wddm->ExclusiveRefused : &wddm->ExclusiveFailed);`n    return Status;"
+        with = "&wddm->ExclusiveRefused : &wddm->ExclusiveFailed);`n    return Flip->Args->Flags.IndependentFlipExclusive && Flip->EffectiveImmediate ? STATUS_SUCCESS : Status;"
         why = 'an immediate refusal acknowledges a surface that the writer never accepted' }
     'writer-refusal-uncounted' = @{ find = "        if (w.Answer == BC250_WRITER_BEGIN_REFUSED) {`n            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_BRIDGE, w.Status);"
         with = "        if (w.Answer == BC250_WRITER_BEGIN_REFUSED) {`n            (void)BC250_WRITER_REFUSED_BRIDGE;"
@@ -186,20 +186,20 @@ $mutations = [ordered]@{
     'writer-wait-backward-qpc' = @{ find = '            if (elapsedUs < 0 || elapsedUs >= (LONGLONG)BC250_WDDM_EXCLUSIVE_WAIT_US) break;'
         with = '            if (elapsedUs >= (LONGLONG)BC250_WDDM_EXCLUSIVE_WAIT_US) break;'
         why = 'BD-575: Begin ignores a backward QPC jump instead of terminating cleanly' }
-    'unsafe-next-vsync-deposit' = @{ find = "if (device->VidPnFlipEnabled) {`n            InterlockedIncrement(&wddm->WriterBusy);"
-        with = "if (device->VidPnFlipEnabled && immediate) {`n            InterlockedIncrement(&wddm->WriterBusy);"
+    'unsafe-next-vsync-deposit' = @{ find = "if (Flip->Device->VidPnFlipEnabled) {`n        InterlockedIncrement(&wddm->WriterBusy);"
+        with = "if (Flip->Device->VidPnFlipEnabled && Flip->EffectiveImmediate) {`n        InterlockedIncrement(&wddm->WriterBusy);"
         why = 'a next-VSync request is accepted although the active writer can miss its target retrace' }
-    'unsafe-immediate-deposit' = @{ find = "if (device->VidPnFlipEnabled) {`n            InterlockedIncrement(&wddm->WriterBusy);"
-        with = "if (device->VidPnFlipEnabled && !immediate) {`n            InterlockedIncrement(&wddm->WriterBusy);"
+    'unsafe-immediate-deposit' = @{ find = "if (Flip->Device->VidPnFlipEnabled) {`n        InterlockedIncrement(&wddm->WriterBusy);"
+        with = "if (Flip->Device->VidPnFlipEnabled && !Flip->EffectiveImmediate) {`n        InterlockedIncrement(&wddm->WriterBusy);"
         why = 'an immediate request is accepted without programming its requested surface in the call' }
     # The call stays and its answer is dropped: without a call the host mock is an unused function, and clang -Werror
     # refuses the build instead of running the mutant.
     # The blank-pending conjunct of 2026-12-21 put this one on a line of its own, so the text does not carry the
     # disjunction operator of the line before it any more.
-    'shape-not-a-change' = @{ find = '!DcnPlaneShapeIs(device, shape);'; with = '(DcnPlaneShapeIs(device, shape), FALSE);'
+    'shape-not-a-change' = @{ find = '!DcnPlaneShapeIs(device, Surface->Shape);'; with = '(DcnPlaneShapeIs(device, Surface->Shape), FALSE);'
         why = 'a flip to the same address in another pipe shape (BD-223) writes nothing' }
-    'null-drops-shape' = @{ find = 'DcnPlaneShapeCurrent(device, &kept)) shape = &kept;'
-        with = 'DcnPlaneShapeCurrent(device, &kept)) shape = NULL;'
+    'null-drops-shape' = @{ find = 'DcnPlaneShapeCurrent(device, &Surface->Kept)) shape = &Surface->Kept;'
+        with = 'DcnPlaneShapeCurrent(device, &Surface->Kept)) shape = NULL;'
         why = 'a flip with no allocation drops the shape of the plane and reads past its smaller surface' }
     'shape-without-allocation' = @{ find = 'if (flip->Shape && (args->hAllocation == NULL || !device->VidPnFlipEnabled)) status = STATUS_NOT_SUPPORTED;'
         with = ''
@@ -267,11 +267,11 @@ $mutations = [ordered]@{
 
 # The lab flavour's controls (-Lab): the witnesses read after the shipping decision and never change it.
 $labMutations = [ordered]@{
-    'witness-before-decision' = @{ find = "            outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,"
-        with = "            WddmWitness(device, wddm, &witnessArm, args, physical, generation + 1u, outcome, BC250_FLIP_RESULTS);`n            outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,"
+    'witness-before-decision' = @{ find = "        outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,"
+        with = "        WddmWitness(device, wddm, &witnessArm, args, physical, Generation + 1u, outcome, BC250_FLIP_RESULTS);`n        outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,"
         why = 'the witnesses are read before the shipping decision' }
-    'witness-changes-answer' = @{ find = '            WddmWitness(device, wddm, &witnessArm, args, physical, generation + 1u, outcome, result);'
-        with = '            { WddmWitness(device, wddm, &witnessArm, args, physical, generation + 1u, outcome, result); if (!wddm->WitnessLast.E) result = BC250_FLIP_RESULT_UNPROVEN; }'
+    'witness-changes-answer' = @{ find = '        WddmWitness(device, wddm, &witnessArm, args, physical, Generation + 1u, outcome, result);'
+        with = '        { WddmWitness(device, wddm, &witnessArm, args, physical, Generation + 1u, outcome, result); if (!wddm->WitnessLast.E) result = BC250_FLIP_RESULT_UNPROVEN; }'
         why = 'a witness changes the answer of the shipping decision' }
     'witness-stale-compared' = @{ find = 'if (r.Fresh && r.Q != r.E)'; with = 'if (r.Q != r.E)'
         why = 'an event the clear did not reset is compared with Q' }
@@ -315,8 +315,8 @@ $labMutations = [ordered]@{
         why = 'a plane of another source is described' }}
 # BD-223: both flavours compile and test the same Check3, SetAddress3 and WITNESS start-gate implementation.
 $planeMutations = [ordered]@{
-    'flip-shape-lost' = @{ find = '                                                shape, &physical, &wrote);'
-        with = '                                                NULL, &physical, &wrote);'
+    'flip-shape-lost' = @{ find = 'immediate, Surface->Shape, &physical, &wrote);'
+        with = 'immediate, NULL, &physical, &wrote);'
         why = 'A scaled flip loses the plan when it reaches the common programming call' }
     'vsync-program-clock' = @{ find = 'programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;'
         with = 'programStart = KeQueryPerformanceCounter(NULL).QuadPart;'
@@ -368,11 +368,11 @@ $planeMutations = [ordered]@{
     'mpo3-imm-cap-ignored' = @{ find = 'return (SupportMpo && FlipImmediateMmIo != 0u && Level >= BC250_WDDM_MPO3_DDI_LEVEL) ? TRUE : FALSE;'
         with = 'return (SupportMpo && FlipImmediateMmIo != 0u && ((void)Level, 1)) ? TRUE : FALSE;'
         why = 'WddmMpoImmediateFlipSupported ignores WDDM level gating' }
-    'mpo3-imm-guard-dropped' = @{ find = '(wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, shape, pitch, planeFormat)))'
-        with = '(wddm->PrimaryNeedsRestore || ((void)DcnFlipIsAddressOnly(device, shape, pitch, planeFormat), 0)))'
+    'mpo3-imm-guard-dropped' = @{ find = '(wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
+        with = '(wddm->PrimaryNeedsRestore || ((void)DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat), 0)))'
         why = 'WddmFlipTransaction allows immediate flips across shape, pitch or format changes' }
-    'mpo3-imm-restore-dropped' = @{ find = '(wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, shape, pitch, planeFormat)))'
-        with = '(((void)wddm->PrimaryNeedsRestore, 0) || !DcnFlipIsAddressOnly(device, shape, pitch, planeFormat)))'
+    'mpo3-imm-restore-dropped' = @{ find = '(wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
+        with = '(((void)wddm->PrimaryNeedsRestore, 0) || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
         why = 'WddmFlipTransaction allows immediate flips while PrimaryNeedsRestore is pending' }
     'mpo3-imm-dcnfmt-dropped' = @{ find = 'return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && PlaneFormat == currentFormat)'
         with = 'return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && ((void)PlaneFormat, (void)currentFormat, 1))'
@@ -383,8 +383,8 @@ $planeMutations = [ordered]@{
     'mpo3-describe-scannable-dropped' = @{ find = "    Candidate->Scannable = allocation->Scannable ? 1 : 0;`n    Candidate->Segment = allocation->Scannable ? BC250_WDDM_SEGMENT_VRAM : BC250_WDDM_SEGMENT_APERTURE;"
         with = "    Candidate->Scannable = ((void)allocation->Scannable, 1);`n    Candidate->Segment = BC250_WDDM_SEGMENT_VRAM;"
         why = 'WddmScanoutDescribe ignores allocation->Scannable and approves aperture LB7A surfaces in Check3 (BD-223)' }
-    'flip-scannable-dropped' = @{ find = '            candidate.Scannable=allocation->Scannable?1:0;'
-        with = '            candidate.Scannable=((void)allocation->Scannable,1);'
+    'flip-scannable-dropped' = @{ find = 'Candidate->Scannable=Allocation->Scannable?1:0;'
+        with = 'Candidate->Scannable=((void)Allocation->Scannable,1);'
         why = 'WddmFlipTransaction ignores allocation->Scannable and lets non-scannable allocations reach DcnFlipSourceAddress (BD-223)' }
     'mpo-caps-render-only-guard' = @{ find = "    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;`n    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;`n    // One display source"
         with = "    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;`n    // One display source"
