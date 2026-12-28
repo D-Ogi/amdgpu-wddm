@@ -14215,6 +14215,8 @@ static BOOLEAN WddmFlipLocked(_In_ PVOID Context)
         else
             Bc250Mpo3Legacy(&flip->Wddm->Mpo3);
     }
+    else
+        flip->EffectiveImmediate = FALSE;  // The entry reports the type of an accepted flip only.
     us = KeQueryPerformanceCounter(NULL).QuadPart - start;
     if (frequency > 0 && us > 0)
     {
@@ -14228,7 +14230,7 @@ static BOOLEAN WddmFlipLocked(_In_ PVOID Context)
 // The two entries of a flip (below), for SetVidPnSourceAddress and, with Shape, for the plane 0 of
 // SetVidPnSourceAddressWithMultiPlaneOverlay2 (BD-223). Mpo3 with its PresentId: plane 0 of
 // SetVidPnSourceAddressWithMultiPlaneOverlay3 (BD-307). EffectiveImmediate, when non-NULL, reports whether
-// the flip remained immediate after the address-only guard (FALSE when demoted to next-VSync).
+// the flip remained immediate after the address-only guard (FALSE when demoted to next-VSync or refused).
 static NTSTATUS WddmFlipEntryEx(_In_ const HANDLE hAdapter,
                                 _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress,
                                 _In_opt_ const BC250_SCALER_PLAN* Shape, BOOLEAN Mpo3, ULONGLONG PresentId,

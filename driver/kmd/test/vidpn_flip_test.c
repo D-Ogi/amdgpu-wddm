@@ -633,7 +633,14 @@ typedef struct {
 static LONG InterlockedCompareExchange(volatile LONG *p,LONG value,LONG compare){LONG old=*p;if(old==compare)*p=value;return old;}
 static LONG InterlockedExchange(volatile LONG *p,LONG value){LONG old=*p;*p=value;return old;}
 static LONGLONG InterlockedCompareExchange64(volatile LONGLONG *p,LONGLONG value,LONGLONG compare){LONGLONG old=*p;if(old==compare)*p=value;return old;}
-static LONGLONG InterlockedExchange64(volatile LONGLONG *p,LONGLONG value){LONGLONG old=*p;*p=value;return old;}
+/* Each write of a watched scan-out object counts when the generation of the primary is even at that moment. */
+static volatile LONGLONG *watched_scanout;static volatile LONG *watched_sequence;static unsigned even_publishes;
+static LONGLONG InterlockedExchange64(volatile LONGLONG *p,LONGLONG value)
+{
+    LONGLONG old=*p;
+    if(watched_scanout!=NULL && p==watched_scanout && !(*watched_sequence&1)) ++even_publishes;
+    *p=value;return old;
+}
 static LONG InterlockedIncrement(volatile LONG *p){return ++*p;}
 static BC250_WDDM *WddmOf(HANDLE h){return ((BC250_DEVICE*)h)->Wddm;}
 static int WddmFirstCalls(BC250_WDDM *w,int call){(void)w;(void)call;return 0;}
@@ -2614,6 +2621,50 @@ static NTSTATUS ShapedFlip(BC250_DEVICE *d,const DXGKARG_SETVIDPNSOURCEADDRESS *
     in_lock=1;status=WddmFlipEntry(d,request,shape,FALSE,0);in_lock=0;
     return status;
 }
+static NTSTATUS ReportedFlip(BC250_DEVICE *d,const DXGKARG_SETVIDPNSOURCEADDRESS *request,const BC250_SCALER_PLAN *shape,
+                             BOOLEAN *immediate)
+{
+    NTSTATUS status;
+    if(irq<=DISPATCH_LEVEL) return WddmFlipEntryEx(d,request,shape,TRUE,1,immediate);
+    CHECK(!in_lock);
+    in_lock=1;status=WddmFlipEntryEx(d,request,shape,TRUE,1,immediate);in_lock=0;
+    return status;
+}
+/* A panel that keeps the mode of the firmware takes an immediate flip in software. A refused flip reports FALSE,
+ * changes no published primary and leaves the generation as it was. */
+static void InheritedFlipReports(int level)
+{
+    BC250_WDDM w;BC250_DEVICE d;
+    DXGKARG_SETVIDPNSOURCEADDRESS request={0};
+    BC250_WDDM_OBJECT desktop={0};
+    BC250_SCALER_PLAN shape;
+    BOOLEAN immediate;
+    LONG sequence,flips;
+    Setup(&d,&w,level);
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;d.VidPnFlipEnabled=FALSE;
+    desktop.Magic=BC250_WDDM_MAGIC_ALLOCATION;desktop.Serial=0x7201;desktop.Scannable=1;
+    desktop.Allocation.Width=1366;desktop.Allocation.Height=768;desktop.Allocation.Pitch=5632;
+    desktop.Allocation.Format=D3DDDIFMT_A8R8G8B8;desktop.Allocation.Size=5632ull*768;
+    request.hAllocation=&desktop;request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
+    request.PrimaryAddress.QuadPart=0x70000;request.Flags.FlipImmediate=1;
+    watched_scanout=&w.ScanoutObject;watched_sequence=&w.PrimarySequence;even_publishes=0;
+    immediate=FALSE;
+    CHECK(ReportedFlip(&d,&request,NULL,&immediate)==STATUS_SUCCESS && immediate);
+    CHECK(w.PrimaryAddress.QuadPart==0x70000 && !(w.PrimarySequence&1) && even_publishes==0 && hardware==0);
+    sequence=w.PrimarySequence;flips=w.Flips;
+    /* No pipe takes a shape here. */
+    memset(&shape,0,sizeof(shape));
+    shape.SourceWidth=1366;shape.SourceHeight=768;shape.TargetWidth=1366;shape.TargetHeight=768;
+    shape.Scaling=BC250_SCALING_PLANE;shape.Recout.Width=1366;shape.Recout.Height=768;
+    request.PrimaryAddress.QuadPart=0x80000;immediate=TRUE;
+    CHECK(ReportedFlip(&d,&request,&shape,&immediate)==STATUS_NOT_SUPPORTED && !immediate);
+    CHECK(w.PrimaryAddress.QuadPart==0x70000 && w.PrimarySequence==sequence && w.Flips==flips);
+    /* A kept surface with an unknown plane format has no size. */
+    request.hAllocation=NULL;w.PrimaryPlaneFormat=0xFFu;immediate=TRUE;
+    CHECK(ReportedFlip(&d,&request,NULL,&immediate)==STATUS_INVALID_PARAMETER && !immediate);
+    CHECK(w.PrimaryAddress.QuadPart==0x70000 && w.PrimarySequence==sequence && w.Flips==flips && hardware==0);
+    watched_scanout=NULL;
+}
 static void PlaneShapeFlips(int level)
 {
     BC250_WDDM w;BC250_DEVICE d;
@@ -4124,7 +4175,7 @@ int main(void)
 #endif
         GateClosed(level);
         Exclusive(level);
-        PlaneShapeFlips(level);
+        PlaneShapeFlips(level);InheritedFlipReports(level);
         Mpo3Flips(level);
         Mpo3ScaledFlips(level);
         Mpo3ImmediateAddressOnlyGuard(level);

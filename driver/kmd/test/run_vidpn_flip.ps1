@@ -20,7 +20,8 @@ param(
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
     [string]$Out = "$Root\scratch\m9\vidpn-flip",
     [string]$Source = '',
-    [ValidateSet('', 'all', 'high-takes-section', 'low-sync-ignored', 'even-during-program', 'writer-not-a-fact',
+    [ValidateSet('', 'all', 'high-takes-section', 'low-sync-ignored', 'even-during-program', 'inherited-even',
+                 'refused-stays-immediate', 'writer-not-a-fact',
                  'gate-closed-immediate', 'wu-faults',
                  'vsync-program-clock', 'demoted-program-clock', 'flip-shape-lost',
                  'unproven-success', 'program-fault-success',
@@ -73,6 +74,12 @@ $mutations = [ordered]@{
     'even-during-program' = @{ find = "never cross it.`n    InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));"
         with = 'never cross it.'
         why = 'the generation stays even while the plane is written' }
+    'inherited-even' = @{ find = "between the two exchanges.`n    InterlockedExchange(&wddm->PrimarySequence, (LONG)(Generation + 1u));"
+        with = 'between the two exchanges.'
+        why = 'the generation stays even while the primary of a kept mode is published' }
+    'refused-stays-immediate' = @{ find = "else`n        flip->EffectiveImmediate = FALSE;"
+        with = "else`n        (void)flip;"
+        why = 'a refused flip reports the type that the request asked for' }
     'writer-not-a-fact' = @{ find = 'facts.WriterActive = wddm->WriterActive ? 1u : 0u;'
         with = 'facts.WriterActive = wddm->WriterActive && !wddm->WriterActive ? 1u : 0u;'
         why = 'a request during a writer is programmed under it' }
