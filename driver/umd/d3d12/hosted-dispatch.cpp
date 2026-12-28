@@ -535,7 +535,7 @@ HostedDispatch::Sync* HostedDispatch::find_sync_id(uint64_t id) noexcept {
 void HostedDispatch::progress_snapshot(ProgressSnapshot* out) noexcept {
     if(!out)return;
     *out={};
-    AcquireSRWLockShared(&lock_);
+    const SrwShared held(lock_);
     for(auto sync=syncs_;sync;sync=sync->next){
         const UINT64 published=sync->published.load(std::memory_order_acquire);
         if(sync->type!=D3DDDI_MONITORED_FENCE || !published || !sync->id)continue;
@@ -552,22 +552,19 @@ void HostedDispatch::progress_snapshot(ProgressSnapshot* out) noexcept {
         if(out->count==kMaxProgressMarks){out->complete=false;break;}
         out->marks[out->count++]={sync->id,published};
     }
-    ReleaseSRWLockShared(&lock_);
 }
 bool HostedDispatch::progress_retired(const ProgressSnapshot* snapshot) noexcept {
     if(!snapshot || !snapshot->complete)return false;
-    bool retired=true;
-    AcquireSRWLockShared(&lock_);
-    for(unsigned i=0;i<snapshot->count && retired;++i){
+    const SrwShared held(lock_);
+    for(unsigned i=0;i<snapshot->count;++i){
         auto sync=find_sync_id(snapshot->marks[i].sync);
         if(!sync)continue;                       // destroyed after the snapshot: its work retired with it
-        if(sync->busy || !sync->cpu){retired=false;continue;}
+        if(sync->busy || !sync->cpu)return false;
         const UINT64 value=*sync->cpu;MemoryBarrier();
         // UINT64_MAX proves nothing (progress_snapshot above), so the mark is not reached.
-        if(value==UINT64_MAX || value<snapshot->marks[i].value)retired=false;
+        if(value==UINT64_MAX || value<snapshot->marks[i].value)return false;
     }
-    ReleaseSRWLockShared(&lock_);
-    return retired;
+    return true;
 }
 ProgressSource HostedDispatch::progress_source() noexcept {
     return {this,
@@ -801,11 +798,12 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // Full status check (argument == nullptr or non-fast query): shared hold, sync/paging UINT64_MAX scan,
         // and BD-179 adapter-presence check.
         bool removed=false;
-        AcquireSRWLockShared(&lock_);
-        // Not while the paging queue's destroy is in flight: the kernel may have unmapped its fence page.
-        if(!paging_busy_ && paging_.cpu_address && *static_cast<const volatile UINT64*>(paging_.cpu_address)==UINT64_MAX)removed=true;
-        for(auto sync=syncs_;sync && !removed;sync=sync->next)if(!sync->busy && sync->cpu && *sync->cpu==UINT64_MAX)removed=true;
-        ReleaseSRWLockShared(&lock_);
+        {
+            const SrwShared held(lock_);
+            // Not while the paging queue's destroy is in flight: the kernel may have unmapped its fence page.
+            if(!paging_busy_ && paging_.cpu_address && *static_cast<const volatile UINT64*>(paging_.cpu_address)==UINT64_MAX)removed=true;
+            for(auto sync=syncs_;sync && !removed;sync=sync->next)if(!sync->busy && sync->cpu && *sync->cpu==UINT64_MAX)removed=true;
+        }
         if(removed)return remove_device();
         if(lost())return D3DDDIERR_DEVICEREMOVED;
         // BD-179: the fences of a stopped adapter never read the lost-device value, so the fence reads above never
@@ -829,15 +827,15 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(!(a.context&0x80000000u)){
             // Application queue hot path: shared lock_ + atomic Sync::borrowed/published removes both
             // exclusive device-wide SRWLock acquisitions on every submit.
-            AcquireSRWLockShared(&lock_);
-            Sync* sync=find_sync(a.sync);
-            if(!sync || sync->busy || sync->type!=D3DDDI_MONITORED_FENCE || !sync->cpu ||
-               sync->cpu!=a.cpu_address || !a.value || a.value==UINT64_MAX){
-                ReleaseSRWLockShared(&lock_);
-                return E_INVALIDARG;
+            Sync* sync;
+            {
+                const SrwShared held(lock_);
+                sync=find_sync(a.sync);
+                if(!sync || sync->busy || sync->type!=D3DDDI_MONITORED_FENCE || !sync->cpu ||
+                   sync->cpu!=a.cpu_address || !a.value || a.value==UINT64_MAX)
+                    return E_INVALIDARG;
+                sync->borrowed.fetch_add(1u,std::memory_order_acq_rel);
             }
-            sync->borrowed.fetch_add(1u,std::memory_order_acq_rel);
-            ReleaseSRWLockShared(&lock_);
             const HRESULT hr=hooks_.queue?hooks_.queue(hooks_.userdata,op,argument):E_NOTIMPL;
             // Device-wide progress (device-progress.h): sync stays live while borrowed > 0. Update
             // published before decrementing borrowed so DestroySynchronizationObject observes borrowed == 0

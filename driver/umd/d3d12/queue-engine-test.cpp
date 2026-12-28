@@ -3,6 +3,7 @@
 #include "queue-engine.h"
 #include "present-copy-sync.h"
 #include "queue-request.h"
+#include "srw-lock.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -501,7 +502,17 @@ void test_destroy_while_pinned(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) 
 }
 } // namespace
 
+// The asserts of the registry rest on this predicate, so a predicate that always says yes must fail here.
+static void lock_predicate_sees_both_modes() {
+    SRWLOCK lock = SRWLOCK_INIT;
+    assert(!native12::srw_is_held(lock));
+    { const native12::SrwShared held(lock); assert(native12::srw_is_held(lock)); }
+    assert(!native12::srw_is_held(lock));
+    { const native12::SrwExclusive held(lock); assert(native12::srw_is_held(lock)); }
+    assert(!native12::srw_is_held(lock));
+}
 int main() {
+    lock_predicate_sees_both_modes();
     const auto args = descriptor();
     {
         Fixture f;

@@ -200,10 +200,10 @@ bc250_scanout_caps RuntimeHeapImports::scanout_caps_now() const noexcept {
 }
 RuntimeHeapImports::~RuntimeHeapImports(){discard_metadata();}
 uint32_t RuntimeHeapImports::held_count() const noexcept {
-    AcquireSRWLockShared(&lock_);const uint32_t count=held_count_;ReleaseSRWLockShared(&lock_);return count;
+    const SrwShared held(lock_);return held_count_;
 }
 uint64_t RuntimeHeapImports::held_bytes() const noexcept {
-    AcquireSRWLockShared(&lock_);const uint64_t bytes=held_bytes_;ReleaseSRWLockShared(&lock_);return bytes;
+    const SrwShared held(lock_);return held_bytes_;
 }
 HRESULT RuntimeHeapImports::initialize() noexcept {
     if(!active_.load() || !domain_.entered())return E_UNEXPECTED;
@@ -303,10 +303,8 @@ RuntimeHeapImports::Record* RuntimeHeapImports::find_import(const engine_ddi::Im
 // question of whose allocation it is to destroy is a different one and lives in release_owned.
 bool RuntimeHeapImports::owns_allocation(D3DKMT_HANDLE handle) const noexcept {
     if(!active_.load() || !domain_.entered())return false;
-    AcquireSRWLockShared(&lock_);
-    const bool known=find(handle)!=nullptr;
-    ReleaseSRWLockShared(&lock_);
-    return known;
+    const SrwShared held(lock_);
+    return find(handle)!=nullptr;
 }
 bool RuntimeHeapImports::borrow_backing(D3DKMT_HANDLE handle) noexcept {
     if(!active_.load() || !domain_.entered() || !handle)return false;
@@ -553,10 +551,8 @@ HRESULT RuntimeHeapImports::order_internal_submission(HANDLE context,UINT64* syn
     if(!paging_open_.load(std::memory_order_acquire))return S_FALSE;   // no mapping of ours exists yet
     if(!context)return E_INVALIDARG;
     if(synced && *synced && *synced>=paging_.queued_fence())return S_FALSE;
-    AcquireSRWLockShared(&paging_life_lock_);
-    const HRESULT hr=paging_open_.load(std::memory_order_relaxed)?paging_.order_context(context,synced):S_FALSE;
-    ReleaseSRWLockShared(&paging_life_lock_);
-    return hr;
+    const SrwShared life(paging_life_lock_);
+    return paging_open_.load(std::memory_order_relaxed)?paging_.order_context(context,synced):S_FALSE;
 }
 // The record is retired and not in a callback. The calling thread takes it for the release (free()
 // may have done so already, under the same hold that retired it); on failure it gives it back, on
@@ -1220,9 +1216,10 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         // Once, as before: a failed creation is not retried, and the calls after it fail at the map.
         // A thread that finds the creation under way waits for it here.
         HRESULT opened=S_OK;
-        AcquireSRWLockExclusive(&paging_life_lock_);
-        if(!paging_open_.load(std::memory_order_relaxed)){opened=paging_.open();paging_open_.store(true,std::memory_order_release);}
-        ReleaseSRWLockExclusive(&paging_life_lock_);
+        {
+            const SrwExclusive life(paging_life_lock_);
+            if(!paging_open_.load(std::memory_order_relaxed)){opened=paging_.open();paging_open_.store(true,std::memory_order_release);}
+        }
         if(opened!=S_OK)return opened;
     }
     auto record=new(std::nothrow) Record(runtime_,callbacks_);if(!record)return E_OUTOFMEMORY;
@@ -1402,9 +1399,10 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
     report_.memory_type=type;report_.stage=ImportStage::PagingQueue;
     if(!paging_open_.load(std::memory_order_acquire)){
         HRESULT opened=S_OK;
-        AcquireSRWLockExclusive(&paging_life_lock_);
-        if(!paging_open_.load(std::memory_order_relaxed)){opened=paging_.open();paging_open_.store(true,std::memory_order_release);}
-        ReleaseSRWLockExclusive(&paging_life_lock_);
+        {
+            const SrwExclusive life(paging_life_lock_);
+            if(!paging_open_.load(std::memory_order_relaxed)){opened=paging_.open();paging_open_.store(true,std::memory_order_release);}
+        }
         if(opened!=S_OK)return opened;
     }
     auto record=new(std::nothrow) Record(runtime_,callbacks_);if(!record)return E_OUTOFMEMORY;
@@ -1624,9 +1622,8 @@ HRESULT RuntimeHeapImports::close_after_engine_retirement() noexcept {
     // cleared first, so no further submission enters, and the exclusive hold waits for the ones already
     // inside; on a failure the queue is still there and the flag goes back.
     paging_open_.store(false,std::memory_order_release);
-    AcquireSRWLockExclusive(&paging_life_lock_);
-    const HRESULT hr=paging_.close();
-    ReleaseSRWLockExclusive(&paging_life_lock_);
+    HRESULT hr;
+    {const SrwExclusive life(paging_life_lock_);hr=paging_.close();}
     if(hr!=S_OK)paging_open_.store(true,std::memory_order_release);
     return hr;
 }

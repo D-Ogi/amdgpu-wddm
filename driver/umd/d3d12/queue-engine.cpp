@@ -35,7 +35,7 @@ struct QueueEngineOwner {
 };
 // The registry (shared) and the state of one queue for one scope, in the universal order above. A cookie is looked up
 // under the registry's lock; queue() is null when the cookie names no queue.
-class QueueEngineRegistry::Held final {
+class [[nodiscard]] QueueEngineRegistry::Held final {
     SrwShared registry_;
     QueueEngineOwner* const q_;
     std::optional<SrwExclusive> state_;   // the last member: it is given back before the registry
