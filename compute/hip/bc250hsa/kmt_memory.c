@@ -2156,6 +2156,14 @@ bc250hsa_status bc250hsa_device_allocator(struct bc250hsa_device* dev, bc250hsa_
     return BC250HSA_OK;
 }
 
+static void detach_trial_module(struct bc250hsa_module* mod)
+{
+    struct bc250hsa_device* dev = (struct bc250hsa_device*)mod->alloc.ctx;
+    bc250hsa_device_lock(dev);
+    if (dev->trial_module == mod) { dev->trial_module = NULL; }
+    LeaveCriticalSection(&dev->lock);
+}
+
 bc250hsa_status bc250hsa_module_load(struct bc250hsa_device* dev, const void* image,
                                      size_t image_bytes, struct bc250hsa_module** out)
 {
@@ -2171,5 +2179,20 @@ bc250hsa_status bc250hsa_module_load(struct bc250hsa_device* dev, const void* im
      * acquire at the head of that buffer is the only instruction cache invalidate it
      * needs (section 8.1 and pm4_regs.h). */
     (void)bc250hsa_flush(dev, NULL);
+    if (dev->profile && dev->profile->ip_type == BC250HSA_IP_COMPUTE) {
+        status = bc250hsa_load_gfx1103(&alloc, image, image_bytes, out);
+        if (status != BC250HSA_OK) { return status; }
+        bc250hsa_device_lock(dev);
+        if (dev->trial_module) {
+            LeaveCriticalSection(&dev->lock);
+            bc250hsa_module_unload(*out);
+            *out = NULL;
+            return BC250HSA_EBUSY;
+        }
+        dev->trial_module = *out;
+        (*out)->detach = detach_trial_module;
+        LeaveCriticalSection(&dev->lock);
+        return BC250HSA_OK;
+    }
     return bc250hsa_module_load_alloc(&alloc, image, image_bytes, out);
 }

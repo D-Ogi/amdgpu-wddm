@@ -21,6 +21,47 @@ static NTSTATUS query_caps(D3DKMT_HANDLE adapter, uint8_t* caps)
     return D3DKMTQueryAdapterInfo(&query);
 }
 
+/* The Phoenix contract publishes the ring separately from the IP bit.
+ * The HW IP record is 40 bytes. Each CU bitmap row has four u32 entries.
+ * Each active shader array contributes a 16-bit mask to its engine. */
+static int compute_caps(struct bc250hsa_device* dev, const struct bc250hsa_profile* profile)
+{
+    const uint8_t* caps = dev->caps;
+    const uint8_t* ip = caps + BC250HSA_CAPS_OFF_HW_IP + 40u * profile->ip_type;
+    const uint8_t* device = caps + BC250HSA_CAPS_OFF_DEVICE;
+    const uint32_t engines = bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_NUM_SE);
+    const uint32_t arrays = bc250hsa_caps_word(device + 24u);
+    bc250hsa_gfx11_topology topology = {0};
+    uint32_t se, sa, count = 0u;
+
+    if (!(bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_HW_IP_MASK) & (1u << profile->ip_type)) ||
+        !(bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_SUBMITTABLE_NODES) & (1u << profile->node)) ||
+        bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_HW_IP_MASK + 4u * (1u + profile->ip_type)) != 1u ||
+        bc250hsa_caps_word(ip + 28u) != profile->discovery || !(bc250hsa_caps_word(ip + 24u) & 1u) ||
+        bc250hsa_caps_word(ip + 16u) != 32u || bc250hsa_caps_word(ip + 20u) != 32u ||
+        bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_WAVE_FRONT_SIZE) != 32u ||
+        !engines || engines > 4u || !arrays || arrays > 2u) {
+        return 0;
+    }
+    topology.num_se = engines;
+    topology.lds_bytes = dev->lds_bytes_per_workgroup;
+    for (se = 0; se < 4u; ++se) {
+        for (sa = 0; sa < 4u; ++sa) {
+            uint32_t bits = bc250hsa_caps_word(device + 56u + 16u * se + 4u * sa);
+            if (se >= engines || sa >= arrays) {
+                if (bits) { return 0; }
+                continue;
+            }
+            if (bits > 0xffffu || (!sa && !bits)) { return 0; }
+            topology.cu_mask[se] |= bits << (16u * sa);
+            for (; bits; bits &= bits - 1u) { ++count; }
+        }
+    }
+    if (count != bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_CU_ACTIVE)) { return 0; }
+    dev->topology = topology;
+    return 1;
+}
+
 /* Both discovery paths stop before context creation if the writer cannot
  * submit to this target. Keep the GFX10 stream off Phoenix. */
 static int select_adapter(struct bc250hsa_device* dev, D3DKMT_HANDLE adapter)
@@ -30,7 +71,8 @@ static int select_adapter(struct bc250hsa_device* dev, D3DKMT_HANDLE adapter)
         return 0;
     }
     profile = bc250hsa_caps_profile(dev->caps, (uint32_t)sizeof(dev->caps));
-    if (!profile || profile->discovery != BC250HSA_GFX1013_IP_DISC_VER) {
+    if (!profile || profile->open_flag != (dev->flags & BC250HSA_OPEN_GFX1103) ||
+        (profile->ip_type == BC250HSA_IP_COMPUTE && !compute_caps(dev, profile))) {
         return 0;
     }
     dev->profile = profile;
@@ -49,7 +91,7 @@ static void close_adapter(D3DKMT_HANDLE adapter)
     (void)D3DKMTCloseAdapter(&close);
 }
 
-/* The BC-250 adapter, by its own capability blob. */
+/* The requested adapter, by its own capability blob. */
 static bc250hsa_status find_adapter(const bc250hsa_open_params* params,
                                     struct bc250hsa_device* dev)
 {

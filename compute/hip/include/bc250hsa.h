@@ -295,17 +295,20 @@ typedef struct bc250hsa_module bc250hsa_module;
                                           * for a host test of the loader on a machine
                                           * with no BC-250 adapter */
 
+/* Select only gfx1103 on Compute ring 0 for a single-block trial. */
+#define BC250HSA_OPEN_GFX1103 0x2u
+
 typedef struct bc250hsa_open_params {
     uint32_t struct_bytes;
     uint32_t flags;
-    uint32_t luid_low;            /* 0 and 0: the first BC-250 adapter */
+    uint32_t luid_low;            /* 0 and 0: first adapter of the requested profile */
     int32_t  luid_high;
     uint32_t ring_slots;          /* command buffer slots, 0 takes 8 */
     uint32_t ring_slot_bytes;     /* 0 takes 65536 */
     uint32_t va_window_gib;       /* the GPU address window of this device, 0 takes 64 */
 } bc250hsa_open_params;
 
-/* Opens the adapter, creates the device, the paging queue, one node-0 context and one
+/* Opens the adapter, creates the device, the paging queue, one profile-selected context and one
  * unshared monitored fence, and allocates the command ring and the zero page that backs
  * the private segment buffer. params NULL takes every default.
  *
@@ -327,9 +330,9 @@ void bc250hsa_close(bc250hsa_device* dev);
 typedef struct bc250hsa_props {
     uint32_t struct_bytes;
     char     name[64];                  /* "AMD BC-250" */
-    uint32_t gfx_ip_major;              /* 10 */
-    uint32_t gfx_ip_minor;              /* 1 */
-    uint32_t gfx_ip_rev;                /* 3 */
+    uint32_t gfx_ip_major;              /* GC discovery version, high 16 bits */
+    uint32_t gfx_ip_minor;              /* bits 15:8 */
+    uint32_t gfx_ip_rev;                /* bits 7:0 */
     uint32_t pci_bus, pci_device, pci_function;
     uint32_t wave_size;                 /* 32 */
     uint32_t cu_count;                  /* compute units the driver reports as enabled */

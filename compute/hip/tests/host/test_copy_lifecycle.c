@@ -927,6 +927,7 @@ static void dev_init(struct bc250hsa_device* d)
     InitializeCriticalSection(&d->lock);
     d->adapter = 11; d->device = 12; d->context = 13; d->paging_queue = 14;
     d->paging_fence = FAKE_PAGING_FENCE; d->fence = FAKE_FENCE;
+    d->profile = &bc250hsa_profiles[0];
     d->submit_capable = 1; d->lds_bytes_per_workgroup = 65536;
     d->ring_slots = 8; d->ring_slot_bytes = 65536;
     d->ring.host = calloc(d->ring_slots, d->ring_slot_bytes); d->ring.va = 0x4000000000ull;

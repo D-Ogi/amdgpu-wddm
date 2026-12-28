@@ -237,7 +237,7 @@ static const bc250hsa_elf64_shdr* shdr_at(const elf_view* v, uint32_t index)
     return (const bc250hsa_elf64_shdr*)(v->bytes + offset);
 }
 
-static bc250hsa_status check_header(const elf_view* v)
+static bc250hsa_status check_header(const elf_view* v, int gfx1103)
 {
     const bc250hsa_elf64_ehdr* eh = v->eh;
     uint32_t                   mach;
@@ -256,6 +256,11 @@ static bc250hsa_status check_header(const elf_view* v)
     if (eh->e_ident[BC250HSA_EI_ABIVERSION] != BC250HSA_ELFABIVERSION_AMDGPU_HSA_V5 &&
         eh->e_ident[BC250HSA_EI_ABIVERSION] != BC250HSA_ELFABIVERSION_AMDGPU_HSA_V6) {
         return BC250HSA_EBADABIVERSION;
+    }
+    if (gfx1103) {
+        return eh->e_flags == 0x44u && !bc250hsa_target_alias_get() &&
+               eh->e_ident[BC250HSA_EI_ABIVERSION] == BC250HSA_ELFABIVERSION_AMDGPU_HSA_V5
+                   ? BC250HSA_OK : BC250HSA_EWRONGTARGET;
     }
     mach = eh->e_flags & BC250HSA_EF_AMDGPU_MACH;
     if (mach == BC250HSA_EF_AMDGPU_MACH_AMDGCN_GFX1010 &&
@@ -516,7 +521,68 @@ static bc250hsa_status apply_relocations(const elf_view* v, struct bc250hsa_modu
     return BC250HSA_OK;
 }
 
-static bc250hsa_status load_image(const bc250hsa_allocator* alloc, const void* image,
+/* A boolean is valid for other metadata fields, but not for either
+ * integer in the Phoenix version pair. */
+static int gfx1103_version_part(bc250hsa_mp_reader* r, uint64_t expected)
+{
+    bc250hsa_mp_value v;
+    uint64_t value;
+    return bc250hsa_mp_next(r, &v) &&
+           (v.kind == BC250HSA_MP_UINT || v.kind == BC250HSA_MP_INT) &&
+           bc250hsa_mp_as_u64(&v, &value) && value == expected;
+}
+
+/* Check the target before allocating executable memory. V5 has metadata
+ * version 1.2. The trial object has no feature suffix or feature bits. */
+static int gfx1103_note(const uint8_t* note, size_t bytes)
+{
+    bc250hsa_mp_reader r;
+    bc250hsa_mp_value root, key, v;
+    uint32_t i;
+    int target = 0, version = 0;
+
+    bc250hsa_mp_init(&r, note, bytes);
+    if (!bc250hsa_mp_next(&r, &root) || root.kind != BC250HSA_MP_MAP) { return 0; }
+    for (i = 0; i < root.as.count; ++i) {
+        if (!bc250hsa_mp_next(&r, &key) || key.kind != BC250HSA_MP_STR) { return 0; }
+        if (bc250hsa_mp_str_is(&key, "amdhsa.target")) {
+            if (target || !bc250hsa_mp_next(&r, &v) || v.kind != BC250HSA_MP_STR ||
+                !bc250hsa_mp_str_is(&v, "amdgcn-amd-amdhsa--gfx1103")) { return 0; }
+            target = 1;
+        } else if (bc250hsa_mp_str_is(&key, "amdhsa.version")) {
+            if (version || !bc250hsa_mp_next(&r, &v) || v.kind != BC250HSA_MP_ARRAY ||
+                v.as.count != 2u || !gfx1103_version_part(&r, 1u) || !gfx1103_version_part(&r, 2u)) {
+                return 0;
+            }
+            version = 1;
+        } else if (!bc250hsa_mp_skip(&r)) {
+            return 0;
+        }
+    }
+    return target && version && !r.failed && r.at == r.end;
+}
+
+static int trial_kernel(const bc250hsa_kernel* k)
+{
+    uint32_t i;
+    if (!k->name || strcmp(k->name, "vadd") || k->arg_count != 4u ||
+        k->explicit_arg_count != 4u || !k->args || k->kernarg_bytes != 28u ||
+        k->wave_size != 32u || k->uses_dynamic_stack || k->group_segment_bytes ||
+        k->private_segment_bytes || k->user_sgpr_count != 2u ||
+        k->kernel_code_properties != (BC250HSA_KCP_WAVEFRONT_SIZE32 | BC250HSA_KCP_KERNARG_SEGMENT_PTR)) {
+        return 0;
+    }
+    for (i = 0; i < 4u; ++i) {
+        if (k->args[i].offset != i * 8u || k->args[i].size != (i == 3u ? 4u : 8u) ||
+            (i < 3u && k->args[i].address_space != BC250HSA_AS_GLOBAL) ||
+            k->args[i].kind != (i == 3u ? BC250HSA_ARG_BY_VALUE : BC250HSA_ARG_GLOBAL_BUFFER)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static bc250hsa_status load_image(int gfx1103, const bc250hsa_allocator* alloc, const void* image,
                                   size_t image_bytes, struct bc250hsa_module** out)
 {
     elf_view                v;
@@ -542,7 +608,13 @@ static bc250hsa_status load_image(const bc250hsa_allocator* alloc, const void* i
     v.bytes = (const uint8_t*)image;
     v.byte_count = image_bytes;
     v.eh = (const bc250hsa_elf64_ehdr*)image;
-    status = check_header(&v);
+    status = check_header(&v, gfx1103);
+    if (gfx1103 && status == BC250HSA_OK) {
+        status = find_metadata(&v, &note, &note_bytes);
+        if (status == BC250HSA_OK && !gfx1103_note(note, note_bytes)) {
+            return BC250HSA_EBADMETADATA;
+        }
+    }
     if (status != BC250HSA_OK) {
         return status;
     }
@@ -658,6 +730,13 @@ static bc250hsa_status load_image(const bc250hsa_allocator* alloc, const void* i
         }
     }
 
+    if (gfx1103) {
+        if (mod->kernel_count != 1u || !trial_kernel(&mod->kernels[0].pub)) {
+            status = BC250HSA_EUNSUPPORTED;
+            goto failed;
+        }
+        mod->kernels[0].pub.reserved = 0x44u;
+    }
     bc250hsa_count_add(BC250HSA_C_MODULES_LOADED, 1u);
     *out = mod;
     return BC250HSA_OK;
@@ -671,7 +750,13 @@ failed:
 bc250hsa_status bc250hsa_module_load_alloc(const bc250hsa_allocator* alloc, const void* image,
                                            size_t image_bytes, struct bc250hsa_module** out)
 {
-    return load_image(alloc, image, image_bytes, out);
+    return load_image(0, alloc, image, image_bytes, out);
+}
+
+bc250hsa_status bc250hsa_load_gfx1103(const bc250hsa_allocator* alloc, const void* image,
+                                       size_t image_bytes, struct bc250hsa_module** out)
+{
+    return load_image(1, alloc, image, image_bytes, out);
 }
 
 void bc250hsa_module_unload(struct bc250hsa_module* mod)
@@ -679,6 +764,7 @@ void bc250hsa_module_unload(struct bc250hsa_module* mod)
     if (mod == NULL) {
         return;
     }
+    if (mod->detach) { mod->detach(mod); }
     module_free_contents(mod);
     free(mod);
 }

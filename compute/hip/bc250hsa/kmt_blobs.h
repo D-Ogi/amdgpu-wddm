@@ -37,7 +37,8 @@
 /* AMDGPU_GEM_DOMAIN_GTT and _VRAM. */
 #define BC250HSA_HEAP_GTT  0x2u
 #define BC250HSA_HEAP_VRAM 0x4u
-/* AMDGPU_HW_IP_GFX. On gfx1013 this is the only choice (fact M50). */
+/* AMDGPU_HW_IP indices. The gfx1013 path uses only GFX. */
+#define BC250HSA_IP_COMPUTE 1u
 #define BC250HSA_IP_GFX 0u
 /* AMDGPU_GEM_CREATE_* bits radv_amdgpu_bo.c sets, bit for bit. */
 #define BC250HSA_GEM_CPU_ACCESS_REQUIRED (1ull << 0)
@@ -170,6 +171,9 @@ static __inline uint32_t bc250hsa_pdata_checksum(const uint32_t* data, uint32_t 
 /* GC discovery versions and LLVM processor names use different numbering. */
 struct bc250hsa_profile {
     uint32_t discovery;
+    uint32_t ip_type;
+    uint32_t node;
+    uint32_t open_flag;
 };
 
 static __inline uint32_t bc250hsa_caps_word(const uint8_t* p)

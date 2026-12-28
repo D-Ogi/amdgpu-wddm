@@ -522,15 +522,18 @@ static bc250hsa_status take_slot(struct bc250hsa_device* dev, uint32_t* slot_out
     }
 }
 
-/* The environment of the indirect buffer this device builds: node 0 is the graphics ring
- * (fact M50: this part has no compute IP), the fence is this device's monitored fence,
- * and the barrier between two dispatches is the policy's. */
+/* Only the GFX ring needs the graphics preamble. */
+static int is_compute(const struct bc250hsa_device* dev)
+{
+    return dev->profile && dev->profile->ip_type == BC250HSA_IP_COMPUTE;
+}
+
 static void fill_env(struct bc250hsa_device* dev, bc250hsa_pm4_env* env, uint32_t flags,
                      uint64_t fence_value)
 {
     memset(env, 0, sizeof(*env));
     env->struct_bytes = (uint32_t)sizeof(*env);
-    env->flags = flags | BC250HSA_DISPATCH_GFX_RING;
+    env->flags = is_compute(dev) ? flags : (flags | BC250HSA_DISPATCH_GFX_RING);
     if (dev->batch.light_barrier != 0u) {
         env->flags |= BC250HSA_DISPATCH_LIGHT_BARRIER;
     }
@@ -765,6 +768,11 @@ static bc250hsa_status submit_ib(struct bc250hsa_device* dev, uint32_t slot, uin
     const uint32_t*             slot_host =
         (const uint32_t*)((const uint8_t*)dev->ring.host + (size_t)slot * dev->ring_slot_bytes);
 
+    if (!dev->profile || (is_compute(dev) &&
+        (copy || context != dev->context || dev->journal_count || !dwords ||
+         (slot_va & 31u) || (dwords & 7u)))) {
+        return BC250HSA_EUNSUPPORTED;
+    }
     if (dwords > dev->last_ib_capacity) {
         return BC250HSA_ENOMEM;
     }
@@ -803,13 +811,13 @@ static bc250hsa_status submit_ib(struct bc250hsa_device* dev, uint32_t slot, uin
     blob.magic = BC250HSA_SUBMIT_MAGIC;
     blob.version = BC250HSA_SUBMIT_VERSION;
     blob.size = BC250HSA_SUBMIT_PREFIX_BYTES + (uint32_t)sizeof(blob.ib[0]);
-    blob.ip_type = BC250HSA_IP_GFX;
+    blob.ip_type = dev->profile->ip_type;
     blob.num_ibs = 1u;
     blob.fence_va = dev->fence_gpu_va;
     blob.fence_value = fence_value;
     blob.ib[0].va_start = slot_va;
     blob.ib[0].ib_bytes = dwords * 4u;
-    blob.ib[0].ip_type = BC250HSA_IP_GFX;
+    blob.ib[0].ip_type = blob.ip_type;
 
     memset(&command, 0, sizeof(command));
     command.Commands = slot_va;
@@ -1051,8 +1059,13 @@ static bc250hsa_status submit_one(struct bc250hsa_device* dev, const bc250hsa_di
         env.scratch_bytes = dev->slot_scratch[slot].bytes;
     }
 
-    result = bc250hsa_pm4_build_dispatch(dispatch, &env, slot_host,
-                                         dev->ring_slot_bytes / 4u, &dwords_written);
+    if (is_compute(dev)) {
+        result = bc250hsa_pm4_gfx11_batch(&dev->topology, dispatch, 1u, &env, slot_host,
+                                          dev->ring_slot_bytes / 4u, &dwords_written);
+    } else {
+        result = bc250hsa_pm4_build_dispatch(dispatch, &env, slot_host,
+                                             dev->ring_slot_bytes / 4u, &dwords_written);
+    }
     if (result != BC250HSA_OK) {
         bc250hsa_count_add(BC250HSA_C_SUBMISSIONS_REFUSED, 1u);
         return result;
@@ -1197,6 +1210,19 @@ static bc250hsa_status dispatch_submit(struct bc250hsa_device* dev,
         LeaveCriticalSection(&dev->lock);
         return BC250HSA_EDEVICELOST;
     }
+    if (is_compute(dev)) {
+        const bc250hsa_launch* l = &dispatch->launch;
+        if (record || dev->batch.enabled || dev->batch.light_barrier || dispatch->flags ||
+            !dev->trial_module || dispatch->kernel != &dev->trial_module->kernels[0].pub ||
+            l->dynamic_group_bytes || l->grid[0] != 1u || l->grid[1] != 1u || l->grid[2] != 1u ||
+            l->block[0] != 256u || l->block[1] != 1u || l->block[2] != 1u) {
+            LeaveCriticalSection(&dev->lock);
+            return BC250HSA_EUNSUPPORTED;
+        }
+    } else if (dispatch->kernel->reserved == 0x44u) {
+        LeaveCriticalSection(&dev->lock);
+        return BC250HSA_EWRONGTARGET;
+    }
     /* Before a fence value is handed out or a batch opened: a copy whose wait failed may
      * still run on the copy context. */
     result = copy_exclusion_locked(dev, "a dispatch");
@@ -1301,6 +1327,10 @@ bc250hsa_status bc250hsa_wait_internal(struct bc250hsa_device* dev, uint64_t val
  * host-processor path. */
 static bc250hsa_status copy_context_locked(struct bc250hsa_device* dev, D3DKMT_HANDLE* out)
 {
+    if (is_compute(dev)) {
+        *out = 0u;
+        return BC250HSA_EUNSUPPORTED;
+    }
 #ifdef BC250HSA_NEGATIVE_CONTROL_COPY_ON_MAIN_CONTEXT
     /* The compiled negative control of the lab plan: the copy goes to the main context,
      * which is what the build of 2026-10-11 did, and the journal check of submit_ib is

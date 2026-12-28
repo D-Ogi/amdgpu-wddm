@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* kmt_device.c - the adapter, the device, the paging queue, the node-0 context, the
+/* kmt_device.c - the adapter, the device, the paging queue, the compute context, the
  * monitored fence, the command ring and the device properties.
  *
  * Layer 1 of docs/design/m16-hip-route-b.md, section 3.2. The call order is our own
@@ -52,12 +52,12 @@ bc250hsa_status bc250hsa_context_create(struct bc250hsa_device* dev, D3DKMT_HAND
      * them and its clock governor raises from a lower busy share while one is
      * open. An older kernel driver ignores both the version and the flag. */
     context_blob.flags = BC250HSA_CTX_COMPUTE;
-    context_blob.ip_type = BC250HSA_IP_GFX;
-    context_blob.node_ordinal = 0u;
+    context_blob.ip_type = dev->profile->ip_type;
+    context_blob.node_ordinal = dev->profile->node;
 
     memset(&create_context, 0, sizeof(create_context));
     create_context.hDevice = dev->device;
-    create_context.NodeOrdinal = 0;
+    create_context.NodeOrdinal = context_blob.node_ordinal;
     create_context.EngineAffinity = 1;
     /* The kernel driver has no hardware-queue display driver interfaces:
      * SubmitCommand is the packet path. */
@@ -393,11 +393,15 @@ bc250hsa_status bc250hsa_props_read(struct bc250hsa_device* dev, bc250hsa_props*
         return BC250HSA_ENODEV;
     }
     memset(out->name, 0, sizeof(out->name));
-    memcpy(out->name, "AMD BC-250", 10);
+    if (dev->profile->ip_type == BC250HSA_IP_COMPUTE) {
+        memcpy(out->name, "AMD Phoenix", sizeof("AMD Phoenix"));
+    } else {
+        memcpy(out->name, "AMD BC-250", 10);
+    }
     out->struct_bytes = (uint32_t)sizeof(*out);
-    out->gfx_ip_major = 10u;
-    out->gfx_ip_minor = 1u;
-    out->gfx_ip_rev = 3u;
+    out->gfx_ip_major = dev->profile->discovery >> 16;
+    out->gfx_ip_minor = (dev->profile->discovery >> 8) & 255u;
+    out->gfx_ip_rev = dev->profile->discovery & 255u;
     out->pci_bus = caps_u32(dev->caps, BC250HSA_CAPS_OFF_PCI_BUS);
     out->pci_device = caps_u32(dev->caps, BC250HSA_CAPS_OFF_PCI_DEV);
     out->pci_function = caps_u32(dev->caps, BC250HSA_CAPS_OFF_PCI_FUNC);

@@ -50,6 +50,9 @@ typedef struct options {
     uint32_t    wait_slice_ms;
     uint32_t    wait_total_ms;
     uint32_t    target_alias;   /* BC250HSA_TARGET_ALIAS_* flags, 0 for none */
+    uint32_t    luid_low;
+    int32_t     luid_high;
+    int         phoenix;
     int         selftest;
     int         info;
     int         verbose;
@@ -560,6 +563,19 @@ static int dispatch_and_wait(run_state* st, const bc250hsa_kernel* k,
     return 1;
 }
 
+static void check_vadd(kernel_report* report, const float* values, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; ++i) {
+        const float expected = vadd_a(i) + vadd_b(i);
+        report->checked++;
+        if (values[i] != expected) {
+            report->mismatches++;
+            if (report->first_mismatch < 0) { report->first_mismatch = (int64_t)i; }
+        }
+    }
+}
+
 static int run_vadd(run_state* st, const options* opt)
 {
     const bc250hsa_kernel* k = bc250hsa_module_kernel_by_name(st->mod, "vadd");
@@ -602,18 +618,11 @@ static int run_vadd(run_state* st, const options* opt)
     launch.block[0] = 256u; launch.block[1] = 1u; launch.block[2] = 1u;
     args[0] = &a.va; args[1] = &b.va; args[2] = &c.va; args[3] = &n;
 
+    /* Zero is a valid result at lane 0. A missing write must fail there too. */
+    if (opt->phoenix) { memset(c.host, 0xa5, (size_t)bytes); }
     ok = dispatch_and_wait(st, k, &launch, args, 4u, &report);
     if (ok) {
-        for (i = 0; i < opt->n; i++) {
-            const float expected = vadd_a(i) + vadd_b(i);
-            report.checked++;
-            if (((const float*)c.host)[i] != expected) {
-                report.mismatches++;
-                if (report.first_mismatch < 0) {
-                    report.first_mismatch = (int64_t)i;
-                }
-            }
-        }
+        check_vadd(&report, (const float*)c.host, opt->n);
         if (report.mismatches != 0u) {
             report.status = "mismatch";
             report.detail = "the processor reference and the device disagree";
@@ -839,9 +848,12 @@ static int run_device(const options* opt)
 
     memset(&params, 0, sizeof(params));
     params.struct_bytes = (uint32_t)sizeof(params);
+    params.luid_low = opt->luid_low;
+    params.luid_high = opt->luid_high;
+    params.flags = opt->phoenix ? BC250HSA_OPEN_GFX1103 : 0u;
     status = bc250hsa_open(&params, &st.dev);
     if (status != BC250HSA_OK) {
-        fprintf(stderr, "hipprobe: cannot open the BC-250 adapter: %s (ntstatus 0x%08lx)\n",
+        fprintf(stderr, "hipprobe: cannot open the requested adapter: %s (ntstatus 0x%08lx)\n",
                 bc250hsa_status_string(status), (unsigned long)bc250hsa_last_os_status());
         return EXIT_OS;
     }
@@ -857,7 +869,14 @@ static int run_device(const options* opt)
         snprintf(path, sizeof(path), "%s/m16_kernels.gfx1013.co",
                  (opt->data_dir != NULL) ? opt->data_dir : ".");
     }
-    if (!open_code_object(path, &file, &image, &image_bytes)) {
+    if (opt->phoenix) {
+        file = read_file(opt->code_object, &image_bytes);
+        image = file;
+        if (!file) {
+            bc250hsa_close(st.dev);
+            return EXIT_HOST;
+        }
+    } else if (!open_code_object(path, &file, &image, &image_bytes)) {
         bc250hsa_close(st.dev);
         return EXIT_HOST;
     }
@@ -924,10 +943,12 @@ static int run_device(const options* opt)
 
 static void usage(void)
 {
-    printf("hipprobe - one gfx1013 compute dispatch through the BC-250 kernel driver\n");
+    printf("hipprobe - compute dispatch through the Nagi driver\n");
     printf("\n");
     printf("  hipprobe [options] [<data directory>]\n");
     printf("\n");
+    printf("  --luid HHHHHHHH:LLLLLLLL  select this adapter by hexadecimal LUID\n");
+    printf("  --gfx1103             require --luid and either --info or --co with raw V5 vadd\n");
     printf("  --selftest            run everything that needs no adapter, then stop\n");
     printf("  --info                print the device properties, then stop\n");
     printf("  --co <file>           the code object or the clang offload bundle to run\n");
@@ -960,8 +981,29 @@ static int parse_triple(const char* text, uint32_t out[3])
     return 1;
 }
 
+static int parse_luid(const char* text, options* opt)
+{
+    uint32_t words[2] = {0};
+    unsigned i;
+    if (strlen(text) != 17u || text[8] != ':' || opt->luid_high || opt->luid_low) { return 0; }
+    for (i = 0; i < 17u; ++i) {
+        unsigned digit, index = i > 8u;
+        char c = text[i];
+        if (i == 8u) { continue; }
+        if (c >= '0' && c <= '9') { digit = (unsigned)(c - '0'); }
+        else if (c >= 'A' && c <= 'F') { digit = (unsigned)(c - 'A') + 10u; }
+        else if (c >= 'a' && c <= 'f') { digit = (unsigned)(c - 'a') + 10u; }
+        else { return 0; }
+        words[index] = (words[index] << 4) | digit;
+    }
+    memcpy(&opt->luid_high, &words[0], sizeof(words[0]));
+    opt->luid_low = words[1];
+    return words[0] || words[1];
+}
+
 int main(int argc, char** argv)
 {
+    int n_given = 0;
     options opt;
     int     i;
 
@@ -978,12 +1020,18 @@ int main(int argc, char** argv)
             usage();
             return EXIT_OK;
         }
+        if (strcmp(a, "--luid") == 0 && i + 1 < argc) {
+            if (!parse_luid(argv[++i], &opt)) { return EXIT_USAGE; }
+            continue;
+        }
+        if (strcmp(a, "--gfx1103") == 0) { opt.phoenix = 1; continue; }
         if (strcmp(a, "--selftest") == 0) { opt.selftest = 1; continue; }
         if (strcmp(a, "--info") == 0) { opt.info = 1; continue; }
         if (strcmp(a, "--verbose") == 0) { opt.verbose = 1; continue; }
         if (strcmp(a, "--co") == 0 && i + 1 < argc) { opt.code_object = argv[++i]; continue; }
         if (strcmp(a, "--kernel") == 0 && i + 1 < argc) { opt.only_kernel = argv[++i]; continue; }
         if (strcmp(a, "--n") == 0 && i + 1 < argc) {
+            n_given = 1;
             opt.n = (uint32_t)strtoul(argv[++i], NULL, 10);
             continue;
         }
@@ -1021,6 +1069,18 @@ int main(int argc, char** argv)
             return EXIT_USAGE;
         }
         opt.data_dir = a;
+    }
+    if (opt.selftest && (opt.luid_low || opt.luid_high)) { return EXIT_USAGE; }
+    if (opt.phoenix) {
+        if ((!opt.luid_low && !opt.luid_high) || opt.target_alias || opt.selftest || opt.data_dir ||
+            (!opt.info && !opt.code_object) || (opt.only_kernel && strcmp(opt.only_kernel, "vadd")) ||
+            (n_given && opt.n != 256u) || (opt.info && opt.code_object)) {
+            return EXIT_USAGE;
+        }
+        opt.only_kernel = "vadd";
+        opt.n = 256u;
+        if (!opt.wait_total_ms || opt.wait_total_ms > 5000u) { opt.wait_total_ms = 5000u; }
+        if (!opt.wait_slice_ms || opt.wait_slice_ms > 10u) { opt.wait_slice_ms = 10u; }
     }
     if (opt.n == 0u) {
         fprintf(stderr, "hipprobe: --n must be at least 1\n");

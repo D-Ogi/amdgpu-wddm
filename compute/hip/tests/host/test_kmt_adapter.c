@@ -139,6 +139,47 @@ static void check_luid(unsigned id, bc250hsa_status expected)
     }
 }
 
+static void check_compute(void)
+{
+    struct bc250hsa_device dev = {0};
+    bc250hsa_open_params params = {0};
+    /* Literal offsets from the KMD contract, independent of the reader. */
+    static const unsigned offsets[] = {960, 1408, 968, 616, 620, 624, 628, 36, 40, 64, 72, 76, 256};
+    static const unsigned values[] = {3, 5, 1, 32, 32, 1, 0x000B0001, 1, 2, 12, 63, 63, 32};
+    unsigned i;
+    setup();
+    dev.flags = params.flags = BC250HSA_OPEN_GFX1103;
+    dev.lds_bytes_per_workgroup = 65536u;
+    for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+        put(PHOENIX, offsets[i], values[i]);
+    }
+    CHECK(find_adapter(&params, &dev) == BC250HSA_OK);
+    CHECK(dev.adapter == PHOENIX && dev.profile && dev.profile->node == 2u && dev.profile->ip_type == 1u);
+    CHECK(dev.topology.num_se == 1u && dev.topology.cu_mask[0] == 0x003f003fu);
+    CHECK(closed[CYAN] == 1u && closed[QUERY_FAIL] == 1u && !closed[PHOENIX]);
+    close_adapter(dev.adapter);
+    dev.adapter = 0u;
+    params.luid_high = 7;
+    params.luid_low = CYAN;
+    CHECK(find_adapter(&params, &dev) == BC250HSA_ENODEV);
+    params.luid_low = PHOENIX;
+    for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+        put(PHOENIX, offsets[i], 0u);
+        CHECK(find_adapter(&params, &dev) == BC250HSA_ENODEV);
+        put(PHOENIX, offsets[i], values[i]);
+    }
+    put(PHOENIX, 624u, 2u);
+    CHECK(find_adapter(&params, &dev) == BC250HSA_ENODEV);
+    put(PHOENIX, 624u, 1u);
+    put(PHOENIX, 80u, 1u);
+    CHECK(find_adapter(&params, &dev) == BC250HSA_ENODEV);
+    put(PHOENIX, 80u, 0u);
+    CHECK(find_adapter(&params, &dev) == BC250HSA_OK);
+    CHECK(dev.adapter == PHOENIX && dev.profile && dev.profile->node == 2u);
+    close_adapter(dev.adapter);
+    CHECK(lists == 2u && closed[PHOENIX] == 17u);
+}
+
 int main(void)
 {
     check_list();
@@ -146,5 +187,6 @@ int main(void)
     check_luid(CYAN, BC250HSA_OK);
     check_luid(QUERY_FAIL, BC250HSA_ENODEV);
     check_luid(COUNT, BC250HSA_EOS);
+    check_compute();
     return test_report("test_kmt_adapter");
 }

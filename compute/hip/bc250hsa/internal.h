@@ -198,6 +198,7 @@ typedef struct bc250hsa_kernel_internal {
 } bc250hsa_kernel_internal;
 
 struct bc250hsa_module {
+    void (*detach)(struct bc250hsa_module*);
     bc250hsa_allocator        alloc;     /* the allocator this module was loaded with */
     bc250hsa_mem              image;     /* the one executable range */
     uint64_t                  lowest_vaddr;  /* the ELF p_vaddr the range starts at */
@@ -210,6 +211,10 @@ struct bc250hsa_module {
     char*                     dynstr;
     size_t                    dynstr_bytes;
 };
+
+/* The trial accepts a raw V5 object for one scratch-free kernel. */
+bc250hsa_status bc250hsa_load_gfx1103(const bc250hsa_allocator* alloc, const void* image,
+                                       size_t image_bytes, struct bc250hsa_module** out);
 
 /* co_metadata.c: the MessagePack note to bc250hsa_kernel_internal. */
 bc250hsa_status bc250hsa_metadata_parse(const uint8_t* note, size_t note_bytes,
@@ -410,7 +415,7 @@ typedef struct bc250hsa_fill_plan {
 
 bc250hsa_status bc250hsa_fill_split(uint64_t va, uint64_t bytes, bc250hsa_fill_plan* out);
 
-/* Internal compute stream fixture. No GFX11 context is opened by this build.
+/* GFX11 compute stream topology.
  * Each active SE has one packed pair of CU masks. Unused SEs must be zero. */
 typedef struct bc250hsa_gfx11_topology {
     uint32_t num_se;

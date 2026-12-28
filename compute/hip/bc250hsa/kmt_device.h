@@ -206,6 +206,8 @@ struct bc250hsa_device {
     int journal_required;
 
     uint8_t caps[BC250HSA_CAPS_BYTES];
+    bc250hsa_gfx11_topology topology;
+    struct bc250hsa_module* trial_module;
     const struct bc250hsa_profile* profile;
 
     /* The GPU copy route of scratch/hip-gpu-copy/CONTRACT.md. The staging ring is the
