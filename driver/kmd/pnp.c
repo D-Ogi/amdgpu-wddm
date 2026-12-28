@@ -1162,13 +1162,7 @@ NTSTATUS Bc250QueryChildRelations(_In_ const PVOID MiniportDeviceContext,
     ChildRelations[0].ChildCapabilities.HpdAwareness =
         hpd == BC250_CHILD_HPD_INTERRUPTIBLE ? HpdAwarenessInterruptible :
         hpd == BC250_CHILD_HPD_POLLED ? HpdAwarenessPolled : HpdAwarenessAlwaysConnected;
-    ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology =
-        ConnectorIsEnabled((BC250_DEVICE*)MiniportDeviceContext) ? D3DKMDT_VOT_DISPLAYPORT_EXTERNAL : D3DKMDT_VOT_OTHER;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixKmdIsLiveWddm(device) && device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
-        ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_DISPLAYPORT_EMBEDDED;
-    }
-#endif
+    ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = ConnectorChildTechnology(device);
     ChildRelations[0].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
     ChildRelations[0].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
     ChildRelations[0].AcpiUid = 0;

@@ -178,12 +178,20 @@ BOOLEAN ConnectorChildConnected(BC250_DEVICE* Device)
     return (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) ? FALSE : TRUE;
 }
 
+D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY ConnectorChildTechnology(BC250_DEVICE* Device)
+{
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (PhoenixKmdIsLiveWddm(Device) && Device->DisplayStart == BC250_DISPLAY_START_INHERITED)
+        return D3DKMDT_VOT_DISPLAYPORT_EMBEDDED;
+#endif
+    return ConnectorIsEnabled(Device) ? D3DKMDT_VOT_DISPLAYPORT_EXTERNAL : D3DKMDT_VOT_OTHER;
+}
+
 ULONG ConnectorSnapshotLinkType(BC250_DEVICE* Device)
 {
     BC250_CONNECTOR_SNAPSHOT* s;
-    ULONG tech = (ULONG)D3DKMDT_VOT_OTHER;
-    if (!ConnectorIsEnabled(Device)) return tech;
-    tech = (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
+    ULONG tech = (ULONG)ConnectorChildTechnology(Device);
+    if (tech != (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL) return tech;
     s = ConnectorSnapshotAcquire(Device);
     if (s) {
         if (s->Sink.Kind == BC250_SINK_HDMI) tech = (ULONG)D3DKMDT_VOT_HDMI;
