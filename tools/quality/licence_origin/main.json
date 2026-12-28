@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5854,
+  "ours": 5856,
   "mixed": 79,
   "foreign": 120
  },
@@ -3765,6 +3765,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/phoenix_dcn314_trial.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_gfx_floor.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_gfx_floor.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

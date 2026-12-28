@@ -1380,6 +1380,7 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
     adapter->mode2_reset_halted_gc = false;
     adapter->smu_metrics_log_count = 0u;
     adapter->smu_dpm_clocks_logged = 0u;
+    adapter->gfx_floor_min = adapter->gfx_floor_max = 0u;
     adapter->smu.smc_fw_state = SMU_FW_INIT;
     memset(&blk, 0, sizeof(blk));
     blk.adev = &adapter->adev;
@@ -2875,6 +2876,12 @@ int nagi_phx_smu_unlock_auto_dpm(NagiPhxAdapter *adapter, NagiPhxSmuDpmUnlockRes
                                      &res.first_error);
     }
 
+    if (rc == NAGI_PHX_OK && (res.unlocked_mask & NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK)) {
+        adapter->gfx_floor_min = res.gfxclk_min_mhz;
+        adapter->gfx_floor_max = res.gfxclk_max_mhz;
+    } else {
+        adapter->gfx_floor_min = adapter->gfx_floor_max = 0u;
+    }
     nagi_phx_scope_leave(adapter);
     gfxoff_unlock(adapter);
 
@@ -2894,6 +2901,33 @@ int nagi_phx_smu_unlock_auto_dpm(NagiPhxAdapter *adapter, NagiPhxSmuDpmUnlockRes
         return NAGI_PHX_OK;
     }
     return (res.first_error != 0) ? res.first_error : NAGI_PHX_ERR_NOTSUPP;
+}
+
+int nagi_phx_smu_set_gfx_floor(NagiPhxAdapter *adapter, uint32_t mhz)
+{
+    int rc;
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) return NAGI_PHX_ERR_INVALID;
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_smu_set_gfx_floor", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) return rc;
+    gfxoff_lock(adapter);
+    if (!adapter->started || nagi_phx_hw_access_lost(adapter) || nagi_phx_forward_op_blocked(adapter) ||
+        !adapter->gfx_floor_min) {
+        rc = NAGI_PHX_ERR_NOT_READY;
+    } else if (mhz < adapter->gfx_floor_min || mhz > adapter->gfx_floor_max) {
+        rc = NAGI_PHX_ERR_INVALID;
+    } else {
+        rc = nagi_phx_scope_enter(adapter);
+        if (rc == NAGI_PHX_OK) {
+            uint32_t traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+            rc = smu_cmn_send_smc_msg_with_param(&adapter->smu, SMU_MSG_SetHardMinGfxClk, mhz, NULL);
+            nagi_phx_scope_leave(adapter);
+            if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != traps ||
+                __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE))
+                rc = nagi_phx_first_or_last_error(adapter);
+        }
+    }
+    gfxoff_unlock(adapter);
+    return rc;
 }
 
 /* Request or clear the FULLSCREEN3D SMU workload profile via the imported Linux v7.3

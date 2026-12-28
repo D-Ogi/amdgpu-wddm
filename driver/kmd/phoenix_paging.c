@@ -4018,6 +4018,7 @@ publish:
                  NodeOrdinal, ticket.Seq, hwSeq, (int)published);
         return status;
     }
+    if (NodeOrdinal == BC250_PHX_NODE_GFX) PhoenixFloorSubmit(state);
     PhoenixKmdQueueSmuSampleAsync(state);
     return STATUS_SUCCESS;
 

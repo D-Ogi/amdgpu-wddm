@@ -4038,6 +4038,16 @@ static void TuneZoneText(char *text, size_t size, unsigned long deltaMc, unsigne
 // they come from.
 static void TunePrintState(const BC250_ESCAPE_DPM_TUNE *t)
 {
+    if (t->Flags & BC250_DPM_TUNE_FLAG_PHOENIX) {
+        const char *state = (t->Flags & BC250_DPM_TUNE_FLAG_FLOOR_UNKNOWN) ? "unknown" :
+                            (t->Flags & BC250_DPM_TUNE_FLAG_FLOOR_HELD) ? "held" : "released";
+        printf("Phoenix GFX floor under load %lu MHz (0 = off), maximum %lu MHz, last SMU state %s%s, serial %lu%s",
+               t->FloorMHz, t->MaxMHz, state,
+               (t->Flags & BC250_DPM_TUNE_FLAG_FLOOR_BUSY) ? " (worker pending)" : "", t->Serial,
+               (t->Flags & BC250_DPM_TUNE_FLAG_FLOOR_ERROR) ? " (SMU error)" :
+               (t->Flags & BC250_DPM_TUNE_FLAG_APPLIED) ? " (policy ready)" : " (pending)");
+        return;
+    }
     char floor[32];
     TuneFloorText(floor, sizeof(floor), t->FloorMHz);
     printf("up %lu target %lu down %lu permille, hold %lu ms (%s), floor %s (%s)", t->UpPermille, t->TargetPermille,
@@ -4118,10 +4128,25 @@ static int TuneWriteBound(unsigned long op, const BC250_ESCAPE_DPM_TUNE *in, con
 {
     BC250_ESCAPE_DPM_TUNE before, t;
     char floorBefore[32], floorAfter[32];
-    NTSTATUS status = BoardCapabilityRequired(BC250_BOARD_CAPS_GPU);
-    if (status < 0) { PrintStatus("board governor capability", status); return 1; }
+    NTSTATUS status;
     if (TuneRead(&before, 0)) return 1;
     t = *in;
+    if (before.Flags & BC250_DPM_TUNE_FLAG_PHOENIX) {
+        if (op != BC250_DPM_TUNE_OP_FLOOR) {
+            fprintf(stderr, "only dpm floor is available on this adapter\n");
+            return 1;
+        }
+        if (TuneQuery(&t, op, before.Generation, 0)) return 1;
+        if (t.Status != BC250_ESCAPE_STATUS_DONE) {
+            PrintStatus("dpm floor", (NTSTATUS)t.NtStatus);
+            return 1;
+        }
+        TunePrintState(&t);
+        printf("\n");
+        return 0;
+    }
+    status = BoardCapabilityRequired(BC250_BOARD_CAPS_GPU);
+    if (status < 0) { PrintStatus("board governor capability", status); return 1; }
     if (op == BC250_DPM_TUNE_OP_THRESHOLDS && t.DownHoldMs == 0) t.DownHoldMs = before.DownHoldMs;
     // A THERMAL write with no zone arguments keeps the zone as it is (0.7.213). ZoneStepMs is the marker because no
     // admissible zone step is 0, while ZoneDeltaMc 0 is the zone off and has to reach the driver.
@@ -4196,6 +4221,11 @@ static int DpmTune(int argc, WCHAR **argv)
     memset(&t, 0, sizeof(t));
     if (argc == 3) {
         if (TuneRead(&t, 0)) return 1;
+        if (t.Flags & BC250_DPM_TUNE_FLAG_PHOENIX) {
+            TunePrintState(&t);
+            printf(", generation %llu\n", t.Generation);
+            return (t.Flags & BC250_DPM_TUNE_FLAG_FLOOR_ERROR) ? 1 : 0;
+        }
         printf("driver 0x%08lX, mode %s, ceiling %lu MHz, generation %llu: ", t.Version, DpmModeName(t.Mode),
                t.MaxMHz, t.Generation);
         TunePrintState(&t);
