@@ -14,6 +14,8 @@
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
 
+#include "phoenix_dcn314_routes.h"
+
 #define PHX_PCI_STATUS_OFFSET        0x06u
 #define PHX_PCI_STATUS_CAP_LIST      0x0010u
 #define PHX_PCI_BAR0_OFFSET          0x10u
@@ -3082,6 +3084,17 @@ static void PhoenixReadDisplayPorts(_Inout_ PHOENIX_KMD_STATE *State)
         AtomFirmwareRelease(&State->DisplayRom);
     }
     State->DisplayPortsStatus = reason;
+    if (reason == BC250_ATOM_OK) {
+        unsigned i;
+        for (i = 0; i < State->DisplayPorts.Count; ++i) {
+            PHX_PORT_ROUTE route;
+            if (Phx314ResolvePins(&State->DisplayPorts.Items[i], &route)) {
+                GuardLog("phx: display path %u HPD%u AUX%u", i, route.HpdEngine, route.AuxEngine);
+            } else {
+                GuardLog("phx: display path %u has no pin match", i);
+            }
+        }
+    }
     GuardLog("phx: display inventory status=%u paths=%u", (unsigned)reason, State->DisplayPorts.Count);
 }
 

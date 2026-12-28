@@ -6,7 +6,7 @@
 #include "../../shim/bc250_atom_preflight.h"
 #include "../../shim/bc250_atom.h"
 #include "../../shim/bc250_atom_firmware.h"
-#include "../phoenix_port_status.h"
+#include "../phoenix_dcn314_routes.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +103,35 @@ static void PortInventoryTests(void)
             W16(path,0,0x7103); W16(path,8,0); W16(path,12,0);
             CHECK(ReadPorts(rom,&ports)==BC250_ATOM_OK && ports.Count==1);
             CHECK(ports.Items[0].Path==1u-row);
+        }
+    }
+}
+
+static void PortRouteTests(void)
+{
+    static const unsigned char shifts[] = {0, 8, 16, 24, 26};
+    static const unsigned char masks[] = {0, 8, 16, 20, 24};
+    unsigned h, a;
+    PHX_PORT_ROUTE route;
+    for (h = 0; h < 5; ++h) {
+        for (a = 0; a < 5; ++a) {
+            PHX_PORT p = {0};
+            p.Path = 99;
+            p.Connector = 0x3213;
+            p.Hpd.Id = (uint8_t)(1 + h);
+            p.Hpd.DataIndex = 0x5db5;
+            p.Hpd.Shift = shifts[h];
+            p.Hpd.MaskShift = masks[h];
+            p.Aux.Id = (uint8_t)(0x90 + a);
+            p.Aux.DataIndex = 0x5d91 + 4 * a;
+            p.Aux.Shift = p.Aux.MaskShift = 8;
+            CHECK(Phx314ResolvePins(&p, &route));
+            CHECK(route.Connector == p.Connector && route.HpdEngine == h && route.AuxEngine == a);
+            ++p.Hpd.MaskShift;
+            CHECK(!Phx314ResolvePins(&p, &route) && !route.Connector);
+            --p.Hpd.MaskShift;
+            ++p.Aux.DataIndex;
+            CHECK(!Phx314ResolvePins(&p, &route) && !route.Connector);
         }
     }
 }
@@ -458,6 +487,7 @@ int main(int argc, char **argv)
     if (!plan) return 1;
     PortTests();
     PortStatusTests();
+    PortRouteTests();
     FirmwareTests();
     ExecTests(plan);
     Rom(rom);
