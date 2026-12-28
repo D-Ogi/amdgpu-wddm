@@ -9,11 +9,11 @@ PowerShell 7.
 
     python -B -m unittest discover -s tools/win/kmdread -p "test_*.py"
 
-BC250_TEST_TMP names the scratch directory (default: the system temp directory). The fake is built once per input hash.
+BC250_TEST_TMP names the scratch directory (default: the system temp directory). The fake is built once per test run.
 """
 import ctypes
 import ctypes.wintypes as wt
-import hashlib
+import functools
 import os
 import shutil
 import subprocess
@@ -45,34 +45,20 @@ PWSH = shutil.which('pwsh')
 SHELLS = [s for s in (str(PS51) if PS51.exists() else None, PWSH) if s]
 
 
-def fake_inputs():
-    names = [HERE / 'test' / 'fake_driver.c', HERE / 'test' / 'build-fake.ps1',
-             REPO / 'tools' / 'win' / 'bc250kmd_cli' / 'adapter_choice.h',
-             REPO / 'tools' / 'win' / 'bc250kmd_cli' / 'test' / 'adapter_fake.h',
-             REPO / 'tools' / 'win' / 'bc250kmd_cli' / 'bc250kmd_cli.c', REPO / 'driver' / 'kmd' / 'bc250kmd_escape.h']
-    h = hashlib.sha256()
-    for n in names:
-        h.update(n.read_bytes())
-    return h.hexdigest()[:16]
-
-
-_FAKE = None
-
-
+@functools.lru_cache(maxsize=1)
 def fake():
-    """The directory with fake_cli.exe and the fake bc250control.dll, built once per input hash."""
-    global _FAKE
-    if _FAKE:
-        return _FAKE
-    out = TMP / ('fake-' + fake_inputs())
-    if not (out / 'bc250control.dll').exists() or not (out / 'fake_cli.exe').exists():
-        if not PWSH:
-            raise unittest.SkipTest('pwsh is needed to build the fake driver')
-        r = subprocess.run([PWSH, '-NoProfile', '-File', str(HERE / 'test' / 'build-fake.ps1'), '-Kits', str(KITS),
-                            '-Out', str(out)], capture_output=True, text=True, timeout=600)
-        if r.returncode != 0:
-            raise AssertionError('build-fake.ps1 failed:\n' + r.stdout[-3000:] + r.stderr[-3000:])
-    _FAKE = out
+    """Share one fresh build within the module, even when test runs share TMP."""
+    if not PWSH:
+        raise unittest.SkipTest('pwsh is needed to build the fake driver')
+    out = TMP / ('fake-%d-%d' % (os.getpid(), time.monotonic_ns()))
+    out.mkdir(parents=True)
+    # A child that outlives its time limit keeps the DLL mapped. The leftover directory is no failure of the tests.
+    unittest.addModuleCleanup(shutil.rmtree, out, ignore_errors=True)
+    unittest.addModuleCleanup(fake.cache_clear)
+    r = subprocess.run([PWSH, '-NoProfile', '-File', str(HERE / 'test' / 'build-fake.ps1'), '-Kits', str(KITS),
+                        '-Out', str(out)], capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise AssertionError('build-fake.ps1 failed:\n' + r.stdout[-3000:] + r.stderr[-3000:])
     return out
 
 
