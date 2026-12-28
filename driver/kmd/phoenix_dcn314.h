@@ -15,6 +15,8 @@
 
 #include "bc250kmd.h"
 #include "phoenix_dcn314_regs.h"
+#include "display_io.h"
+#include "phoenix_ports.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -154,6 +156,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     ULONG SmuZstateParam;
     ULONG PreflightReason;
 
+    BC250_AUX_PATH AuxPaths[PHX_DDC_ENGINES];
     /* Optional cached EDID buffer (populated by AUX0 read). */
     UCHAR Edid[PHOENIX_DCN314_EDID_MAX_BYTES];
     ULONG EdidBytes;

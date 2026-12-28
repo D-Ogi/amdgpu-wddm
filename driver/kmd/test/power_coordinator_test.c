@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include "power_phase.h"
+#include "display_io.h"
 #include "power_loss.h"
 #include "device_profile.h"
 #include "display_backend.h"
@@ -42,7 +43,9 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
     NTSTATUS (*Resume)(struct _BC250_DEVICE* Device, void* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
 typedef struct {int Online;BOOLEAN BoardAllowed;} BC250_SMU_MOCK;
-typedef struct _BC250_DEVICE {int Started,FullWddm;const BC250_DEVICE_PROFILE* Profile;BC250_DISPLAY_BACKEND DisplayBackend;const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;void* DisplayBridgeContext;volatile LONG RetainedPowerPhase,RuntimeDisplayChanged;struct {int Enabled;volatile LONG Pending;} Connector;DEVICE_POWER_STATE RetainedDownState;POWER_ACTION RetainedDownAction;ULONG RetainedDownFailed,PowerWitness;BOOLEAN PowerWitnessArmed;BC250_SMU_MOCK Smu;int PassiveClock;void*Mmio;int GfxTlbBootstrap,ModeActive,SourceVisible;DXGK_DISPLAY_INFORMATION Post;unsigned long DisplayStart;volatile LONG FirmwarePipesHeld;struct {void*DeviceHandle;NTSTATUS(*DxgkCbAcquirePostDisplayOwnership)(void*,DXGK_DISPLAY_INFORMATION*);}Dxgk;} BC250_DEVICE;
+typedef struct _BC250_DEVICE {
+    struct { BC250_AUX_PATH Aux0; } Modeset;
+    int Started,FullWddm;const BC250_DEVICE_PROFILE* Profile;BC250_DISPLAY_BACKEND DisplayBackend;const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;void* DisplayBridgeContext;volatile LONG RetainedPowerPhase,RuntimeDisplayChanged;struct {int Enabled;volatile LONG Pending;} Connector;DEVICE_POWER_STATE RetainedDownState;POWER_ACTION RetainedDownAction;ULONG RetainedDownFailed,PowerWitness;BOOLEAN PowerWitnessArmed;BC250_SMU_MOCK Smu;int PassiveClock;void*Mmio;int GfxTlbBootstrap,ModeActive,SourceVisible;DXGK_DISPLAY_INFORMATION Post;unsigned long DisplayStart;volatile LONG FirmwarePipesHeld;struct {void*DeviceHandle;NTSTATUS(*DxgkCbAcquirePostDisplayOwnership)(void*,DXGK_DISPLAY_INFORMATION*);}Dxgk;} BC250_DEVICE;
 static unsigned checks,failures;static char trace[128];static unsigned pos;static char failAt;static int postMismatch,allocFail,smuStartCalls;static int d0PostSet;static DXGK_DISPLAY_INFORMATION d0Post;
 #define CHECK(x) do{checks++;if(!(x)){failures++;printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static NTSTATUS note(char c){trace[pos++]=c;trace[pos]=0;return c==failAt?-9:0;}
@@ -147,12 +150,16 @@ static const BC250_DEVICE_PROFILE g_phoenixProfile = {
 static void resetTrace(void){pos=0;trace[0]=0;failAt=0;smuStartCalls=0;}
 static void setup(BC250_DEVICE*d){memset(d,0,sizeof(*d));allocFail=0;d->Started=d->FullWddm=d->ModeActive=d->SourceVisible=1;d->Profile=&g_Bc250DeviceProfiles[0];d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Smu.BoardAllowed=TRUE;d->Post.Width=1920;d->Post.Height=1200;d->Post.Pitch=7680;d->Post.PhysicAddress.QuadPart=1234;d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbAcquirePostDisplayOwnership=acquire;postMismatch=0;d0PostSet=0;memset(&d0Post,0,sizeof(d0Post));resetTrace();}
 int main(void){BC250_DEVICE d;
- setup(&d);CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&!pos);
+ setup(&d);
+ d.Modeset.Aux0.RestoreFailure=BC250_DISP_STATUS_DEVICE;
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&!pos);
+ CHECK(d.Modeset.Aux0.RestoreFailure==BC250_DISP_STATUS_DEVICE);
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,7)==0&&d.RetainedPowerPhase==2&&d.RetainedDownAction==7);
  CHECK(!strcmp(trace,"HSWIGPT"));resetTrace();
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,8)==0&&!pos&&d.RetainedDownAction==7);
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0&&d.RetainedDownAction==7);
  CHECK(!strcmp(trace,"scdvbtpigwh"));CHECK(!d.SourceVisible);
+ CHECK(d.Modeset.Aux0.RestoreFailure==BC250_DISP_STATUS_DEVICE);
  setup(&d);CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,7)==0);resetTrace();failAt='g';
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==-9&&d.RetainedPowerPhase==4);CHECK(!strchr(trace,'w')&&!strchr(trace,'h'));resetTrace();CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==STATUS_INVALID_DEVICE_STATE&&!pos);
  // BD-293: a way down in FAILED is refused too, and stops the owner that the D0 gave to the CPU surface.
@@ -263,12 +270,16 @@ int main(void){BC250_DEVICE d;
  setup(&d);d.PowerWitness=BC250_POWER_WITNESS_GC_SCRATCH_REG1;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,3)==0&&d.RetainedPowerPhase==2&&d.PowerWitnessArmed);
  CHECK(!strcmp(trace,"HSWIGPTAQ")&&witnessReg==BC250_POWER_WITNESS_PATTERN);resetTrace();
+ d.Modeset.Aux0.RestoreFailure=BC250_DISP_STATUS_DEVICE;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0&&!d.PowerWitnessArmed);
  CHECK(!strcmp(trace,"QAscdvbtpigwh")&&witnessReg==0);
+ CHECK(d.Modeset.Aux0.RestoreFailure==BC250_DISP_STATUS_DEVICE);
  // The same with the power lost: read 0, nothing written, the normal restore.
  setup(&d);d.PowerWitness=BC250_POWER_WITNESS_GC_SCRATCH_REG1;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,3)==0);resetTrace();witnessReg=0;
+ d.Modeset.Aux0.RestoreFailure=BC250_DISP_STATUS_DEVICE;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&!strcmp(trace,"Qscdvbtpigwh"));
+ CHECK(!d.Modeset.Aux0.RestoreFailure && d.Modeset.Aux0.Generation==1);
  // Power kept: step 1 fails at a hibernate, the forced pause and the later steps run, the witness reads the pattern
  // at D0: FAILED, and no block took the power-lost state and no restore step ran.
  setup(&d);d.PowerWitness=BC250_POWER_WITNESS_GC_SCRATCH_REG1;failAt='W';
@@ -346,6 +357,16 @@ int main(void){BC250_DEVICE d;
  resetTrace();resetLog();
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
  CHECK(oneLineHas("action 0 (another action)","witness 0 (no proof)"));
+ {
+    int state;
+    for (state=PowerDeviceD1;state<PowerDeviceD3;state++) {
+        setup(&d);
+        d.Modeset.Aux0.RestoreFailure=BC250_DISP_STATUS_DEVICE;
+        CHECK(!GpuSetPowerRetained(&d,state,0));
+        CHECK(!GpuSetPowerRetained(&d,PowerDeviceD0,0));
+        CHECK(d.Modeset.Aux0.RestoreFailure==BC250_DISP_STATUS_DEVICE);
+    }
+ }
  // Multi-GPU guards: Phoenix (GC 11.0.1) and NULL profile fail closed without touching DCN 2.01, bridge, or Cyan Skillfish engines.
  setup(&d);d.Profile=&g_phoenixProfile;d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.Smu.BoardAllowed=FALSE;d.Connector.Enabled=1;
  CHECK(PowerAdapterDown(&d,PowerDeviceD3,3)==STATUS_NOT_SUPPORTED&&pos==0&&d.RetainedPowerPhase==BC250_POWER_ACTIVE);

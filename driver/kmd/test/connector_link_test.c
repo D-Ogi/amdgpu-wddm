@@ -122,7 +122,7 @@ typedef struct _BC250_DEVICE {
     LARGE_INTEGER RuntimeFramebufferPhysical;
     TEST_POST Post, RuntimePost;
     volatile LONG RuntimePostValid, RuntimeDisplayChanged;
-    struct { volatile LONG SourceWidth, SourceHeight; ULONG Scaling,InheritedSupport;NTSTATUS InheritedPipeStatus;BC250_INHERITED_PIPE InheritedPipe; } Modeset;
+    struct { volatile LONG SourceWidth, SourceHeight; ULONG Scaling,InheritedSupport;NTSTATUS InheritedPipeStatus;BC250_INHERITED_PIPE InheritedPipe; BC250_AUX_PATH Aux0; } Modeset;
     BC250_CONNECTOR Connector;
     struct { unsigned DxgkCbSynchronizeExecution; } Dxgk;
     struct { unsigned Lock; ULONG PortId, OsManufacturer, OsProduct; } DpAudio;
@@ -1322,6 +1322,7 @@ static void cold_prepare(void)
     snapshot.Sink.Targets[0].PixelClockKhz=400000;
     CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_SUCCESS);
     CHECK(snapshot.Sink.TargetCount==1 && snapshot.Sink.Targets[0].PixelClockKhz==148500);
+    CHECK(device.ConnectorLink && ((CONNECTOR_LINK*)device.ConnectorLink)->Io.AuxPath==&device.Modeset.Aux0);
     CHECK(!cold_live_writes && !apply_count && !audio_starts);
     CHECK(ConnectorLinkRelease(&device)==STATUS_SUCCESS && pool_frees==3);
     reset(BC250_SINK_HDMI);device.ConnectorLink=NULL;plan_fail=1;

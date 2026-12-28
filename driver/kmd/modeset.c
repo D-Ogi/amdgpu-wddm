@@ -270,6 +270,7 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
 
     RtlZeroMemory(&aux, sizeof(aux));
     IoOpen(Device, &io, MODESET_AUX_BUDGET_US);
+    io.AuxPath = &m->Aux0;
     status = Bc250AuxOpen(&aux, &io);
     if (status < 0) {
         m->AuxStatus = status;
@@ -428,6 +429,7 @@ void ModesetStart(_Inout_ BC250_DEVICE* Device)
     ULONG maxLevel = BC250_DISPLAY_MODES_OFF;
 
     ExAcquireFastMutex(&m->Lock);
+    Bc250AuxPathReset(&m->Aux0);
     m->Requested = requested <= BC250_DISPLAY_MODES_SCALED ? requested : BC250_DISPLAY_MODES_OFF;
     m->Level = BC250_DISPLAY_MODES_OFF;
     m->PipeVerdict = BC250_PIPE_VERDICT_COUNT;

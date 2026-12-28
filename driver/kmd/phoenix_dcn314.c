@@ -714,6 +714,7 @@ PhxDcnCaptureAux0Edid(_In_ const PHOENIX_KMD_STATE *Kmd,
     ioCtx.Dcn = Dcn;
     RtlZeroMemory(&io, sizeof(io));
     io.Context = &ioCtx;
+    io.AuxPath = &Dcn->AuxPaths[0];
     io.Read = PhxDcnAux0Read;
     io.Write = PhxDcnAux0Write;
     io.Stall = PhxDcnAux0Stall;
@@ -725,12 +726,17 @@ PhxDcnCaptureAux0Edid(_In_ const PHOENIX_KMD_STATE *Kmd,
         rc = Bc250AuxOpenForDetection(&sess, &io);
     }
     if (rc != 0) {
-        GuardLog("phx-dcn314: aux0 open failed rc=%ld (aux_ctl=0x%lX)", rc, sess.AuxControl);
+        GuardLog("phx-dcn314: aux0 open failed rc=%ld restore=%ld (aux_ctl=0x%lX)",
+                 rc, sess.CleanupStatus, sess.AuxControl);
         return;
     }
 
     rc = Bc250AuxReadEdid(&sess, Dcn->Edid, (unsigned long)sizeof(Dcn->Edid), &got);
-    (void)Bc250AuxClose(&sess);
+    // Keep a validated EDID even if the channel could not be restored.
+    if (Bc250AuxClose(&sess) < 0 || sess.ReleaseStatus < 0) {
+        GuardLog("phx-dcn314: aux0 read=%ld release=%ld restore=%ld",
+                 rc, sess.ReleaseStatus, sess.CleanupStatus);
+    }
 
     if (rc != 0 || got < BC250_EDID_BLOCK || got > sizeof(Dcn->Edid)) {
         GuardLog("phx-dcn314: aux0 edid read failed rc=%ld got=%lu tx=%lu nack=%lu to=%lu",

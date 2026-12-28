@@ -899,6 +899,7 @@ void ConnectorInitialize(BC250_DEVICE* Device)
     c->HpdIo.Write = ConnectorWrite;
     c->HpdIo.Stall = ConnectorStall;
     c->DiscoveryIo = c->HpdIo;
+    c->DiscoveryIo.AuxPath = &Device->Modeset.Aux0;
     c->DiscoveryIo.BudgetUs = CONNECTOR_DISCOVERY_US;
 }
 

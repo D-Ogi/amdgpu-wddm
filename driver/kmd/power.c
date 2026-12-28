@@ -265,6 +265,7 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
     status=DpmIsPassive(Device)?SmuObserveClock(&Device->Smu,&clock):SmuPrepareClock(&Device->Smu,&clock);
     if (!NT_SUCCESS(status)) goto Failed;
     if (!clock.ready) {status=STATUS_DEVICE_NOT_READY;goto Failed;}
+    if (verdict==BC250_POWER_WITNESS_LOST) Bc250AuxPathReset(&Device->Modeset.Aux0);
     status=PowerRestoreDisplay(Device);
     if (!NT_SUCCESS(status)) goto Failed;
     status=GartSetPowerRetained(Device,TRUE);

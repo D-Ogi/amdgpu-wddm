@@ -984,6 +984,7 @@ static NTSTATUS OpenContext(BC250_DEVICE* Device,ULONG Generation,CONNECTOR_LINK
        c->Firmware.Identity.DeviceId!=Device->Profile->PciDevice) {
         status=STATUS_NOT_SUPPORTED;goto failed;
     }
+    c->Io.AuxPath=&Device->Modeset.Aux0;
     c->Io.Context=c;c->Io.Read=LinkRead;c->Io.Write=LinkWrite;c->Io.Stall=LinkStall;
     c->Atom.Io.Context=c;c->Atom.Io.Owned=LinkOwned;c->Atom.Io.Allowed=AtomAllowed;
     c->Atom.Io.Read=AtomRead;c->Atom.Io.Write=AtomWrite;c->Atom.Io.DelayUs=LinkDelay;c->Atom.Io.NowUs=AtomNow;

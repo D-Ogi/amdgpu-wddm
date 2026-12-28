@@ -52,6 +52,7 @@ typedef struct {
     unsigned long goes, acquires, releases, outsideTable, i2cStops, segmentWrites;
     unsigned long readsBeforeRelease;   // transactions started while the engine was not granted
     unsigned long writeFail;            // fail the write to this offset (0 = none)
+    unsigned long nackAt, releaseAt, releaseFails, posted;
     int resetNeverDone;
 } MODEL;
 
@@ -86,6 +87,7 @@ static void Execute(void)
     enum fault f = F_NONE;
 
     g_m.goes++;
+    if (g_m.goes == g_m.nackAt) f = F_I2C_NACK;
     if (!g_m.granted) g_m.readsBeforeRelease++;
     g_m.busy = 1;
     g_m.doneAtUs = g_m.nowUs + 800;                     // E03: 780-920 us per transaction
@@ -139,6 +141,10 @@ static long ModelRead(void* Context, unsigned long Offset, unsigned long* Value)
     switch (Offset) {
     case BC250_REG_DMU_DP_AUX0_AUX_CONTROL: *Value = g_m.auxControl; break;
     case BC250_REG_DMU_DP_AUX0_AUX_ARB_CONTROL:
+        if (g_m.posted == 2 && g_m.granted) {
+            g_m.posted = 0;
+            return BC250_DISP_STATUS_DEVICE;
+        }
         *Value = (g_m.arb & ~DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK) |
                  ((g_m.dmcuOwns ? 2ul : g_m.granted ? 1ul : 0ul) << DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS__SHIFT);
         break;
@@ -172,13 +178,20 @@ static long ModelWrite(void* Context, unsigned long Offset, unsigned long Value)
             g_m.auxControl |= DP_AUX0_AUX_CONTROL__AUX_RESET_DONE_MASK;
         break;
     case BC250_REG_DMU_DP_AUX0_AUX_ARB_CONTROL:
+        if ((Value & DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG_MASK) &&
+            g_m.goes == g_m.releaseAt && g_m.releaseFails) {
+            g_m.releaseFails--;
+            return BC250_DISP_STATUS_DEVICE;
+        }
         g_m.arb = Value & ~DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK;
         if ((Value & DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK) && !g_m.dmcuOwns && !g_m.granted) {
             g_m.granted = 1; g_m.acquires++;
+            if (g_m.posted == 1) return BC250_DISP_STATUS_DEVICE;
         }
         if (Value & DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG_MASK) {
             if (g_m.granted) g_m.releases++;
             g_m.granted = 0;
+            if (g_m.posted == 3) return BC250_DISP_STATUS_DEVICE;
             g_m.arb &= ~(DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG_MASK |
                          DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK);
         }
@@ -419,6 +432,12 @@ static void TestRefusals(void)
     g_m.dmcuOwns = 1;
     CHECK(Bc250AuxTransfer(&s, BC250_AUX_DP_READ, 0, b, 1, &got) == BC250_DISP_STATUS_BUSY);
     CHECK(g_m.goes == 0 && s.Busy == 1);
+    {
+        unsigned long writes = io.Writes;
+        CHECK(Bc250AuxClose(&s) == BC250_DISP_STATUS_BUSY && s.Open && io.Writes == writes);
+        g_m.dmcuOwns = 0;
+        CHECK(Bc250AuxClose(&s) == 0 && !s.Open);
+    }
     // A stall budget too small for one transaction: the wait stops at the budget, the engine is released.
     ModelReset();
     IoInit(&io, 300);
@@ -487,6 +506,275 @@ static void TestColdEngine(void)
     CHECK(Bc250AuxClose(&s)==0 && !s.Open && g_m.auxControl==0 && g_m.ddcMask==0);
 }
 
+// An EDID result and a channel restore have different lifetimes.
+static void TestReadStop(void)
+{
+    BC250_DISP_IO io;
+    BC250_AUX_SESSION s;
+    unsigned char buf[256];
+    unsigned long n, block, at;
+    for (block = 0; block < 2; block++) {
+        for (at = 4; at <= 11; at++) {
+            ModelReset();
+            IoInit(&io, 80000);
+            g_m.nackAt = 12 * block + at;
+            CHECK(Bc250AuxOpen(&s, &io) == 0);
+            CHECK(Bc250AuxReadEdid(&s, buf, sizeof(buf), &n) < 0 && n == 128 * block);
+            CHECK(s.LastResult == BC250_AUX_OK && s.LastReply == BC250_AUX_REPLY_I2C_NACK);
+            CHECK(g_m.i2cStops == block + 1 && g_m.goes == g_m.nackAt + 1 && !g_m.granted);
+            CHECK(Bc250AuxClose(&s) == 0);
+        }
+    }
+}
+
+static void TestReleaseFailure(unsigned long Count)
+{
+    BC250_DISP_IO io;
+    BC250_AUX_PATH path = {0};
+    BC250_AUX_SESSION s;
+    unsigned char buf[256];
+    unsigned long n, at;
+    for (at = 1; at <= 24; at++) {
+        ModelReset();
+        IoInit(&io, 80000);
+        io.AuxPath = &path;
+        g_m.releaseAt = at;
+        g_m.releaseFails = Count;
+        CHECK(Bc250AuxOpen(&s, &io) == 0);
+        if (Count == 1) {
+            CHECK(Bc250AuxReadEdid(&s, buf, sizeof(buf), &n) == 0 && n == 256);
+            CHECK(!memcmp(buf, g_LabEdid, n) && g_m.acquires == 24 && g_m.releases == 24);
+        } else {
+            long status = Bc250AuxReadEdid(&s, buf, sizeof(buf), &n);
+            CHECK((at == 24) ? (status == 0 && n == 256) : (status < 0));
+            BC250_AUX_SESSION other = {0};
+            unsigned long writes = io.Writes;
+            if (at != 24) CHECK(s.LastResult == BC250_AUX_REGISTER);
+            g_m.dmcuOwns = 1;
+            CHECK(path.RestoreFailure < 0 && Bc250AuxOpen(&other, &io) == BC250_DISP_STATUS_BUSY);
+            CHECK(writes == io.Writes && other.FirstCleanupStatus == s.ReleaseStatus);
+            g_m.dmcuOwns = 0;
+            CHECK(g_m.goes == at && s.ReleasePending && g_m.granted);
+        }
+        CHECK(s.ReleaseStatus < 0 && !g_m.releaseFails);
+        CHECK(Bc250AuxClose(&s) == 0 && !path.RestoreFailure && !g_m.granted && !s.Open);
+    }
+}
+
+static void TestRestoreFailure(void)
+{
+    BC250_DISP_IO io, next;
+    BC250_AUX_PATH path = {0};
+    BC250_AUX_SESSION s, other;
+    unsigned char buf[256];
+    unsigned long n;
+    ModelReset();
+    IoInit(&io, 80000);
+    io.AuxPath = &path;
+    CHECK(Bc250AuxOpen(&s, &io) == 0);
+    CHECK(Bc250AuxReadEdid(&s, buf, sizeof(buf), &n) == 0 && n == 256);
+    g_m.writeFail = BC250_REG_DMU_DC_GPIO_AUX_CTRL_5;
+    CHECK(Bc250AuxClose(&s) < 0 && s.Open && path.RestoreFailure < 0);
+    CHECK(!memcmp(buf, g_LabEdid, sizeof(buf)));
+    IoInit(&next, 80000);
+    next.AuxPath = &path;
+    CHECK(Bc250AuxOpenForDetection(&other, &next) < 0 && !other.Open);
+    CHECK(Bc250AuxClose(&other) == path.RestoreFailure && next.Reads == 2 && !next.Writes);
+    CHECK(Bc250AuxTransfer(&s, BC250_AUX_DP_READ, 0, buf, 1, &n) < 0 && !n);
+    g_m.writeFail = 0;
+    CHECK(Bc250AuxClose(&s) == 0 && !path.RestoreFailure);
+    CHECK(Bc250AuxOpen(&other, &next) == 0 && Bc250AuxClose(&other) == 0);
+}
+
+static void TestPostedGrant(void)
+{
+    BC250_DISP_IO io;
+    BC250_AUX_SESSION s;
+    unsigned char b;
+    unsigned long n, kind;
+    for (kind = 1; kind <= 3; kind++) {
+        ModelReset();
+        IoInit(&io, 80000);
+        CHECK(Bc250AuxOpen(&s, &io) == 0);
+        g_m.posted = kind;
+        if (kind == 3) {
+            CHECK(Bc250AuxTransfer(&s, BC250_AUX_DP_READ, 0, &b, 1, &n) == 0 && n == 1);
+            CHECK(s.ReleaseStatus < 0);
+        } else {
+            CHECK(Bc250AuxTransfer(&s, BC250_AUX_DP_READ, 0, &b, 1, &n) < 0 && !n);
+            CHECK(!g_m.goes && s.LastResult == BC250_AUX_REGISTER);
+        }
+        CHECK(!g_m.granted && g_m.acquires == 1 && g_m.releases == 1 && !s.ReleasePending);
+        g_m.posted = 0;
+        CHECK(Bc250AuxTransfer(&s, BC250_AUX_DP_READ, 0, &b, 1, &n) == 0 && n == 1);
+        CHECK(!g_m.granted && g_m.acquires == 2 && g_m.releases == 2);
+        CHECK(Bc250AuxClose(&s) == 0);
+    }
+}
+
+static void TestNewLifetime(void)
+{
+    BC250_DISP_IO io, next;
+    BC250_AUX_PATH path = {0};
+    BC250_AUX_SESSION old, fresh;
+    unsigned long reads, writes, got;
+    unsigned char b;
+    ModelReset();
+    IoInit(&io, 80000);
+    io.AuxPath = &path;
+    CHECK(Bc250AuxOpen(&old, &io) == 0);
+    g_m.writeFail = BC250_REG_DMU_DC_GPIO_AUX_CTRL_5;
+    CHECK(Bc250AuxClose(&old) < 0 && old.Open && path.RestoreFailure < 0);
+    reads = io.Reads;
+    writes = io.Writes;
+    ModelReset();
+    Bc250AuxPathReset(&path);
+    IoInit(&next, 80000);
+    next.AuxPath = &path;
+    CHECK(Bc250AuxOpen(&fresh, &next) == 0);
+    CHECK(Bc250AuxTransfer(&old, BC250_AUX_DP_READ, 0, &b, 1, &got) < 0 && !got);
+    g_m.writeFail = BC250_REG_DMU_DC_GPIO_AUX_CTRL_5;
+    CHECK(Bc250AuxClose(&fresh) < 0 && path.RestoreFailure < 0);
+    CHECK(Bc250AuxClose(&old) == 0 && !old.Open && path.RestoreFailure < 0);
+    CHECK(io.Reads == reads && io.Writes == writes);
+    g_m.writeFail = 0;
+    CHECK(Bc250AuxClose(&fresh) == 0 && !path.RestoreFailure);
+}
+
+
+// Losing a stack session after a single arbiter error must not strand the port.
+static int arbFault;
+static long ReadArbOnce(void* Context, unsigned long Offset, unsigned long* Value)
+{
+    if (Offset == BC250_REG_DMU_DP_AUX0_AUX_ARB_CONTROL && arbFault) {
+        int fail = arbFault;
+        arbFault = 0;
+        if (fail == 1) return BC250_DISP_STATUS_DEVICE;
+        *Value = 2ul << DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS__SHIFT;
+        return 0;
+    }
+    return ModelRead(Context, Offset, Value);
+}
+
+static void TestNextOwner(int Fault, int AlreadyAux)
+{
+    BC250_AUX_PATH path = {0};
+    BC250_DISP_IO io, next;
+    unsigned long pad, ctrl, n, i, writes;
+    unsigned char data[256];
+    ModelReset();
+    if (AlreadyAux) {
+        g_m.ddcMask = DC_GPIO_DDC1_MASK__AUX_PAD1_MODE_MASK;
+        g_m.auxCtrl5 &= ~DC_GPIO_AUX_CTRL_5__DDC_PAD1_I2CMODE_MASK;
+    }
+    pad = g_m.ddcMask;
+    ctrl = g_m.auxCtrl5;
+    IoInit(&io, 80000);
+    io.AuxPath = &path;
+    io.Read = ReadArbOnce;
+    {
+        BC250_AUX_SESSION old;
+        CHECK(!Bc250AuxOpen(&old, &io));
+        CHECK(!Bc250AuxReadEdid(&old, data, sizeof(data), &n) && n == 256 && !memcmp(data, g_LabEdid, n));
+        writes = io.Writes;
+        arbFault = Fault;
+        CHECK(Bc250AuxClose(&old) < 0 && path.RestoreFailure < 0 && !g_m.granted && !arbFault);
+        CHECK(io.Writes == writes);
+    }
+    IoInit(&next, 80000);
+    next.AuxPath = &path;
+    for (i = 0; i < 32; ++i) {
+        BC250_AUX_SESSION fresh;
+        long status = Bc250AuxOpenForDetection(&fresh, &next);
+        CHECK(!status);
+        if (status < 0) continue;
+        CHECK(!path.RestoreFailure && !Bc250AuxClose(&fresh));
+        CHECK(g_m.ddcMask == pad && g_m.auxCtrl5 == ctrl && io.Writes == writes);
+    }
+}
+
+static void TestLostSession(void)
+{
+    TestNextOwner(1, 0);
+    TestNextOwner(1, 1);
+    TestNextOwner(2, 0);
+    TestNextOwner(2, 1);
+}
+
+// Hold the grant over several failed callers, then recover with a new I/O context.
+// A late Close from the first caller must not affect its successor.
+static void TestDeferredGrant(int Lost)
+{
+    BC250_AUX_PATH path = {0};
+    BC250_AUX_SESSION old, fresh;
+    BC250_DISP_IO io, next;
+    unsigned long reads, writes, got, i;
+    unsigned char b;
+    ModelReset();
+    g_m.auxControl = 0;
+    path.Generation = ~0ul;
+    IoInit(&io, 80000);
+    io.AuxPath = &path;
+    CHECK(!Bc250AuxOpenForDetection(&old, &io));
+    g_m.releaseAt = 1;
+    g_m.releaseFails = 6;
+    CHECK(!Bc250AuxTransfer(&old, BC250_AUX_DP_READ, 0, &b, 1, &got) && got == 1);
+    CHECK(Bc250AuxClose(&old) < 0 && g_m.granted && path.Pending.ReleasePending);
+    reads = io.Reads;
+    writes = io.Writes;
+    for (i = 0; i < 3; ++i) {
+        IoInit(&next, 80000);
+        next.AuxPath = &path;
+        CHECK(Bc250AuxOpen(&fresh, &next) < 0 && !fresh.Open && path.Pending.ReleasePending);
+        CHECK(next.Reads == 1 && !next.Writes && !next.StalledUs && g_m.granted);
+    }
+    CHECK(!g_m.releaseFails);
+    IoInit(&next, 80000);
+    next.AuxPath = &path;
+    if (Lost) {
+        ModelReset();
+        Bc250AuxPathReset(&path);
+        CHECK(!path.Pending.ReleasePending && !path.Pending.RestoreI2c && !path.Pending.RestoreControl);
+    } else {
+        g_m.dmcuOwns = 1;
+        CHECK(Bc250AuxOpen(&fresh, &next) == BC250_DISP_STATUS_BUSY && !next.Writes && g_m.granted);
+        CHECK(fresh.FirstCleanupStatus == BC250_DISP_STATUS_DEVICE && path.RestoreFailure == fresh.FirstCleanupStatus);
+        g_m.dmcuOwns = 0;
+        IoInit(&next, 80000);
+        next.AuxPath = &path;
+        CHECK(Bc250AuxOpen(&fresh, &next) == BC250_DISP_STATUS_MISMATCH);
+        CHECK(next.Reads == 10 && next.Writes == 4 && !next.StalledUs && g_m.releases == 1);
+        CHECK(!g_m.granted && !g_m.auxControl && !g_m.ddcMask && g_m.auxCtrl5 == 0x0003F55Aul);
+    }
+    CHECK(!path.Generation && !path.RestoreFailure && !Bc250AuxOpenForDetection(&fresh, &next));
+    if (Lost) CHECK(next.Writes == 2 && !g_m.releases);
+    CHECK(Bc250AuxTransfer(&old, BC250_AUX_DP_READ, 0, &b, 1, &got) < 0 && !got);
+    CHECK(!Bc250AuxClose(&old) && !old.ReleasePending && reads == io.Reads && writes == io.Writes);
+    CHECK(!Bc250AuxClose(&fresh));
+}
+
+static void TestPartialRestore(void)
+{
+    BC250_AUX_PATH path = {0};
+    BC250_AUX_SESSION old, next;
+    BC250_DISP_IO io;
+    unsigned long pad;
+    ModelReset();
+    IoInit(&io, 80000);
+    io.AuxPath = &path;
+    CHECK(!Bc250AuxOpen(&old, &io));
+    g_m.writeFail = BC250_REG_DMU_DC_GPIO_DDC1_MASK;
+    CHECK(Bc250AuxClose(&old) < 0 && path.Pending.RestorePad && !path.Pending.RestoreI2c);
+    g_m.writeFail = 0;
+    // The completed field has a new value. The pending word has unrelated bits.
+    g_m.auxCtrl5 = 0;
+    pad = 0x80000000ul & ~DC_GPIO_DDC1_MASK__AUX_PAD1_MODE_MASK;
+    g_m.ddcMask |= pad;
+    CHECK(!Bc250AuxOpen(&next, &io) && !Bc250AuxClose(&next));
+    CHECK(!g_m.auxCtrl5 && g_m.ddcMask == pad && !path.RestoreFailure);
+    CHECK(!Bc250AuxClose(&old) && old.FirstCleanupStatus == BC250_DISP_STATUS_DEVICE);
+}
+
 int main(void)
 {
     TestOpenClose();
@@ -497,6 +785,16 @@ int main(void)
     TestRetries();
     TestRefusals();
     TestColdEngine();
+    TestReadStop();
+    TestReleaseFailure(1);
+    TestReleaseFailure(2);
+    TestRestoreFailure();
+    TestPostedGrant();
+    TestNewLifetime();
+    TestLostSession();
+    TestDeferredGrant(0);
+    TestDeferredGrant(1);
+    TestPartialRestore();
     printf("dpaux_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
