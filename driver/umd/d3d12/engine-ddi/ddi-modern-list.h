@@ -6,6 +6,7 @@
 
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 #include "../ddi-ladder.h"
+#include "../srw-lock.h"
 #include <atomic>
 #include <type_traits>
 
@@ -61,13 +62,6 @@ template<class Table, unsigned Number> struct Store {
     inline static std::atomic<bool> ready{};
     inline static SRWLOCK lock = SRWLOCK_INIT;
 
-    struct Lock {
-        Lock() noexcept { AcquireSRWLockExclusive(&lock); }
-        ~Lock() { ReleaseSRWLockExclusive(&lock); }
-        Lock(const Lock&) = delete;
-        Lock& operator=(const Lock&) = delete;
-    };
-
     static void refuse(D3D12DDI_HCOMMANDLIST list, HRESULT reason = E_NOTIMPL) noexcept {
         if (ready.load(std::memory_order_acquire)) error(list, reason);
     }
@@ -119,7 +113,7 @@ template<class Table, unsigned Number> struct Store {
                       std::is_same_v<Table, D3D12DDI_COMMAND_LIST_FUNCS_3D_0114>,
                       "Unsupported command-list layout");
         if (!output || !report) return false;
-        Lock guard;
+        SrwExclusive guard(lock);
         if (ready.load(std::memory_order_acquire)) {
             bool same = true;
             DdiMembers<D3D12DDI_COMMAND_LIST_FUNCS_3D_0094>::each([&](auto in_m, auto tag) {

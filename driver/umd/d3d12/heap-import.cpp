@@ -8,6 +8,7 @@
 #include "ddi-trace.h"
 #include "scanout-mode.h"
 #include "shared-buffer-record.h"
+#include "srw-lock.h"
 #include <bc250_host_bootstrap.h>
 #include <d3dkmthk.h>
 #include <algorithm>
@@ -133,14 +134,6 @@ struct RuntimeHeapImports::Record {
     Record(D3D12DDI_HRTDEVICE d,const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062& cb):allocation(d,cb) {}
 };
 namespace {
-class Exclusive final {
-    SRWLOCK& lock_;
-public:
-    explicit Exclusive(SRWLOCK& lock) noexcept:lock_(lock) {AcquireSRWLockExclusive(&lock_);}
-    ~Exclusive() {ReleaseSRWLockExclusive(&lock_);}
-    Exclusive(const Exclusive&)=delete;
-    Exclusive& operator=(const Exclusive&)=delete;
-};
 uint32_t hash_handle(D3DKMT_HANDLE handle,uint32_t mask) noexcept {
     uint32_t x=static_cast<uint32_t>(handle);
     x^=x>>16;x*=0x45d9f3bu;x^=x>>16;
@@ -317,7 +310,7 @@ bool RuntimeHeapImports::owns_allocation(D3DKMT_HANDLE handle) const noexcept {
 }
 bool RuntimeHeapImports::borrow_backing(D3DKMT_HANDLE handle) noexcept {
     if(!active_.load() || !domain_.entered() || !handle)return false;
-    Exclusive held(lock_);
+    SrwExclusive held(lock_);
     // A linear surface's memory, or a non-placeable adopted resource's memory, holds that one resource:
     // nothing is placed or sparse-mapped beside it. An adopted placeable heap (BD-576) admits sparse tile
     // backing. Prefer an already-borrowed eligible record so overlapping borrows on one dual-open handle
@@ -334,7 +327,7 @@ bool RuntimeHeapImports::borrow_backing(D3DKMT_HANDLE handle) noexcept {
 }
 void RuntimeHeapImports::return_backing(D3DKMT_HANDLE handle) noexcept {
     if(!handle)return;
-    Exclusive held(lock_);
+    SrwExclusive held(lock_);
     for(auto record=handle_buckets_[hash_handle(handle,kRecordBuckets-1u)];record;record=record->handle_next){
         if(record->handle==handle && record->backing_borrowed){--record->backing_borrowed;return;}
     }
@@ -342,7 +335,7 @@ void RuntimeHeapImports::return_backing(D3DKMT_HANDLE handle) noexcept {
 void RuntimeHeapImports::erase(Record* record) noexcept {
     bool found=false;
     {
-        Exclusive held(lock_);
+        SrwExclusive held(lock_);
         found=unlink_record(record);
     }
     if(found)delete record;
@@ -368,7 +361,7 @@ void RuntimeHeapImports::deposit(Record* record) noexcept {
 // the progress source or a runtime callback.
 void RuntimeHeapImports::drain(bool all) noexcept {
     {
-        Exclusive held(lock_);
+        SrwExclusive held(lock_);
         if(draining_ || !held_)return;
         draining_=true;
     }
@@ -376,7 +369,7 @@ void RuntimeHeapImports::drain(bool all) noexcept {
     for(;;){
         Record* front=nullptr;ProgressSnapshot progress{};bool gated=false,proved=true;
         {
-            Exclusive held(lock_);
+            SrwExclusive held(lock_);
             front=held_;
             if(!front)break;
             if(!all){
@@ -395,7 +388,7 @@ void RuntimeHeapImports::drain(bool all) noexcept {
             // Taken again when the earlier snapshot could not name every unretired fence.
             if(!progress.complete){
                 progress_.snapshot(progress_.owner,&progress);
-                Exclusive held(lock_);
+                SrwExclusive held(lock_);
                 if(held_!=front)continue;        // another drain finished it; start again
                 front->progress=progress;
             }
@@ -408,7 +401,7 @@ void RuntimeHeapImports::drain(bool all) noexcept {
             }
         }
         {
-            Exclusive held(lock_);
+            SrwExclusive held(lock_);
             if(held_!=front)continue;
             held_=front->next;if(!held_)held_tail_=nullptr;
             --held_count_;held_bytes_-=front->bytes;
@@ -421,13 +414,13 @@ void RuntimeHeapImports::drain(bool all) noexcept {
             // discard_metadata; it never goes back into the quarantine, where a failed release would be
             // retried for ever. A release without proof has set Record::unproved, so the later release of the
             // record by release() keeps the flags NONE.
-            Exclusive held(lock_);
+            SrwExclusive held(lock_);
             link_record(front);
             if(front->handle)index_handle(front);
             front->releasing=0;
         } else delete front;
     }
-    Exclusive held(lock_);
+    SrwExclusive held(lock_);
     draining_=false;
     free_report_.released=released;
     free_report_.held_count=held_count_;
@@ -511,7 +504,7 @@ void RuntimeHeapImports::end_residency_hold(const D3DKMT_HANDLE* allocations,uns
         // One batch of at most 16 records at a time, so that no allocation is made on this path.
         taken=0;unsigned next=count;
         {
-            Exclusive held(lock_);
+            SrwExclusive held(lock_);
             for(unsigned i=first;i<count;++i){
                 if(taken==16){next=i;break;}
                 const D3DKMT_HANDLE handle=allocations[i];
@@ -547,7 +540,7 @@ void RuntimeHeapImports::end_residency_hold(const D3DKMT_HANDLE* allocations,uns
             if(SUCCEEDED(hr))hr=paging_.release_residency(r.mapping);
             if(hr==S_OK)hold_handbacks_.fetch_add(1,std::memory_order_relaxed);
             else if(hr!=S_FALSE)hold_failures_.fetch_add(1,std::memory_order_relaxed);
-            Exclusive held(lock_);r.residency_turn=false;--r.borrowed;
+            SrwExclusive held(lock_);r.residency_turn=false;--r.borrowed;
         }
         first=next;
     }
@@ -573,7 +566,7 @@ HRESULT RuntimeHeapImports::release(Record& record,bool handle_live) noexcept {
     VkDeviceMemory memory=VK_NULL_HANDLE;
     bool proved=true;
     {
-        Exclusive held(lock_);
+        SrwExclusive held(lock_);
         free_report_.surface=record.surface;free_report_.adopted=record.adopted;
         if(!record.retired || record.busy || (record.releasing && record.releasing!=self))return E_UNEXPECTED;
         record.releasing=self;memory=record.imported.memory;record.imported.memory=VK_NULL_HANDLE;
@@ -582,7 +575,7 @@ HRESULT RuntimeHeapImports::release(Record& record,bool handle_live) noexcept {
     }
     HRESULT hr=release_import(record,memory);
     if(hr==S_OK)hr=release_owned(record,proved,handle_live);
-    if(hr!=S_OK){Exclusive held(lock_);record.releasing=0;}
+    if(hr!=S_OK){SrwExclusive held(lock_);record.releasing=0;}
     return hr;
 }
 // The Vulkan import alone. It runs at every release, quarantined or not: the engine has released its heap
@@ -603,7 +596,7 @@ HRESULT RuntimeHeapImports::release_import(Record& record,VkDeviceMemory memory)
 HRESULT RuntimeHeapImports::unlock_for_release(Record& record) noexcept {
     const DWORD self=GetCurrentThreadId();
     {
-        Exclusive held(lock_);
+        SrwExclusive held(lock_);
         if(!record.locked)return S_OK;
         if(record.busy || (record.releasing && record.releasing!=self) || !kernel_.pfnUnlock2Cb)return E_UNEXPECTED;
         record.busy=true;
@@ -611,7 +604,7 @@ HRESULT RuntimeHeapImports::unlock_for_release(Record& record) noexcept {
     free_report_.stage=FreeStage::Unlock;
     D3DDDICB_UNLOCK2 b{};b.hAllocation=record.handle;
     const HRESULT hr=kernel_.pfnUnlock2Cb(runtime_.handle,&b);
-    Exclusive held(lock_);record.busy=false;
+    SrwExclusive held(lock_);record.busy=false;
     if(hr!=S_OK)return FAILED(hr)?hr:E_FAIL;
     record.locked=false;free_report_.unlocked=true;
     return S_OK;
@@ -641,7 +634,7 @@ HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved,bool handle
         // ReleaseForm::Owner with flags NONE (deferred by VidMm), and outside that scope forgets cleanly.
         // The mark comes first: if this release fails, the record goes back to records_, and a later release
         // of it must not ask for the retired form (Record::unproved).
-        {Exclusive held(lock_);record.unproved=true;}
+        {SrwExclusive held(lock_);record.unproved=true;}
         if(record.surface && !record.adopted && !record.driver_surface){free_report_.owner_expired=true;return kOwnerExpired;}
         free_report_.adopted=record.adopted;free_report_.driver_surface=record.driver_surface;
         UINT64 reservation=0,reservation_bytes=0;
@@ -692,7 +685,7 @@ HRESULT RuntimeHeapImports::release_owned(Record& record,bool proved,bool handle
         // By the runtime resource, inside that resource's own DDI and on its thread, or not at all:
         // neither a saved owner in a later DDI nor the other form.
         bool authorized=false;
-        {Exclusive held(lock_);authorized=record.authority==GetCurrentThreadId() && record.allocation.owner_known();}
+        {SrwExclusive held(lock_);authorized=record.authority==GetCurrentThreadId() && record.allocation.owner_known();}
         if(!authorized){free_report_.owner_expired=true;return kOwnerExpired;}
         hr=record.allocation.close(ReleaseForm::Owner,Retirement::Retired);
     } else hr=record.allocation.close(ReleaseForm::Handle,Retirement::Retired);
@@ -705,7 +698,7 @@ bool RuntimeHeapImports::begin_owner_scope(D3DKMT_HANDLE destroyed,const void* c
     scope_destroyed_=destroyed;
     scope_destroyed_cookie_=cookie;
     const DWORD self=GetCurrentThreadId();
-    Exclusive held(lock_);
+    SrwExclusive held(lock_);
     // Another thread's authority over the same record is never taken over.
     Record* record=nullptr;
     if(cookie){
@@ -726,7 +719,7 @@ void RuntimeHeapImports::end_owner_scope() noexcept {
     scope_destroyed_=0;
     scope_destroyed_cookie_=nullptr;
     const DWORD self=GetCurrentThreadId();
-    Exclusive held(lock_);
+    SrwExclusive held(lock_);
     if(!authority_active_)return;
     for(auto record=records_;record;record=record->next){
         if(record->authority!=self)continue;
@@ -1240,7 +1233,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // because its release never asks for one.
     record->driver_surface=driver_surface;
     const DWORD authority=surface && !record->driver_surface && scope_owner_==this?GetCurrentThreadId():0;
-    {Exclusive held(lock_);link_record(record);if(authority)set_authority(record,authority);}
+    {SrwExclusive held(lock_);link_record(record);if(authority)set_authority(record,authority);}
     report_.stage=ImportStage::AllocateCallback;
     hr=record->allocation.open(allocation.args);
     // The probe's answer (BD-075, lab-20261005T172552Z, ddi.log line 50860): the runtime answers E_INVALIDARG to
@@ -1248,7 +1241,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // for the first request of a create inside the shareable envelope, which has not yet asked the engine for
     // anything. Every other status and every other allocation keeps the runtime's answer unchanged.
     const bool share_required=share_probe && hr==E_INVALIDARG;
-    {Exclusive held(lock_);record->busy=false;if(hr==S_OK){record->handle=record->allocation.handle();index_handle(record);}}
+    {SrwExclusive held(lock_);record->busy=false;if(hr==S_OK){record->handle=record->allocation.handle();index_handle(record);}}
     // BD-101: the mapping carries the request's alignment, so a heap that asks for more than the address the
     // runtime picks by itself (the 4 MiB MSAA placement alignment, or a 64 KiB heap over a 4 KiB-aligned LB7A
     // cross-adapter surface allocation) is mapped inside a reservation at an aligned offset instead of being
@@ -1310,7 +1303,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
                 const unsigned returned_flags=record->allocation.returned_flags();
                 const bool returned_resource=record->allocation.returned_resource()!=0;
                 {
-                    Exclusive held(lock_);
+                    SrwExclusive held(lock_);
                     record->imported={sizeof(engine_ddi::ImportedMemory),type,imported,host.size,host.allocation,0,address,record};
                     record->retired=false;*out=record->imported;
                 }
@@ -1433,7 +1426,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
     // The check and the insert are one hold, so two threads adopting the same handle cannot both pass it.
     bool ours=false;
     {
-        Exclusive held(lock_);
+        SrwExclusive held(lock_);
         for(auto other=handle_buckets_[hash_handle(request->allocation,kRecordBuckets-1u)];other;other=other->handle_next)
             if(other->handle==request->allocation && !other->adopted){ours=true;break;}
         if(!ours)link_record(record);
@@ -1444,7 +1437,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
         return E_INVALIDARG;
     }
     HRESULT hr=record->allocation.adopt(request->allocation,request->rt_owner.handle);
-    {Exclusive held(lock_);record->busy=false;if(hr==S_OK){record->handle=record->allocation.handle();index_handle(record);}}
+    {SrwExclusive held(lock_);record->busy=false;if(hr==S_OK){record->handle=record->allocation.handle();index_handle(record);}}
     // The creator chose the placement of the allocation (BD-373, lab 2026-11-13: a 100-byte D3D11 shared buffer, one
     // page, mapped at a 4 KiB address that the 64 KiB check refused). The opener needs the heap alignment, so it
     // asks for it through a reservation whenever that is above one page, whatever the creator's blob said.
@@ -1483,7 +1476,7 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
             residency_evict_attempted=true;
             hr=release_import_residency(*record);
             if(hr==S_OK){
-                Exclusive held(lock_);
+                SrwExclusive held(lock_);
                 record->imported={sizeof(engine_ddi::ImportedMemory),type,imported,host.size,host.allocation,0,address,record};
                 record->retired=false;*out=record->imported;
                 report_.stage=ImportStage::Done;return S_OK;
@@ -1512,7 +1505,7 @@ HRESULT RuntimeHeapImports::free(const engine_ddi::ImportedMemory* memory,bool p
     free_report_.gpu_va=memory->gpu_va;free_report_.byte_size=memory->byte_size;
     Record* record=nullptr;VkDeviceMemory imported=VK_NULL_HANDLE;bool quarantine=false;
     {
-        Exclusive held(lock_);
+        SrwExclusive held(lock_);
         // By the cookie, not by the handle: one borrowed handle may have several records (adopt), and the cookie
         // is the only field that names exactly one of them. It is still validated against records_ before it is
         // dereferenced, and every other field of the import must match that record.
@@ -1545,13 +1538,13 @@ HRESULT RuntimeHeapImports::free(const engine_ddi::ImportedMemory* memory,bool p
         HRESULT hr=release(*record);if(hr==S_OK)erase(record);return hr;
     }
     HRESULT hr=release_import(*record,imported);
-    if(hr!=S_OK){Exclusive held(lock_);record->releasing=0;return hr;}
+    if(hr!=S_OK){SrwExclusive held(lock_);record->releasing=0;return hr;}
     // The snapshot is taken before the record is held, so that it covers every submission of every context
     // that reached the kernel before this release (device-progress.h). No lock of this module is held.
     ProgressSnapshot progress{};
     if(policy_.progress_gate && progress_.usable())progress_.snapshot(progress_.owner,&progress);
     {
-        Exclusive held(lock_);
+        SrwExclusive held(lock_);
         record->progress=progress;
         detach(record);
         deposit(record);
@@ -1570,7 +1563,7 @@ HRESULT RuntimeHeapImports::dispatch(uint32_t op,void* argument) noexcept {
         auto& a=*static_cast<D3DKMT_LOCK2*>(argument);
         Record* record=nullptr;
         {
-            Exclusive held(lock_);
+            SrwExclusive held(lock_);
             record=find(a.hAllocation);
             if(!record || record->no_cpu_access || record->busy || record->locked || (record->releasing && record->releasing!=self) ||
                !kernel_.pfnLock2Cb)return E_INVALIDARG;
@@ -1586,14 +1579,14 @@ HRESULT RuntimeHeapImports::dispatch(uint32_t op,void* argument) noexcept {
             b.hAllocation=a.hAllocation;b.Flags.Value=a.Flags.Value;
             hr=kernel_.pfnLock2Cb(runtime_.handle,&b);
         }
-        {Exclusive held(lock_);record->busy=false;if(hr==S_OK)record->locked=true;}
+        {SrwExclusive held(lock_);record->busy=false;if(hr==S_OK)record->locked=true;}
         if(hr==S_OK){a.pData=b.pData;if(!b.pData)return E_UNEXPECTED;}return hr;
     }
     if(op==BC250_HOST_Unlock2){
         auto& a=*static_cast<D3DKMT_UNLOCK2*>(argument);
         Record* record=nullptr;
         {
-            Exclusive held(lock_);
+            SrwExclusive held(lock_);
             record=find(a.hAllocation);
             if(!record || record->busy || !record->locked || (record->releasing && record->releasing!=self) ||
                !kernel_.pfnUnlock2Cb)return E_INVALIDARG;
@@ -1601,7 +1594,7 @@ HRESULT RuntimeHeapImports::dispatch(uint32_t op,void* argument) noexcept {
         }
         D3DDDICB_UNLOCK2 b{};b.hAllocation=a.hAllocation;
         HRESULT hr=kernel_.pfnUnlock2Cb(runtime_.handle,&b);
-        Exclusive held(lock_);record->busy=false;
+        SrwExclusive held(lock_);record->busy=false;
         if(hr==S_OK)record->locked=false;return hr;
     }
     return E_NOTIMPL;
@@ -1616,16 +1609,16 @@ HRESULT RuntimeHeapImports::close_after_engine_retirement() noexcept {
     drain(true);
     HRESULT result=S_OK;
     Record* record=nullptr;
-    {Exclusive held(lock_);record=records_;}
+    {SrwExclusive held(lock_);record=records_;}
     while(record){
         Record* next=nullptr;bool retired=false;
-        {Exclusive held(lock_);next=record->next;retired=record->retired;}
+        {SrwExclusive held(lock_);next=record->next;retired=record->retired;}
         if(!retired)result=E_PENDING;
         else {HRESULT hr=release(*record);if(hr==S_OK)erase(record);else result=hr;}
         record=next;
     }
     bool remaining=false;
-    {Exclusive held(lock_);remaining=records_!=nullptr;}
+    {SrwExclusive held(lock_);remaining=records_!=nullptr;}
     if(remaining)return result==S_OK?E_PENDING:result;
     // BD-052: the destroy unmaps the queue's fence page, which order_internal_submission reads. The flag is
     // cleared first, so no further submission enters, and the exclusive hold waits for the ones already
@@ -1644,7 +1637,7 @@ unsigned RuntimeHeapImports::discard_metadata() noexcept {
     {
         // A quarantined record still holds its GPU address and its runtime allocation, which this terminal
         // path never releases: it is counted with the others below.
-        Exclusive held(lock_);
+        SrwExclusive held(lock_);
         std::memset(handle_buckets_,0,sizeof(handle_buckets_));
         std::memset(cookie_buckets_,0,sizeof(cookie_buckets_));
         authority_active_=0;
