@@ -57,7 +57,13 @@ static partial class UnitTests
             "\\{L\"(\\w+)\",\"(\\w+)\",\"(\\w+)\",\"([^\"]+)\"\\}").Cast<Match>().Select(m => string.Join(" ", m.Groups.Cast<Group>().Skip(1).Select(g => g.Value)));
         Equal(string.Join("\n", rows), string.Join("\n", GraphicsSettings.All.Where(s => !s.Text)
             .Select(s => s.Name + " " + s.Name + " " + s.Environment + " " + string.Join(", ", s.Accepted))), "contract: the driver has the same settings");
-        Check(GraphicsSettings.All.Where(s => s.Text).All(s => s.Environment == null && s.Presets.All(s.Accepted.Contains)), "contract: a setting of Vulkan has no environment variable");
+        // A text setting is not in the driver's list of numbers: it has no environment variable and no Accepted. Its
+        // values are the presets, and each value the list names by itself is one of them (or an OtherValid one).
+        Check(GraphicsSettings.All.Concat(GraphicsSettings.AwaitingIcd).Where(s => s.Text).All(s =>
+            s.Environment == null && s.Accepted == null && s.Presets.Length > 0
+            && new[] { s.SameAsAbsent, s.InvalidMeans, s.DefaultMeans }.Where(v => v != null)
+                .All(v => s.Presets.Concat(s.OtherValid ?? new string[0]).Contains(v))),
+            "contract: a text setting has no environment variable and no number list, and names only its own values");
     }
 
     // Every value of the contract: what is valid, how it reads and what it is called.

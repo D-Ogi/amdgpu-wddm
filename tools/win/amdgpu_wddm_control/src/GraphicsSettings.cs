@@ -71,7 +71,7 @@ namespace AmdgpuWddmControl
         public bool GlobalOnly;             // no per-game value
         public bool GameFirst;              // offered per game; the card for all games shows it only when it is stored
         public string[] Presets;            // the values offered, in the order shown
-        public string[] Accepted;           // what the driver takes: numbers and ranges ("0", "20-300"), or the texts of a REG_SZ
+        public string[] Accepted;           // REG_DWORD: the numbers and ranges the driver takes ("0", "20-300"). A text setting has none
         public string Environment;          // the environment variable that wins over both keys; null: none
         public string SameAsAbsent;         // the value that does what an absent value does; hidden for all games unless stored
         public string AbsentTextId;         // the text of an absent value for all games
@@ -164,7 +164,7 @@ namespace AmdgpuWddmControl
             // route presented on the lab), so "Fast (flip)" is the absent value and "Compatible" (gdi) the rollback a
             // person stores. A stored gdi stays gdi. A DXGI chain that fails falls back to GDI by itself, per swapchain.
             new GfxSetting { Name = "WsiRoute", Id = "vk-present", Root = VulkanPath, Text = true, GlobalOnly = true, SameAsAbsent = "dxgi", AbsentTextId = "gfx.choice.flip-default",
-                Presets = new[] { "dxgi", "gdi" }, Accepted = new[] { "dxgi", "gdi" }, InvalidMeans = "gdi", DefaultMeans = "dxgi", OtherValid = new[] { "dxgi-composition" } },
+                Presets = new[] { "dxgi", "gdi" }, InvalidMeans = "gdi", DefaultMeans = "dxgi", OtherValid = new[] { "dxgi-composition" } },
         };
 
         // MemoryOverflow is not offered. The system Vulkan ICD does not read it: only the RADV inside the D3D11 and
@@ -174,7 +174,7 @@ namespace AmdgpuWddmControl
         public static readonly GfxSetting[] AwaitingIcd =
         {
             new GfxSetting { Name = "MemoryOverflow", Id = "vk-memory", Root = VulkanPath, Text = true, SameAsAbsent = "allow", AbsentTextId = "gfx.choice.sysmem-default",
-                Presets = new[] { "allow", "strict" }, Accepted = new[] { "allow", "strict" }, InvalidMeans = "allow" },
+                Presets = new[] { "allow", "strict" }, InvalidMeans = "allow" },
         };
 
         public static GfxSetting Find(string name) { return All.FirstOrDefault(s => s.Name == name); }
