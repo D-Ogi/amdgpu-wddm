@@ -54,6 +54,14 @@ char c = '\'';
             self.assertEqual('FAIL', result['status'])
             self.assertTrue(any('missing required' in e for e in result['errors']))
 
+    def test_an_included_fragment_is_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kmd = Path(directory) / 'driver/kmd'
+            kmd.mkdir(parents=True)
+            (kmd / 'part.inc').write_text('void f(void) { NonPagedPool; }\n', encoding='utf-8')
+            self.assertIn('driver/kmd/part.inc:1: executable-memory token NonPagedPool',
+                          gate.check(Path(directory))['errors'])
+
     def test_incomplete_scan_cannot_pass(self):
         with patch.object(gate.os, 'walk', side_effect=PermissionError('unreadable source')):
             result = gate.check(Path(__file__).resolve().parents[2])

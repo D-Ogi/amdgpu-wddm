@@ -29,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NAMES = ('GuardReadSetting', 'GuardConsumeSetting', 'GuardQuerySetting')
 QUERY_NAME = 'GuardQuerySetting'
+SUFFIXES = ('.c', '.h', '.inc')     # .inc: a fragment that a source file includes
 IDENT = re.compile(r'\b(GuardReadSetting|GuardConsumeSetting|GuardQuerySetting)\b')
 WIDE = re.compile(r'^L"([A-Za-z0-9]+)"$')
 # a typed parameter of the definition or a prototype: optional SAL annotation, type words, then whitespace or a
@@ -235,10 +236,11 @@ def scan_calls(text, where, pattern, expected_arity, names, tables, wrappers=Non
 def sweep(root):
     catalog = json.loads((root / 'driver/state/catalog.json').read_text(encoding='utf-8'))
     settings = {s['name']: s for s in catalog['values'] if s['path'] == ''}
-    sources = sorted(p for p in (root / 'driver/kmd').rglob('*.[ch]') if 'test' not in p.relative_to(root / 'driver/kmd').parts)
+    sources = sorted(p for p in (root / 'driver/kmd').rglob('*')
+                     if p.suffix in SUFFIXES and 'test' not in p.relative_to(root / 'driver/kmd').parts)
     macros, names, tables = {}, {}, {}
     raw_tables = []
-    for p in sorted((root / 'driver').rglob('*.[ch]')):
+    for p in sorted(p for p in (root / 'driver').rglob('*') if p.suffix in SUFFIXES):
         text = strip_comments(p.read_text(encoding='utf-8', errors='replace'))
         for m in DEFINE.finditer(text):
             v = literal(unwrap(m.group(2)))

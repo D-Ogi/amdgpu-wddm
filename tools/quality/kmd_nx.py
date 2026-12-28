@@ -72,7 +72,7 @@ def check(root):
                 dirs[:] = [d for d in dirs if d.lower() != 'test']
             for filename in sorted(names):
                 path = Path(directory) / filename
-                if path.suffix.lower() not in ('.c', '.h'):
+                if path.suffix.lower() not in ('.c', '.h', '.inc'):
                     continue
                 raw = path.read_bytes()
                 name = path.relative_to(root).as_posix()
@@ -82,7 +82,7 @@ def check(root):
     except (OSError, UnicodeError) as error:
         errors.append(f'incomplete source scan: {error}')
     return {'status': 'FAIL' if errors else 'PASS', 'errors': errors, 'files': files,
-            'scope': 'production driver/kmd C and H lexical regression check only',
+            'scope': 'production driver/kmd C, H and INC lexical regression check only',
             'hvci_acceptance': False}
 
 

@@ -40,7 +40,7 @@ MAGICS = {
     'BC2A': ('BC250_UMD_ALLOC_MAGIC', 0x41324342),
     'S26R': ('BC250_SHARED_RESOURCE_MAGIC', 0x52363253),
 }
-SOURCE_SUFFIXES = {'.c', '.h', '.cpp', '.hpp', '.inl', '.patch'}
+SOURCE_SUFFIXES = {'.c', '.h', '.cpp', '.hpp', '.inc', '.inl', '.patch'}
 RULE = re.compile(r'^\s*//\s*RULE\s+(\S+)\s+"(.*)"\s*$')
 KEYWORDS = {'if', 'for', 'while', 'switch', 'return', 'else', 'case', 'sizeof', 'catch', 'do', 'goto', 'throw',
             'static_assert', 'decltype', 'new', 'delete', 'co_return'}
@@ -323,6 +323,11 @@ def self_test() -> int:
                sites == [('driver/x/prod.h', 'prepare'), ('driver/x/prod.h', 'write_one')])
         planted = tree(base / 'producer', 'void rogue(struct blob *b)\n{\n    b->magic = 0x41324342u;\n}\n')
         expect('a planted unlisted producer fails', bool(check_registry(planted, load_registry(planted))))
+        fragment = tree(base / 'fragment')
+        (fragment / 'driver/x/part.inc').write_text(
+            'void rogue(struct blob *b)\n{\n    b->magic = 0x41324342u;\n}\n', encoding='utf-8')
+        expect('a planted unlisted producer in an included fragment fails',
+               bool(check_registry(fragment, load_registry(fragment))))
         dead = tree(base / 'rule', rule_text='int g(void)')
         expect('a planted dead RULE text fails', bool(check_rules(dead)))
         e, _ = check_results(clean, reg, {'P1 red': 'FAIL', 'P1 green': 'ok'})

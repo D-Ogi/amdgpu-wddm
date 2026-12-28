@@ -22,7 +22,7 @@ CATALOG = {'values': [
 ]}
 
 
-def run_gate(source, header='', catalog=CATALOG):
+def run_gate(source, header='', catalog=CATALOG, name='probe.c'):
     """A throwaway tree with one catalog, one kernel source file and one header; returns (exit, output)."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -34,7 +34,7 @@ def run_gate(source, header='', catalog=CATALOG):
             'ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default);\n'
             'BOOLEAN GuardConsumeSetting (_In_z_ PCWSTR Name, ULONG Default);\n'
             'NTSTATUS GuardQuerySetting(_In_z_ PCWSTR Name, _Out_ ULONG* Value);\n' + header, encoding='utf-8')
-        (root / 'driver/kmd/sub/probe.c').write_text(source, encoding='utf-8')
+        (root / 'driver/kmd/sub' / name).write_text(source, encoding='utf-8')
         # a host fixture mock must not count: test/ is excluded
         (root / 'driver/kmd/test/mock.c').write_text('static ULONG GuardReadSetting(const wchar_t* n, ULONG d){return 1;}\n'
                                                       'void t(void){ GuardReadSetting(L"NotInCatalog", 0); }\n', encoding='utf-8')
@@ -80,6 +80,11 @@ class CheckSettingsTests(unittest.TestCase):
         self.assertIn('Known default 2 in the call, 1 in the catalog', out)
         self.assertIn('Qword is not a root DWORD entry', out)
         self.assertIn('4 failures', out)
+
+    def test_an_included_fragment_is_read(self):
+        code, out = run_gate('static void f(void) {\n    GuardReadSetting(L"NotInCatalog", 0);\n}\n', name='probe.inc')
+        self.assertEqual(code, 1, out)
+        self.assertIn('driver/kmd/sub/probe.inc:2: NotInCatalog is not a root DWORD entry', out)
 
     def test_unresolved_call_is_a_failure_not_a_skip(self):
         for source in ('static void f(PCWSTR name) {\n    ULONG v = GuardReadSetting(name, 0);\n}\n',
