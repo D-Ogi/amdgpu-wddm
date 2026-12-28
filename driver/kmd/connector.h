@@ -114,6 +114,7 @@ BOOLEAN ConnectorIsConnected(struct _BC250_DEVICE* Device);
 // sink. A start without a firmware display (BD-341) has a polled child with no monitor
 // (stage A cannot light a pipe). Otherwise the static inherited path shows the firmware's display, always there. PASSIVE.
 ULONG ConnectorChildHpd(struct _BC250_DEVICE* Device);      // BC250_CHILD_HPD_* (display_start.h Bc250ChildHpd)
+NTSTATUS ConnectorMonitorStatus(struct _BC250_DEVICE* Device, ULONG* Generation);
 BOOLEAN ConnectorChildConnected(struct _BC250_DEVICE* Device);
 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY ConnectorChildTechnology(struct _BC250_DEVICE* Device);
 ULONG ConnectorSnapshotLinkType(struct _BC250_DEVICE* Device);

@@ -178,6 +178,23 @@ BOOLEAN ConnectorChildConnected(BC250_DEVICE* Device)
     return (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) ? FALSE : TRUE;
 }
 
+// Only routes that can answer without a link commit need this separate check.
+// An unpublished snapshot does not prove that the monitor was disconnected.
+NTSTATUS ConnectorMonitorStatus(BC250_DEVICE* Device, ULONG* Generation)
+{
+    BC250_CONNECTOR_SNAPSHOT* snapshot;
+    NTSTATUS status;
+    if (!ConnectorIsEnabled(Device))
+        return ConnectorChildConnected(Device) ? STATUS_SUCCESS : STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    snapshot = ConnectorSnapshotAcquire(Device);
+    if (!snapshot) return STATUS_DEVICE_BUSY;
+    status = snapshot->Sink.Kind == BC250_SINK_NONE ? STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY : STATUS_SUCCESS;
+    if (Generation) *Generation = snapshot->Generation;
+    if (!ConnectorGenerationCurrent(Device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
+    ConnectorSnapshotRelease(snapshot);
+    return status;
+}
+
 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY ConnectorChildTechnology(BC250_DEVICE* Device)
 {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)

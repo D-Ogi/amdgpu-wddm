@@ -1690,12 +1690,25 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     } else {
         status = STATUS_SUCCESS;
     }
-    if (count == 0) {
+    switch (Bc250PlanTopology(count, snapshot->Sink.Kind != BC250_SINK_NONE, PathFlags)) {
+    case BC250_TOPOLOGY_DETACH:
+        if (Commit && !ConnectorGenerationCurrent(Device, snapshot->Generation)) {
+            status = STATUS_DEVICE_BUSY;
+            goto done;
+        }
+        PathFlags &= ~BC250_PATH_CHECK_MONITOR;
         if (Commit) status = ConnectorLinkCommitResult(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
         *Supported = NT_SUCCESS(status);
         goto done;
+    case BC250_TOPOLOGY_MISSING:
+        status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+        goto done;
+    case BC250_TOPOLOGY_SINGLE:
+        PathFlags &= ~BC250_PATH_CHECK_MONITOR;
+        break;
+    default:
+        goto unsupported;
     }
-    if (count != 1 || snapshot->Sink.Kind == BC250_SINK_NONE) goto unsupported;
     status = topology->pfnAcquireFirstPathInfo(topologyHandle, &path);
     if (!NT_SUCCESS(status)) goto done;
     if (!path || !ConnectorPathValid(Device, path)) goto unsupported;
@@ -1713,6 +1726,11 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
             status = STATUS_SUCCESS; goto done;
         }
         if (!targetPinned) goto unsupported;
+        // A plug event may have arrived while Windows supplied the pinned modes.
+        if (!ConnectorGenerationCurrent(Device, snapshot->Generation)) {
+            status = STATUS_DEVICE_BUSY;
+            goto done;
+        }
         {
             const BOOLEAN active = (PathFlags & BC250_PATH_ACTIVE) != 0;
             ULONG linkFlags = PathFlags;
@@ -2246,18 +2264,11 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
 
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        unsigned wireBpc = 8u;
-        int hdr10 = 0;
-        ULONG commitFlags = Path->Flags;
-        (void)Bc250PathWireDecode(Bc250DcnCapsHdr10(device->DcnCaps),
-            Path->WireFormat, Path->OutputColorSpace, &wireBpc, &hdr10);
-        if (wireBpc == 10u) commitFlags |= BC250_PATH_WIRE_10BPC;
-        if (hdr10) commitFlags |= BC250_PATH_WIRE_HDR10;
         GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", Path->SourceId,
             powerOnly, poweredOff);
         // The connector owns the whole transaction and preserves the old mode
         // on admission or recovered mutation failure.
-        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported, commitFlags, Result);
+        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported, Path->Flags, Result);
         // A power-on whose kept path the new sink does not offer: the link stays off, and the transition succeeds.
         // Windows commits a full mode for the new sink after Indicate(TRUE).
         if (powerOnly && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED) {
@@ -2378,6 +2389,9 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
     ULONG i;
     unsigned wireBpc = 8u;
     int hdr10 = 0;
+    BC250_PATH_INPUT plan;
+    ULONG generation = 0;
+    BOOLEAN checkedPower;
     // The board has one source and one target, so one call has one path. Wire formats and color spaces beyond
     // 8-bit SDR are admitted only when the display IP Hdr10 gate is open and the dynamic connector owns the link.
     if (Device == NULL || Paths == NULL || Results == NULL) return STATUS_INVALID_PARAMETER;
@@ -2396,9 +2410,21 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
         Results[i].Picture = BC250_PATH_PICTURE_KEPT;
     }
     if (!NT_SUCCESS(status)) return status;
+    plan=Bc250PlanPath(Paths,wireBpc,hdr10);
+    checkedPower = (BOOLEAN)((plan.Flags & (BC250_PATH_CHECK_MONITOR | BC250_PATH_POWER_ONLY)) ==
+        (BC250_PATH_CHECK_MONITOR | BC250_PATH_POWER_ONLY) && ConnectorIsEnabled(Device));
+    if (checkedPower) {
+        status = ConnectorMonitorStatus(Device, &generation);
+        if (!NT_SUCCESS(status)) return Results->Status = status;
+    }
     first=!Device->CommitSeen;
     StartHealthEnter(Device);
-    status=DisplayPathCommitLocked(Device,VidPnHandle,Paths,Results);
+    // A replacement monitor can already be connected after the wait.
+    if (checkedPower && !ConnectorGenerationCurrent(Device, generation)) {
+        StartHealthLeave(Device);
+        return Results->Status = STATUS_DEVICE_BUSY;
+    }
+    status=DisplayPathCommitLocked(Device,VidPnHandle,&plan,Results);
     // Only one inherited mode is accepted. Redundant commits of it preserve
     // the epoch; detach, failed commit and path power-off close presentation.
     StartHealthDisplayLocked(Device,Device->SourceVisible,
@@ -2411,6 +2437,11 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
             (UINT)((Paths->Flags & BC250_PATH_POWER_ONLY) != 0),(UINT)((Paths->Flags & BC250_PATH_ACTIVE) == 0));
     // Outside the start-health mutex: the audio endpoint follows the monitor's power (DPMS off is an unplug for
     // audio, as Linux's az_disable), and takes only its own leaf lock (dpaudio.c).
+    if (NT_SUCCESS(status) && checkedPower && !ConnectorGenerationCurrent(Device, generation)) {
+        if (Results->Outcome == BC250_PATH_UNCHANGED) Results->Outcome = BC250_PATH_REFUSED;
+        else Results->Outcome = BC250_PATH_INCOMPLETE;
+        status = STATUS_DEVICE_BUSY;
+    }
     if (NT_SUCCESS(status) && (Paths->Flags & BC250_PATH_POWER_ONLY) != 0)
         DpAudioPathPower(Device,(BOOLEAN)((Paths->Flags & BC250_PATH_ACTIVE) != 0));
     Results->Status=status;
@@ -2424,14 +2455,22 @@ NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITV
     BC250_DEVICE* device=(BC250_DEVICE*)hAdapter;
     BC250_PATH_INPUT path;
     BC250_PATH_RESULT result;
+    BOOLEAN display, enforce;
+    BOOLEAN power;
     if (device == NULL || Commit == NULL) return STATUS_INVALID_PARAMETER;
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
+    display = (BOOLEAN)Bc250DisplayBackendHasDisplay(device->DisplayBackend);
+    enforce = Commit->MonitorConnectivityChecks == D3DKMDT_MCC_ENFORCE;
+    power = (BOOLEAN)(Commit->Flags.PathPowerTransition &&
+        (enforce || Commit->MonitorConnectivityChecks == D3DKMDT_MCC_IGNORE));
+    // Power shortcuts can bypass both the mode reads and the link writer.
+    // Even when connectivity is ignored, the path must be one we own.
+    if (!display || power || (enforce && Commit->hFunctionalVidPn && !ConnectorIsEnabled(device))) {
         const DXGK_VIDPN_INTERFACE* vidpn = NULL;
         D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
         const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
         SIZE_T paths = 0;
         NTSTATUS status;
-        device->ModeActive = FALSE;
+        if (!display) device->ModeActive = FALSE;
         if (Commit->hFunctionalVidPn == NULL) return STATUS_SUCCESS;
         if (device->Dxgk.DxgkCbQueryVidPnInterface == NULL) return STATUS_NOT_SUPPORTED;
         status = device->Dxgk.DxgkCbQueryVidPnInterface(Commit->hFunctionalVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
@@ -2440,13 +2479,32 @@ NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITV
         if (!NT_SUCCESS(status)) return status;
         status = topology->pfnGetNumPaths(hTopology, &paths);
         if (!NT_SUCCESS(status)) return status;
-        return paths == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+        if (!display) return paths == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+        if (paths) {
+            const D3DKMDT_VIDPN_PRESENT_PATH* target = NULL;
+            BOOLEAN owned;
+            if (paths != 1) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+            status = topology->pfnAcquireFirstPathInfo(hTopology, &target);
+            if (!NT_SUCCESS(status)) return status;
+            if (!target) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+            owned = (BOOLEAN)(target->VidPnSourceId == 0 && target->VidPnTargetId == BC250_CHILD_UID);
+            topology->pfnReleasePathInfo(hTopology, target);
+            if (!owned) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+            if (enforce && !ConnectorIsEnabled(device)) {
+                status = ConnectorMonitorStatus(device, NULL);
+                if (!NT_SUCCESS(status)) return status;
+            }
+        } else if (power) {
+            // No endpoint follows an empty topology through a power transition.
+            return STATUS_SUCCESS;
+        }
     }
     RtlZeroMemory(&path,sizeof(path));
     path.SourceId=(ULONG)Commit->AffectedVidPnSourceId;
     path.TargetId=BC250_CHILD_UID;
     path.Flags=(Commit->Flags.PathPoweredOff ? 0u : BC250_PATH_ACTIVE) |
         (Commit->Flags.PathPowerTransition ? BC250_PATH_POWER_ONLY : 0u);
+    if (enforce) path.Flags |= BC250_PATH_CHECK_MONITOR;
     DisplayRetainCommitPower(device,Commit);
     return DisplayPathCommit(device,Commit->hFunctionalVidPn,&path,1,&result);
 }

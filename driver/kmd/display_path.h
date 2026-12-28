@@ -23,6 +23,26 @@
 #define BC250_PATH_WIRE_10BPC          0x10u // 10 bpc RGB wire depth (admitted only when Hdr10 gate is open)
 #define BC250_PATH_WIRE_HDR10          0x20u // BT.2020 + ST 2084 PQ HDR10 wire signaling (implies 10 bpc)
 
+// Only the CommitVidPn adapter requests a connectivity check.
+#define BC250_PATH_CHECK_MONITOR       0x40u
+
+// Classify a complete topology before choosing a timing. A detach has no
+// monitor requirement. The single-target limit applies to both adapters.
+typedef enum _BC250_TOPOLOGY_PLAN {
+    BC250_TOPOLOGY_DETACH,
+    BC250_TOPOLOGY_SINGLE,
+    BC250_TOPOLOGY_MISSING,
+    BC250_TOPOLOGY_UNSUPPORTED
+} BC250_TOPOLOGY_PLAN;
+
+static inline BC250_TOPOLOGY_PLAN Bc250PlanTopology(unsigned long long Paths, int Connected, ULONG Flags)
+{
+    if (!Paths) return BC250_TOPOLOGY_DETACH;
+    if (Paths != 1) return BC250_TOPOLOGY_UNSUPPORTED;
+    if (Connected) return BC250_TOPOLOGY_SINGLE;
+    return (Flags & BC250_PATH_CHECK_MONITOR) ? BC250_TOPOLOGY_MISSING : BC250_TOPOLOGY_UNSUPPORTED;
+}
+
 // A VidPN that has no path for the source is a detach. The path commit finds that in the VidPN.
 typedef struct _BC250_PATH_INPUT {
     ULONG SourceId;             // the video present source that the caller names; the board has the source 0
@@ -31,6 +51,15 @@ typedef struct _BC250_PATH_INPUT {
     ULONG WireFormat;           // 0: the default of the route, RGB with 8 bits a colour
     ULONG OutputColorSpace;     // 0: SDR
 } BC250_PATH_INPUT;
+
+// Normalize the wire decision once, without changing either adapter's input.
+static inline BC250_PATH_INPUT Bc250PlanPath(const BC250_PATH_INPUT* Input, unsigned WireBpc, int Hdr10)
+{
+    BC250_PATH_INPUT plan = *Input;
+    if (WireBpc == 10u) plan.Flags |= BC250_PATH_WIRE_10BPC;
+    if (Hdr10) plan.Flags |= BC250_PATH_WIRE_HDR10;
+    return plan;
+}
 
 // The owner of the pipe for the call.
 #define BC250_PATH_OWNER_NONE       0u  // the call was refused before a route had it

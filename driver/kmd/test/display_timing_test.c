@@ -180,6 +180,8 @@ static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* Device,
     return DisplayInheritedModeRefusal(Device, Mode, Path, Target) == NULL;
 }
 #include "inherited_negotiation_fixture.h"
+static NTSTATUS ConnectorMonitorStatus(BC250_DEVICE* d,ULONG* generation)
+{(void)d;if(generation)*generation=1;return testSinkConnected?STATUS_SUCCESS:STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;}
 #include "inherited_negotiation_actual.inc"
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 // Enable the refresh step of the inherited commit only. Inject its result below the path owner.
