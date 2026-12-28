@@ -11,6 +11,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+/* The MSVC C11 threads header uses _Noreturn even in the default C mode of M5. */
+#if defined(_MSC_VER) && !defined(__clang__) && !defined(__STDC_VERSION__)
+#define _Noreturn __declspec(noreturn)
+#include <threads.h>
+#undef _Noreturn
+#else
+#include <threads.h>
+#endif
 #include "nagi_phoenix_api.h"
 
 #define M5_REG_BANK_DWORDS   0x40000u
@@ -207,7 +216,16 @@ typedef struct PendingWork {
     void  *arg;
 } PendingWork;
 
+/* Host-only reference and one VCN submission. Register addresses come from
+ * the independent CPU flush on the same MMHUB engine. */
+typedef struct M5VcnProbe {
+    uint32_t bit, sem, req, value, ack;
+    uint32_t ack_bits, stalls;
+    uint32_t packet[35];
+} M5VcnProbe;
+
 typedef struct M5Host {
+    M5VcnProbe *vcn_probe;
     uint32_t  id;
     uint32_t  base_delta;
     uint32_t  regs[M5_REG_BANK_DWORDS];
@@ -440,7 +458,11 @@ typedef struct M5Host {
     NagiPhxAdapter *self_adapter;
 } M5Host;
 
-static uint64_t g_m5_tid = 2001ULL;
+#if defined(_MSC_VER) && !defined(__clang__) && !defined(__STDC_VERSION__)
+static __declspec(thread) uint64_t g_m5_tid = 2001ULL;
+#else
+static _Thread_local uint64_t g_m5_tid = 2001ULL;
+#endif
 static int g_m5_fails = 0;
 
 static void m5_expect(int cond, const char *label, const char *expr)
@@ -1162,6 +1184,11 @@ static uint32_t m5_rreg32(void *ctx, uint32_t dword_off, uint32_t acc_flags)
     if (!h->withhold_gmc_tlb_sem &&
         dword_off >= (h->mmhub_base1 + 0x0751u) && dword_off < (h->mmhub_base1 + 0x0751u + 18u)) {
         val = 1u;
+        if (h->vcn_probe) h->vcn_probe->sem = dword_off;
+    }
+    if (h->vcn_probe && h->vcn_probe->req && !h->vcn_probe->ack) {
+        h->vcn_probe->ack = dword_off;
+        val = h->vcn_probe->bit;
     }
     /* MMHUB ENG17 GART flush ACK. */
     if (!h->withhold_gmc_tlb_sem && dword_off == (h->mmhub_base1 + 0x0786u) &&
@@ -1217,6 +1244,10 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
         return;
     }
     h->mmio_writes++;
+    if (h->vcn_probe && h->vcn_probe->sem && !h->vcn_probe->req) {
+        h->vcn_probe->req = dword_off;
+        h->vcn_probe->value = val;
+    }
     if (dword_off == REG_ATHUB_MISC_CNTL_V3_0_1) {
         h->athub_zero_base_accesses++;
     }
@@ -1626,6 +1657,11 @@ static void m5_wdoorbell32(void *ctx, uint32_t index, uint32_t val)
                 uint32_t cur = h->vcn_ring_rptr_dw & mask;
                 uint32_t target = val & mask;
                 uint32_t guard = 0u;
+                if (h->vcn_probe && !h->vcn_probe->stalls && ((target - cur) & mask) >= 35u) {
+                    for (uint32_t j = 0u; j < 35u; ++j) {
+                        h->vcn_probe->packet[j] = rd32_le(ring_cpu + (size_t)((cur + j) & mask) * 4u);
+                    }
+                }
                 while (cur != target && guard < ring_dw) {
                     uint32_t cmd = rd32_le(ring_cpu + (size_t)cur * 4u);
                     if (cmd == 0x1u) { /* VCN_ENC_CMD_END */
@@ -1647,6 +1683,18 @@ static void m5_wdoorbell32(void *ctx, uint32_t index, uint32_t val)
                     } else if (cmd == 0xBu) { /* VCN_ENC_CMD_REG_WRITE (3 dw) */
                         cur = (cur + 3u) & mask;
                     } else if (cmd == 0xCu) { /* VCN_ENC_CMD_REG_WAIT (4 dw) */
+                        M5VcnProbe *p = h->vcn_probe;
+                        if (p && rd32_le(ring_cpu + (size_t)((cur + 1u) & mask) * 4u) == (p->ack << 2)) {
+                            uint32_t bits = rd32_le(ring_cpu + (size_t)((cur + 2u) & mask) * 4u);
+                            uint32_t ref = rd32_le(ring_cpu + (size_t)((cur + 3u) & mask) * 4u);
+                            if ((p->ack_bits & bits) != ref) {
+                                ++p->stalls;
+                                h->vcn_ring_rptr_dw = cur;
+                                h->regs[h->vcn_base1 + REG_VCN_UVD_RB_RPTR] = cur;
+                                h->regs[h->vcn_base1 + REG_VCN_UVD_RB_WPTR] = val;
+                                return;
+                            }
+                        }
                         cur = (cur + 4u) & mask;
                     } else { /* NO_OP (0x0), TRAP (0x4), or padding */
                         cur = (cur + 1u) & mask;
@@ -5867,6 +5915,214 @@ static void test_m5_phoenix_dpm_table_boot_logs(void)
     free(h);
 }
 
+/* A single native VCN IB with a user PD. The host interprets only the ACK
+ * wait in this probe. It does not execute video commands or emulate the TLB. */
+static void m5_check_vcn_flush(M5Host *h, NagiPhxAdapter *a, uint32_t vmid,
+                               uint64_t pd, const NagiPhxIbDesc *ib)
+{
+    M5VcnProbe probe = { 0 };
+    const uint32_t *w = probe.packet;
+    uint32_t eng = 0u, hub = 0u, seq = 0u, prev = 0u, done = 0u, sub = 0u;
+    int rc;
+
+    probe.bit = 1u << vmid;
+    EXPECT(nagi_phx_check_m5_runtime(a, "get_vcn_state", 6u, 0u, &eng) == NAGI_PHX_OK &&
+           nagi_phx_check_m5_runtime(a, "get_vcn_state", 7u, 0u, &hub) == NAGI_PHX_OK &&
+           hub == NAGI_PHX_HUB_MM0, "VCN_MM_ENGINE");
+    h->vcn_probe = &probe;
+    rc = nagi_phx_addr_flush_gpu_tlb(a, vmid, NAGI_PHX_HUB_MM0, eng);
+    EXPECT(rc == NAGI_PHX_OK && probe.sem && probe.req && probe.ack && probe.req != probe.ack &&
+           probe.value != probe.ack && (probe.value & 0xFFFFu) == probe.bit, "VCN_MM_CPU_REFERENCE");
+    EXPECT(nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &prev, &sub) == NAGI_PHX_OK &&
+           prev == sub, "VCN_MM_IDLE");
+    rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, vmid, pd, ib, 1u, 0u, &seq);
+    EXPECT(rc == NAGI_PHX_OK && seq == prev + 1u, "VCN_MM_SUBMIT");
+    printf("VCN_MM vmid=%u engine=%u req=%08x/%08x ack-byte=%08x/%08x mask=%08x ref=%08x\n",
+           vmid, eng, w[12], probe.value, w[14], probe.ack << 2, w[15], w[16]);
+
+    /* Packet order from gmc_v11_0_emit_flush_gpu_tlb and the VCN unified ring. */
+    EXPECT(w[0] == 0xCu && w[1] == (probe.sem << 2) && w[2] == 1u && w[3] == 1u &&
+           w[4] == 0xBu && w[6] == (uint32_t)pd && w[7] == 0xBu && w[8] != w[5] &&
+           w[9] == (uint32_t)(pd >> 32), "VCN_MM_SEM_PD");
+    EXPECT(w[10] == 0xBu && w[11] == (probe.req << 2) && w[12] == probe.value, "VCN_MM_REQUEST");
+    EXPECT(w[13] == 0xCu && w[14] == (probe.ack << 2) && w[15] == probe.bit &&
+           w[16] == probe.bit, "VCN_MM_ACK");
+    EXPECT(w[17] == 0xBu && w[18] == (probe.sem << 2) && w[19] == 0u &&
+           w[20] == 0xCu && w[21] == w[5] && w[22] == UINT32_MAX && w[23] == (uint32_t)pd,
+           "VCN_MM_RELEASE_PD_WAIT");
+    EXPECT(w[24] == 2u && w[25] == vmid && w[26] == (uint32_t)ib->gpu_mc_addr &&
+           w[27] == (uint32_t)(ib->gpu_mc_addr >> 32) && w[28] == ib->length_dw &&
+           w[29] == 3u && w[32] == seq && w[33] == 4u && w[34] == 1u, "VCN_MM_IB_FENCE_TRAP_END");
+
+    EXPECT(probe.stalls == 1u && nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &done, &sub) ==
+           NAGI_PHX_OK && done == prev && sub == seq, "VCN_MM_NO_ACK_NO_FENCE");
+    /* Resume the mock at the same RPTR and WPTR. No second submission. */
+    probe.ack_bits = 1u << (vmid == 1u ? 3u : 1u);
+    m5_wdoorbell32(h, DB_VCN_RING0, h->vcn_last_doorbell_wptr);
+    EXPECT(probe.stalls == 2u && nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &done, &sub) ==
+           NAGI_PHX_OK && done == prev && sub == seq, "VCN_MM_OTHER_ACK_NO_FENCE");
+    probe.ack_bits |= probe.bit;
+    m5_wdoorbell32(h, DB_VCN_RING0, h->vcn_last_doorbell_wptr);
+    EXPECT(nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &done, &sub) == NAGI_PHX_OK &&
+           done == seq && sub == seq && h->trap_calls == 0u, "VCN_MM_MATCHED_ACK_FENCE");
+    h->vcn_probe = NULL;
+    if (probe.stalls > 2u) {
+        m5_wdoorbell32(h, DB_VCN_RING0, h->vcn_last_doorbell_wptr);
+    }
+}
+
+/* The callback must pass the idle predicate before first use increments the
+ * reference count. Running it inline in cancel_work_sync is too late.
+ * The two threads take turns in the mock, with no scheduler timing assumption. */
+static struct {
+    thrd_t worker;
+    uint64_t caller;
+    mtx_t lock;
+    cnd_t changed;
+    unsigned phase;
+    void *slot;
+} m5_wake;
+
+#define M5_WAKE_REQUIRE(c) do { if (!(c)) { \
+    fprintf(stderr, "M5 wake fixture failed at line %d: %s\n", __LINE__, #c); exit(2); \
+} } while (0)
+
+enum { M5_WAKE_PARKED = 1, M5_WAKE_RESUME, M5_WAKE_DONE };
+
+static void m5_wake_phase(unsigned signal, unsigned await_phase)
+{
+    struct timespec limit;
+    M5_WAKE_REQUIRE(timespec_get(&limit, TIME_UTC) == TIME_UTC);
+    limit.tv_sec += 5;
+    M5_WAKE_REQUIRE(mtx_lock(&m5_wake.lock) == thrd_success);
+    if (signal) {
+        m5_wake.phase = signal;
+        M5_WAKE_REQUIRE(cnd_signal(&m5_wake.changed) == thrd_success);
+    }
+    while (m5_wake.phase < await_phase) {
+        M5_WAKE_REQUIRE(cnd_timedwait(&m5_wake.changed, &m5_wake.lock, &limit) == thrd_success);
+    }
+    M5_WAKE_REQUIRE(mtx_unlock(&m5_wake.lock) == thrd_success);
+}
+
+static uint32_t m5_wake_read(void *ctx, uint32_t off, uint32_t flags)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (off == h->vcn_base1 + REG_VCN_UVD_STATUS && m5_tid() != m5_wake.caller && !m5_wake.phase) {
+        M5_WAKE_REQUIRE(h->vcn_powered_in_mock && h->irql == NAGI_PHX_IRQL_PASSIVE);
+        m5_wake_phase(M5_WAKE_PARKED, M5_WAKE_RESUME);
+    }
+    return m5_rreg32(ctx, off, flags);
+}
+
+static int m5_wake_idle(void *ctx)
+{
+    ++g_m5_tid;
+    m5_run_pending_works((M5Host *)ctx);
+    m5_wake_phase(M5_WAKE_DONE, 0u);
+    return 0;
+}
+
+static bool m5_wake_cancel(void *ctx, void *arg)
+{
+    if (arg && arg == m5_wake.slot && m5_tid() == m5_wake.caller) {
+        int rc;
+        M5_WAKE_REQUIRE(m5_wake.phase == M5_WAKE_PARKED);
+        m5_wake_phase(M5_WAKE_RESUME, M5_WAKE_DONE);
+        M5_WAKE_REQUIRE(thrd_join(m5_wake.worker, &rc) == thrd_success && rc == 0);
+        m5_wake.slot = NULL;
+        return true;
+    }
+    return m5_cancel_work_sync(ctx, arg);
+}
+
+static void m5_check_vcn_wake(bool context, bool overlap)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+    NagiPhxAdapter *a = NULL;
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxIbDesc ib[16] = { 0 };
+    uint64_t pd;
+    uint32_t down, up, prev, seq, done, sub, accepted = 0u;
+    int rc = NAGI_PHX_OK;
+
+    M5_WAKE_REQUIRE(h);
+    init_m5_host(h, &ops, 273u, 0u);
+    make_m5_inventory(&inv, 0u);
+    inv.enable_vcn = true;
+    m5_wake.caller = m5_tid();
+    ops.rreg32 = m5_wake_read;
+    ops.cancel_work_sync = m5_wake_cancel;
+    M5_WAKE_REQUIRE(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a);
+    h->self_adapter = a;
+    M5_WAKE_REQUIRE(nagi_phx_order_start(a) == NAGI_PHX_OK);
+    m5_run_pending_works(h);
+    M5_WAKE_REQUIRE(!h->vcn_powered_in_mock && nagi_phx_vcn_context_acquire(a) == NAGI_PHX_OK);
+    pd = (inv.vram_start + 0x00400000ULL) | 1ULL;
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        ib[i].gpu_mc_addr = inv.vram_start + 0x00800000ULL + 4096u * i;
+        ib[i].length_dw = 16u;
+    }
+    /* Leave nonzero drained progress from the previous power cycle. */
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        M5_WAKE_REQUIRE(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u, pd,
+                                                     ib, 16u, 0u, &seq) == NAGI_PHX_OK);
+    }
+    M5_WAKE_REQUIRE(nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &prev, &sub) == NAGI_PHX_OK &&
+                    prev == sub && prev == seq && h->vcn_ring_rptr_dw != 0u);
+    down = h->vcn_powerdown_count;
+    up = h->vcn_powerup_count;
+    nagi_phx_vcn_context_release(a);
+    if (overlap) {
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            if (h->works[i].pending) {
+                M5_WAKE_REQUIRE(!m5_wake.slot);
+                m5_wake.slot = h->works[i].arg;
+            }
+        }
+        m5_wake.phase = 0u;
+        M5_WAKE_REQUIRE(m5_wake.slot && mtx_init(&m5_wake.lock, mtx_plain) == thrd_success);
+        M5_WAKE_REQUIRE(cnd_init(&m5_wake.changed) == thrd_success);
+        M5_WAKE_REQUIRE(thrd_create(&m5_wake.worker, m5_wake_idle, h) == thrd_success);
+        m5_wake_phase(0u, M5_WAKE_PARKED);
+    } else {
+        m5_run_pending_works(h);
+        M5_WAKE_REQUIRE(!h->vcn_powered_in_mock);
+    }
+
+    /* One 16-IB frame takes 128 DW. Reserve slack on the 4096-DW M5 ring
+     * while its simulated consumer stays still. Never try a 33rd job. */
+    if (context) M5_WAKE_REQUIRE(nagi_phx_vcn_context_acquire(a) == NAGI_PHX_OK);
+    h->vcn_ring_test_timeout = true;
+    while (accepted < 32u) {
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u, pd, ib, 16u, 0u, &seq);
+        if (rc != NAGI_PHX_OK) break;
+        ++accepted;
+        M5_WAKE_REQUIRE(h->vcn_rb_size_dw == 4096u && h->vcn_ring_rptr_dw == 0u &&
+                        h->vcn_last_doorbell_wptr == ((128u * accepted) & 4095u));
+    }
+    if (overlap) {
+        M5_WAKE_REQUIRE(!m5_wake.slot && m5_wake.phase == M5_WAKE_DONE);
+        cnd_destroy(&m5_wake.changed);
+        mtx_destroy(&m5_wake.lock);
+    }
+    EXPECT(h->vcn_powerdown_count == down + 1u && h->vcn_powerup_count == up + 1u &&
+           h->vcn_powered_in_mock, "VCN_WAKE_SINGLE_CYCLE");
+    EXPECT(nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &done, &sub) == NAGI_PHX_OK &&
+           done == prev && sub == prev + accepted, "VCN_WAKE_FENCE_ACCOUNTING");
+    printf("VCN_WAKE context=%d overlap=%d accepted=%u rc=%d\n", context, overlap, accepted, rc);
+    EXPECT(accepted == 31u && rc == NAGI_PHX_ERR_NOSPC, "VCN_WAKE_RESERVE_SLACK");
+    h->vcn_ring_test_timeout = false;
+    m5_wdoorbell32(h, DB_VCN_RING0, h->vcn_last_doorbell_wptr);
+    if (context) nagi_phx_vcn_context_release(a);
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && !h->trap_calls, "VCN_WAKE_STOP");
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "VCN_WAKE_NO_LEAKS");
+    free(h);
+}
+#undef M5_WAKE_REQUIRE
+
 /*
  * P013 Milestone V1a: Non-DPG VCN 4.0.2 KMD Bring-Up Verification Suite.
  * Covers:
@@ -6485,6 +6741,215 @@ static void test_m5_phoenix_vcn_v1a(void)
             }
             free(h);
         }
+    }
+
+    m5_check_vcn_wake(true, false);
+    m5_check_vcn_wake(true, true);
+    m5_check_vcn_wake(false, false);
+    m5_check_vcn_wake(false, true);
+
+    /* 13. [P013 V2] Context refcount power lifecycle + sleep->wake WPTR resync + user vm_pd_addr submit. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxIbDesc vib;
+        uint32_t seq1 = 0u, seq2 = 0u, comp = 0u, sub = 0u;
+        uint32_t pd_before = 0u;
+
+        init_m5_host(h, &ops, 270u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_V2_CTX_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_V2_CTX_START_OK");
+
+        /* Let initial boot idle_work gate VCN first. */
+        m5_run_pending_works(h);
+        EXPECT(h->vcn_powerdown_count == 1u && !h->vcn_powered_in_mock, "VCN_V2_CTX_IDLE_GATED");
+
+        /* Acquire context -> wakes VCN, pins refcount so idle_work MUST NOT power down VCN. */
+        EXPECT(nagi_phx_vcn_context_acquire(a) == NAGI_PHX_OK &&
+               h->vcn_powered_in_mock && h->trap_calls == 0u,
+               "VCN_V2_CTX_ACQUIRE_WAKES");
+        pd_before = h->vcn_powerdown_count;
+        m5_run_pending_works(h);
+        EXPECT(h->vcn_powerdown_count == pd_before && h->vcn_powered_in_mock, "VCN_V2_CTX_PINNED_NO_GATE");
+
+        /* Submit VCN IB with user VMID=1 and non-zero vm_pd_addr (emits MMHUB0 VM flush + IB + fence + END). */
+        memset(&vib, 0, sizeof(vib));
+        vib.gpu_mc_addr = inv.vram_start + 0x00800000ULL;
+        vib.length_dw = 16u;
+        EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u,
+                                            (inv.vram_start + 0x00400000ULL) | 1ULL,
+                                            &vib, 1u, 0u, &seq1) == NAGI_PHX_OK &&
+               seq1 >= 1u && h->trap_calls == 0u &&
+               nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+               comp == seq1 && sub == seq1,
+               "VCN_V2_CTX_SUBMIT_USER_PD_OK");
+
+        /* Release context -> idle_work gates VCN cleanly. */
+        nagi_phx_vcn_context_release(a);
+        m5_run_pending_works(h);
+        EXPECT(h->vcn_powerdown_count == pd_before + 1u && !h->vcn_powered_in_mock,
+               "VCN_V2_CTX_RELEASE_GATES_VCN");
+
+        /* Second acquire after sleep->wake resyncs WPTR trackers cleanly and next submit retires! */
+        EXPECT(nagi_phx_vcn_context_acquire(a) == NAGI_PHX_OK && h->vcn_powered_in_mock,
+               "VCN_V2_CTX_REACQUIRE_WPTR_RESYNC");
+        EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u,
+                                            (inv.vram_start + 0x00400000ULL) | 1ULL,
+                                            &vib, 1u, 0u, &seq2) == NAGI_PHX_OK &&
+               seq2 == seq1 + 1u &&
+               nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+               comp == seq2 && sub == seq2,
+               "VCN_V2_CTX_POST_WAKE_SUBMIT_OK");
+
+        /* VMID 2 is a queue API control. The KMD allocator normally uses 1 and 3..7. */
+        for (uint32_t vmid = 1u; vmid <= 3u; ++vmid) {
+            uint64_t pd = (inv.vram_start + 0x00400000ULL + ((uint64_t)vmid << 12)) | 1ULL;
+            m5_check_vcn_flush(h, a, vmid, pd, &vib);
+        }
+
+        /* Release context and stop cleanly with zero leaks. */
+        nagi_phx_vcn_context_release(a);
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_V2_CTX_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_V2_CTX_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 14. [P013 V2] Context acquire UNGATE failure returns error and MUST NOT leak refcount! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        uint32_t pd_before = 0u;
+
+        init_m5_host(h, &ops, 271u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_V2_ACQFAIL_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "VCN_V2_ACQFAIL_START_OK");
+        m5_run_pending_works(h);
+        EXPECT(h->vcn_powerdown_count == 1u && !h->vcn_powered_in_mock, "VCN_V2_ACQFAIL_GATED");
+
+        /* Reject PowerUpVcn(0x07): acquire MUST fail cleanly and decrement total_submission_cnt back to 0. */
+        h->smu_reject_msg = PPSMC_MSG_POWER_UP_VCN;
+        EXPECT(nagi_phx_vcn_context_acquire(a) != NAGI_PHX_OK && !h->vcn_powered_in_mock,
+               "VCN_V2_ACQFAIL_RETURNS_ERROR");
+
+        /* Clear rejection: balanced acquire + release must still reach refcount 0 -> PowerDownVcn! */
+        h->smu_reject_msg = 0u;
+        EXPECT(nagi_phx_vcn_context_acquire(a) == NAGI_PHX_OK && h->vcn_powered_in_mock,
+               "VCN_V2_ACQFAIL_RECOVERY_ACQUIRE_OK");
+        pd_before = h->vcn_powerdown_count;
+        nagi_phx_vcn_context_release(a);
+        m5_run_pending_works(h);
+        EXPECT(h->vcn_powerdown_count == pd_before + 1u && !h->vcn_powered_in_mock,
+               "VCN_V2_ACQFAIL_NO_REFCOUNT_LEAK");
+
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "VCN_V2_ACQFAIL_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_V2_ACQFAIL_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 15. [P013 V2] nagi_phx_queue_reset_legacy(NAGI_PHX_QUEUE_VCN) resets VCN ring + resyncs WPTR. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxIbDesc vib;
+        uint32_t seq1 = 0u, seq2 = 0u, comp = 0u, sub = 0u;
+
+        init_m5_host(h, &ops, 272u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_V2_RESET_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "VCN_V2_RESET_START_OK");
+
+        memset(&vib, 0, sizeof(vib));
+        vib.gpu_mc_addr = inv.vram_start + 0x00800000ULL;
+        vib.length_dw = 16u;
+        EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u,
+                                            (inv.vram_start + 0x00400000ULL) | 1ULL,
+                                            &vib, 1u, 0u, &seq1) == NAGI_PHX_OK,
+               "VCN_V2_RESET_PRE_SUBMIT_OK");
+
+        EXPECT(nagi_phx_queue_reset_legacy(a, NAGI_PHX_QUEUE_VCN, 1u) == NAGI_PHX_OK &&
+               h->trap_calls == 0u,
+               "VCN_V2_RESET_LEGACY_OK");
+
+        EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u,
+                                            (inv.vram_start + 0x00400000ULL) | 1ULL,
+                                            &vib, 1u, 0u, &seq2) == NAGI_PHX_OK &&
+               seq2 > seq1 &&
+               nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+               comp == seq2 && sub == seq2,
+               "VCN_V2_RESET_POST_SUBMIT_OK");
+
+        /* Discard a consumed job whose fence writeback never arrived. Only idle
+         * accounting may forget it. The public completion must stay at seq2. */
+        {
+            const uint64_t pd = (inv.vram_start + 0x00400000ULL) | 1ULL;
+            uint32_t seq = 0u, downs, pending = 0u;
+
+            EXPECT(nagi_phx_vcn_context_acquire(a) == NAGI_PHX_OK, "VCN_RESET_IDLE_PIN");
+            h->vcn_ib_test_timeout = true;
+            EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u, pd, &vib, 1u, 0u, &seq) == NAGI_PHX_OK &&
+                   h->vcn_ring_rptr_dw == h->vcn_last_doorbell_wptr && seq == seq2 + 1u &&
+                   nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+                   comp == seq2 && sub == seq, "VCN_RESET_IDLE_LOST_WB");
+            h->vcn_ib_test_timeout = false;
+            EXPECT(nagi_phx_queue_reset_legacy(a, NAGI_PHX_QUEUE_VCN, 1u) == NAGI_PHX_OK &&
+                   nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+                   comp == seq2 && sub == seq && !h->trap_calls, "VCN_RESET_IDLE_PUBLIC_GAP");
+            downs = h->vcn_powerdown_count;
+            nagi_phx_vcn_context_release(a);
+            m5_run_pending_works(h);
+            EXPECT(!h->vcn_powered_in_mock && h->vcn_powerdown_count == downs + 1u, "VCN_RESET_IDLE_GATE");
+            EXPECT(nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+                   comp == seq2 && sub == seq, "VCN_RESET_IDLE_NO_FALSE_COMPLETION");
+
+            /* A new submission is live even when its own writeback is missing. */
+            EXPECT(nagi_phx_vcn_context_acquire(a) == NAGI_PHX_OK, "VCN_RESET_IDLE_REPIN");
+            h->vcn_ib_test_timeout = true;
+            EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u, pd, &vib, 1u, 0u, &seq) == NAGI_PHX_OK &&
+                   seq == seq2 + 2u, "VCN_RESET_IDLE_RETRY");
+            h->vcn_ib_test_timeout = false;
+            downs = h->vcn_powerdown_count;
+            nagi_phx_vcn_context_release(a);
+            for (uint32_t i = 0u; i < 16u; ++i)
+                pending += h->works[i].pending;
+            m5_run_pending_works(h);
+            EXPECT(pending && h->vcn_powered_in_mock && h->vcn_powerdown_count == downs &&
+                   nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+                   comp == seq2 && sub == seq, "VCN_RESET_IDLE_RETRY_BUSY");
+
+            /* A real completion allows idle again. */
+            EXPECT(nagi_phx_vcn_context_acquire(a) == NAGI_PHX_OK, "VCN_RESET_IDLE_CONTROL_PIN");
+            EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_VCN, 1u, pd, &vib, 1u, 0u, &seq) == NAGI_PHX_OK &&
+                   seq == seq2 + 3u && nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_VCN, &comp, &sub) == NAGI_PHX_OK &&
+                   comp == seq && sub == seq, "VCN_RESET_IDLE_CONTROL_WB");
+            nagi_phx_vcn_context_release(a);
+            m5_run_pending_works(h);
+            EXPECT(!h->vcn_powered_in_mock && h->vcn_powerdown_count == downs + 1u &&
+                   !h->trap_calls, "VCN_RESET_IDLE_CONTROL_GATE");
+        }
+
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "VCN_V2_RESET_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_V2_RESET_ZERO_LEAKS");
+        free(h);
     }
 }
 

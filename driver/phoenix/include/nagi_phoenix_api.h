@@ -695,6 +695,8 @@ int    nagi_phx_smu_set_workload_3d(NagiPhxAdapter *adapter, bool enable);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
 int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);
 int    nagi_phx_gfx_off_control(NagiPhxAdapter *adapter, bool enable_gfxoff);
+int    nagi_phx_vcn_context_acquire(NagiPhxAdapter *adapter);
+void   nagi_phx_vcn_context_release(NagiPhxAdapter *adapter);
 /* A commit can reach the queue even when the call returns an error.
  * Keep the VMID and job until a confirmed halt in that case. */
 typedef struct NagiPhxSubmitOutcome {

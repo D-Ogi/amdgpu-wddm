@@ -220,7 +220,11 @@ void amdgpu_dpm_enable_vcn(struct amdgpu_device *adev, bool enable, int inst)
         return;
     }
     if (enable) {
-        (void)nagi_phx_vcn_power_up_smu(a, inst);
+        if (nagi_phx_vcn_power_up_smu(a, inst) == NAGI_PHX_OK) {
+            /* The VCN start resets both ring pointers. A start can run inside
+             * begin_use after it waits for an idle callback already in flight. */
+            __atomic_store_n(&a->vcn_rebase_pending, true, __ATOMIC_RELEASE);
+        }
     } else {
         (void)nagi_phx_vcn_power_down_smu(a, inst);
     }
@@ -526,4 +530,138 @@ struct amdgpu_fence *amdgpu_ring_find_guilty_fence(struct amdgpu_ring *ring)
     NagiPhxAdapter *a = (ring && ring->adev) ? nagi_phx_from_adev(ring->adev) : NULL;
     (void)nagi_phx_record_trap(a, "amdgpu_ring_find_guilty_fence", NAGI_PHX_ERR_NOTSUPP);
     return NULL;
+}
+
+/* The producer owns the queue mutex during use, or the ring is still private
+ * to startup. A new VCN start resets the hardware pointers and the old fence
+ * positions no longer identify words in this ring. */
+void nagi_phx_vcn_rebase(NagiPhxAdapter *a, struct amdgpu_ring *ring)
+{
+    unsigned idx = ring->idx;
+    __atomic_store_n(&a->vcn_rebase_pending, false, __ATOMIC_RELEASE);
+    ring->wptr_old = ring->wptr;
+    if (idx >= AMDGPU_MAX_RINGS) {
+        return;
+    }
+    __atomic_store_n(&a->ring_committed_wptr[idx], ring->wptr, __ATOMIC_RELEASE);
+    __atomic_store_n(&a->ring_drained_wptr[idx], ring->wptr, __ATOMIC_RELEASE);
+    __atomic_store_n(&a->ring_fenced_wptr[idx], ring->wptr, __ATOMIC_RELEASE);
+    for (unsigned slot = 0u; slot < ARRAY_SIZE(a->ring_fence_wptr_seq[idx]); ++slot) {
+        __atomic_store_n(&a->ring_fence_wptr_seq[idx][slot], 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&a->ring_fence_wptr_val[idx][slot], 0ULL, __ATOMIC_RELEASE);
+    }
+}
+
+int nagi_phx_vcn_pin_locked(NagiPhxAdapter *a, struct amdgpu_ring *ring, bool *restarted)
+{
+    struct amdgpu_vcn_inst *inst;
+    uint32_t before;
+    bool rebase, trapped;
+
+    if (!a || !ring || !ring->funcs || !ring->funcs->begin_use || !ring->funcs->end_use ||
+        ring->me >= AMDGPU_MAX_VCN_INSTANCES) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    inst = &a->adev.vcn.inst[ring->me];
+    if (nagi_phx_current_irql(a) != NAGI_PHX_IRQL_PASSIVE) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (nagi_phx_hw_access_lost(a) || nagi_phx_forward_op_blocked(a) ||
+        __atomic_load_n(&a->same_boot_rebind_forbidden, __ATOMIC_ACQUIRE)) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    before = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+    ring->funcs->begin_use(ring);
+    trapped = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before ||
+              __atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE);
+    if (!a->vcn_powered_up || inst->cur_state != AMD_PG_STATE_UNGATE ||
+        a->pci_dev.vcn_dpm_err != 0 || trapped || nagi_phx_hw_access_lost(a) ||
+        __atomic_load_n(&a->same_boot_rebind_forbidden, __ATOMIC_ACQUIRE)) {
+        int err = a->pci_dev.vcn_dpm_err;
+        if (!err && trapped) {
+            err = nagi_phx_first_or_last_error(a);
+        }
+        atomic_dec(&inst->total_submission_cnt);
+        return err < 0 ? err : NAGI_PHX_ERR_IO;
+    }
+    /* Read the start indication after begin_use has synchronized the worker.
+     * A reference acquired on a running queue must preserve active entries. */
+    rebase = __atomic_load_n(&a->vcn_rebase_pending, __ATOMIC_ACQUIRE);
+    if (rebase) {
+        nagi_phx_vcn_rebase(a, ring);
+    }
+    if (restarted) {
+        *restarted = rebase;
+    }
+    return NAGI_PHX_OK;
+}
+
+/* Public VCN context references require PASSIVE_LEVEL. */
+int nagi_phx_vcn_context_acquire(NagiPhxAdapter *adapter)
+{
+    struct amdgpu_vcn_inst *vinst;
+    struct amdgpu_ring *vring;
+    int rc;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_vcn_context_acquire", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    if (nagi_phx_hw_access_lost(adapter) || !adapter->started || !adapter->vcn_hw_started) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    vinst = &adapter->adev.vcn.inst[0];
+    vring = &vinst->ring_enc[0];
+    if (!vring->ring || !vring->funcs || !vring->funcs->begin_use) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    nagi_phx_mutex_lock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+    if (nagi_phx_hw_access_lost(adapter) || !adapter->started || !adapter->vcn_hw_started) {
+        nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+        nagi_phx_scope_leave(adapter);
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+
+    rc = nagi_phx_vcn_pin_locked(adapter, vring, NULL);
+    nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+    nagi_phx_scope_leave(adapter);
+    return rc;
+}
+
+void nagi_phx_vcn_context_release(NagiPhxAdapter *adapter)
+{
+    struct amdgpu_vcn_inst *vinst;
+    struct amdgpu_ring *vring;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return;
+    }
+    if (nagi_phx_require_irql(adapter, "nagi_phx_vcn_context_release", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return;
+    }
+    if (nagi_phx_hw_access_lost(adapter) || !adapter->started || !adapter->vcn_hw_started) {
+        return;
+    }
+    vinst = &adapter->adev.vcn.inst[0];
+    vring = &vinst->ring_enc[0];
+    if (!vring->ring || !vring->funcs || !vring->funcs->end_use) {
+        return;
+    }
+    if (nagi_phx_scope_enter(adapter) != NAGI_PHX_OK) {
+        return;
+    }
+    nagi_phx_mutex_lock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+    if (!nagi_phx_hw_access_lost(adapter) && adapter->started && adapter->vcn_hw_started &&
+        atomic_read(&vinst->total_submission_cnt) > 0) {
+        amdgpu_vcn_ring_end_use(vring);
+    }
+    nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+    nagi_phx_scope_leave(adapter);
 }

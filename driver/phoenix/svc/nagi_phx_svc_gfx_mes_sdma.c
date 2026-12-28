@@ -2118,7 +2118,8 @@ int nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || vmid > 7u ||
         (queue_type != NAGI_PHX_QUEUE_GFX &&
          queue_type != NAGI_PHX_QUEUE_COMPUTE &&
-         queue_type != NAGI_PHX_QUEUE_SDMA)) {
+         queue_type != NAGI_PHX_QUEUE_SDMA &&
+         queue_type != NAGI_PHX_QUEUE_VCN)) {
         return NAGI_PHX_ERR_INVALID;
     }
     rc = nagi_phx_require_irql(adapter, "nagi_phx_queue_reset_legacy", NAGI_PHX_IRQL_PASSIVE);
@@ -2130,6 +2131,46 @@ int nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
     }
     rc = nagi_phx_scope_enter(adapter);
     if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    if (queue_type == NAGI_PHX_QUEUE_VCN) {
+        struct amdgpu_vcn_inst *vinst = &adapter->adev.vcn.inst[0];
+        struct amdgpu_ring *vring = &vinst->ring_enc[0];
+
+        if (!adapter->started || !adapter->vcn_hw_started ||
+            !vring->ring || !vring->funcs || !vring->funcs->reset) {
+            nagi_phx_scope_leave(adapter);
+            return NAGI_PHX_ERR_NOT_READY;
+        }
+        nagi_phx_mutex_lock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+        if (!adapter->started || !adapter->vcn_hw_started || nagi_phx_hw_access_lost(adapter)) {
+            nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+            nagi_phx_scope_leave(adapter);
+            return NAGI_PHX_ERR_NOT_READY;
+        }
+        rc = nagi_phx_vcn_pin_locked(adapter, vring, NULL);
+        if (rc != NAGI_PHX_OK) {
+            nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+            nagi_phx_scope_leave(adapter);
+            return rc;
+        }
+
+        rc = vring->funcs->reset(vring, vmid, NULL);
+        if (rc == 0) {
+            nagi_phx_vcn_rebase(adapter, vring);
+            /* Reset discarded the old submissions. Only the power policy may
+             * ignore their missing writeback. WDDM must still see the gap. */
+            __atomic_store_n(&adapter->vcn_reset_idle, true, __ATOMIC_RELEASE);
+        } else if (!adapter->vcn_powered_up) {
+            vinst->cur_state = AMD_PG_STATE_GATE;
+        }
+        if (rc == 0 || adapter->vcn_powered_up) {
+            amdgpu_vcn_ring_end_use(vring);
+        } else if (atomic_read(&vinst->total_submission_cnt) > 0) {
+            atomic_dec(&vinst->total_submission_cnt);
+        }
+        nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
+        nagi_phx_scope_leave(adapter);
         return rc;
     }
     /* Runtime autonomous GFXOFF safety: wake/pin GC (refcount 0->1 -> DisallowGfxOff)

@@ -267,6 +267,8 @@ struct NagiPhxAdapter {
     bool                    sdma_trap_irq_enabled;
     bool                    vcn_powered_up;
     bool                    vcn_hw_started;
+    bool                    vcn_rebase_pending;
+    bool                    vcn_reset_idle;   /* No new VCN fence since a successful queue reset. */
     bool                    mode2_reset_halted_gc;
     bool                    mes_cap_legacy_map;
     bool                    mes_cap_hw_rsrc_1;
@@ -508,6 +510,8 @@ void nagi_phx_quarantine_gfx_dma(NagiPhxAdapter *a);
 void nagi_phx_quarantine_vcn_dma(NagiPhxAdapter *a);
 int  nagi_phx_vcn_power_up_smu(NagiPhxAdapter *a, int inst);
 int  nagi_phx_vcn_power_down_smu(NagiPhxAdapter *a, int inst);
+int  nagi_phx_vcn_pin_locked(NagiPhxAdapter *a, struct amdgpu_ring *ring, bool *restarted);
+void nagi_phx_vcn_rebase(NagiPhxAdapter *a, struct amdgpu_ring *ring);
 void nagi_phx_release_quarantined_tracked_bos(NagiPhxAdapter *a);
 void nagi_phx_sync_journal_quarantine(NagiPhxAdapter *a);
 void nagi_phx_vm_fault_work_handler(struct work_struct *w);
