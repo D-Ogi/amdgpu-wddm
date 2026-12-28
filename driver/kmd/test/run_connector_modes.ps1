@@ -39,14 +39,17 @@ $classMutations=@(
     @('offer-first-target-only','        classes |= ConnectorTargetPlanned(Device, Snapshot, n);','        if (*First == n) classes |= ConnectorTargetPlanned(Device, Snapshot, n);'),
     @('offer-classes-any-refresh','        if (PinnedTarget && !ConnectorSignalMatches(PinnedTarget, t)) continue;
         if (*First','        (void)PinnedTarget;
-        if (*First')
+        if (*First'),
+    # A rate in a target mode of an adapter without virtual modes: dxgkrnl refuses the mode (0xC01E030A).
+    @('minimum-rate-written','        mode->WireFormatAndPreference.Value = 0;','        mode->WireFormatAndPreference.Value = 0;
+        mode->MinimumVSyncFreq.Numerator = 48; mode->MinimumVSyncFreq.Denominator = 1;')
 )
 foreach($m in $classMutations) {
     $old=$m[1].Replace("`r`n","`n");$text=$code.Replace("`r`n","`n")
     if (($text.Split(@($old),[StringSplitOptions]::None)).Count -ne 2) { throw "Mutation anchor not unique: $($m[0])" }
     $variants[$m[0]]=$text.Replace($old,$m[2].Replace("`r`n","`n"))
 }
-foreach($name in @('current','wrong-clock','format-by-switch','target-classes-ignored','offer-first-target-only','offer-classes-any-refresh')) {
+foreach($name in @('current','wrong-clock','format-by-switch','target-classes-ignored','offer-first-target-only','offer-classes-any-refresh','minimum-rate-written')) {
     $dir=Join-Path $Out $name
     New-Item -ItemType Directory -Force $dir | Out-Null
     [IO.File]::WriteAllText("$dir/connector_modes_actual.inc",$variants[$name])

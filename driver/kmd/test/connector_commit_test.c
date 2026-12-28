@@ -62,8 +62,6 @@ static LONG InterlockedExchange(volatile LONG* p, LONG v) { LONG old = *p; *p = 
 #define D3DKMDT_EPT_ROTATION 4u
 #define D3DDDI_ID_ALL ((UINT)(~2))
 #define DXGK_VIDPN_INTERFACE_VERSION_V1 1
-#define DXGK_VIDPN_INTERFACE_VERSION_V2 2
-#define BC250_WDDM_LEVEL_2_9 0x2900u
 #define StageFirstCommitVidPn 1
 #define BC250_CHILD_UID 0x250001u
 #define BC250_SINK_NONE 0u
@@ -293,8 +291,8 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* dv,const BC250_CONNECTOR_SNA
     D3DKMDT_HVIDPN h,const D3DKMDT_VIDEO_SIGNAL_INFO* target,ULONGLONG eligible)
 {(void)dv;(void)s;(void)v;(void)h;(void)target;(void)eligible;unexpected++;return STATUS_UNSUCCESSFUL;}
 static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const DXGK_VIDPN_INTERFACE* v,
-    D3DKMDT_HVIDPN h,const D3DKMDT_VIDPN_SOURCE_MODE* source,ULONGLONG eligible,BOOLEAN vidpnIsV2)
-{(void)dv;(void)s;(void)v;(void)h;(void)source;(void)eligible;(void)vidpnIsV2;unexpected++;return STATUS_UNSUCCESSFUL;}
+    D3DKMDT_HVIDPN h,const D3DKMDT_VIDPN_SOURCE_MODE* source,ULONGLONG eligible)
+{(void)dv;(void)s;(void)v;(void)h;(void)source;(void)eligible;unexpected++;return STATUS_UNSUCCESSFUL;}
 
 /* The functional VidPN: its paths, its pinned modes, one injected failure, and the count of each borrowed
  * object. vpFail: 1 the interface, 2 the topology, 3 the path count, 4 the path, 5 the source mode set,
@@ -329,12 +327,14 @@ static NTSTATUS VpAcquireSource(void* h,ULONG id,void** set,const DXGK_VIDPNSOUR
     *set=&vpSource;*iface=&vpSourceSet;vpSourceSetRefs++;return 0;}
 static NTSTATUS VpReleaseSource(void* h,void* set){(void)h;(void)set;vpSourceSetRefs--;return 0;}
 static NTSTATUS VpAcquireTarget(void* h,ULONG id,void** set,const DXGK_VIDPNTARGETMODESET_INTERFACE** iface)
+/* The driver reads version 1 only. dxgkrnl refuses the target modes that a version 2 caller makes (0xC01E030A) when the
+ * adapter does not offer virtual modes, and this one does not. */
 {(void)h;vpTargetSets++;vpTargetAsked=id;if(vpFail==6)return STATUS_ACCESS_DENIED;
     *set=&vpTarget;*iface=&vpTargetSet;vpTargetSetRefs++;return 0;}
 static NTSTATUS VpReleaseTarget(void* h,void* set){(void)h;(void)set;vpTargetSetRefs--;return 0;}
 static const DXGK_VIDPN_INTERFACE vpInterface={VpTopology,VpAcquireSource,VpReleaseSource,VpAcquireTarget,VpReleaseTarget};
 static NTSTATUS VpQuery(D3DKMDT_HVIDPN h,unsigned version,const DXGK_VIDPN_INTERFACE** iface)
-{(void)h;(void)version;vpQueries++;queryHealthDepth=healthDepth;*iface=&vpInterface;return vpFail==1?STATUS_ACCESS_DENIED:0;}
+{(void)h;CHECK(version==DXGK_VIDPN_INTERFACE_VERSION_V1);vpQueries++;queryHealthDepth=healthDepth;*iface=&vpInterface;return vpFail==1?STATUS_ACCESS_DENIED:0;}
 
 #include "connector_commit_actual.inc"
 

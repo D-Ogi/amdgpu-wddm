@@ -6759,7 +6759,9 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         status = STATUS_SUCCESS;
         break;
     case DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION:
-        // Zero by default (no secure display, no virtual modes, no FP16 HDR, no VRR).
+        // Zero by default (no secure display, no virtual modes, no FP16 HDR, no virtual refresh rate). The virtual
+        // refresh rate needs virtual modes: dxgkrnl clears its bit for an adapter without them. The variable refresh
+        // of a full-screen program is another capability (Bc250UpdateMonitorLinkInfo).
         // When the display IP Hdr10 gate is open (WITNESS in lab, PROVEN in release),
         // advertise 10-bit ARGB10 HDR scan-out (WDDM 2.5+) and HDR10 metadata (WDDM 2.7+).
         {
@@ -6771,9 +6773,6 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
                 if (Bc250DcnCapsHdr10(device->DcnCaps)) {
                     if (device->WddmLevel >= BC250_WDDM_LEVEL_2_5) ext->HdrARGB10ScanoutSupport = 1;
                     if (device->WddmLevel >= BC250_WDDM_LEVEL_2_7) ext->Hdr10MetadataSupport = 1;
-                }
-                if (Bc250DcnCapsVrr(device->DcnCaps)) {
-                    if (device->WddmLevel >= BC250_WDDM_LEVEL_2_9) ext->VirtualRefreshRateSupport = 1;
                 }
             }
         }

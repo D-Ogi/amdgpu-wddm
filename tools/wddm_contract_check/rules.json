@@ -604,6 +604,14 @@
       "source": "LEARN ns-d3dkmddi-_dxgkarg_queryadapterinfo (ref/ddi-display/d3dkmddi.md:33922): pOutputData is 'a pointer to an output buffer that the display miniport driver fills', OutputDataSize is 'the size, in bytes, of the output data that pOutputData points to'",
       "when": [{"always": true}],
       "require": [{"output_buffer_owned": true}]
+    },
+    {
+      "id": "R59-VIRTUAL-REFRESH-RATE-NEEDS-VIRTUAL-MODES",
+      "declaration": "DXGK_DISPLAY_DRIVERCAPS_EXTENSION.VirtualRefreshRateSupport = 1",
+      "requires_text": "VirtualModeSupport = 1 in the same answer. dxgkrnl clears VirtualRefreshRateSupport of an adapter without virtual modes, and then it refuses each target mode of a VidPN interface V2 whose MinimumVSyncFreq names a rate (STATUS_GRAPHICS_INVALID_FREQUENCY), so the adapter has no target mode and no desktop",
+      "source": "DXGKRNL 10.0.26100.9549, read on 2026-12-23: ADAPTER_DISPLAY::Initialize masks the answer to query type 16, DXGK_VIDPNTARGETMODESET_INTERFACE_V1_IMPL::AddModeImpl checks MinimumVSyncFreq; WDK 10.0.26100 shared/d3dkmddi.h, DXGK_DISPLAY_DRIVERCAPS_EXTENSION; seen on unit A with the build of 2026-12-21: 0xC01E030A for each mode",
+      "when": [{"function_matches": {"function": "Bc250WddmQueryAdapterInfo", "all": ["VirtualRefreshRateSupport\\s*=\\s*1"]}}],
+      "require": [{"function_matches": {"function": "Bc250WddmQueryAdapterInfo", "all": ["VirtualModeSupport\\s*=\\s*1"]}}]
     }
   ]
 }

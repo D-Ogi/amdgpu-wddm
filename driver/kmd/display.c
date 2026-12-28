@@ -25,7 +25,6 @@
 #include "gdi_admission.h"          // BD-296 part (b): Bc250CompositorAccount, the caller check of the compositor report
 #include "dcn_caps.h"               // per-IP display promotion gates (Hdr10, Vrr)
 #include "hdr10_policy.h"           // 10-bit RGB / HDR10 wire format admission
-#include "wddm_level.h"             // BC250_WDDM_LEVEL_2_9 for V2 VidPN VRR target modes
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_dcn314.h"
 #endif
@@ -1306,8 +1305,8 @@ static NTSTATUS OfferTargetMode(_In_ const BC250_DEVICE* Device, _In_ const DXGK
         status=FillSignalInfo(Device, &mode->VideoSignalInfo);
         // From interface 2.2 the preference shares one word with the wire formats the target accepts, and a
         // target mode must name at least one (186 named none: seven commits on the lab, all blank, no mode set).
-        // The inherited GOP signal is 8-bit RGB. MinimumVSyncFreq (2.9) is not part of a V1 mode info: dxgkrnl
-        // allocates the V1 size, and 188's write past it ended in bugcheck 0x113 (7, ..., C0000005) in AddMode.
+        // The inherited GOP signal is 8-bit RGB. MinimumVSyncFreq (2.9) stays as Windows gave it: with interface V1 a
+        // write to it (188) ended in bugcheck 0x113 (7, ..., C0000005) in AddMode.
         mode->WireFormatAndPreference.Value = 0;
         mode->WireFormatAndPreference.Preference = D3DKMDT_MP_PREFERRED;
         mode->WireFormatAndPreference.Rgb = D3DKMDT_BITS_PER_COMPONENT_08;
@@ -1564,25 +1563,9 @@ static NTSTATUS ConnectorOfferSources(BC250_DEVICE* Device, const BC250_CONNECTO
     return status;
 }
 
-static NTSTATUS DisplayQueryVidPnInterface(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
-    const DXGK_VIDPN_INTERFACE** OutVidPn, BOOLEAN* OutIsV2)
-{
-    NTSTATUS status;
-    if (OutIsV2) *OutIsV2 = FALSE;
-    if (Bc250DcnCapsVrr(Device->DcnCaps) &&
-        Device->WddmLevel >= BC250_WDDM_LEVEL_2_9) {
-        status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V2, OutVidPn);
-        if (NT_SUCCESS(status)) {
-            if (OutIsV2) *OutIsV2 = TRUE;
-            return status;
-        }
-    }
-    return Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, OutVidPn);
-}
-
 static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
     const DXGK_VIDPN_INTERFACE* VidPn, D3DKMDT_HVIDPN VidPnHandle,
-    const D3DKMDT_VIDPN_SOURCE_MODE* PinnedSource, ULONGLONG Eligible, BOOLEAN VidPnIsV2)
+    const D3DKMDT_VIDPN_SOURCE_MODE* PinnedSource, ULONGLONG Eligible)
 {
     D3DKMDT_HVIDPNTARGETMODESET handle = NULL;
     const DXGK_VIDPNTARGETMODESET_INTERFACE* set = NULL;
@@ -1610,16 +1593,9 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
                 pixelLimit, rateLimit, pconAdmitted, hdr10Sink, pconFrlLimit, pconFrlBlocked ? 1 : 0)) {
             mode->WireFormatAndPreference.Rgb |= D3DKMDT_BITS_PER_COMPONENT_10;
         }
-        if (VidPnIsV2 && Bc250DcnCapsVrr(Device->DcnCaps)) {
-            BC250_VRR_RANGE vrrRange;
-            if (Bc250VrrComputeRange(&Snapshot->Sink, &Snapshot->Sink.Targets[i], BC250_VRR_OPTC2_MAX_VTOTAL, &vrrRange)) {
-                mode->MinimumVSyncFreq.Numerator = vrrRange.MinRefreshUhz;
-                mode->MinimumVSyncFreq.Denominator = 1000000u;
-            } else {
-                mode->MinimumVSyncFreq.Numerator = 0u;
-                mode->MinimumVSyncFreq.Denominator = 0u;
-            }
-        }
+        // MinimumVSyncFreq stays as Windows gave it, also for a monitor with variable refresh. The field belongs to the
+        // virtual refresh rate (WDDM 2.9), which needs virtual modes, and this adapter has none. With interface V2,
+        // dxgkrnl 10.0.26100.9549 refused each mode that named a rate there (0xC01E030A), and the desktop was lost.
         status = set->pfnAddMode(handle, mode);
         // A second timing with the same signal is the same mode to dxgkrnl (BD-189). edid.c keeps only the first,
         // and a duplicate that still arrives is skipped: failing the set would leave no VidPN at all.
@@ -1693,7 +1669,7 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     D3DKMDT_VIDEO_SIGNAL_INFO target;
     const BC250_TARGET_TIMING* timing;
     SIZE_T count = 0;
-    BOOLEAN sourcePinned = FALSE, targetPinned = FALSE, vidpnIsV2 = FALSE;
+    BOOLEAN sourcePinned = FALSE, targetPinned = FALSE;
     ULONGLONG eligible = ~0ull;
     NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     *Supported = FALSE;
@@ -1705,7 +1681,7 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     }
     if (!snapshot || snapshot->Sink.TargetCount > BC250_EDID_MAX_MODES) goto done;
     if (Handle) {
-        status = DisplayQueryVidPnInterface(Device, Handle, &vidpn, &vidpnIsV2);
+        status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
         if (!NT_SUCCESS(status)) goto done;
         status = vidpn->pfnGetTopology(Handle, &topologyHandle, &topology);
         if (!NT_SUCCESS(status)) goto done;
@@ -1774,7 +1750,7 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
             status = ConnectorOfferSources(Device, snapshot, vidpn, Handle, targetPinned ? &target : NULL, eligible);
         if (NT_SUCCESS(status) && !targetPinned &&
             !(Enum->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET && Enum->EnumPivot.VidPnTargetId == BC250_CHILD_UID))
-            status = ConnectorOfferTargets(Device, snapshot, vidpn, Handle, sourcePinned ? &source : NULL, eligible, vidpnIsV2);
+            status = ConnectorOfferTargets(Device, snapshot, vidpn, Handle, sourcePinned ? &source : NULL, eligible);
         if (!NT_SUCCESS(status)) goto done;
         if (path->ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED && Enum->EnumPivotType != D3DKMDT_EPT_SCALING) {
             RtlZeroMemory(&update.ContentTransformation.ScalingSupport, sizeof(update.ContentTransformation.ScalingSupport));

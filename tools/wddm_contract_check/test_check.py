@@ -514,6 +514,21 @@ class NegativeFixtures(unittest.TestCase):
         result, _ = statuses(wddm=wddm)
         self.assertOnlyViolation(result, "R40-FLIPIMMEDIATEMMIO")
 
+    def test_virtual_refresh_rate_needs_virtual_modes(self):
+        """dxgkrnl clears the bit without VirtualModeSupport and refuses the target modes with a minimum rate: the
+        lab build of 2026-12-21 had no desktop on a monitor with variable refresh."""
+        def answer(*members):
+            lines = "".join("        ext->%s = 1;\n" % member for member in members)
+            wddm = GOOD_WDDM.replace("    case DXGKQAITYPE_GPUMMUCAPS:\n",
+                                     "    case DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION:\n" + lines +
+                                     "        break;\n    case DXGKQAITYPE_GPUMMUCAPS:\n", 1)
+            self.assertNotEqual(GOOD_WDDM, wddm)
+            return statuses(wddm=wddm)[0]
+        rule = "R59-VIRTUAL-REFRESH-RATE-NEEDS-VIRTUAL-MODES"
+        self.assertOnlyViolation(answer("VirtualRefreshRateSupport"), rule)
+        self.assertEqual(check.OK, answer("VirtualModeSupport", "VirtualRefreshRateSupport")[rule])
+        self.assertEqual(check.NA, answer("Hdr10MetadataSupport")[rule])
+
     def _gdi_caps(self, lines, render_gdi=True):
         """The good fixture with GDI acceleration declared by the given PresentationCaps lines."""
         caps = "".join("    caps->PresentationCaps.%s;\n" % line for line in lines)

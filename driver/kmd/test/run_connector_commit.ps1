@@ -12,7 +12,7 @@ $source=Get-Content "$repo/driver/kmd/display.c" -Raw
 $code=''
 $names=@('ScalingFromPath','ScalingPinned','DisplaySourcePlanned','SourceModeIsPinned','TargetModeIsPinned',
     'DisplayRecordRotation','ConnectorSignal','ConnectorPathValid','ConnectorTargetPlanned','ConnectorSourceMatches','ConnectorSignalMatches',
-    'ConnectorFindTiming','DisplayQueryVidPnInterface','ConnectorVidPn','DisplayRetainCommitPower',
+    'ConnectorFindTiming','ConnectorVidPn','DisplayRetainCommitPower',
     'DisplayStaticRouteStatus','DisplayScalingForSource','DisplayStaticModeStatus','DisplayAcquireStaticPath','DisplayPathCommitLocked','DisplayPathCommit',
     'Bc250CommitVidPn')
 foreach($name in $names) {
@@ -45,6 +45,7 @@ $mutations=@(
         Device->CommittedSourceFormat','        Device->CommittedSourceFormat'),
     # BD-407: the commit takes the plan classes of the start and not those of the target timing.
     @('target-classes-ignored','Bc250SourceTargetClasses(DisplaySourcePlanned(Device), Snapshot->Sink.TargetPlans[Index])','((void)Snapshot, (void)Index, DisplaySourcePlanned(Device))'),
+    @('vidpn-interface-v2','DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn)','DxgkCbQueryVidPnInterface(Handle, 2, &vidpn)'),
     @('generation-not-incomplete',"Result->Outcome == BC250_PATH_PLANE_PLAN)`n                Result->Outcome = BC250_PATH_INCOMPLETE;","Result->Outcome == BC250_PATH_PLANE_PLAN)`n                Result->Outcome = BC250_PATH_TIMING;")
 )
 $variants=[ordered]@{current=$code}

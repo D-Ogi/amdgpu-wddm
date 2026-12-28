@@ -24,6 +24,7 @@ typedef unsigned int D3DKMDT_VIDPN_PRESENT_PATH_SCALING;
 #define STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE (-2L)
 #define STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE (-3L)
 #define STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET (-4L)
+#define STATUS_GRAPHICS_INVALID_FREQUENCY (-5L)
 /* d3dkmdt.h of the kit 10.0.26100.0. */
 #define D3DKMDT_PVAM_DIRECT 1u
 #define D3DKMDT_CB_SCRGB 3u
@@ -153,9 +154,23 @@ static NTSTATUS SrcNext(void* h,const D3DKMDT_VIDPN_SOURCE_MODE* m,const D3DKMDT
     return *next?STATUS_SUCCESS:STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET;
 }
 static const DXGK_VIDPNSOURCEMODESET_INTERFACE srcIface={SrcCreate,SrcAdd,SrcRelease,SrcFirst,SrcNext};
+/* MinimumVSyncFreq belongs to the virtual refresh rate of WDDM 2.9. dxgkrnl gives a new mode with a mark in the
+   field, and for an adapter with no virtual modes it refuses a mode that names a rate there. */
+#define NO_RATE 0xFFFFFFFFu
 static NTSTATUS TgtCreate(void* h,D3DKMDT_VIDPN_TARGET_MODE** m)
-{(void)h;memset(&tgtNew[tgtCreated],0,sizeof(tgtNew[0]));*m=&tgtNew[tgtCreated++];tgtInfoRefs++;return STATUS_SUCCESS;}
-static NTSTATUS TgtAdd(void* h,D3DKMDT_VIDPN_TARGET_MODE* m){(void)h;tgtSet[tgtCount++]=*m;tgtInfoRefs--;return STATUS_SUCCESS;}
+{
+    D3DKMDT_VIDPN_TARGET_MODE* mode=&tgtNew[tgtCreated++];
+    (void)h;memset(mode,0,sizeof(*mode));
+    mode->MinimumVSyncFreq.Numerator=mode->MinimumVSyncFreq.Denominator=NO_RATE;
+    *m=mode;tgtInfoRefs++;return STATUS_SUCCESS;
+}
+static NTSTATUS TgtAdd(void* h,D3DKMDT_VIDPN_TARGET_MODE* m)
+{
+    (void)h;
+    if(m->MinimumVSyncFreq.Numerator!=NO_RATE || m->MinimumVSyncFreq.Denominator!=NO_RATE)
+        return STATUS_GRAPHICS_INVALID_FREQUENCY;
+    tgtSet[tgtCount++]=*m;tgtInfoRefs--;return STATUS_SUCCESS;
+}
 static NTSTATUS TgtRelease(void* h,const D3DKMDT_VIDPN_TARGET_MODE* m){(void)h;(void)m;tgtInfoRefs--;return STATUS_SUCCESS;}
 static NTSTATUS TgtFirst(void* h,const D3DKMDT_VIDPN_TARGET_MODE** m)
 {(void)h;*m=tgtCount?&tgtSet[0]:NULL;if(*m)tgtInfoRefs++;return *m?STATUS_SUCCESS:STATUS_GRAPHICS_DATASET_IS_EMPTY;}
@@ -316,24 +331,24 @@ static void target_classes(void)
     /* The offer of the target modes for a pinned source mode: the targets of its size that have the plan of
        its format. The first target of the sink is the preferred one. */
     tgtAssigned=0;
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,NULL,~0ull,0)==STATUS_SUCCESS && Balanced());
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,NULL,~0ull)==STATUS_SUCCESS && Balanced());
     CHECK(tgtAssigned==1 && tgtSetId==BC250_CHILD_UID && tgtCount==ROWS);
     CHECK(tgtSet[0].WireFormatAndPreference.Preference==D3DKMDT_MP_PREFERRED &&
           tgtSet[1].WireFormatAndPreference.Preference==D3DKMDT_MP_NOTPREFERRED &&
           tgtSet[0].WireFormatAndPreference.Rgb==D3DKMDT_BITS_PER_COMPONENT_08);
     SourceOf(&source,&t[0],32);
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull,0)==STATUS_SUCCESS && Balanced());
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
     CHECK(tgtCount==1 && OfferedTarget(&t[0]) && !OfferedTarget(&t[1]));
     SourceOf(&source,&t[0],21);
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull,0)==STATUS_SUCCESS && Balanced());
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
     CHECK(tgtCount==2 && OfferedTarget(&t[0]) && OfferedTarget(&t[1]));
     SourceOf(&source,&t[2],32);
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull,0)==STATUS_SUCCESS && Balanced());
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,~0ull)==STATUS_SUCCESS && Balanced());
     CHECK(tgtCount==1 && OfferedTarget(&t[3]) && !OfferedTarget(&t[2]) &&
           tgtSet[0].WireFormatAndPreference.Preference==D3DKMDT_MP_NOTPREFERRED);
     /* The one eligible target has no plan for the pinned source mode: no set for the VidPN. */
     tgtAssigned=0;
-    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,1ull<<2,0)==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE);
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,&source,1ull<<2)==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE);
     CHECK(Balanced() && !tgtAssigned && !tgtCount);
 
     /* The pivot on the source: the eligible targets of the source modes of the set. */
@@ -352,6 +367,35 @@ static void target_classes(void)
     CHECK(ConnectorPivotModes(&device,&s,&vidpn,&setToken,0,&eligible)==STATUS_SUCCESS && Balanced());
     CHECK(eligible==((1ull<<1)|(1ull<<4)) && tgtSetId==BC250_CHILD_UID);
     printf("target classes: %u checks, %u failures\n",checks-begin,failures-bad);
+}
+
+/* A monitor with variable refresh, 48 Hz to 100 Hz over HDMI. Its modes go to the VidPN as the modes of each other
+   monitor do, the one with a range of rates (100 Hz) and the one without (50 Hz). */
+static void variable_refresh_modes(void)
+{
+    static const struct { ULONG khz,hblank,vblank; } rows[]={ {228800,160,20}, {148500,720,45} };
+    BC250_DEVICE device={0};
+    BC250_CONNECTOR_SNAPSHOT s={0};
+    BC250_VRR_RANGE range;
+    ULONG i;
+    const unsigned begin=checks,bad=failures;
+    device.FullWddm=1;device.PciId=0x13FE1002ul;
+    s.Sink.Kind=BC250_SINK_HDMI;s.Sink.Info.Reason=BC250_EDID_OK;s.Sink.Info.Hdmi=1;
+    s.Sink.Info.HasFreeSync=1;s.Sink.Info.FreeSyncMinHz=48;s.Sink.Info.FreeSyncMaxHz=100;
+    s.Sink.TargetCount=(ULONG)(sizeof(rows)/sizeof(rows[0]));
+    for(i=0;i<s.Sink.TargetCount;i++) {
+        BC250_TARGET_TIMING* w=&s.Sink.Targets[i];
+        w->PixelClockKhz=rows[i].khz;w->HActive=1920;w->HBlank=rows[i].hblank;w->VActive=1080;w->VBlank=rows[i].vblank;
+        w->HSyncWidth=32;w->VSyncWidth=5;
+    }
+    CHECK(Bc250DcnCapsForPciId(device.PciId)!=NULL);
+    CHECK(Bc250VrrComputeRange(&s.Sink,&s.Sink.Targets[0],BC250_VRR_OPTC2_MAX_VTOTAL,&range) &&
+          range.MinRefreshUhz==48000000u && range.MaxRefreshUhz==100000000u);
+    CHECK(!Bc250VrrComputeRange(&s.Sink,&s.Sink.Targets[1],BC250_VRR_OPTC2_MAX_VTOTAL,&range));
+    tgtAssigned=0;
+    CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,NULL,~0ull)==STATUS_SUCCESS && Balanced());
+    CHECK(tgtAssigned==1 && tgtCount==2 && OfferedTarget(&s.Sink.Targets[0]) && OfferedTarget(&s.Sink.Targets[1]));
+    printf("variable refresh modes: %u checks, %u failures\n",checks-begin,failures-bad);
 }
 
 int main(void)
@@ -451,6 +495,7 @@ int main(void)
         CHECK(DisplaySourcePlanned(&device) == BC250_SOURCE_PLAN_32 && ConnectorSourceMatches(&device,&snapshot,0,&source));
     }
     target_classes();
+    variable_refresh_modes();
     printf("connector modes: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;
 }
