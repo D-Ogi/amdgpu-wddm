@@ -179,6 +179,8 @@ static struct {
     const char *phase, *failedReg;
     unsigned irql, limit, count, errorAt, onesAt, changeAt, invalid;
     unsigned seen[sizeof(scanRegs) / sizeof(scanRegs[0])];
+    unsigned capturePanelLog;
+    char panelLog[160];
     char lines[5][160]; /* BC250_LOG_TEXT includes the terminator. */
 } scanMock;
 
@@ -187,6 +189,12 @@ static void GuardLog(const char *format, ...)
     int length;
     va_list args;
     ++logs;
+    if (scanMock.capturePanelLog) {
+        va_start(args, format);
+        length = vsnprintf(scanMock.panelLog, sizeof(scanMock.panelLog), format, args);
+        va_end(args);
+        if (length < 0 || (size_t)length >= sizeof(scanMock.panelLog)) scanMock.panelLog[0] = '\0';
+    }
     if (!scanMock.phase) return;
     if (logs > sizeof(scanMock.lines) / sizeof(scanMock.lines[0])) {
         ++scanMock.invalid;
@@ -3365,6 +3373,7 @@ static void first_plane_interleavings(void)
         before = writes;
         duty = attempts[PWM_CNTL];
         messages = logs;
+        scanMock.capturePanelLog = 1u;
         if (atLock) planeMock.resetAtLock = locks + 1u;
         else planeMock.resetAtStatus = latches + 2u;
         run_panel();
@@ -3373,8 +3382,13 @@ static void first_plane_interleavings(void)
               "cancelled DPG readback stops before the backlight mutex");
         check(dev.CommitBlankPending == 1u && dev.DcnBlanked && display.Blanked &&
                   writes == before + 1u && attempts[PWM_CNTL] == duty && !active_duty() &&
-                  display.PwmWake != PhxPwmIdle && logs == messages,
+                  display.PwmWake != PhxPwmIdle,
               "a reset before the locked recheck must not touch PWM or release the hold");
+        check(logs == messages + 1u && !strcmp(scanMock.panelLog, atLock ?
+                  "phx-dcn314: panel wake skipped at backlight recheck" :
+                  "phx-dcn314: panel wake skipped after plane check status=0x00000000"),
+              "one wake record identifies the cancelled check");
+        scanMock.capturePanelLog = 0u;
         accept_plane();
         run_panel();
         check(!dev.CommitBlankPending && !dev.DcnBlanked && !display.Blanked &&
@@ -3386,6 +3400,7 @@ static void first_plane_interleavings(void)
      * leaves the accepted hold intact, exposing a stale exhaustion attempt. */
     prepare_plane();
     registers[status] = DCN(DPG_STATUS_DBUF_PENDING_MASK);
+    scanMock.capturePanelLog = 1u;
     planeMock.lossAtStatus = reads[status] + 3u;
     before = writes;
     messages = logs;
@@ -3393,8 +3408,12 @@ static void first_plane_interleavings(void)
     run_panel();
     check(display.HwAccessLost && panelClosed && reads[status] == planeMock.lossAtStatus &&
               dev.CommitBlankPending == 2u && dev.DcnBlanked && display.Blanked &&
-              writes == before && planeMock.locks == locks && logs == messages,
+              writes == before && planeMock.locks == locks,
           "access loss at the final sample cancels exhaustion without a PWM-off attempt");
+    check(logs == messages + 1u && !strcmp(scanMock.panelLog,
+              "phx-dcn314: panel wake skipped after plane check status=0xFFFFFFFB"),
+          "one wake record reports the timeout at access loss");
+    scanMock.capturePanelLog = 0u;
 }
 
 static void first_plane_confirmation(void)
