@@ -198,8 +198,10 @@ of the start (`DXGKRNL_INTERFACE.Version`) or under an OS build below 22621, and
 level, its source (default, state or clamp) and the clamp. 2.3 is not in the set. Every DDI the
 2.1-3.1 headers add stays NULL (`bc250kmd.h`, `wddm.c` `WddmCheckReserved`): a static reading of the lab's dxgkrnl
 (22621.6199) and of 26100.9549 finds no load check at 2.1-2.9 that names one of them for a full adapter, and each one
-is tested for NULL before use. Two answers come with the level: QueryAdapterInfo type 16 (display caps extension)
-answers all bits zero at every level, because at 2.2 or later a refusal makes dxgkrnl set VirtualModeSupport, and the lab
+is tested for NULL before use. Two answers come with the level. The driver refuses QueryAdapterInfo type 16 (display caps
+extension) only for a buffer that is too small, because at 2.2 or later a refusal makes dxgkrnl set VirtualModeSupport.
+Its bits are zero in the release flavour.
+The lab flavour sets the two HDR10 bits, `HdrARGB10ScanoutSupport` from 2.5 and `Hdr10MetadataSupport` from 2.7. The lab
 flavour's MPO caps say one queued flip per plane. The WHCP requirements of 2.1-2.9 (SetTimingsFromVidPn, MPO3,
 periodic frame notification, paravirtualization and others) are a separate list and are not met yet.
 

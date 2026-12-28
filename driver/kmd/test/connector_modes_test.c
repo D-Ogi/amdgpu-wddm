@@ -10,6 +10,7 @@ typedef unsigned long long ULONGLONG;
 typedef size_t SIZE_T;
 typedef unsigned char BOOLEAN;
 typedef long NTSTATUS;
+typedef void* HANDLE;
 typedef void* D3DKMDT_HVIDPN;
 typedef void* D3DKMDT_HVIDPNSOURCEMODESET;
 typedef void* D3DKMDT_HVIDPNTARGETMODESET;
@@ -25,6 +26,8 @@ typedef unsigned int D3DKMDT_VIDPN_PRESENT_PATH_SCALING;
 #define STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE (-3L)
 #define STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET (-4L)
 #define STATUS_GRAPHICS_INVALID_FREQUENCY (-5L)
+#define STATUS_INVALID_PARAMETER (-6L)
+#define STATUS_NOT_SUPPORTED (-7L)
 /* d3dkmdt.h of the kit 10.0.26100.0. */
 #define D3DKMDT_PVAM_DIRECT 1u
 #define D3DKMDT_CB_SCRGB 3u
@@ -93,11 +96,28 @@ typedef struct {
     NTSTATUS (*pfnAcquireTargetModeSet)(void*,ULONG,void**,const DXGK_VIDPNTARGETMODESET_INTERFACE**);
     NTSTATUS (*pfnReleaseTargetModeSet)(void*,void*);
 } DXGK_VIDPN_INTERFACE;
+/* d3dkmdt.h, DXGK_MONITORLINKINFO_CAPABILITIES: the three bits that the driver knows, at their places. */
+#pragma warning(push)
+#pragma warning(disable:4201) /* a structure without a name, as in the header */
+typedef struct {
+    UINT VideoPresentTargetId;
+    struct {
+        union {
+            struct { UINT Stereo:1,WideColorSpace:1,HighColorSpace:1,Unused:8,VariableRefresh:1,Reserved:20; };
+            UINT Value;
+        } Capabilities;
+        struct { UINT Value[2]; } DitheringSupport;
+    } MonitorLinkInfo;
+} DXGKARG_UPDATEMONITORLINKINFO;
+#pragma warning(pop)
 #include "edid.h"
 #include "dcn_caps.h"
+#include "display_backend.h"
+#include "wddm_level.h"
 /* DcnPlaneFormats and Modeset.InheritedFixed: the two start facts of the plane format rule (plane_format.h). */
 typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats; ULONG PciId;
     const BC250_DCN_CAPS* DcnCaps;
+    BC250_DISPLAY_BACKEND DisplayBackend; ULONG WddmLevel;
     struct { int InheritedFixed; } Modeset; } BC250_DEVICE;
 #include "../shim/bc250_sink.h"
 #include "vrr_policy.h"
@@ -112,7 +132,9 @@ static void ConnectorLinkGetLimits(BC250_DEVICE* d, ULONG* pixelLimit, ULONG* ra
 static void ConnectorLinkGetPconLimits(BC250_DEVICE* d, ULONG* frlLimit, BOOLEAN* frlBlocked)
 { (void)d; if (frlLimit) *frlLimit = 0; if (frlBlocked) *frlBlocked = FALSE; }
 static int Bc250PconCapable(const BC250_SINK* s) { (void)s; return 0; }
-static int Bc250SinkSupportsHdr10Ex(const BC250_SINK* s, int pcon) { (void)s; (void)pcon; return 0; }
+/* The answer is for the converter rule of the display row (dcn_caps.h): a question with the other rule gets no HDR10. */
+static int hdrSink,hdrPcon;
+static int Bc250SinkSupportsHdr10Ex(const BC250_SINK* s, int pcon) { (void)s; return hdrSink && pcon==hdrPcon; }
 static int Bc250SinkTargetSupports10BitEx(const BC250_SINK* s, const BC250_TARGET_TIMING* t,
     unsigned long pl, unsigned long rl, int pcon, int hdr10, unsigned frlLim, int frlBlk)
 { (void)s; (void)t; (void)pl; (void)rl; (void)pcon; (void)hdr10; (void)frlLim; (void)frlBlk; return 0; }
@@ -129,6 +151,13 @@ int Bc250TargetTimingValid(const BC250_TARGET_TIMING* t)
 typedef struct {
     BC250_SINK Sink;
 } BC250_CONNECTOR_SNAPSHOT;
+/* The connector of the monitor link test: its snapshot, or none, and the references that are out. */
+static BC250_CONNECTOR_SNAPSHOT* linkSnapshot;
+static int linkEnabled,linkRefs;
+static BOOLEAN ConnectorIsEnabled(BC250_DEVICE* d) { (void)d; return (BOOLEAN)linkEnabled; }
+static BC250_CONNECTOR_SNAPSHOT* ConnectorSnapshotAcquire(BC250_DEVICE* d)
+{ (void)d; if (linkSnapshot) ++linkRefs; return linkSnapshot; }
+static void ConnectorSnapshotRelease(BC250_CONNECTOR_SNAPSHOT* s) { if (s) --linkRefs; }
 #include "connector_modes_actual.inc"
 static unsigned checks,failures;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL CHECK line %u: %s\n",__LINE__,#x); } } while (0)
@@ -369,8 +398,16 @@ static void target_classes(void)
     printf("target classes: %u checks, %u failures\n",checks-begin,failures-bad);
 }
 
-/* A monitor with variable refresh, 48 Hz to 100 Hz over HDMI. Its modes go to the VidPN as the modes of each other
-   monitor do, the one with a range of rates (100 Hz) and the one without (50 Hz). */
+/* A monitor with variable refresh, 48 Hz to 100 Hz over HDMI. */
+static void VariableRefreshSink(BC250_SINK* sink)
+{
+    sink->Kind=BC250_SINK_HDMI;sink->Info.Reason=BC250_EDID_OK;sink->Info.Hdmi=1;
+    sink->Info.HasFreeSync=1;sink->Info.FreeSyncMinHz=48;sink->Info.FreeSyncMaxHz=100;
+}
+
+/* The modes of such a monitor go to the VidPN as the modes of each other monitor do, the one with a range of rates
+   (100 Hz) and the one without (50 Hz). Only the lab flavour opens variable refresh, so only there can this test see a
+   rate that the driver writes. */
 static void variable_refresh_modes(void)
 {
     static const struct { ULONG khz,hblank,vblank; } rows[]={ {228800,160,20}, {148500,720,45} };
@@ -379,16 +416,21 @@ static void variable_refresh_modes(void)
     BC250_VRR_RANGE range;
     ULONG i;
     const unsigned begin=checks,bad=failures;
-    device.FullWddm=1;device.PciId=0x13FE1002ul;
-    s.Sink.Kind=BC250_SINK_HDMI;s.Sink.Info.Reason=BC250_EDID_OK;s.Sink.Info.Hdmi=1;
-    s.Sink.Info.HasFreeSync=1;s.Sink.Info.FreeSyncMinHz=48;s.Sink.Info.FreeSyncMaxHz=100;
+    device.FullWddm=1;device.PciId=0x13FE1002ul;device.DcnCaps=Bc250DcnCapsForPciId(device.PciId);
+    device.WddmLevel=BC250_WDDM_LEVEL_2_9; /* the level of a virtual refresh rate: a write behind it must show too */
+    VariableRefreshSink(&s.Sink);
     s.Sink.TargetCount=(ULONG)(sizeof(rows)/sizeof(rows[0]));
     for(i=0;i<s.Sink.TargetCount;i++) {
         BC250_TARGET_TIMING* w=&s.Sink.Targets[i];
         w->PixelClockKhz=rows[i].khz;w->HActive=1920;w->HBlank=rows[i].hblank;w->VActive=1080;w->VBlank=rows[i].vblank;
         w->HSyncWidth=32;w->VSyncWidth=5;
     }
-    CHECK(Bc250DcnCapsForPciId(device.PciId)!=NULL);
+    CHECK(device.DcnCaps!=NULL);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    CHECK(Bc250DcnCapsVrr(device.DcnCaps));
+#else
+    CHECK(!Bc250DcnCapsVrr(device.DcnCaps));
+#endif
     CHECK(Bc250VrrComputeRange(&s.Sink,&s.Sink.Targets[0],BC250_VRR_OPTC2_MAX_VTOTAL,&range) &&
           range.MinRefreshUhz==48000000u && range.MaxRefreshUhz==100000000u);
     CHECK(!Bc250VrrComputeRange(&s.Sink,&s.Sink.Targets[1],BC250_VRR_OPTC2_MAX_VTOTAL,&range));
@@ -396,6 +438,62 @@ static void variable_refresh_modes(void)
     CHECK(ConnectorOfferTargets(&device,&s,&vidpn,&setToken,NULL,~0ull)==STATUS_SUCCESS && Balanced());
     CHECK(tgtAssigned==1 && tgtCount==2 && OfferedTarget(&s.Sink.Targets[0]) && OfferedTarget(&s.Sink.Targets[1]));
     printf("variable refresh modes: %u checks, %u failures\n",checks-begin,failures-bad);
+}
+
+/* The link capabilities of the monitor, the place where the driver announces variable refresh and HDR10. The release
+   flavour announces none. In the lab flavour the monitor decides, and variable refresh needs WDDM 2.9 too. */
+#define LINK_HDR 0x6u
+#define LINK_VRR 0x800u
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+#define LINK_ADMITTED 0xFFFFFFFFu
+#else
+#define LINK_ADMITTED 0u
+#endif
+static NTSTATUS LinkInfo(BC250_DEVICE* device,UINT* capabilities)
+{
+    DXGKARG_UPDATEMONITORLINKINFO a;
+    NTSTATUS status;
+    memset(&a,0xFF,sizeof(a));a.VideoPresentTargetId=BC250_CHILD_UID;
+    status=Bc250UpdateMonitorLinkInfo(device,&a);
+    *capabilities=a.MonitorLinkInfo.Capabilities.Value;
+    CHECK(!linkRefs && (status!=STATUS_SUCCESS || (!a.MonitorLinkInfo.DitheringSupport.Value[0] &&
+                                                   !a.MonitorLinkInfo.DitheringSupport.Value[1])));
+    return status;
+}
+static void monitor_link(void)
+{
+    static const struct { ULONG level; int range,hdr; UINT want; } rows[]={
+        { BC250_WDDM_LEVEL_2_9,1,0,LINK_VRR }, { BC250_WDDM_LEVEL_2_9,1,1,LINK_VRR|LINK_HDR },
+        { BC250_WDDM_LEVEL_2_9,0,0,0 },        { BC250_WDDM_LEVEL_2_9,0,1,LINK_HDR },
+        { BC250_WDDM_LEVEL_2_8,1,0,0 },        { BC250_WDDM_LEVEL_2_8,1,1,LINK_HDR },
+        { BC250_WDDM_LEVEL_2_0,1,0,0 },
+    };
+    BC250_DEVICE device={0};
+    BC250_CONNECTOR_SNAPSHOT with={0},without={0};
+    DXGKARG_UPDATEMONITORLINKINFO other={0};
+    UINT value;
+    unsigned i;
+    const unsigned begin=checks,bad=failures;
+    device.DcnCaps=Bc250DcnCapsForPciId(0x13FE1002ul);device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+    VariableRefreshSink(&with.Sink);VariableRefreshSink(&without.Sink);without.Sink.Info.HasFreeSync=0;
+    linkEnabled=1;hdrPcon=!!Bc250DcnCapsPcon(device.DcnCaps);
+    for(i=0;i<sizeof(rows)/sizeof(rows[0]);i++) {
+        device.WddmLevel=rows[i].level;hdrSink=rows[i].hdr;linkSnapshot=rows[i].range?&with:&without;
+        CHECK(LinkInfo(&device,&value)==STATUS_SUCCESS && value==(rows[i].want & LINK_ADMITTED));
+    }
+    /* The best monitor and the highest level from here on: each case takes one other condition away. */
+    device.WddmLevel=BC250_WDDM_LEVEL_2_9;hdrSink=1;linkSnapshot=&with;
+    linkEnabled=0;CHECK(LinkInfo(&device,&value)==STATUS_SUCCESS && value==0);linkEnabled=1;
+    linkSnapshot=NULL;CHECK(LinkInfo(&device,&value)==STATUS_SUCCESS && value==0);linkSnapshot=&with;
+    device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;CHECK(LinkInfo(&device,&value)==STATUS_SUCCESS && value==0);
+    device.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;CHECK(LinkInfo(&device,&value)==STATUS_NOT_SUPPORTED);
+    device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+    other.VideoPresentTargetId=BC250_CHILD_UID+1u;
+    CHECK(Bc250UpdateMonitorLinkInfo(&device,&other)==STATUS_INVALID_PARAMETER && !linkRefs);
+    CHECK(Bc250UpdateMonitorLinkInfo(&device,NULL)==STATUS_INVALID_PARAMETER);
+    CHECK(Bc250UpdateMonitorLinkInfo(NULL,&other)==STATUS_INVALID_PARAMETER);
+    hdrSink=0;linkSnapshot=NULL;linkEnabled=0;
+    printf("monitor link: %u checks, %u failures\n",checks-begin,failures-bad);
 }
 
 int main(void)
@@ -496,6 +594,7 @@ int main(void)
     }
     target_classes();
     variable_refresh_modes();
+    monitor_link();
     printf("connector modes: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;
 }
