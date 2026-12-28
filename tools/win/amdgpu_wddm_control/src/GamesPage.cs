@@ -160,14 +160,15 @@ namespace AmdgpuWddmControl
             if (changes.Count == 0) picks.Groups.Remove(image);
         }
 
-        // "Recommended" or "None" for one game: every group the page shows follows the choice. "None" also puts the
-        // game's registry settings back to "Same as all games"; "Recommended" leaves them, because the installer
-        // recommends none.
+        // "Recommended" or "the driver defaults" for one game: every group the page shows follows the choice. The
+        // driver defaults are the state of a game that has no value of its own, which is on for a group whose
+        // switches take something away (GameGroups.Default). They also put the game's registry settings back to
+        // "Same as all games"; "Recommended" leaves them, because the installer recommends none.
         public static void Reset(RecoverySnapshot s, AppPrefs prefs, GamePicks picks, string image, bool recommended)
         {
             string rec = recommended ? Recommended(s, image) : null;
             foreach (var g in GameGroups.All.Where(x => !x.SupportOnly || prefs.ShowSupportOptions))
-                EditGroup(s, picks, image, g, rec != null && GameGroups.State(g, rec) != GroupState.Off);
+                EditGroup(s, picks, image, g, rec != null ? GameGroups.State(g, rec) != GroupState.Off : GameGroups.Default(g) == GroupState.On);
             if (!recommended) ResetGfx(s, picks, image);
         }
 

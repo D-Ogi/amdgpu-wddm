@@ -256,5 +256,37 @@ static partial class UnitTests
         var nothingStored = new GamePicks();
         GamesPage.ResetGfx(GfxSnapshot(), nothingStored, "witcher3.exe");
         Check(!nothingStored.Gfx.ContainsKey("witcher3.exe"), "games: a game without settings of its own gets no pick from the reset");
+
+        // "Use the driver defaults" puts each group in the state a game without a value of its own is in. For a group
+        // whose switches take something away, that state is on. A game with no value of its own therefore has nothing
+        // to do, and a game with a value has its value removed, not replaced by the off switches.
+        var plainGame = new RecoverySnapshot { DriverInstalled = true, GameProfiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) };
+        var defaults = new GamePicks();
+        GamesPage.Reset(plainGame, GamePrefs(), defaults, "witcher3.exe", false);
+        Check(!defaults.HasEdits, "games: the driver defaults on a game without a value of its own pick nothing");
+        var hadValue = new RecoverySnapshot
+        {
+            DriverInstalled = true,
+            GameProfiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "witcher3.exe", "present-cached,present-noprimary" } },
+        };
+        var back = new GamePicks();
+        GamesPage.Reset(hadValue, GamePrefs(), back, "witcher3.exe", false);
+        var backPlan = GamesPage.Pendings(hadValue, back);
+        Equal(1, backPlan.Count, "games: the driver defaults on a game with a value are one action");
+        Equal(ProfileWriteKind.Delete, backPlan[0].Profile.Kind, "games: that action removes the value of the game, it writes no switch");
+
+        // A name the catalog does not know stays in the value. The reset of such a game cannot remove the value: it
+        // writes the value again with the unknown name, and with the known switches of the shown groups gone.
+        var withUnknown = new RecoverySnapshot
+        {
+            DriverInstalled = true,
+            GameProfiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "witcher3.exe", "present-noprimary,some-future-switch" } },
+        };
+        var kept = new GamePicks();
+        GamesPage.Reset(withUnknown, GamePrefs(), kept, "witcher3.exe", false);
+        var keptPlan = GamesPage.Pendings(withUnknown, kept);
+        Equal(1, keptPlan.Count, "games: the driver defaults on a game with an unknown name are one action");
+        Equal(ProfileWriteKind.Set, keptPlan[0].Profile.Kind, "games: that action writes the value again, it removes nothing it does not know");
+        Equal("some-future-switch", keptPlan[0].Profile.Value, "games: the unknown name is what stays in the value");
     }
 }
