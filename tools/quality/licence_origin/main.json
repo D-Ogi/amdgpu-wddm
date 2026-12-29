@@ -2402,6 +2402,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/contract/nagi_telemetry.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/contract/record-pairs.json": {
    "state": "tracked",
    "class": "ours",
@@ -2437,6 +2442,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/contract/test/nagi_telemetry_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/contract/test/phoenix_umd_caps_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -2453,6 +2463,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/contract/test/run.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/contract/test/run_nagi_telemetry.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

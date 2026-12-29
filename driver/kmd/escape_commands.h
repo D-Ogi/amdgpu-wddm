@@ -8,6 +8,7 @@
 #include "bc250kmd_escape.h"
 #include "wave_snapshot.h"
 #include "../shim/include/bc250_hip_journal.h"
+#include "../contract/nagi_telemetry.h"
 
 static __inline void Bc250EscapeCommandsUnique(void)
 {
@@ -52,6 +53,7 @@ static __inline void Bc250EscapeCommandsUnique(void)
     case BC250_ESCAPE_SET_PROCESS_POLICY:
     case BC250_ESCAPE_SET_DESKTOP_COMPOSITOR:
     case BC250_ESCAPE_RUN_CEC:
+    case NAGI_ESCAPE_GET_TELEMETRY:
     default:
         break;
     }
