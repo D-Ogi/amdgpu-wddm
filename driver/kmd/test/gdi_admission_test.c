@@ -1268,11 +1268,11 @@ static void SharedLocalPlacement(void)
         CHECK(Bc250SurfaceResourceIntent(w, bytes, &version, &access));
         kind = Bc250CpuViewClassOfRecord(w, bytes);
         before = policy;
-        for (flags = 0; flags < 64u; ++flags) {
-            const unsigned long type = flags >> 2;
-            const int offered = !!(flags & 1u), gpu = !!(flags & 2u);
-            const int moved = Bc250GdiSharedLocalFirst(type, version, kind, offered, gpu, &policy);
-            CHECK(moved == ((i == 0 || i == 3 || i == 7) && flags == 3u));
+        for (flags = 0; flags < 128u; ++flags) {
+            const unsigned long type = flags >> 3;
+            const int offered = !!(flags & 1u), gpu = !!(flags & 2u), shared = !!(flags & 4u);
+            const int moved = Bc250GdiSharedLocalFirst(type, version, kind, offered, gpu, shared, &policy);
+            CHECK(moved == ((i == 0 || i == 3 || i == 7) && flags == 7u));
             CHECK(!memcmp(&policy, &before, sizeof(policy)));
             if (moved) {
                 CHECK(policy.CpuVisible && !policy.Cached && !policy.AccessedPhysically);
@@ -1290,17 +1290,20 @@ static void SharedLocalPlacement(void)
     CHECK(WddmGdiRecordPolicy(w, bytes, &before));
     CHECK(Bc250SurfaceResourceIntent(w, bytes, &version, &access));
     kind = Bc250CpuViewClassOfRecord(w, bytes);
-    CHECK(!Bc250GdiSharedLocalFirst(0, version, kind, 1, 1, NULL));
+    CHECK(!Bc250GdiSharedLocalFirst(0, version, kind, 1, 1, 1, NULL));
+    CHECK(!Bc250GdiSharedLocalFirst(0, version, kind, 1, 1, 0, &before));
     for (i = 0; i < 16u; ++i) {
         policy = before;
         policy.Aperture = !!(i & 1u);
         policy.CpuVisible = !!(i & 2u);
         policy.Cached = !!(i & 4u);
         policy.AccessedPhysically = !!(i & 8u);
-        CHECK(Bc250GdiSharedLocalFirst(0, version, kind, 1, 1, &policy) == (i == 3u));
-        CHECK(Bc250GdiSharedLocalFirst(0, version, i, 1, 1, &before) == (i == BC250_CPU_VIEW_LEGACY));
-        CHECK(Bc250GdiSharedLocalFirst(0, i, kind, 1, 1, &before) == (i == 1u));
-        CHECK(Bc250GdiSharedLocalFirst(0, i, BC250_CPU_VIEW_LB7A_PLAIN, 1, 1, &before) == (i == 2u || i == 3u));
+        CHECK(Bc250GdiSharedLocalFirst(0, version, kind, 1, 1, 1, &policy) == (i == 3u));
+        CHECK(!Bc250GdiSharedLocalFirst(0, version, kind, 1, 1, 0, &policy));
+        CHECK(Bc250GdiSharedLocalFirst(0, version, i, 1, 1, 1, &before) == (i == BC250_CPU_VIEW_LEGACY));
+        CHECK(Bc250GdiSharedLocalFirst(0, i, kind, 1, 1, 1, &before) == (i == 1u));
+        CHECK(Bc250GdiSharedLocalFirst(0, i, BC250_CPU_VIEW_LB7A_PLAIN, 1, 1, 1, &before) == (i == 2u || i == 3u));
+        CHECK(!Bc250GdiSharedLocalFirst(0, i, BC250_CPU_VIEW_LB7A_PLAIN, 1, 1, 0, &before));
     }
 }
 

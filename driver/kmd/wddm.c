@@ -7794,6 +7794,11 @@ typedef struct _BC250_CREATE_CALL {
     unsigned long CpuViewClass;
 } BC250_CREATE_CALL;
 
+static int WddmSharedResidency(_In_opt_ const BC250_WDDM* Wddm)
+{
+    return Wddm != NULL && Wddm->SharedResidency;
+}
+
 // Set the segment order and CPU view together. None of these overrides
 // changes whether the display core can scan out the allocation.
 static void WddmPlacementOverrides(_In_ const BC250_CREATE_CALL* Call, unsigned long GdiType, int ApertureOffered,
@@ -7830,7 +7835,7 @@ static void WddmPlacementOverrides(_In_ const BC250_CREATE_CALL* Call, unsigned 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     if (GuardLabSharedV1Local() &&
         Bc250GdiSharedLocalFirst(GdiType, Call->RecordVersion, Call->CpuViewClass, ApertureOffered,
-                                 WddmDesktopOnGpu(Device), Policy)) {
+                                 WddmDesktopOnGpu(Device), WddmSharedResidency(Call->Wddm), Policy)) {
         // Windows requires aperture-only placement for a CPU-visible shared
         // buffer. Give up the CPU view even if the second choice wins.
         Policy->CpuVisible = 0;
@@ -7935,7 +7940,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         struct umd_placement placement;
         {
             const int shared = UmdBlobPlacement(&view, BC250_WDDM_SEGMENT_VRAM, BC250_WDDM_SEGMENT_APERTURE,
-                                                wddm != NULL && wddm->SharedResidency, &placement);
+                                                WddmSharedResidency(wddm), &placement);
             info->PreferredSegment.Value = 0;
             info->PreferredSegment.SegmentId0 = placement.preferred[0];
             info->PreferredSegment.SegmentId1 = placement.preferred[1];
