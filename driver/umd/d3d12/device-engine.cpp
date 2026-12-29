@@ -709,6 +709,11 @@ public:
             pso_=true;
             ddi_mode2_note("amdgpu_wddm_d3d12 async-pso on\n");
         }
+        // Temporary residency protection for dedicated committed RT/DS initializations: wired unconditionally
+        // on both x64 and x86, whether private-slab is enabled or not, and independent of residency_hold.
+        result=engine_ddi::set_residency_evict_hook(context_,evict_slab_allocation,&device_);
+        stage("ResidencyEvictHook",result);
+        if(result!=S_OK)return result;
         // Wave 9B: PrivateCommittedSlabPool suballocates eligible private GPU-only committed textures and RTAS
         // buffers <= 2 MiB inside 16 MiB 2 MiB-aligned slabs on 64-bit processes (32-bit stays dedicated to preserve
         // BD-210 VA headroom). Slab residency (virgin_hold and !ever_evicted) requires import_memory's residency hold,

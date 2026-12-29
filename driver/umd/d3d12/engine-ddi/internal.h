@@ -106,9 +106,14 @@ public:
 };
 
 // ---- Release sequence (engine-ddi.h, "Release sequence of heap memory") -----------------------------------------
-// Engine queues of one device, at most. create_engine_queue refuses more with E_OUTOFMEMORY, as the engine does
-// when its VkQueues run out; the engine's own limit is below this (16 VkQueues per family, three families).
+// Engine queues of one device, at most (63 application queues + 1 reserved slot for the
+// private internal initialization queue). Public create_engine_queue refuses more than
+// kMaxAppEngineQueues with E_OUTOFMEMORY so a device full of application queues always keeps
+// kInitQueueSlot free for lazy initialization; the engine's own limit is below this
+// (16 VkQueues per family, three families).
 inline constexpr uint32_t kMaxEngineQueues = 64;
+inline constexpr uint32_t kInitQueueSlot = kMaxEngineQueues - 1;
+inline constexpr uint32_t kMaxAppEngineQueues = kMaxEngineQueues - 1;
 // GetCompletedValue of a fence whose device is removed. It never proves that work has retired.
 inline constexpr uint64_t kFenceRemoved = UINT64_MAX;
 // Sentinel mark for an ABI 1.16 fused submission timeline whose submit has bit 0 set (in-flight multi-chunk
@@ -235,7 +240,7 @@ struct EngineQueue {
     std::atomic<uint64_t> last_done;            // the largest retirement fence value read so far (observed_value)
     SRWLOCK submit_lock;                        // keeps ExecuteCommandLists and its Signal together
     uint64_t init_waited;                       // the init_fence value this queue last waited for; submit_lock
-    std::atomic<bool> closing{false};           // destroy has begun: never borrowed again; release/acquire
+    std::atomic<bool> closing{false};           // destroy has begun: marks teardown for ABI timeline queries; release/acquire
     QueueHistoryRing* history = nullptr;        // BD-506: lazily created on first marked submission; submit_lock
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
     std::atomic<uint64_t> harness_completed;    // nonzero: returned instead of the fence value
@@ -447,22 +452,34 @@ public:
     bool retirement_lost = false;
     ReleaseQueue releases;
 
-    // Initialization of committed render targets and depth-stencil resources (queue.cpp). All guarded by
-    // init_lock, which is taken before lock and before any queue's submit_lock.
+    // Initialization of committed render targets, depth-stencil resources, and dirty slab suballocations
+    // (queue.cpp). All batches run on a single private internal DIRECT EngineQueue (init_queue), created lazily
+    // under init_queue_lock outside init_lock (never nested with init_lock, lock, or any submit_lock).
+    // init_head, init_lists, and init_fence are guarded by init_lock, taken before lock and before init_queue's
+    // submit_lock.
+    SRWLOCK init_queue_lock = SRWLOCK_INIT;
+    std::atomic<EngineQueue*> init_queue{nullptr};
+    bool init_queue_unretired = false;
     SRWLOCK init_lock = SRWLOCK_INIT;
-    ResourceRecord* init_head = nullptr;        // waiting for their discard; intrusive through ResourceRecord
+    ResourceRecord* init_head = nullptr;        // waiting for their discard/zero; intrusive through ResourceRecord
     struct InitList {
         ID3D12CommandAllocator* allocator;
         ID3D12GraphicsCommandList* list;
         uint64_t value;                         // retirement mark of the last batch on owner_id
-        D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT; // DIRECT (default), or COMPUTE/COPY when no DIRECT queue exists
         uint64_t owner_id = 0;                  // zero until first use or after the sender retires at close
     };
     std::vector<InitList> init_lists;           // protected by init_lock
-    ID3D12Fence* init_fence = nullptr;          // signalled after each batch, on the queue that ran it
+    ID3D12Fence* init_fence = nullptr;          // signalled after each batch, on init_queue
     std::atomic<bool> init_pending{false};      // lock-free fast-check: true while init_head is non-empty or flushing
     std::atomic<uint64_t> init_value{0};        // the last value signalled on init_fence
     std::atomic<HRESULT> init_failure{S_OK};    // first batch failure; no later batch or application submission
+
+    // Shell callback for deferred VidMm eviction of retired dedicated RT/DS temporary init pins
+    // (set_residency_evict_hook), plus device-level lock and epoch for BackingInitPin state.
+    ResidencyEvictHook residency_evict = nullptr;
+    void* residency_evict_cookie = nullptr;
+    SRWLOCK residency_pin_lock = SRWLOCK_INIT;
+    uint32_t residency_pin_epoch = 0;
 
     // The empty local root signature of ray tracing pipelines (state-objects.cpp): created by the first create that
     // needs it, one reference, released with the context. Guarded by empty_local_lock, which is taken alone.
@@ -598,6 +615,27 @@ inline void release_engine(RecordHeader& h) noexcept {
     h.engine = nullptr;
 }
 
+// Temporary residency protection for a dedicated committed RT/DS backing while its initial DiscardResource
+// batch is queued or in flight on DeviceContext::init_queue. Never modifies Backing::refs (preserving in_ddi
+// linear primary destroy). Zero steady-state lock or allocation once active_or_deferred becomes false.
+struct BackingInitPin {
+    std::atomic<uint32_t> refs{2};              // 1 for Backing::init_pin + 1 for the init lifecycle
+    std::atomic<bool> active_or_deferred{true}; // lock-free fast-check in resolve_residency_batch
+    DeviceContext* context = nullptr;
+    D3DKMT_HANDLE allocation = 0;
+    // Guarded by context->residency_pin_lock (never nested with pool->residency_lock, init_lock, or c->lock):
+    bool backing_alive = true;
+    bool init_active = true;
+    uint32_t deferred_evicts = 0;
+    uint32_t residency_in_flight = 0;
+    // Pre-allocated at committed RT/DS creation so flush_initializations never allocates.
+    PendingRelease* gpu_node = nullptr;
+};
+void backing_init_pin_release(BackingInitPin* pin) noexcept;
+void backing_init_unpin_retired(void* ctx) noexcept;
+void backing_release_init_gpu_pin(DeviceContext* c, BackingInitPin* pin, PendingRelease* node,
+                                  bool submitted) noexcept;
+
 // Heap memory shared by a heap record and the resources placed in it. engine-ddi's own allocation, not runtime
 // storage, because resources can outlive the heap record that created it.
 struct Backing {
@@ -619,6 +657,7 @@ struct Backing {
     PendingRelease* release_node;               // allocated with the backing, handed to the release sequence
     IUnknown* retained;                         // a destroyed committed resource still named by an initialization
                                                 // batch: released with the heap, before it, after retirement
+    BackingInitPin* init_pin = nullptr;         // dedicated committed RT/DS temporary residency pin; null otherwise
 };
 Backing* new_backing(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_0001& desc, ID3D12Heap* heap) noexcept;
 HRESULT engine_heap_from_memory(DeviceContext* c, const D3D12_HEAP_DESC& desc, const ImportedMemory& m,
@@ -787,8 +826,7 @@ void queue_initialization(DeviceContext* context, ResourceRecord* resource,
                           D3D12DDI_BARRIER_LAYOUT initial_layout = D3D12DDI_BARRIER_LAYOUT_UNDEFINED,
                           bool needs_discard = true, bool needs_zero = false) noexcept;
 bool cancel_initialization(DeviceContext* context, ResourceRecord* resource) noexcept;
-HRESULT flush_initializations(DeviceContext* context, EngineQueue* queue, uint64_t* value,
-                              bool allow_borrow_direct = true, bool* needs_exclusive = nullptr) noexcept;
+HRESULT flush_initializations(DeviceContext* context, uint64_t* value) noexcept;
 void release_initialization(DeviceContext* context) noexcept;       // context destroy: the internal objects
 
 // Runs body(body_ctx), wrapped in the device context's optional internal allocation capture hook (BD-455).

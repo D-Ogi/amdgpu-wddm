@@ -1283,6 +1283,25 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             return hr;
         }
     }
+    const bool needs_rt_init =
+        res_desc && !xa_emulated && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
+        (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
+    if (needs_rt_init && b->imported && b->memory.allocation) {
+        auto* init_pin = make_new<BackingInitPin>();
+        auto* gpu_node = init_pin ? make_new<PendingRelease>() : nullptr;
+        if (!init_pin || !gpu_node) {
+            delete gpu_node;
+            delete init_pin;
+            if (engine) engine->Release();
+            backing_release(b);
+            return E_OUTOFMEMORY;
+        }
+        init_pin->context = c;
+        init_pin->allocation = b->memory.allocation;
+        init_pin->gpu_node = gpu_node;
+        b->init_pin = init_pin;
+    }
+
     heap->AddRef();
     new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
     c->live.fetch_add(1);
@@ -1307,9 +1326,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         // A committed render target or depth-stencil texture starts in VK_IMAGE_LAYOUT_UNDEFINED: engine-ddi
         // discards it and transitions it to its initial state before any work of the device runs (queue.cpp,
         // INTEGRATION.md "Committed render targets").
-        if (!xa_emulated && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
-            (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
-            queue_initialization(c, record, res_desc->InitialBarrierLayout);
+        if (needs_rt_init) queue_initialization(c, record, res_desc->InitialBarrierLayout);
     }
     return S_OK;
 }
@@ -4711,6 +4728,21 @@ uint32_t backing_release(Backing* b) noexcept {
     const uint32_t prev = b->refs.fetch_sub(1);
     if (prev != 1) return prev - 1;
     DeviceContext* c = b->device;
+    if (BackingInitPin* pin = b->init_pin) {
+        b->init_pin = nullptr;
+        AcquireSRWLockExclusive(&c->residency_pin_lock);
+        while (pin->residency_in_flight != 0) {
+            uint32_t epoch = c->residency_pin_epoch;
+            ReleaseSRWLockExclusive(&c->residency_pin_lock);
+            WaitOnAddress(&c->residency_pin_epoch, &epoch, sizeof(epoch), INFINITE);
+            AcquireSRWLockExclusive(&c->residency_pin_lock);
+        }
+        pin->backing_alive = false;
+        pin->deferred_evicts = 0;
+        pin->active_or_deferred.store(false, std::memory_order_release);
+        ReleaseSRWLockExclusive(&c->residency_pin_lock);
+        backing_init_pin_release(pin);
+    }
     PendingRelease* node = b->release_node;
     // in_ddi: a linear surface's memory, and borrowed memory of either kind (BD-075), is released inside the destroy
     // that ends it. For an adopted allocation that is not a preference but the contract: the runtime destroys the

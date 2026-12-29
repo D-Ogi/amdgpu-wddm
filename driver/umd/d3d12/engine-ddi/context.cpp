@@ -632,6 +632,17 @@ HRESULT set_overlay_format_hook(DeviceContext* context, OverlayFormatHook hook) 
     return S_OK;
 }
 
+HRESULT set_residency_evict_hook(DeviceContext* context, ResidencyEvictHook hook, void* cookie) noexcept {
+    if (!context) {
+        log_refusal("set_residency_evict_hook: refused (no context)");
+        return E_INVALIDARG;
+    }
+    context->residency_evict = hook;
+    context->residency_evict_cookie = hook ? cookie : nullptr;
+    log_line("residency evict hook %s", hook ? "set" : "cleared");
+    return S_OK;
+}
+
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 HRESULT set_null_draw_ceiling(DeviceContext* context, bool on) noexcept {
     if (!context) {
@@ -850,14 +861,38 @@ HRESULT destroy_device_context(DeviceContext* context, uint32_t* live_objects) n
         if (rp->deferred_count.load(std::memory_order_acquire) != 0)
             replay_drain_all(rp, Drain::Teardown);
     }
-    // Two passes advance two-phase nodes from phase 1 -> phase 2 -> retired once all queues have closed,
-    // releasing retired slab children so slab_pool_drain_empty can reclaim empty slabs and the zero buffer.
+    // Two passes advance two-phase nodes from phase 1 -> phase 2 -> retired once all queues have closed.
     context->process_retired();
     context->process_retired();
-    slab_pool_drain_empty(context);
-    context->process_retired();
-    context->process_retired();
-    uint32_t live = context->live.load();
+    // Tear down the private internal init queue only once every application queue and application object is gone
+    // (app_queues == 0 && live == pending), honoring "changes nothing on S_FALSE" for premature teardown calls.
+    uint32_t app_queues = 0;
+    uint32_t live_now = 0;
+    uint32_t pending_now = 0;
+    AcquireSRWLockShared(&context->lock);
+    EngineQueue* cur_iq = context->init_queue.load(std::memory_order_acquire);
+    const uint64_t iq_bit = (cur_iq && cur_iq->slot < kMaxEngineQueues && context->queues[cur_iq->slot] == cur_iq)
+                                ? (uint64_t{1} << cur_iq->slot)
+                                : 0;
+    const uint64_t app_mask = context->queue_mask & ~iq_bit;
+    for (uint32_t s = 0; s < kMaxEngineQueues; ++s) app_queues += static_cast<uint32_t>((app_mask >> s) & 1);
+    live_now = context->live.load(std::memory_order_acquire);
+    pending_now = context->pending.load(std::memory_order_acquire);
+    ReleaseSRWLockShared(&context->lock);
+    if (app_queues == 0 && live_now == pending_now) {
+        AcquireSRWLockExclusive(&context->init_queue_lock);
+        EngineQueue* iq = context->init_queue.exchange(nullptr, std::memory_order_acq_rel);
+        ReleaseSRWLockExclusive(&context->init_queue_lock);
+        if (iq) {
+            if (destroy_engine_queue(iq) == QueueClose::NotRetired) context->init_queue_unretired = true;
+            context->process_retired();
+            context->process_retired();
+        }
+        slab_pool_drain_empty(context);
+        context->process_retired();
+        context->process_retired();
+    }
+    uint32_t live = context->live.load() + (context->init_queue_unretired ? 1u : 0u);
     AcquireSRWLockShared(&context->lock);
     for (uint32_t s = 0; s < kMaxEngineQueues; ++s) live += (context->queue_mask >> s) & 1;
     ReleaseSRWLockShared(&context->lock);

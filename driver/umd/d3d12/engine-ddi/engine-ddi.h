@@ -431,6 +431,12 @@ struct SlabPoolPolicy {
 };
 HRESULT set_slab_pool_policy(DeviceContext* context, const SlabPoolPolicy* policy) noexcept;
 
+// Shell callback to drop `count` VidMm residency references on `allocation` after GPU retirement
+// (used for dedicated committed RT/DS temporary init residency pins even when the slab pool is off).
+// Called outside every engine-ddi lock. E_INVALIDARG for a null context.
+using ResidencyEvictHook = HRESULT (APIENTRY*)(void* cookie, D3DKMT_HANDLE allocation, uint32_t count);
+HRESULT set_residency_evict_hook(DeviceContext* context, ResidencyEvictHook hook, void* cookie) noexcept;
+
 // BD-373: the identity of the engine's Vulkan device, as VkPhysicalDeviceIDProperties of the engine's physical device
 // gives it (GetVulkanHandles). The open of a shared resource in the ENGINE LAYOUT form (shared-resource.h) compares
 // device_uuid with the creator's record and refuses a record of another adapter; driver_uuid goes into the opener's
@@ -873,15 +879,14 @@ enum class QueueClose : uint32_t { Retired = 1, NotRetired = 2 };
 QueueClose destroy_engine_queue(EngineQueue* queue) noexcept;
 // ExecuteCommandLists (the queue table is the shell's). Everything is submitted to the queue's bound context
 // before this returns (engine INLINE mode), followed by the signal of the queue's retirement fence. A failure is
-// reported through report_device_error and returned. First, when committed render targets or depth-stencil
-// resources were created since the last call, it submits their initialization on this queue if it is DIRECT,
-// otherwise on another live DIRECT engine queue of the device, and this queue waits for it on the GPU
-// (INTEGRATION.md, "Committed render targets").
+// reported through report_device_error and returned. First, when committed render targets, depth-stencil
+// resources, or dirty recycled slab suballocations were created since the last call, it submits their
+// initialization on the device's private internal DIRECT engine queue and signals init_fence, and this queue
+// waits for it on the GPU before executing its own lists (INTEGRATION.md, "Committed render targets").
 HRESULT execute_command_lists(EngineQueue* queue, UINT count, const D3D12DDI_HCOMMANDLIST* lists) noexcept;
-// Concurrent-queue variant: when allow_borrow_direct is false and a non-DIRECT queue observes pending
-// render-target initializations with a live DIRECT queue available to borrow, sets *needs_exclusive = true
-// and returns E_PENDING before any submission or failure report so the caller can re-enter under Exclusive
-// QueueDomainScope. Any real failure leaves *needs_exclusive = false so the caller never double-submits.
+// Concurrent-queue variant: retains the mode signature for the shell's QueueEngineOps; initializations run on
+// the private internal DIRECT queue so no application DIRECT queue is ever borrowed and *needs_exclusive stays
+// false.
 HRESULT execute_command_lists_mode(EngineQueue* queue, UINT count, const D3D12DDI_HCOMMANDLIST* lists,
                                    bool allow_borrow_direct, bool* needs_exclusive) noexcept;
 // Tile mappings. pfnUpdateTileMappings and pfnCopyTileMappings (Q3, Q4) are slots of the shell's queue table, whose
