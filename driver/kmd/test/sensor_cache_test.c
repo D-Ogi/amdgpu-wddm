@@ -1,0 +1,319 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "../phoenix_sensors.h"
+
+#define GFX_BIT      (1u << 0)
+#define FCLK_BIT     (1u << 1)
+#define ACTIVITY_BIT (1u << 7)
+#define COUNTER_BIT  (1u << 19)
+#define TABLE_BITS   (ACTIVITY_BIT | COUNTER_BIT)
+
+static const uint64_t luid = 0x1234567887654321ULL;
+static const uint64_t start = 5000000000ULL;
+static unsigned checks, failures;
+#define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL CHECK %d: %s\n", __LINE__, #x); } } while (0)
+
+static void test_source_age(void)
+{
+    BC250_SENSOR_CACHE c = {0};
+    BC250_SENSOR_SNAPSHOT s = {0}, out;
+    uint64_t expiry = start + 40000000ULL;
+
+    s.AdapterLuid = luid;
+    s.Epoch = Bc250SensorStart(&c, luid, start);
+    s.Valid = GFX_BIT | FCLK_BIT | TABLE_BITS;
+    s.GfxMHz = 1500;
+    s.FclkMHz = 800;
+    s.ActivityCenti = 4200;
+    s.MetricsCounter = 19;
+    CHECK(Bc250SensorPublish(&c, &s, start, start));
+    CHECK(Bc250SensorCopy(&c, luid, start - 1, &out));
+    CHECK(out.Valid == 0);
+    CHECK(Bc250SensorCopy(&c, luid, start, &out));
+    CHECK(out.Valid == s.Valid && out.GfxMHz == 1500 && out.FclkMHz == 800);
+    CHECK(out.ActivityCenti == 4200 && out.MetricsCounter == 19);
+
+    /* A new clock sample can arrive with an old table. */
+    s.Valid = FCLK_BIT | TABLE_BITS;
+    s.FclkMHz = 900;
+    s.ActivityCenti = 9800;
+    CHECK(Bc250SensorPublish(&c, &s, start + 10, start + 10));
+    CHECK(Bc250SensorCopy(&c, luid, start + 9, &out));
+    CHECK(out.Valid == TABLE_BITS);
+    CHECK(Bc250SensorCopy(&c, luid, expiry - 1, &out));
+    CHECK(out.Valid == s.Valid && out.GfxMHz == 0 && out.FclkMHz == 900);
+    CHECK(out.ClockTime == start + 10 && out.TableTime == start);
+    CHECK(out.ActivityCenti == 4200 && out.CopyTime == expiry - 1);
+    CHECK(Bc250SensorCopy(&c, luid, expiry, &out));
+    CHECK(out.Valid == FCLK_BIT);
+    CHECK(Bc250SensorCopy(&c, luid, expiry + 9, &out));
+    CHECK(out.Valid == FCLK_BIT);
+    CHECK(Bc250SensorCopy(&c, luid, expiry + 10, &out));
+    CHECK(out.Valid == 0);
+}
+
+static void test_slow_table(void)
+{
+    BC250_SENSOR_CACHE c = {0};
+    BC250_SENSOR_SNAPSHOT s = {0}, out;
+    uint64_t completed = start + 3500000ULL;
+    uint64_t expiry = start + 40000000ULL;
+
+    s.AdapterLuid = luid;
+    s.Epoch = Bc250SensorStart(&c, luid, start);
+    s.Valid = GFX_BIT | TABLE_BITS;
+    s.GfxMHz = 1440;
+    s.ActivityCenti = 5000;
+    s.MetricsCounter = 9;
+    CHECK(Bc250SensorPublish(&c, &s, start, completed));
+    CHECK(Bc250SensorCopy(&c, luid, expiry - 1, &out));
+    CHECK(out.Valid == s.Valid && out.ClockTime == start && out.TableTime == completed);
+    CHECK(Bc250SensorCopy(&c, luid, expiry, &out));
+    CHECK(out.Valid == TABLE_BITS && out.GfxMHz == 0 && out.ActivityCenti == 5000);
+    CHECK(Bc250SensorCopy(&c, luid, completed + 40000000ULL, &out));
+    CHECK(out.Valid == 0 && out.ActivityCenti == 0 && out.MetricsCounter == 0);
+}
+
+static void test_source_failure(void)
+{
+    BC250_SENSOR_CACHE c = {0};
+    BC250_SENSOR_SNAPSHOT s = {0}, out;
+
+    s.AdapterLuid = luid;
+    s.Epoch = Bc250SensorStart(&c, luid, start);
+    s.Valid = GFX_BIT | TABLE_BITS;
+    s.GfxMHz = 1600;
+    s.ActivityCenti = 5300;
+    s.MetricsCounter = UINT32_MAX;
+    CHECK(Bc250SensorPublish(&c, &s, start, start));
+
+    /* A repeated table can lose a field. It cannot restore it. */
+    s.Valid = GFX_BIT | COUNTER_BIT;
+    CHECK(Bc250SensorPublish(&c, &s, start + 1, start + 1));
+    CHECK(Bc250SensorCopy(&c, luid, start + 1, &out));
+    CHECK(out.Valid == s.Valid && out.ActivityCenti == 0 && out.TableTime == start);
+    s.Valid = GFX_BIT | TABLE_BITS;
+    CHECK(Bc250SensorPublish(&c, &s, start + 2, start + 2));
+    CHECK(Bc250SensorCopy(&c, luid, start + 2, &out));
+    CHECK(out.Valid == (GFX_BIT | COUNTER_BIT) && out.ActivityCenti == 0);
+
+    /* The counter wraps. Zero activity is valid. Both clocks are missing. */
+    s.Valid = TABLE_BITS;
+    s.ActivityCenti = 0;
+    s.MetricsCounter = 0;
+    CHECK(Bc250SensorPublish(&c, &s, start + 3, start + 3));
+    CHECK(Bc250SensorCopy(&c, luid, start + 3, &out));
+    CHECK(out.Valid == TABLE_BITS && out.GfxMHz == 0);
+    CHECK(out.TableTime == start + 3 && out.MetricsCounter == 0 && out.ActivityCenti == 0);
+
+    /* No table counter means no table values. Keep the good clock. */
+    s.Valid = GFX_BIT | ACTIVITY_BIT;
+    s.ActivityCenti = 7400;
+    CHECK(Bc250SensorPublish(&c, &s, start + 4, start + 4));
+    CHECK(Bc250SensorCopy(&c, luid, start + 4, &out));
+    CHECK(out.Valid == GFX_BIT && out.GfxMHz == 1600 && out.ActivityCenti == 0);
+    s.Valid = GFX_BIT | TABLE_BITS;
+    CHECK(Bc250SensorPublish(&c, &s, start + 5, start + 5));
+    CHECK(Bc250SensorCopy(&c, luid, start + 5, &out));
+    CHECK(out.Valid == GFX_BIT && out.ActivityCenti == 0);
+    s.MetricsCounter = 1;
+    CHECK(Bc250SensorPublish(&c, &s, start + 6, start + 6));
+    CHECK(Bc250SensorCopy(&c, luid, start + 6, &out));
+    CHECK(out.Valid == s.Valid && out.ActivityCenti == 7400 && out.TableTime == start + 6);
+
+    s.Valid = 0;
+    CHECK(Bc250SensorPublish(&c, &s, start + 7, start + 7));
+    CHECK(Bc250SensorCopy(&c, luid, start + 7, &out));
+    CHECK(out.Valid == 0 && out.GfxMHz == 0 && out.ActivityCenti == 0);
+    CHECK(out.MetricsCounter == 0);
+
+    /* A retry with the last good counter must not restore the failed table. */
+    s.Valid = TABLE_BITS;
+    CHECK(Bc250SensorPublish(&c, &s, start + 8, start + 8));
+    CHECK(Bc250SensorCopy(&c, luid, start + 8, &out));
+    CHECK(out.Valid == 0 && out.ActivityCenti == 0 && out.MetricsCounter == 0);
+}
+
+static void test_sleep(void)
+{
+    BC250_SENSOR_CACHE c = {0};
+    BC250_SENSOR_SNAPSHOT s = {0}, out;
+    const uint64_t wake = start + 1200000000ULL;
+    s.AdapterLuid = luid;
+    s.Epoch = Bc250SensorStart(&c, luid, start);
+    s.Valid = TABLE_BITS | GFX_BIT;
+    s.GfxMHz = 1175;
+    s.MetricsCounter = 50;
+    s.ActivityCenti = 6500;
+    CHECK(Bc250SensorPublish(&c, &s, start, start));
+    Bc250SensorStop(&c);
+    Bc250SensorStop(&c);
+    s.Epoch = Bc250SensorStart(&c, luid, wake);
+    CHECK(Bc250SensorPublish(&c, &s, wake, wake));
+    CHECK(Bc250SensorCopy(&c, luid, wake, &out));
+    CHECK(out.Valid == GFX_BIT && out.GfxMHz == 1175);
+    CHECK(out.TableTime == 0 && out.MetricsCounter == 0 && out.ActivityCenti == 0);
+    CHECK(!out.TableStale);
+    CHECK(Bc250SensorCopy(&c, luid, wake + 39999999ULL, &out));
+    CHECK(!out.TableStale && out.Valid == GFX_BIT);
+    CHECK(Bc250SensorCopy(&c, luid, wake + 40000000ULL, &out));
+    CHECK(out.TableStale && !out.Valid);
+    CHECK(Bc250SensorPublish(&c, &s, wake + 40000001ULL, wake + 40000001ULL));
+    CHECK(Bc250SensorCopy(&c, luid, wake + 40000001ULL, &out));
+    CHECK(out.TableStale && out.Valid == GFX_BIT && !out.TableTime);
+    s.MetricsCounter++;
+    CHECK(Bc250SensorPublish(&c, &s, wake + 60000001ULL, wake + 60000001ULL));
+    CHECK(Bc250SensorCopy(&c, luid, wake + 60000001ULL, &out));
+    CHECK(!out.TableStale && out.Valid == s.Valid && out.MetricsCounter == 51);
+    CHECK(out.TableTime == wake + 60000001ULL);
+
+    /* A different adapter can have exactly the same counter. */
+    s.AdapterLuid ^= 1ULL << 32;
+    s.Epoch = Bc250SensorStart(&c, s.AdapterLuid, wake + 70000000ULL);
+    CHECK(Bc250SensorPublish(&c, &s, wake + 70000000ULL, wake + 70000000ULL));
+    CHECK(Bc250SensorCopy(&c, s.AdapterLuid, wake + 70000000ULL, &out));
+    CHECK(out.Valid == s.Valid && out.MetricsCounter == 51 && !out.TableStale);
+}
+
+static void test_power_epoch(void)
+{
+    BC250_SENSOR_CACHE c = {0};
+    BC250_SENSOR_SNAPSHOT s = {0}, out;
+    unsigned char empty[sizeof(out)] = {0};
+    uint64_t other = luid ^ (1ULL << 32);
+    uint64_t resumed;
+
+    s.AdapterLuid = luid;
+    s.Epoch = Bc250SensorStart(&c, luid, start);
+    s.Valid = FCLK_BIT;
+    s.FclkMHz = 900;
+    CHECK(Bc250SensorPublish(&c, &s, start, start));
+    memset(&out, 0xA5, sizeof(out));
+    CHECK(!Bc250SensorCopy(&c, other, start, &out));
+    CHECK(memcmp(&out, empty, sizeof(out)) == 0);
+    s.AdapterLuid = other;
+    s.FclkMHz = 1000;
+    CHECK(!Bc250SensorPublish(&c, &s, start + 1, start + 1));
+    CHECK(Bc250SensorCopy(&c, luid, start + 1, &out));
+    CHECK(out.Valid == FCLK_BIT && out.FclkMHz == 900);
+
+    Bc250SensorStop(&c);
+    s.AdapterLuid = luid;
+    CHECK(!Bc250SensorPublish(&c, &s, start + 2, start + 2));
+    memset(&out, 0xA5, sizeof(out));
+    CHECK(!Bc250SensorCopy(&c, luid, start + 2, &out));
+    CHECK(memcmp(&out, empty, sizeof(out)) == 0);
+
+    /* A worker from before D3 can finish after the same adapter resumes. */
+    resumed = Bc250SensorStart(&c, luid, start);
+    CHECK(resumed != s.Epoch);
+    CHECK(!Bc250SensorPublish(&c, &s, start + 3, start + 3));
+    CHECK(Bc250SensorCopy(&c, luid, start + 3, &out));
+    CHECK(out.Valid == 0 && out.Epoch == resumed && out.AdapterLuid == luid);
+    s.Epoch = resumed;
+    CHECK(Bc250SensorPublish(&c, &s, start + 4, start + 4));
+    CHECK(Bc250SensorCopy(&c, luid, start + 4, &out));
+    CHECK(out.Valid == FCLK_BIT && out.FclkMHz == 1000 && out.Epoch == resumed);
+}
+
+static void test_phoenix(void)
+{
+    BC250_SENSOR_CACHE c = {0};
+    BC250_SENSOR_SNAPSHOT s, out;
+    NagiPhxSmuClocks clocks = {0};
+    NagiPhxSmuMetrics table = {0};
+    uint64_t epoch = Bc250SensorStart(&c, luid, start);
+    uint64_t tick = start + 20000000ULL;
+    unsigned i;
+    clocks.valid_mask = NAGI_PHX_SMU_CLK_GFXCLK_VALID | NAGI_PHX_SMU_CLK_FCLK_VALID;
+    clocks.gfxclk_mhz = 1;
+    clocks.fclk_mhz = 2;
+    table.gfxclk_mhz = 3;
+    table.avg_gfxclk_mhz = 4;
+    table.avg_fclk_mhz = 5;
+    table.socclk_mhz = 6;
+    table.memclk_mhz = 7;
+    table.gfx_activity_centi = 8;
+    table.gfx_temp_centi_c = 9;
+    table.soc_temp_centi_c = 10;
+    table.skin_temp_centi_c = 11;
+    table.throttler_status = 12;
+    table.current_socket_power_mw = 13;
+    table.average_socket_power_mw = 14;
+    table.apu_power_mw = 15;
+    table.stapm_opn_limit_w = 16;
+    table.stapm_current_limit_w = 17;
+    table.infra_gfx_max_freq_mhz = 18;
+    table.infra_cpu_max_freq_mhz = 19;
+    table.metrics_counter = 20;
+    Bc250PhxSensorSample(&s, luid, epoch, ~0u, &clocks, &table);
+    CHECK(Bc250SensorPublish(&c, &s, start, start));
+    CHECK(Bc250SensorCopy(&c, luid, start, &out));
+    CHECK(out.AbiVersion == 1 && out.Size == 160 && out.TableStale == 0 && out.Valid == 0xfffffu);
+    for (i = 0; i < 20; ++i) {
+        uint32_t value;
+        memcpy(&value, (const unsigned char *)&out + 80 + 4 * i, sizeof(value));
+        CHECK(value == i + 1);
+    }
+    /* Each board can omit any field. Check the returned words as well as
+     * the bits. Removing the counter must suppress the entire table. */
+    for (i = 0; i < 20; ++i) {
+        const uint32_t allowed = ~(1u << i);
+        const uint32_t expected = i == 19 ? 3u : allowed & 0xfffffu;
+        uint32_t j;
+        memset(&c, 0, sizeof(c));
+        epoch = Bc250SensorStart(&c, luid, start);
+        Bc250PhxSensorSample(&s, luid, epoch, allowed, &clocks, &table);
+        CHECK(Bc250SensorPublish(&c, &s, start, start));
+        CHECK(Bc250SensorCopy(&c, luid, start, &out));
+        CHECK(out.Valid == expected && out.Sequence == 1 && out.Epoch == epoch);
+        for (j = 0; j < 20; ++j) {
+            uint32_t word;
+            memcpy(&word, (const unsigned char *)&out + 80 + 4 * j, sizeof(word));
+            CHECK(word == ((expected & (1u << j)) ? j + 1 : 0));
+        }
+    }
+    Bc250PhxSensorSample(&s, luid, epoch, 0, &clocks, &table);
+    CHECK(s.Valid == 0);
+    Bc250PhxSensorSample(&s, luid, epoch, ACTIVITY_BIT, &clocks, &table);
+    CHECK(s.Valid == 0);
+    table.gfx_activity_centi = 10001;
+    Bc250PhxSensorSample(&s, luid, epoch, TABLE_BITS, NULL, &table);
+    CHECK(s.Valid == COUNTER_BIT);
+    table.gfx_activity_centi = 0;
+    Bc250PhxSensorSample(&s, luid, epoch, TABLE_BITS, NULL, &table);
+    CHECK(s.Valid == TABLE_BITS && s.ActivityCenti == 0);
+    clocks.valid_mask = NAGI_PHX_SMU_CLK_FCLK_VALID;
+    Bc250PhxSensorSample(&s, luid, epoch, ~0u, &clocks, NULL);
+    CHECK(s.Valid == FCLK_BIT);
+    clocks.valid_mask |= NAGI_PHX_SMU_CLK_GFXCLK_VALID;
+    clocks.fclk_mhz = UINT32_MAX;
+    Bc250PhxSensorSample(&s, luid, epoch, ~0u, &clocks, NULL);
+    CHECK(s.Valid == GFX_BIT);
+    clocks.gfxclk_mhz = UINT32_MAX;
+    Bc250PhxSensorSample(&s, luid, epoch, ~0u, &clocks, NULL);
+    CHECK(s.Valid == 0);
+    Bc250PhxSensorSample(&s, luid, epoch, ~0u, NULL, NULL);
+    CHECK(s.Valid == 0);
+    CHECK(!Bc250PhxSensorRefreshDue(&c, luid, 1, tick - 1, start));
+    CHECK(Bc250PhxSensorRefreshDue(&c, luid, 1, tick, start));
+    CHECK(!Bc250PhxSensorRefreshDue(&c, luid, 0, tick + 1, start));
+    CHECK(!Bc250PhxSensorRefreshDue(&c, luid + 1, 1, tick + 1, start));
+    Bc250SensorStop(&c);
+    CHECK(!Bc250PhxSensorRefreshDue(&c, luid, 1, tick + 1, start));
+}
+
+int main(void)
+{
+    test_phoenix();
+    test_source_age();
+    test_slow_table();
+    test_source_failure();
+    test_power_epoch();
+    test_sleep();
+    printf("Sensor cache checks %u, failures %u\n", checks, failures);
+    return failures ? 1 : 0;
+}

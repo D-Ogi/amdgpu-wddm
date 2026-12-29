@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5866,
+  "ours": 5872,
   "mixed": 79,
   "foreign": 120
  },
@@ -3849,6 +3849,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/phoenix_sensors.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/phoenix_submit_bridge.h": {
    "state": "tracked",
    "class": "ours",
@@ -3999,6 +4004,16 @@
    "class": "mixed",
    "reason": "the rows are the filter taps of AMD DCN, which the extractor reads from the Linux sources (reviewed by hand)",
    "licence": "MIT"
+  },
+  "driver/kmd/sensor_cache.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/sensor_snapshot.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "driver/kmd/sequence.c": {
    "state": "tracked",
@@ -6096,6 +6111,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_sensor_snapshot.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_set_timings.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -6247,6 +6267,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/scanout_lock_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/sensor_cache_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/sensor_layout_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
