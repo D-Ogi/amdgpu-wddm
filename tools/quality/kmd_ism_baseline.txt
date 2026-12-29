@@ -146,7 +146,6 @@ dead _BC250_CURSOR_PLACE.Left
 dead _BC250_CURSOR_PLACE.Top
 dead _BC250_DEVICE.CommittedVrrMinVTotal	the committed DRR range is recorded as a pair; the scan line query needs the maximum alone (dcn.c), and the minimum is there for the record
 dead _BC250_DEVICE.RetainedDownState
-dead _BC250_DEVICE.TargetSdrWhiteLevel	the colorimetry DDI must take and keep the level; the colour pipeline stays in unity bypass, so nothing programs it yet
 dead _BC250_RING_GAP.LongestQpc
 dead _BC250_SOURCE_SCANOUT.PrimarySegment
 dead _BC250_WDDM_OBJECT.UmdHeap

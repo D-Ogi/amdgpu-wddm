@@ -100,8 +100,7 @@ typedef struct _BC250_DEVICE {
     ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
     BC250_VRR_RANGE CommittedVrrRange;
     BC250_TARGET_TIMING CommittedVrrTiming;
-    ULONG AdjustedColorimetry[12];
-    ULONG TargetSdrWhiteLevel;
+    struct { ULONG AdjustedColorimetry[12]; ULONG SdrWhiteLevel; } TargetColor[BC250_DISPLAY_MAX_TARGETS];
     const BC250_DEVICE_PROFILE* Profile;
     BC250_DISPLAY_BACKEND DisplayBackend;
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;

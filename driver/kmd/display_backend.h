@@ -80,17 +80,32 @@ static inline BC250_DISPLAY_INVENTORY Bc250DisplayStartInventory(
 
 /* The first Windows route keeps its UID across starts. Zero means no child
  * in this inventory. Do not mask inputs to the 24 bits of a change record. */
-#define BC250_DISPLAY_FIRST_UID 0x250001ul
+#define BC250_DISPLAY_FIRST_UID   0x250001ul
+#define BC250_DISPLAY_MAX_TARGETS 4u
 
 static inline unsigned long Bc250DisplayChildUid(BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps)
 {
     return Bc250DisplayStartInventory(Backend, Caps).Children == 1u ? BC250_DISPLAY_FIRST_UID : 0ul;
 }
 
+static inline int Bc250DisplayChildIndexForCount(unsigned Children, unsigned long Uid)
+{
+    unsigned count = Children < BC250_DISPLAY_MAX_TARGETS ? Children : BC250_DISPLAY_MAX_TARGETS;
+    if (Uid < BC250_DISPLAY_FIRST_UID) return -1;
+    if ((Uid - BC250_DISPLAY_FIRST_UID) >= count) return -1;
+    return (int)(Uid - BC250_DISPLAY_FIRST_UID);
+}
+
+static inline int Bc250DisplayChildIndex(BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps,
+                                         unsigned long Uid)
+{
+    return Bc250DisplayChildIndexForCount(Bc250DisplayStartInventory(Backend, Caps).Children, Uid);
+}
+
 static inline int Bc250DisplayHasChild(BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps,
                                        unsigned long Uid)
 {
-    return Uid != 0 && Uid == Bc250DisplayChildUid(Backend, Caps);
+    return Bc250DisplayChildIndex(Backend, Caps, Uid) >= 0;
 }
 
 /* Nonzero ONLY for the DCN 2.01 backend. Every DCN 2.01 register/DDI path checks this

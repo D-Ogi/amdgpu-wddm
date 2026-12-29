@@ -239,6 +239,11 @@ typedef struct _BC250_VISIBILITY_EVENT {
     LONGLONG BeginQpc, EndQpc;
 } BC250_VISIBILITY_EVENT;
 
+typedef struct _BC250_TARGET_COLOR {
+    DXGK_COLORIMETRY AdjustedColorimetry; // last DxgkDdiSetTargetAdjustedColorimetry2 payload
+    UINT SdrWhiteLevel;                   // last SDR white level in integer nits (0 = unset)
+} BC250_TARGET_COLOR;
+
 typedef struct _BC250_VIDMM BC250_VIDMM;
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
@@ -590,8 +595,7 @@ typedef struct _BC250_DEVICE {
     ULONG PendingVrrVTotalMax;          // DIRQL-only inside interrupt lock: non-zero programs OTG_V_TOTAL_MAX
     BC250_VRR_RANGE CommittedVrrRange;  // immutable while CommittedVrrActive == 1 (written before Active=1)
     BC250_TARGET_TIMING CommittedVrrTiming; // immutable while CommittedVrrActive == 1 (written before Active=1)
-    DXGK_COLORIMETRY AdjustedColorimetry; // last DxgkDdiSetTargetAdjustedColorimetry2 payload
-    UINT TargetSdrWhiteLevel;           // last SDR white level in integer nits (0 = unset)
+    BC250_TARGET_COLOR TargetColor[BC250_DISPLAY_MAX_TARGETS];
     PAGING_APERTURE WddmAperture;        // immutable geometry for this device start; no owned pointer
     ULONGLONG WddmApertureRequest;       // the aperture size GartCaptureAperture asks for (wddm.c WddmStart,
                                          // ApertureSegmentMegabytes); 0 until WddmStart sets it

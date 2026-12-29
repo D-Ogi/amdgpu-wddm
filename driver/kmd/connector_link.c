@@ -2904,8 +2904,7 @@ NTSTATUS ConnectorLinkRelease(BC250_DEVICE* Device)
     // made ready goes off, and the caps (DcnCursorCaps, a connector that is not enabled) report no hardware pointer.
     DcnCursorPipeGone(Device);
     WireReset(Device);
-    RtlZeroMemory(&Device->AdjustedColorimetry,sizeof(Device->AdjustedColorimetry));
-    Device->TargetSdrWhiteLevel=0;
+    RtlZeroMemory(Device->TargetColor,sizeof(Device->TargetColor));
     if(c) CecDisableOnReleaseLocked(c);
     {
         KIRQL irql;

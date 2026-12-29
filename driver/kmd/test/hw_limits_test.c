@@ -98,6 +98,7 @@ typedef struct _BC250_DEVICE {
     struct { PCM_RESOURCE_LIST TranslatedResourceList; } DeviceInfo;
     const BC250_DEVICE_PROFILE* Profile;
     BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     BC250_CONNECTOR Connector;
     BC250_OPM Opm;
     BOOLEAN FullWddm, Started, SourceVisible, ModeActive, PresentSeen;
@@ -1665,6 +1666,7 @@ static void TestRenderOnlyDisplayDdiGuards(void)
     memset(fb, 0, sizeof(fb));
 
     dcnDev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    dcnDev.DcnCaps = &Bc250DcnCaps201;
     dcnDev.FullWddm = TRUE;
     dcnDev.Started = TRUE;
     dcnDev.SourceVisible = TRUE;
@@ -1688,6 +1690,7 @@ static void TestRenderOnlyDisplayDdiGuards(void)
     CHECK(OpmQueryInterface(&dcnDev, &qi) == STATUS_SUCCESS && opmIface.DxgkDdiOPMCreateProtectedOutput != NULL);
     CHECK(OpmCreateProtectedOutput(&dcnDev, BC250_CHILD_UID, OPM_SEMANTICS_OPM, &opmHandle) == STATUS_SUCCESS && opmHandle != NULL);
     CHECK(OpmDestroyProtectedOutput(&dcnDev, opmHandle) == STATUS_SUCCESS);
+    CHECK(OpmCreateProtectedOutput(&dcnDev, BC250_CHILD_UID + 1u, OPM_SEMANTICS_OPM, &opmHandle) == OPM_STATUS_INVALID_TARGET);
 
     memset(&opmIface, 0, sizeof(opmIface));
     CHECK(OpmQueryInterface(&roDev, &qi) == STATUS_NOT_SUPPORTED && opmIface.DxgkDdiOPMCreateProtectedOutput == NULL);

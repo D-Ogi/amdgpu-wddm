@@ -8,8 +8,9 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $display=Get-Content "$repo/driver/kmd/display.c" -Raw
 $wddm=Get-Content "$repo/driver/kmd/wddm.c" -Raw
 $code=''
-foreach($name in @('Bc250UpdateMonitorLinkInfo','ScalingPinned','ConnectorSignal','ConnectorPathValid','DisplaySourcePlanned','ConnectorTargetPlanned','ConnectorSourceMatches','ConnectorSignalMatches','ConnectorFindTiming','ConnectorSizePlanned','ConnectorOfferSources','ConnectorOfferTargets','ConnectorPivotModes')) {
-    $source=if ($name -eq 'Bc250UpdateMonitorLinkInfo') { $wddm } else { $display }
+$wddmNames=@('Bc250UpdateMonitorLinkInfo','Bc250SetTargetGamma','Bc250SetTargetAdjustedColorimetry2')
+foreach($name in @('Bc250UpdateMonitorLinkInfo','Bc250SetTargetGamma','Bc250SetTargetAdjustedColorimetry2','ScalingPinned','ConnectorSignal','ConnectorPathValid','DisplaySourcePlanned','ConnectorTargetPlanned','ConnectorSourceMatches','ConnectorSignalMatches','ConnectorFindTiming','ConnectorSizePlanned','ConnectorOfferSources','ConnectorOfferTargets','ConnectorPivotModes')) {
+    $source=if ($wddmNames -contains $name) { $wddm } else { $display }
     $match=[regex]::Match($source,'(?m)^static [^\r\n]*\b'+$name+'\(')
     if (!$match.Success) { throw "Missing actual helper $name" }
     $end=$source.IndexOf("`n}",$match.Index)
@@ -55,7 +56,16 @@ $classMutations=@(
     @('link-refresh-each-level','                    device->WddmLevel >= BC250_WDDM_LEVEL_2_9 &&
 ',''),
     @('link-refresh-each-monitor','Bc250SinkSupportsVrr(&snap->Sink, NULL, NULL, NULL)','1'),
-    @('link-converter-rule','Bc250DcnCapsPcon(dcnCaps) ? 1 : 0','Bc250DcnCapsPcon(dcnCaps) ? 0 : 1')
+    @('link-converter-rule','Bc250DcnCapsPcon(dcnCaps) ? 1 : 0','Bc250DcnCapsPcon(dcnCaps) ? 0 : 1'),
+    # Multi-target policy negative controls: target-0 snapshot bleed on target 1, colorimetry clobbering slot 0,
+    # and gamma accepting an out-of-range target ID.
+    @('link-target-bleed','    if (slot != 0) return STATUS_SUCCESS;','    (void)slot;'),
+    @('colorimetry-slot-zero','    device->TargetColor[slot].AdjustedColorimetry = pArgs->AdjustedColorimetry;
+    device->TargetColor[slot].SdrWhiteLevel = pArgs->SdrWhiteLevel;','    (void)slot;
+    device->TargetColor[0].AdjustedColorimetry = pArgs->AdjustedColorimetry;
+    device->TargetColor[0].SdrWhiteLevel = pArgs->SdrWhiteLevel;'),
+    @('gamma-accept-bad-target','    if (Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->TargetId) < 0)
+        return STATUS_INVALID_PARAMETER;','    (void)Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->TargetId);')
 )
 foreach($m in $classMutations) {
     $old=$m[1].Replace("`r`n","`n");$text=$code.Replace("`r`n","`n")
@@ -64,8 +74,8 @@ foreach($m in $classMutations) {
 }
 $variants['current-lab']=$code
 # Variable refresh is open in the lab flavour only (dcn_caps.h), so its controls and a run without a change build that one.
-$lab=@('current-lab','minimum-rate-written','link-refresh-each-level','link-refresh-each-monitor','link-converter-rule')
-foreach($name in @('current','wrong-clock','format-by-switch','target-classes-ignored','offer-first-target-only','offer-classes-any-refresh')+$lab) {
+$lab=@('current-lab','minimum-rate-written','link-refresh-each-level','link-refresh-each-monitor','link-converter-rule','link-target-bleed')
+foreach($name in @('current','wrong-clock','format-by-switch','target-classes-ignored','offer-first-target-only','offer-classes-any-refresh','colorimetry-slot-zero','gamma-accept-bad-target')+$lab) {
     $dir=Join-Path $Out $name
     New-Item -ItemType Directory -Force $dir | Out-Null
     [IO.File]::WriteAllText("$dir/connector_modes_actual.inc",$variants[$name])

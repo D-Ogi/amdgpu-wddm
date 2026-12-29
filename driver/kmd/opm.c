@@ -92,12 +92,14 @@ static NTSTATUS OpmCreateProtectedOutput(PVOID MiniportDeviceContext, D3DDDI_VID
     BOOLEAN first;
     NTSTATUS status;
     ULONG kind;
+    unsigned children;
 
     if (device == NULL || NewProtectedOutputHandle == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_GRAPHICS_OPM_NOT_SUPPORTED;
+    children = Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Children;
     ExAcquireFastMutex(&device->Opm.Lock);
-    status = (NTSTATUS)OpmCreate(&device->Opm.Outputs, (unsigned)VidPnTargetId, BC250_CHILD_UID,
-                                 (unsigned)NewVideoOutputSemantics, &handle);
+    status = (NTSTATUS)OpmCreateForRange(&device->Opm.Outputs, (unsigned)VidPnTargetId, BC250_DISPLAY_FIRST_UID,
+                                         children, (unsigned)NewVideoOutputSemantics, &handle);
     kind = NT_SUCCESS(status) ? OPM_LOG_CREATE : OPM_LOG_CREATE_REFUSED;
     first = OpmFirst(device, kind);
     counts = device->Opm.Outputs;

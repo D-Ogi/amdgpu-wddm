@@ -46,6 +46,9 @@ typedef unsigned int D3DKMDT_VIDPN_PRESENT_PATH_SCALING;
 #define D3DKMDT_VPPS_UNPINNED 254u
 #define D3DKMDT_VPPS_NOTSPECIFIED 255u
 #define D3DKMDT_RMT_GRAPHICS 1u
+#define D3DDDI_GAMMARAMP_UNINITIALIZED 1u
+#define D3DDDI_GAMMARAMP_DEFAULT       2u
+#define D3DDDI_GAMMARAMP_RGB256x3x16   3u
 #define BC250_CHILD_UID 0x250001u
 typedef struct { UINT cx,cy; } REGION;
 typedef struct { UINT Numerator,Denominator; } RATIONAL;
@@ -110,6 +113,30 @@ typedef struct {
     } MonitorLinkInfo;
 } DXGKARG_UPDATEMONITORLINKINFO;
 #pragma warning(pop)
+typedef struct {
+    UINT TargetId;
+    struct { UINT Type; } GammaRamp;
+} DXGKARG_SETTARGETGAMMA;
+typedef struct {
+    UINT RedPoint[2];
+    UINT GreenPoint[2];
+    UINT BluePoint[2];
+    UINT WhitePoint[2];
+    UINT MinLuminance;
+    UINT MaxLuminance;
+    UINT MaxFullFrameLuminance;
+    UINT FormatBitDepths;
+    UINT StandardColorimetryFlags;
+} DXGK_COLORIMETRY;
+typedef struct {
+    DXGK_COLORIMETRY AdjustedColorimetry;
+    UINT SdrWhiteLevel;
+} BC250_TARGET_COLOR;
+typedef struct {
+    UINT TargetId;
+    DXGK_COLORIMETRY AdjustedColorimetry;
+    UINT SdrWhiteLevel;
+} DXGKARG_SETTARGETADJUSTEDCOLORIMETRY2, *PDXGKARG_SETTARGETADJUSTEDCOLORIMETRY2;
 #include "edid.h"
 #include "dcn_caps.h"
 #include "display_backend.h"
@@ -118,6 +145,7 @@ typedef struct {
 typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats; ULONG PciId;
     const BC250_DCN_CAPS* DcnCaps;
     BC250_DISPLAY_BACKEND DisplayBackend; ULONG WddmLevel;
+    BC250_TARGET_COLOR TargetColor[BC250_DISPLAY_MAX_TARGETS];
     struct { int InheritedFixed; } Modeset; } BC250_DEVICE;
 #include "../shim/bc250_sink.h"
 #include "vrr_policy.h"
@@ -158,7 +186,16 @@ static BOOLEAN ConnectorIsEnabled(BC250_DEVICE* d) { (void)d; return (BOOLEAN)li
 static BC250_CONNECTOR_SNAPSHOT* ConnectorSnapshotAcquire(BC250_DEVICE* d)
 { (void)d; if (linkSnapshot) ++linkRefs; return linkSnapshot; }
 static void ConnectorSnapshotRelease(BC250_CONNECTOR_SNAPSHOT* s) { if (s) --linkRefs; }
+/* Nonzero overrides child count to exercise multi-target policy before inventory exposes > 1 target. */
+static unsigned testChildCount;
+static int TestDisplayChildIndex(BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps, unsigned long Uid)
+{
+    if (testChildCount != 0u) return Bc250DisplayChildIndexForCount(testChildCount, Uid);
+    return Bc250DisplayChildIndex(Backend, Caps, Uid);
+}
+#define Bc250DisplayChildIndex TestDisplayChildIndex
 #include "connector_modes_actual.inc"
+#undef Bc250DisplayChildIndex
 static unsigned checks,failures;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL CHECK line %u: %s\n",__LINE__,#x); } } while (0)
 
@@ -496,6 +533,140 @@ static void monitor_link(void)
     printf("monitor link: %u checks, %u failures\n",checks-begin,failures-bad);
 }
 
+static void target_color_gamma_link(void)
+{
+    const BC250_DCN_CAPS* dcn201 = Bc250DcnCapsForPciId(0x13FE1002ul);
+    BC250_DEVICE device = {0};
+    BC250_CONNECTOR_SNAPSHOT with = {0};
+    DXGKARG_UPDATEMONITORLINKINFO linkArg;
+    DXGKARG_SETTARGETADJUSTEDCOLORIMETRY2 col0 = {0}, col1 = {0}, colBad = {0};
+    DXGKARG_SETTARGETGAMMA gamma = {0};
+    const unsigned begin = checks, bad = failures;
+
+    /* Shared child index helper in display_backend.h. */
+    CHECK(Bc250DisplayChildIndex(BC250_DISPLAY_BACKEND_NONE, dcn201, BC250_DISPLAY_FIRST_UID) == -1);
+    CHECK(!Bc250DisplayHasChild(BC250_DISPLAY_BACKEND_NONE, dcn201, BC250_DISPLAY_FIRST_UID));
+    CHECK(Bc250DisplayChildIndex(BC250_DISPLAY_BACKEND_DCN_2_01, NULL, BC250_DISPLAY_FIRST_UID) == -1);
+    CHECK(Bc250DisplayChildIndex(BC250_DISPLAY_BACKEND_DCN_2_01, dcn201, BC250_DISPLAY_FIRST_UID) == 0);
+    CHECK(Bc250DisplayHasChild(BC250_DISPLAY_BACKEND_DCN_2_01, dcn201, BC250_DISPLAY_FIRST_UID));
+    CHECK(Bc250DisplayChildIndex(BC250_DISPLAY_BACKEND_DCN_2_01, dcn201, BC250_DISPLAY_FIRST_UID + 1u) == -1);
+    CHECK(!Bc250DisplayHasChild(BC250_DISPLAY_BACKEND_DCN_2_01, dcn201, BC250_DISPLAY_FIRST_UID + 1u));
+    CHECK(Bc250DisplayChildIndex(BC250_DISPLAY_BACKEND_DCN_3_1_4, NULL, BC250_DISPLAY_FIRST_UID) == 0);
+    CHECK(Bc250DisplayChildIndex(BC250_DISPLAY_BACKEND_DCN_3_1_4, NULL, BC250_DISPLAY_FIRST_UID + 1u) == -1);
+    CHECK(Bc250DisplayChildIndexForCount(0u, BC250_DISPLAY_FIRST_UID) == -1);
+    CHECK(Bc250DisplayChildIndexForCount(2u, BC250_DISPLAY_FIRST_UID - 1u) == -1);
+    CHECK(Bc250DisplayChildIndexForCount(2u, BC250_DISPLAY_FIRST_UID) == 0);
+    CHECK(Bc250DisplayChildIndexForCount(2u, BC250_DISPLAY_FIRST_UID + 1u) == 1);
+    CHECK(Bc250DisplayChildIndexForCount(2u, BC250_DISPLAY_FIRST_UID + 2u) == -1);
+    CHECK(Bc250DisplayChildIndexForCount(2u, 0xFFFFFFFFul) == -1);
+    CHECK(Bc250DisplayChildIndexForCount(6u, BC250_DISPLAY_FIRST_UID + 3u) == 3);
+    CHECK(Bc250DisplayChildIndexForCount(6u, BC250_DISPLAY_FIRST_UID + 4u) == -1);
+
+    /* Multi-target policy with two active children: target 0 vs target 1 isolation. */
+    device.DcnCaps = dcn201;
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    device.WddmLevel = BC250_WDDM_LEVEL_2_9;
+    VariableRefreshSink(&with.Sink);
+    linkEnabled = 1;
+    hdrPcon = !!Bc250DcnCapsPcon(device.DcnCaps);
+    hdrSink = 1;
+    linkSnapshot = &with;
+    testChildCount = 2u;
+
+    /* Target 0 reports snapshot caps; target 1 returns zeroed STATUS_SUCCESS (no target-0 bleed). */
+    memset(&linkArg, 0xFF, sizeof(linkArg));
+    linkArg.VideoPresentTargetId = BC250_CHILD_UID;
+    CHECK(Bc250UpdateMonitorLinkInfo(&device, &linkArg) == STATUS_SUCCESS &&
+          linkArg.MonitorLinkInfo.Capabilities.Value == ((LINK_VRR | LINK_HDR) & LINK_ADMITTED) && !linkRefs);
+    memset(&linkArg, 0xFF, sizeof(linkArg));
+    linkArg.VideoPresentTargetId = BC250_CHILD_UID + 1u;
+    CHECK(Bc250UpdateMonitorLinkInfo(&device, &linkArg) == STATUS_SUCCESS &&
+          linkArg.MonitorLinkInfo.Capabilities.Value == 0u &&
+          linkArg.MonitorLinkInfo.DitheringSupport.Value[0] == 0u &&
+          linkArg.MonitorLinkInfo.DitheringSupport.Value[1] == 0u && !linkRefs);
+    memset(&linkArg, 0, sizeof(linkArg));
+    linkArg.VideoPresentTargetId = BC250_CHILD_UID + 2u;
+    CHECK(Bc250UpdateMonitorLinkInfo(&device, &linkArg) == STATUS_INVALID_PARAMETER && !linkRefs);
+    linkArg.VideoPresentTargetId = BC250_CHILD_UID - 1u;
+    CHECK(Bc250UpdateMonitorLinkInfo(&device, &linkArg) == STATUS_INVALID_PARAMETER && !linkRefs);
+    linkArg.VideoPresentTargetId = 0u;
+    CHECK(Bc250UpdateMonitorLinkInfo(&device, &linkArg) == STATUS_INVALID_PARAMETER && !linkRefs);
+
+    /* Colorimetry isolation across TargetColor[0] and TargetColor[1]. */
+    col0.TargetId = BC250_CHILD_UID;
+    col0.AdjustedColorimetry.MaxLuminance = 1000u;
+    col0.AdjustedColorimetry.MinLuminance = 5u;
+    col0.SdrWhiteLevel = 240u;
+    CHECK(Bc250SetTargetAdjustedColorimetry2(&device, &col0) == STATUS_SUCCESS);
+    CHECK(device.TargetColor[0].AdjustedColorimetry.MaxLuminance == 1000u &&
+          device.TargetColor[0].SdrWhiteLevel == 240u);
+    CHECK(device.TargetColor[1].AdjustedColorimetry.MaxLuminance == 0u &&
+          device.TargetColor[1].SdrWhiteLevel == 0u);
+
+    col1.TargetId = BC250_CHILD_UID + 1u;
+    col1.AdjustedColorimetry.MaxLuminance = 400u;
+    col1.AdjustedColorimetry.MinLuminance = 20u;
+    col1.SdrWhiteLevel = 160u;
+    CHECK(Bc250SetTargetAdjustedColorimetry2(&device, &col1) == STATUS_SUCCESS);
+    CHECK(device.TargetColor[1].AdjustedColorimetry.MaxLuminance == 400u &&
+          device.TargetColor[1].SdrWhiteLevel == 160u);
+    CHECK(device.TargetColor[0].AdjustedColorimetry.MaxLuminance == 1000u &&
+          device.TargetColor[0].AdjustedColorimetry.MinLuminance == 5u &&
+          device.TargetColor[0].SdrWhiteLevel == 240u);
+
+    colBad.TargetId = BC250_CHILD_UID + 2u;
+    colBad.AdjustedColorimetry.MaxLuminance = 999u;
+    colBad.SdrWhiteLevel = 500u;
+    CHECK(Bc250SetTargetAdjustedColorimetry2(&device, &colBad) == STATUS_INVALID_PARAMETER);
+    CHECK(device.TargetColor[0].SdrWhiteLevel == 240u && device.TargetColor[1].SdrWhiteLevel == 160u &&
+          device.TargetColor[2].SdrWhiteLevel == 0u && device.TargetColor[3].SdrWhiteLevel == 0u);
+    CHECK(Bc250SetTargetAdjustedColorimetry2(NULL, &col0) == STATUS_INVALID_PARAMETER);
+    CHECK(Bc250SetTargetAdjustedColorimetry2(&device, NULL) == STATUS_INVALID_PARAMETER);
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+    CHECK(Bc250SetTargetAdjustedColorimetry2(&device, &col0) == STATUS_NOT_SUPPORTED);
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+
+    /* Gamma: valid targets accept default/uninit and refuse custom LUT; invalid target fails with INVALID_PARAMETER. */
+    gamma.TargetId = BC250_CHILD_UID;
+    gamma.GammaRamp.Type = D3DDDI_GAMMARAMP_DEFAULT;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_SUCCESS);
+    gamma.GammaRamp.Type = D3DDDI_GAMMARAMP_UNINITIALIZED;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_SUCCESS);
+    gamma.GammaRamp.Type = D3DDDI_GAMMARAMP_RGB256x3x16;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_NOT_SUPPORTED);
+
+    gamma.TargetId = BC250_CHILD_UID + 1u;
+    gamma.GammaRamp.Type = D3DDDI_GAMMARAMP_DEFAULT;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_SUCCESS);
+    gamma.GammaRamp.Type = D3DDDI_GAMMARAMP_UNINITIALIZED;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_SUCCESS);
+    gamma.GammaRamp.Type = D3DDDI_GAMMARAMP_RGB256x3x16;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_NOT_SUPPORTED);
+
+    gamma.GammaRamp.Type = D3DDDI_GAMMARAMP_DEFAULT;
+    gamma.TargetId = BC250_CHILD_UID + 2u;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_INVALID_PARAMETER);
+    gamma.TargetId = BC250_CHILD_UID - 1u;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_INVALID_PARAMETER);
+    gamma.TargetId = 0u;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_INVALID_PARAMETER);
+    CHECK(Bc250SetTargetGamma(NULL, &gamma) == STATUS_INVALID_PARAMETER);
+    CHECK(Bc250SetTargetGamma(&device, NULL) == STATUS_INVALID_PARAMETER);
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    gamma.TargetId = BC250_CHILD_UID + 1u;
+    gamma.GammaRamp.Type = D3DDDI_GAMMARAMP_RGB256x3x16;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_SUCCESS);
+    gamma.TargetId = BC250_CHILD_UID + 2u;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_INVALID_PARAMETER);
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+    gamma.TargetId = BC250_CHILD_UID;
+    CHECK(Bc250SetTargetGamma(&device, &gamma) == STATUS_NOT_SUPPORTED);
+
+    testChildCount = 0u;
+    hdrSink = 0; linkSnapshot = NULL; linkEnabled = 0;
+    printf("target color/gamma/link: %u checks, %u failures\n", checks - begin, failures - bad);
+}
+
 int main(void)
 {
     BC250_DEVICE device = {0};
@@ -595,6 +766,7 @@ int main(void)
     target_classes();
     variable_refresh_modes();
     monitor_link();
+    target_color_gamma_link();
     printf("connector modes: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;
 }

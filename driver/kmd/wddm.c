@@ -5307,8 +5307,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     Device->PendingVrrVTotalMax = 0u;
     RtlZeroMemory(&Device->CommittedVrrRange, sizeof(Device->CommittedVrrRange));
     RtlZeroMemory(&Device->CommittedVrrTiming, sizeof(Device->CommittedVrrTiming));
-    RtlZeroMemory(&Device->AdjustedColorimetry, sizeof(Device->AdjustedColorimetry));
-    Device->TargetSdrWhiteLevel = 0;
+    RtlZeroMemory(Device->TargetColor, sizeof(Device->TargetColor));
     Device->LargePageLayout = FALSE;
     Device->LargePages = FALSE;
     if (!g_FullWddm) return STATUS_SUCCESS;                            // gate closed: this file does nothing at all
@@ -16062,14 +16061,17 @@ static DXGKDDI_UPDATEMONITORLINKINFO Bc250UpdateMonitorLinkInfo;
 static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_UPDATEMONITORLINKINFO* pArgs)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    int slot;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    if (pArgs->VideoPresentTargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
+    slot = Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->VideoPresentTargetId);
+    if (slot < 0) return STATUS_INVALID_PARAMETER;
     // UsageHints is the input; the two output members are written in full.
     pArgs->MonitorLinkInfo.Capabilities.Value = 0;
     RtlZeroMemory(&pArgs->MonitorLinkInfo.DitheringSupport, sizeof(pArgs->MonitorLinkInfo.DitheringSupport));
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
         return STATUS_SUCCESS;
+    if (slot != 0) return STATUS_SUCCESS;
     {
         const BC250_DCN_CAPS* dcnCaps = device->DcnCaps;
         if ((Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps)) && ConnectorIsEnabled(device)) {
@@ -16098,7 +16100,8 @@ static NTSTATUS Bc250SetTargetGamma(_In_ const HANDLE hAdapter, _In_ const DXGKA
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    if (pArgs->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
+    if (Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->TargetId) < 0)
+        return STATUS_INVALID_PARAMETER;
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) return STATUS_SUCCESS;
     // Wave D1c keeps CM/MPCC_OGAM in unity bypass; accept default/uninitialized ramps and refuse custom LUTs cleanly.
     if (pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_DEFAULT ||
@@ -16112,11 +16115,13 @@ static NTSTATUS Bc250SetTargetAdjustedColorimetry2(_In_ const HANDLE hAdapter,
     _In_ PDXGKARG_SETTARGETADJUSTEDCOLORIMETRY2 pArgs)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    int slot;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    if (pArgs->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
-    device->AdjustedColorimetry = pArgs->AdjustedColorimetry;
-    device->TargetSdrWhiteLevel = pArgs->SdrWhiteLevel;
+    slot = Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->TargetId);
+    if (slot < 0) return STATUS_INVALID_PARAMETER;
+    device->TargetColor[slot].AdjustedColorimetry = pArgs->AdjustedColorimetry;
+    device->TargetColor[slot].SdrWhiteLevel = pArgs->SdrWhiteLevel;
     return STATUS_SUCCESS;
 }
 
