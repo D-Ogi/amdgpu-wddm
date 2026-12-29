@@ -684,6 +684,23 @@ static void LatchProbeEscape(BC250_DEVICE* Device, BC250_ESCAPE_LATCH_PROBE* Dat
 }
 #endif
 
+static NTSTATUS Bc250VariableEscape(BC250_DEVICE* Device, const DXGKARG_ESCAPE* Escape, BOOLEAN* Handled)
+{
+    const BC250_ESCAPE* data = (const BC250_ESCAPE*)Escape->pPrivateDriverData;
+    *Handled = FALSE;
+    if (Escape->PrivateDriverDataSize < 8 || data == NULL || data->Magic != BC250_ESCAPE_MAGIC)
+        return STATUS_SUCCESS;
+    if (data->Command == BC250_HIP_JOURNAL_COMMAND) {
+        *Handled = TRUE;
+        return HipJournalEscape(Device, Escape);
+    }
+    if (data->Command == NAGI_ESCAPE_GET_TELEMETRY) {
+        *Handled = TRUE;
+        return TelemetryEscapeDispatch(Device, Escape);
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Escape)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
@@ -693,9 +710,7 @@ NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Esca
 
     Bc250EscapeCommandsUnique();
 
-    if (Escape->PrivateDriverDataSize >= 8 && data != NULL && data->Magic == BC250_ESCAPE_MAGIC &&
-        data->Command == BC250_HIP_JOURNAL_COMMAND)
-        return HipJournalEscape(device, Escape);
+    { BOOLEAN handled = FALSE; NTSTATUS varStatus = Bc250VariableEscape(device, Escape, &handled); if (handled) return varStatus; }
     if (Escape->PrivateDriverDataSize < sizeof(BC250_ESCAPE) || data == NULL || data->Magic != BC250_ESCAPE_MAGIC)
         return STATUS_INVALID_PARAMETER;
     // GET_LOG and GET_PAGING_JOURNAL with NoAdapterSynchronization alone (0.7.184.1): driver-image state only, so

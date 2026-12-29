@@ -75,6 +75,8 @@ typedef struct _BC250_DPM_SNAP {
     BOOLEAN SsOn;
     LONG SsAlphaQ10;
     LONG SsTeffGpuMc;
+    // KeQueryInterruptTime (100 ns) of the last governor tick that populated this snapshot; 0 before first tick.
+    ULONGLONG SnapAt;
 } BC250_DPM_SNAP;
 
 typedef struct _BC250_DPM_STATE {

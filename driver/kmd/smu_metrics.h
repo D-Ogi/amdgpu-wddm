@@ -18,6 +18,7 @@ C_ASSERT(BC250_DPM_METRICS_OFF == BC250_SMU_METRICS_STATE_OFF && BC250_DPM_METRI
 
 typedef struct _BC250_SMU_METRICS_SNAP {
     ULONG State;                            // enum bc250_smu_metrics_state
+    ULONG Layout;                           // enum bc250_smu_metrics_layout
     ULONG Reads, Failures;
     LONG LastStatus;                        // the transport's last result
     ULONG LastParse;                        // enum bc250_smu_metrics_parse of the last table the firmware wrote

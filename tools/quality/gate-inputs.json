@@ -844,6 +844,11 @@
         "host"
       ]
     },
+    "telemetry-escape": {
+      "inputs": [
+        "host"
+      ]
+    },
     "driver-version": {
       "inputs": [
         "host"

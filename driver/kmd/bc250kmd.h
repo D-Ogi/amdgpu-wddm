@@ -259,6 +259,7 @@ typedef struct _BC250_DEVICE {
     BC250_HWMON_OWNER Hwmon;           // hwmon.c: the board's own hardware monitor, read only, gated
     BC250_FAN_OWNER Fan;               // fan.c: the case fan control, the one writer of the board's monitor chip
     BC250_SMU_METRICS SmuMetrics;      // smu_metrics.c: the SMU metrics table, its page and its reader
+    volatile LONG64 TelemetrySequence; // telemetry.c: monotonic per-adapter Escape 41 sequence counter
     BC250_DPAUDIO DpAudio;             // dpaudio.c: the DP stream's Azalia endpoint, its switches and record
     BC250_MODESET Modeset;             // modeset.c: the EDID, the source modes, pipe 0's scaler and viewport
     BC250_CONNECTOR Connector;         // ISR/DPC/passive owner of the single physical connector
@@ -857,7 +858,12 @@ BOOLEAN SmuMetricsFill(BC250_DEVICE* Device, BC250_DPM_METRICS* Out);
 // Same single-lock snapshot plus decoded mean core C0 residency (permille) for coupled DPM/CPU governing.
 BOOLEAN SmuMetricsFillEx(BC250_DEVICE* Device, BC250_DPM_METRICS* Out,
                          _Out_opt_ ULONG* CpuC0Permille, _Out_opt_ BOOLEAN* CpuC0Valid);
+// Read-only copy of the full published SMU metrics snapshot under SnapLock (zero SMU I/O).
+void SmuMetricsReadSnap(BC250_DEVICE* Device, _Out_ BC250_SMU_METRICS_SNAP* Out);
 void SmuMetricsLogLine(BC250_DEVICE* Device, _In_z_ const char* What);
+
+// telemetry.c: Escape 41 card-neutral telemetry snapshot dispatch (zero hardware I/O).
+NTSTATUS TelemetryEscapeDispatch(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_ESCAPE* Escape);
 
 // interop.c
 struct _BC250_ESCAPE_INTEROP;

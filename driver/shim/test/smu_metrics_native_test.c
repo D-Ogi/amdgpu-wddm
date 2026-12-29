@@ -452,6 +452,39 @@ static void refusal(void)
     CHECK(native_unmaps == 1);
 }
 
+static void core_count_and_read_snap(void)
+{
+    BC250_SMU_METRICS_SNAP snap;
+    /* 12 logical processors -> 6 active cores; SmuMetricsReadSnap exposes Layout and Table. */
+    unit_a();
+    good_table();
+    native_logical_processors = 12u;
+    SmuMetricsStart(&device);
+    CHECK(device.SmuMetrics.Reader.active_cores == 6u);
+    ticks(3000);
+    SmuMetricsReadSnap(&device, &snap);
+    CHECK(snap.State == BC250_SMU_METRICS_STATE_OK && snap.Layout == BC250_SMU_METRICS_LAYOUT_STOCK && snap.HasTable);
+    CHECK(snap.Table.socket_mw == 78000u && snap.Table.core_count == 6u);
+    SmuMetricsStop(&device);
+
+    /* 16 logical processors -> 8 active cores (stock 8-core overwrite mode). */
+    unit_a();
+    good_table();
+    native_logical_processors = 16u;
+    SmuMetricsStart(&device);
+    CHECK(device.SmuMetrics.Reader.active_cores == 8u);
+    SmuMetricsStop(&device);
+
+    /* Unexpected logical processor count -> 0 (fail-closed unknown topology). */
+    unit_a();
+    good_table();
+    native_logical_processors = 24u;
+    SmuMetricsStart(&device);
+    CHECK(device.SmuMetrics.Reader.active_cores == 0u);
+    SmuMetricsStop(&device);
+    native_logical_processors = 12u;
+}
+
 int main(void)
 {
     gate_off();
@@ -463,6 +496,7 @@ int main(void)
     tail_change();
     forced_layout();
     fill_ex_c0();
+    core_count_and_read_snap();
     refusal();
     printf("SMU metrics binding: %ld checks, %ld failures\n", native_checks, native_failures);
     return native_failures ? 1 : 0;

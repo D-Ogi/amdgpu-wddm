@@ -61,6 +61,7 @@ static void Publish(BC250_SMU_METRICS* M)
     KIRQL irql;
     RtlZeroMemory(&snap, sizeof(snap));
     snap.State = M->Reader.state;
+    snap.Layout = M->Reader.layout;
     snap.Reads = M->Reader.reads;
     snap.Failures = M->Reader.failures;
     snap.LastStatus = M->Reader.last_status;
@@ -113,6 +114,12 @@ void SmuMetricsStart(BC250_DEVICE* Device)
         }
     }
     bc250_smu_metrics_reader_init(&m->Reader, m->Enabled, tableOk, refused, m->LayoutSetting);
+    {
+        ULONG logical = (ULONG)KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+        ULONG mask = bc250_cpu_mask_in_force(logical);
+        ULONG activeCores = mask != 0u ? bc250_cpu_mask_cores(mask) : 0u;
+        bc250_smu_metrics_reader_set_cores(&m->Reader, activeCores);
+    }
     // The first read waits one period, so the start transaction and the governor's first ticks go out alone.
     m->Reader.next_ms = NowMs() + BC250_SMU_METRICS_PERIOD_MS;
     Publish(m);
@@ -215,6 +222,11 @@ static BOOLEAN FillSnapshot(BC250_SMU_METRICS_SNAP snap, BC250_DPM_METRICS* Out)
 BOOLEAN SmuMetricsFill(BC250_DEVICE* Device, BC250_DPM_METRICS* Out)
 {
     return FillSnapshot(Snapshot(Device), Out);
+}
+
+void SmuMetricsReadSnap(BC250_DEVICE* Device, _Out_ BC250_SMU_METRICS_SNAP* Out)
+{
+    *Out = Snapshot(Device);
 }
 
 BOOLEAN SmuMetricsFillEx(BC250_DEVICE* Device, BC250_DPM_METRICS* Out,

@@ -3594,6 +3594,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/nagi_telemetry_bc250.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/notify_pairing.h": {
    "state": "tracked",
    "class": "ours",
@@ -4166,6 +4171,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/surface_resource_private.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/telemetry.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -6161,6 +6171,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_telemetry_escape.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_uma.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -6327,6 +6342,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/submit_watchdog_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/telemetry_escape_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
