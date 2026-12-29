@@ -285,6 +285,9 @@ bool raytracing(const AdapterCaps& c) noexcept {
 #ifndef BC250_VKD3D_VRS_FLAG_NOOP_STUB
 #define BC250_VKD3D_VRS_FLAG_NOOP_STUB (1u << 1)
 #endif
+#ifndef BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER2
+#define BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER2 (1u << 2)
+#endif
 
 // Reads offset 28 of BC250_VKD3D_VRS_CONTRACT (Reserved in rev 1 headers, ProvenanceFlags in rev 2 headers).
 uint32_t vrs_contract_provenance_flags(const BC250_VKD3D_VRS_CONTRACT& v) noexcept {
@@ -297,11 +300,12 @@ uint32_t vrs_contract_provenance_flags(const BC250_VKD3D_VRS_CONTRACT& v) noexce
 
 bool valid_vrs_tile_size(UINT s) noexcept { return s == 8u || s == 16u || s == 32u; }
 
-// M922-guarded VRS tier derivation (zero PCI-ID checks). Accepts contract revision 1 (ABI 1.13 native engines) or
-// revision 2 (native HW or software Tier 1). Fails closed on older ABI 1.12 engines (zeroed vrs_contract),
-// EmulatedVrs != 0, or revision 2 NOOP_STUB. When NativePipelineShadingRate == 0, admits TIER_1 only if revision 2
-// SOFTWARE_TIER1 is set and OPTIONS6 >= TIER_1 (never Tier 2 and never FL 12_2). Tier 2 needs shader model 6_4: without
-// it the runtime refuses the device. Tier 1 has no such rule.
+// Contract-guarded VRS tier derivation (zero PCI-ID checks). Accepts contract revision 1 (ABI 1.13 native engines) or
+// revision 2 (native HW, software Tier 1, or software Tier 2). Fails closed on older ABI 1.12 engines (zeroed
+// vrs_contract), EmulatedVrs != 0, or revision 2 NOOP_STUB. When NativePipelineShadingRate == 0, revision 2
+// SOFTWARE_TIER2 admits TIER_2 when SM >= 6_4, OPTIONS6 >= TIER_2, NonTrivialCombinerOps != 0, and a matching tile
+// size in {8, 16, 32} all hold (else degrades to TIER_1); revision 2 SOFTWARE_TIER1 admits TIER_1 only (never Tier 2
+// and never FL 12_2). Tier 2 needs shader model 6_4: without it the runtime refuses the device. Tier 1 has no such rule.
 D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noexcept {
     if (!c.report_vrs) return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
     const uint32_t rev = c.vrs_contract.Revision;
@@ -312,6 +316,16 @@ D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noe
     if (c.options6.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_1)
         return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
     if (c.vrs_contract.NativePipelineShadingRate == 0u) {
+        if (rev >= 2u && (provenance & BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER2) != 0u) {
+            if (has_model(c, D3D_SHADER_MODEL_6_4) &&
+                c.options6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 &&
+                c.vrs_contract.NonTrivialCombinerOps != 0u &&
+                valid_vrs_tile_size(c.options6.ShadingRateImageTileSize) &&
+                c.vrs_contract.ShadingRateImageTileSize == c.options6.ShadingRateImageTileSize) {
+                return D3D12DDI_VARIABLE_SHADING_RATE_TIER_2;
+            }
+            return D3D12DDI_VARIABLE_SHADING_RATE_TIER_1;
+        }
         if (rev >= 2u && (provenance & BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER1) != 0u)
             return D3D12DDI_VARIABLE_SHADING_RATE_TIER_1;
         return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;

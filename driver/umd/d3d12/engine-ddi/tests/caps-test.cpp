@@ -2781,9 +2781,10 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     run_e("E6 (unanswered OPTIONS6)", [](Answers& a) { a.unsupported = D3D12_FEATURE_D3D12_OPTIONS6; },
           D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
 
-    // ---- Profile E7: VRS Contract Revision 1 & 2 (Native HW + Software Tier 1 + NOOP_STUB fail-closed) ----
+    // ---- Profile E7: VRS Contract Revision 1 & 2 (Native HW + Software Tier 1/2 + NOOP_STUB fail-closed) ----
     constexpr uint32_t kVrsFlagSoftwareTier1 = 1u << 0;
     constexpr uint32_t kVrsFlagNoopStub = 1u << 1;
+    constexpr uint32_t kVrsFlagSoftwareTier2 = 1u << 2;
     {
         // E7a0: Rev 1 native HW stays backwards-compatible (Tier 2 and FL 12_2).
         Answers a = profile_c1();
@@ -2876,6 +2877,155 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
                       o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
                       !o.AdditionalShadingRatesSupported && o.ShadingRateImageTileSize == 0,
                   "Profile E7j (Rev 2 SW Tier 1 + vrs-tier-off): reports NOT_SUPPORTED");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    auto make_sw_vrs_tier2 = [&]() {
+        Answers a = profile_c1();
+        a.max_model = D3D_SHADER_MODEL_6_9;
+        a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_2;
+        a.options6.AdditionalShadingRatesSupported = FALSE;
+        a.options6.ShadingRateImageTileSize = 8;
+        a.options6.PerPrimitiveShadingRateSupportedWithViewportIndexing = TRUE;
+        a.options10.VariableRateShadingSumCombinerSupported = TRUE;
+        a.options10.MeshShaderPerPrimitiveShadingRateSupported = FALSE;
+        a.vrs_contract = {2u, 0, 0, 0, 1, 8, 0, kVrsFlagSoftwareTier2};
+        return a;
+    };
+    {
+        // E7k: Rev 2 SW Tier 2 full profile admits Tier 2, tile 8, exact companion flags, and FL 12_2.
+        const Answers a = make_sw_vrs_tier2();
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7k (Rev 2 SW Tier 2 full profile)");
+        if (caps) {
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hr4 == S_OK && hro == S_OK &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                      o.ShadingRateImageTileSize == 8 &&
+                      !o.AdditionalShadingRatesSupported &&
+                      !o.MeshShaderPerPrimitiveShadingRateSupported &&
+                      o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                      o.VariableRateShadingSumCombinerSupported &&
+                      l4 == D3D12DDI_3DPIPELINELEVEL_12_2,
+                  "Profile E7k (Rev 2 SW Tier 2 full profile): VRS Tier 2, tile 8, companion flags exact, 1074=12_2");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    auto apply_sw_vrs_tier2 = [&](Answers& a) { a = make_sw_vrs_tier2(); };
+    // E7l..E7r: Individual degradations of SW Tier 2 -> Tier 1, tile=0, 1074=12_1.
+    run_e("E7l (Rev 2 SW Tier 2 + SM 6.3 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.max_model = D3D_SHADER_MODEL_6_3;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7m (Rev 2 SW Tier 2 + NonTrivialCombinerOps=0 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.vrs_contract.NonTrivialCombinerOps = 0;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7n (Rev 2 SW Tier 2 + tile=0 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.ShadingRateImageTileSize = 0;
+              a.vrs_contract.ShadingRateImageTileSize = 0;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7o (Rev 2 SW Tier 2 + tile=4 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.ShadingRateImageTileSize = 4;
+              a.vrs_contract.ShadingRateImageTileSize = 4;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7p (Rev 2 SW Tier 2 + tile=64 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.ShadingRateImageTileSize = 64;
+              a.vrs_contract.ShadingRateImageTileSize = 64;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7q (Rev 2 SW Tier 2 + tile mismatch 8 vs 16 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.ShadingRateImageTileSize = 8;
+              a.vrs_contract.ShadingRateImageTileSize = 16;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7r (Rev 2 SW Tier 2 + OPTIONS6=TIER_1 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_1;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    // E7s..E7w: Fail-closed cases for SW Tier 2 -> NOT_SUPPORTED, tile=0, 1074=12_1.
+    run_e("E7s (Rev 2 SW Tier 2 + OPTIONS6=NOT_SUPPORTED -> NOT_SUPPORTED, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7t (Rev 2 SW Tier 2 + EmulatedVrs=1 -> NOT_SUPPORTED, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.vrs_contract.EmulatedVrs = 1;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7u (Rev 2 SW Tier 2 + NOOP_STUB -> NOT_SUPPORTED, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.vrs_contract.ProvenanceFlags = kVrsFlagSoftwareTier2 | kVrsFlagNoopStub;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7v (Rev 1 ignores offset-28 SOFTWARE_TIER2 flag -> NOT_SUPPORTED, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.vrs_contract.Revision = 1u;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    {
+        // E7w: vrs-tier-off disables Rev 2 SW Tier 2 and lowers 1074 to 12_1.
+        const Answers a = make_sw_vrs_tier2();
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7w (Rev 2 SW Tier 2 + vrs-tier-off)");
+        if (caps) {
+            const HRESULT hrs = engine_ddi::set_vrs_reporting(caps, false);
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hrs == S_OK && hr4 == S_OK && hro == S_OK &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
+                      !o.AdditionalShadingRatesSupported && o.ShadingRateImageTileSize == 0 &&
+                      !o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                      !o.VariableRateShadingSumCombinerSupported &&
+                      !o.MeshShaderPerPrimitiveShadingRateSupported &&
+                      l4 == D3D12DDI_3DPIPELINELEVEL_12_1,
+                  "Profile E7w (Rev 2 SW Tier 2 + vrs-tier-off): NOT_SUPPORTED, tile 0, 1074=12_1");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    {
+        // E7x: feature-level-12-2-off keeps VRS Tier 2 + tile 8 while lowering 1074 to 12_1.
+        const Answers a = make_sw_vrs_tier2();
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7x (Rev 2 SW Tier 2 + feature-level-12-2-off)");
+        if (caps) {
+            const HRESULT hrs = engine_ddi::set_feature_level_12_2_reporting(caps, false);
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hrs == S_OK && hr4 == S_OK && hro == S_OK &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                      o.ShadingRateImageTileSize == 8 &&
+                      !o.AdditionalShadingRatesSupported &&
+                      !o.MeshShaderPerPrimitiveShadingRateSupported &&
+                      o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                      o.VariableRateShadingSumCombinerSupported &&
+                      l4 == D3D12DDI_3DPIPELINELEVEL_12_1,
+                  "Profile E7x (Rev 2 SW Tier 2 + feature-level-12-2-off): keeps VRS Tier 2, tile 8, 1074=12_1");
             engine_ddi::free_adapter_caps(caps);
         }
     }
