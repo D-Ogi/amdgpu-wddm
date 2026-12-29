@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5967,
+  "ours": 5969,
   "mixed": 79,
   "foreign": 120
  },
@@ -20796,6 +20796,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/build/d3d12-build.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/build/dxvk-configs.json": {
    "state": "tracked",
    "class": "ours",
@@ -20852,6 +20857,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/build/run-radv-meson-tests.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-d3d12-build.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

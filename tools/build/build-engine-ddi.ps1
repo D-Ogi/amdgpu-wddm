@@ -55,7 +55,8 @@ param(
     # the entry path knobs (BC250_ENTRY_*). Without it, the release flavour, which has no lookup of those names.
     [switch]$Lab,
     [ValidateSet('clang-cl','msvc')][string]$Compiler='clang-cl',
-    [string]$DdiInclude, [string]$ApiInclude, [string]$MsvcReason=''
+    [string]$DdiInclude, [string]$ApiInclude, [string]$MsvcReason='',
+    [ValidateRange(1, 256)][int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 4)
 )
 # One flavour, two names: -Lab is BD-167's and -Flavour is BD-166's, and the release passes the one it knows.
 # Without this line a caller that passes one knob alone ships a release-flavour binary stamped lab, or the reverse.
@@ -63,6 +64,7 @@ if ($Lab) { $Flavour = 'lab' } elseif ($Flavour -eq 'lab') { $Lab = $true }
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\umd-compiler.ps1"
+. "$PSScriptRoot\d3d12-build.ps1"
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $root = Get-Bc250Root $repo
 $src = Join-Path $repo 'driver\umd\d3d12\engine-ddi'
@@ -339,8 +341,19 @@ try {
 
         # Native build. /analyze runs with the same /WX, so a finding fails the build.
         # MSVC is a static-analysis control; its objects are never linked into the shipped library.
-        Invoke-Step 'native library MSVC static-analysis control' { & cl.exe @flags /analyze /analyze:external- /c /Fo:analysis\ /Fd:analysis\engine-ddi.pdb @libSources }
-        Invoke-Step 'native library explicit compiler' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /c /Fo:native\ /Fd:native\engine-ddi.pdb @libSources }
+        # The analyzer and the native compiler have separate output directories.
+        # MSVC writers share a compiler PDB and must serialize access to it.
+        $analysis = $flags + @('/analyze', '/analyze:external-', '/FS', '/Fo:analysis\', '/Fd:analysis\engine-ddi.pdb')
+        $objects = $nativeFlags + @('/Fo:native\', '/Fd:native\engine-ddi.pdb')
+        if ($Compiler -eq 'msvc') { $objects += '/FS' }
+        $test = New-Bc250TestBuild cl.exe @flags /Fe:replay-test.exe (Join-Path $src 'tests\replay-test.cpp') engine-ddi.lib
+        $replay = Split-Bc250TestBuild $test 'engine-ddi.lib'
+        $batch = @(
+            $replay.Compile
+            New-Bc250ObjectBuild 'cl.exe' $analysis $libSources
+            New-Bc250ObjectBuild $compilerExe $objects $libSources
+        )
+        Invoke-Bc250BuildBatch -Commands $batch -Jobs $Jobs
         $nativeObjs = @($libSources | ForEach-Object { Join-Path 'native' ([IO.Path]::ChangeExtension((Split-Path -Leaf $_), '.obj')) })
         Invoke-Step 'native library link' { & lib.exe /nologo /Brepro /OUT:engine-ddi.lib @nativeObjs }
         $symbols = & dumpbin.exe /nologo /symbols engine-ddi.lib
@@ -348,30 +361,35 @@ try {
         $harnessSymbols = @($symbols | Select-String -Pattern 'harness_' -SimpleMatch)
         if ($harnessSymbols.Count) { throw "native engine-ddi.lib contains harness symbols: $($harnessSymbols[0].Line)" }
         Write-Host 'native engine-ddi.lib: no harness_ symbols'
-        Invoke-Step 'native policy test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:native-policy-test.exe (Join-Path $src 'tests\native-policy-test.cpp') engine-ddi.lib }
+
+        # Start the replay test build first. Run the tests in the same order as the serial build.
+        $tests = @(
+            $replay.Link
+            New-Bc250TestBuild cl.exe @flags /analyze /analyze:external- /Fe:slab-pool-test.exe (Join-Path $src 'tests\slab-pool-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild cl.exe @flags /Fe:native-policy-test.exe (Join-Path $src 'tests\native-policy-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild cl.exe @flags /Fe:surface-layout-test.exe (Join-Path $src 'tests\surface-layout-test.cpp')
+            New-Bc250TestBuild $compilerExe @nativeFlags /Fe:shared-resource-test.exe (Join-Path $src 'tests\shared-resource-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild cl.exe @flags /Fe:caps-test.exe (Join-Path $src 'tests\caps-test.cpp') engine-ddi.lib dxgi.lib
+            New-Bc250TestBuild cl.exe @flags /Fe:pipeline-stream-test.exe (Join-Path $src 'tests\pipeline-stream-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild cl.exe @flags /Fe:generic-debug-break-test.exe (Join-Path $src 'tests\generic-debug-break-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild cl.exe @flags /Fe:release-gate-test.exe (Join-Path $src 'tests\release-gate-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild cl.exe @flags /Fe:borrowed-release-test.exe (Join-Path $src 'tests\borrowed-release-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild $compilerExe @nativeFlags /Fe:diag-refusal-test.exe (Join-Path $src 'tests\diag-refusal-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild $compilerExe @nativeFlags /Fe:markers-test.exe (Join-Path $src 'tests\markers-test.cpp') engine-ddi.lib
+        )
+        Invoke-Bc250BuildBatch -Commands $tests -Jobs $Jobs
+
         Invoke-HostTest .\native-policy-test.exe 'native policy test'
-        Invoke-Step 'surface layout test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:surface-layout-test.exe (Join-Path $src 'tests\surface-layout-test.cpp') }
         Invoke-HostTest .\surface-layout-test.exe 'surface layout test'
-        # The ENGINE LAYOUT adapter (shared-resource.h) has no engine call, so its host test needs no engine.
-        Invoke-Step 'shared resource adapter test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:shared-resource-test.exe (Join-Path $src 'tests\shared-resource-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\shared-resource-test.exe 'shared resource adapter test'
-        Invoke-Step 'caps test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:caps-test.exe (Join-Path $src 'tests\caps-test.cpp') engine-ddi.lib dxgi.lib }
         Invoke-HostTest .\caps-test.exe 'caps test (stub engine)'
-        Invoke-Step 'pipeline stream test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:pipeline-stream-test.exe (Join-Path $src 'tests\pipeline-stream-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\pipeline-stream-test.exe 'pipeline stream test'
-        Invoke-Step 'generic debug break test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:generic-debug-break-test.exe (Join-Path $src 'tests\generic-debug-break-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\generic-debug-break-test.exe 'generic debug break test'
-        Invoke-Step 'release gate test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:release-gate-test.exe (Join-Path $src 'tests\release-gate-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\release-gate-test.exe 'release gate test'
-        Invoke-Step 'slab pool test build' { & cl.exe @flags /analyze /analyze:external- /Fo:native\ /Fd:native\ /Fe:slab-pool-test.exe (Join-Path $src 'tests\slab-pool-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\slab-pool-test.exe 'slab pool test'
-        Invoke-Step 'borrowed release line test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:borrowed-release-test.exe (Join-Path $src 'tests\borrowed-release-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\borrowed-release-test.exe 'borrowed release line test'
-        Invoke-Step 'diagnostic refusal line test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:diag-refusal-test.exe (Join-Path $src 'tests\diag-refusal-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\diag-refusal-test.exe 'diagnostic refusal line test'
-        Invoke-Step 'replay test build' { & cl.exe @flags /Fo:native\ /Fd:native\ /Fe:replay-test.exe (Join-Path $src 'tests\replay-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\replay-test.exe 'replay test'
-        Invoke-Step 'markers test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:markers-test.exe (Join-Path $src 'tests\markers-test.cpp') engine-ddi.lib }
         Invoke-HostTest .\markers-test.exe 'markers test'
     } finally { Pop-Location }
 } finally { Restore-ProcessEnvironment $saved }
