@@ -52,7 +52,9 @@ body='\n'.join([
         'static NTSTATUS Bc250WddmDestroyAllocation(',
         'static NTSTATUS WddmControlInterruptCommon(',
         'static NTSTATUS Bc250WddmControlInterrupt(',
-        'static NTSTATUS Bc250WddmControlInterrupt2('))])
+        'static NTSTATUS Bc250WddmControlInterrupt2(')),
+    between('#if defined(AMDGPU_WDDM_LAB_FLAVOUR)\n// ---- BD-223 (lab flavour): plane 0 of the multiplane-overlay DDIs',
+            '// ---- the table')])
 fixture=Path(__file__).with_name('vidpn_flip_test.c').read_text()
 otg_inc='#include "otg_vsync.h"    /* per-source and per-OTG VSync state, as the driver has it */'
 if fixture.count(otg_inc)!=1: raise SystemExit('the fixture has no single otg_vsync.h include')

@@ -134,6 +134,13 @@ static void Verdicts(void)
     p = Plane(); p.PlaneCount = 0u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_COUNT);
     p = Plane(); p.PlaneCount = 2u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_COUNT);
     p = Plane(); p.SourceId = 1u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_SOURCE);
+    /* Active source count: SourceCount 0 defaults to 1; SourceCount 2 admits sources 0 and 1 and refuses 2. */
+    p = Plane(); p.SourceCount = 2u; p.SourceId = 1u;
+    CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_OK);
+    CHECK(Bc250Mpo3PlaneRule(&p, 1u) == BC250_MPO3_OK);
+    p.SourceId = 2u;
+    CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_SOURCE);
+    CHECK(Bc250Mpo3PlaneRule(&p, 1u) == BC250_MPO3_SOURCE);
     p = Plane(); p.LayerIndex = 1u; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_LAYER);
     /* Each rectangle, each edge: a scaled, placed or clipped plane is not this rule's. */
     p = Plane(); p.Src.Right = 1280; CHECK(Bc250Mpo3PlaneVerdict(&p) == BC250_MPO3_GEOMETRY);

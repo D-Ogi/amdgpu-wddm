@@ -20,7 +20,7 @@ param(
                  'report-inactive', 'count-without-current', 'count-one', 'layer', 'clip-unchecked',
                  'origin-unchecked', 'rotation', 'post-unchecked', 'flags-mirror-only', 'scaled-keeps-geometry',
                  'scaled-skips-all', 'shown-stays-pending', 'hdr10-everywhere',
-                 'hdr10-nowhere')][string]$Mutation = ''
+                 'hdr10-nowhere', 'source-zero-only', 'source-unbounded')][string]$Mutation = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,6 +70,12 @@ $mutations = [ordered]@{
         why = 'Check approves a post-composition transform' }
     'flags-mirror-only' = @{ find = 'if (P->Flags != 0u) return BC250_MPO3_FLAGS;'; with = 'if (P->Flags & 3u) return BC250_MPO3_FLAGS;'
         why = 'Check approves a flag bit it does not know' }
+    'source-zero-only' = @{ find = 'if (P->SourceId >= (P->SourceCount ? P->SourceCount : 1u)) return BC250_MPO3_SOURCE;'
+        with = 'if (P->SourceId != 0u) return BC250_MPO3_SOURCE;'
+        why = 'Check refuses active secondary sources even when SourceCount > 1' }
+    'source-unbounded' = @{ find = 'if (P->SourceId >= (P->SourceCount ? P->SourceCount : 1u)) return BC250_MPO3_SOURCE;'
+        with = 'if (((void)P, 0)) return BC250_MPO3_SOURCE;'
+        why = 'Check admits an out-of-range SourceId' }
 }
 
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath

@@ -54,6 +54,10 @@ param(
                  'mpo3-imm-dcnfmt-dropped', 'mpo3-imm-hsync-dropped',
                  'mpo3-describe-scannable-dropped', 'flip-scannable-dropped',
                  'mpo-caps-render-only-guard', 'mpo3-flip-render-only-guard', 'vsync-ctrl-render-only-guard',
+                 'mpo-caps-source-zero-only', 'mpo-caps-stretch-secondary',
+                 'mpo-post-caps-source-zero-only', 'mpo3-postcomp-source-zero-only',
+                 'mpo3-hdr10-secondary-allow', 'mpo3-hdrmeta-secondary-leak',
+                 'mpo2-check-unmapped-secondary', 'mpo2-check-scaled-secondary', 'mpo2-set-scaled-secondary',
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
                  'group-post-ignored', 'group-source-ignored',
                  'source-notify-wrong-slot', 'source-destroy-only-zero', 'source-destroy-scan-only-zero',
@@ -450,9 +454,18 @@ $labMutations = [ordered]@{
     'group-post-ignored' = @{ find = 'Description->PostCompositionChanged |= facts.PostPresent && (facts.PostFlags ||'
         with = 'Description->PostCompositionChanged |= 0 && facts.PostPresent && (facts.PostFlags ||'
         why = 'a mirrored post-composition is not reported to the planner' }
-    'group-source-ignored' = @{ find = 'if (p->VidPnSourceId != 0) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }'
-        with = 'if (((void)p->VidPnSourceId, 0)) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }'
-        why = 'a plane of another source is described' }}
+    'group-source-ignored' = @{ find = 'if (WddmSource(wddm, p->VidPnSourceId) == NULL || p->VidPnSourceId != sourceId) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }'
+        with = 'if (((void)wddm, (void)sourceId, (void)p->VidPnSourceId, 0)) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }'
+        why = 'a plane of an out-of-range or mismatched source is described' }
+    'mpo2-check-unmapped-secondary' = @{ find = 'if (verdict == BC250_PLANE_OK && !WddmMpo3SourceRouteReady(device, p->VidPnSourceId))'
+        with = 'if (verdict == BC250_PLANE_OK && ((void)WddmMpo3SourceRouteReady(device, p->VidPnSourceId), 0))'
+        why = 'Check2 admits a secondary source with no mapped running OTG route' }
+    'mpo2-check-scaled-secondary' = @{ find = 'if (verdict == BC250_PLANE_OK && !plan.Identity && p->VidPnSourceId != 0)'
+        with = 'if (verdict == BC250_PLANE_OK && !plan.Identity && ((void)p->VidPnSourceId, 0))'
+        why = 'Check2 admits a scaled plane on a secondary source and invokes DML' }
+    'mpo2-set-scaled-secondary' = @{ find = 'if (pSet->VidPnSourceId != 0) { verdict = BC250_PLANE_ARGS; goto refused; }'
+        with = 'if (((void)pSet->VidPnSourceId, 0)) { verdict = BC250_PLANE_ARGS; goto refused; }'
+        why = 'SetAddress2 programs a scaled plane on a secondary source using source 0 approval' }}
 # BD-223: both flavours compile and test the same Check3, SetAddress3 and WITNESS start-gate implementation.
 $planeMutations = [ordered]@{
     'flip-shape-lost' = @{ find = 'immediate, Surface->Shape, &physical, &wrote);'
@@ -535,6 +548,24 @@ $planeMutations = [ordered]@{
     'vsync-ctrl-render-only-guard' = @{ find = "    case DXGK_INTERRUPT_CRTC_VSYNC:`n        if (device != NULL && !Bc250DisplayBackendHasDisplay(device->DisplayBackend))`n        {`n            status = STATUS_NOT_IMPLEMENTED;`n            break;`n        }"
         with = "    case DXGK_INTERRUPT_CRTC_VSYNC:"
         why = 'WddmControlInterruptCommon accepts CRTC_VSYNC and arms VSync on a render-only adapter' }
+    'mpo-caps-source-zero-only' = @{ find = "    if (WddmSource(wddm, pCaps->VidPnSourceId) == NULL) return STATUS_INVALID_PARAMETER;`n    if (pCaps->VidPnSourceId == 0 && (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS)) stretch = 1;"
+        with = "    if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;`n    if (pCaps->VidPnSourceId == 0 && (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS)) stretch = 1;"
+        why = 'Bc250WddmGetMultiplaneOverlayCaps hardcodes VidPnSourceId == 0 instead of checking WddmSource' }
+    'mpo-caps-stretch-secondary' = @{ find = '    if (pCaps->VidPnSourceId == 0 && (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS)) stretch = 1;'
+        with = '    if (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS) stretch = 1;'
+        why = 'Bc250WddmGetMultiplaneOverlayCaps advertises stretch caps on secondary sources' }
+    'mpo-post-caps-source-zero-only' = @{ find = "    if (WddmSource(wddm, pCaps->VidPnSourceId) == NULL) return STATUS_INVALID_PARAMETER;`n    // A post-composition of anything but the identity is refused by the same check (BC250_MPO3_POST), so no"
+        with = "    if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;`n    // A post-composition of anything but the identity is refused by the same check (BC250_MPO3_POST), so no"
+        why = 'Bc250WddmGetPostCompositionCaps hardcodes VidPnSourceId == 0 instead of checking WddmSource' }
+    'mpo3-postcomp-source-zero-only' = @{ find = '    post = WddmMpo3FindPost(pCheck, p ? p->VidPnSourceId : 0u);'
+        with = '    post = WddmMpo3FindPost(pCheck, 0u);'
+        why = 'Bc250WddmCheckMultiPlaneOverlaySupport3 matches post-composition against source 0 instead of the plane source' }
+    'mpo3-hdr10-secondary-allow' = @{ find = '    P->AllowHdr10 = (SourceId == 0u && Bc250DcnCapsHdr10(Device->DcnCaps) &&'
+        with = '    P->AllowHdr10 = (((void)SourceId, Bc250DcnCapsHdr10(Device->DcnCaps)) &&'
+        why = 'WddmMpo3PlaneOf admits HDR10 planes on secondary sources when source 0 has CommittedHdr10' }
+    'mpo3-hdrmeta-secondary-leak' = @{ find = '    if (SourceId != 0u || HdrMeta == NULL) return;'
+        with = '    if (((void)SourceId, 0) || HdrMeta == NULL) return;'
+        why = 'WddmMpo3ProcessHdrMeta lets secondary-source flips overwrite or clear target 0 HDR10 InfoFrame' }
 }
 $flavour = @('-Wno-multichar', "/I$repo\driver\kmd\test", "/I$repo\driver\shim\dml201")
 # Both flavours link the actual translation, scaled-plane rule, scaler tables, display I/O and EDID sources.

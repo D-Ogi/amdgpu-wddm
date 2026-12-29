@@ -104,6 +104,13 @@ int main(void)
     CHECK(Bc250OverlayPrepare(&r,w,bytes,NULL)==BC250_OVERLAY_ARGUMENT);
     BAD(Count,0,BC250_OVERLAY_TOPOLOGY); BAD(Count,1,BC250_OVERLAY_TOPOLOGY); BAD(Count,3,BC250_OVERLAY_TOPOLOGY);
     BAD(SourceId,1,BC250_OVERLAY_TOPOLOGY); BAD(PostCompositionChanged,1,BC250_OVERLAY_TOPOLOGY);
+    // Active source count: SourceCount 2 admits source 1 and refuses source 2; SourceCount 8 clamps to TimingGenerators.
+    bad=r; bad.SourceCount=2; bad.SourceId=1;
+    CHECK(Bc250OverlayPrepare(&bad,w,bytes,q)==BC250_OVERLAY_OK);
+    bad.SourceId=2; Refused(&bad,w,bytes,q,BC250_OVERLAY_TOPOLOGY);
+    bad=r; bad.SourceCount=8; bad.SourceId=1;
+    CHECK(Bc250OverlayPrepare(&bad,w,bytes,q)==BC250_OVERLAY_OK);
+    bad.SourceId=Bc250DcnCaps201.TimingGenerators; Refused(&bad,w,bytes,q,BC250_OVERLAY_TOPOLOGY);
     BAD(Plane[1].LayerIndex,1,BC250_OVERLAY_TOPOLOGY); BAD(Plane[1].LayerIndex,32,BC250_OVERLAY_TOPOLOGY);
     BAD(Plane[1].Format,BC250_LINEAR_RGBA8,BC250_OVERLAY_TOPOLOGY);
     BAD(Plane[0].Format,BC250_LINEAR_AMD_AYCRCB8,BC250_OVERLAY_FORMAT);
@@ -162,6 +169,13 @@ int main(void)
         DBAD(Plane[0].ChromaPitchBytes,256,BC250_OVERLAY_LAYOUT);
         DBAD(Plane[0].Width,0,BC250_OVERLAY_LAYOUT);
         DBAD(Count,1,BC250_OVERLAY_TOPOLOGY);
+        DBAD(SourceId,1,BC250_OVERLAY_TOPOLOGY);
+        dbad=d; dbad.SourceCount=2; dbad.SourceId=1;
+        CHECK(Bc250OverlayDescribe(&dbad,&Bc250DcnCaps201,&r.Timing,w,bytes,q)==BC250_OVERLAY_OK && q->Described==1 && !q->Ready);
+        dbad.SourceId=2; memset(q,0xa5,sizeof(*q));
+        CHECK(Bc250OverlayDescribe(&dbad,&Bc250DcnCaps201,&r.Timing,w,bytes,q)==BC250_OVERLAY_TOPOLOGY && !memcmp(q,&zero,sizeof(zero)));
+        dbad=d; dbad.SourceCount=8; dbad.SourceId=Bc250DcnCaps201.TimingGenerators; memset(q,0xa5,sizeof(*q));
+        CHECK(Bc250OverlayDescribe(&dbad,&Bc250DcnCaps201,&r.Timing,w,bytes,q)==BC250_OVERLAY_TOPOLOGY && !memcmp(q,&zero,sizeof(zero)));
         DBAD(Plane[1].Format,BC250_LINEAR_RGBA8,BC250_OVERLAY_TOPOLOGY);
         DBAD(Plane[1].Color,BC250_INPUT_RGB_FULL,BC250_OVERLAY_COLOR);
         memset(q,0xa5,sizeof(*q));

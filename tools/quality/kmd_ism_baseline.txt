@@ -179,7 +179,6 @@ sticky _BC250_START_HEALTH_STATE.Recovered
 sticky _BC250_WDDM_OBJECT.UmdAlloc
 sticky _BC250_WDDM_OBJECT.UmdContext
 sticky _DCN_CURSOR.EverReady
-sticky _DCN_CURSOR.ShapeValid
 sticky _DCN_CURSOR.Stopped
 switch WddmSubmitDpcCheck BC250_SUBMIT_OBSERVATION
 switch bc250_fw_locate bc250_fw_id

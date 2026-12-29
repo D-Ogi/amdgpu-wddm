@@ -11,7 +11,7 @@
 
 
 typedef struct BC250_OVERLAY_REQUEST {
-    unsigned Count, SourceId, PostCompositionChanged;
+    unsigned Count, SourceId, PostCompositionChanged, SourceCount;
     const BC250_DCN_CAPS* Caps;   // the display IP row (dcn_caps.h); NULL refuses
     unsigned long long McBase, VramPhysical, VramLength;
     BC250_DML201_INPUT Timing;

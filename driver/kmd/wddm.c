@@ -14855,14 +14855,17 @@ static void WddmMpo3Rect(_In_ const RECT* From, _Out_ BC250_MPO3_RECT* To)
 }
 
 // The facts of one plane for Bc250Mpo3PlaneVerdict, against the committed source mode. Post is the post-composition
-// of source 0, NULL for none.
+// of SourceId, NULL for none.
 static void WddmMpo3PlaneOf(_In_ BC250_DEVICE* Device, UINT PlaneCount, UINT SourceId, UINT LayerIndex,
                             _In_ const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3* A,
                             _In_opt_ const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* Post, _Out_ BC250_MPO3_PLANE* P)
 {
+    const BC250_WDDM* wddm = WddmOf(Device);
+
     RtlZeroMemory(P, sizeof(*P));
     P->PlaneCount = PlaneCount;
     P->SourceId = SourceId;
+    P->SourceCount = wddm != NULL ? WddmActiveSources(wddm) : 0u;
     P->LayerIndex = LayerIndex;
     WddmMpo3Rect(&A->SrcRect, &P->Src);
     WddmMpo3Rect(&A->DstRect, &P->Dst);
@@ -14880,7 +14883,7 @@ static void WddmMpo3PlaneOf(_In_ BC250_DEVICE* Device, UINT PlaneCount, UINT Sou
     }
     P->ModeWidth = DisplaySourceWidth(Device);
     P->ModeHeight = DisplaySourceHeight(Device);
-    P->AllowHdr10 = (Bc250DcnCapsHdr10(Device->DcnCaps) &&
+    P->AllowHdr10 = (SourceId == 0u && Bc250DcnCapsHdr10(Device->DcnCaps) &&
                      InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) != 0) ? 1u : 0u;
 }
 
@@ -14958,10 +14961,9 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     if (GuardLabComposeWindows()) return STATUS_NOT_SUPPORTED;
 #endif
-    // One display source owns the overlay pipeline (docs/design/mpo.md, The hardware). Any other source is a
-    // request this adapter cannot answer, and the set-address flip of the same family refuses it the same way.
-    if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
-    if (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS) stretch = 1;
+    // Validate against active sources in this start inventory; out-of-range sources fail with INVALID_PARAMETER.
+    if (WddmSource(wddm, pCaps->VidPnSourceId) == NULL) return STATUS_INVALID_PARAMETER;
+    if (pCaps->VidPnSourceId == 0 && (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS)) stretch = 1;
     immediate = WddmMpoImmediateFlipSupported(
         (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK) ? TRUE : FALSE, BC250_WDDM_FLIP_IMMEDIATE_MMIO,
         device->WddmLevel);
@@ -14996,12 +14998,13 @@ static NTSTATUS Bc250WddmGetPostCompositionCaps(_In_ const HANDLE hAdapter,
                                                 _Inout_ DXGKARG_GETPOSTCOMPOSITIONCAPS* pCaps)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    BC250_WDDM* wddm = hAdapter != NULL ? WddmOf(hAdapter) : NULL;
     LONG note;
 
     if (pCaps == NULL || hAdapter == NULL) return STATUS_INVALID_PARAMETER;
-    if (WddmOf(hAdapter) == NULL) return STATUS_DEVICE_NOT_READY;
+    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
+    if (WddmSource(wddm, pCaps->VidPnSourceId) == NULL) return STATUS_INVALID_PARAMETER;
     // A post-composition of anything but the identity is refused by the same check (BC250_MPO3_POST), so no
     // post-composition scaling is offered, in either flavour and for every selector value.
     WddmMpoCapsFactor(&pCaps->MaxStretchFactor, BC250_WDDM_MPO_ONE_BITS);
@@ -15134,6 +15137,12 @@ static unsigned WddmMpo3CheckScaled(_In_ BC250_DEVICE* Device, _In_ const BC250_
     ULONG verdict;
 
     RtlZeroMemory(&dml, sizeof(dml));
+    // Scaled plane-0 scaler/DML programming stays gated to source 0 until per-pipe scaler/DML lands in Step 9.
+    if (P->VidPnSourceId != 0) {
+        *Scanout = BC250_SCANOUT_NO_ALLOCATION;
+        *PlaneVerdict = BC250_PLANE_ARGS;
+        return BC250_MPO3_SOURCE;
+    }
     WddmPlaneAttrs3(&P->PlaneAttributes, &attrs);
     WddmPlaneRequestOf(Device, Wddm, PlaneCount, P->LayerIndex, TRUE, P->hAllocation, &attrs, &r, Scanout);
     verdict = Bc250PlanePrepare(&r, &plan);
@@ -15166,19 +15175,23 @@ static NTSTATUS WddmMpo3GroupDescribe(_In_ BC250_DEVICE* Device, _In_ const DXGK
     _In_opt_ const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* Post, _In_reads_(2) const BC250_MPO_STORAGE* Storage,
     _Out_ BC250_OVERLAY_DESCRIPTION* Description)
 {
-    UINT i;
+    BC250_WDDM* wddm = WddmOf(Device);
+    UINT i, sourceId;
     RtlZeroMemory(Description, sizeof(*Description));
-    if (Check->PlaneCount != 2 || !Check->ppPlanes || !Check->ppPlanes[0] || !Check->ppPlanes[1])
+    if (wddm == NULL || Check->PlaneCount != 2 || !Check->ppPlanes || !Check->ppPlanes[0] || !Check->ppPlanes[1])
         return STATUS_INVALID_PARAMETER;
+    sourceId = Check->ppPlanes[0]->VidPnSourceId;
     Description->Count = 2;
+    Description->SourceId = sourceId;
+    Description->SourceCount = WddmActiveSources(wddm);
     for (i = 0; i < 2; i++) {
         const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2* p = Check->ppPlanes[i];
         const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3* a = &p->PlaneAttributes;
         const BC250_WDDM_ALLOCATION_PRIVATE* s = &Storage[i].Surface;
         BC250_OVERLAY_INPUT* out = &Description->Plane[i];
         BC250_MPO3_PLANE facts;
-        if (p->VidPnSourceId != 0) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }
-        WddmMpo3PlaneOf(Device, 1, 0, 0, a, Post, &facts);
+        if (WddmSource(wddm, p->VidPnSourceId) == NULL || p->VidPnSourceId != sourceId) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }
+        WddmMpo3PlaneOf(Device, 1, p->VidPnSourceId, 0, a, Post, &facts);
         Description->PostCompositionChanged |= facts.PostPresent && (facts.PostFlags ||
             facts.PostRotation != BC250_MPO3_ROTATION_IDENTITY ||
             !Bc250Mpo3WholeMode(&facts.PostSrc, facts.ModeWidth, facts.ModeHeight) ||
@@ -15203,10 +15216,12 @@ static NTSTATUS WddmMpo3GroupDescribe(_In_ BC250_DEVICE* Device, _In_ const DXGK
             default: RtlZeroMemory(Description, sizeof(*Description)); return STATUS_NOT_SUPPORTED;
             }
         } else {
-            if (s->Format == D3DDDIFMT_A8R8G8B8) out->Format = BC250_LINEAR_BGRA8;
-            else if (s->Format == D3DDDIFMT_X8R8G8B8) out->Format = BC250_LINEAR_BGRX8;
-            else if (s->Format == D3DDDIFMT_A8B8G8R8) out->Format = BC250_LINEAR_RGBA8;
-            else { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_NOT_SUPPORTED; }
+            switch (s->Format) {
+            case D3DDDIFMT_A8R8G8B8: out->Format = BC250_LINEAR_BGRA8; break;
+            case D3DDDIFMT_X8R8G8B8: out->Format = BC250_LINEAR_BGRX8; break;
+            case D3DDDIFMT_A8B8G8R8: out->Format = BC250_LINEAR_RGBA8; break;
+            default: RtlZeroMemory(Description, sizeof(*Description)); return STATUS_NOT_SUPPORTED;
+            }
             if ((UINT)a->ColorSpaceType != D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) {
                 RtlZeroMemory(Description, sizeof(*Description)); return STATUS_NOT_SUPPORTED;
             }
@@ -15224,6 +15239,24 @@ static NTSTATUS WddmMpo3CheckGroup(BC250_DEVICE* Device, BC250_WDDM* Wddm,
     const DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3* Check, const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* Post,
     BC250_LINK_OVERLAY_CHECK* Out);
 #endif
+
+static const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* WddmMpo3FindPost(
+    _In_ const DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3* Check, UINT SourceId)
+{
+    UINT i;
+    for (i = 0; Check->ppPostComposition != NULL && i < Check->PostCompositionCount; i++)
+        if (Check->ppPostComposition[i] != NULL && Check->ppPostComposition[i]->VidPnSourceId == SourceId)
+            return &Check->ppPostComposition[i]->PostComposition;
+    return NULL;
+}
+
+// Secondary sources require a mapped running OTG route before Check3 admits flips so no pending flip
+// can hang waiting for VSync retirement (Bc250DisplayStartInventory exposes 1 source today; Step 9
+// enables secondary OTG programming).
+static BOOLEAN WddmMpo3SourceRouteReady(_In_ const BC250_DEVICE* Device, UINT SourceId)
+{
+    return (SourceId == 0u || Bc250OtgRunningCloneCount(Device->Otg, SourceId) != 0u) ? TRUE : FALSE;
+}
 
 static DXGKDDI_CHECKMULTIPLANEOVERLAYSUPPORT3 Bc250WddmCheckMultiPlaneOverlaySupport3;
 static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapter,
@@ -15254,11 +15287,8 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
     RtlZeroMemory(&plane, sizeof(plane));
     // The log budget first, so that the lines of one call carry one number.
     note = InterlockedIncrement(&wddm->Mpo3Notes);
-    for (i = 0; pCheck->ppPostComposition != NULL && i < pCheck->PostCompositionCount; i++)
-        if (pCheck->ppPostComposition[i] != NULL && pCheck->ppPostComposition[i]->VidPnSourceId == 0) {
-            post = &pCheck->ppPostComposition[i]->PostComposition;
-            break;
-        }
+    if (pCheck->PlaneCount != 0 && pCheck->ppPlanes != NULL) p = pCheck->ppPlanes[0];
+    post = WddmMpo3FindPost(pCheck, p ? p->VidPnSourceId : 0u);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     // BD-223 Part Y, lab flavour only: the preflight answer goes to the log and never to Supported, so the release
     // flavour does not pay for it (allocation, FPU save, DML under the connector lock) until it becomes the admission.
@@ -15277,14 +15307,14 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
         }
     }
 #endif
-    if (pCheck->PlaneCount != 0 && pCheck->ppPlanes != NULL && pCheck->ppPlanes[0] != NULL) {
-        p = pCheck->ppPlanes[0];
+    if (p != NULL) {
         WddmMpo3PlaneOf(device, pCheck->PlaneCount, p->VidPnSourceId, p->LayerIndex, &p->PlaneAttributes, post, &plane);
         verdict = Bc250Mpo3PlaneVerdict(&plane);
-        // BD-223: with the lab bit, the rule without the geometry test names the refusal of a plane 0 of another
-        // geometry (rotation, flags, blend, colour space, post-composition), and a plane that passes it goes to the
-        // scaled-plane rule, which takes the scan-out rule at the allocation's own size.
-        if (verdict == BC250_MPO3_GEOMETRY && (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
+        if (verdict == BC250_MPO3_OK && !WddmMpo3SourceRouteReady(device, p->VidPnSourceId))
+            verdict = BC250_MPO3_SOURCE;
+        // Full-size Check3 admits any active mapped source; scaled plane-0 stays gated to source 0 until Step 9.
+        if (verdict == BC250_MPO3_GEOMETRY && p->VidPnSourceId == 0 &&
+            (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
             verdict = Bc250Mpo3PlaneRule(&plane, 1u);
             scaled = verdict == BC250_MPO3_OK ? 1u : 0u;
         }
@@ -15333,9 +15363,9 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
 }
 
 // DIRQL-safe HDR10 static metadata handoff from MPO3 flips to ConnectorWorker (PASSIVE_LEVEL).
-static void WddmMpo3ProcessHdrMeta(_In_ BC250_DEVICE* Device, _In_opt_ const DXGK_HDR_METADATA* HdrMeta)
+static void WddmMpo3ProcessHdrMeta(_In_ BC250_DEVICE* Device, UINT SourceId, _In_opt_ const DXGK_HDR_METADATA* HdrMeta)
 {
-    if (HdrMeta == NULL) return;
+    if (SourceId != 0u || HdrMeta == NULL) return;
     if (!Bc250DcnCapsHdr10(Device->DcnCaps)) return;
     if (InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) == 0) return;
     if (HdrMeta->Type == D3DDDI_HDR_METADATA_TYPE_HDR10 &&
@@ -15427,7 +15457,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         if (NT_SUCCESS(status)) {
             WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
             WddmMpo3ConvertPlanes(wddm, pSet, NULL);
-            WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
+            WddmMpo3ProcessHdrMeta(device, pSet->VidPnSourceId, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
         return status;
     }
@@ -15441,16 +15471,16 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         if (!NT_SUCCESS(status)) { InterlockedIncrement(&wddm->Mpo3Failed); return status; }
         WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
         WddmMpo3ConvertPlanes(wddm, pSet, NULL);
-        WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
+        WddmMpo3ProcessHdrMeta(device, pSet->VidPnSourceId, pSet->pHDRMetaData);
         return status;
     }
-    // An approved scaled plane uses the shape that Check3 fitted to this mode. Otherwise retain the full-surface
-    // transaction: this can be the OS desktop flip without a preceding Check. The transaction still admits the
-    // allocation and residency; falling back never bypasses those checks.
-    WddmMpo3PlaneOf(device, 1, 0, 0, &plane->PlaneAttributes, pSet->pPostComposition, &facts);
+    // Full-size MPO3 flip admits any active SourceId < SourceCount (1 source today; Step 9 must require a mapped
+    // running OTG on secondary sources before admitting flips so pending flips cannot hang). Scaled MPO3 flips stay
+    // gated to source 0 until per-pipe scaler/DML lands in Step 9.
+    WddmMpo3PlaneOf(device, 1, pSet->VidPnSourceId, 0, &plane->PlaneAttributes, pSet->pPostComposition, &facts);
     verdict = Bc250Mpo3PlaneVerdict(&facts);
     data = plane->ppContextData[0];
-    if (verdict == BC250_MPO3_GEOMETRY && data->hAllocation != NULL &&
+    if (verdict == BC250_MPO3_GEOMETRY && pSet->VidPnSourceId == 0 && data->hAllocation != NULL &&
         (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
         BC250_WDDM_PLANE_ATTRS attrs;
         BC250_PLANE_REQUEST r;
@@ -15517,7 +15547,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
                 device->WddmLevel >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)
                 plane->OutputFlags.HsyncInterruptCompletion = 1;
             WddmMpo3ConvertPlanes(wddm, pSet, plane);
-            WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
+            WddmMpo3ProcessHdrMeta(device, pSet->VidPnSourceId, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
     }
     return status;
@@ -15731,6 +15761,19 @@ static void WddmPlaneAttrs2(_In_ const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2* A, _
     To->StretchQuality = (UINT)A->StretchQuality;
 }
 
+static void WddmMpo2LogDml(_Inout_ BC250_WDDM* Wddm, _In_ const BC250_DCN_PLANE_CHECK* Dml, ULONG Verdict)
+{
+    UNREFERENCED_PARAMETER(Dml);
+    UNREFERENCED_PARAMETER(Verdict);
+    if (Bc250LogFirst(InterlockedIncrement(&Wddm->PlaneNotes), BC250_WDDM_LOG_CALLS)) {
+        GuardLog("wddm: MPO check DML 0x%08X result %d valid %lu disp %lu/%lu dpp %lu/%lu kHz -> %s",
+                 (ULONG)Dml->Status, Dml->Result, Dml->Valid, Dml->DispClockKhz, Dml->BudgetDispKhz, Dml->DppClockKhz,
+                 Dml->BudgetDppKhz, Bc250PlaneVerdictText(Verdict));
+        GuardLog("wddm: MPO check sync vstartup %lu/%lu vupdate %lu/%lu vready %lu width %lu", Dml->VStartup,
+                 Dml->OtgVStartup, Dml->VUpdateOffset, Dml->OtgVUpdateOffset, Dml->VReady, Dml->VUpdateWidth);
+    }
+}
+
 static DXGKDDI_CHECKMULTIPLANEOVERLAYSUPPORT2 Bc250WddmCheckMultiPlaneOverlaySupport2;
 static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport2(_In_ const HANDLE hAdapter,
                                                         _Inout_ DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT2* pCheck)
@@ -15756,25 +15799,24 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport2(_In_ const HANDLE hAdapt
     }
     RtlZeroMemory(&r, sizeof(r));
     RtlZeroMemory(&plan, sizeof(plan));
-    if (pCheck->PlaneCount != 0 && pCheck->pPlanes != NULL && pCheck->pPlanes[0].VidPnSourceId == 0) {
+    if (pCheck->PlaneCount != 0 && pCheck->pPlanes != NULL &&
+        WddmSource(wddm, pCheck->pPlanes[0].VidPnSourceId) != NULL) {
         p = &pCheck->pPlanes[0];
         WddmPlaneAttrs2(&p->PlaneAttributes, &attrs);
         WddmPlaneRequestOf(device, wddm, pCheck->PlaneCount, p->LayerIndex, TRUE, p->hAllocation, &attrs, &r, &scanout);
         verdict = Bc250PlanePrepare(&r, &plan);
         // The scan-out rule after the geometry: a refused count or layer says more than the allocation does.
         if (verdict == BC250_PLANE_OK && scanout != BC250_SCANOUT_ADMIT_OK) verdict = BC250_PLANE_SCANOUT;
+        if (verdict == BC250_PLANE_OK && !WddmMpo3SourceRouteReady(device, p->VidPnSourceId))
+            verdict = BC250_PLANE_ARGS;
+        if (verdict == BC250_PLANE_OK && !plan.Identity && p->VidPnSourceId != 0)
+            verdict = BC250_PLANE_ARGS;
     }
     if (verdict == BC250_PLANE_OK && !plan.Identity) {
         // The DML step at PASSIVE_LEVEL (WddmPlaneDml), with its approval under the mode stamp.
         BC250_DCN_PLANE_CHECK dml;
         verdict = WddmPlaneDml(device, &r, &plan, &dml);
-        if (Bc250LogFirst(InterlockedIncrement(&wddm->PlaneNotes), BC250_WDDM_LOG_CALLS)) {
-            GuardLog("wddm: MPO check DML 0x%08X result %d valid %lu disp %lu/%lu dpp %lu/%lu kHz -> %s",
-                     (ULONG)dml.Status, dml.Result, dml.Valid, dml.DispClockKhz, dml.BudgetDispKhz, dml.DppClockKhz,
-                     dml.BudgetDppKhz, Bc250PlaneVerdictText(verdict));
-            GuardLog("wddm: MPO check sync vstartup %lu/%lu vupdate %lu/%lu vready %lu width %lu", dml.VStartup,
-                     dml.OtgVStartup, dml.VUpdateOffset, dml.OtgVUpdateOffset, dml.VReady, dml.VUpdateWidth);
-        }
+        WddmMpo2LogDml(wddm, &dml, verdict);
     }
     if (verdict < BC250_PLANE_VERDICTS) InterlockedIncrement(&wddm->PlaneChecks[verdict]);
     pCheck->Supported = verdict == BC250_PLANE_OK ? TRUE : FALSE;
@@ -15837,6 +15879,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(_In_ const 
     if (verdict != BC250_PLANE_OK) goto refused;
     // A plane of the source mode's own size at its origin is the full-size flip of today.
     if (plan.Identity) return WddmFlipEntry(hAdapter, &flip, NULL, FALSE, 0);
+    if (pSet->VidPnSourceId != 0) { verdict = BC250_PLANE_ARGS; goto refused; }
     if (!DcnPlaneApproved(device, &plan.Scaler, r.SurfacePitch)) {
         InterlockedIncrement(&wddm->PlaneSetsUnapproved);
         verdict = BC250_PLANE_DML;

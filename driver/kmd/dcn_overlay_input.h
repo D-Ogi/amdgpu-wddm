@@ -23,7 +23,7 @@ typedef struct BC250_OVERLAY_INPUT {
     BC250_OVERLAY_RECT Source, Destination, Clip;
 } BC250_OVERLAY_INPUT;
 typedef struct BC250_OVERLAY_DESCRIPTION {
-    unsigned Count, SourceId, PostCompositionChanged;
+    unsigned Count, SourceId, PostCompositionChanged, SourceCount;
     BC250_OVERLAY_INPUT Plane[2];
 } BC250_OVERLAY_DESCRIPTION;
 // The answer of the CPU-only Check3 preflight of the connector (ConnectorLinkOverlayCheck).

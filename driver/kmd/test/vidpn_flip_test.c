@@ -148,27 +148,28 @@ typedef struct {
 // bitfields and never as transcribed masks, and FlipFlagBits() below asserts what this copy comes out as,
 // so a transcription error in this fixture cannot pass either. Context and ContextCount: the contexts the flip
 // call carries (E5's node, WddmFlipNode), 1 + D3DDDI_MAX_BROADCAST_CONTEXT (shared/d3dukmdt.h, 64) of them.
+typedef union {
+    struct {
+        unsigned ModeChange:1;
+        unsigned FlipImmediate:1;
+        unsigned FlipOnNextVSync:1;
+        unsigned FlipStereo:1;
+        unsigned FlipStereoTemporaryMono:1;
+        unsigned FlipStereoPreferRight:1;
+        unsigned SharedPrimaryTransition:1;
+        unsigned IndependentFlipExclusive:1;
+        unsigned MoveFlip:1;
+        unsigned Reserved:23;
+    };
+    unsigned Value;
+} DXGK_SETVIDPNSOURCEADDRESS_FLAGS;
 typedef struct {
     HANDLE hAllocation;
     unsigned VidPnSourceId, PrimarySegment;
     PHYSICAL_ADDRESS PrimaryAddress;
     UINT ContextCount;
     HANDLE Context[1 + 64];
-    union {
-        struct {
-            unsigned ModeChange:1;
-            unsigned FlipImmediate:1;
-            unsigned FlipOnNextVSync:1;
-            unsigned FlipStereo:1;
-            unsigned FlipStereoTemporaryMono:1;
-            unsigned FlipStereoPreferRight:1;
-            unsigned SharedPrimaryTransition:1;
-            unsigned IndependentFlipExclusive:1;
-            unsigned MoveFlip:1;
-            unsigned Reserved:23;
-        };
-        unsigned Value;
-    } Flags;
+    DXGK_SETVIDPNSOURCEADDRESS_FLAGS Flags;
     UINT Duration;
 } DXGKARG_SETVIDPNSOURCEADDRESS;
 typedef NTSTATUS DXGKDDI_SETVIDPNSOURCEADDRESS(const HANDLE, const DXGKARG_SETVIDPNSOURCEADDRESS*);
@@ -261,6 +262,49 @@ typedef struct {
 typedef NTSTATUS DXGKDDI_CHECKMULTIPLANEOVERLAYSUPPORT3(const HANDLE, DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3*);
 typedef NTSTATUS DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3(const HANDLE, DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3*);
 typedef NTSTATUS DXGKDDI_POSTMULTIPLANEOVERLAYPRESENT(const HANDLE, const DXGKARG_POSTMULTIPLANEOVERLAYPRESENT*);
+#define DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT_PROGRESSIVE 0u
+#define DXGK_MULTIPLANE_OVERLAY_STEREO_FORMAT_MONO 0u
+#define DXGK_MULTIPLANE_OVERLAY_STEREO_FLIP_NONE 0u
+typedef struct {
+    DXGK_MULTIPLANE_OVERLAY_FLAGS Flags;
+    RECT SrcRect, DstRect, ClipRect;
+    UINT Rotation;
+    union { struct { UINT AlphaBlend:1; UINT Reserved:31; }; UINT Value; } Blend;
+    UINT VideoFrameFormat, ColorSpaceType, StereoFormat;
+    BOOL StereoLeftViewFrame0, StereoBaseViewFrame0;
+    UINT StereoFlipMode, StretchQuality;
+} DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2;
+typedef struct {
+    HANDLE hAllocation;
+    unsigned VidPnSourceId;
+    UINT LayerIndex;
+    DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2 PlaneAttributes;
+} DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE;
+typedef struct {
+    UINT PlaneCount;
+    DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE *pPlanes;
+    BOOL Supported;
+    union { struct { UINT FailingPlane:4; UINT TryAgain:1; UINT Reserved:27; }; UINT Value; } ReturnInfo;
+} DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT2;
+typedef NTSTATUS DXGKDDI_CHECKMULTIPLANEOVERLAYSUPPORT2(const HANDLE, DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT2*);
+typedef struct {
+    UINT LayerIndex;
+    BOOL Enabled;
+    UINT AllocationSegment;
+    PHYSICAL_ADDRESS AllocationAddress;
+    HANDLE hAllocation;
+    DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2 PlaneAttributes;
+} DXGK_MULTIPLANE_OVERLAY_PLANE2;
+typedef struct {
+    UINT ContextCount;
+    HANDLE Context[1 + 64];
+    DXGK_SETVIDPNSOURCEADDRESS_FLAGS Flags;
+    unsigned VidPnSourceId;
+    UINT PlaneCount;
+    DXGK_MULTIPLANE_OVERLAY_PLANE2 *pPlanes;
+    UINT Duration;
+} DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY2;
+typedef NTSTATUS DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY2(const HANDLE, const DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY2*);
 /* BD-223 (T004): DXGKARG_GETMULTIPLANEOVERLAYCAPS (shared/d3dkmddi.h 10.0.26100, line 6695) and
  * DXGKARG_GETPOSTCOMPOSITIONCAPS (line 6720), the caps a WDDM 2.2 KMD answers in place of the compositor's
  * user-mode entries. */
@@ -398,6 +442,12 @@ typedef struct {
     volatile LONG Mpo3FlipOddTaken;
     BC250_MPO3_PLANE Mpo3FlipOdd;
     ULONG ScaledPlane;              /* BD-223: LabScaledPlane, which the caps DDI reads for its lab bit */
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    volatile LONG PlaneChecks[BC250_PLANE_VERDICTS];
+    volatile LONG PlaneChecksOff;
+    volatile LONG PlaneSets, PlaneSetsScaled, PlaneSetsRefused, PlaneSetsUnapproved;
+    volatile LONG PlaneNotes;
+#endif
     volatile LONG Mpo3PlaneChecks[BC250_PLANE_VERDICTS];   /* BD-223 Part S: Check3's scaled planes by verdict */
     volatile LONG Mpo3ChecksScaled;
     volatile LONG Mpo3SetsScaled, Mpo3SetsUnapproved;
@@ -456,8 +506,17 @@ typedef struct {
     volatile LONG MpoCapsCalls;
 } BC250_DEVICE;
 static ULONG ReadULongNoFence(const volatile ULONG* p) { return *p; }
+static unsigned hdr_meta_calls;
+static BOOLEAN hdr_meta_active;
+static BC250_HDR10_METADATA hdr_meta_last;
 static void ConnectorQueueHdrMeta(BC250_DEVICE* d, BOOLEAN active, const BC250_HDR10_METADATA* meta)
-{ (void)d; (void)active; (void)meta; }
+{
+    (void)d;
+    hdr_meta_calls++;
+    hdr_meta_active = active;
+    if (meta) hdr_meta_last = *meta;
+    else memset(&hdr_meta_last, 0, sizeof(hdr_meta_last));
+}
 static ULONG vrr_state;             /* the last state that the flip path gave to the monitor packet */
 static void ConnectorQueueVrrState(BC250_DEVICE* d, ULONG state, ULONG fixedHz)
 { (void)d; (void)fixedHz; vrr_state = state; }
@@ -1075,6 +1134,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
         otg_scan_unknown[k]=0;otg_pending_samples[k]=0u;
     }}
     mpo_reports=mpo_empty=mpo_target=0;mpo_id=0;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    hdr_meta_calls=0;hdr_meta_active=FALSE;memset(&hdr_meta_last,0,sizeof(hdr_meta_last));
     arms=logs=stalls1=stalls10=delays=stall_release_at=delay_release_at=delay_fault_at=0;
     delay_qpc_step=1000;qpc_jump_delta=0;qpc_frozen=0;qpc_jump_arm=0;delay_wddm=NULL;
     freed=journaled=hardware=healthCompletions=pairedVsyncReports=0;healthSequence=0;
@@ -3986,8 +4046,237 @@ static void Mpo3GroupDescribe(void)
     CHECK(WddmMpo3GroupDescribe(&d,&c,&post,s,&g)==STATUS_SUCCESS && !g.PostCompositionChanged);
     post.Flags.Value=2;
     CHECK(WddmMpo3GroupDescribe(&d,&c,&post,s,&g)==STATUS_SUCCESS && g.PostCompositionChanged);
+    /* SourceCount 2: matching planes on source 1 are described with SourceId/SourceCount; mismatched or out-of-range
+     * plane sources fail closed with STATUS_INVALID_PARAMETER. */
+    w.SourceCount=2u;
+    p.VidPnSourceId=1;q.VidPnSourceId=1;
+    CHECK(WddmMpo3GroupDescribe(&d,&c,NULL,s,&g)==STATUS_SUCCESS && g.Count==2 && g.SourceId==1 && g.SourceCount==2);
+    p.VidPnSourceId=0;q.VidPnSourceId=1;
+    CHECK(WddmMpo3GroupDescribe(&d,&c,NULL,s,&g)==STATUS_INVALID_PARAMETER && !g.Count);
+    p.VidPnSourceId=1;q.VidPnSourceId=0;
+    CHECK(WddmMpo3GroupDescribe(&d,&c,NULL,s,&g)==STATUS_INVALID_PARAMETER && !g.Count);
+    p.VidPnSourceId=2;q.VidPnSourceId=2;
+    CHECK(WddmMpo3GroupDescribe(&d,&c,NULL,s,&g)==STATUS_INVALID_PARAMETER && !g.Count);
 }
 #endif
+/* Multi-source MPO policy: caps, post-composition caps, full-size Check3/MPO3 flip on active secondary source,
+ * post-composition matching by plane source id, OTG route readiness on secondary sources, and scaled Check3/MPO3
+ * flip gated to source 0 until Step 9. */
+static void MpoMultiSourcePolicy(void)
+{
+    BC250_WDDM w;BC250_DEVICE d;
+    DXGKARG_GETMULTIPLANEOVERLAYCAPS mc;
+    DXGKARG_GETPOSTCOMPOSITIONCAPS pc;
+    DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3 ck;
+    DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 p,*pp[1];
+    DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION_WITH_SOURCE post0,post1,*posts[2];
+    DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 set;
+    DXGK_MULTIPLANE_OVERLAY_PLANE3 p3,*pp3[1];
+    DXGK_PRIMARYCONTEXTDATA ctx,*pctx[1];
+    BC250_WDDM_OBJECT desktop,game;
+
+    Setup(&d,&w,0);
+    w.SourceCount=2u;
+    w.Source[1].PrimaryPitch=5632;w.Source[1].PrimaryBytes=5632ull*768;
+    w.Source[1].PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
+    w.Source[1].PrimaryAddress.QuadPart=0x1000;w.Source[1].PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
+    Mpo3Desktop(&desktop);
+    memset(&game,0,sizeof(game));game.Magic=BC250_WDDM_MAGIC_ALLOCATION;game.Serial=0x7301;
+    game.UmdAlloc=1;game.ScanoutRequested=1;game.Scannable=1;game.ScanoutWidth=1280;game.ScanoutHeight=720;
+    game.ScanoutPitch=5120;game.ScanoutFormat=D3DDDIFMT_A8R8G8B8;game.UmdBytes=5120ull*720;
+
+    /* MPO caps and post-composition caps admit active source 1 and refuse out-of-range source 2.
+     * Stretch caps stay gated to source 0 even when BC250_WDDM_SCALED_PLANE_STRETCH_CAPS is enabled. */
+    w.ScaledPlane=BC250_WDDM_SCALED_PLANE_CHECK|BC250_WDDM_SCALED_PLANE_STRETCH_CAPS;
+    memset(&mc,0,sizeof(mc));mc.VidPnSourceId=0;
+    CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&mc)==STATUS_SUCCESS && mc.MaxPlanes==1 && mc.MaxRGBPlanes==1 &&
+          mc.OverlayCaps.StretchRGB==1 && mc.OverlayCaps.BilinearFilter==1 && mc.OverlayCaps.HighFilter==1 &&
+          mc.MaxStretchFactor==16.0f && mc.MaxShrinkFactor==4.0f);
+    memset(&mc,0,sizeof(mc));mc.VidPnSourceId=1;
+    CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&mc)==STATUS_SUCCESS && mc.MaxPlanes==1 && mc.MaxRGBPlanes==1 &&
+          mc.OverlayCaps.StretchRGB==0 && mc.OverlayCaps.BilinearFilter==0 && mc.OverlayCaps.HighFilter==0 &&
+          mc.MaxStretchFactor==1.0f && mc.MaxShrinkFactor==1.0f);
+    mc.VidPnSourceId=2;
+    CHECK(Bc250WddmGetMultiplaneOverlayCaps(&d,&mc)==STATUS_INVALID_PARAMETER);
+    w.ScaledPlane=0;
+    memset(&pc,0,sizeof(pc));pc.VidPnSourceId=1;
+    CHECK(Bc250WddmGetPostCompositionCaps(&d,&pc)==STATUS_SUCCESS && pc.MaxStretchFactor==1.0f && pc.MaxShrinkFactor==1.0f);
+    pc.VidPnSourceId=2;
+    CHECK(Bc250WddmGetPostCompositionCaps(&d,&pc)==STATUS_INVALID_PARAMETER);
+
+    /* Full-size Check3 on source 1 requires a mapped running OTG route so no pending flip can hang. */
+    memset(&ck,0,sizeof(ck));memset(&p,0,sizeof(p));
+    pp[0]=&p;ck.PlaneCount=1;ck.ppPlanes=pp;
+    p.hAllocation=&desktop;p.VidPnSourceId=1;Mpo3Attributes(&p.PlaneAttributes);
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && !ck.Supported &&
+          w.Mpo3Checks[BC250_MPO3_SOURCE]==1);
+    Bc250OtgBind(d.Otg,&d.OtgActiveMask,1u,BC250_CHILD_UID+1u,1u);
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && ck.Supported);
+    /* Stopped OTG on source 1 refuses admission again. */
+    Bc250OtgSetRunning(d.Otg,1u,FALSE);
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && !ck.Supported);
+    Bc250OtgSetRunning(d.Otg,1u,TRUE);
+    /* Out-of-range source 2 is refused. */
+    p.VidPnSourceId=2;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && !ck.Supported);
+    p.VidPnSourceId=1;
+
+    /* Post-composition is matched against the plane's own source id, not hardcoded source 0. */
+    memset(&post0,0,sizeof(post0));memset(&post1,0,sizeof(post1));
+    post0.VidPnSourceId=0;post0.PostComposition.Rotation=D3DDDI_ROTATION_IDENTITY;
+    post0.PostComposition.SrcRect=post0.PostComposition.DstRect=p.PlaneAttributes.DstRect;
+    post0.PostComposition.Flags.Value=2;
+    post1.VidPnSourceId=1;post1.PostComposition.Rotation=D3DDDI_ROTATION_IDENTITY;
+    post1.PostComposition.SrcRect=post1.PostComposition.DstRect=p.PlaneAttributes.DstRect;
+    post1.PostComposition.Flags.Value=0;
+    posts[0]=&post0;posts[1]=&post1;
+    ck.PostCompositionCount=2;ck.ppPostComposition=posts;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && ck.Supported);
+    post0.PostComposition.Flags.Value=0;post1.PostComposition.Flags.Value=2;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && !ck.Supported &&
+          w.Mpo3Checks[BC250_MPO3_POST]==1);
+    ck.PostCompositionCount=0;ck.ppPostComposition=NULL;
+
+    /* Scaled Check3 stays gated to source 0 (source 1 refused with 0 DML calls; source 0 admitted). */
+    w.ScaledPlane=BC250_WDDM_SCALED_PLANE_CHECK;
+    dml_verdict=BC250_PLANE_OK;dml_calls=0;dml_approved=0;mode_stamp=1;
+    p.hAllocation=&game;p.VidPnSourceId=1;
+    p.PlaneAttributes.SrcRect.right=1280;p.PlaneAttributes.SrcRect.bottom=720;
+    p.PlaneAttributes.StretchQuality=DXGK_MULTIPLANE_OVERLAY_STRETCH_QUALITY_BILINEAR;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && !ck.Supported && dml_calls==0);
+    p.VidPnSourceId=0;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && ck.Supported && dml_calls==1);
+
+    /* Full-size MPO3 flip on source 1 records BC250_MPO3_OK and programs source 1 cleanly; scaled MPO3 flip
+     * on source 1 cannot borrow source 0's scaler approval. */
+    memset(&set,0,sizeof(set));memset(&p3,0,sizeof(p3));memset(&ctx,0,sizeof(ctx));
+    pp3[0]=&p3;pctx[0]=&ctx;
+    ctx.hAllocation=&desktop;ctx.SegmentId=BC250_WDDM_SEGMENT_VRAM;ctx.SegmentAddress.QuadPart=0x20000;
+    p3.LayerIndex=0;p3.PresentId=301;p3.InputFlags.Enabled=1;p3.InputFlags.FlipOnNextVSync=1;
+    p3.ContextCount=1;p3.ppContextData=pctx;Mpo3Attributes(&p3.PlaneAttributes);
+    set.VidPnSourceId=1;set.PlaneCount=1;set.ppPlanes=pp3;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && w.Mpo3FlipVerdicts[BC250_MPO3_OK]==1 &&
+          w.Mpo3FlipVerdicts[BC250_MPO3_SOURCE]==0 &&
+          w.Source[1].PrimaryAddress.QuadPart==0x20000 && w.Source[1].Mpo3.PendingValid &&
+          w.Source[1].Mpo3.PendingId==301);
+    ctx.hAllocation=&game;ctx.SegmentAddress.QuadPart=0x28000;
+    p3.PresentId=302;p3.PlaneAttributes=p.PlaneAttributes;
+    CHECK(Flip3(&d,&set)==STATUS_INVALID_PARAMETER && shaped_writes==0 && w.Mpo3SetsScaled==0);
+    set.VidPnSourceId=2;
+    CHECK(Flip3(&d,&set)==STATUS_INVALID_PARAMETER);
+
+    /* HDR10 plane admission and static HDR metadata updates are gated to source 0 (target 0's active HDR10 state
+     * must not admit HDR10 planes on secondary sources or be mutated/cleared by secondary-source flips). */
+    {
+        BC250_DCN_CAPS hdrCaps=*d.DcnCaps;
+        D3DDDI_HDR_METADATA_HDR10 meta0,meta1;
+        DXGK_HDR_METADATA hdr0,hdr1,hdrNone;
+        hdrCaps.Hdr10=BC250_DCN_FEAT_PROVEN;
+        d.DcnCaps=&hdrCaps;
+        d.CommittedHdr10=1;
+        p.hAllocation=&desktop;Mpo3Attributes(&p.PlaneAttributes);
+        p.PlaneAttributes.ColorSpaceType=BC250_MPO3_COLOR_HDR10;
+        p.VidPnSourceId=0;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && ck.Supported);
+        p.VidPnSourceId=1;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d,&ck)==STATUS_SUCCESS && !ck.Supported &&
+              w.Mpo3Checks[BC250_MPO3_COLOR]==1);
+        memset(&meta0,0,sizeof(meta0));meta0.MaxMasteringLuminance=1000u;meta0.MaxContentLightLevel=400u;
+        memset(&meta1,0,sizeof(meta1));meta1.MaxMasteringLuminance=4000u;meta1.MaxContentLightLevel=900u;
+        hdr0.Type=D3DDDI_HDR_METADATA_TYPE_HDR10;hdr0.Size=sizeof(meta0);hdr0.pMetaData=&meta0;
+        hdr1.Type=D3DDDI_HDR_METADATA_TYPE_HDR10;hdr1.Size=sizeof(meta1);hdr1.pMetaData=&meta1;
+        hdrNone.Type=D3DDDI_HDR_METADATA_TYPE_NONE;hdrNone.Size=0;hdrNone.pMetaData=NULL;
+        /* Source 0 flip installs target 0's active HDR10 metadata. */
+        ctx.hAllocation=&desktop;ctx.SegmentAddress.QuadPart=0x22000;
+        Mpo3Attributes(&p3.PlaneAttributes);p3.PlaneAttributes.ColorSpaceType=BC250_MPO3_COLOR_HDR10;
+        p3.InputFlags.Enabled=1;p3.PresentId=303;
+        set.VidPnSourceId=0;set.PlaneCount=1;set.ppPlanes=pp3;set.pHDRMetaData=&hdr0;
+        CHECK(Flip3(&d,&set)==STATUS_SUCCESS && hdr_meta_calls==1 && hdr_meta_active &&
+              hdr_meta_last.MaxMasteringLuminance==1000u && hdr_meta_last.MaxContentLightLevel==400u);
+        /* Secondary-source flip with HDR10 metadata or HDR_METADATA_TYPE_NONE (normal and keep/empty) leaves target 0 untouched. */
+        p3.PlaneAttributes.ColorSpaceType=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        ctx.SegmentAddress.QuadPart=0x24000;p3.PresentId=304;
+        set.VidPnSourceId=1;set.pHDRMetaData=&hdr1;
+        CHECK(Flip3(&d,&set)==STATUS_SUCCESS && hdr_meta_calls==1 && hdr_meta_active &&
+              hdr_meta_last.MaxMasteringLuminance==1000u);
+        ctx.SegmentAddress.QuadPart=0x26000;p3.PresentId=305;
+        set.pHDRMetaData=&hdrNone;
+        CHECK(Flip3(&d,&set)==STATUS_SUCCESS && hdr_meta_calls==1 && hdr_meta_active &&
+              hdr_meta_last.MaxMasteringLuminance==1000u);
+        p3.InputFlags.Enabled=0;p3.PresentId=306;
+        CHECK(Flip3(&d,&set)==STATUS_SUCCESS && hdr_meta_calls==1 && hdr_meta_active &&
+              hdr_meta_last.MaxMasteringLuminance==1000u);
+        set.PlaneCount=0;set.ppPlanes=NULL;
+        CHECK(Flip3(&d,&set)==STATUS_SUCCESS && hdr_meta_calls==1 && hdr_meta_active &&
+              hdr_meta_last.MaxMasteringLuminance==1000u);
+        d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
+        d.CommittedHdr10=0;
+    }
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    /* Lab MPO2 path (Check2 / SetAddress2) on secondary sources: unmapped refused, mapped identity admitted,
+     * scaled refused with 0 DML calls and 0 shaped writes. */
+    {
+        DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT2 ck2;
+        DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE p2s;
+        DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY2 set2;
+        DXGK_MULTIPLANE_OVERLAY_PLANE2 pl2;
+        Setup(&d,&w,0);
+        w.SourceCount=2u;
+        w.ScaledPlane=BC250_WDDM_SCALED_PLANE_CHECK;
+        w.Source[1].PrimaryPitch=5632;w.Source[1].PrimaryBytes=5632ull*768;
+        w.Source[1].PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
+        w.Source[1].PrimaryAddress.QuadPart=0x1000;w.Source[1].PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
+        memset(&ck2,0,sizeof(ck2));memset(&p2s,0,sizeof(p2s));
+        ck2.PlaneCount=1;ck2.pPlanes=&p2s;
+        p2s.hAllocation=&desktop;p2s.VidPnSourceId=1;p2s.LayerIndex=0;
+        p2s.PlaneAttributes.SrcRect=(RECT){0,0,1366,768};
+        p2s.PlaneAttributes.DstRect=(RECT){0,0,1366,768};
+        p2s.PlaneAttributes.ClipRect=(RECT){0,0,1366,768};
+        p2s.PlaneAttributes.Rotation=D3DDDI_ROTATION_IDENTITY;
+        p2s.PlaneAttributes.VideoFrameFormat=DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        p2s.PlaneAttributes.ColorSpaceType=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        p2s.PlaneAttributes.StereoFormat=DXGK_MULTIPLANE_OVERLAY_STEREO_FORMAT_MONO;
+        p2s.PlaneAttributes.StereoFlipMode=DXGK_MULTIPLANE_OVERLAY_STEREO_FLIP_NONE;
+        p2s.PlaneAttributes.StretchQuality=DXGK_MULTIPLANE_OVERLAY_STRETCH_QUALITY_BILINEAR;
+        dml_verdict=BC250_PLANE_OK;dml_calls=0;dml_approved=0;mode_stamp=1;
+        /* Unmapped source 1 is refused by Check2 with 0 DML calls. */
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport2(&d,&ck2)==STATUS_SUCCESS && !ck2.Supported && dml_calls==0);
+        /* Mapped running OTG on source 1 admits full-size identity Check2 and SetAddress2. */
+        Bc250OtgBind(d.Otg,&d.OtgActiveMask,1u,BC250_CHILD_UID+1u,1u);
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport2(&d,&ck2)==STATUS_SUCCESS && ck2.Supported && dml_calls==0);
+        Bc250OtgSetRunning(d.Otg,1u,FALSE);
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport2(&d,&ck2)==STATUS_SUCCESS && !ck2.Supported && dml_calls==0);
+        Bc250OtgSetRunning(d.Otg,1u,TRUE);
+        p2s.VidPnSourceId=2;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport2(&d,&ck2)==STATUS_SUCCESS && !ck2.Supported && dml_calls==0);
+        p2s.VidPnSourceId=1;
+
+        memset(&set2,0,sizeof(set2));memset(&pl2,0,sizeof(pl2));
+        set2.VidPnSourceId=1;set2.PlaneCount=1;set2.pPlanes=&pl2;set2.Flags.FlipOnNextVSync=1;
+        pl2.LayerIndex=0;pl2.Enabled=TRUE;pl2.hAllocation=&desktop;
+        pl2.AllocationSegment=BC250_WDDM_SEGMENT_VRAM;pl2.AllocationAddress.QuadPart=0x30000;
+        pl2.PlaneAttributes=p2s.PlaneAttributes;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(&d,&set2)==STATUS_SUCCESS &&
+              w.Source[1].PrimaryAddress.QuadPart==0x30000 && shaped_writes==0);
+
+        /* Scaled Check2 and SetAddress2 stay gated to source 0 (source 1 refused with 0 DML calls and 0 shaped writes). */
+        p2s.hAllocation=&game;p2s.PlaneAttributes.SrcRect=(RECT){0,0,1280,720};
+        p2s.VidPnSourceId=1;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport2(&d,&ck2)==STATUS_SUCCESS && !ck2.Supported && dml_calls==0);
+        p2s.VidPnSourceId=0;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport2(&d,&ck2)==STATUS_SUCCESS && ck2.Supported && dml_calls==1);
+        /* Even with source 0's scaler plan approved in DML, scaled SetAddress2 on source 1 is refused. */
+        pl2.hAllocation=&game;pl2.AllocationAddress.QuadPart=0x38000;
+        pl2.PlaneAttributes=p2s.PlaneAttributes;
+        set2.VidPnSourceId=1;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(&d,&set2)==STATUS_INVALID_PARAMETER &&
+              shaped_writes==0 && w.PlaneSetsScaled==0);
+        set2.VidPnSourceId=2;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(&d,&set2)==STATUS_INVALID_PARAMETER);
+    }
+#endif
+}
 static void CommitBlankInteraction(int level)
 {
     BC250_WDDM w;BC250_DEVICE d;
@@ -5407,6 +5696,7 @@ int main(void)
     Mpo3GroupDescribe();
 #endif
     MpoCaps();
+    MpoMultiSourcePolicy();
     MpoImmediateFlipCap();
     Mpo3ScaledChecks();
     ScaledPlaneStart();
