@@ -157,6 +157,7 @@ static void gfx_stop(BC250_DEVICE* device) {
 #define GartStop(...) touch()
 #define GfxTraceRlcState(...) touch()
 #define VramStop(...) touch()
+#define IommuAdapterStop(...) touch()
 static void MmioStop(BC250_DEVICE* device) {
  CHECK(device->ConnectorDrained && device->ConnectorBufferFreed); touch();
 }
