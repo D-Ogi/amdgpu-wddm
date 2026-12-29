@@ -1346,6 +1346,8 @@ try {
             function Write-Warn2([string]$Msg) { [void]$warns.Add($Msg) }
             function Invoke-Change([string]$Desc, [scriptblock]$Body) { & $Body }
             function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $TargetDisk = -1, $DryRun) throw 'simulated EfiStage.cs failure' }
+            $efiDecision = [pscustomobject]@{ Allowed = $true; Warning = '' }
+            $efiRecovery = Get-EfiRecoveryState -State $state
             . ([scriptblock]::Create($efiUninstMatch.Value))
             [void]$steps.Add('after-efi-stage')
             return [pscustomobject]@{ steps = @($steps.ToArray()); warns = @($warns.ToArray()) }
@@ -1425,7 +1427,9 @@ try {
     Check (([regex]::Matches($installText, 'Resolve-EfiSbWindowsValue')).Count -ge 2) 'install.ps1 uses Resolve-EfiSbWindowsValue in both Phase 1 and Phase 2'
     Check ($installText -match '\$revertedPendingEfiStage\s*=\s*\$false') 'install.ps1 tracks revertedPendingEfiStage across efi-cks-pending abandonment'
     Check ($installText -match 'if\s*\(\$script:KernelTrust\.route\s*-eq\s*''custom-kernel-signers''\s*-and\s*-not\s*\$revertedPendingEfiStage\)') 'install.ps1 guards Phase 1 CKS shortcut against revertedPendingEfiStage'
-    Check ($installText -match 'if\s*\(\[string\]\$state\.efi_stage\.media_route\s*-eq\s*''mbr-usb''\)') 'install.ps1 skips Invoke-EfiStageConfirmAndPromote for mbr-usb'
+    $mbrPending = [pscustomobject]@{ schema = 1; phase = 'installed'; efi_stage = [pscustomobject]@{
+        media_route = 'mbr-usb'; disk_number = 1; boot_entry_pending = $true } }
+    Check (-not (Get-EfiRecoveryState -State $mbrPending).Valid) 'an MBR USB stage cannot request promotion'
 
     # Trailing newline rejected by \z anchor in CksPolicyNameRegex.
     Check (-not [AmdgpuWddm.EfiStage]::IsValidCksPolicyFileName(($cipName + "`n"))) 'IsValidCksPolicyFileName rejects trailing newline (\z anchor)'
@@ -1465,6 +1469,7 @@ try {
             $script:DeviceService = 'BasicDisplay'
             $script:Manifest = [pscustomobject]@{ version = '0.7.250-new' }
             $script:EfiStageSelected = $HasEfiKit
+            $script:EfiBoardDecision = [pscustomobject]@{ Allowed = $true; Warning = '' }
             $script:HasFullCksKit = $HasEfiKit
             $script:EfiStagePayload = $(if ($HasEfiKit) { [pscustomobject]@{ Version = '0.7.250-new' } } else { $null })
             $script:EfiSelectedDisk = 0
@@ -1500,14 +1505,17 @@ try {
                 restored = @()
             }
             $state = [pscustomobject]@{
+                schema = 1
                 phase = $StartPhase
                 package_version = '0.7.250-new'
                 firmware_source_dir = $null
                 component_source_dir = $null
                 command_line_parameters = $null
                 install_switches = @($installInputs.switches)
-                efi_stage = $(if ($StartPhase -eq 'efi-cks-pending') { [pscustomobject]@{ disk_number = 1; media_route = 'gpt-nvme' } } else { $null })
+                efi_stage = $(if ($StartPhase -eq 'efi-cks-pending') { [pscustomobject]@{ disk_number = 1; media_route = 'gpt-nvme'; boot_entry_pending = $true } } else { $null })
             }
+            $action = @{ action = 'install' }
+            function Save-InstallState($Value) { }
             $script:MockRevertCalls = New-Object System.Collections.ArrayList
             $script:MockNativeCalls = New-Object System.Collections.ArrayList
             $script:MockSavedPhases = New-Object System.Collections.ArrayList

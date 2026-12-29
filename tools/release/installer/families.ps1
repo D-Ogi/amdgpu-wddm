@@ -208,3 +208,82 @@ function Test-Bc250BoardIdentity {
     }
     return $true
 }
+
+# Schema 1 records the disk, route and pending flag in each stage. The first
+# records have no deferred action. A pending entry alone is not a rollback.
+# The installer builds ordered dictionaries. JSON loads them as objects.
+function Get-EfiRecoveryState {
+    param($State)
+    $valid = [pscustomobject]@{ Valid = $true; HasStage = $false; Action = ''; Warning = '' }
+    if ($null -eq $State) { return $valid }
+    $invalid = [pscustomobject]@{
+        Valid = $false; HasStage = $false; Action = ''
+        Warning = 'Invalid EFI recovery record. Keep the installer and its state. Check the original installation record before retrying.'
+    }
+    if ($State -is [Collections.IDictionary]) { $State = [pscustomobject]$State }
+    if ($State.PSObject.Properties['efi_recovery_inconsistent'] -or
+        -not $State.PSObject.Properties['schema'] -or
+        ($State.schema -isnot [int] -and $State.schema -isnot [long]) -or $State.schema -ne 1 -or
+        -not $State.PSObject.Properties['phase'] -or $State.phase -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($State.phase)) { return $invalid }
+
+    if ($State.PSObject.Properties['efi_deferred'] -and $null -ne $State.efi_deferred) {
+        $action = $State.efi_deferred
+        if ($action -isnot [string] -or $action -cnotin @('rollback', 'promote')) { return $invalid }
+        $valid.Action = $action
+    }
+    if (-not $State.PSObject.Properties['efi_stage'] -or $null -eq $State.efi_stage) {
+        if ($State.phase -eq 'efi-cks-pending' -or $valid.Action) { return $invalid }
+        # efi-revert-pending waits for a restart after removal of the stage.
+        return $valid
+    }
+
+    $stage = $State.efi_stage
+    if ($stage -is [Collections.IDictionary]) { $stage = [pscustomobject]$stage }
+    if ($State.phase -eq 'efi-revert-pending' -or
+        -not $stage.PSObject.Properties['disk_number'] -or
+        ($stage.disk_number -isnot [int] -and $stage.disk_number -isnot [long]) -or
+        $stage.disk_number -lt 0 -or $stage.disk_number -gt [int]::MaxValue -or
+        -not $stage.PSObject.Properties['media_route'] -or $stage.media_route -isnot [string] -or
+        $stage.media_route -cnotin @('gpt-nvme', 'gpt-usb', 'mbr-usb') -or
+        -not $stage.PSObject.Properties['boot_entry_pending'] -or $stage.boot_entry_pending -isnot [bool]) {
+        return $invalid
+    }
+    if ($stage.media_route -eq 'mbr-usb' -and $stage.boot_entry_pending) { return $invalid }
+    if ($valid.Action -eq 'promote' -and -not $stage.boot_entry_pending) { return $invalid }
+    $valid.HasStage = $true
+    return $valid
+}
+
+# The disk can move between boots. An old installer state is not board identification.
+function Get-EfiBoardDecision {
+    param($Devices, $Board, $Bios)
+    $unknown = [pscustomobject]@{
+        Allowed = $false
+        Reason = 'unreadable'
+        Warning = 'Cannot confirm the board. EFI files, boot entries and recovery data are kept. Retry on the original ASRock BC-250 when board and BIOS readings are available.'
+    }
+    $other = [pscustomobject]@{
+        Allowed = $false
+        Reason = 'foreign'
+        Warning = 'This configuration does not match the ASRock BC-250. EFI files, boot entries and recovery data are kept. Finish EFI recovery on the original ASRock BC-250.'
+    }
+    if (@($Devices).Count -ne 1 -or -not $Devices -or -not $Devices[0].PSObject.Properties['DeviceID']) {
+        return $unknown
+    }
+    $id = [string]$Devices[0].DeviceID
+    if (-not (Get-HardwareIdFromInstanceId $id)) { return $unknown }
+    $entry = Get-DriverFamilyEntryForDeviceId -DeviceId $id
+    if (-not $entry -or -not $entry.board_features) { return $other }
+    if ($entry.board_subsystem -and $id -notmatch '&SUBSYS_[0-9a-f]{8}(&|\\|$)') { return $unknown }
+    foreach ($item in @(@{ data = $Board; fields = 'Manufacturer', 'Product' },
+                        @{ data = $Bios; fields = 'Manufacturer', 'SMBIOSBIOSVersion' })) {
+        if (-not $item.data -or @($item.data).Count -ne 1) { return $unknown }
+        foreach ($field in $item.fields) {
+            $property = $item.data[0].PSObject.Properties[$field]
+            if (-not $property -or [string]::IsNullOrWhiteSpace([string]$property.Value)) { return $unknown }
+        }
+    }
+    if (-not (Test-Bc250BoardIdentity -Board $Board -Bios $Bios -DeviceId $id)) { return $other }
+    return [pscustomobject]@{ Allowed = $true; Reason = 'confirmed'; Warning = '' }
+}

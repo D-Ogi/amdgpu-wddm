@@ -248,7 +248,12 @@ function Test-IsAdmin {
 # State kept between the phases (and for uninstall): %ProgramData%\amdgpu-wddm\installer\state.json.
 function Read-InstallState {
     if (-not (Test-Path -LiteralPath $script:StatePath)) { return $null }
-    return (Get-Content -LiteralPath $script:StatePath -Encoding UTF8 -Raw | ConvertFrom-Json)
+    # A null, empty or array root must not look like a missing state file.
+    $text = Get-Content -LiteralPath $script:StatePath -Encoding UTF8 -Raw -ErrorAction Stop
+    try {
+        if (-not $text -or -not $text.TrimStart().StartsWith('{')) { throw 'Expected an object.' }
+        return ($text | ConvertFrom-Json -ErrorAction Stop)
+    } catch { throw 'Cannot read the installer state. Keep the file and restore a valid state before retrying.' }
 }
 # The state folder holds the logs and verify results that testers attach to bug reports: administrators and SYSTEM
 # full control, users read, the same for everything inside it (existing files included), so a tester can read and
@@ -266,7 +271,18 @@ function Set-StateDirAccess {
 function Save-InstallState($State) {
     if ($script:DryRunMode) { return }
     [void][IO.Directory]::CreateDirectory($script:StateDir)
-    [IO.File]::WriteAllText($script:StatePath, ($State | ConvertTo-Json -Depth 6))
+    # Keep the last complete record until the replacement is ready in the same directory.
+    $tmp = $script:StatePath + '.tmp-' + [guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::WriteAllText($tmp, ($State | ConvertTo-Json -Depth 6))
+        if ([IO.File]::Exists($script:StatePath)) {
+            [IO.File]::Replace($tmp, $script:StatePath, [NullString]::Value)
+        } else {
+            [IO.File]::Move($tmp, $script:StatePath)
+        }
+    } finally {
+        if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) }
+    }
 }
 # Creates a registry key if it is missing and leaves an existing one alone. Never `New-Item -Force` on a key that may
 # exist: the registry provider then deletes and recreates it, with all its values and subkeys (measured under 5.1).

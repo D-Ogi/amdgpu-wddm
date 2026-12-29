@@ -202,6 +202,14 @@ if (-not $DryRun) {
 Write-Host "amdgpu-wddm tester installer$(if ($Plan) { ' - PLAN, nothing will be changed' } elseif ($DryRun) { ' - DRY RUN, nothing will be changed' })" -ForegroundColor White
 Write-Info "package: $package"
 $early = Read-InstallState
+# Classify EFI recovery before setup changes the phase
+# Keep the decision for this run. The next state write must preserve any conflict,
+# even if setup or verification has already advanced the driver phase.
+$efiRecovery = Get-EfiRecoveryState -State $early
+if (-not $efiRecovery.Valid) {
+    Set-StateValue $early 'efi_recovery_inconsistent' $true
+}
+# End of EFI classification
 if ($early -and $early.install_root) { $InstallRoot = $early.install_root }
 Write-Info "install root: $InstallRoot"
 $script:EnginePhaseBefore = $(if ($early) { [string]$early.phase } else { $null })
@@ -255,9 +263,11 @@ function Invoke-Preflight {
     }
 
     $dev = @(Get-Bc250Device)
-    $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue)
-    $bios = @(Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue)
-    $boardText = if ($board.Count -gt 0) { "$($board[0].Manufacturer) $($board[0].Product)".Trim() } else { 'unknown board' }
+    try { $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction Stop) } catch { $board = @() }
+    try { $bios = @(Get-CimInstance Win32_BIOS -ErrorAction Stop) } catch { $bios = @() }
+    $script:EfiBoardDecision = Get-EfiBoardDecision -Devices $dev -Board $board -Bios $bios
+    $boardText = if ($board.Count -eq 1 -and $board[0] -and $board[0].PSObject.Properties['Manufacturer'] -and
+        $board[0].PSObject.Properties['Product']) { "$($board[0].Manufacturer) $($board[0].Product)".Trim() } else { 'unknown board' }
     $script:BoardFeaturesAllowed = $false
     if ($dev.Count -eq 0 -and $DryRun -and $DryRunIgnoreBoard) {
         $script:BoardFeaturesAllowed = $true
@@ -267,7 +277,7 @@ function Invoke-Preflight {
     elseif ($dev.Count -gt 1) { Add-Check 'BC-250 GPU' 'fail' "$($dev.Count) matching devices; exactly one is supported" 'gpu.several' }
     else {
         $script:Device = $dev[0]
-        $script:BoardFeaturesAllowed = [bool](Test-Bc250BoardIdentity -Board $board -Bios $bios -DeviceId ([string]$dev[0].DeviceID))
+        $script:BoardFeaturesAllowed = $script:EfiBoardDecision.Allowed
         $svc = Get-DeviceServiceName -InstanceId $dev[0].DeviceID
         $script:DeviceService = $svc
         Add-Check 'BC-250 GPU' 'ok' "found ($boardText), current driver service: $(if ($svc) { $svc } else { 'none' })" 'gpu.ok'
@@ -339,8 +349,7 @@ function Invoke-Preflight {
         if ($Force) { Add-Check 'existing installation' 'warn' "a development-lab installation ($($lab -join ', ')) is present; -Force given" 'lab-install.forced' }
         else { Add-Check 'existing installation' 'fail' "a development-lab installation ($($lab -join ', ')) is present. The release installer does not change a lab machine." 'lab-install.present' }
     }
-    $st = Read-InstallState
-    $script:state = $st
+    $st = $early
     if ($st) { Add-Check 'installer state' 'ok' "phase $($st.phase) since $($st.updated_utc)" 'state.ok' }
     elseif ($script:DriverOwner -and $script:DriverOwner.state -eq 'ours') { Add-Check 'existing installation' 'warn' 'bc250kmd is already installed without installer state; setup adopts it and rebuilds installer records' 'existing.no-state' }
 
@@ -593,7 +602,7 @@ if ($failed.Count) {
     Exit-Engine -Code 2 -Outcome 'refused' -MessageId 'result.preflight-refused' -Detail (($failed | ForEach-Object { "$($_.check): $($_.detail)" }) -join ' | ')
 }
 
-$state = $script:state
+$state = $early
 if (-not $state) { $state = [pscustomobject]@{ schema = 1; phase = 'new'; created_utc = [DateTime]::UtcNow.ToString('o'); updated_utc = $null } }
 }
 function Save-Phase([string]$Phase) {
@@ -693,6 +702,7 @@ function Invoke-VerifyDiagnostics {
 $script:VerifyComplete = $false
 function Invoke-Verify {
     param([switch]$PreSettings)
+    $script:EfiBoardDecision = Get-EfiBoardDecision -Devices @() -Board @() -Bios @()
     if ($script:VerifyAttempt -gt 1) { Write-Step "Verify (attempt $($script:VerifyAttempt))" }
     $results = New-Object System.Collections.ArrayList
     function Add-Result([string]$Name, [bool]$Ok, [string]$Detail) {
@@ -738,6 +748,10 @@ function Invoke-Verify {
         return $results
     }
     $id = $dev[0].DeviceID
+    # A verify run after restart skips preflight. Check the current machine again.
+    try { $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction Stop) } catch { $board = @() }
+    try { $bios = @(Get-CimInstance Win32_BIOS -ErrorAction Stop) } catch { $bios = @() }
+    $script:EfiBoardDecision = Get-EfiBoardDecision -Devices $dev -Board $board -Bios $bios
     $svc = Get-DeviceServiceName -InstanceId $id
     $pnp = Get-PnpDevice -InstanceId $id
     $owner = Read-DeviceDriverOwner -InstanceId $id
@@ -1222,20 +1236,29 @@ if ($script:VerifyOnly) {
         $why = Write-RunningReleaseWitness -InstallRoot $InstallRoot -RecordedBy 'verify' -Boot (Get-BootIdentity) -StatePath $script:StatePath -LockHeld
         if ($why) { Write-Log "   running-release witness not written: $why" } else { Write-Log "   running-release witness written: $($script:WitnessPath)" }
         Write-EngineEvent 'witness' ([ordered]@{ written = (-not $why); reason = $why })
-        if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
+        # Verify the pending EFI action
+        if ($efiRecovery.Valid -and $efiRecovery.HasStage) {
             Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$state.efi_stage.media_route })
         }
-        if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and $state.efi_stage.boot_entry_pending) {
-            if ([string]$state.efi_stage.media_route -eq 'mbr-usb') {
-                Set-StateValue $state.efi_stage 'boot_entry_pending' $false
-                Save-InstallState $state
+        if (-not $efiRecovery.Valid) {
+            Write-Warn2 $efiRecovery.Warning
+        } elseif ($efiRecovery.Action -eq 'rollback') {
+            Write-Warn2 'EFI removal is pending. Run setup again on the original ASRock BC-250. The boot entry was not promoted.'
+        } elseif ($efiRecovery.HasStage -and $state.efi_stage.boot_entry_pending) {
+            if (-not $script:EfiBoardDecision.Allowed) {
+                Write-Warn2 $script:EfiBoardDecision.Warning
+                if ($state.efi_stage.media_route -ne 'mbr-usb' -and -not $efiRecovery.Action) {
+                    Set-StateValue $state 'efi_deferred' 'promote'
+                    Save-InstallState $state
+                }
             } else {
                 try {
                     $promo = Invoke-EfiStageConfirmAndPromote -DryRun $false
-                    if ($promo.Ok) {
+                    if ($promo -and $promo.Ok -is [bool] -and $promo.Ok) {
                         Write-Info "EFI stage: confirmed through TPM servicer witness; firmware boot entry $($promo.StageGuid) promoted to permanent"
                         Set-StateValue $state.efi_stage 'boot_entry_pending' $false
                         Set-StateValue $state.efi_stage 'boot_entry_permanent' $true
+                        Set-StateValue $state 'efi_deferred' $null
                         Save-InstallState $state
                     } else {
                         Write-Warn2 "EFI stage: one-time boot entry not promoted to permanent ($($promo.Refusal))"
@@ -1243,6 +1266,7 @@ if ($script:VerifyOnly) {
                 } catch { Write-Warn2 "EFI stage confirmation failed: $($_.Exception.Message)" }
             }
         }
+        # End of EFI verification
     }
     if ($bad.Count) {
         Write-Host "Verification: $($bad.Count) check(s) failed. See INSTALL.md, section 'If something fails'." -ForegroundColor Red
@@ -1312,7 +1336,11 @@ $script:EfiDiskChoices = @()
 $script:EfiSelectedDisk = $EfiTargetDisk
 $script:EfiStageProbeEspRoot = ''
 try {
-    if ($script:BoardFeaturesAllowed) {
+    if (-not $efiRecovery.Valid) {
+        Write-Warn2 $efiRecovery.Warning
+    } elseif ($efiRecovery.Action) {
+        Write-Info "EFI recovery pending ($($efiRecovery.Action)). Do not replace the stage."
+    } elseif ($script:BoardFeaturesAllowed) {
         $script:EfiStagePayload = Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest
         if ($script:EfiStagePayload) {
             $script:HasFullCksKit = [bool]($script:EfiStagePayload.PkEslPath -and $script:EfiStagePayload.KekEslPath -and
@@ -1629,7 +1657,13 @@ if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) { Invoke-Sma
 
 $efiCksTakeover = $false
 switch ($action.action) {
-    'already' { Write-Host $action.message -ForegroundColor White; Exit-Engine -Code 0 -Outcome 'already' -MessageId 'result.already' }
+    'already' {
+        if ($efiRecovery.Action -ne 'rollback') {
+            if ($efiRecovery.Action -eq 'promote') { Write-Info 'Run verify.cmd on the original ASRock BC-250 to confirm the pending EFI stage.' }
+            Write-Host $action.message -ForegroundColor White
+            Exit-Engine -Code 0 -Outcome 'already' -MessageId 'result.already'
+        }
+    }
     'verify' { Write-Host "[dry run] $packageVersion is installed and waits for its restart: a real run verifies it (verify.cmd)." -ForegroundColor DarkYellow; Exit-Engine -Code 0 -Outcome 'completed' -MessageId 'result.dry-run-verify' }
     { $_ -in @('upgrade', 'repair') } {
         # Phase 2 again over the installed release: unchanged files are kept, the rest replaced, registry values,
@@ -1692,19 +1726,37 @@ if ($state.phase -eq 'efi-revert-pending') {
 }
 
 $revertedPendingEfiStage = $false
-$abandonPendingEfiCks = ($state.phase -eq 'efi-cks-pending') -and (
+$pendingCks = $state.phase -eq 'efi-cks-pending'
+$abandonPendingEfiCks = $efiRecovery.Action -eq 'rollback' -or ($pendingCks -and -not $efiRecovery.Action -and (
     [bool]$NoEfiStage -or
     ($efiCksTakeover -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
-)
-if ($abandonPendingEfiCks) {
-    $abandonWhy = $(if ([bool]$NoEfiStage) { '-NoEfiStage requested' } else { 'takeover package does not stage EFI+CKS' })
-    Write-Info "EFI stage: $abandonWhy while in efi-cks-pending; resetting Phase 1 to test-signing path"
-    if ($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
-        $revertDisk = -1
-        if ($state.efi_stage -is [Collections.IDictionary] -and $state.efi_stage.Contains('disk_number') -and $null -ne $state.efi_stage['disk_number']) {
-            try { $revertDisk = [int]$state.efi_stage['disk_number'] } catch { $revertDisk = -1 }
-        } elseif ($state.efi_stage.PSObject.Properties['disk_number'] -and $null -ne $state.efi_stage.disk_number) {
-            try { $revertDisk = [int]$state.efi_stage.disk_number } catch { $revertDisk = -1 }
+))
+if (-not $efiRecovery.Valid) {
+    Write-Warn2 $efiRecovery.Warning
+    $script:EfiStageSelected = $false
+    $script:EfiStagePhase2 = $false
+    if ($pendingCks) { Save-Phase 'new' }
+} elseif (($pendingCks -or $efiRecovery.Action) -and -not $script:EfiBoardDecision.Allowed) {
+    Write-Warn2 $script:EfiBoardDecision.Warning
+    if (-not $efiRecovery.Action) {
+        if ($abandonPendingEfiCks) { Set-StateValue $state 'efi_deferred' 'rollback' }
+        elseif ($state.efi_stage.boot_entry_pending -and $state.efi_stage.media_route -ne 'mbr-usb') {
+            Set-StateValue $state 'efi_deferred' 'promote'
+        }
+    }
+    $script:EfiStageSelected = $false
+    $script:EfiStagePhase2 = $false
+    if ($pendingCks) { Save-Phase 'new' }
+} elseif ($abandonPendingEfiCks) {
+    $abandonWhy = $(if ($efiRecovery.Action) { 'deferred removal' } elseif ([bool]$NoEfiStage) { '-NoEfiStage requested' } else { 'takeover package does not stage EFI+CKS' })
+    Write-Info "EFI stage: $abandonWhy"
+    if ($efiRecovery.HasStage) {
+        $revertDisk = [int]$state.efi_stage.disk_number
+        # A retry must use the recorded disk and the same operation, even if a
+        # restart interrupts cleanup after it starts but before the next save.
+        if (-not $script:DryRunMode -and $efiRecovery.Action -ne 'rollback') {
+            Set-StateValue $state 'efi_deferred' 'rollback'
+            Save-InstallState $state
         }
         $revRes = $null
         $revErr = $null
@@ -1721,31 +1773,39 @@ if ($abandonPendingEfiCks) {
         } catch {
             $revErr = $_.Exception.Message
         }
-        if ($revErr -or -not $revRes -or -not $revRes.ok) {
+        if ($revErr -or -not $revRes -or $revRes.ok -isnot [bool] -or -not $revRes.ok) {
             $whyRev = $(if ($revErr) { $revErr } elseif ($revRes -and $revRes.refusal) { [string]$revRes.refusal } else { 'EFI stage revert did not succeed' })
             Write-Fail "EFI stage revert failed while abandoning efi-cks-pending: $whyRev"
             Exit-Engine -Code 5 -Outcome 'failed' -MessageId 'result.efi-stage-failed' -Detail $whyRev
         }
-        Set-StateValue $state 'efi_stage' $null
+        if (-not $script:DryRunMode) {
+            Set-StateValue $state 'efi_stage' $null
+            Set-StateValue $state 'efi_deferred' $null
+            if (-not $pendingCks) { Save-InstallState $state }
+        }
     }
-    $revertedPendingEfiStage = $true
+    $revertedPendingEfiStage = $pendingCks
     $NoEfiStage = [switch]$true
     $EfiStage = [switch]$false
     $script:EfiStageSelected = $false
     $script:EfiStagePhase2 = $false
-    if ($null -ne $installInputs) {
+    if ($pendingCks -and $null -ne $installInputs) {
         $nextSwitches = @(@($installInputs.switches) | Where-Object { $_ -ne 'EfiStage' })
         if ($nextSwitches -notcontains 'NoEfiStage') { $nextSwitches += 'NoEfiStage' }
         $installInputs.switches = $nextSwitches
         Save-InstallInputs $state $installInputs
     }
-    Save-Phase 'new'
+    if ($pendingCks) { Save-Phase 'new' }
 } elseif ($state.phase -eq 'efi-cks-pending' -and $efiCksTakeover) {
     Save-Phase 'new'
 }
 
 # A person who starts setup has seen whose driver it replaces. A run after a restart replaces only that one
 # (Get-DriverOwnerCheck), until a person answers again on the plan screen.
+if ($action.action -eq 'already') {
+    Write-Host $action.message -ForegroundColor White
+    Exit-Engine -Code 0 -Outcome 'already' -MessageId 'result.already'
+}
 if ($SeenDriverOwner -or -not $LogonContinuation) { Set-StateValue $state 'accepted_driver_owner' (Get-DriverOwnerKey $script:DriverOwner) }
 if ($state.phase -in @('new', 'recovered-for-uninstall')) {
     Enter-Stage 'test-signing' 'Phase 1: save state, restore point, kernel trust'
@@ -3045,7 +3105,7 @@ if ($hasTpmPayload -and $script:BoardFeaturesAllowed) {
         Write-Warn2 "TPM servicer installation did not complete: $($tpmRes.refusal). The GPU driver installation is not affected."
     }
 }
-$prevEfiStage = if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) { $state.efi_stage } else { $null }
+$prevEfiStage = if ($efiRecovery.Valid -and -not $efiRecovery.Action -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) { $state.efi_stage } else { $null }
 $prevEfiPerm = if ($prevEfiStage -is [Collections.IDictionary]) {
     $prevEfiStage.Contains('boot_entry_permanent') -and [bool]$prevEfiStage['boot_entry_permanent']
 } elseif ($prevEfiStage) {
@@ -3163,7 +3223,7 @@ if ($script:BoardFeaturesAllowed -and $script:EfiStagePhase2 -and -not $SkipEfiS
 }
 # Auto-repair on upgrade from 39v3: if an existing EFI stage entry is not yet permanent, mark it pending so
 # Phase 3 Verify (Invoke-EfiStageConfirmAndPromote) promotes it automatically once tpmserv + Bc250TpmCore run.
-if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
+if ($efiRecovery.Valid -and -not $efiRecovery.Action -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
     $efiSt = $state.efi_stage
     $efiStRoute = if ($efiSt -is [Collections.IDictionary]) {
         if ($efiSt.Contains('media_route')) { [string]$efiSt['media_route'] } else { '' }
@@ -3175,7 +3235,7 @@ if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
     } else {
         $efiSt.PSObject.Properties['boot_entry_permanent'] -and [bool]$efiSt.boot_entry_permanent
     }
-    if ($efiStRoute -ne 'mbr-usb' -and -not $efiAlreadyPerm -and $prevEfiUnpromoted) {
+    if ($script:BoardFeaturesAllowed -and $efiStRoute -ne 'mbr-usb' -and -not $efiAlreadyPerm -and $prevEfiUnpromoted) {
         if ($efiSt -is [Collections.IDictionary]) {
             $efiSt['boot_entry_pending'] = $true
         } else {

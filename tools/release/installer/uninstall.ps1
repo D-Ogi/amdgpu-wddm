@@ -274,6 +274,24 @@ else {
 
 Write-Step 'Graphics registration and driver'
 $dev = @(Get-Bc250Device)
+# Read the board identity before Windows removes the driver package.
+$efiRecovery = Get-EfiRecoveryState -State $state
+$efiDecision = $null
+if ($efiRecovery.Valid -and ($RemoveEfiStage -or $efiRecovery.HasStage)) {
+    # A subsequent install must finish this rollback before it can promote a boot entry.
+    if ($efiRecovery.HasStage -and $efiRecovery.Action -ne 'rollback' -and -not $DryRun) {
+        Set-StateValue $state 'efi_deferred' 'rollback'
+        Save-InstallState $state
+    }
+    try {
+        $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction Stop)
+        $bios = @(Get-CimInstance Win32_BIOS -ErrorAction Stop)
+        $efiDecision = Get-EfiBoardDecision -Devices $dev -Board $board -Bios $bios
+        if ($efiDecision.Allowed -isnot [bool]) { throw 'Invalid board decision' }
+    } catch {
+        $efiDecision = [pscustomobject]@{ Allowed = $false; Reason = 'unreadable'; Warning = 'Cannot confirm the board. EFI files, boot entries and recovery data are kept.' }
+    }
+}
 if ($dev.Count -eq 1) {
     $key = Get-DeviceDriverKey -InstanceId $dev[0].DeviceID
     if ($key -and (Test-RemovedPackage (Read-DeviceDriverOwner $dev[0].DeviceID)) -and -not (Test-DriverPackageClassKey -ClassKey $key)) {
@@ -430,14 +448,15 @@ if ($tpmUninst) {
 
 # Run EFI stage revert BEFORE Files removes $root, because Invoke-EfiStageRevert compiles EfiStage.cs
 # from $InstallRoot\installer\EfiStage.cs when uninstall.ps1 runs out of the installed tree.
-$hasEfiState = [bool]($RemoveEfiStage -or ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage))
-if ($hasEfiState) {
+$hasEfiState = [bool]($RemoveEfiStage -or $efiRecovery.HasStage)
+$keepEfiRecovery = $hasEfiState -or -not $efiRecovery.Valid
+if (-not $efiRecovery.Valid) {
+    Write-Warn2 $efiRecovery.Warning
+} elseif ($hasEfiState -and -not $efiDecision.Allowed) {
+    Write-Warn2 "EFI stage removal skipped. $($efiDecision.Warning)"
+} elseif ($hasEfiState) {
     Write-Step 'EFI stage'
-    $efiTargetDisk = -1
-    if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
-        $state.efi_stage.PSObject.Properties['disk_number'] -and $null -ne $state.efi_stage.disk_number) {
-        try { $efiTargetDisk = [int]$state.efi_stage.disk_number } catch { $efiTargetDisk = -1 }
-    }
+    $efiTargetDisk = if ($efiRecovery.HasStage) { [int]$state.efi_stage.disk_number } else { -1 }
     $efiRevertDesc = "revert EFI stage boot entry and \\EFI\\BC250 stage files ($(if ($RemoveEfiTpmState) { 'removing \\EFI\\BC250\\tpm as requested' } else { 'preserving \\EFI\\BC250\\tpm state' }))"
     $efiRevert = $null
     try {
@@ -449,10 +468,20 @@ if ($hasEfiState) {
                 Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -DryRun $false
             }
         }
-        if ($efiRevert -and $efiRevert.ok) {
+        if ($efiRevert -and $efiRevert.ok -is [bool] -and $efiRevert.ok) {
+            # A restart during file removal must not repeat a completed revert.
+            if ($efiRecovery.HasStage -and -not $DryRun) {
+                Set-StateValue $state 'efi_stage' $null
+                Set-StateValue $state 'efi_deferred' $null
+                if ($state.phase -eq 'efi-cks-pending') { Set-StateValue $state 'phase' 'new' }
+                Save-InstallState $state
+            }
             Write-Info "EFI stage reverted on $($efiRevert.media_route); $(if ($RemoveEfiTpmState) { 'pre-OS TPM state removed' } else { '\\EFI\\BC250\\tpm preserved' })"
+            $keepEfiRecovery = $false
         } elseif ($efiRevert) {
             Write-Warn2 "EFI stage revert reported: $($efiRevert.refusal)"
+        } else {
+            Write-Warn2 'EFI stage revert returned no result.'
         }
     } catch {
         Write-Warn2 "EFI stage revert failed: $($_.Exception.Message)"
@@ -489,7 +518,20 @@ foreach ($leaf in 'control', 'control.new', 'control.prev') {
         Invoke-Change "remove the link $link (its apps folder under $root\apps goes with the install root)" { [IO.Directory]::Delete($link) } | Out-Null
     }
 }
-Invoke-Change "remove $root" { Remove-PathOrSchedule $root } | Out-Null
+if ($keepEfiRecovery) {
+    Write-Warn2 'EFI removal is incomplete. The installer and its state are kept for recovery.'
+    Invoke-Change "remove the payload under $root and keep the installer for EFI recovery" {
+        if (Test-Path -LiteralPath $root -PathType Container) {
+            foreach ($child in Get-ChildItem -LiteralPath $root -Force) {
+                if ($child.Name -notin @('installer', 'uninstall.cmd', 'manifest.json')) {
+                    Remove-PathOrSchedule $child.FullName
+                }
+            }
+        }
+    } | Out-Null
+} else {
+    Invoke-Change "remove $root" { Remove-PathOrSchedule $root } | Out-Null
+}
 # The D3D9 stub in System32 and its x86 copy in SysWOW64 (BD-064), each kept when it was there before the install.
 # This release installs no stub (D3D9 goes through D3D9On12). The releases up to 0.7.213.102-tester.17 did; an install
 # of this release removes their stub, and this step stays for a stub that is still there (in use at that install and
@@ -578,12 +620,14 @@ $setupData = Join-Path $dataRoot 'setup'
 # The self-update folder (docs/design/self-update.md): the update record, the transaction and the release packages
 # that an update handed to their setup window. Nothing in it is the tester's.
 $updateData = Join-Path $dataRoot 'update'
-Invoke-Change "remove the installer state $($script:StateDir) (with the kept repair sets and the running-release witness), $setupData, $updateData, $dataRoot\start-confirm.log, $dataRoot\start-confirm-run.json and $dataRoot\dwm-baseline.json" {
+$stateAction = if ($keepEfiRecovery) { "keep the installer state $($script:StateDir) for EFI recovery and remove" }
+               else { "remove the installer state $($script:StateDir) (with the kept repair sets and the running-release witness)," }
+Invoke-Change "$stateAction $setupData, $updateData, $dataRoot\start-confirm.log, $dataRoot\start-confirm-run.json and $dataRoot\dwm-baseline.json" {
     if ($script:UninstallLock) {
         $script:UninstallLock.Dispose()
         $script:UninstallLock = $null
     }
-    Remove-PathOrSchedule $script:StateDir
+    if (-not $keepEfiRecovery) { Remove-PathOrSchedule $script:StateDir }
     if (Test-Path -LiteralPath $setupData) { Remove-PathOrSchedule $setupData }
     if (Test-Path -LiteralPath $updateData) { Remove-PathOrSchedule $updateData }
     Remove-Item -LiteralPath (Join-Path $dataRoot 'start-confirm.log') -Force -ErrorAction SilentlyContinue
@@ -612,6 +656,7 @@ $footprint = @(Get-ReleaseFootprint -InstallRoot $root -State $state -KeepShared
 $footprint += @(Get-ComponentFootprint $state ([bool]$RemoveModels))
 $footprint += @(Get-RocmVenvFootprint)
 foreach ($f in $footprint) {
+    if ($keepEfiRecovery -and $f.item -in @('install root', 'installer state')) { $f.kept = $true }
     $mark = 'gone'
     if (-not $f.known) { $mark = 'UNKNOWN' } elseif ($f.present -and $f.kept) { $mark = 'kept' } elseif ($f.present) { $mark = 'LEFT' }
     Write-Host ('   [{0,-4}] {1,-24} {2}' -f $mark, $f.item, $f.detail) -ForegroundColor $(if ($mark -eq 'LEFT') { 'Yellow' } else { 'Gray' })
@@ -628,7 +673,15 @@ if ($unknown.Count) { Write-Fail "Uninstall verification is incomplete: $($unkno
 if ($left.Count) { Write-Warn2 "$($left.Count) item(s) above are marked LEFT. A file or a registry key that Windows still holds goes at the restart below; run uninstall.cmd again afterwards if one of them stays." }
 else { Write-Info 'nothing of this release is left, apart from the items marked kept' }
 Write-Host ''
-Write-Host "Uninstall complete. Restart the computer to finish. Log: $($script:LogPath)" -ForegroundColor Green
+if ($keepEfiRecovery) {
+    if ($efiRecovery.Valid) {
+        Write-Warn2 "Driver removal complete. EFI removal is pending. Restart and retry uninstall.cmd -RemoveEfiStage on the original BC-250. Log: $($script:LogPath)"
+    } else {
+        Write-Warn2 "Driver removal complete. $($efiRecovery.Warning) Log: $($script:LogPath)"
+    }
+} else {
+    Write-Host "Uninstall complete. Restart the computer to finish. Log: $($script:LogPath)" -ForegroundColor Green
+}
 if (-not $scope.card_stays) { Write-Host 'Until the restart, some Windows 11 apps (the command bar of File Explorer, Task Manager) can ignore mouse clicks: the GPU changed to Microsoft Basic Display Adapter under the running desktop.' -ForegroundColor Yellow }
 # A normal, planned restart (common.ps1, Request-PlannedRestart): programs are asked to close and may keep unsaved
 # work. It starts by itself after a visible countdown, as the installer's does: Enter starts it

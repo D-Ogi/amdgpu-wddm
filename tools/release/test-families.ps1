@@ -94,8 +94,50 @@ Check ($instText -match '\$hasTpmPayload = \(\$script:BoardFeaturesAllowed -and 
 Check ($instText -match '-HasEfi \(\$script:BoardFeaturesAllowed -and \(Test-Path') 'EFI payload directory staging is gated on BoardFeaturesAllowed'
 Check ($instText -match '\$audioPlan = if \(\$script:BoardFeaturesAllowed\)') 'HD Audio MSI workaround is gated on BoardFeaturesAllowed'
 Check ($instText -match 'if \(\$hasTpmPayload -and \$script:BoardFeaturesAllowed\)') 'TPM servicer registration is gated on BoardFeaturesAllowed'
-Check ($instText -match 'if \(\$script:BoardFeaturesAllowed -and -not \$SkipEfiStage -and -not \$NoEfiStage -and -not \$revertedPendingEfiStage\)') 'Phase 2 EFI stage install is gated on BoardFeaturesAllowed'
-Check ($instText -match 'Test-Bc250BoardIdentity -Board \$board -Bios \$bios -DeviceId') 'install.ps1 passes both baseboard and BIOS to Test-Bc250BoardIdentity'
+Check ($instText -match 'if \(\$script:BoardFeaturesAllowed -and \$script:EfiStagePhase2 -and -not \$SkipEfiStage -and -not \$NoEfiStage -and -not \$revertedPendingEfiStage\)') 'Phase 2 EFI stage install is gated on BoardFeaturesAllowed'
+Check ([regex]::Matches($instText, 'Get-EfiBoardDecision -Devices \$dev -Board \$board -Bios \$bios').Count -eq 2) 'preflight and verification check the current board and BIOS'
+
+'6. Pending EFI work on this board'
+& (Join-Path $PSScriptRoot 'test-efi-board.ps1') -Installer $Installer
+
+'7. Installer state I/O in a private temporary directory'
+& {
+    $script:StateDir = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+    $script:StatePath = Join-Path $script:StateDir 'state.json'
+    $script:DryRunMode = $false
+    $script:StateDir = (New-Item -ItemType Directory -Path $script:StateDir -ErrorAction Stop).FullName
+    try {
+        $common = [IO.File]::ReadAllText((Join-Path $Installer 'common.ps1'))
+        foreach ($name in 'Read-InstallState', 'Save-InstallState') {
+            $fn = [regex]::Match($common, "(?ms)^function $name\b.*?^\}")
+            if (-not $fn.Success) { throw "missing $name" }
+            . ([scriptblock]::Create($fn.Value))
+        }
+        if ($null -ne (Read-InstallState)) { throw 'A missing record must not create a state.' }
+        $record = [pscustomobject]@{ schema = 1; phase = 'new'; efi_deferred = 'rollback' }
+        Save-InstallState $record
+        $record.efi_deferred = $null
+        # A reader without delete sharing prevents replacement on Windows.
+        $locked = [IO.File]::OpenRead($script:StatePath)
+        try {
+            $failed = $false
+            try { Save-InstallState $record } catch { $failed = $true }
+        } finally { $locked.Dispose() }
+        if (-not $failed -or (Read-InstallState).efi_deferred -ne 'rollback') { throw 'Interrupted replacement lost the pending action.' }
+        Save-InstallState $record
+        if ($null -ne (Read-InstallState).efi_deferred) { throw 'The completed action is still pending.' }
+        foreach ($bad in '', 'null', '[{"schema":1}]', '{') {
+            [IO.File]::WriteAllText($script:StatePath, $bad)
+            $failed = $false
+            try { $null = Read-InstallState } catch { $failed = $true }
+            if (-not $failed -or [IO.File]::ReadAllText($script:StatePath) -cne $bad) { throw 'Invalid state was consumed.' }
+        }
+        'PASS state replacement, interruption and invalid JSON'
+    } finally {
+        [IO.File]::Delete($script:StatePath)
+        [IO.Directory]::Delete($script:StateDir)
+    }
+}
 
 "installer families: $(if ($fail) { "$fail FAILED" } else { 'all checks passed' }) (PowerShell $($PSVersionTable.PSVersion))"
 exit $fail

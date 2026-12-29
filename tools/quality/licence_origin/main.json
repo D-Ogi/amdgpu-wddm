@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5863,
+  "ours": 5864,
   "mixed": 79,
   "foreign": 120
  },
@@ -23425,6 +23425,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/test-dryrun.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/test-efi-board.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
