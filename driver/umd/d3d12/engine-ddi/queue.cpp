@@ -228,11 +228,13 @@ HRESULT record_batch(DeviceContext* c, EngineQueue* target, size_t* index, Pendi
         if (!r->init_needs_discard) continue;
         auto* engine_res = static_cast<ID3D12Resource*>(r->h.engine);
         list->DiscardResource(engine_res, nullptr);
+        if (r->shadow_primary) list->DiscardResource(r->shadow_primary, nullptr);
+        const bool linear_engine = r->linear_row_pitch != 0 && r->shadow_primary == nullptr;
         // vkd3d-proton DiscardResource transitions non-GENERAL RT/DS images from UNDEFINED to the attachment
         // layout (COLOR_ATTACHMENT_OPTIMAL or the depth-stencil layout). Transition to the resource's actual
         // D3D12 initial state when it differs, so non-unified-layout GPUs start in the layout the engine expects.
         if (r->init_has_target_state && !(r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) &&
-            !r->linear_row_pitch && r->desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR) {
+            !linear_engine && r->desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR) {
             D3D12_RESOURCE_STATES discard_state = D3D12_RESOURCE_STATE_COMMON;
             bool has_discard_state = false;
             if (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {

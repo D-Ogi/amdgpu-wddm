@@ -719,11 +719,15 @@ int main() {
             HRESULT direct_hr,copy_hr;
             D3DKMT_HANDLE direct_allocation,copy_allocation;
             unsigned direct_calls,copy_calls;
+            bool direct_work;
         };
         Calls calls{};
-        auto direct=[](void* state,D3DKMT_HANDLE* allocation) noexcept {
+        auto direct=[](void* state,D3DKMT_HANDLE* allocation,bool* added_gpu_work) noexcept {
             auto& c=*static_cast<Calls*>(state);++c.direct_calls;
-            if(c.direct_hr==S_OK)*allocation=c.direct_allocation;
+            if(c.direct_hr==S_OK){
+                *allocation=c.direct_allocation;
+                if(added_gpu_work)*added_gpu_work=c.direct_work;
+            }
             return c.direct_hr;
         };
         auto copy=[](void* state,D3DKMT_HANDLE* allocation) noexcept {
@@ -743,15 +747,26 @@ int main() {
         assert(!present_copy_flags_admitted(none_flags));
         // A linear primary: stage 3 answers, stage 6 is never asked, no added work - whatever the flags, as before.
         for(const DXGI_DDI_PRESENT_FLAGS& f:{blt,flip,none_flags}){
-            calls={S_OK,E_FAIL,0x40000100,0x40000200,0,0};
+            calls={S_OK,E_FAIL,0x40000100,0x40000200,0,0,false};
             from=PresentSources{};
             assert(present_source(hooks,from,stage,f)==S_OK);
             assert(stage==3 && from.source==0x40000100 && !from.added_gpu_work);
             assert(calls.direct_calls==1 && calls.copy_calls==0);
         }
+        // Shadow primary Flip: stage 3 answers S_OK with added_gpu_work=true and stage 6 is never asked.
+        calls={S_OK,E_FAIL,0x40000100,0x40000200,0,0,true};
+        from=PresentSources{};
+        assert(present_source(hooks,from,stage,flip)==S_OK);
+        assert(stage==3 && from.source==0x40000100 && from.added_gpu_work);
+        assert(calls.direct_calls==1 && calls.copy_calls==0);
+        // A direct hook answering S_OK with zero allocation fails closed.
+        calls={S_OK,E_FAIL,0,0x40000200,0,0,true};
+        from=PresentSources{};
+        assert(present_source(hooks,from,stage,flip)==E_UNEXPECTED);
+        assert(stage==3 && !from.source && !from.added_gpu_work);
         // A source stage 3 refuses, in a windowed Blt: stage 6 answers, its allocation goes to the runtime, added work
         // is reported.
-        calls={E_INVALIDARG,S_OK,0,0x40000200,0,0};
+        calls={E_INVALIDARG,S_OK,0,0x40000200,0,0,false};
         from=PresentSources{};
         assert(present_source(hooks,from,stage,blt)==S_OK);
         assert(stage==6 && from.source==0x40000200 && from.added_gpu_work);
@@ -759,7 +774,7 @@ int main() {
         // R6, the host controls: the same source in a Flip, in a Blt that also says Flip, or with neither, is refused
         // at stage 8 and the copy is never asked, so nothing is recorded and no wait is queued.
         for(const DXGI_DDI_PRESENT_FLAGS& f:{flip,both,none_flags}){
-            calls={E_INVALIDARG,S_OK,0,0x40000200,0,0};
+            calls={E_INVALIDARG,S_OK,0,0x40000200,0,0,false};
             from=PresentSources{};
             assert(present_source(hooks,from,stage,f)==E_INVALIDARG);
             assert(stage==8 && !from.source && !from.added_gpu_work);
@@ -768,13 +783,13 @@ int main() {
         }
         // Both refuse: the status is stage 6's, the source stays 0 and no added work is claimed. fill_present
         // then refuses as well, which is what leaves every output of the DDI zero.
-        calls={E_INVALIDARG,E_OUTOFMEMORY,0,0,0,0};
+        calls={E_INVALIDARG,E_OUTOFMEMORY,0,0,0,0,false};
         from=PresentSources{};
         assert(present_source(hooks,from,stage,blt)==E_OUTOFMEMORY);
         assert(stage==6 && !from.source && !from.added_gpu_work);
         assert(fill_present(from,&result,&contexts,&queues)==E_INVALIDARG);
         // A copy that answers S_OK and names no allocation is the one case neither side could be trusted on.
-        calls={E_INVALIDARG,S_OK,0,0,0,0};
+        calls={E_INVALIDARG,S_OK,0,0,0,0,false};
         from=PresentSources{};
         assert(present_source(hooks,from,stage,blt)==E_UNEXPECTED);
         assert(stage==6 && !from.source && !from.added_gpu_work);

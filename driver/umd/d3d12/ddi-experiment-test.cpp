@@ -261,6 +261,24 @@ int main() {
         assert(admit("private-slab-off", false).kept == "private-slab-off" && admit("private-slab-off", false).dropped.empty());
         assert(admit("private-slab-off", true).kept == "private-slab-off" && admit("private-slab-off", true).dropped.empty());
     }
+    // shadow-primary-off is a SwitchClass::Feature rollback in both flavours; shadow-primary is Lab-only (compiled out of release).
+    {
+        const native12::SwitchRow* off = native12::switch_row(native12::kD3D12Switches, "shadow-primary-off");
+        assert(off && off->cls == native12::SwitchClass::Feature && !off->parameter);
+        assert(admit("shadow-primary-off", false).kept == "shadow-primary-off" && admit("shadow-primary-off", false).dropped.empty());
+        assert(admit("shadow-primary-off", true).kept == "shadow-primary-off" && admit("shadow-primary-off", true).dropped.empty());
+        const native12::SwitchRow* lab = native12::switch_row(native12::kD3D12Switches, "shadow-primary");
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        assert(lab && lab->cls == native12::SwitchClass::Lab && !lab->parameter);
+        assert(admit("shadow-primary", true).kept == "shadow-primary" && admit("shadow-primary", true).dropped.empty());
+        const Admitted rel = admit("shadow-primary", false);
+        assert(rel.kept.empty() && rel.dropped == "shadow-primary" && rel.count.lab == 1u);
+#else
+        assert(lab == nullptr);
+        const Admitted rel = admit("shadow-primary", false);
+        assert(rel.kept.empty() && rel.dropped == "shadow-primary" && rel.count.unknown == 1u);
+#endif
+    }
     // adaptive-replay-off (Fast-Path 1C rollback) is a SwitchClass::Feature switch in both flavours.
     {
         const native12::SwitchRow* off = native12::switch_row(native12::kD3D12Switches, "adaptive-replay-off");

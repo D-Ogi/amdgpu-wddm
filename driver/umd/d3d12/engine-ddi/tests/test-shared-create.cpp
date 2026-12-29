@@ -264,10 +264,10 @@ void test_shared_create(Env& env) {
         // Only the windowed Blt source must go through the copy. The same allocation
         // is still a valid destination and belongs to this device at destroy.
         D3DKMT_HANDLE presented = 1;
-        checkf(engine_ddi::present_allocation(device.context, target.hres(), true, &presented) == E_INVALIDARG &&
+        checkf(engine_ddi::present_allocation(device.context, {}, target.hres(), true, false, &presented, nullptr) == E_INVALIDARG &&
                    !presented,
                "shared create %ux%u: no direct windowed Blt", s.width, s.height);
-        checkf(engine_ddi::present_allocation(device.context, target.hres(), false, &presented) == S_OK &&
+        checkf(engine_ddi::present_allocation(device.context, {}, target.hres(), false, false, &presented, nullptr) == S_OK &&
                    presented && presented == m.last_allocation,
                "shared create %ux%u: other present forms keep the allocation", s.width, s.height);
         D3DKMT_HANDLE destination = 0, owner = 0;

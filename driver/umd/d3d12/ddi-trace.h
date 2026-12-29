@@ -136,6 +136,8 @@ inline void ddi_chain_failure(const char* site,HRESULT code,unsigned operation=0
 //     (BD-217), disabling the 64-bit EnvelopeCreate::Probe default.
 //   private-slab-off: disables PrivateCommittedSlabPool in engine-ddi (Wave 9B), forcing every eligible private
 //     GPU-only committed resource <= 2 MiB back to a dedicated kernel allocation.
+//   shadow-primary-off: disables 64-bit OPTIMAL shadow backing for eligible linear render-target primaries,
+//     rendering directly into the linear primary surface instead of copying on Flip/redirected-Flip present.
 //
 // Three names are still opt-in:
 //   present-cached: the swap-chain surface is placed in the Cached aperture (heap-import.cpp). dxgkrnl
@@ -199,6 +201,7 @@ inline constexpr SwitchRow kD3D12Switches[]={
     {"private-tiled",SwitchClass::Feature},
     {"private-tiled-off",SwitchClass::Feature},
     {"private-slab-off",SwitchClass::Feature},
+    {"shadow-primary-off",SwitchClass::Feature},
     {"replay-log",SwitchClass::Feature},
     {"release-two-phase-off",SwitchClass::Lab},
     {"import-progress-gate-off",SwitchClass::Lab},
@@ -208,6 +211,7 @@ inline constexpr SwitchRow kD3D12Switches[]={
     {"shared-create-retry-off",SwitchClass::Lab},
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
     {"null-draw-ceiling",SwitchClass::Lab},
+    {"shadow-primary",SwitchClass::Lab},
 #endif
     {"engine-layout-buffers-off",SwitchClass::Feature},
     {"feature-level-12-2-off",SwitchClass::Feature},

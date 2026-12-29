@@ -693,6 +693,25 @@ public:
             ddi_mode2_note("amdgpu_wddm_d3d12 null-draw-ceiling on\n");
         }
 #endif
+        // 64-bit default gated by the UMD-local (vendor, device) table (Phoenix ON by default; other parts OFF until
+        // measured). Lab builds also accept shadow-primary to force it on for hardware trials; shadow-primary-off
+        // disables it in both flavours.
+        {
+            bool want_shadow=false;
+            if constexpr (sizeof(void*)==8){
+                const uint32_t dev_id=device_.adapter ? device_.adapter->contract.caps.device.device_id : 0u;
+                want_shadow=engine_ddi::shadow_primary_default_for_device(0x1002u,dev_id);
+            }
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+            if(ddi_experiment("shadow-primary"))want_shadow=true;
+#endif
+            if(ddi_experiment_off("shadow-primary"))want_shadow=false;
+            if(want_shadow){
+                result=engine_ddi::set_shadow_primary(context_,true);stage("ShadowPrimary",result);
+                if(result!=S_OK)return result;
+                ddi_mode2_note("amdgpu_wddm_d3d12 shadow-primary on\n");
+            }
+        }
         // Asynchronous pipeline compilation, on unless the experiment async-pso-off says otherwise (BD-158,
         // engine-ddi.h set_pso_policy): pfnCreatePipelineState validates and copies on the calling thread and
         // returns S_OK, and the engine's create runs on a process-wide pool, so a game that creates its pipelines

@@ -126,7 +126,7 @@ inline constexpr uint64_t kMaxTimelineValue = (uint64_t{1} << 63) - 1;
 // What one heap's final release hands back: engine objects in release order (step 2), then the shell's memory
 // (step 3). id is diagnostic.
 struct ReleasePayload {
-    IUnknown* objects[2];
+    IUnknown* objects[3];
     bool has_memory;
     ImportedMemory memory;
     uint64_t id;
@@ -528,6 +528,8 @@ public:
     // Stage 0b lab-only null-draw ceiling (set_null_draw_ceiling): drops pure draw/dispatch ops before engine call.
     bool null_draw_ceiling = false;
 #endif
+    // Shadow primary backing (set_shadow_primary): OPTIMAL shadow + CopyResource on Flip / redirected-Flip present.
+    bool shadow_primary_enabled = false;
     // Asynchronous pipeline compilation (set_pso_policy, pso-async.h), null when off: written by the policy call,
     // before the context is used on another thread, and at teardown; read by the pipeline slots and by the pool.
     PsoAsync* pso = nullptr;
@@ -657,6 +659,7 @@ struct Backing {
     PendingRelease* release_node;               // allocated with the backing, handed to the release sequence
     IUnknown* retained;                         // a destroyed committed resource still named by an initialization
                                                 // batch: released with the heap, before it, after retirement
+    IUnknown* retained_secondary = nullptr;     // linear primary paired with retained shadow behind retirement fence
     BackingInitPin* init_pin = nullptr;         // dedicated committed RT/DS temporary residency pin; null otherwise
 };
 Backing* new_backing(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_0001& desc, ID3D12Heap* heap) noexcept;
@@ -761,6 +764,7 @@ struct ResourceRecord {
     ID3D12Resource* slab_clear_buf = nullptr;   // slab's placed 16 MiB BUFFER for GPU zero-clear on dirty block reuse
     bool slab_needs_zero = false;               // dirty recycled block: queue CopyBufferRegion(0) before first GPU use
     bool init_needs_discard = false;            // committed RT/DS: queue DiscardResource (+ layout transition)
+    ID3D12Resource* shadow_primary = nullptr;   // linear primary backing copied from OPTIMAL h.engine on Flip present
 };
 
 // The record's copy of a create's castable formats: S_OK with *out null for none, E_INVALIDARG for a count without a

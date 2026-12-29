@@ -9,6 +9,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <tuple>
 #include <type_traits>
 #include "../stdio-log.h"
@@ -654,6 +655,35 @@ HRESULT set_null_draw_ceiling(DeviceContext* context, bool on) noexcept {
     return S_OK;
 }
 #endif
+
+HRESULT set_shadow_primary(DeviceContext* context, bool on) noexcept {
+    if (!context) {
+        log_refusal("set_shadow_primary: refused (no context)");
+        return E_INVALIDARG;
+    }
+    context->shadow_primary_enabled = on;
+    log_line("shadow primary %s", on ? "on" : "off");
+    return S_OK;
+}
+
+bool shadow_primary_default_lookup(const ShadowPrimaryDeviceRow* rows, size_t count,
+                                   uint32_t vendor, uint32_t device) noexcept {
+    if (!rows || !count || vendor > 0xFFFFu || device > 0xFFFFu) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (rows[i].vendor == vendor && rows[i].device == device) return true;
+    }
+    return false;
+}
+
+bool shadow_primary_default_for_device(uint32_t vendor, uint32_t device) noexcept {
+    // Devices where shadow-primary backing has been measured on hardware for the 64-bit default:
+    // - 1002:15BF (Phoenix): +2.3% at 2560x1600, +1.4% at 1280x720 windowed, byte-identical output (enabled).
+    // - 1002:13FE (Cyan Skillfish / BC-250): no measurable frame-time change at 1920x1080 (kept off); others off.
+    static constexpr ShadowPrimaryDeviceRow kDefaultDevices[] = {
+        {0x1002u, 0x15BFu},
+    };
+    return shadow_primary_default_lookup(kDefaultDevices, std::size(kDefaultDevices), vendor, device);
+}
 
 HRESULT set_internal_allocation_capture_hook(DeviceContext* context, InternalAllocationCaptureHook hook,
                                              void* shell_ctx) noexcept {

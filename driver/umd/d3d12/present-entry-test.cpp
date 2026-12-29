@@ -25,12 +25,16 @@ void entry_frame(){}
 void present_frame(void*){++done;}
 HRESULT present_destination_allocation(void*,D3D12DDI_HRESOURCE,D3DKMT_HANDLE* h){*h=77;return S_OK;}
 }
-struct PresentSourceCall {void* engine;D3D12DDI_HCOMMANDLIST list;D3D12DDI_HRESOURCE surface;Device* device;unsigned* stage;bool windowed_blt;HANDLE present_context;};
+struct PresentSourceCall {void* engine;D3D12DDI_HCOMMANDLIST list;D3D12DDI_HRESOURCE surface;Device* device;unsigned* stage;bool windowed_blt;bool has_destination;HANDLE present_context;};
 HRESULT queue_present_context(D3D12DDI_HCOMMANDQUEUE,Device& d,HANDLE* out){*out=&d;return S_OK;}
 bool asked_windowed_blt=false;
-HRESULT present_source_direct(void* data,D3DKMT_HANDLE* out){
-    asked_windowed_blt=static_cast<PresentSourceCall*>(data)->windowed_blt;
-    if(copy_path)return E_NOTIMPL;*out=7;return S_OK;
+bool asked_has_destination=false;
+bool direct_work=false;
+HRESULT present_source_direct(void* data,D3DKMT_HANDLE* out,bool* added_gpu_work){
+    auto& call=*static_cast<PresentSourceCall*>(data);
+    asked_windowed_blt=call.windowed_blt;
+    asked_has_destination=call.has_destination;
+    if(copy_path)return E_NOTIMPL;*out=7;if(added_gpu_work)*added_gpu_work=direct_work;return S_OK;
 }
 HRESULT present_source_copy(void* data,D3DKMT_HANDLE* out){
     *out=8;static_cast<PresentSourceCall*>(data)->present_context=data;return S_OK;
@@ -65,11 +69,23 @@ int main(){
         assert(!out.BroadcastSrcAllocation[0]);
     }
     // A flip names the surface itself, so the source must not be asked the stricter question of a blt.
-    copy_path=false;args.Flags.Blt=0;args.Flags.Flip=1;
+    copy_path=false;direct_work=false;args.Flags.Blt=0;args.Flags.Flip=1;
     present({}, {}, &args, &out, &contexts, &queues);
-    assert(out.BroadcastSrcAllocation[0]==7u&&!asked_windowed_blt);
-    args.Flags.Flip=0;args.Flags.Blt=1;
-    assert(done==1025 && failed==1024);
+    assert(out.BroadcastSrcAllocation[0]==7u&&!asked_windowed_blt&&!out.AddedGpuWork&&contexts.hContext==&device_stub);
+    // A shadow primary flip adds GPU work on the queue's own context (present_context stays null).
+    direct_work=true;
+    present({}, {}, &args, &out, &contexts, &queues);
+    assert(out.BroadcastSrcAllocation[0]==7u&&!asked_windowed_blt&&!asked_has_destination&&out.AddedGpuWork&&contexts.hContext==&device_stub);
+    // DWM redirected Flip (Blt=1, Flip=0, hDstResource=nullptr) keeps queue context and reports AddedGpuWork.
+    args.Flags.Flip=0;args.Flags.Blt=1;args.hDstResource={};
+    present({}, {}, &args, &out, &contexts, &queues);
+    assert(out.BroadcastSrcAllocation[0]==7u&&asked_windowed_blt&&!asked_has_destination&&out.AddedGpuWork&&contexts.hContext==&device_stub);
+    // Real destination Blt (Blt=1, Flip=0, hDstResource!=nullptr) passes has_destination=true and uses present_context.
+    copy_path=true;direct_work=false;args.hDstResource={&device_stub};
+    present({}, {}, &args, &out, &contexts, &queues);
+    assert(out.BroadcastSrcAllocation[0]==8u&&out.BroadcastDstAllocation[0]==77u&&asked_windowed_blt&&asked_has_destination&&out.AddedGpuWork&&contexts.hContext!=&device_stub);
+    copy_path=false;args.hDstResource={};
+    assert(done==1028 && failed==1024);
     printf("accepted=%d refused=%d lookups=%u\n",done,failed,ddi_lookup_count);
     return ddi_lookup_count?1:0;
 }

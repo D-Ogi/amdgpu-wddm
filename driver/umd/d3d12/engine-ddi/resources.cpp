@@ -549,6 +549,37 @@ HRESULT place_linear(DeviceContext* c, Backing* b, const D3D12_RESOURCE_DESC1& d
     return place_linear_at(c, b, desc, state, clear, surface, out);
 }
 
+LogOnce shadow_primary_fallback_logged;
+
+// Shadow primary: creates a private OPTIMAL committed resource matching desc, clear values, and castable
+// formats (CreateCommittedResource3 when enhanced layout or castable formats are present so sRGB views over
+// UNORM preserve format-list compatibility and DCC; CreateCommittedResource2 otherwise).
+HRESULT create_shadow_primary(DeviceContext* c, const D3D12_RESOURCE_DESC1& desc, D3D12DDI_BARRIER_LAYOUT layout,
+                              const D3D12DDI_CLEAR_VALUES* clear, UINT castable_count, const DXGI_FORMAT* castable,
+                              ID3D12Resource** out) noexcept {
+    *out = nullptr;
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC1 shadow_desc = desc;
+    shadow_desc.Alignment = 0;
+    shadow_desc.Flags = cross_adapter::engine_create_flags(desc.Dimension, desc.Flags);
+    const D3D12_CLEAR_VALUE* cv = clear_value(shadow_desc, clear);
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+    const HRESULT legacy = initial_layout(shadow_desc, &layout, &state);
+    if (FAILED(legacy)) return legacy;
+    if (legacy == S_OK && castable_count == 0) {
+        if (!c->device8) return E_NOINTERFACE;
+        return c->device8->CreateCommittedResource2(&hp, D3D12_HEAP_FLAG_NONE, &shadow_desc, state, cv, nullptr,
+                                                    __uuidof(ID3D12Resource), reinterpret_cast<void**>(out));
+    }
+    if (!c->device10) return E_NOINTERFACE;
+    const D3D12_BARRIER_LAYOUT bar_layout =
+        (legacy == S_OK) ? D3D12_BARRIER_LAYOUT_COMMON : static_cast<D3D12_BARRIER_LAYOUT>(layout);
+    return c->device10->CreateCommittedResource3(&hp, D3D12_HEAP_FLAG_NONE, &shadow_desc, bar_layout, cv, nullptr,
+                                                 castable_count, castable, __uuidof(ID3D12Resource),
+                                                 reinterpret_cast<void**>(out));
+}
+
 // BD-373 step 4 / BD-435: the engine's LINEAR image of a texture description, its layouts and its create facts, before
 // any memory exists (engine ABI 1.11 QueryLinearImageLayouts). The layouts are in the engine's order, layer-major then
 // mip, the order of the contract's LayoutHash.
@@ -1267,6 +1298,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     b->engine_layout = engine_layout;
 
     ID3D12Resource* engine = nullptr;
+    ID3D12Resource* shadow_primary = nullptr;
     if (res_desc) {
         if (xa_emulated) {
             hr = place_xa_buffer(b, 0, need, xa_std_swz, &engine);
@@ -1301,6 +1333,37 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         init_pin->gpu_node = gpu_node;
         b->init_pin = init_pin;
     }
+    if (res_desc) {
+        const bool try_shadow_primary =
+            c->shadow_primary_enabled && linear && !xa_emulated && c->mode == MemoryMode::RuntimeBacked &&
+            sized.MemoryPool == D3D12DDI_MEMORY_POOL_L1 &&
+            (sized.Flags & D3D12DDI_HEAP_FLAG_PRIMARY) != 0 &&
+            !(sized.Flags & D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE) &&
+            sized.CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
+            desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+            (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0 &&
+            !(desc.Flags & (D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE |
+                            D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS |
+                            D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER)) &&
+            linear_surface_shape(desc, *res_desc, composed_format(desc.Format));
+        if (try_shadow_primary) {
+            ID3D12Resource* shadow = nullptr;
+            const HRESULT sh_hr = create_shadow_primary(c, desc, res_desc->InitialBarrierLayout, clear,
+                                                        res_desc->NumCastableFormats, res_desc->pCastableFormats,
+                                                        &shadow);
+            if (SUCCEEDED(sh_hr) && shadow) {
+                shadow_primary = engine;
+                engine = shadow;
+            } else {
+                if (shadow) shadow->Release();
+                if (shadow_primary_fallback_logged.first())
+                    log_refusal("shadow primary: OPTIMAL shadow creation failed (%08lx, format %d, %llux%u); "
+                                "falling back to linear primary",
+                                static_cast<unsigned long>(sh_hr), static_cast<int>(desc.Format),
+                                static_cast<unsigned long long>(desc.Width), desc.Height);
+            }
+        }
+    }
 
     heap->AddRef();
     new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
@@ -1313,6 +1376,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         if (linear) {
             record->linear_row_pitch = static_cast<uint32_t>(surface.info.RowPitch);
             record->linear_size = surface.backing_size;
+            record->shadow_primary = shadow_primary;
         } else if (engine_layout) {
             record->engine_layout_depth_as_color = engine_layout_storage_format(desc.Format) != desc.Format;
         } else if (xa_row_major) {
@@ -2279,9 +2343,16 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
             poison(r->h);
             c->live.fetch_sub(1);
         } else {
-            if (r->kind == ResourceKind::Committed && cancel_initialization(c, r) && b && !b->retained) {
-                b->retained = r->h.engine;              // an initialization batch names it: see Backing::retained
+            ID3D12Resource* res_shadow_primary = r->shadow_primary;
+            r->shadow_primary = nullptr;
+            const bool init_in_flight = r->kind == ResourceKind::Committed && cancel_initialization(c, r);
+            if ((init_in_flight || res_shadow_primary != nullptr) && b && !b->retained) {
+                // Keep the committed OPTIMAL shadow (and its paired linear primary) alive behind b's
+                // GPU retirement fence so an in-flight Present copy or init batch never hits UAF on ResizeBuffers.
+                b->retained = r->h.engine;
                 r->h.engine = nullptr;
+                b->retained_secondary = res_shadow_primary;
+                res_shadow_primary = nullptr;
             }
             res_engine = r->h.engine;
             r->h.engine = nullptr;
@@ -2296,11 +2367,19 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
                     res_engine->Release();
                     res_engine = nullptr;
                 }
+                if (res_shadow_primary) {
+                    res_shadow_primary->Release();
+                    res_shadow_primary = nullptr;
+                }
                 if (b) {
                     const uint32_t post_refs = backing_release(b);
                     if (adopted) adopted_destroy_line("res", bid, hheap.pDrvPrivate != nullptr, true, post_refs);
                 }
             } else {
+                if (res_shadow_primary) {
+                    res_shadow_primary->Release();
+                    res_shadow_primary = nullptr;
+                }
                 res_backing = b;
             }
         }
@@ -4748,7 +4827,7 @@ uint32_t backing_release(Backing* b) noexcept {
     // that ends it. For an adopted allocation that is not a preference but the contract: the runtime destroys the
     // allocation as soon as pfnDestroyHeapAndResource returns, so a release recorded for later would unmap a handle
     // that is no longer ours.
-    node->payload = ReleasePayload{{b->retained, b->heap}, b->imported, b->memory, b->id,
+    node->payload = ReleasePayload{{b->retained, b->retained_secondary, b->heap}, b->imported, b->memory, b->id,
                                    b->linear || b->adopted, b->adopted};        // resource first
     delete b;
     c->release(node);
@@ -4830,9 +4909,53 @@ HRESULT linear_surface_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, Lin
     return S_OK;
 }
 
-HRESULT present_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, bool windowed_blt,
-                           D3DKMT_HANDLE* allocation) noexcept {
-    return linear_surface_allocation(c, hres, windowed_blt ? LinearUse::BltSource : LinearUse::Source, allocation);
+// Shared Present copy recording helper used by both present_copy_allocation (destination Blt) and the shadow
+// primary Flip / redirected-Flip path in present_allocation. Both source and destination enter and leave in COMMON.
+void record_present_copy(CommandListRecord* l, ID3D12Resource* dst, ID3D12Resource* src) noexcept {
+    struct Barriers {
+        D3D12_RESOURCE_BARRIER b[2];
+    } before{}, after{};
+    for (unsigned i = 0; i < 2; ++i) {
+        ID3D12Resource* resource = i ? dst : src;
+        const D3D12_RESOURCE_STATES state = i ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COPY_SOURCE;
+        before.b[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        before.b[i].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+        before.b[i].Transition.pResource = resource;
+        before.b[i].Transition.Subresource = 0;
+        before.b[i].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+        before.b[i].Transition.StateAfter = state;
+        after.b[i] = before.b[i];
+        after.b[i].Transition.StateBefore = state;
+        after.b[i].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+    }
+    record(l, [=](ID3D12GraphicsCommandList* e) { e->ResourceBarrier(2, before.b); });
+    record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyResource(dst, src); });
+    record(l, [=](ID3D12GraphicsCommandList* e) { e->ResourceBarrier(2, after.b); });
+}
+
+HRESULT present_allocation(DeviceContext* c, D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE hres, bool windowed_blt,
+                           bool has_destination, D3DKMT_HANDLE* allocation, bool* added_gpu_work) noexcept {
+    if (added_gpu_work) *added_gpu_work = false;
+    const HRESULT hr = linear_surface_allocation(c, hres, windowed_blt ? LinearUse::BltSource : LinearUse::Source,
+                                                 allocation);
+    if (hr != S_OK) return hr;
+    auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
+    if (r && r->shadow_primary) {
+        if (windowed_blt && has_destination) {
+            // A destination Blt enters WddmBuildGpuPresent, which refuses a UMD queue context; decline direct
+            // presentation so present_source_copy copies r->h.engine (shadow) on the separate present_context.
+            *allocation = 0;
+            return E_INVALIDARG;
+        }
+        auto* l = record_of<CommandListRecord>(hlist.pDrvPrivate, Tag::CommandList, c);
+        if (!l || !r->h.engine) {
+            *allocation = 0;
+            return E_INVALIDARG;
+        }
+        record_present_copy(l, r->shadow_primary, static_cast<ID3D12Resource*>(r->h.engine));
+        if (added_gpu_work) *added_gpu_work = true;
+    }
+    return S_OK;
 }
 
 HRESULT present_destination_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, D3DKMT_HANDLE* allocation) noexcept {
@@ -5178,29 +5301,8 @@ HRESULT present_copy_allocation(DeviceContext* c, D3D12DDI_HCOMMANDLIST hlist, D
     // D3D12_RESOURCE_STATE_PRESENT - the same value as COMMON (d3d12.h: both are 0) - and the destination was
     // created in COMMON and is touched by nothing but this copy. Both pairs are balanced, so the list leaves the
     // state of both resources exactly as it found it and no later call of the application sees a state this
-    // driver invented.
-    struct Barriers {
-        D3D12_RESOURCE_BARRIER b[2];
-    } before{}, after{};
-    for (unsigned i = 0; i < 2; ++i) {
-        ID3D12Resource* resource = i ? destination : source;
-        const D3D12_RESOURCE_STATES state = i ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COPY_SOURCE;
-        before.b[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        before.b[i].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        before.b[i].Transition.pResource = resource;
-        before.b[i].Transition.Subresource = 0;
-        before.b[i].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
-        before.b[i].Transition.StateAfter = state;
-        after.b[i] = before.b[i];
-        after.b[i].Transition.StateBefore = state;
-        after.b[i].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
-    }
-    // One entry each, in this order, on the list the runtime handed to pfnPresent and closes and executes right
-    // afterwards. record() makes the engine call here, or writes the entry for the list's replay worker; either
-    // way the order within the list is this order (replay.h, R1 and R2).
-    record(l, [=](ID3D12GraphicsCommandList* e) { e->ResourceBarrier(2, before.b); });
-    record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyResource(destination, source); });
-    record(l, [=](ID3D12GraphicsCommandList* e) { e->ResourceBarrier(2, after.b); });
+    // driver invented. One entry each, in order, on the list the runtime handed to pfnPresent.
+    record_present_copy(l, destination, source);
     *allocation = s->allocation;
     *slot = &s->slot;
     ++s->presents;

@@ -156,6 +156,18 @@ static_assert(std::is_same_v<decltype(&engine_ddi::set_null_draw_ceiling),
                              HRESULT (*)(engine_ddi::DeviceContext*, bool) noexcept>,
               "set_null_draw_ceiling (lab only)");
 #endif
+static_assert(std::is_same_v<decltype(&engine_ddi::set_shadow_primary),
+                             HRESULT (*)(engine_ddi::DeviceContext*, bool) noexcept>,
+              "set_shadow_primary");
+static_assert(std::is_standard_layout_v<engine_ddi::ShadowPrimaryDeviceRow> &&
+                  sizeof(engine_ddi::ShadowPrimaryDeviceRow) == 4,
+              "ShadowPrimaryDeviceRow layout");
+static_assert(std::is_same_v<decltype(&engine_ddi::shadow_primary_default_lookup),
+                             bool (*)(const engine_ddi::ShadowPrimaryDeviceRow*, size_t, uint32_t, uint32_t) noexcept>,
+              "shadow_primary_default_lookup");
+static_assert(std::is_same_v<decltype(&engine_ddi::shadow_primary_default_for_device),
+                             bool (*)(uint32_t, uint32_t) noexcept>,
+              "shadow_primary_default_for_device");
 static_assert(std::is_same_v<engine_ddi::ReplayBody, void (APIENTRY*)(void*)>, "ReplayBody");
 static_assert(std::is_standard_layout_v<engine_ddi::ReplayPolicy> &&
                   sizeof(engine_ddi::ReplayPolicy) == 16 + 4 * sizeof(void*) &&

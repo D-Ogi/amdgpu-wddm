@@ -597,6 +597,21 @@ HRESULT set_replay_inline_threshold(DeviceContext* context, uint32_t inline_ops)
 HRESULT set_null_draw_ceiling(DeviceContext* context, bool on) noexcept;
 #endif
 
+// Shadow primary backing: pairs eligible linear render-target primary swap-chain textures with a private OPTIMAL
+// committed shadow resource and copies it into the linear primary on Flip / redirected-Flip presents. Call after
+// create_device_context, before other threads use it.
+HRESULT set_shadow_primary(DeviceContext* context, bool on) noexcept;
+
+// UMD-local (vendor, device) allow-list for enabling shadow primary by default on 64-bit processes without touching
+// kernel-mode capability tables.
+struct ShadowPrimaryDeviceRow {
+    uint16_t vendor;
+    uint16_t device;
+};
+bool shadow_primary_default_lookup(const ShadowPrimaryDeviceRow* rows, size_t count,
+                                   uint32_t vendor, uint32_t device) noexcept;
+bool shadow_primary_default_for_device(uint32_t vendor, uint32_t device) noexcept;
+
 // Asynchronous pipeline-state compilation (BD-158). Off (enabled 0, the default) pfnCreatePipelineState translates
 // the description and calls the engine's create on the calling thread, as before this policy existed. On, the slot
 // still validates every argument and reports every refusal on the calling thread, takes a deep copy of everything
@@ -911,9 +926,13 @@ HRESULT copy_tile_mappings(EngineQueue* queue, D3D12DDI_HRESOURCE dst, const D3D
                            const D3D12DDI_TILE_REGION_SIZE* size, D3D12DDI_TILE_MAPPING_FLAGS flags) noexcept;
 // A direct source must be a linear surface created here. For a windowed Blt it must also be a primary.
 // A shared create needs the copy's present context for that Blt. Other present forms retain
-// their direct answer. On refusal *allocation is zero. Destroy uses destroy_owner_allocation below.
-HRESULT present_allocation(DeviceContext* context, D3D12DDI_HRESOURCE resource, bool windowed_blt,
-                           D3DKMT_HANDLE* allocation) noexcept;
+// their direct answer. When a shadow primary is active and the present has no destination resource
+// (DirectFlip or DWM redirected/composed Flip), records the shadow-to-linear copy onto list and sets
+// *added_gpu_work true; a destination Blt (windowed_blt && has_destination) declines to present_copy.
+// On refusal *allocation is zero.
+HRESULT present_allocation(DeviceContext* context, D3D12DDI_HCOMMANDLIST list, D3D12DDI_HRESOURCE resource,
+                           bool windowed_blt, bool has_destination, D3DKMT_HANDLE* allocation,
+                           bool* added_gpu_work) noexcept;
 // A Blt destination can be a primary, a shared create or a surface this device opened
 // (ResourceKind::Opened). The runtime named it and owns it for the call; nothing of its lifetime is ours, so this
 // form must never be used for the destroy's owner scope. Before BD-075 no opened resource could exist and the two

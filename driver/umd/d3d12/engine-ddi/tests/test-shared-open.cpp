@@ -218,7 +218,7 @@ void test_shared_open(Env& env) {
         if (hr == S_OK) {
             // A surface opened here can be a destination but never a direct source.
             D3DKMT_HANDLE presented = 1;
-            const HRESULT named = engine_ddi::present_allocation(device.context, opened.hres(), true, &presented);
+            const HRESULT named = engine_ddi::present_allocation(device.context, {}, opened.hres(), true, false, &presented, nullptr);
             checkf(named == E_INVALIDARG && !presented,
                    "shared open: present_allocation refuses an opened resource (hr %08lx)",
                    static_cast<unsigned long>(named));
