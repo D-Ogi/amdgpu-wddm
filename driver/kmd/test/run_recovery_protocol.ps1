@@ -118,12 +118,17 @@ typedef struct { long long QuadPart; } LARGE_INTEGER;
 #define BC250_WDDM_NODE_COMPUTE 2u
 #define BC250_SUBMIT_FENCE_SLOT 0
 #define BC250_COMPUTE_FENCE_SLOT 11
+#define BC250_PAGING_FENCE_SLOT 8
 #define BC250_ADAPTER_RECOVERY_OFF 0u
-typedef struct { void *SubmitAdev; LONG SubmitFailed; volatile LONG SubmitSeq;
-                 void *ComputeAdev; LONG ComputeFailed; volatile LONG ComputeSeq; } BC250_GFX;
+#include <stdarg.h>
+struct amdgpu_device;
+typedef struct { void *SubmitAdev; volatile LONG SubmitFailed; volatile LONG SubmitSeq; volatile LONG SubmitInFlight;
+                 void *ComputeAdev; volatile LONG ComputeFailed; volatile LONG ComputeSeq; volatile LONG ComputeInFlight;
+                 void *PagingDevicePtr; volatile LONG PagingSubmitFailed; ULONG PagingSubmitSeq; volatile LONG PagingSubmitInFlight; } BC250_GFX;
 /* BD-120: HealthPendingReset says whether the witness close is the one a recovered ResetEngine owns, and
  * HealthReopens counts the reopen attempts, so the refusal tail can be checked for making none. */
-typedef struct { int GfxClosed; int Calls; void *Gfx; int HealthFault, HealthPendingReset, HealthRefused;
+typedef struct { int GfxClosed; int Calls; void *Gfx; int Dpm; unsigned DpmBusyEnds, PteBumps;
+                 int HealthFault, HealthPendingReset, HealthRefused;
                  unsigned HealthReopens; unsigned Wakes, DrainWakes; } BC250_DEVICE;
 /* The ring channel of one IB node, as much of wddm.c's BC250_WDDM_RING as the admission reaches: the held
    software fence it must leave alone, and the timer it cancels. */
@@ -143,14 +148,40 @@ static BC250_WDDM *MockTailWddm;
 static BC250_DEVICE *MockDevice;
 static ULONGLONG MockNow, MockStart;
 static unsigned MockDrainMs, MockSecondaryMs, MockFaultMs, MockWaits, MockLockDepth, MockSafetyTrips, MockPoisonRelease;
-static void *GfxAccessAcquire(BC250_DEVICE *d) { return d->Gfx; }
+static int MockGfxAccessClosed;
+static ULONG MockGfxFenceSlot[16];
+static ULONG MockSdmaFenceSlot;
+static unsigned MockLogCount;
+static char MockLastLog[256];
+static void *GfxAccessAcquire(BC250_DEVICE *d) { return MockGfxAccessClosed ? NULL : d->Gfx; }
 static void GfxAccessRelease(BC250_DEVICE *d) {
     if (MockPoisonRelease && d->Gfx) ((BC250_GFX *)d->Gfx)->SubmitAdev = NULL;
 }
-static ULONG bc250_gfx_fence_read(void *adev, int slot) { (void)adev; (void)slot; return 123; }
-static LONG InterlockedExchange(LONG *p, LONG value) { LONG old = *p; *p = value; return old; }
+static ULONG bc250_gfx_fence_read(void *adev, int slot) {
+    (void)adev;
+    return (slot >= 0 && slot < 16) ? MockGfxFenceSlot[slot] : 0u;
+}
+static ULONG bc250_sdma_fence_read(void *adev, int slot) {
+    (void)adev; (void)slot;
+    return MockSdmaFenceSlot;
+}
+static void DpmBusyEnd(int *dpm) {
+    (void)dpm;
+    if (MockDevice) MockDevice->DpmBusyEnds++;
+}
+static LONG VidMmBumpPteGen(BC250_DEVICE *d) {
+    if (d) d->PteBumps++;
+    return 1;
+}
+static LONG InterlockedExchange(volatile LONG *p, LONG value) { LONG old = *p; *p = value; return old; }
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG value, LONG expected) { LONG old = *p; if (old == expected) *p = value; return old; }
-static void GuardLog(const char *format, ...) { (void)format; }
+static void GuardLog(const char *format, ...) {
+    va_list ap;
+    MockLogCount++;
+    va_start(ap, format);
+    vsnprintf(MockLastLog, sizeof(MockLastLog), format, ap);
+    va_end(ap);
+}
 static void StartHealthFault(BC250_DEVICE *d) {
     d->HealthFault = 1; d->HealthPendingReset = 0; d->HealthRefused = 0; d->Calls++;
 }
@@ -205,11 +236,21 @@ static void WddmNoteSubmittedLocked(BC250_WDDM *w, unsigned node, UINT fence) {
     w->NoteCalls++; w->NotedFence[node] = fence;
 }
 '@
-# Extract actual closure and health-fault wrapper, not a mock of the distinction.
+# Extract actual closure, reopen-after-abort, and health-fault helpers, not mocks.
 foreach($name in @('GfxSubmitFailAccess','GfxSubmitClose','GfxSubmitFail','GfxComputeClose')) {
     $body=(Function-Body $gfxSource $name).Text
     $body=$body.Replace('_Inout_ ','').Replace('_In_ ','')
     $mock += "`nstatic void $body`n"
+}
+if ($gfxSource -match '\bGfxRingReopenAfterAbort\s*\(') {
+    $body=(Function-Body $gfxSource 'GfxRingReopenAfterAbort').Text
+    $body=$body.Replace('_Inout_ ','').Replace('_In_z_ ','').Replace('_In_opt_ ','').Replace('_In_ ','')
+    $mock += "`nstatic BOOLEAN $body`n"
+}
+foreach($name in @('GfxReopenAfterAbort','GfxComputeReopenAfterAbort','GfxPagingReopenAfterReset')) {
+    $body=(Function-Body $gfxSource $name).Text
+    $body=$body.Replace('_Inout_ ','').Replace('_In_ ','')
+    $mock += "`nstatic BOOLEAN $body`n"
 }
 $mock += "`n$latch`n"
 $observed = 'static BOOLEAN ' + (Function-Body $gfxSource 'GfxFenceObserved').Text
@@ -293,6 +334,8 @@ static void test_timeout_latch(void)
         BC250_GFX g;
         ULONG value = 0;
         memset(&g, 0, sizeof(g));
+        MockGfxAccessClosed = 0;
+        MockGfxFenceSlot[BC250_SUBMIT_FENCE_SLOT] = 123;
         MockPoisonRelease = 1;
         g.SubmitAdev = &g;
         d.Gfx = &g;
@@ -301,6 +344,7 @@ static void test_timeout_latch(void)
         CHECK(!GfxFenceObserved(&d, &value) && value == 0);
         d.Gfx = NULL;
         CHECK(!GfxFenceObserved(&d, &value) && value == 0);
+        MockPoisonRelease = 0;
     }
     CHECK(PRODUCTION_SOURCE_PROTOCOL);
 }

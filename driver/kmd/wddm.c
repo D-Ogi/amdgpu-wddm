@@ -11701,7 +11701,7 @@ void WddmPhoenixResetAbort(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal)
     GfxRetireSignal(Device);
 }
 #endif
-
+static void WddmLogResetCommitRefused(unsigned Node, BOOLEAN Stopping, int ResetActive, ULONGLONG Cur, ULONGLONG Exp);
 static DXGKDDI_RESETENGINE Bc250WddmResetEngine;
 static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_RESETENGINE* pResetEngine)
 {
@@ -11847,12 +11847,12 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
             if (wddm->Stopping || !wddm->Recovery[node].ResetActive ||
                 wddm->Recovery[node].Epoch != epoch ||
                 !(node == BC250_WDDM_NODE_COMPUTE ? GfxComputeReopenAfterAbort(device) : GfxReopenAfterAbort(device))) {
+                BOOLEAN stop = wddm->Stopping; int active = wddm->Recovery[node].ResetActive; ULONGLONG cur = wddm->Recovery[node].Epoch;
                 Bc250HangResetEnd(&wddm->Recovery[node], FALSE, 0);
                 KeReleaseSpinLock(&wddm->Lock, irql);
-                // The empty-queue path has not written PENDING (which counts an
-                // attempt); retain its refusal class so the counters stay balanced.
                 verdict = abortReported ? BC250_HANG_VERDICT_NOTHING_ON_RING : BC250_HANG_VERDICT_NOT_DRAINED;
                 GuardRecordHangRecovery(verdict, seq, hungFence, kills, micros, FALSE);
+                WddmLogResetCommitRefused(node, stop, active, cur, epoch);
                 goto refuseReset;
             }
             // Drop the hung job (and anything queued behind it on this node) so no stale entry double-reports;
@@ -17402,4 +17402,14 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     // in this list any more: the flip path above sets the first three, and step 4 of DP audio sets the fourth. Nor are
     // the per-engine TDR set, CollectDbgInfo and SetStablePowerState (0.7.4).
     WddmCheckReserved(Data);
+}
+
+// Log why ResetEngine refused its locked commit when the gate helper was not reached
+// (the gate helpers already log their own refusal reasons).
+static void WddmLogResetCommitRefused(unsigned Node, BOOLEAN Stopping, int ResetActive,
+                                      ULONGLONG Cur, ULONGLONG Exp)
+{
+    if (Stopping || !ResetActive || Cur != Exp)
+        GuardLog("wddm: ResetEngine node %u commit refused: stop=%u active=%u epoch=%llu/%llu",
+                 Node, Stopping ? 1u : 0u, ResetActive ? 1u : 0u, Cur, Exp);
 }

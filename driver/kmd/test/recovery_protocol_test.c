@@ -121,6 +121,13 @@ static void admission_setup(BC250_DEVICE *d, BC250_WDDM *w, BC250_GFX *g)
     MockSecondaryMs = ~0u;
     MockFaultMs = ~0u;
     MockWaits = MockLockDepth = MockSafetyTrips = MockPoisonRelease = 0;
+    MockGfxAccessClosed = 0;
+    memset(MockGfxFenceSlot, 0, sizeof(MockGfxFenceSlot));
+    MockGfxFenceSlot[BC250_SUBMIT_FENCE_SLOT] = 123;
+    MockGfxFenceSlot[BC250_COMPUTE_FENCE_SLOT] = 123;
+    MockSdmaFenceSlot = 123;
+    MockLogCount = 0;
+    MockLastLog[0] = '\0';
 }
 
 static void admission_reasons(void)
@@ -344,6 +351,106 @@ static void submission_freeze(void)
     CHECK(PRODUCTION_ADMISSION_PROTOCOL);
 }
 
+static void reopen_unused_and_used_queues(void)
+{
+    BC250_DEVICE d;
+    BC250_WDDM w;
+    BC250_GFX g;
+
+    /* Variant A: never-used queues (Adev == NULL, InFlight == 0, Seq == 0) must reopen cleanly. */
+    admission_setup(&d, &w, &g);
+    g.ComputeAdev = NULL;
+    g.ComputeInFlight = 0;
+    g.ComputeSeq = 0;
+    g.ComputeFailed = 1;
+    CHECK(GfxComputeReopenAfterAbort(&d));
+    CHECK(g.ComputeFailed == 0 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    admission_setup(&d, &w, &g);
+    g.SubmitAdev = NULL;
+    g.SubmitInFlight = 0;
+    g.SubmitSeq = 0;
+    g.SubmitFailed = 1;
+    CHECK(GfxReopenAfterAbort(&d));
+    CHECK(g.SubmitFailed == 0 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    admission_setup(&d, &w, &g);
+    g.PagingDevicePtr = NULL;
+    g.PagingSubmitInFlight = 0;
+    g.PagingSubmitSeq = 0;
+    g.PagingSubmitFailed = 1;
+    CHECK(GfxPagingReopenAfterReset(&d));
+    CHECK(g.PagingSubmitFailed == 0 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    /* Variant B: Adev == NULL with InFlight != 0 or Seq != 0 is an invariant violation -> fail-closed + log. */
+    admission_setup(&d, &w, &g);
+    g.ComputeAdev = NULL; g.ComputeInFlight = 1; g.ComputeSeq = 0; g.ComputeFailed = 1;
+    CHECK(!GfxComputeReopenAfterAbort(&d));
+    CHECK(g.ComputeFailed == 1 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    admission_setup(&d, &w, &g);
+    g.ComputeAdev = NULL; g.ComputeInFlight = 0; g.ComputeSeq = 7; g.ComputeFailed = 1;
+    CHECK(!GfxComputeReopenAfterAbort(&d));
+    CHECK(g.ComputeFailed == 1 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    admission_setup(&d, &w, &g);
+    g.SubmitAdev = NULL; g.SubmitInFlight = 1; g.SubmitSeq = 0; g.SubmitFailed = 1;
+    CHECK(!GfxReopenAfterAbort(&d));
+    CHECK(g.SubmitFailed == 1 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    admission_setup(&d, &w, &g);
+    g.SubmitAdev = NULL; g.SubmitInFlight = 0; g.SubmitSeq = 7; g.SubmitFailed = 1;
+    CHECK(!GfxReopenAfterAbort(&d));
+    CHECK(g.SubmitFailed == 1 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    admission_setup(&d, &w, &g);
+    g.PagingDevicePtr = NULL; g.PagingSubmitInFlight = 1; g.PagingSubmitSeq = 0; g.PagingSubmitFailed = 1;
+    CHECK(!GfxPagingReopenAfterReset(&d));
+    CHECK(g.PagingSubmitFailed == 1 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    admission_setup(&d, &w, &g);
+    g.PagingDevicePtr = NULL; g.PagingSubmitInFlight = 0; g.PagingSubmitSeq = 7; g.PagingSubmitFailed = 1;
+    CHECK(!GfxPagingReopenAfterReset(&d));
+    CHECK(g.PagingSubmitFailed == 1 && MockLogCount == 1u && MockLastLog[0] != '\0');
+
+    /* Closed GfxAccess must also refuse non-silently on all three rings. */
+    admission_setup(&d, &w, &g);
+    MockGfxAccessClosed = 1;
+    g.ComputeFailed = 1; g.SubmitFailed = 1; g.PagingSubmitFailed = 1;
+    CHECK(!GfxComputeReopenAfterAbort(&d) && g.ComputeFailed == 1 && MockLogCount == 1u);
+    CHECK(!GfxReopenAfterAbort(&d) && g.SubmitFailed == 1 && MockLogCount == 2u);
+    CHECK(!GfxPagingReopenAfterReset(&d) && g.PagingSubmitFailed == 1 && MockLogCount == 3u);
+
+    /* Variant C: used queues (Adev != NULL, Seq > 0) still require hardware fence confirmation. */
+    admission_setup(&d, &w, &g);
+    g.ComputeAdev = &g; g.ComputeInFlight = 10; g.ComputeSeq = 10; g.ComputeFailed = 1;
+    MockGfxFenceSlot[BC250_COMPUTE_FENCE_SLOT] = 9;
+    CHECK(!GfxComputeReopenAfterAbort(&d));
+    CHECK(g.ComputeFailed == 1 && g.ComputeInFlight == 10 && d.DpmBusyEnds == 0 && MockLogCount == 1u);
+    MockGfxFenceSlot[BC250_COMPUTE_FENCE_SLOT] = 10;
+    CHECK(GfxComputeReopenAfterAbort(&d));
+    CHECK(g.ComputeFailed == 0 && g.ComputeInFlight == 0 && d.DpmBusyEnds == 1 && MockLogCount == 2u);
+
+    admission_setup(&d, &w, &g);
+    g.SubmitAdev = &g; g.SubmitInFlight = 10; g.SubmitSeq = 10; g.SubmitFailed = 1;
+    g.ComputeInFlight = 4; /* other ring still busy -> no DpmBusyEnd */
+    MockGfxFenceSlot[BC250_SUBMIT_FENCE_SLOT] = 9;
+    CHECK(!GfxReopenAfterAbort(&d));
+    CHECK(g.SubmitFailed == 1 && g.SubmitInFlight == 10 && d.DpmBusyEnds == 0);
+    MockGfxFenceSlot[BC250_SUBMIT_FENCE_SLOT] = 10;
+    CHECK(GfxReopenAfterAbort(&d));
+    CHECK(g.SubmitFailed == 0 && g.SubmitInFlight == 0 && d.DpmBusyEnds == 0);
+
+    admission_setup(&d, &w, &g);
+    g.PagingDevicePtr = &g; g.PagingSubmitInFlight = 1; g.PagingSubmitSeq = 10; g.PagingSubmitFailed = 1;
+    MockSdmaFenceSlot = 9;
+    CHECK(!GfxPagingReopenAfterReset(&d));
+    CHECK(g.PagingSubmitFailed == 1 && g.PagingSubmitInFlight == 1 && d.PteBumps == 0);
+    MockSdmaFenceSlot = 10;
+    CHECK(GfxPagingReopenAfterReset(&d));
+    CHECK(g.PagingSubmitFailed == 0 && g.PagingSubmitInFlight == 0 && d.PteBumps == 1);
+}
+
 int main(void)
 {
     publication();
@@ -355,6 +462,7 @@ int main(void)
     admission_compute();
     witness_ownership();
     submission_freeze();
+    reopen_unused_and_used_queues();
     printf("recovery protocol: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

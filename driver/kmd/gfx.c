@@ -2281,33 +2281,70 @@ BOOLEAN GfxFenceObserved(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Value)
 // take GartLock. This one writes no register at all - one fence-page read, one interlocked compare-exchange on
 // SubmitInFlight and one on SubmitFailed - so the lifetime reference is the whole protection it needs, and the
 // CAS is what makes the one dangerous write (clearing the in-flight marker) safe against a concurrent observer.
-BOOLEAN GfxReopenAfterAbort(_Inout_ BC250_DEVICE* Device)
+// Shared reopen-after-abort check for node 0 (graphics) and node 2 (compute). Caller holds WDDM Lock
+// (DISPATCH_LEVEL) and this function has already taken GfxAccessAcquire. A queue that never submitted
+// this start (Adev == NULL, InFlight == 0, Seq == 0) is idle by definition and reopens cleanly;
+// Adev == NULL with InFlight != 0 or Seq != 0 is an invariant violation and fails closed with a log line.
+static BOOLEAN GfxRingReopenAfterAbort(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX* Gfx, BOOLEAN Compute)
 {
-    BC250_GFX* gfx;
-    struct amdgpu_device* adev;
-    LONG pending;
+    const char* tag = Compute ? "compute ring" : "ring";
+    const char* adevName = Compute ? "ComputeAdev" : "SubmitAdev";
+    struct amdgpu_device* adev = Compute ? Gfx->ComputeAdev : Gfx->SubmitAdev;
+    volatile LONG* inFlight = Compute ? &Gfx->ComputeInFlight : &Gfx->SubmitInFlight;
+    volatile LONG* otherInFlight = Compute ? &Gfx->SubmitInFlight : &Gfx->ComputeInFlight;
+    volatile LONG* seqField = Compute ? &Gfx->ComputeSeq : &Gfx->SubmitSeq;
+    volatile LONG* failedField = Compute ? &Gfx->ComputeFailed : &Gfx->SubmitFailed;
+    ULONG fenceSlot = Compute ? BC250_COMPUTE_FENCE_SLOT : BC250_SUBMIT_FENCE_SLOT;
+    LONG pending = InterlockedCompareExchange(inFlight, 0, 0);
+    ULONG seq = (ULONG)InterlockedCompareExchange(seqField, 0, 0);
+    ULONG observed;
     BOOLEAN idle;
 
-    if (GfxAccessAcquire(Device) == NULL) return FALSE;
-    gfx = (BC250_GFX*)Device->Gfx;
-    adev = (gfx != NULL) ? gfx->SubmitAdev : NULL;
-    if (gfx == NULL || adev == NULL) { GfxAccessRelease(Device); return FALSE; }
-    pending = InterlockedCompareExchange(&gfx->SubmitInFlight, 0, 0);
-    idle = pending == 0 ||
-           bc250_fence_reached((ULONG)bc250_gfx_fence_read(adev, BC250_SUBMIT_FENCE_SLOT), (ULONG)pending);
+    if (adev == NULL)
+    {
+        if (pending == 0 && seq == 0)
+        {
+            InterlockedExchange(failedField, 0);
+            GuardLog("gfx: %s reopened after abort (never used since start)", tag);
+            return TRUE;
+        }
+        GuardLog("gfx: %s NOT reopened: %s NULL with pending %lu seq %lu", tag, adevName, (ULONG)pending, seq);
+        return FALSE;
+    }
+    observed = (ULONG)bc250_gfx_fence_read(adev, fenceSlot);
+    idle = pending == 0 || bc250_fence_reached(observed, (ULONG)pending);
     if (idle && pending != 0 &&
-        InterlockedCompareExchange(&gfx->SubmitInFlight, 0, pending) == pending &&
-        InterlockedCompareExchange(&gfx->ComputeInFlight, 0, 0) == 0)
+        InterlockedCompareExchange(inFlight, 0, pending) == pending &&
+        InterlockedCompareExchange(otherInFlight, 0, 0) == 0)
         DpmBusyEnd(&Device->Dpm);       // the ring went idle: the share the normal fence path would have ended
     if (idle)
     {
-        InterlockedExchange(&gfx->SubmitFailed, 0);      // only the locked recovery commit reopens admission
-        GuardLog("gfx: ring reopened after an aborted fence was reported (seq %lu was in flight, slot 0x%X)",
-                 (ULONG)pending, (ULONG)bc250_gfx_fence_read(adev, BC250_SUBMIT_FENCE_SLOT));
+        InterlockedExchange(failedField, 0);      // only the locked recovery commit reopens admission
+        GuardLog("gfx: %s reopened after abort (seq %lu was in flight, slot 0x%X)", tag, (ULONG)pending, observed);
     }
     else
-        GuardLog("gfx: ring NOT reopened after an aborted fence: seq %lu is still in flight (slot 0x%X)",
-                 (ULONG)pending, (ULONG)bc250_gfx_fence_read(adev, BC250_SUBMIT_FENCE_SLOT));
+        GuardLog("gfx: %s NOT reopened: seq %lu is still in flight (slot 0x%X)", tag, (ULONG)pending, observed);
+    return idle;
+}
+
+BOOLEAN GfxReopenAfterAbort(_Inout_ BC250_DEVICE* Device)
+{
+    BC250_GFX* gfx;
+    BOOLEAN idle;
+
+    if (GfxAccessAcquire(Device) == NULL)
+    {
+        GuardLog("gfx: ring NOT reopened: GfxAccess closed");
+        return FALSE;
+    }
+    gfx = (BC250_GFX*)Device->Gfx;
+    if (gfx == NULL)
+    {
+        GuardLog("gfx: ring NOT reopened: Gfx state absent");
+        GfxAccessRelease(Device);
+        return FALSE;
+    }
+    idle = GfxRingReopenAfterAbort(Device, gfx, FALSE);
     GfxAccessRelease(Device);
     return idle;
 }
@@ -2979,30 +3016,21 @@ BOOLEAN GfxComputeFenceArrived(_Inout_ BC250_DEVICE* Device, ULONG Seq)
 BOOLEAN GfxComputeReopenAfterAbort(_Inout_ BC250_DEVICE* Device)
 {
     BC250_GFX* gfx;
-    struct amdgpu_device* adev;
-    LONG pending;
     BOOLEAN idle;
 
-    if (GfxAccessAcquire(Device) == NULL) return FALSE;
-    gfx = (BC250_GFX*)Device->Gfx;
-    adev = (gfx != NULL) ? gfx->ComputeAdev : NULL;
-    if (gfx == NULL || adev == NULL) { GfxAccessRelease(Device); return FALSE; }
-    pending = InterlockedCompareExchange(&gfx->ComputeInFlight, 0, 0);
-    idle = pending == 0 ||
-           bc250_fence_reached((ULONG)bc250_gfx_fence_read(adev, BC250_COMPUTE_FENCE_SLOT), (ULONG)pending);
-    if (idle && pending != 0 &&
-        InterlockedCompareExchange(&gfx->ComputeInFlight, 0, pending) == pending &&
-        InterlockedCompareExchange(&gfx->SubmitInFlight, 0, 0) == 0)
-        DpmBusyEnd(&Device->Dpm);
-    if (idle)
+    if (GfxAccessAcquire(Device) == NULL)
     {
-        InterlockedExchange(&gfx->ComputeFailed, 0);
-        GuardLog("gfx: compute ring reopened after an aborted fence (seq %lu was in flight, slot 0x%X)",
-                 (ULONG)pending, (ULONG)bc250_gfx_fence_read(adev, BC250_COMPUTE_FENCE_SLOT));
+        GuardLog("gfx: compute ring NOT reopened: GfxAccess closed");
+        return FALSE;
     }
-    else
-        GuardLog("gfx: compute ring NOT reopened: seq %lu is still in flight (slot 0x%X)",
-                 (ULONG)pending, (ULONG)bc250_gfx_fence_read(adev, BC250_COMPUTE_FENCE_SLOT));
+    gfx = (BC250_GFX*)Device->Gfx;
+    if (gfx == NULL)
+    {
+        GuardLog("gfx: compute ring NOT reopened: Gfx state absent");
+        GfxAccessRelease(Device);
+        return FALSE;
+    }
+    idle = GfxRingReopenAfterAbort(Device, gfx, TRUE);
     GfxAccessRelease(Device);
     return idle;
 }
@@ -4140,12 +4168,35 @@ BOOLEAN GfxPagingReopenAfterReset(_Inout_ BC250_DEVICE* Device)
     LONG pending;
     ULONG observed;
 
-    if (GfxAccessAcquire(Device) == NULL) return FALSE;
+    if (GfxAccessAcquire(Device) == NULL)
+    {
+        GuardLog("gfx: paging ring NOT reopened: GfxAccess closed");
+        return FALSE;
+    }
     gfx = (BC250_GFX*)Device->Gfx;
-    if (gfx == NULL) { GfxAccessRelease(Device); return FALSE; }
+    if (gfx == NULL)
+    {
+        GuardLog("gfx: paging ring NOT reopened: Gfx state absent");
+        GfxAccessRelease(Device);
+        return FALSE;
+    }
     pending = InterlockedCompareExchange(&gfx->PagingSubmitInFlight, 0, 0);
-    observed = gfx->PagingDevicePtr != NULL ? (ULONG)bc250_sdma_fence_read(gfx->PagingDevicePtr, BC250_PAGING_FENCE_SLOT) : 0;
-    idle = pending == 0 || (gfx->PagingDevicePtr != NULL && bc250_fence_reached(observed, gfx->PagingSubmitSeq));
+    if (gfx->PagingDevicePtr == NULL)
+    {
+        if (pending == 0 && gfx->PagingSubmitSeq == 0)
+        {
+            InterlockedExchange(&gfx->PagingSubmitFailed, 0);
+            GuardLog("gfx: paging ring reopened after reset (never used since start)");
+            GfxAccessRelease(Device);
+            return TRUE;
+        }
+        GuardLog("gfx: paging ring NOT reopened: PagingDevicePtr NULL with pending %lu seq %lu",
+                 (ULONG)pending, gfx->PagingSubmitSeq);
+        GfxAccessRelease(Device);
+        return FALSE;
+    }
+    observed = (ULONG)bc250_sdma_fence_read(gfx->PagingDevicePtr, BC250_PAGING_FENCE_SLOT);
+    idle = pending == 0 || bc250_fence_reached(observed, gfx->PagingSubmitSeq);
     if (idle && pending != 0)
     {
         (void)VidMmBumpPteGen(Device);
