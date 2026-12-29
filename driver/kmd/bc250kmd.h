@@ -241,6 +241,10 @@ typedef struct _BC250_VISIBILITY_EVENT {
 
 typedef struct _BC250_VIDMM BC250_VIDMM;
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#include "sensor_cache.h"
+#endif
+
 typedef struct _BC250_DEVICE {
     BC250_START_HEALTH_STATE StartHealth;
     BC250_CU_MODE_STATE CuMode;        // cumode.c: 24 or 40 CUs, the boot guard, what the caps report
@@ -665,6 +669,9 @@ typedef struct _BC250_DEVICE {
     ULONGLONG LabSdmaRingStart;         // per-adapter lab paging ring start seed, consumed at SDMA0 bring-up
 #endif
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    /* Keep the epoch and counter across replacement of PhoenixKmd. */
+    KSPIN_LOCK SensorLock;
+    BC250_PHX_SENSOR_SESSION Sensors;
     PVOID PhoenixKmd;                   // PHOENIX_KMD_STATE* (phoenix_kmd.h), NULL on all non-Phoenix adapters
 #endif
 } BC250_DEVICE;

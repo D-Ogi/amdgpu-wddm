@@ -2300,6 +2300,58 @@ static void PhoenixRecordSmuClockSample(_Inout_ PHOENIX_KMD_STATE *State,
     }
 }
 
+static uint64_t PhoenixSensorLuid(_In_ const BC250_DEVICE *Device)
+{
+    return ((uint64_t)(uint32_t)Device->StartInfo.AdapterLuid.HighPart << 32) |
+           (uint32_t)Device->StartInfo.AdapterLuid.LowPart;
+}
+
+void PhoenixKmdSensorsStart(_Inout_ BC250_DEVICE *Device)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&Device->SensorLock, &irql);
+    if (Device->Started && PhoenixKmdIsLiveWddm(Device))
+        Bc250PhxSensorsOpen(&Device->Sensors, PhoenixSensorLuid(Device), KeQueryInterruptTime());
+    KeReleaseSpinLock(&Device->SensorLock, irql);
+}
+
+void PhoenixKmdSensorsStop(_Inout_ BC250_DEVICE *Device)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&Device->SensorLock, &irql);
+    Bc250PhxSensorsClose(&Device->Sensors);
+    KeReleaseSpinLock(&Device->SensorLock, irql);
+}
+
+uint64_t PhoenixKmdSensorsPause(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    uint64_t token;
+    KIRQL irql;
+    KeAcquireSpinLock(&State->Device->SensorLock, &irql);
+    token = Bc250PhxSensorsPause(&State->Device->Sensors);
+    KeReleaseSpinLock(&State->Device->SensorLock, irql);
+    return token;
+}
+
+void PhoenixKmdSensorsResume(_Inout_ PHOENIX_KMD_STATE *State, uint64_t Token)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&State->Device->SensorLock, &irql);
+    Bc250PhxSensorsResume(&State->Device->Sensors, PhoenixSensorLuid(State->Device), Token, KeQueryInterruptTime());
+    KeReleaseSpinLock(&State->Device->SensorLock, irql);
+}
+
+static uint64_t PhoenixSensorBegin(_Inout_ BC250_DEVICE *Device, _Out_ uint64_t *Luid)
+{
+    KIRQL irql;
+    uint64_t epoch;
+    KeAcquireSpinLock(&Device->SensorLock, &irql);
+    *Luid = Device->Sensors.Luid;
+    epoch = Device->Sensors.Cache.Active ? Device->Sensors.Cache.Last.Epoch : 0;
+    KeReleaseSpinLock(&Device->SensorLock, irql);
+    return epoch;
+}
+
 /* Execute one SMU clock + metrics sample under caller-held SmuSampleRundown (or Force at stop). */
 static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLEAN CheckInterval)
 {
@@ -2307,6 +2359,9 @@ static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLE
     NagiPhxSmuClocks clk;
     NagiPhxSmuMetrics metrics;
     const NagiPhxSmuClocks *sampled = NULL;
+    const NagiPhxSmuMetrics *table = NULL;
+    uint64_t epoch = 0, luid = 0, clockTime = 0, tableTime = 0;
+    KIRQL irql;
     char samplePhase;
 
     if (CheckInterval) {
@@ -2341,21 +2396,37 @@ static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLE
             (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
             return;
         }
+        epoch = PhoenixSensorBegin(State->Device, &luid);
+        if (!epoch) {
+            (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
+            return;
+        }
     }
-
     RtlZeroMemory(&clk, sizeof(clk));
     if (nagi_phx_smu_read_clocks_fast(adapter, &clk) == NAGI_PHX_OK) {
+        clockTime = KeQueryInterruptTime();
         PhoenixRecordSmuClockSample(State, &clk, FALSE);
         sampled = &clk;
     }
     if (State->SmuTableReady) {
         RtlZeroMemory(&metrics, sizeof(metrics));
         if (nagi_phx_smu_read_metrics(adapter, &metrics) == NAGI_PHX_OK) {
+            tableTime = KeQueryInterruptTime();
+            table = &metrics;
             PhoenixRecordSmuMetricsSample(State, &metrics, sampled, samplePhase);
         }
     }
     (void)InterlockedExchange64(&State->SmuLastSampleTicks, (LONGLONG)KeQueryInterruptTime());
     if (CheckInterval) {
+        BC250_SENSOR_SNAPSHOT sample;
+        /* Internal observations only. Do not infer sensor availability
+         * from a successful table read. Keep only the update counter. */
+        Bc250PhxSensorSample(&sample, luid, epoch,
+                             BC250_SENSOR_CLOCK_BITS | BC250_SENSOR_BIT(MetricsCounter),
+                             sampled, table);
+        KeAcquireSpinLock(&State->Device->SensorLock, &irql);
+        (void)Bc250SensorPublish(&State->Device->Sensors.Cache, &sample, clockTime, tableTime);
+        KeReleaseSpinLock(&State->Device->SensorLock, irql);
         (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
     }
 }
@@ -3453,6 +3524,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
         return STATUS_SUCCESS;
     }
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    PhoenixKmdSensorsStop(Device);
     PhoenixPanelQueueDrain(state);
     phase = PhoenixGetPhase(state);
     switch (phase) {
@@ -4100,6 +4172,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
         return FALSE;
     }
 
+    PhoenixKmdSensorsStop(Device);
     PhoenixPanelQueueDrain(state);
     /* A plane accepted before reset no longer proves scanout readiness. */
     (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
@@ -4352,6 +4425,7 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
             goto fail;
         }
     }
+    PhoenixKmdSensorsStart(Device);
     GuardLog("phx: RestartFromTimeout succeeded (live recovery)");
     return TRUE;
 

@@ -219,6 +219,75 @@ static void test_power_epoch(void)
     CHECK(out.Valid == FCLK_BIT && out.FclkMHz == 1000 && out.Epoch == resumed);
 }
 
+static void test_overlapping_resets(void)
+{
+    BC250_PHX_SENSOR_SESSION session = {0};
+    BC250_SENSOR_SNAPSHOT sample = {0}, out;
+    uint64_t first, second;
+
+    Bc250PhxSensorsOpen(&session, luid, start);
+    CHECK(Bc250SensorCopy(&session.Cache, luid, start, &sample));
+    sample.Valid = GFX_BIT;
+    sample.GfxMHz = 1100;
+    CHECK(Bc250SensorPublish(&session.Cache, &sample, start, start));
+
+    first = Bc250PhxSensorsPause(&session);
+    CHECK(first != 0 && !Bc250SensorCopy(&session.Cache, luid, start, &out));
+    second = Bc250PhxSensorsPause(&session);
+    CHECK(second != 0);
+    Bc250PhxSensorsResume(&session, luid, second, start);
+    CHECK(!Bc250SensorCopy(&session.Cache, luid, start, &out));
+    CHECK(!Bc250SensorPublish(&session.Cache, &sample, start, start));
+
+    Bc250PhxSensorsResume(&session, luid, first, start);
+    CHECK(Bc250SensorCopy(&session.Cache, luid, start + 1, &out));
+    CHECK(out.Epoch != sample.Epoch && out.Valid == 0);
+    CHECK(!Bc250SensorPublish(&session.Cache, &sample, start + 1, start + 1));
+    sample.Epoch = out.Epoch;
+    CHECK(Bc250SensorPublish(&session.Cache, &sample, start + 2, start + 2));
+    CHECK(Bc250SensorCopy(&session.Cache, luid, start + 2, &out));
+    CHECK(out.Valid == GFX_BIT && out.GfxMHz == 1100);
+}
+
+static void test_reset_across_close(void)
+{
+    BC250_PHX_SENSOR_SESSION session = {0};
+    BC250_SENSOR_SNAPSHOT out;
+    uint64_t old, current;
+
+    CHECK(Bc250PhxSensorsPause(&session) == 0);
+    Bc250PhxSensorsOpen(&session, luid, start);
+    old = Bc250PhxSensorsPause(&session);
+    CHECK(old != 0);
+    Bc250PhxSensorsClose(&session);
+    CHECK(Bc250PhxSensorsPause(&session) == 0);
+    Bc250PhxSensorsResume(&session, luid, old, start);
+    CHECK(!Bc250SensorCopy(&session.Cache, luid, start, &out));
+
+    /* A late completion must not release a reset in a new session. */
+    Bc250PhxSensorsOpen(&session, luid, start);
+    CHECK(Bc250SensorCopy(&session.Cache, luid, start, &out));
+    current = Bc250PhxSensorsPause(&session);
+    CHECK(current != 0 && current != old);
+    Bc250PhxSensorsResume(&session, luid, old, start);
+    CHECK(!Bc250SensorCopy(&session.Cache, luid, start, &out));
+    Bc250PhxSensorsResume(&session, luid ^ (1ULL << 32), current, start);
+    CHECK(!Bc250SensorCopy(&session.Cache, luid ^ (1ULL << 32), start, &out));
+    CHECK(!Bc250SensorCopy(&session.Cache, luid, start, &out));
+    Bc250PhxSensorsResume(&session, luid, current, start);
+    CHECK(Bc250SensorCopy(&session.Cache, luid, start, &out));
+
+    /* A failed reset has no resume. Another engine cannot reopen the cache. */
+    CHECK(Bc250PhxSensorsPause(&session) != 0);
+    current = Bc250PhxSensorsPause(&session);
+    CHECK(current != 0);
+    Bc250PhxSensorsResume(&session, luid, current, start);
+    CHECK(!Bc250SensorCopy(&session.Cache, luid, start, &out));
+    Bc250PhxSensorsClose(&session);
+    Bc250PhxSensorsOpen(&session, luid, start);
+    CHECK(Bc250SensorCopy(&session.Cache, luid, start, &out));
+}
+
 static void test_phoenix(void)
 {
     BC250_SENSOR_CACHE c = {0};
@@ -314,6 +383,8 @@ int main(void)
     test_source_failure();
     test_power_epoch();
     test_sleep();
+    test_overlapping_resets();
+    test_reset_across_close();
     printf("Sensor cache checks %u, failures %u\n", checks, failures);
     return failures ? 1 : 0;
 }

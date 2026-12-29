@@ -22,6 +22,7 @@
 #include "phoenix_irq_bridge.h"
 #include "phoenix_hip.h"
 #include "phoenix_power_bridge.h"
+#include "phoenix_sensors.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -294,6 +295,10 @@ BOOLEAN PhoenixKmdIsResponsive(_In_ const BC250_DEVICE *Device);
 void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled);
 void PhoenixKmdSampleSmuClocksThrottled(_Inout_ PHOENIX_KMD_STATE *State, BOOLEAN Force);
 void PhoenixKmdQueueSmuSampleAsync(_Inout_ PHOENIX_KMD_STATE *State);
+void PhoenixKmdSensorsStart(_Inout_ BC250_DEVICE *Device);
+void PhoenixKmdSensorsStop(_Inout_ BC250_DEVICE *Device);
+uint64_t PhoenixKmdSensorsPause(_Inout_ PHOENIX_KMD_STATE *State);
+void PhoenixKmdSensorsResume(_Inout_ PHOENIX_KMD_STATE *State, uint64_t Token);
 void PhoenixPagingSignalRetire(_Inout_ PHOENIX_KMD_STATE *State, ULONG NodeMask);
 BOOLEAN PhoenixPagingIsStopping(_Inout_ PHOENIX_KMD_STATE *State);
 BOOLEAN PhoenixKmdNodeUnreported(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal);

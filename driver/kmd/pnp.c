@@ -84,6 +84,9 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     KeInitializeMutex(&device->DcnScanoutLock,0);      // BD-289: the flip target mapping of the CPU present blit
     ExInitializePushLock(&device->GfxPagingLock);
     KeInitializeSpinLock(&device->GfxAccessLock);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    KeInitializeSpinLock(&device->SensorLock);
+#endif
     KeInitializeEvent(&device->GfxAccessDrained, NotificationEvent, TRUE);
     // KMD196: unsignalled, because nothing is held yet; a waiter clears it before every wait anyway.
     KeInitializeEvent(&device->GfxRetireEvent, NotificationEvent, FALSE);
@@ -203,6 +206,20 @@ static void DisplayStartCounts(_In_ const BC250_DEVICE* Device, _Out_ PULONG Sou
     *Sources = inventory.Sources;
     *Children = inventory.Children;
 }
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void PhoenixPublishStart(_Inout_ BC250_DEVICE* Device, _Out_ PULONG Sources, _Out_ PULONG Children)
+{
+    Device->Started = TRUE;
+    PhoenixKmdSensorsStart(Device);
+    DisplayStartCounts(Device, Sources, Children);
+    StartHealthOutput(Device, Device->DisplayStart, ConnectorChildConnected(Device));
+    StartHealthReady(Device, Device->FullWddm);
+    (void)GuardConfirmStartDurable();
+    GuardStage(StageStartDone);
+    GuardRecordStartStarted(Device);
+}
+#endif
 
 NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_START_INFO DxgkStartInfo,
                           _In_ PDXGKRNL_INTERFACE DxgkInterface, _Out_ PULONG NumberOfVideoPresentSources,
@@ -430,13 +447,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
                 goto failed;
             }
         }
-        device->Started = TRUE;
-        DisplayStartCounts(device, NumberOfVideoPresentSources, NumberOfChildren);
-        StartHealthOutput(device, device->DisplayStart, ConnectorChildConnected(device));
-        StartHealthReady(device, device->FullWddm);
-        (void)GuardConfirmStartDurable();
-        GuardStage(StageStartDone);
-        GuardRecordStartStarted(device);
+        PhoenixPublishStart(device, NumberOfVideoPresentSources, NumberOfChildren);
         return STATUS_SUCCESS;
     }
 #endif
@@ -758,6 +769,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsActive(device) || device->PhoenixKmd != NULL) {
+        PhoenixKmdSensorsStop(device);
         PhoenixPanelDrainDevice(device);
         wasStarted = device->Started;
         InterlockedExchange(&device->StartVisibilityPending, 0);
@@ -1427,6 +1439,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
                 }
                 GuardLog("power: phoenix live WDDM shutdown teardown state %u action %u",
                          (ULONG)DevicePowerState, (ULONG)ActionType);
+                PhoenixKmdSensorsStop(device);
                 PhoenixPanelDrainDevice(device);
                 device->Started = FALSE;
                 PhoenixPagingStop(device);

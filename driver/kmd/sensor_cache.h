@@ -20,6 +20,12 @@ typedef struct _BC250_SENSOR_CACHE {
     int Active;
 } BC250_SENSOR_CACHE;
 
+typedef struct _BC250_PHX_SENSOR_SESSION {
+    BC250_SENSOR_CACHE Cache;
+    uint64_t Luid;
+    uint32_t Paused;
+} BC250_PHX_SENSOR_SESSION;
+
 static __inline void Bc250SensorStop(BC250_SENSOR_CACHE *cache)
 {
     BC250_SENSOR_CACHE empty = {0};

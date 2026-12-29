@@ -6,6 +6,38 @@
 #include "phoenix_power_bridge.h"
 #include "sensor_cache.h"
 
+/* All calls for a session hold the adapter sensor lock. Stop and adapter
+ * reset cancel every pending engine resume. If an engine reset fails, its
+ * pause remains until the adapter restarts. */
+static __inline void Bc250PhxSensorsOpen(BC250_PHX_SENSOR_SESSION *session, uint64_t luid, uint64_t now)
+{
+    session->Paused = 0;
+    session->Luid = luid;
+    (void)Bc250SensorStart(&session->Cache, luid, now);
+}
+
+static __inline void Bc250PhxSensorsClose(BC250_PHX_SENSOR_SESSION *session)
+{
+    session->Paused = 0;
+    session->Luid = 0;
+    Bc250SensorStop(&session->Cache);
+}
+
+static __inline uint64_t Bc250PhxSensorsPause(BC250_PHX_SENSOR_SESSION *session)
+{
+    if (!session->Cache.Active && !session->Paused) return 0;
+    Bc250SensorStop(&session->Cache);
+    ++session->Paused;
+    return session->Cache.Last.Epoch;
+}
+
+static __inline void Bc250PhxSensorsResume(BC250_PHX_SENSOR_SESSION *session,
+                                          uint64_t luid, uint64_t token, uint64_t now)
+{
+    if (!token || token != session->Cache.Last.Epoch || session->Luid != luid || !session->Paused) return;
+    if (--session->Paused == 0) (void)Bc250SensorStart(&session->Cache, luid, now);
+}
+
 /* Convert only successful reads. The caller supplies the mask of fields
  * checked for this adapter. A field in the firmware table is not proof
  * that a sensor exists. No value is inferred from another source. */

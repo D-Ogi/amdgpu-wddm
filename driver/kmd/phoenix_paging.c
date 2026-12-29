@@ -4049,6 +4049,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
     UINT nodeOrdinal;
     uint32_t queueType = 0u;
     uint32_t preResetComp = 0u;
+    uint64_t sensorToken;
     uint32_t postComp = 0u;
     uint32_t postSub = 0u;
     uint32_t resetVmid = 0u;
@@ -4117,6 +4118,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
         return STATUS_NOT_SUPPORTED;
     }
 
+    sensorToken = PhoenixKmdSensorsPause(state);
     submitMutex = PhoenixNodeSubmitMutex(state, nodeOrdinal);
 
     (void)KeWaitForSingleObject(submitMutex, Executive, KernelMode, FALSE, NULL);
@@ -4265,6 +4267,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
             PhoenixHipResolve(&state->HipRecovery[nodeOrdinal],
                               (BOOLEAN)(hasResub && abortedFence == firstResubFence));
             PhoenixKmdUnfreezeReset(Device, nodeOrdinal);
+            PhoenixKmdSensorsResume(state, sensorToken);
         }
         if (!committed) {
             ULONG i;
