@@ -99,6 +99,44 @@ void check(bool ok, const char* format, ...) {
 
 constexpr UINT kDescriptor = 8;                 // a fake CPU descriptor is one 64-bit word
 
+// Put the worker to sleep after it has consumed a prefix. A real worker could time out or a drain
+// could wake it and hide a missed wake. Use its sleep word and the actual producer operations here.
+void publish_sleep_interleavings() {
+    Replay replay{};
+    ReplayRing ring{};
+    CommandListRecord list{};
+    replay.rings[0] = &ring;
+    ring.replay = &replay;
+    ring.tag = uint64_t{1} << 56;
+    replay.wake_bytes = 2048;
+    bool first = true, bounded = true, closed = true, in_order = true;
+    for (unsigned trial = 0; trial < 128; ++trial) {
+        const unsigned gap = trial / 2;
+        list.replay_tail.store(0);
+        const auto append = [&](uint64_t bytes) {
+            ring.write += bytes;
+            replay_detail::publish(&ring, &list, ring.write, static_cast<size_t>(bytes));
+            in_order &= ring.published.load() == ring.write && list.replay_tail.load() == (ring.tag | ring.write);
+        };
+        ring.sleeping.store(1);
+        append(64);
+        first &= !ring.sleeping.load();
+        for (unsigned i = 0; i < gap; ++i) append(32);
+        ring.done.store(ring.write);
+        ring.sleeping.store(1);
+        const uint64_t start = ring.write;
+        // Each gap gets both a short burst and a long one. With no gap, land exactly on the bound.
+        if (trial & 1) {
+            while (ring.write - start < replay.wake_bytes) append(gap == 0 ? 32 : 48);
+            bounded &= !ring.sleeping.load();
+        }
+        append(32);
+        wake_for(&replay, list.replay_tail.load());
+        closed &= !ring.sleeping.load();
+    }
+    check(first && bounded && closed && in_order, "sleep between publishes: first entry, byte bound, Close and tail");
+}
+
 uint64_t qpc() {
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
@@ -2800,6 +2838,7 @@ struct Fp1dSpy {
 
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    publish_sleep_interleavings();
     _dup2(_fileno(stdout), _fileno(stderr));        // engine-ddi's log lines, in order with the results
     SetEnvironmentVariableA("AMDGPU_WDDM_LOG", "stderr"); // the sink is off by default (stdio-log.h)
     // Read by a lab build only, once per process (entry_knobs): before the first call that can read the knobs. Close

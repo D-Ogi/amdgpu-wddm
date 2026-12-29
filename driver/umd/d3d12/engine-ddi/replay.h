@@ -43,7 +43,7 @@
 // Fields, writer -> readers:
 //   DeviceContext::replay: set_replay_policy, before the device is used on another thread and at teardown -> every
 //     slot. Replay::rings and count: the thread lookup under Replay::lock (count stored with release) -> drains.
-//   ReplayRing producer fields (write, cached_done, snapshots, tag, owner): the owner thread; a ring passes to
+//   ReplayRing producer fields (write, cached_done, wake_checked, snapshots, tag, owner): the owner thread; a ring passes to
 //     another thread only under Replay::lock, after its owner thread has exited.
 //   Ring bytes in [done, published): immutable, read by the worker. published: the producer (release). done: the
 //     worker (seq_cst, after the entry's engine call returned). sleeping: the worker; wakers clear it by exchange.
@@ -157,6 +157,7 @@ struct ReplayRing {
     // The producer: the owner thread, or under Replay::lock the thread that takes the ring over.
     uint64_t write;                             // the end of the last reserved entry
     uint64_t cached_done;                       // a value of done read earlier: done is at least this
+    uint64_t wake_checked = 0;                  // end of the last entry that checked for a sleeping worker
     HANDLE owner;                               // SYNCHRONIZE handle of the owner thread, signalled once it exits
     DWORD owner_id;
     SnapshotHeap snapshots[4];                  // by D3D12_DESCRIPTOR_HEAP_TYPE; none for samplers
@@ -223,7 +224,7 @@ struct Replay {
     uint64_t qpf = 1;                           // QueryPerformanceFrequency
     uint64_t spin_ticks = 0;                    // the worker's spin before it yields
     uint64_t yield_ticks = 0;                   // then its yielding before it sleeps
-    uint64_t wake_bytes = 0;                    // a publish wakes a sleeping worker once this much is pending
+    uint64_t wake_bytes = 0;                    // check for a sleeping worker after publishing this many new bytes
     uint32_t inline_threshold = 0;              // adaptive inline op threshold (0: always queue to worker)
     uint64_t qpc0 = 0, tsc0 = 0;                // QPC and TSC when the policy went on: thread cycles to time
     SRWLOCK lock = SRWLOCK_INIT;                // the thread lookup: rings, count, ring owners
@@ -603,21 +604,14 @@ inline uint8_t* reserve(ReplayRing* r, size_t size) noexcept {
 }
 
 inline void publish(ReplayRing* r, CommandListRecord* l, uint64_t end, size_t size) noexcept {
-    // Fast path: cached_done is producer-owned and monotonically <= done, so after the first entry of a list,
-    // end - cached_done < wake_bytes guarantees end - done < wake_bytes without an expensive locked RMW (seq_cst
-    // store) or cross-core read of done/sleeping. On a list's first entry (replay_tail == 0), wake a sleeping worker
-    // immediately so lightweight command lists (< wake_bytes) overlap worker replay with recording instead of waiting
-    // until CloseCommandList. Once end - cached_done reaches wake_bytes, refresh cached_done once; if the worker has
-    // kept up, stay on the plain release store. Only on a list's first entry or when at least wake_bytes are genuinely
-    // pending beyond done do we emit the full Dekker seq_cst store + sleeping load so a worker going to sleep cannot
-    // miss the burst.
-    const uint64_t wake_bytes = r->replay->wake_bytes;
-    bool check_wake = (l->replay_tail.load(std::memory_order_relaxed) == 0);
-    if (!check_wake && end - r->cached_done >= wake_bytes) {
-        r->cached_done = r->done.load(std::memory_order_acquire);
-        check_wake = (end - r->cached_done >= wake_bytes);
-    }
+    // A worker can fall asleep just after a check. Check again at the first entry to cross the byte
+    // interval, including any skip at wrap. Close wakes even a shorter burst. Using the last check
+    // instead of the worker's progress avoids a locked store per entry while the worker is behind.
+    // Only reserve needs to read done for space. The first entry of each list still wakes at once.
+    const bool check_wake = l->replay_tail.load(std::memory_order_relaxed) == 0 ||
+                            end - r->wake_checked >= r->replay->wake_bytes;
     if (check_wake) {
+        r->wake_checked = end;
         r->published.store(end, std::memory_order_seq_cst);
     } else {
         r->published.store(end, std::memory_order_release);
