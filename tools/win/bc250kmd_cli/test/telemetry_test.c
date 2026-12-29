@@ -9,9 +9,13 @@
 #include <windows.h>
 #include <winternl.h>
 #include <d3dkmthk.h>
+#include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "bc250kmd_escape.h"
+#include "nagi_telemetry.h"
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(s) ((LONG)(s)>=0)
 #endif
@@ -33,6 +37,7 @@ static ULONG actionFlag;
 #pragma clang diagnostic pop
 #endif
 static int escapeMode, escapeCalls, statsMode, statsCalls, adapterMode, curveMode, cpuMode;
+static int dpmCalls, hwmonMode, hwmonCalls;
 static int escapeHardware = -1;         // the flag the last escape asked for: 0 software, 1 HardwareAccess
 static unsigned escapeSize;
 static BC250_ESCAPE_DPM sent;
@@ -40,6 +45,8 @@ static BC250_ESCAPE_DPM_CURVE sentCurve;
 static BC250_ESCAPE_CPU sentCpu;
 static BC250_ESCAPE_FAN sentFan;
 static NTSTATUS TelemetryTune(BC250_ESCAPE_DPM_TUNE *t, unsigned size);
+static NTSTATUS TelemetryGet(void *data, unsigned size);
+static NTSTATUS TelemetryHwmon(BC250_ESCAPE_HWMON *h);
 static int fanMode;
 static BC250_ESCAPE_BOARD_CAPS boardFixture;
 static int boardMode, boardCalls;
@@ -225,11 +232,14 @@ static NTSTATUS TelemetryEscapeFlags(void *data, unsigned size, int hardware)
     }
     escapeHardware = hardware;
     escapeCalls++; escapeSize = size;
+    if (head->Command == NAGI_ESCAPE_GET_TELEMETRY) return TelemetryGet(data, size);
+    if (head->Command == BC250_ESCAPE_RUN_HWMON) return TelemetryHwmon(data);
     if (head->Command == BC250_ESCAPE_RUN_DPM_TUNE) return TelemetryTune(data, size);
     if (head->Command == BC250_ESCAPE_RUN_DPM_CURVE) return TelemetryCurve(data);
     if (head->Command == BC250_ESCAPE_RUN_CPU) return TelemetryCpu(data);
     if (head->Command == BC250_ESCAPE_RUN_FAN) return TelemetryFan(data);
     if (head->Command == BC250_ESCAPE_RUN_BOARD_MEMORY) return TelemetryUma(data);
+    dpmCalls++;
     sent = *d;
     if (escapeMode == 1) return (NTSTATUS)0xC00000A3;          // a KMD before the DPM escape
     if (escapeMode == 2) return 0;                             // untouched: UNKNOWN_COMMAND
@@ -462,6 +472,600 @@ static void TestDpmTune(void)
     CHECK(TryTune(&r, 200, TuneBadZone, 1) == invalid);
     CHECK(TryTune(&r, 152, TuneOk, 3) == 0);
     CHECK(TryTune(&r, 120, TuneOk, 3) == unsupported);
+}
+
+static struct nagi_telemetry_header sentTelemHdr;
+static unsigned telemTotal = 4u, telemCalls, telemGrowTotal;
+static unsigned telemEmitMemMask;
+static int telemInvalidVramTotal;
+static enum TelemReply {
+    TelemOk, TelemOldKmdNotReady, TelemOldKmdNotReadyNoCopyback, TelemUnknown,
+    TelemOldKmdZeroMagicNotSupported,
+    TelemNewKmdNotSupported, TelemNewKmdNotSupportedNoCopyback,
+    TelemNewKmdRefusedNotSupported, TelemNewKmdStopped,
+    TelemTransportAccessDenied, TelemTransportUnsuccessful,
+    TelemRefusedNt, TelemRefusedZero, TelemDoneWithNt,
+    TelemRefusedPositiveNt, TelemDonePositiveNt,
+    TelemGrowFailUnknown,
+    TelemBadMagic, TelemBadCommand, TelemBadAbi, TelemBadHeaderBytes, TelemBadEntryBytes,
+    TelemBadCapacity, TelemCountOverCapacity, TelemCountOverTotal
+} telemReply;
+
+static NTSTATUS TelemetryHwmon(BC250_ESCAPE_HWMON *h)
+{
+    hwmonCalls++;
+    if (hwmonMode == 1) return (NTSTATUS)0xC00000A3;
+    if (hwmonMode == 2) return 0; /* UNKNOWN_COMMAND */
+    h->Status = BC250_ESCAPE_STATUS_DONE;
+    h->Version = 0x000700D5u;
+    h->Flags = BC250_HWMON_FLAG_VALID;
+    h->FanPresentMask = 1u;
+    h->RpmValidMask = 1u;
+    h->Rpm[0] = 1200u;
+    return 0;
+}
+
+static NTSTATUS TelemetryGet(void *data, unsigned size)
+{
+    struct nagi_telemetry_header *h = (struct nagi_telemetry_header *)data;
+    struct nagi_telemetry_writer w;
+    unsigned i, targetTotal;
+    telemCalls++;
+    sentTelemHdr = *h;
+    CHECK(escapeHardware == 0);
+    CHECK(h->magic == BC250_ESCAPE_MAGIC && h->command == NAGI_ESCAPE_GET_TELEMETRY);
+    CHECK(h->status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND);
+    CHECK(h->abi_version == NAGI_TELEMETRY_ABI_VERSION);
+    CHECK(h->header_bytes == NAGI_TELEMETRY_HEADER_BYTES);
+    CHECK(h->entry_bytes == NAGI_TELEMETRY_ENTRY_BYTES);
+    if (telemReply == TelemOldKmdNotReady) {
+        /* Real pre-Escape-41 KMD display.c:838: sets Status=REFUSED, leaves nt_status=0, returns DEVICE_NOT_READY. */
+        h->status = BC250_ESCAPE_STATUS_REFUSED;
+        return (NTSTATUS)0xC00000A3;
+    }
+    if (telemReply == TelemOldKmdNotReadyNoCopyback) {
+        /* Same pre-Escape-41 KMD when dxgkrnl does not copy PrivateDriverData back on error. */
+        return (NTSTATUS)0xC00000A3;
+    }
+    if (telemReply == TelemUnknown) return 0;
+    if (telemReply == TelemOldKmdZeroMagicNotSupported) {
+        h->magic = 0u;
+        return (NTSTATUS)0xC00000BB;
+    }
+    if (telemReply == TelemNewKmdNotSupported) {
+        /* Real new KMD telemetry.c:91-92: TelemetryWriteRefused(..., STATUS_NOT_SUPPORTED) + return STATUS_NOT_SUPPORTED. */
+        h->status = BC250_ESCAPE_STATUS_REFUSED;
+        h->nt_status = 0xC00000BBu;
+        return (NTSTATUS)0xC00000BB;
+    }
+    if (telemReply == TelemNewKmdNotSupportedNoCopyback) {
+        /* Real new KMD telemetry.c:92 when dxgkrnl does not copy PrivateDriverData back on error. */
+        return (NTSTATUS)0xC00000BB;
+    }
+    if (telemReply == TelemTransportAccessDenied) return (NTSTATUS)0xC0000005;
+    if (telemReply == TelemTransportUnsuccessful) return (NTSTATUS)0xC0000001;
+    if (telemReply == TelemGrowFailUnknown && telemCalls >= 2u) {
+        return 0; /* UNKNOWN_COMMAND on grown retry */
+    }
+    if (!nagi_telemetry_writer_init(&w, data, size)) return (NTSTATUS)0xC000000D;
+    w.header->magic = BC250_ESCAPE_MAGIC;
+    w.header->status = BC250_ESCAPE_STATUS_DONE;
+    w.header->nt_status = 0u;
+    w.header->adapter_luid = 0x00000001032FD8C0ull;
+    w.header->epoch = 9ull;
+    w.header->sequence = 123ull;
+    w.header->copy_time_100ns = 987654321ull;
+    targetTotal = (telemGrowTotal != 0u && telemCalls >= 2u) ? telemGrowTotal : telemTotal;
+    if (telemEmitMemMask != 0u || telemInvalidVramTotal) {
+        if (telemInvalidVramTotal) {
+            (void)nagi_telemetry_emit_unavailable(&w, NAGI_TELEMETRY_VRAM_TOTAL, 0u,
+                                                  NAGI_TELEMETRY_UNIT_BYTES, 0u, NAGI_TELEMETRY_AGE_UNKNOWN);
+        } else if (telemEmitMemMask & (1u << 0)) {
+            (void)nagi_telemetry_emit(&w, NAGI_TELEMETRY_VRAM_TOTAL, 0u, NAGI_TELEMETRY_UNIT_BYTES,
+                                      NAGI_TELEMETRY_VALID, (nagi_telemetry_i64)(12ull << 30), 0u);
+        }
+        if (telemEmitMemMask & (1u << 1)) {
+            (void)nagi_telemetry_emit(&w, NAGI_TELEMETRY_VRAM_USED, 0u, NAGI_TELEMETRY_UNIT_BYTES,
+                                      NAGI_TELEMETRY_VALID, (nagi_telemetry_i64)(1024ull << 20), 0u);
+        }
+        if (telemEmitMemMask & (1u << 2)) {
+            (void)nagi_telemetry_emit(&w, NAGI_TELEMETRY_GTT_TOTAL, 0u, NAGI_TELEMETRY_UNIT_BYTES,
+                                      NAGI_TELEMETRY_VALID, (nagi_telemetry_i64)(4ull << 30), 0u);
+        }
+        if (telemEmitMemMask & (1u << 3)) {
+            (void)nagi_telemetry_emit(&w, NAGI_TELEMETRY_GTT_USED, 0u, NAGI_TELEMETRY_UNIT_BYTES,
+                                      NAGI_TELEMETRY_VALID, (nagi_telemetry_i64)(128ull << 20), 0u);
+        }
+    } else {
+        for (i = 0u; i < targetTotal; i++) {
+            if (i == 0u) {
+                (void)nagi_telemetry_emit(&w, NAGI_TELEMETRY_GFX_TEMP, 0u, NAGI_TELEMETRY_UNIT_CENTI_C,
+                                          NAGI_TELEMETRY_VALID, 6750, 25u);
+            } else if (i == 1u) {
+                /* Unknown ID + unknown unit must pass through verbatim (forward compatibility). */
+                (void)nagi_telemetry_emit(&w, 0xBEEFu, 3u, 99u, NAGI_TELEMETRY_VALID, 123456, 50u);
+            } else if (i == 2u) {
+                /* Invalid/unavailable entry must pass through with VALID == 0 and value == 0. */
+                (void)nagi_telemetry_emit_unavailable(&w, NAGI_TELEMETRY_FAN_RPM, 0u, NAGI_TELEMETRY_UNIT_RPM,
+                                                      NAGI_TELEMETRY_STALE, 5500u);
+            } else {
+                (void)nagi_telemetry_emit(&w, NAGI_TELEMETRY_CORE_CLK, (nagi_telemetry_u16)(i - 3u),
+                                          NAGI_TELEMETRY_UNIT_MHZ,
+                                          (nagi_telemetry_u16)(NAGI_TELEMETRY_VALID | NAGI_TELEMETRY_DERIVED),
+                                          (nagi_telemetry_i64)(3200 + (int)(i % 16u) * 50), 10u);
+            }
+        }
+    }
+    (void)nagi_telemetry_writer_finish(&w);
+    switch (telemReply) {
+    case TelemNewKmdRefusedNotSupported: h->status = BC250_ESCAPE_STATUS_REFUSED; h->nt_status = 0xC00000BBu; break;
+    case TelemNewKmdStopped: h->status = BC250_ESCAPE_STATUS_REFUSED; h->nt_status = 0xC00000A3u; break;
+    case TelemRefusedNt: h->status = BC250_ESCAPE_STATUS_REFUSED; h->nt_status = 0xC0000022u; break;
+    case TelemRefusedZero: h->status = BC250_ESCAPE_STATUS_REFUSED; h->nt_status = 0u; break;
+    case TelemDoneWithNt: h->status = BC250_ESCAPE_STATUS_DONE; h->nt_status = 0xC0000001u; break;
+    case TelemRefusedPositiveNt: h->status = BC250_ESCAPE_STATUS_REFUSED; h->nt_status = 0x00000103u; h->count = 9999u; break;
+    case TelemDonePositiveNt: h->status = BC250_ESCAPE_STATUS_DONE; h->nt_status = 0x00000103u; h->count = 9999u; break;
+    case TelemBadMagic: h->magic = 0u; break;
+    case TelemBadCommand: h->command = 23u; break;
+    case TelemBadAbi: h->abi_version = 2u; break;
+    case TelemBadHeaderBytes: h->header_bytes = 72u; break;
+    case TelemBadEntryBytes: h->entry_bytes = 32u; break;
+    case TelemBadCapacity: h->capacity ^= 1u; break;
+    case TelemCountOverCapacity: h->count = h->capacity + 1u; h->total_count = h->count; break;
+    case TelemCountOverTotal: h->count = 1u; h->total_count = 0u; break;
+    default: break;
+    }
+    return 0;
+}
+
+/* Capture stdout of the real Telemetry() / TelemetryLegacySample() / PrintTelemetryVideoMemory() CLI functions. */
+static char cliOut[1 << 17];
+static size_t cliOutLen;
+static void CliOutReset(void) { cliOutLen = 0; cliOut[0] = '\0'; }
+static int CliTestPrintf(const char *fmt, ...)
+{
+    va_list args;
+    int n;
+    va_start(args, fmt);
+    n = vsnprintf(cliOut + cliOutLen, sizeof(cliOut) - cliOutLen, fmt, args);
+    va_end(args);
+    if (n > 0) {
+        if (cliOutLen + (size_t)n < sizeof(cliOut)) cliOutLen += (size_t)n;
+        else cliOutLen = sizeof(cliOut) - 1;
+    }
+    return n;
+}
+static void PrintStatus(const char *call, NTSTATUS status)
+{
+    CliTestPrintf("%s -> 0x%08lX\n", call, (unsigned long)status);
+}
+static void HwmonLine(const BC250_ESCAPE_HWMON *h)
+{
+    CliTestPrintf("fan flags=0x%lX rpm0=%lu\n", h->Flags, h->Rpm[0]);
+}
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#endif
+#define printf CliTestPrintf
+#define Sleep(ms) ((void)(ms))
+// ACTUAL_TELEMETRY_CLI
+#undef Sleep
+#undef printf
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+
+static unsigned CountOccurrences(const char *haystack, const char *needle)
+{
+    unsigned count = 0u;
+    size_t nlen = strlen(needle);
+    const char *p = haystack;
+    if (nlen == 0u) return 0u;
+    while ((p = strstr(p, needle)) != NULL) {
+        count++;
+        p += nlen;
+    }
+    return count;
+}
+
+static void TestNagiTelemetry(void)
+{
+    const LONG invalid = (LONG)0xC000000D, unsupported = (LONG)0xC00000BB;
+    /* Compile-time ABI layout verification on both x64 and x86. */
+    typedef char TestTelemAbiCheck[
+        (sizeof(struct nagi_telemetry_header) == 80 &&
+         offsetof(struct nagi_telemetry_header, magic) == 0 &&
+         offsetof(struct nagi_telemetry_header, command) == 4 &&
+         offsetof(struct nagi_telemetry_header, status) == 8 &&
+         offsetof(struct nagi_telemetry_header, nt_status) == 12 &&
+         offsetof(struct nagi_telemetry_header, abi_version) == 16 &&
+         offsetof(struct nagi_telemetry_header, header_bytes) == 20 &&
+         offsetof(struct nagi_telemetry_header, entry_bytes) == 24 &&
+         offsetof(struct nagi_telemetry_header, flags) == 28 &&
+         offsetof(struct nagi_telemetry_header, capacity) == 32 &&
+         offsetof(struct nagi_telemetry_header, count) == 36 &&
+         offsetof(struct nagi_telemetry_header, total_count) == 40 &&
+         offsetof(struct nagi_telemetry_header, reserved) == 44 &&
+         offsetof(struct nagi_telemetry_header, adapter_luid) == 48 &&
+         offsetof(struct nagi_telemetry_header, epoch) == 56 &&
+         offsetof(struct nagi_telemetry_header, sequence) == 64 &&
+         offsetof(struct nagi_telemetry_header, copy_time_100ns) == 72 &&
+         sizeof(struct nagi_telemetry_entry) == 24 &&
+         offsetof(struct nagi_telemetry_entry, id) == 0 &&
+         offsetof(struct nagi_telemetry_entry, index) == 2 &&
+         offsetof(struct nagi_telemetry_entry, unit) == 4 &&
+         offsetof(struct nagi_telemetry_entry, flags) == 6 &&
+         offsetof(struct nagi_telemetry_entry, value) == 8 &&
+         offsetof(struct nagi_telemetry_entry, age_ms) == 16 &&
+         offsetof(struct nagi_telemetry_entry, reserved) == 20) ? 1 : -1];
+    (void)sizeof(TestTelemAbiCheck);
+
+    /* Malformed sizes and NULL pointer: 0xC000000D with 0 escape calls. */
+    {
+        union { struct nagi_telemetry_header h; unsigned char raw[NAGI_TELEMETRY_DEFAULT_BYTES + 64]; } buf;
+        const ULONG badSizes[] = {
+            0u, 1u, 79u, 81u, 103u, 105u, 2383u, 2385u,
+            NAGI_TELEMETRY_HEADER_BYTES + 1025u * NAGI_TELEMETRY_ENTRY_BYTES,
+            0xFFFFFFF8u, 0xFFFFFFFFu
+        };
+        unsigned i;
+        escapeCalls = 0; escapeHardware = -1;
+        CHECK(NagiGetTelemetry(NULL, NAGI_TELEMETRY_HEADER_BYTES) == invalid);
+        CHECK(NagiGetTelemetry(NULL, NAGI_TELEMETRY_DEFAULT_BYTES) == invalid);
+        for (i = 0u; i < (unsigned)(sizeof(badSizes) / sizeof(badSizes[0])); i++) {
+            CHECK(NagiGetTelemetry(&buf.h, badSizes[i]) == invalid);
+        }
+        CHECK(escapeCalls == 0 && escapeHardware == -1);
+    }
+
+    /* Capacity = 0 (80 B size probe): trailing canary bytes must stay untouched. */
+    {
+        struct { struct nagi_telemetry_header h; unsigned char guard[64]; } probe;
+        unsigned i;
+        memset(&probe, 0xA5, sizeof(probe));
+        telemReply = TelemOk; telemTotal = 12u; escapeCalls = 0; escapeHardware = -1;
+        CHECK(NagiGetTelemetry(&probe.h, NAGI_TELEMETRY_HEADER_BYTES) == 0);
+        CHECK(escapeCalls == 1 && escapeHardware == 0 && escapeSize == 80u);
+        CHECK(sentTelemHdr.capacity == 0u && probe.h.capacity == 0u);
+        CHECK(probe.h.count == 0u && probe.h.total_count == 12u);
+        CHECK(probe.h.adapter_luid == 0x00000001032FD8C0ull && probe.h.epoch == 9ull && probe.h.sequence == 123ull);
+        for (i = 0u; i < sizeof(probe.guard); i++) CHECK(probe.guard[i] == 0xA5u);
+    }
+
+    /* Capacity = 1 (104 B): trailing guard canary untouched and truncation succeeds with count == 1. */
+    {
+        struct {
+            struct nagi_telemetry_header h;
+            struct nagi_telemetry_entry e[1];
+            unsigned char guard[64];
+        } one;
+        unsigned i;
+        memset(&one, 0x5A, sizeof(one));
+        telemReply = TelemOk; telemTotal = 12u; escapeCalls = 0; escapeHardware = -1;
+        CHECK(NagiGetTelemetry(&one.h, NAGI_TELEMETRY_HEADER_BYTES + NAGI_TELEMETRY_ENTRY_BYTES) == 0);
+        CHECK(escapeCalls == 1 && escapeHardware == 0 && escapeSize == 104u);
+        CHECK(one.h.capacity == 1u && one.h.count == 1u && one.h.total_count == 12u);
+        CHECK(one.e[0].id == NAGI_TELEMETRY_GFX_TEMP && one.e[0].value == 6750 &&
+              one.e[0].unit == NAGI_TELEMETRY_UNIT_CENTI_C && one.e[0].flags == NAGI_TELEMETRY_VALID);
+        for (i = 0u; i < sizeof(one.guard); i++) CHECK(one.guard[i] == 0x5Au);
+    }
+
+    /* Capacity = 96 (2384 B): preserves unknown ID, unknown unit, and VALID == 0 entries verbatim. */
+    {
+        struct {
+            struct nagi_telemetry_header h;
+            struct nagi_telemetry_entry e[NAGI_TELEMETRY_DEFAULT_CAPACITY];
+            unsigned char guard[32];
+        } full;
+        unsigned i;
+        memset(&full, 0x3C, sizeof(full));
+        telemReply = TelemOk; telemTotal = 4u; escapeCalls = 0; escapeHardware = -1;
+        CHECK(NagiGetTelemetry(&full.h, NAGI_TELEMETRY_DEFAULT_BYTES) == 0);
+        CHECK(escapeCalls == 1 && escapeHardware == 0 && escapeSize == 2384u);
+        CHECK(full.h.capacity == 96u && full.h.count == 4u && full.h.total_count == 4u);
+        CHECK(full.e[1].id == 0xBEEFu && full.e[1].index == 3u && full.e[1].unit == 99u &&
+              full.e[1].flags == NAGI_TELEMETRY_VALID && full.e[1].value == 123456 && full.e[1].age_ms == 50u);
+        CHECK(full.e[2].id == NAGI_TELEMETRY_FAN_RPM && (full.e[2].flags & NAGI_TELEMETRY_VALID) == 0u &&
+              (full.e[2].flags & NAGI_TELEMETRY_STALE) != 0u && full.e[2].value == 0 && full.e[2].age_ms == 5500u);
+        CHECK(full.e[3].id == NAGI_TELEMETRY_CORE_CLK && full.e[3].index == 0u &&
+              full.e[3].flags == (NAGI_TELEMETRY_VALID | NAGI_TELEMETRY_DERIVED) && full.e[3].value == 3350);
+        for (i = 0u; i < sizeof(full.guard); i++) CHECK(full.guard[i] == 0x3Cu);
+    }
+
+    /* Max capacity = 1024 (24656 B). */
+    {
+        static struct {
+            struct nagi_telemetry_header h;
+            struct nagi_telemetry_entry e[NAGI_TELEMETRY_MAX_CAPACITY];
+        } maxBuf;
+        const ULONG maxBytes = NAGI_TELEMETRY_HEADER_BYTES + NAGI_TELEMETRY_MAX_CAPACITY * NAGI_TELEMETRY_ENTRY_BYTES;
+        telemReply = TelemOk; telemTotal = 3u; escapeCalls = 0; escapeHardware = -1;
+        CHECK(NagiGetTelemetry(&maxBuf.h, maxBytes) == 0);
+        CHECK(escapeCalls == 1 && escapeHardware == 0 && escapeSize == maxBytes);
+        CHECK(maxBuf.h.capacity == NAGI_TELEMETRY_MAX_CAPACITY && maxBuf.h.count == 3u && maxBuf.h.total_count == 3u);
+    }
+
+    /* Transport errors, old-KMD probe disambiguation, new-KMD refusals, and bad envelope replies. */
+    {
+        struct { struct nagi_telemetry_header h; struct nagi_telemetry_entry e[2]; } buf;
+        const ULONG bytes = (ULONG)sizeof(buf);
+        telemTotal = 2u;
+
+        /* Case 1: Old KMD returns 0xC00000A3 (with or without copyback) + live Bc250Dpm succeeds -> 0xC00000BB, magic == 0. */
+        escapeMode = 0; escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemOldKmdNotReady;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == unsupported && buf.h.magic == 0u &&
+              escapeCalls == 2 && dpmCalls == 1 && escapeHardware == 0);
+        escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemOldKmdNotReadyNoCopyback;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == unsupported && buf.h.magic == 0u &&
+              escapeCalls == 2 && dpmCalls == 1 && escapeHardware == 0);
+
+        /* Case 2: Genuinely not-ready card returns 0xC00000A3 + Bc250Dpm fails -> 0xC00000A3, magic == 0. */
+        escapeMode = 1; escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemOldKmdNotReadyNoCopyback;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC00000A3 && buf.h.magic == 0u &&
+              escapeCalls == 2 && dpmCalls == 1 && escapeHardware == 0);
+        escapeMode = 0;
+
+        /* Case 3: New KMD refusal on unsupported card or stopped/D3 -> preserves magic + REFUSED, NO Bc250Dpm probe. */
+        escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemNewKmdNotSupported;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == unsupported && buf.h.magic == BC250_ESCAPE_MAGIC &&
+              buf.h.status == BC250_ESCAPE_STATUS_REFUSED && buf.h.nt_status == 0xC00000BBu &&
+              escapeCalls == 1 && dpmCalls == 0);
+        escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemNewKmdNotSupportedNoCopyback;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == unsupported && buf.h.magic == BC250_ESCAPE_MAGIC &&
+              buf.h.status == BC250_ESCAPE_STATUS_REFUSED && buf.h.nt_status == 0xC00000BBu &&
+              escapeCalls == 1 && dpmCalls == 0);
+        escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemNewKmdRefusedNotSupported;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == unsupported && buf.h.magic == BC250_ESCAPE_MAGIC &&
+              buf.h.status == BC250_ESCAPE_STATUS_REFUSED && buf.h.nt_status == 0xC00000BBu &&
+              escapeCalls == 1 && dpmCalls == 0);
+        escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemNewKmdStopped;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC00000A3 && buf.h.magic == BC250_ESCAPE_MAGIC &&
+              buf.h.status == BC250_ESCAPE_STATUS_REFUSED && buf.h.nt_status == 0xC00000A3u &&
+              escapeCalls == 1 && dpmCalls == 0);
+
+        /* Case 4: Real transport errors -> direct status, magic == 0, NO Bc250Dpm probe. */
+        escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemTransportUnsuccessful;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC0000001 && buf.h.magic == 0u &&
+              escapeCalls == 1 && dpmCalls == 0);
+        escapeCalls = 0; dpmCalls = 0;
+        telemReply = TelemTransportAccessDenied;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC0000005 && buf.h.magic == 0u &&
+              escapeCalls == 1 && dpmCalls == 0);
+
+        /* Old KMD UNKNOWN_COMMAND or zero-magic 0xC00000BB -> 0xC00000BB with magic == 0. */
+        telemReply = TelemUnknown;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == unsupported && buf.h.magic == 0u);
+        telemReply = TelemOldKmdZeroMagicNotSupported;
+        CHECK(NagiGetTelemetry(&buf.h, bytes) == unsupported && buf.h.magic == 0u);
+
+        telemReply = TelemRefusedNt; CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC0000022);
+        telemReply = TelemRefusedZero; CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC00000A3);
+        telemReply = TelemDoneWithNt; CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC0000001);
+        telemReply = TelemRefusedPositiveNt; CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC00000A3);
+        telemReply = TelemDonePositiveNt; CHECK(NagiGetTelemetry(&buf.h, bytes) == (LONG)0xC00000A3);
+        telemReply = TelemBadMagic; CHECK(NagiGetTelemetry(&buf.h, bytes) == invalid);
+        telemReply = TelemBadCommand; CHECK(NagiGetTelemetry(&buf.h, bytes) == invalid);
+        telemReply = TelemBadAbi; CHECK(NagiGetTelemetry(&buf.h, bytes) == invalid);
+        telemReply = TelemBadHeaderBytes; CHECK(NagiGetTelemetry(&buf.h, bytes) == invalid);
+        telemReply = TelemBadEntryBytes; CHECK(NagiGetTelemetry(&buf.h, bytes) == invalid);
+        telemReply = TelemBadCapacity; CHECK(NagiGetTelemetry(&buf.h, bytes) == invalid);
+        telemReply = TelemCountOverCapacity; CHECK(NagiGetTelemetry(&buf.h, bytes) == invalid);
+        telemReply = TelemCountOverTotal; CHECK(NagiGetTelemetry(&buf.h, bytes) == invalid);
+        CHECK(escapeHardware == 0);
+        telemReply = TelemOk;
+    }
+
+    /* Name & unit formatting checks: known IDs (including Phoenix 3c), indexed IDs, unknown IDs/units, flags. */
+    {
+        char name[48], val[96];
+        struct nagi_telemetry_entry e;
+        FormatTelemetryName(NAGI_TELEMETRY_GFX_TEMP, 0u, name, sizeof(name)); CHECK(!strcmp(name, "gfx_temp"));
+        FormatTelemetryName(NAGI_TELEMETRY_SKIN_TEMP, 0u, name, sizeof(name)); CHECK(!strcmp(name, "skin_temp"));
+        FormatTelemetryName(NAGI_TELEMETRY_APU_POWER, 0u, name, sizeof(name)); CHECK(!strcmp(name, "apu_power"));
+        FormatTelemetryName(NAGI_TELEMETRY_STAPM_OPN_LIMIT, 0u, name, sizeof(name)); CHECK(!strcmp(name, "stapm_opn_limit"));
+        FormatTelemetryName(NAGI_TELEMETRY_STAPM_CURRENT_LIMIT, 0u, name, sizeof(name)); CHECK(!strcmp(name, "stapm_current_limit"));
+        FormatTelemetryName(NAGI_TELEMETRY_VDD_TDC_CURRENT, 0u, name, sizeof(name)); CHECK(!strcmp(name, "vdd_tdc_current"));
+        FormatTelemetryName(NAGI_TELEMETRY_SOC_EDC_CURRENT, 0u, name, sizeof(name)); CHECK(!strcmp(name, "soc_edc_current"));
+        FormatTelemetryName(NAGI_TELEMETRY_GFX_CLK_AVG, 0u, name, sizeof(name)); CHECK(!strcmp(name, "gfx_clk_avg"));
+        FormatTelemetryName(NAGI_TELEMETRY_FCLK_AVG, 0u, name, sizeof(name)); CHECK(!strcmp(name, "fclk_avg"));
+        FormatTelemetryName(NAGI_TELEMETRY_SOC_CLK_AVG, 0u, name, sizeof(name)); CHECK(!strcmp(name, "soc_clk_avg"));
+        FormatTelemetryName(NAGI_TELEMETRY_VCLK_AVG, 0u, name, sizeof(name)); CHECK(!strcmp(name, "vclk_avg"));
+        FormatTelemetryName(NAGI_TELEMETRY_VCN_ACTIVITY_AVG, 0u, name, sizeof(name)); CHECK(!strcmp(name, "vcn_activity_avg"));
+        FormatTelemetryName(NAGI_TELEMETRY_GFX_ACTIVITY_AVG, 0u, name, sizeof(name)); CHECK(!strcmp(name, "gfx_activity_avg"));
+        FormatTelemetryName(NAGI_TELEMETRY_CORE_TEMP, 0u, name, sizeof(name)); CHECK(!strcmp(name, "core_temp[0]"));
+        FormatTelemetryName(NAGI_TELEMETRY_CORE_TEMP, 7u, name, sizeof(name)); CHECK(!strcmp(name, "core_temp[7]"));
+        FormatTelemetryName(NAGI_TELEMETRY_L3_TEMP, 1u, name, sizeof(name)); CHECK(!strcmp(name, "l3_temp[1]"));
+        FormatTelemetryName(NAGI_TELEMETRY_BOARD_TEMP, 2u, name, sizeof(name)); CHECK(!strcmp(name, "board_temp[2]"));
+        FormatTelemetryName(NAGI_TELEMETRY_FAN_RPM, 0u, name, sizeof(name)); CHECK(!strcmp(name, "fan_rpm[0]"));
+        FormatTelemetryName(NAGI_TELEMETRY_FAN_DUTY, 3u, name, sizeof(name)); CHECK(!strcmp(name, "fan_duty[3]"));
+        FormatTelemetryName(999u, 0u, name, sizeof(name)); CHECK(!strcmp(name, "#999"));
+        FormatTelemetryName(999u, 2u, name, sizeof(name)); CHECK(!strcmp(name, "#999[2]"));
+
+        memset(&e, 0, sizeof(e));
+        e.unit = NAGI_TELEMETRY_UNIT_CENTI_C; e.flags = 0u; e.value = 6750;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "unavailable"));
+        e.flags = NAGI_TELEMETRY_STALE; e.age_ms = 4500u;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "unavailable [stale age=4500ms]"));
+        e.age_ms = NAGI_TELEMETRY_AGE_UNKNOWN;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "unavailable [stale]"));
+
+        e.flags = NAGI_TELEMETRY_VALID; e.value = 6750;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "67.50 C"));
+        e.value = -125;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "-1.25 C"));
+        e.unit = NAGI_TELEMETRY_UNIT_MILLI_C; e.value = -50;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "-0.050 C"));
+        e.unit = NAGI_TELEMETRY_UNIT_MHZ; e.value = 1850; e.flags = NAGI_TELEMETRY_VALID | NAGI_TELEMETRY_DERIVED;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "1850 MHz [derived]"));
+        e.unit = NAGI_TELEMETRY_UNIT_MW; e.value = 78450; e.flags = NAGI_TELEMETRY_VALID;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "78.450 W"));
+        e.unit = NAGI_TELEMETRY_UNIT_MV; e.value = 925;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "925 mV"));
+        e.unit = NAGI_TELEMETRY_UNIT_MA; e.value = 14200;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "14200 mA"));
+        e.unit = NAGI_TELEMETRY_UNIT_CENTI_PCT; e.value = 8850;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "88.50%"));
+        e.unit = NAGI_TELEMETRY_UNIT_RPM; e.value = 1420;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "1420 RPM"));
+        e.unit = NAGI_TELEMETRY_UNIT_BYTES; e.value = (nagi_telemetry_i64)(12ull << 30);
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "12.00 GiB"));
+        e.unit = NAGI_TELEMETRY_UNIT_BYTES; e.value = (nagi_telemetry_i64)(300ull << 20);
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "300.0 MiB"));
+        e.unit = NAGI_TELEMETRY_UNIT_BYTES; e.value = 1536;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "1.5 KiB"));
+        e.unit = NAGI_TELEMETRY_UNIT_BYTES; e.value = 512;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "512 B"));
+        e.unit = NAGI_TELEMETRY_UNIT_BYTES; e.value = 0;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "0 B"));
+        e.unit = NAGI_TELEMETRY_UNIT_BYTES; e.value = -1024;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "-1024 B"));
+        e.unit = NAGI_TELEMETRY_UNIT_NONE; e.flags = NAGI_TELEMETRY_VALID; e.value = 12345;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "12345"));
+        e.unit = NAGI_TELEMETRY_UNIT_NONE; e.flags = NAGI_TELEMETRY_VALID | NAGI_TELEMETRY_SIGNED; e.value = -77;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "-77"));
+        e.unit = NAGI_TELEMETRY_UNIT_NONE; e.flags = NAGI_TELEMETRY_VALID | NAGI_TELEMETRY_SIGNED; e.value = INT64_MIN;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "-9223372036854775808"));
+        e.unit = NAGI_TELEMETRY_UNIT_CENTI_C; e.flags = NAGI_TELEMETRY_VALID | NAGI_TELEMETRY_SIGNED; e.value = INT64_MIN;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "-92233720368547758.08 C"));
+        e.unit = NAGI_TELEMETRY_UNIT_MILLI_C; e.flags = NAGI_TELEMETRY_VALID | NAGI_TELEMETRY_SIGNED; e.value = INT64_MIN;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "-9223372036854775.808 C"));
+        e.flags = NAGI_TELEMETRY_VALID;
+        e.unit = NAGI_TELEMETRY_UNIT_BITMASK; e.value = 0x1A5;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "0x1A5"));
+        e.unit = NAGI_TELEMETRY_UNIT_COUNT; e.value = 42;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "42"));
+        e.unit = 99u; e.value = -42;
+        FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "-42 (unit=99)"));
+    }
+
+    /* End-to-end CLI tests of Telemetry(), TelemetryLegacySample(), and PrintTelemetryVideoMemory(). */
+    {
+        wchar_t *argv1[] = { L"bc250kmd_cli", L"telemetry" };
+        wchar_t *argv2[] = { L"bc250kmd_cli", L"telemetry", L"2", L"0" };
+
+        /* CLI Case 1A: Old KMD 0xC00000A3 (display.c:838) + live Bc250Dpm -> falls back cleanly, exit 0. */
+        CliOutReset(); escapeMode = 0; hwmonMode = 0; statsMode = 0; adapterMode = 0;
+        telemCalls = 0; dpmCalls = 0; hwmonCalls = 0; telemGrowTotal = 0; telemEmitMemMask = 0; telemInvalidVramTotal = 0;
+        telemReply = TelemOldKmdNotReady;
+        CHECK(Telemetry(2, argv1) == 0);
+        CHECK(telemCalls == 1 && dpmCalls == 2 && hwmonCalls == 1);
+        CHECK(strstr(cliOut, "dpm version=") != NULL && strstr(cliOut, "vram segments=") != NULL);
+        CHECK(strstr(cliOut, "telemetry ->") == NULL);
+
+        /* Multi-sample on old KMD: Escape 41 probed once on sample 0, sample 1 stays on legacy. */
+        CliOutReset(); telemCalls = 0; dpmCalls = 0; hwmonCalls = 0;
+        telemReply = TelemOldKmdNotReadyNoCopyback;
+        CHECK(Telemetry(4, argv2) == 0);
+        CHECK(telemCalls == 1 && dpmCalls == 3 && hwmonCalls == 2);
+        CHECK(CountOccurrences(cliOut, "dpm version=") == 2u);
+
+        /* CLI Case 1A': Old KMD UNKNOWN_COMMAND -> falls back cleanly, exit 0. */
+        CliOutReset(); telemCalls = 0; dpmCalls = 0; hwmonCalls = 0;
+        telemReply = TelemUnknown;
+        CHECK(Telemetry(2, argv1) == 0);
+        CHECK(telemCalls == 1 && dpmCalls == 1 && strstr(cliOut, "dpm version=") != NULL);
+
+        /* CLI Case 1B: New KMD Phoenix Release (telemetry.c:92 STATUS_NOT_SUPPORTED, with & without copyback) -> NO fallback. */
+        CliOutReset(); telemCalls = 0; dpmCalls = 0; hwmonCalls = 0;
+        telemReply = TelemNewKmdNotSupported;
+        CHECK(Telemetry(2, argv1) == 1);
+        CHECK(telemCalls == 1 && dpmCalls == 0 && hwmonCalls == 0);
+        CHECK(strstr(cliOut, "telemetry -> 0xC00000BB") != NULL);
+        CHECK(strstr(cliOut, "dpm version=") == NULL && strstr(cliOut, "0.0(stale)") == NULL);
+
+        CliOutReset(); telemCalls = 0; dpmCalls = 0;
+        telemReply = TelemNewKmdNotSupportedNoCopyback;
+        CHECK(Telemetry(2, argv1) == 1);
+        CHECK(telemCalls == 1 && dpmCalls == 0);
+        CHECK(strstr(cliOut, "telemetry -> 0xC00000BB") != NULL && strstr(cliOut, "dpm version=") == NULL);
+
+        /* CLI Case 1C: New KMD STATUS_SUCCESS + REFUSED(0xC00000BB) & stopped/D3 REFUSED(0xC00000A3) -> NO fallback. */
+        CliOutReset(); telemCalls = 0; dpmCalls = 0;
+        telemReply = TelemNewKmdRefusedNotSupported;
+        CHECK(Telemetry(2, argv1) == 1 && telemCalls == 1 && dpmCalls == 0);
+        CHECK(strstr(cliOut, "telemetry -> 0xC00000BB") != NULL && strstr(cliOut, "dpm version=") == NULL);
+
+        CliOutReset(); telemCalls = 0; dpmCalls = 0;
+        telemReply = TelemNewKmdStopped;
+        CHECK(Telemetry(2, argv1) == 1 && telemCalls == 1 && dpmCalls == 0);
+        CHECK(strstr(cliOut, "telemetry -> 0xC00000A3") != NULL && strstr(cliOut, "dpm version=") == NULL);
+
+        /* CLI Case 1D: Genuinely not-ready card (0xC00000A3 + failing Bc250Dpm) & real transport errors -> NO fallback, exit 1. */
+        CliOutReset(); escapeMode = 1; telemCalls = 0; dpmCalls = 0;
+        telemReply = TelemOldKmdNotReadyNoCopyback;
+        CHECK(Telemetry(2, argv1) == 1 && telemCalls == 1 && dpmCalls == 1);
+        CHECK(strstr(cliOut, "telemetry -> 0xC00000A3") != NULL && strstr(cliOut, "dpm version=") == NULL);
+        escapeMode = 0;
+
+        CliOutReset(); telemCalls = 0; dpmCalls = 0;
+        telemReply = TelemTransportUnsuccessful;
+        CHECK(Telemetry(2, argv1) == 1 && telemCalls == 1 && dpmCalls == 0);
+        CHECK(strstr(cliOut, "telemetry -> 0xC0000001") != NULL && strstr(cliOut, "dpm version=") == NULL);
+
+        CliOutReset(); telemCalls = 0; dpmCalls = 0;
+        telemReply = TelemTransportAccessDenied;
+        CHECK(Telemetry(2, argv1) == 1 && telemCalls == 1 && dpmCalls == 0);
+        CHECK(strstr(cliOut, "telemetry -> 0xC0000005") != NULL && strstr(cliOut, "dpm version=") == NULL);
+
+        /* CLI Case 2: Memory merge (kmdMemMask) and Bc250VideoMemory failure handling. */
+        /* 2a: Valid VRAM_TOTAL skips vram_limit, merges vram_used/vram_committed/gtt_used/gtt_limit. */
+        CliOutReset(); telemReply = TelemOk; telemEmitMemMask = 1u << 0; telemInvalidVramTotal = 0;
+        CHECK(Telemetry(2, argv1) == 0);
+        CHECK(CountOccurrences(cliOut, "vram_total") == 1u && CountOccurrences(cliOut, "vram_limit") == 0u);
+        CHECK(CountOccurrences(cliOut, "vram_used") == 1u && CountOccurrences(cliOut, "vram_committed") == 1u);
+        CHECK(CountOccurrences(cliOut, "gtt_used") == 1u && CountOccurrences(cliOut, "gtt_limit") == 1u);
+
+        /* 2b: Invalid VRAM_TOTAL (VALID == 0) prints unavailable and STILL emits vram_limit from Bc250VideoMemory. */
+        CliOutReset(); telemEmitMemMask = 0u; telemInvalidVramTotal = 1;
+        CHECK(Telemetry(2, argv1) == 0);
+        CHECK(strstr(cliOut, "vram_total               unavailable") != NULL);
+        CHECK(CountOccurrences(cliOut, "vram_limit") == 1u && CountOccurrences(cliOut, "vram_used") == 1u);
+
+        /* 2c: Valid KMD VRAM_TOTAL + VRAM_USED + GTT_TOTAL + GTT_USED -> PrintTelemetryVideoMemory emits ONLY vram_committed. */
+        CliOutReset(); telemEmitMemMask = 0xFu; telemInvalidVramTotal = 0;
+        CHECK(Telemetry(2, argv1) == 0);
+        CHECK(CountOccurrences(cliOut, "vram_total") == 1u && CountOccurrences(cliOut, "vram_limit") == 0u);
+        CHECK(CountOccurrences(cliOut, "vram_used") == 1u && CountOccurrences(cliOut, "vram_committed") == 1u);
+        CHECK(CountOccurrences(cliOut, "gtt_total") == 1u && CountOccurrences(cliOut, "gtt_limit") == 0u);
+        CHECK(CountOccurrences(cliOut, "gtt_used") == 1u);
+
+        /* 2d: Bc250VideoMemory failure prints unavailable (never 0) and sets failed = 1. */
+        CliOutReset(); telemEmitMemMask = 1u << 0; statsMode = 1;
+        CHECK(Telemetry(2, argv1) == 1);
+        CHECK(strstr(cliOut, "vram_used                unavailable") != NULL);
+        CHECK(strstr(cliOut, "vram_committed           unavailable") != NULL);
+        CHECK(strstr(cliOut, "gtt_used                 unavailable") != NULL);
+        CHECK(strstr(cliOut, "gtt_limit                unavailable") != NULL);
+        statsMode = 0; telemEmitMemMask = 0u;
+
+        /* CLI Case 3: One-shot buffer growth (L1): 120 -> 120, 1025 -> clamped 1024, oscillating 120 -> 5000, grown-fail. */
+        CliOutReset(); telemReply = TelemOk; telemTotal = 120u; telemGrowTotal = 0u; telemCalls = 0;
+        CHECK(Telemetry(2, argv1) == 0 && telemCalls == 2u && sentTelemHdr.capacity == 120u);
+        CHECK(strstr(cliOut, "entries=120/120 ") != NULL && strstr(cliOut, "(truncated)") == NULL);
+
+        CliOutReset(); telemReply = TelemOk; telemTotal = 1025u; telemGrowTotal = 0u; telemCalls = 0;
+        CHECK(Telemetry(2, argv1) == 0 && telemCalls == 2u && sentTelemHdr.capacity == 1024u);
+        CHECK(strstr(cliOut, "entries=1024/1025 ") != NULL && strstr(cliOut, "(truncated)") != NULL);
+
+        CliOutReset(); telemReply = TelemOk; telemTotal = 120u; telemGrowTotal = 5000u; telemCalls = 0;
+        CHECK(Telemetry(2, argv1) == 0 && telemCalls == 2u && sentTelemHdr.capacity == 120u);
+        CHECK(strstr(cliOut, "entries=120/5000 ") != NULL && strstr(cliOut, "(truncated)") != NULL);
+
+        CliOutReset(); telemReply = TelemGrowFailUnknown; telemTotal = 120u; telemGrowTotal = 0u; telemCalls = 0; dpmCalls = 0;
+        CHECK(Telemetry(2, argv1) == 1 && telemCalls == 2u && dpmCalls == 0);
+        CHECK(strstr(cliOut, "telemetry -> 0xC00000BB") != NULL && strstr(cliOut, "dpm version=") == NULL);
+
+        telemReply = TelemOk; telemTotal = 4u; telemGrowTotal = 0u;
+    }
 }
 
 int main(int argc, char **argv)
@@ -848,6 +1452,7 @@ int main(int argc, char **argv)
         umaMode=6;CHECK(Bc250BoardMemoryProbe(&p,sizeof(p))==(LONG)0xC000000D);
     }
     TestDpmTune();
+    TestNagiTelemetry();
     printf("Telemetry exports: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

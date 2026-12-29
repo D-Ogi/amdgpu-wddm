@@ -17,9 +17,14 @@ if ($BypassBoardAdmission) {
     if ([regex]::Matches($actual, $pattern).Count -ne 1) { throw 'Board admission mutation anchor changed' }
     $actual = [regex]::Replace($actual, $pattern, 'static NTSTATUS BoardCapabilityRequired(ULONG flag) { (void)flag; return 0; }')
 }
+$cliFirst=$source.IndexOf('// ---- telemetry: CLI command')
+$cliLast=$source.IndexOf('// ---- telemetry: CLI command end',$cliFirst)
+if($cliFirst -lt 0 -or $cliLast -lt 0){throw 'Telemetry CLI block not found in bc250kmd_cli.c'}
+$actualCli=$source.Substring($cliFirst,$cliLast-$cliFirst)
 $template=Get-Content "$repo\tools\win\bc250kmd_cli\test\telemetry_test.c" -Raw
-[IO.File]::WriteAllText("$Out\test.c",$template.Replace('// ACTUAL_TELEMETRY',$actual))
+[IO.File]::WriteAllText("$Out\test.c",$template.Replace('// ACTUAL_TELEMETRY_CLI',$actualCli).Replace('// ACTUAL_TELEMETRY',$actual))
 Copy-Item "$repo\driver\kmd\bc250kmd_escape.h" "$Out\bc250kmd_escape.h" -Force
+Copy-Item "$repo\driver\contract\nagi_telemetry.h" "$Out\nagi_telemetry.h" -Force
 # The compiler of the shipped CLI and control DLL (clang-cl through tools\build\umd-compiler.ps1); -Compiler msvc
 # needs -MsvcReason. The board provider below is KMD code, which the WDK compiler builds: it stays on cl.
 . "$repo\tools\build\umd-compiler.ps1"

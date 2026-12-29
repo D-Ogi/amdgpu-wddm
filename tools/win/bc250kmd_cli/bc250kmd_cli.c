@@ -55,6 +55,7 @@
 #include <tlhelp32.h>       // `budget <image>`: a process by its image name
 
 #include "../../../driver/kmd/bc250kmd_escape.h"     // shared with the driver, never copied
+#include "../../../driver/contract/nagi_telemetry.h"  // card-neutral Escape 41 telemetry ABI
 #include "../../../driver/state/client.h"
 #include "../../../driver/kmd/regs.generated.h"      // `read <name>`: the named READ_REG offsets, from gen_regs.py
 #include "../../../third_party/linux-amdgpu/dcn_2_0_1_sh_mask.h"  // `dpaudio`: field masks to decode the reply
@@ -1529,6 +1530,257 @@ BC250_CONTROL_API LONG WINAPI Bc250Hwmon(BC250_ESCAPE_HWMON *data, ULONG bytes)
     return 0;
 }
 
+#define NAGI_TELEMETRY_MAX_CAPACITY 1024u
+
+typedef char NagiTelemetryLayoutCheck[
+    (sizeof(struct nagi_telemetry_header) == NAGI_TELEMETRY_HEADER_BYTES &&
+     offsetof(struct nagi_telemetry_header, magic) == 0 &&
+     offsetof(struct nagi_telemetry_header, command) == 4 &&
+     offsetof(struct nagi_telemetry_header, status) == 8 &&
+     offsetof(struct nagi_telemetry_header, nt_status) == 12 &&
+     offsetof(struct nagi_telemetry_header, abi_version) == 16 &&
+     offsetof(struct nagi_telemetry_header, header_bytes) == 20 &&
+     offsetof(struct nagi_telemetry_header, entry_bytes) == 24 &&
+     offsetof(struct nagi_telemetry_header, flags) == 28 &&
+     offsetof(struct nagi_telemetry_header, capacity) == 32 &&
+     offsetof(struct nagi_telemetry_header, count) == 36 &&
+     offsetof(struct nagi_telemetry_header, total_count) == 40 &&
+     offsetof(struct nagi_telemetry_header, reserved) == 44 &&
+     offsetof(struct nagi_telemetry_header, adapter_luid) == 48 &&
+     offsetof(struct nagi_telemetry_header, epoch) == 56 &&
+     offsetof(struct nagi_telemetry_header, sequence) == 64 &&
+     offsetof(struct nagi_telemetry_header, copy_time_100ns) == 72 &&
+     sizeof(struct nagi_telemetry_entry) == NAGI_TELEMETRY_ENTRY_BYTES &&
+     offsetof(struct nagi_telemetry_entry, id) == 0 &&
+     offsetof(struct nagi_telemetry_entry, index) == 2 &&
+     offsetof(struct nagi_telemetry_entry, unit) == 4 &&
+     offsetof(struct nagi_telemetry_entry, flags) == 6 &&
+     offsetof(struct nagi_telemetry_entry, value) == 8 &&
+     offsetof(struct nagi_telemetry_entry, age_ms) == 16 &&
+     offsetof(struct nagi_telemetry_entry, reserved) == 20) ? 1 : -1];
+
+// Card-neutral Escape 41 telemetry snapshot (driver/contract/nagi_telemetry.h).
+// Software-only read (NoAdapterSynchronization = 1, HardwareAccess = 0), open to non-admin callers.
+// Supports capacity == 0 (80-byte size probe) up to NAGI_TELEMETRY_MAX_CAPACITY (1024 entries).
+// Truncation (total_count > capacity) succeeds with count == capacity so callers can grow and retry.
+// Unknown entry IDs and units are preserved verbatim for forward compatibility.
+//
+// Return/envelope distinction for callers (CLI and control app):
+//   - 0: valid Escape 41 reply envelope with magic == BC250_ESCAPE_MAGIC and status == DONE.
+//   - 0xC00000BB with data->magic == 0: confirmed older KMD without Escape 41 (safe to fall back).
+//   - < 0 with data->magic == BC250_ESCAPE_MAGIC and data->status == REFUSED: genuine new-KMD refusal
+//     (e.g. unsupported board 0xC00000BB or stopped/D3 0xC00000A3); callers must NOT fall back.
+//   - Any other < 0 (with data->magic == 0): real transport/adapter failure; callers must NOT fall back.
+BC250_CONTROL_API LONG WINAPI NagiGetTelemetry(struct nagi_telemetry_header *data, ULONG bytes)
+{
+    unsigned int capacity = 0u;
+    NTSTATUS status;
+    (void)sizeof(NagiTelemetryLayoutCheck);
+    if (!data || !nagi_telemetry_buffer_capacity((unsigned int)bytes, &capacity) ||
+        capacity > NAGI_TELEMETRY_MAX_CAPACITY)
+        return (LONG)0xC000000D;
+    memset(data, 0, bytes);
+    data->magic = BC250_ESCAPE_MAGIC;
+    data->command = NAGI_ESCAPE_GET_TELEMETRY;
+    data->status = BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;
+    data->abi_version = NAGI_TELEMETRY_ABI_VERSION;
+    data->header_bytes = NAGI_TELEMETRY_HEADER_BYTES;
+    data->entry_bytes = NAGI_TELEMETRY_ENTRY_BYTES;
+    data->capacity = capacity;
+    status = TelemetryEscape(data, (unsigned)bytes);
+    if (!NT_SUCCESS(status)) {
+        if (status == (NTSTATUS)0xC00000BB) {
+            if (data->magic == BC250_ESCAPE_MAGIC && data->command == NAGI_ESCAPE_GET_TELEMETRY) {
+                data->status = BC250_ESCAPE_STATUS_REFUSED;
+                data->nt_status = (nagi_telemetry_u32)status;
+            }
+            return status;
+        }
+        if (status == (NTSTATUS)0xC00000A3 && data->nt_status == 0u) {
+            BC250_ESCAPE_DPM probe;
+            if (Bc250Dpm(&probe, BC250_DPM_ABI1_SIZE) == 0) {
+                data->magic = 0u;
+                data->status = BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;
+                return (LONG)0xC00000BB;
+            }
+        }
+        if (data->status != BC250_ESCAPE_STATUS_REFUSED || data->nt_status == 0u) data->magic = 0u;
+        return status;
+    }
+    if (data->status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) {
+        data->magic = 0u;
+        return (LONG)0xC00000BB;
+    }
+    if (data->status != BC250_ESCAPE_STATUS_DONE || data->nt_status != 0)
+        return ((LONG)data->nt_status < 0) ? (LONG)data->nt_status : (LONG)0xC00000A3;
+    if (data->magic != BC250_ESCAPE_MAGIC ||
+        data->command != NAGI_ESCAPE_GET_TELEMETRY ||
+        data->abi_version != NAGI_TELEMETRY_ABI_VERSION ||
+        data->header_bytes != NAGI_TELEMETRY_HEADER_BYTES ||
+        data->entry_bytes != NAGI_TELEMETRY_ENTRY_BYTES ||
+        data->capacity != capacity ||
+        data->count > capacity ||
+        data->count > data->total_count)
+        return (LONG)0xC000000D;
+    return 0;
+}
+
+static void FormatTelemetryName(nagi_telemetry_u16 id, nagi_telemetry_u16 index, char *out, size_t bytes)
+{
+    const char *name = NULL;
+    int indexed = 0;
+    if (!out || !bytes) return;
+    switch ((unsigned)id) {
+    case NAGI_TELEMETRY_GFX_TEMP: name = "gfx_temp"; break;
+    case NAGI_TELEMETRY_SOC_TEMP: name = "soc_temp"; break;
+    case NAGI_TELEMETRY_EDGE_TEMP: name = "edge_temp"; break;
+    case NAGI_TELEMETRY_SKIN_TEMP: name = "skin_temp"; break;
+    case NAGI_TELEMETRY_TCTL_TEMP: name = "tctl_temp"; break;
+    case NAGI_TELEMETRY_CPU_TEMP: name = "cpu_temp"; break;
+    case NAGI_TELEMETRY_CORE_TEMP: name = "core_temp"; indexed = 1; break;
+    case NAGI_TELEMETRY_L3_TEMP: name = "l3_temp"; indexed = 1; break;
+    case NAGI_TELEMETRY_BOARD_TEMP: name = "board_temp"; indexed = 1; break;
+    case NAGI_TELEMETRY_GFX_CLK_DIRECT: name = "gfx_clk_direct"; break;
+    case NAGI_TELEMETRY_GFX_CLK_TABLE: name = "gfx_clk_table"; break;
+    case NAGI_TELEMETRY_GFX_CLK_AVG: name = "gfx_clk_avg"; break;
+    case NAGI_TELEMETRY_GFX_CLK_LIMIT: name = "gfx_clk_limit"; break;
+    case NAGI_TELEMETRY_FCLK_DIRECT: name = "fclk_direct"; break;
+    case NAGI_TELEMETRY_FCLK_AVG: name = "fclk_avg"; break;
+    case NAGI_TELEMETRY_SOC_CLK: name = "soc_clk"; break;
+    case NAGI_TELEMETRY_MEM_CLK: name = "mem_clk"; break;
+    case NAGI_TELEMETRY_VCLK: name = "vclk"; break;
+    case NAGI_TELEMETRY_DCLK: name = "dclk"; break;
+    case NAGI_TELEMETRY_CPU_CLK: name = "cpu_clk"; break;
+    case NAGI_TELEMETRY_CPU_CLK_LIMIT: name = "cpu_clk_limit"; break;
+    case NAGI_TELEMETRY_CORE_CLK: name = "core_clk"; indexed = 1; break;
+    case NAGI_TELEMETRY_L3_CLK: name = "l3_clk"; indexed = 1; break;
+    case NAGI_TELEMETRY_SOC_CLK_AVG: name = "soc_clk_avg"; break;
+    case NAGI_TELEMETRY_VCLK_AVG: name = "vclk_avg"; break;
+    case NAGI_TELEMETRY_SOCKET_POWER: name = "socket_power"; break;
+    case NAGI_TELEMETRY_SOCKET_POWER_AVG: name = "socket_power_avg"; break;
+    case NAGI_TELEMETRY_APU_POWER: name = "apu_power"; break;
+    case NAGI_TELEMETRY_STAPM_OPN_LIMIT: name = "stapm_opn_limit"; break;
+    case NAGI_TELEMETRY_STAPM_CURRENT_LIMIT: name = "stapm_current_limit"; break;
+    case NAGI_TELEMETRY_GFX_RAIL_POWER: name = "gfx_rail_power"; break;
+    case NAGI_TELEMETRY_GFX_RAIL_VOLTAGE: name = "gfx_rail_voltage"; break;
+    case NAGI_TELEMETRY_GFX_RAIL_CURRENT: name = "gfx_rail_current"; break;
+    case NAGI_TELEMETRY_SOC_RAIL_POWER: name = "soc_rail_power"; break;
+    case NAGI_TELEMETRY_SOC_RAIL_VOLTAGE: name = "soc_rail_voltage"; break;
+    case NAGI_TELEMETRY_SOC_RAIL_CURRENT: name = "soc_rail_current"; break;
+    case NAGI_TELEMETRY_CORE_POWER: name = "core_power"; indexed = 1; break;
+    case NAGI_TELEMETRY_CPU_POWER_AVG: name = "cpu_power_avg"; break;
+    case NAGI_TELEMETRY_VDD_TDC_CURRENT: name = "vdd_tdc_current"; break;
+    case NAGI_TELEMETRY_SOC_TDC_CURRENT: name = "soc_tdc_current"; break;
+    case NAGI_TELEMETRY_VDD_EDC_CURRENT: name = "vdd_edc_current"; break;
+    case NAGI_TELEMETRY_SOC_EDC_CURRENT: name = "soc_edc_current"; break;
+    case NAGI_TELEMETRY_GFX_ACTIVITY: name = "gfx_activity"; break;
+    case NAGI_TELEMETRY_CPU_C0_AVG: name = "cpu_c0_avg"; break;
+    case NAGI_TELEMETRY_CORE_C0: name = "core_c0"; indexed = 1; break;
+    case NAGI_TELEMETRY_SDMA_ACTIVITY: name = "sdma_activity"; break;
+    case NAGI_TELEMETRY_SUBMIT_ACTIVITY: name = "submit_activity"; break;
+    case NAGI_TELEMETRY_VCN_ACTIVITY: name = "vcn_activity"; break;
+    case NAGI_TELEMETRY_VCN_ACTIVITY_AVG: name = "vcn_activity_avg"; break;
+    case NAGI_TELEMETRY_GFX_ACTIVITY_AVG: name = "gfx_activity_avg"; break;
+    case NAGI_TELEMETRY_FAN_RPM: name = "fan_rpm"; indexed = 1; break;
+    case NAGI_TELEMETRY_FAN_DUTY: name = "fan_duty"; indexed = 1; break;
+    case NAGI_TELEMETRY_VRAM_TOTAL: name = "vram_total"; break;
+    case NAGI_TELEMETRY_VRAM_USED: name = "vram_used"; break;
+    case NAGI_TELEMETRY_GTT_TOTAL: name = "gtt_total"; break;
+    case NAGI_TELEMETRY_GTT_USED: name = "gtt_used"; break;
+    case NAGI_TELEMETRY_THROTTLER_STATUS: name = "throttler_status"; break;
+    case NAGI_TELEMETRY_METRICS_COUNTER: name = "metrics_counter"; break;
+    default: break;
+    }
+    if (name) {
+        if (indexed || index != 0u) snprintf(out, bytes, "%s[%u]", name, (unsigned)index);
+        else snprintf(out, bytes, "%s", name);
+    } else if (index != 0u) {
+        snprintf(out, bytes, "#%u[%u]", (unsigned)id, (unsigned)index);
+    } else {
+        snprintf(out, bytes, "#%u", (unsigned)id);
+    }
+}
+
+static void FormatTelemetryBytes(ULONGLONG value, char *out, size_t bytes)
+{
+    if (!out || !bytes) return;
+    if (value >= (1ull << 30)) snprintf(out, bytes, "%.2f GiB", (double)value / (double)(1ull << 30));
+    else if (value >= (1ull << 20)) snprintf(out, bytes, "%.1f MiB", (double)value / (double)(1ull << 20));
+    else if (value >= (1ull << 10)) snprintf(out, bytes, "%.1f KiB", (double)value / (double)(1ull << 10));
+    else snprintf(out, bytes, "%llu B", (unsigned long long)value);
+}
+
+static void FormatTelemetryValue(const struct nagi_telemetry_entry *e, char *out, size_t bytes)
+{
+    size_t len;
+    if (!out || !bytes) return;
+    out[0] = '\0';
+    if (!e) { snprintf(out, bytes, "unavailable"); return; }
+    if ((e->flags & NAGI_TELEMETRY_VALID) == 0u) {
+        snprintf(out, bytes, "unavailable");
+    } else {
+        long long v = (long long)e->value;
+        unsigned long long u = (unsigned long long)e->value;
+        unsigned long long absV = v < 0 ? (0ull - u) : u;
+        const char *sign = v < 0 ? "-" : "";
+        switch ((unsigned)e->unit) {
+        case NAGI_TELEMETRY_UNIT_NONE:
+            if ((e->flags & NAGI_TELEMETRY_SIGNED) || v < 0) snprintf(out, bytes, "%lld", v);
+            else snprintf(out, bytes, "%llu", u);
+            break;
+        case NAGI_TELEMETRY_UNIT_CENTI_C:
+            snprintf(out, bytes, "%s%llu.%02llu C", sign, absV / 100ull, absV % 100ull);
+            break;
+        case NAGI_TELEMETRY_UNIT_MILLI_C:
+            snprintf(out, bytes, "%s%llu.%03llu C", sign, absV / 1000ull, absV % 1000ull);
+            break;
+        case NAGI_TELEMETRY_UNIT_MHZ:
+            snprintf(out, bytes, "%lld MHz", v);
+            break;
+        case NAGI_TELEMETRY_UNIT_MW:
+            snprintf(out, bytes, "%s%llu.%03llu W", sign, absV / 1000ull, absV % 1000ull);
+            break;
+        case NAGI_TELEMETRY_UNIT_MV:
+            snprintf(out, bytes, "%lld mV", v);
+            break;
+        case NAGI_TELEMETRY_UNIT_MA:
+            snprintf(out, bytes, "%lld mA", v);
+            break;
+        case NAGI_TELEMETRY_UNIT_CENTI_PCT:
+            snprintf(out, bytes, "%s%llu.%02llu%%", sign, absV / 100ull, absV % 100ull);
+            break;
+        case NAGI_TELEMETRY_UNIT_RPM:
+            snprintf(out, bytes, "%lld RPM", v);
+            break;
+        case NAGI_TELEMETRY_UNIT_BYTES:
+            if (v < 0) snprintf(out, bytes, "%lld B", v);
+            else FormatTelemetryBytes(u, out, bytes);
+            break;
+        case NAGI_TELEMETRY_UNIT_BITMASK:
+            snprintf(out, bytes, "0x%llX", u);
+            break;
+        case NAGI_TELEMETRY_UNIT_COUNT:
+            if (e->flags & NAGI_TELEMETRY_SIGNED) snprintf(out, bytes, "%lld", v);
+            else snprintf(out, bytes, "%llu", u);
+            break;
+        default:
+            snprintf(out, bytes, "%lld (unit=%u)", v, (unsigned)e->unit);
+            break;
+        }
+    }
+    len = strlen(out);
+    if ((e->flags & NAGI_TELEMETRY_DERIVED) && len + 1 < bytes) {
+        snprintf(out + len, bytes - len, " [derived]");
+        len = strlen(out);
+    }
+    if ((e->flags & NAGI_TELEMETRY_STALE) && len + 1 < bytes) {
+        if (e->age_ms != NAGI_TELEMETRY_AGE_UNKNOWN)
+            snprintf(out + len, bytes - len, " [stale age=%ums]", (unsigned)e->age_ms);
+        else
+            snprintf(out + len, bytes - len, " [stale]");
+    }
+}
+
 // FAN, CU_MODE, DPM_TUNE, DPM_CURVE and CPU acquire one action for each nonzero
 // operation. Release it after the last attempt, including a failed transport.
 // Each caller checks its own command, ABI and operation on a successful reply.
@@ -2321,56 +2573,172 @@ static int Fan(int argc, WCHAR **argv)
     return 0;
 }
 
-// "telemetry [count [interval ms]]": what the monitor's GPU line is made of, one line per sample.
-// "vram [hardware-id]": the segment statistics of any adapter, one line per segment.
-static int Telemetry(int argc, wchar_t **argv)
+// ---- telemetry: CLI command -----------------------------------------------------------------------------------
+// Legacy single-sample telemetry output for older KMDs that do not support Escape 41.
+static int TelemetryLegacySample(unsigned long sampleIndex, ULONG *dpmBytes)
 {
     BC250_ESCAPE_DPM_EX x;
     BC250_VIDEO_MEMORY m;
+    const BC250_ESCAPE_DPM *d = &x.Dpm;
+    LONG status = Bc250Dpm(&x.Dpm, *dpmBytes);
+    int failed = 0;
+    if (status == (LONG)0xC000000D && *dpmBytes == sizeof(x))
+        status = Bc250Dpm(&x.Dpm, *dpmBytes = sizeof(x.Dpm));
+    failed |= status < 0;
+    if (status < 0) PrintStatus("dpm", status);
+    else {
+        printf("dpm version=0x%08lX flags=0x%lX temperature_c=%.1f%s gfx_mhz=%lu%s busy_pct=%.1f avg_pct=%.1f src=%s "
+               "submit_pct=%.1f", d->Version, d->Flags, d->TemperatureMc / 1000.0,
+               (d->Flags & BC250_DPM_FLAG_TEMPERATURE) ? "" : "(stale)", d->ObservedMHz,
+               (d->Flags & BC250_DPM_FLAG_CLOCK) ? "" : "(stale)", d->BusyPermille / 10.0, d->BusyAvgPermille / 10.0,
+               (d->Flags & BC250_DPM_FLAG_HW_BUSY) ? "grbm" : "submit", d->SubmitBusyPermille / 10.0);
+        // The SMU's package power (0.7.215): only from a fresh table, so a sampler never logs an old value.
+        if (*dpmBytes == sizeof(x) && (d->Flags & BC250_DPM_FLAG_POWER))
+            printf(" power_w=%.1f power_avg_w=%.1f", x.Metrics.SocketPowerMw / 1000.0, x.Metrics.SocketPowerAvgMw / 1000.0);
+        printf("\n");
+    }
+    {
+        // The board's hardware monitor, one line per sample, so the lab samplers pick the fan up with no new
+        // process and no new session. A driver before 0.7.208.1 answers 0xC00000BB; that is reported once and
+        // does not fail the sampler, because the fan reading is information and not the measurement this
+        // command exists for.
+        BC250_ESCAPE_HWMON h;
+        LONG fanStatus = Bc250Hwmon(&h, sizeof(h));
+        if (fanStatus < 0) { if (sampleIndex == 0) PrintStatus("fan", fanStatus); }
+        else HwmonLine(&h);
+    }
+    status = Bc250VideoMemory(NULL, &m, sizeof(m));
+    failed |= status < 0;
+    if (status < 0) PrintStatus("vram", status);
+    else
+        printf("vram segments=%lu local_resident_mb=%llu local_limit_mb=%llu dedicated_mb=%llu aperture_resident_mb=%llu "
+               "aperture_limit_mb=%llu\n", m.Segments, m.LocalResident >> 20, m.LocalLimit >> 20,
+               m.DedicatedVideoMemory >> 20, m.ApertureResident >> 20, m.ApertureLimit >> 20);
+    return failed;
+}
+
+static int PrintTelemetryVideoMemory(unsigned kmdMemMask)
+{
+    BC250_VIDEO_MEMORY m;
+    char value[64];
+    LONG vramStatus = Bc250VideoMemory(NULL, &m, sizeof(m));
+    if (vramStatus < 0) {
+        if (!(kmdMemMask & (1u << 0))) printf("  %-24s unavailable\n", "vram_limit");
+        if (!(kmdMemMask & (1u << 1))) printf("  %-24s unavailable\n", "vram_used");
+        printf("  %-24s unavailable\n", "vram_committed");
+        if (!(kmdMemMask & (1u << 3))) printf("  %-24s unavailable\n", "gtt_used");
+        if (!(kmdMemMask & (1u << 2))) printf("  %-24s unavailable\n", "gtt_limit");
+        return 1;
+    }
+    if (!(kmdMemMask & (1u << 0))) {
+        if (m.LocalLimit == ~0ull) snprintf(value, sizeof(value), "unlimited");
+        else FormatTelemetryBytes(m.LocalLimit, value, sizeof(value));
+        printf("  %-24s %s\n", "vram_limit", value);
+    }
+    if (!(kmdMemMask & (1u << 1))) {
+        FormatTelemetryBytes(m.LocalResident, value, sizeof(value));
+        printf("  %-24s %s\n", "vram_used", value);
+    }
+    FormatTelemetryBytes(m.LocalCommitted, value, sizeof(value));
+    printf("  %-24s %s\n", "vram_committed", value);
+    if (!(kmdMemMask & (1u << 3))) {
+        FormatTelemetryBytes(m.ApertureResident, value, sizeof(value));
+        printf("  %-24s %s\n", "gtt_used", value);
+    }
+    if (!(kmdMemMask & (1u << 2))) {
+        if (m.ApertureLimit == ~0ull) snprintf(value, sizeof(value), "unlimited");
+        else FormatTelemetryBytes(m.ApertureLimit, value, sizeof(value));
+        printf("  %-24s %s\n", "gtt_limit", value);
+    }
+    return 0;
+}
+
+// "telemetry [count [interval ms]]": card-neutral Escape 41 telemetry merged with live Windows video memory
+// usage (with fallback to legacy DPM/hwmon/vram on KMDs older than Escape 41).
+// "vram [hardware-id]": the segment statistics of any adapter, one line per segment.
+static int Telemetry(int argc, wchar_t **argv)
+{
+    union {
+        struct nagi_telemetry_header hdr;
+        unsigned char raw[NAGI_TELEMETRY_DEFAULT_BYTES];
+    } defaultBuf;
     unsigned long count = argc >= 3 ? wcstoul(argv[2], NULL, 10) : 1, interval = argc >= 4 ? wcstoul(argv[3], NULL, 10) : 1000;
-    ULONG dpmBytes = sizeof(x);     // ABI 3; the ABI 2 structure after a driver before 0.7.215 refused it
-    LONG status;
+    ULONG dpmBytes = sizeof(BC250_ESCAPE_DPM_EX);
+    int useLegacy = 0;
     int failed = 0;
     if (count == 0) count = 1;
     for (unsigned long i = 0; i < count; i++) {
-        const BC250_ESCAPE_DPM *d = &x.Dpm;
+        struct nagi_telemetry_header *hdr = &defaultBuf.hdr;
+        struct nagi_telemetry_header *grown = NULL;
+        LONG status;
+        unsigned kmdMemMask = 0u;
+        int didGrow = 0;
         if (i) Sleep(interval);
-        status = Bc250Dpm(&x.Dpm, dpmBytes);
-        if (status == (LONG)0xC000000D && dpmBytes == sizeof(x)) status = Bc250Dpm(&x.Dpm, dpmBytes = sizeof(x.Dpm));
-        failed |= status < 0;
-        if (status < 0) PrintStatus("dpm", status);
-        else {
-            printf("dpm version=0x%08lX flags=0x%lX temperature_c=%.1f%s gfx_mhz=%lu%s busy_pct=%.1f avg_pct=%.1f src=%s "
-                   "submit_pct=%.1f", d->Version, d->Flags, d->TemperatureMc / 1000.0,
-                   (d->Flags & BC250_DPM_FLAG_TEMPERATURE) ? "" : "(stale)", d->ObservedMHz,
-                   (d->Flags & BC250_DPM_FLAG_CLOCK) ? "" : "(stale)", d->BusyPermille / 10.0, d->BusyAvgPermille / 10.0,
-                   (d->Flags & BC250_DPM_FLAG_HW_BUSY) ? "grbm" : "submit", d->SubmitBusyPermille / 10.0);
-            // The SMU's package power (0.7.215): only from a fresh table, so a sampler never logs an old value.
-            if (dpmBytes == sizeof(x) && (d->Flags & BC250_DPM_FLAG_POWER))
-                printf(" power_w=%.1f power_avg_w=%.1f", x.Metrics.SocketPowerMw / 1000.0, x.Metrics.SocketPowerAvgMw / 1000.0);
-            printf("\n");
+        if (useLegacy) {
+            failed |= TelemetryLegacySample(i, &dpmBytes);
+            fflush(stdout);
+            continue;
         }
+        status = NagiGetTelemetry(hdr, (ULONG)sizeof(defaultBuf.raw));
+        if (status == 0 && hdr->total_count > hdr->capacity && hdr->capacity < NAGI_TELEMETRY_MAX_CAPACITY) {
+            ULONG growCap = hdr->total_count > NAGI_TELEMETRY_MAX_CAPACITY
+                ? NAGI_TELEMETRY_MAX_CAPACITY : hdr->total_count;
+            ULONG grownBytes = NAGI_TELEMETRY_HEADER_BYTES + growCap * NAGI_TELEMETRY_ENTRY_BYTES;
+            grown = (struct nagi_telemetry_header *)malloc(grownBytes);
+            if (grown) {
+                didGrow = 1;
+                status = NagiGetTelemetry(grown, grownBytes);
+                if (status == 0) hdr = grown;
+            }
+        }
+        if (i == 0 && !didGrow && status == (LONG)0xC00000BB && hdr->magic == 0u) {
+            free(grown);
+            useLegacy = 1;
+            failed |= TelemetryLegacySample(i, &dpmBytes);
+            fflush(stdout);
+            continue;
+        }
+        if (status != 0) {
+            failed = 1;
+            PrintStatus("telemetry", status);
+            failed |= PrintTelemetryVideoMemory(0u);
+            fflush(stdout);
+            free(grown);
+            continue;
+        }
+        printf("telemetry abi=%u luid=%08lX-%08lX epoch=%llu seq=%llu entries=%u/%u flags=0x%X%s\n",
+               (unsigned)hdr->abi_version,
+               (unsigned long)(hdr->adapter_luid >> 32),
+               (unsigned long)(hdr->adapter_luid & 0xFFFFFFFFull),
+               (unsigned long long)hdr->epoch,
+               (unsigned long long)hdr->sequence,
+               (unsigned)hdr->count,
+               (unsigned)hdr->total_count,
+               (unsigned)hdr->flags,
+               (hdr->count < hdr->total_count) ? " (truncated)" : "");
         {
-            // The board's hardware monitor, one line per sample, so the lab samplers pick the fan up with no new
-            // process and no new session. A driver before 0.7.208.1 answers 0xC00000BB; that is reported once and
-            // does not fail the sampler, because the fan reading is information and not the measurement this
-            // command exists for.
-            BC250_ESCAPE_HWMON h;
-            LONG fanStatus = Bc250Hwmon(&h, sizeof(h));
-            if (fanStatus < 0) { if (i == 0) PrintStatus("fan", fanStatus); }
-            else HwmonLine(&h);
+            const struct nagi_telemetry_entry *entries =
+                (const struct nagi_telemetry_entry *)((const unsigned char *)hdr + NAGI_TELEMETRY_HEADER_BYTES);
+            for (unsigned j = 0; j < hdr->count; j++) {
+                char name[48], value[96];
+                if ((entries[j].flags & NAGI_TELEMETRY_VALID) != 0u) {
+                    if (entries[j].id == NAGI_TELEMETRY_VRAM_TOTAL) kmdMemMask |= 1u << 0;
+                    else if (entries[j].id == NAGI_TELEMETRY_VRAM_USED) kmdMemMask |= 1u << 1;
+                    else if (entries[j].id == NAGI_TELEMETRY_GTT_TOTAL) kmdMemMask |= 1u << 2;
+                    else if (entries[j].id == NAGI_TELEMETRY_GTT_USED) kmdMemMask |= 1u << 3;
+                }
+                FormatTelemetryName(entries[j].id, entries[j].index, name, sizeof(name));
+                FormatTelemetryValue(&entries[j], value, sizeof(value));
+                printf("  %-24s %s\n", name, value);
+            }
         }
-        status = Bc250VideoMemory(NULL, &m, sizeof(m));
-        failed |= status < 0;
-        if (status < 0) PrintStatus("vram", status);
-        else
-            printf("vram segments=%lu local_resident_mb=%llu local_limit_mb=%llu dedicated_mb=%llu aperture_resident_mb=%llu "
-                   "aperture_limit_mb=%llu\n", m.Segments, m.LocalResident >> 20, m.LocalLimit >> 20,
-                   m.DedicatedVideoMemory >> 20, m.ApertureResident >> 20, m.ApertureLimit >> 20);
-        fflush(stdout);                 // BD-159: see Dpm
+        failed |= PrintTelemetryVideoMemory(kmdMemMask);
+        fflush(stdout);                 // BD-159: a sample reaches a redirected file now, not at exit
+        free(grown);
     }
     return failed ? 1 : 0;
 }
+// ---- telemetry: CLI command end -------------------------------------------------------------------------------
 
 static int SegmentSizes(const WCHAR *wantedId, D3DKMT_SEGMENTSIZEINFO *sizes);
 

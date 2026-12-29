@@ -87,9 +87,9 @@ enum nagi_telemetry_id {
     NAGI_TELEMETRY_FCLK_DIRECT = 24,
     NAGI_TELEMETRY_FCLK_AVG = 25,
     NAGI_TELEMETRY_SOC_CLK = 26,
-    NAGI_TELEMETRY_MEM_CLK = 27,
+    NAGI_TELEMETRY_MEM_CLK = 27,        /* BC-250: raw SMU table field; constant (450 MHz) under 3D load, not verified as a live dynamic clock */
     NAGI_TELEMETRY_VCLK = 28,
-    NAGI_TELEMETRY_DCLK = 29,
+    NAGI_TELEMETRY_DCLK = 29,           /* BC-250: raw SMU table field; constant (1111 MHz) under 3D load, not verified as a live dynamic clock */
     NAGI_TELEMETRY_CPU_CLK = 30,        /* derived current core clock */
     NAGI_TELEMETRY_CPU_CLK_LIMIT = 31,
     NAGI_TELEMETRY_CORE_CLK = 32,       /* indexed 0..N-1 */
@@ -127,7 +127,7 @@ enum nagi_telemetry_id {
     NAGI_TELEMETRY_GFX_ACTIVITY_AVG = 67,
 
     /* Cooling (70..79) */
-    NAGI_TELEMETRY_FAN_RPM = 70,        /* indexed */
+    NAGI_TELEMETRY_FAN_RPM = 70,        /* indexed; 0 can mean a stopped fan or an unoccupied EC-enabled header when Super I/O cannot tell them apart */
     NAGI_TELEMETRY_FAN_DUTY = 71,       /* indexed */
 
     /* Memory (80..89) */

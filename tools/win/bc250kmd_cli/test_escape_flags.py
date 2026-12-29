@@ -334,6 +334,7 @@ START_HEALTH = os.path.join(HERE, "..", "..", "..", "driver", "kmd", "start_heal
 CPU = os.path.join(HERE, "..", "..", "..", "driver", "kmd", "cpu.c")
 HWMON = os.path.join(HERE, "..", "..", "..", "driver", "kmd", "hwmon.c")
 FAN = os.path.join(HERE, "..", "..", "..", "driver", "kmd", "fan.c")
+TELEMETRY = os.path.join(HERE, "..", "..", "..", "driver", "kmd", "telemetry.c")
 
 HARDWARE = 1        # D3DDDI_ESCAPEFLAGS.HardwareAccess
 NO_SYNC = 8         # D3DDDI_ESCAPEFLAGS.NoAdapterSynchronization
@@ -762,6 +763,99 @@ class FlagContractTest(unittest.TestCase):
             with self.subTest(client_mutation=i):
                 self.assertNotEqual((d, c), (display, cli), "mutation did not apply")
                 self.assertTrue(client_flag_problems(d, c))
+
+
+def nagi_telemetry_problems(display_source, telemetry_source, cli_source):
+    """Escape 41 (NAGI_ESCAPE_GET_TELEMETRY): display.c must dispatch variable-length Escape 41 ahead of the
+    NoAdapterSynchronization refusal, telemetry.c must admit NoAdapterSynchronization alone after validating the
+    buffer capacity, and bc250kmd_cli.c must build the request in NagiGetTelemetry alone using TelemetryEscape."""
+    found = []
+    var_body = function_body(display_source, "Bc250VariableEscape")
+    if var_body is None:
+        found.append("display.c: Bc250VariableEscape not found")
+    elif not re.search(r"if\s*\(\s*data->Command\s*==\s*NAGI_ESCAPE_GET_TELEMETRY\s*\)\s*\{\s*"
+                       r"\*Handled\s*=\s*TRUE\s*;\s*return\s+TelemetryEscapeDispatch\(Device,\s*Escape\)\s*;\s*\}",
+                       var_body, re.S):
+        found.append("display.c: Bc250VariableEscape does not dispatch NAGI_ESCAPE_GET_TELEMETRY to TelemetryEscapeDispatch")
+    escape_body = function_body(display_source, "Bc250Escape")
+    if escape_body is None:
+        found.append("display.c: Bc250Escape not found")
+    else:
+        call_at = escape_body.find("Bc250VariableEscape(")
+        refusal = escape_body.find("data->Command!=BC250_ESCAPE_RUN_CLOCK")
+        if call_at < 0 or refusal < 0 or call_at > refusal:
+            found.append("display.c: Bc250VariableEscape is not called ahead of the NoAdapterSynchronization refusal")
+
+    dispatch = function_body(telemetry_source, "TelemetryEscapeDispatch")
+    if dispatch is None:
+        found.append("telemetry.c: TelemetryEscapeDispatch not found")
+    else:
+        if not re.search(r"nagi_telemetry_buffer_capacity\(Escape->PrivateDriverDataSize,\s*&cap\)", dispatch):
+            found.append("telemetry.c: TelemetryEscapeDispatch does not validate buffer capacity")
+        if set(re.findall(r"expectedFlags\.(\w+)\s*=\s*1\s*;", dispatch)) != {"NoAdapterSynchronization"}:
+            found.append("telemetry.c: TelemetryEscapeDispatch expectedFlags is not NoAdapterSynchronization alone")
+        if not re.search(r"if\s*\(\s*Escape->Flags\.Value\s*!=\s*expectedFlags\.Value\s*\)\s*\{\s*"
+                         r"TelemetryWriteRefused\(Escape->pPrivateDriverData,\s*Escape->PrivateDriverDataSize,\s*"
+                         r"cap,\s*STATUS_INVALID_PARAMETER\)\s*;\s*return\s+STATUS_SUCCESS\s*;\s*\}",
+                         dispatch, re.S):
+            found.append("telemetry.c: TelemetryEscapeDispatch does not refuse non-NO_SYNC flags with STATUS_INVALID_PARAMETER")
+        if len(re.findall(r"Escape->Flags\b", dispatch)) != 1:
+            found.append("telemetry.c: TelemetryEscapeDispatch has an extra or missing Escape->Flags check")
+
+    export = function_body(cli_source, "NagiGetTelemetry")
+    if export is None:
+        found.append("bc250kmd_cli.c: NagiGetTelemetry not found")
+    else:
+        if not re.search(r"nagi_telemetry_buffer_capacity\(\(unsigned int\)bytes,\s*&capacity\)", export):
+            found.append("bc250kmd_cli.c: NagiGetTelemetry does not validate buffer capacity")
+        if not re.search(r"memset\(data,\s*0,\s*bytes\)\s*;", export):
+            found.append("bc250kmd_cli.c: NagiGetTelemetry must zero exactly bytes")
+        calls = re.findall(r"\b(TelemetryEscape\w*|SendEscape\w*)\s*\(", export)
+        if calls != ["TelemetryEscape"] or not re.search(r"TelemetryEscape\(data,\s*\(unsigned\)bytes\)", export):
+            found.append("bc250kmd_cli.c: NagiGetTelemetry must use TelemetryEscape(data, (unsigned)bytes) alone")
+    builder = r"command\s*=\s*NAGI_ESCAPE_GET_TELEMETRY\s*;"
+    if [len(re.findall(builder, body)) for body in (cli_source, export or "")] != [1, 1]:
+        found.append("bc250kmd_cli.c: expected exactly one NAGI_ESCAPE_GET_TELEMETRY request builder, in NagiGetTelemetry")
+    return found
+
+
+class NagiTelemetryFlagsTest(unittest.TestCase):
+    def test_driver_and_cli(self):
+        self.assertEqual(nagi_telemetry_problems(read(DISPLAY), read(TELEMETRY), read(CLI)), [])
+
+    def test_negative_controls(self):
+        display, telemetry, cli = read(DISPLAY), read(TELEMETRY), read(CLI)
+        mutations = [
+            # display.c drops Escape 41 dispatch.
+            (display.replace("data->Command == NAGI_ESCAPE_GET_TELEMETRY", "data->Command == 0xFFFFFFFFu", 1),
+             telemetry, cli),
+            # display.c drops Bc250VariableEscape call ahead of the refusal.
+            (display.replace("Bc250VariableEscape(device, Escape, &handled)", "STATUS_SUCCESS", 1),
+             telemetry, cli),
+            # telemetry.c admits HardwareAccess instead of NoAdapterSynchronization.
+            (display, telemetry.replace("expectedFlags.NoAdapterSynchronization = 1;",
+                                        "expectedFlags.HardwareAccess = 1;", 1), cli),
+            # telemetry.c loosens exact flag equality to bitmask test.
+            (display, telemetry.replace("Escape->Flags.Value != expectedFlags.Value",
+                                        "!(Escape->Flags.Value & expectedFlags.Value)", 1), cli),
+            # telemetry.c removes capacity validation.
+            (display, telemetry.replace("if (!nagi_telemetry_buffer_capacity(Escape->PrivateDriverDataSize, &cap))",
+                                        "if (Escape->PrivateDriverDataSize < 80)", 1), cli),
+            # bc250kmd_cli.c sends Escape 41 with HardwareAccess=1.
+            (display, telemetry, cli.replace("TelemetryEscape(data, (unsigned)bytes)",
+                                             "TelemetryEscapeFlags(data, (unsigned)bytes, 1)", 1)),
+            # bc250kmd_cli.c zeroes sizeof(*data) instead of bytes.
+            (display, telemetry, cli.replace("    memset(data, 0, bytes);\n    data->magic = BC250_ESCAPE_MAGIC;\n"
+                                             "    data->command = NAGI_ESCAPE_GET_TELEMETRY;",
+                                             "    memset(data, 0, sizeof(*data));\n    data->magic = BC250_ESCAPE_MAGIC;\n"
+                                             "    data->command = NAGI_ESCAPE_GET_TELEMETRY;", 1)),
+            # bc250kmd_cli.c builds a second Escape 41 request outside NagiGetTelemetry.
+            (display, telemetry, cli + "\nstatic void StrayTelem(struct nagi_telemetry_header *h) { h->command = NAGI_ESCAPE_GET_TELEMETRY; }\n"),
+        ]
+        for i, (d, t, c) in enumerate(mutations):
+            with self.subTest(mutation=i):
+                self.assertNotEqual((d, t, c), (display, telemetry, cli), "mutation did not apply")
+                self.assertTrue(nagi_telemetry_problems(d, t, c))
 
 
 if __name__ == "__main__":
