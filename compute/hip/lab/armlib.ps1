@@ -163,6 +163,9 @@ function Start-ArmCopyWorker {
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
+    # PowerShell 7 puts its own module directories first. Windows PowerShell then cannot load
+    # Get-FileHash, so the worker starts without that variable and makes its own default.
+    $info.EnvironmentVariables.Remove('PSModulePath')
     return [Diagnostics.Process]::Start($info)
 }
 
