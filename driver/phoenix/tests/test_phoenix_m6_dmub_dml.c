@@ -312,6 +312,70 @@ static void test_dmub_state_classifier(void)
           "DMUB_STATE_BUS_FAULT_ALL_ONES_UNINIT");
 }
 
+static void test_dmub_vbios_encoders(void)
+{
+    uint8_t cmd[NAGI_PHX_DMUB_RB_CMD_SIZE];
+    NagiPhxDmubDigxEncoderCmd digx;
+    NagiPhxDmubDig1TransmitterCmd tx;
+    NagiPhxDmubSetPixelClockCmd pclk;
+
+    memset(&digx, 0, sizeof(digx));
+    digx.dig_id = 1u;
+    digx.action = 0x0Fu;
+    digx.lane_num = 4u;
+    digx.pclk_10khz = 14850u;
+    CHECK(nagi_phx_dmub_encode_digx_encoder(&digx, cmd) == 0 &&
+          cmd[0] == NAGI_PHX_DMUB_CMD_VBIOS &&
+          cmd[1] == NAGI_PHX_DMUB_VBIOS_DIGX_ENCODER_CONTROL &&
+          cmd[4] == 1u && cmd[7] == 4u,
+          "DMUB_VBIOS_ENCODE_DIGX_PASS");
+
+    memset(&tx, 0, sizeof(tx));
+    tx.phy_id = 1u;
+    tx.action = 1u;
+    tx.lane_num = 4u;
+    CHECK(nagi_phx_dmub_encode_dig1_transmitter(&tx, cmd) == 0 &&
+          cmd[0] == NAGI_PHX_DMUB_CMD_VBIOS &&
+          cmd[1] == NAGI_PHX_DMUB_VBIOS_DIG1_TRANSMITTER_CONTROL &&
+          cmd[4] == 1u && cmd[7] == 4u,
+          "DMUB_VBIOS_ENCODE_DIG1_TX_PASS");
+
+    memset(&pclk, 0, sizeof(pclk));
+    pclk.pixclk_100hz = 1485000u;
+    pclk.crtc_id = 1u;
+    CHECK(nagi_phx_dmub_encode_set_pixel_clock(&pclk, cmd) == 0 &&
+          cmd[0] == NAGI_PHX_DMUB_CMD_VBIOS &&
+          cmd[1] == NAGI_PHX_DMUB_VBIOS_SET_PIXEL_CLOCK &&
+          cmd[12] == 1u,
+          "DMUB_VBIOS_ENCODE_SET_PCLK_PASS");
+
+    CHECK(nagi_phx_dmub_encode_query_dp_alt(2u, cmd) == 0 &&
+          cmd[0] == NAGI_PHX_DMUB_CMD_VBIOS &&
+          cmd[1] == NAGI_PHX_DMUB_VBIOS_TRANSMITTER_QUERY_DP_ALT &&
+          cmd[4] == 2u,
+          "DMUB_VBIOS_ENCODE_QUERY_DP_ALT_PASS");
+
+    {
+        NagiPhxDmubNotifyClocksCmd nclk;
+        NagiPhxDmubInbox1 r;
+        memset(&nclk, 0, sizeof(nclk));
+        nclk.dispclk_khz = 720000u;
+        nclk.dppclk_khz = 709000u;
+        nclk.dcfclk_khz = 400000u;
+        CHECK(nagi_phx_dmub_encode_clk_mgr_notify_clocks(&nclk, cmd) == 0 &&
+              cmd[0] == NAGI_PHX_DMUB_CMD_CLK_MGR &&
+              cmd[1] == NAGI_PHX_DMUB_CLK_MGR_NOTIFY_CLOCKS,
+              "DMUB_CLK_MGR_ENCODE_NOTIFY_CLOCKS_PASS");
+
+        memset(&r, 0, sizeof(r));
+        r.dmcub_inbox1_base = 0x64000000u;
+        r.cw4_base_29 = 0x04000000u;
+        r.initialized = 1u;
+        CHECK(nagi_phx_dmub_inbox1_mc_addr(0xF400000000ULL, &r) == 0xF400000000ULL,
+              "DMUB_INBOX1_MC_ADDR_EXACT_PASS");
+    }
+}
+
 static void test_rx_reject(void *ws, size_t size, const NagiPhxDmlModeIn *mode)
 {
     NagiPhxDmlModeOut out, empty;
@@ -722,6 +786,7 @@ int main(int argc, char **argv)
     printf("=== Phoenix M6b Pillar 1 DMUB + DML314 Host Test Suite ===\n");
     test_dmub_window(opt_fw_path);
     test_dmub_state_classifier();
+    test_dmub_vbios_encoders();
     test_dml314_modes_and_isolation();
     printf("M6_DMUB_DML_SUMMARY: pass=%d fail=%d\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

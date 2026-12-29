@@ -39,6 +39,95 @@ extern "C" {
 #define NAGI_PHX_DMCUB_SCRATCH0_DAL_FW_MASK     0x00000001u
 #define NAGI_PHX_DMCUB_SCRATCH0_MAILBOX_MASK    0x00000002u
 
+/* Verified DMUB Inbox1 (CW4) constants matching Linux v7.3 dmub_srv.c / dmub_cmd.h. */
+#define NAGI_PHX_DMUB_CW4_BASE                        0x64000000u
+#define NAGI_PHX_DMUB_CW4_ADDR_MASK                   0x1FFFFFFFu
+#define NAGI_PHX_DMUB_RB_CMD_SIZE                     64u
+#define NAGI_PHX_DMUB_RB_DEFAULT_SIZE                 8192u
+#define NAGI_PHX_DMUB_RB_MIN_SIZE                     128u
+#define NAGI_PHX_DMUB_RB_MAX_SIZE                     65536u
+#define NAGI_PHX_DMUB_CMD_CLK_MGR                     73u
+#define NAGI_PHX_DMUB_CLK_MGR_NOTIFY_CLOCKS           0u
+#define NAGI_PHX_DMUB_CMD_VBIOS                       128u
+#define NAGI_PHX_DMUB_VBIOS_DIGX_ENCODER_CONTROL      0u
+#define NAGI_PHX_DMUB_VBIOS_DIG1_TRANSMITTER_CONTROL  1u
+#define NAGI_PHX_DMUB_VBIOS_SET_PIXEL_CLOCK           2u
+#define NAGI_PHX_DMUB_VBIOS_TRANSMITTER_QUERY_DP_ALT  26u
+
+/* Caller contract for all nagi_phx_dmub_inbox1_* and vbios/clk_mgr calls:
+ *   1. Serialize all calls per adapter under a PASSIVE_LEVEL mutex.
+ *   2. Provide a yielding stall_us (or sleep for >= 1 ms waits) at PASSIVE_LEVEL
+ *      so multi-ms RPTR polls do not spin KeStallExecutionProcessor.
+ *   3. TRANSMITTER_QUERY_DP_ALT (subtype 26) requires Phoenix DMCUB firmware
+ *      8.x or newer (dcn_3_1_4_dmcub.bin 0x0800xxxx). */
+typedef struct NagiPhxDmubInboxIo {
+    void *ctx;
+    int (*reg_read32)(void *ctx, uint32_t dmu_seg2_off, uint32_t *out_val);
+    int (*reg_write32)(void *ctx, uint32_t dmu_seg2_off, uint32_t val);
+    int (*ring_write64)(void *ctx, uint32_t ring_byte_off, const uint8_t cmd[NAGI_PHX_DMUB_RB_CMD_SIZE]);
+    int (*ring_read64)(void *ctx, uint32_t ring_byte_off, uint8_t out_cmd[NAGI_PHX_DMUB_RB_CMD_SIZE]);
+    void (*stall_us)(void *ctx, uint32_t usec);
+} NagiPhxDmubInboxIo;
+
+typedef struct NagiPhxDmubInbox1 {
+    uint32_t dmcub_inbox1_base;
+    uint32_t cw4_base_29;
+    uint32_t size_bytes;
+    uint32_t poll_step_us;
+    uint32_t poll_timeout_us;
+    uint32_t last_wptr;
+    uint32_t last_rptr;
+    uint32_t initialized;
+} NagiPhxDmubInbox1;
+
+typedef struct NagiPhxDmubNotifyClocksCmd {
+    uint32_t dispclk_khz;
+    uint32_t dppclk_khz;
+    uint32_t dcfclk_khz;
+    uint32_t dcfclk_deep_sleep_khz;
+} NagiPhxDmubNotifyClocksCmd;
+
+typedef struct NagiPhxDmubDigxEncoderCmd {
+    uint8_t dig_id;
+    uint8_t action;
+    uint8_t dig_mode;
+    uint8_t lane_num;
+    uint32_t pclk_10khz;
+    uint8_t bit_per_color;
+    uint8_t dp_link_rate_270mhz;
+} NagiPhxDmubDigxEncoderCmd;
+
+typedef struct NagiPhxDmubDig1TransmitterCmd {
+    uint8_t phy_id;
+    uint8_t action;
+    uint8_t mode_or_laneset;
+    uint8_t lane_num;
+    uint32_t symclk_10khz;
+    uint8_t hpd_sel;
+    uint8_t digfe_sel;
+    uint8_t connobj_id;
+    uint8_t hpo_instance;
+    uint8_t txffe_lane_sel;
+    uint8_t skip_phy_ssc_reduction;
+} NagiPhxDmubDig1TransmitterCmd;
+
+typedef struct NagiPhxDmubSetPixelClockCmd {
+    uint32_t pixclk_100hz;
+    uint8_t pll_id;
+    uint8_t encoder_obj_id;
+    uint8_t encoder_mode;
+    uint8_t misc_info;
+    uint8_t crtc_id;
+    uint8_t deep_color_ratio;
+} NagiPhxDmubSetPixelClockCmd;
+
+typedef struct NagiPhxDmubQueryDpAltReply {
+    uint8_t phy_id;
+    uint8_t is_usb;
+    uint8_t is_dp_alt_disable;
+    uint8_t is_dp4;
+} NagiPhxDmubQueryDpAltReply;
+
 typedef enum NagiPhxDmubState {
     NAGI_PHX_DMUB_UNINIT = 0,
     NAGI_PHX_DMUB_RESET_DONE = 1,
@@ -167,6 +256,43 @@ typedef struct NagiPhxDmlRqDlgTtu {
 
 int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmubWindowInfo *out_info);
 NagiPhxDmubState nagi_phx_dmub_classify_hw_state(uint32_t dmub_cntl, uint32_t dmub_scratch0);
+int nagi_phx_dmub_inbox1_attach(NagiPhxDmubInbox1 *ring,
+                                const NagiPhxDmubInboxIo *io,
+                                uint32_t poll_step_us,
+                                uint32_t poll_timeout_us);
+uint64_t nagi_phx_dmub_inbox1_mc_addr(uint64_t cw4_mc,
+                                      const NagiPhxDmubInbox1 *ring);
+int nagi_phx_dmub_inbox1_submit(NagiPhxDmubInbox1 *ring,
+                                const NagiPhxDmubInboxIo *io,
+                                const uint8_t cmd_bytes[NAGI_PHX_DMUB_RB_CMD_SIZE],
+                                int wait_with_reply,
+                                uint8_t out_reply_bytes[NAGI_PHX_DMUB_RB_CMD_SIZE]);
+int nagi_phx_dmub_encode_digx_encoder(const NagiPhxDmubDigxEncoderCmd *in,
+                                      uint8_t out_cmd[NAGI_PHX_DMUB_RB_CMD_SIZE]);
+int nagi_phx_dmub_encode_dig1_transmitter(const NagiPhxDmubDig1TransmitterCmd *in,
+                                          uint8_t out_cmd[NAGI_PHX_DMUB_RB_CMD_SIZE]);
+int nagi_phx_dmub_encode_set_pixel_clock(const NagiPhxDmubSetPixelClockCmd *in,
+                                         uint8_t out_cmd[NAGI_PHX_DMUB_RB_CMD_SIZE]);
+int nagi_phx_dmub_encode_query_dp_alt(uint8_t phy_id,
+                                      uint8_t out_cmd[NAGI_PHX_DMUB_RB_CMD_SIZE]);
+int nagi_phx_dmub_encode_clk_mgr_notify_clocks(const NagiPhxDmubNotifyClocksCmd *in,
+                                               uint8_t out_cmd[NAGI_PHX_DMUB_RB_CMD_SIZE]);
+int nagi_phx_dmub_vbios_digx_encoder_control(NagiPhxDmubInbox1 *ring,
+                                             const NagiPhxDmubInboxIo *io,
+                                             const NagiPhxDmubDigxEncoderCmd *in);
+int nagi_phx_dmub_vbios_dig1_transmitter_control(NagiPhxDmubInbox1 *ring,
+                                                 const NagiPhxDmubInboxIo *io,
+                                                 const NagiPhxDmubDig1TransmitterCmd *in);
+int nagi_phx_dmub_vbios_set_pixel_clock(NagiPhxDmubInbox1 *ring,
+                                        const NagiPhxDmubInboxIo *io,
+                                        const NagiPhxDmubSetPixelClockCmd *in);
+int nagi_phx_dmub_vbios_query_dp_alt(NagiPhxDmubInbox1 *ring,
+                                     const NagiPhxDmubInboxIo *io,
+                                     uint8_t phy_id,
+                                     NagiPhxDmubQueryDpAltReply *out_reply);
+int nagi_phx_dmub_clk_mgr_notify_clocks(NagiPhxDmubInbox1 *ring,
+                                        const NagiPhxDmubInboxIo *io,
+                                        const NagiPhxDmubNotifyClocksCmd *in);
 size_t nagi_phx_dml314_workspace_size(void);
 int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
                                   const NagiPhxDmlModeIn *in_mode,

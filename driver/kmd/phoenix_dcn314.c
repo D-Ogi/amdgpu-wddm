@@ -190,7 +190,11 @@ PhxDcnCopyDmlRqDlgTtu(_In_ const NagiPhxDmlRqDlgTtu *Src,
 #define PHX_DCN_DPG_POLL_MAX_US      50000u   /* 50 ms */
 #define PHX_DCN_RESTORE_POLL_MAX_US  50000u   /* 50 ms */
 #define PHX_DCN_SMU_STEP_US          10u
-#define PHX_DCN_SMU_POLL_MAX_STEPS   2000u    /* 20 ms */
+#define PHX_DCN_SMU_FAST_POLLS       10u      /* first 100 us use short stall; then yield 1 ms at PASSIVE_LEVEL */
+/* Deviation from Linux dcn314_smu.c 2 s udelay loop: bound worst-case wait to
+ * ~200 ms (10 fast polls + 200 yielding 1 ms sleeps) so a wedged SMU cannot
+ * stall a Windows WDDM DDI thread for 2 s while holding SmuLock. */
+#define PHX_DCN_SMU_POLL_MAX_STEPS   210u
 #define PHX_DCN_MIN_PIXEL_HZ         10000000ULL
 #define PHX_DCN_MAX_PIXEL_HZ         2000000000ULL
 #define PHX_DCN_MC_48BIT_MASK        0x0000FFFFFFFFFFFFULL
@@ -468,33 +472,230 @@ PhxDcnAtomicMax(_Inout_ volatile LONG *Max, LONG Value)
     }
 }
 
-/* ---- MP1 VBIOSSMC Z-State Disable (PASSIVE_LEVEL Only) -------------------- */
+/* ---- MP1 VBIOSSMC Mailbox & Display Clocks (PASSIVE_LEVEL Only) ----------- */
+
+typedef struct _PHX_DCN_SMU_CTX {
+    const PHOENIX_KMD_STATE *Kmd;
+    const PHOENIX_DCN314_STATE *Dcn;
+    NTSTATUS LastIoStatus;
+    ULONG PollCount;
+} PHX_DCN_SMU_CTX;
+
+static int
+PhxDcnSmuIoRead(void *Ctx, uint32_t RegOff, uint32_t *OutVal)
+{
+    PHX_DCN_SMU_CTX *s = (PHX_DCN_SMU_CTX *)Ctx;
+    ULONG v = 0u;
+    NTSTATUS st;
+
+    st = PhxDcnReadMp1(s->Kmd, s->Dcn, (ULONG)RegOff, &v);
+    if (!NT_SUCCESS(st)) {
+        s->LastIoStatus = st;
+        return -1;
+    }
+    *OutVal = (uint32_t)v;
+    return 0;
+}
+
+static int
+PhxDcnSmuIoWrite(void *Ctx, uint32_t RegOff, uint32_t Val)
+{
+    PHX_DCN_SMU_CTX *s = (PHX_DCN_SMU_CTX *)Ctx;
+    NTSTATUS st;
+
+    st = PhxDcnWriteMp1(s->Kmd, s->Dcn, (ULONG)RegOff, (ULONG)Val);
+    if (!NT_SUCCESS(st)) {
+        s->LastIoStatus = st;
+        return -1;
+    }
+    return 0;
+}
+
+static void
+PhxDcnSmuIoStall(void *Ctx, uint32_t Usec)
+{
+    PHX_DCN_SMU_CTX *s = (PHX_DCN_SMU_CTX *)Ctx;
+    LARGE_INTEGER interval;
+
+    s->PollCount++;
+    /* ExAcquireFastMutex(&dcn->SmuLock) runs at APC_LEVEL; WDK allows
+     * KeDelayExecutionThread at <= APC_LEVEL. */
+    if (s->PollCount <= PHX_DCN_SMU_FAST_POLLS || KeGetCurrentIrql() > APC_LEVEL) {
+        KeStallExecutionProcessor((ULONG)Usec);
+        return;
+    }
+    /* Yield CPU in 1 ms steps at <= APC_LEVEL instead of spinning KeStallExecutionProcessor. */
+    interval.QuadPart = -10000LL;
+    (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
+}
+
+static void
+PhxDcnInitSmuIo(_Out_ PHX_DCN_SMU_CTX *Ctx,
+                _Out_ BC250_PHX_SMU_IO *Io,
+                _In_ const PHOENIX_KMD_STATE *Kmd,
+                _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    Ctx->Kmd = Kmd;
+    Ctx->Dcn = Dcn;
+    Ctx->LastIoStatus = STATUS_SUCCESS;
+    Ctx->PollCount = 0u;
+    Io->Ctx = Ctx;
+    Io->ReadMp1 = PhxDcnSmuIoRead;
+    Io->WriteMp1 = PhxDcnSmuIoWrite;
+    Io->StallUs = PhxDcnSmuIoStall;
+    Io->PollStepUs = PHX_DCN_SMU_STEP_US;
+    Io->PollMaxSteps = PHX_DCN_SMU_POLL_MAX_STEPS;
+}
 
 static NTSTATUS
-PhxDcnWaitSmuResponse(_In_ const PHOENIX_KMD_STATE *Kmd,
-                      _In_ const PHOENIX_DCN314_STATE *Dcn,
-                      _Out_ ULONG *OutResp)
+PhxDcnMapSmuTxStatus(int TxRc, NTSTATUS LastIoStatus)
 {
-    ULONG step;
-    ULONG resp;
-    NTSTATUS status;
-
-    *OutResp = BC250_PHX_VBIOSSMC_STATUS_BUSY;
-    for (step = 0u; step <= PHX_DCN_SMU_POLL_MAX_STEPS; step++) {
-        resp = 0u;
-        status = PhxDcnReadMp1(Kmd, Dcn, BC250_PHX_MP1_SMN_C2PMSG_91, &resp);
-        if (!NT_SUCCESS(status)) {
-            return status;
-        }
-        if (resp != BC250_PHX_VBIOSSMC_STATUS_BUSY) {
-            *OutResp = resp;
-            return STATUS_SUCCESS;
-        }
-        if (step < PHX_DCN_SMU_POLL_MAX_STEPS) {
-            KeStallExecutionProcessor(PHX_DCN_SMU_STEP_US);
-        }
+    if (TxRc == BC250_PHX_SMU_TX_OK) {
+        return STATUS_SUCCESS;
     }
-    return STATUS_IO_TIMEOUT;
+    if (TxRc == BC250_PHX_SMU_TX_ERR_IO) {
+        return NT_SUCCESS(LastIoStatus) ? STATUS_DEVICE_NOT_READY : LastIoStatus;
+    }
+    if (TxRc == BC250_PHX_SMU_TX_ERR_BUSY) {
+        return STATUS_DEVICE_BUSY;
+    }
+    if (TxRc == BC250_PHX_SMU_TX_ERR_TIMEOUT) {
+        return STATUS_IO_TIMEOUT;
+    }
+    if (TxRc == BC250_PHX_SMU_TX_ERR_ARGS) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    return STATUS_DEVICE_NOT_READY;
+}
+
+static NTSTATUS
+PhxDcnSendSmuClock(_In_ const BC250_DEVICE *Device,
+                   ULONG MsgId,
+                   ULONG RequestedKhz,
+                   _Out_opt_ ULONG *ActualKhz)
+{
+    const PHOENIX_KMD_STATE *kmd;
+    PHOENIX_DCN314_STATE *dcn;
+    PHX_DCN_SMU_CTX ctx;
+    BC250_PHX_SMU_IO io;
+    BC250_PHX_SMU_REPLY rep;
+    uint32_t actual = 0u;
+    int rc;
+
+    if (ActualKhz != NULL) {
+        *ActualKhz = 0u;
+    }
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    kmd = PhxDcnKmdState(Device);
+    dcn = PhxDcnState(Device);
+    if (kmd == NULL || dcn == NULL || dcn->Mp1Seg0Dw == 0u || dcn->HwAccessLost ||
+        !dcn->SmuLockInitialized) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    PhxDcnInitSmuIo(&ctx, &io, kmd, dcn);
+    ExAcquireFastMutex(&dcn->SmuLock);
+    rc = Bc250PhxDcn314SmuSetClockKhz(&io, (uint32_t)MsgId, (uint32_t)RequestedKhz, &actual, &rep);
+    ExReleaseFastMutex(&dcn->SmuLock);
+    if (rc != BC250_PHX_SMU_TX_OK) {
+        GuardLog("phx-dcn314: smu clk msg=0x%X req=%ukHz rc=%d pre91=0x%X resp91=0x%X",
+                 MsgId, RequestedKhz, rc, rep.PreResp91, rep.PostResp91);
+        return PhxDcnMapSmuTxStatus(rc, ctx.LastIoStatus);
+    }
+    if (ActualKhz != NULL) {
+        *ActualKhz = (ULONG)actual;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+PhxDcnSendSmuSimple(_In_ const BC250_DEVICE *Device,
+                    ULONG MsgId,
+                    ULONG Param)
+{
+    const PHOENIX_KMD_STATE *kmd;
+    PHOENIX_DCN314_STATE *dcn;
+    PHX_DCN_SMU_CTX ctx;
+    BC250_PHX_SMU_IO io;
+    BC250_PHX_SMU_REPLY rep;
+    int rc;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    kmd = PhxDcnKmdState(Device);
+    dcn = PhxDcnState(Device);
+    if (kmd == NULL || dcn == NULL || dcn->Mp1Seg0Dw == 0u || dcn->HwAccessLost ||
+        !dcn->SmuLockInitialized) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    PhxDcnInitSmuIo(&ctx, &io, kmd, dcn);
+    ExAcquireFastMutex(&dcn->SmuLock);
+    rc = Bc250PhxDcn314SmuSendMsg(&io, (uint32_t)MsgId, (uint32_t)Param, &rep);
+    ExReleaseFastMutex(&dcn->SmuLock);
+    if (rc != BC250_PHX_SMU_TX_OK) {
+        GuardLog("phx-dcn314: smu msg=0x%X param=0x%X rc=%d pre91=0x%X resp91=0x%X",
+                 MsgId, Param, rc, rep.PreResp91, rep.PostResp91);
+        return PhxDcnMapSmuTxStatus(rc, ctx.LastIoStatus);
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+PhoenixDcn314SmuSetDispclkKhz(_In_ const BC250_DEVICE *Device,
+                              ULONG RequestedKhz,
+                              _Out_opt_ ULONG *ActualKhz)
+{
+    return PhxDcnSendSmuClock(Device, BC250_PHX_VBIOSSMC_MSG_SetDispclkFreq,
+                              RequestedKhz, ActualKhz);
+}
+
+/* Enforce Linux dcn314_clk_mgr.c:286-288 100 MHz minimum DPPCLK floor.
+ * Callers lowering global DPPCLK while Pipe 0 eDP is active must raise
+ * DPPCLK0_DTO_PARAM before calling this helper (dcn314_clk_mgr.c:314-325)
+ * so Pipe 0 is never transiently underclocked on secondary pipe teardown. */
+NTSTATUS
+PhoenixDcn314SmuSetDppclkKhz(_In_ const BC250_DEVICE *Device,
+                             ULONG RequestedKhz,
+                             _Out_opt_ ULONG *ActualKhz)
+{
+    ULONG effKhz = (RequestedKhz < BC250_PHX_DCN314_MIN_DPPCLK_KHZ)
+                       ? BC250_PHX_DCN314_MIN_DPPCLK_KHZ
+                       : RequestedKhz;
+    return PhxDcnSendSmuClock(Device, BC250_PHX_VBIOSSMC_MSG_SetDppclkFreq,
+                              effKhz, ActualKhz);
+}
+
+NTSTATUS
+PhoenixDcn314SmuSetHardMinDcfclkKhz(_In_ const BC250_DEVICE *Device,
+                                    ULONG RequestedKhz,
+                                    _Out_opt_ ULONG *ActualKhz)
+{
+    return PhxDcnSendSmuClock(Device, BC250_PHX_VBIOSSMC_MSG_SetHardMinDcfclkByFreq,
+                              RequestedKhz, ActualKhz);
+}
+
+NTSTATUS
+PhoenixDcn314SmuSetDisplayIdleOpt(_In_ const BC250_DEVICE *Device,
+                                  ULONG IdleInfo)
+{
+    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_SetDisplayIdleOptimizations,
+                               IdleInfo);
+}
+
+NTSTATUS
+PhoenixDcn314SmuDisallowZstates(_In_ const BC250_DEVICE *Device)
+{
+    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry, 0u);
+}
+
+NTSTATUS
+PhoenixDcn314SmuSetDtbClk(_In_ const BC250_DEVICE *Device,
+                          BOOLEAN Enable)
+{
+    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_SetDtbClk,
+                               Enable ? 1u : 0u);
 }
 
 static NTSTATUS
@@ -502,51 +703,31 @@ PhxDcnSendSmuAllowZstates(_In_ const PHOENIX_KMD_STATE *Kmd,
                           _Inout_ PHOENIX_DCN314_STATE *Dcn,
                           ULONG Param)
 {
-    ULONG preResp;
-    ULONG postResp;
-    ULONG postParam;
+    PHX_DCN_SMU_CTX ctx;
+    BC250_PHX_SMU_IO io;
+    BC250_PHX_SMU_REPLY rep;
     NTSTATUS status;
+    int rc;
 
-    preResp = 0u;
-    postResp = 0u;
-    postParam = 0u;
-
-    status = PhxDcnWaitSmuResponse(Kmd, Dcn, &preResp);
-    if (!NT_SUCCESS(status) || preResp == BC250_PHX_VBIOSSMC_STATUS_BUSY) {
-        Dcn->SmuZstateResult = preResp;
-        GuardLog("phx-dcn314: smu pre-wait failed status=0x%08X resp91=0x%X",
-                 (ULONG)status, preResp);
-        return NT_SUCCESS(status) ? STATUS_DEVICE_BUSY : status;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return STATUS_INVALID_DEVICE_STATE;
     }
-
-    status = PhxDcnWriteMp1(Kmd, Dcn, BC250_PHX_MP1_SMN_C2PMSG_91, BC250_PHX_VBIOSSMC_STATUS_BUSY);
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteMp1(Kmd, Dcn, BC250_PHX_MP1_SMN_C2PMSG_83, Param);
+    PhxDcnInitSmuIo(&ctx, &io, Kmd, Dcn);
+    if (Dcn->SmuLockInitialized) {
+        ExAcquireFastMutex(&Dcn->SmuLock);
     }
-    if (NT_SUCCESS(status)) {
-        status = PhxDcnWriteMp1(Kmd, Dcn, BC250_PHX_MP1_SMN_C2PMSG_67,
-                                BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry);
+    rc = Bc250PhxDcn314SmuSendMsg(&io, BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry,
+                                  (uint32_t)Param, &rep);
+    if (Dcn->SmuLockInitialized) {
+        ExReleaseFastMutex(&Dcn->SmuLock);
     }
-    if (!NT_SUCCESS(status)) {
-        GuardLog("phx-dcn314: smu write failed status=0x%08X", (ULONG)status);
-        return status;
-    }
-
-    status = PhxDcnWaitSmuResponse(Kmd, Dcn, &postResp);
-    (void)PhxDcnReadMp1(Kmd, Dcn, BC250_PHX_MP1_SMN_C2PMSG_83, &postParam);
-    Dcn->SmuZstateResult = postResp;
-    Dcn->SmuZstateParam = postParam;
+    Dcn->SmuZstateResult = (rc == BC250_PHX_SMU_TX_ERR_BUSY) ? rep.PreResp91 : rep.PostResp91;
+    Dcn->SmuZstateParam = rep.Resp83;
+    status = PhxDcnMapSmuTxStatus(rc, ctx.LastIoStatus);
 
     GuardLog("phx-dcn314: smu AllowZstatesEntry(0x15, param=%u) pre91=0x%X resp91=0x%X resp83=0x%X status=0x%08X",
-             Param, preResp, postResp, postParam, (ULONG)status);
-
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-    if (!Bc250PhxDcn314EvalSmuResponse(postResp, postParam)) {
-        return STATUS_DEVICE_NOT_READY;
-    }
-    return STATUS_SUCCESS;
+             Param, rep.PreResp91, rep.PostResp91, rep.Resp83, (ULONG)status);
+    return status;
 }
 
 /* ---- Paired EARLIEST_INUSE & PRIMARY Helpers (DIRQL-Safe) ----------------- */
@@ -4216,6 +4397,8 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
 
     RtlZeroMemory(dcn, sizeof(*dcn));
     ExInitializeFastMutex(&dcn->BacklightLock);
+    ExInitializeFastMutex(&dcn->SmuLock);
+    dcn->SmuLockInitialized = TRUE;
     dcn->DprefclkKhz = BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ;
 
     /* 1. Extract verified IP-discovery bases for DMU seg1/seg2 and MP1 seg0. */

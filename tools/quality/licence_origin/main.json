@@ -9,11 +9,21 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5980,
+  "ours": 5982,
   "mixed": 79,
   "foreign": 120
  },
  "files": {
+  "driver/kmd/test/phoenix_dmub_smu_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dmub_smu.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/quality/scratch-input-guard.ps1": {"state": "tracked", "class": "ours", "reason": "no sign of content of another author (reviewed by hand)"},
   "tools/quality/test-scratch-input-guard.ps1": {"state": "tracked", "class": "ours", "reason": "no sign of content of another author (reviewed by hand)"},
   "tools/efi/tpm/gen-libtpms-headers.ps1": {"state": "tracked", "class": "ours", "reason": "the script writes the libtpms header that the upstream configure step writes, from the template of libtpms; it holds the names of the three version tokens only (reviewed by hand)"},

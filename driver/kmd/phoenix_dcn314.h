@@ -117,6 +117,9 @@ typedef struct _PHOENIX_DCN314_STATE {
 
     /* eDP PWRSEQ0 backlight PWM state (DXGK_BRIGHTNESS_INTERFACE_2). */
     FAST_MUTEX BacklightLock;
+    /* Serializes MP1 VBIOSSMC mailbox transactions at PASSIVE_LEVEL. */
+    FAST_MUTEX SmuLock;
+    BOOLEAN SmuLockInitialized;
     ULONG GopBlPwmCntl;
     ULONG GopBlPwmCntl2;
     ULONG GopBlPwmPeriodCntl;
@@ -254,6 +257,22 @@ NTSTATUS PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
                                     ULONG DeviceUid,
                                     DEVICE_POWER_STATE DevicePowerState,
                                     POWER_ACTION ActionType);
+
+/* MP1 VBIOSSMC display clock & idle helpers (PASSIVE_LEVEL, serialized via SmuLock). */
+NTSTATUS PhoenixDcn314SmuSetDispclkKhz(_In_ const BC250_DEVICE *Device,
+                                       ULONG RequestedKhz,
+                                       _Out_opt_ ULONG *ActualKhz);
+NTSTATUS PhoenixDcn314SmuSetDppclkKhz(_In_ const BC250_DEVICE *Device,
+                                      ULONG RequestedKhz,
+                                      _Out_opt_ ULONG *ActualKhz);
+NTSTATUS PhoenixDcn314SmuSetHardMinDcfclkKhz(_In_ const BC250_DEVICE *Device,
+                                             ULONG RequestedKhz,
+                                             _Out_opt_ ULONG *ActualKhz);
+NTSTATUS PhoenixDcn314SmuSetDisplayIdleOpt(_In_ const BC250_DEVICE *Device,
+                                           ULONG IdleInfo);
+NTSTATUS PhoenixDcn314SmuDisallowZstates(_In_ const BC250_DEVICE *Device);
+NTSTATUS PhoenixDcn314SmuSetDtbClk(_In_ const BC250_DEVICE *Device,
+                                   BOOLEAN Enable);
 
 #if defined(__cplusplus)
 }
