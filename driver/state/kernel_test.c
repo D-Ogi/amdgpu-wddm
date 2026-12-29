@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <sddl.h>
 #include "state.h"
+#include "dword_keys.generated.h"
 #include "transfer.h"
 #include "../kmd/board_memory_format.h"
 #include "../kmd/state_adapter.h"
@@ -214,7 +215,16 @@ static NTSTATUS DriverStateCommitTransferAt(HANDLE shared,PCWSTR rootSubpath,con
 static NTSTATUS DriverStateFinishAcceptedAt(HANDLE shared,PCWSTR rootSubpath,const AMDGPU_TRANSFER_HEADER *h)
 {(void)shared;(void)rootSubpath;(void)h;return 0;}
 void DriverStateClose(void);
+// Count only the name lookups made by the embedded kernel code.
+static unsigned full_wddm_lookups;
+static const AMDGPU_STATE_SPEC *TestFind(const char *path,const char *name)
+{
+    if(!strcmp(path,"") && !strcmp(name,"EnableFullWddm")) ++full_wddm_lookups;
+    return AmdgpuStateFind(path,name);
+}
+#define AmdgpuStateFind TestFind
 /* ACTUAL_KERNEL */
+#undef AmdgpuStateFind
 typedef struct {unsigned unused;} BC250_DEVICE;
 static NTSTATUS BoardMemoryStoreSeed(BC250_DEVICE *device,const BOARD_STORE_RECORD *legacy,BOOLEAN fresh)
 {
@@ -286,10 +296,15 @@ int main(void)
     BYTE good[32]={42},bad[32]={43},zero[32]={0};ULONG number=0;HANDLE key=NULL;BOOLEAN first=FALSE;unsigned root,data;AMDGPU_TRANSFER_HEADER h;BC250_DEVICE device={0};
     TestReset();h=TestHandoff(AMDGPU_TRANSFER_FRESH);
     CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0 && !DriverStateReady() && !commits);
-    CHECK(DriverStateNumber(L"",L"EnableFullWddm",TRUE,&number)==0);
+    CHECK(full_wddm_lookups==0);
+#include "dword_keys_check.generated.inc"
+    CHECK(DriverStateNumber(L"",L"EnableFullWddm",TRUE,&number)==0 && number==2);
+    CHECK(DriverStateEntryFullWddm()==number);
+    full_wddm_lookups=0;
     CHECK(DriverStateOpenData(&key)==STATUS_INVALID_DEVICE_STATE && !key);
     CHECK(DriverStateActivate(bad)!=0 && !DriverStateReady() && !commits);
     CHECK(DriverStateActivate(good)==0 && DriverStateReady() && commits==1);
+    CHECK(full_wddm_lookups==0);
     CHECK(DriverStateConsumeBoardSeed(&first)==0 && first);
     CHECK(DriverStateConsumeBoardSeed(&first)==0 && !first);
     // Reads which fail after initialization must close their whole safety group,
@@ -327,6 +342,17 @@ int main(void)
     CHECK(DriverStateNumber(L"",L"CpuTune",TRUE,&number)!=0 && !number);
     TestReset();h=TestHandoff(AMDGPU_TRANSFER_FRESH);TestString(3,L"EnableFullWddm",L"x");
     CHECK(DriverStateInit((PDRIVER_OBJECT)1)!=0 && !commits && !DriverStateReady());
+    // A changed override between entry and activation must stop this start.
+    TestReset();h=TestHandoff(AMDGPU_TRANSFER_FRESH);
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0 && DriverStateActivate(good)==0);
+    data=(unsigned)(uintptr_t)PrimaryAdapter.Data;CHECK(data!=0);
+    TestNumber(data,L"EnableFullWddm",1);
+    DriverStateClose();HandoffBytes=0;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0 && DriverStateEntryFullWddm()==1);
+    TestNumber(data,L"EnableFullWddm",0);
+    CHECK(DriverStateActivate(good)==STATUS_REVISION_MISMATCH && !DriverStateReady() && commits==1);
+    TestNumber(data,L"EnableFullWddm",1);
+    CHECK(DriverStateActivate(good)==0 && DriverStateReady() && commits==1);
     // CURRENT import requires the same frozen source again at actual activation.
     TestReset();h=TestHandoff(AMDGPU_TRANSFER_FRESH);h.transaction[0]=2;
     strcpy_s(h.destination_version,32,"0.7.216.101");

@@ -8,6 +8,7 @@
 #include "state_handoff.h"
 #include "state_transaction.h"
 #include "../state/transfer.h"
+#include "../state/dword_keys.generated.h"
 #define STATE_TAG 'tSMA'
 static HANDLE Defaults,Parameters,Shared;
 static EX_RUNDOWN_REF Readers;
@@ -583,7 +584,7 @@ NTSTATUS DriverStateInit(PDRIVER_OBJECT driver)
     status=Bootstrap(&PrimaryAdapter,Parameters,Shared);
     if(!NT_SUCCESS(status)) goto done;
     status=ValidateInputsAdapter(&PrimaryAdapter);if(!NT_SUCCESS(status))goto done;
-    status=QueryAdapterUnlocked(&PrimaryAdapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&EntryFullWddm,4);
+    status=QueryAdapterUnlocked(&PrimaryAdapter,AmdgpuDword_EnableFullWddm,AMDGPU_STATE_QUERY_EFFECTIVE,&value,&EntryFullWddm,4);
     if(!NT_SUCCESS(status))goto done;
     // DriverEntry may read its early gate, but only StartDevice can publish/mutate.
     InterlockedExchange(&Prepared,1);status=STATUS_SUCCESS;
@@ -642,7 +643,7 @@ static NTSTATUS ConfirmInputs(DRIVER_STATE_ADAPTER *a)
 {
     AMDGPU_STATE_VALUE value;ULONG full=0;NTSTATUS status=ValidateInputsAdapter(a);
     if(NT_SUCCESS(status))
-        status=QueryAdapterUnlocked(a,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
+        status=QueryAdapterUnlocked(a,AmdgpuDword_EnableFullWddm,AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
     return NT_SUCCESS(status) && full!=EntryFullWddm?STATUS_REVISION_MISMATCH:status;
 }
 static NTSTATUS BindDevice(const DRIVER_STATE_ADAPTER *a,const unsigned char deviceHash[32])

@@ -11,6 +11,7 @@
 #include <sddl.h>
 #include <authz.h>
 #include "state.h"
+#include "dword_keys.generated.h"
 #include "transfer.h"
 #include "../kmd/state_adapter.h"
 typedef LONG NTSTATUS;
@@ -788,6 +789,8 @@ int main(void)
                 DriverStateAdapterClose(&b);
                 CHECK(DriverStateAdapterActivate(&b,hashB)==STATUS_REVISION_MISMATCH);
                 CHECK(!DriverStateAdapterReady(&b) && !b.Root && !b.Candidate);
+                CHECK(DriverStateAdapterReady(&a) && active_writes==writesBefore);
+                CHECK(DriverStateEntryFullWddm()==2);
             }
             DriverStateAdapterClose(&a);DriverStateAdapterClose(&b);
             DriverStateClose();NoLeaks();
