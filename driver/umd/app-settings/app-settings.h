@@ -16,6 +16,14 @@
 
 namespace amdgpu_wddm::app_settings {
 
+// Report only settings that the shell applies (docs/design/per-app-graphics-settings.md).
+// The router handles RenderOnCpu. Only D3D12 sends the FSR setting to the driver.
+constexpr unsigned kBothShells=bit(Setting::FrameRateLimit) | bit(Setting::VSync) |
+    bit(Setting::Anisotropy) | bit(Setting::MaxFrameLatency);
+constexpr unsigned kD3d11Applied=kBothShells | bit(Setting::PerformanceOverlay);
+constexpr unsigned kD3d12Applied=kBothShells | bit(Setting::FsrUpgrade) |
+    bit(Setting::LinearAlgebraEmulation) | bit(Setting::ShaderModelLimit);
+
 // This module's reading of the settings: once per process, at the first call. The first call loads the DXVK engine
 // for its profile options (dxvk-profile.h), so it must not run under the loader lock.
 inline const Settings& process_settings() noexcept {
