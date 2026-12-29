@@ -7017,7 +7017,8 @@ static void WddmWriteScanoutCapsTrailer(_Inout_ BC250_DEVICE* Device, BC250_WDDM
     // application drew already rotated could be scanned out, and the shells cannot tell one from another;
     // with the flag clear they compose (rule "gated"), and the compositor rotates the chain with the
     // desktop. The scan-out primaries of the shells follow the same flag.
-    scanout.flags = Bc250RotationAngle((ULONG)Device->Rotation, TRUE) == 0 ? BC250_SCANOUT_CAPS_DIRECT_FLIP : 0u;
+    scanout.flags = (Wddm->SourceCount > 0u && Bc250RotationAngle((ULONG)Device->Rotation, TRUE) == 0)
+        ? BC250_SCANOUT_CAPS_DIRECT_FLIP : 0u;
     // M15.14 (0.7.216.20): the plane takes the table's non-firmware SCANOUT_PRIMARY rows (R8G8B8A8,
     // R10G10B10A2) only after the firmware's format was captured at WddmStart, which ran before this.
     // BD-197: and only while the flip path programs them, which is the rule of DcnPlaneFormatsOpen.
@@ -7037,6 +7038,8 @@ static void WddmWriteScanoutCapsTrailer(_Inout_ BC250_DEVICE* Device, BC250_WDDM
         scanout.flags |= WddmMpoFlags(Wddm->ScaledPlane, Device->WddmLevel);
     if (WddmDesktopOnGpu(Device))
         scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
+    if (Wddm->SourceCount > 1u)
+        scanout.flags |= BC250_SCANOUT_CAPS_MULTI_SOURCE;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     scanout.flags = bc250_scanout_window_flags(scanout.flags, GuardLabComposeWindows(), Wddm->ScaledPlane);
 #endif

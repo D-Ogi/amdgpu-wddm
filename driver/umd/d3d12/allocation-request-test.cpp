@@ -247,7 +247,8 @@ int main() {
         const uint64_t size=uint64_t(pitch)*height;
         AllocationRequest direct;
         static_assert(scanout_row_pitch(1920)==7680);
-        CHECK(direct.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true)==S_OK);
+        CHECK(direct.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true,false,false,
+                                     BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
         check_scanout_record(direct,width,height,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM);
         CHECK(direct.info.Flags==D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY);
         CHECK(direct.info.VidPnSourceId==BC250_SCANOUT_VIDPN_SOURCE);
@@ -282,6 +283,29 @@ int main() {
         CHECK(direct.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner)==S_OK);
         CHECK(direct.args.PrivateDriverDataSize==12 && direct.resource.version==1 && !direct.resource.access &&
               !direct.resource.width && !direct.resource.bind_flags);
+        // Multi-source and fail-closed VidPnSourceId contract:
+        // - scanout=true with explicit secondary source 1 -> S_OK, VidPnSourceId == 1, 64-byte E26R v3.
+        // - scanout=true omitting vidpnSourceId (default D3DDDI_ID_UNINITIALIZED) -> E_INVALIDARG, zero side effects.
+        // - scanout=false passing an explicit source id (0 or 1) -> E_INVALIDARG.
+        {
+            AllocationRequest s1;
+            CHECK(s1.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true,false,false,
+                                     1u)==S_OK);
+            check_scanout_record(s1,width,height,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM);
+            CHECK(s1.info.Flags==D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY && s1.info.VidPnSourceId==1u);
+            AllocationRequest bad;
+            CHECK(bad.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true)==E_INVALIDARG);
+            CHECK(!bad.args.pAllocationInfo && !bad.held);
+            CHECK(bad.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true,false,false,
+                                      D3DDDI_ID_UNINITIALIZED)==E_INVALIDARG);
+            CHECK(!bad.args.pAllocationInfo && !bad.held);
+            CHECK(bad.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,false,false,false,
+                                      0u)==E_INVALIDARG);
+            CHECK(bad.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,false,false,false,
+                                      1u)==E_INVALIDARG);
+            CHECK(bad.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,false,false,false,false,
+                                      1u)==E_INVALIDARG);
+        }
     }
     // (b) The pitch pin. The kernel driver's flip clause admits any whole number of 4-byte pixels that
     // holds the row, but only one pitch is derived by every component on the path, so only that one is
@@ -291,19 +315,25 @@ int main() {
         AllocationRequest p;
         for(unsigned pitch:{7936u,8192u,15360u}) {
             const uint64_t size=uint64_t(pitch)*height;
-            CHECK(p.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true)==E_INVALIDARG);
+            CHECK(p.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true,false,false,
+                                    BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
             CHECK(p.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner)==S_OK);
         }
-        CHECK(p.prepare_surface(width,height,7696,D3DDDIFMT_A8R8G8B8,7696ull*height+2816,owner,false,true,true)==E_INVALIDARG);
+        CHECK(p.prepare_surface(width,height,7696,D3DDDIFMT_A8R8G8B8,7696ull*height+2816,owner,false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
         // 1900 is not a multiple of 64 pixels: the pin is the rounded pitch, not width*4.
         static_assert(scanout_row_pitch(1900)==7680 && 1900u*4u==7600u);
-        CHECK(p.prepare_surface(1900,height,7600,D3DDDIFMT_A8R8G8B8,7600ull*height,owner,false,true,true)==E_INVALIDARG);
-        CHECK(p.prepare_surface(1900,height,7680,D3DDDIFMT_A8R8G8B8,7680ull*height,owner,false,true,true)==S_OK);
+        CHECK(p.prepare_surface(1900,height,7600,D3DDDIFMT_A8R8G8B8,7600ull*height,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
+        CHECK(p.prepare_surface(1900,height,7680,D3DDDIFMT_A8R8G8B8,7680ull*height,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
         check_scanout_record(p,1900,height,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM);
         // Any other source geometry gets its own record and its own pin: nothing here knows 1920x1200.
-        CHECK(p.prepare_surface(1280,720,5120,D3DDDIFMT_A8R8G8B8,5120ull*720,owner,false,true,true)==S_OK);
+        CHECK(p.prepare_surface(1280,720,5120,D3DDDIFMT_A8R8G8B8,5120ull*720,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
         check_scanout_record(p,1280,720,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM);
-        CHECK(p.prepare_surface(3840,2160,15360,D3DDDIFMT_A8R8G8B8,15360ull*2160,owner,false,true,true)==S_OK);
+        CHECK(p.prepare_surface(3840,2160,15360,D3DDDIFMT_A8R8G8B8,15360ull*2160,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
         check_scanout_record(p,3840,2160,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM);
     }
     // (c) The rows a scan-out primary may have. X8 is a SCANOUT_PRIMARY row with no DXGI name, so no v3
@@ -312,31 +342,42 @@ int main() {
     {
         const unsigned width=1920,height=1200,pitch=7680;const uint64_t size=uint64_t(pitch)*height;
         AllocationRequest c;
-        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_X8R8G8B8,size,owner,false,true,true)==E_NOTIMPL);
+        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_X8R8G8B8,size,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_NOTIMPL);
         // M15.14 (0.7.216.20): RGBA8 and RGB10A2 are SCANOUT_PRIMARY rows, so the record names their own
         // DXGI format and the blob their own D3DDDIFORMAT. Whether the kernel driver's caps admit them is
         // scanout_decide's question (d), not this function's.
-        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8B8G8R8,size,owner,false,true,true)==S_OK);
+        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8B8G8R8,size,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
         check_scanout_record(c,width,height,AMDGPU_WDDM_DXGI_R8G8B8A8_UNORM);
         CHECK(c.surface.format==AMDGPU_WDDM_D3DDDI_A8B8G8R8 && c.surface.pitch==pitch);
-        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A2B10G10R10,size,owner,false,true,true)==S_OK);
+        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A2B10G10R10,size,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
         check_scanout_record(c,width,height,AMDGPU_WDDM_DXGI_R10G10B10A2_UNORM);
         CHECK(c.surface.format==AMDGPU_WDDM_D3DDDI_A2B10G10R10);
         // The pin follows the row's bytes per pixel and not a constant: an RGBA8 pitch that is not the
         // pinned one is refused like a BGRA8 one.
-        CHECK(c.prepare_surface(width,height,7936,D3DDDIFMT_A8B8G8R8,7936ull*height,owner,false,true,true)==E_INVALIDARG);
+        CHECK(c.prepare_surface(width,height,7936,D3DDDIFMT_A8B8G8R8,7936ull*height,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
         // FP16 stays COMPOSED only: refused at its own 8-byte pin as well as at the 4-byte one.
         static_assert(scanout_row_pitch(1920,8)==15360);
-        CHECK(c.prepare_surface(width,height,15360,D3DDDIFMT_A16B16G16R16F,15360ull*height,owner,false,true,true)==E_NOTIMPL);
+        CHECK(c.prepare_surface(width,height,15360,D3DDDIFMT_A16B16G16R16F,15360ull*height,owner,false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_NOTIMPL);
         CHECK(c.prepare_surface(width,height,15360,D3DDDIFMT_A16B16G16R16F,15360ull*height,owner)==S_OK);
-        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8,size,owner,false,true,true)==E_NOTIMPL);
+        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8,size,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_NOTIMPL);
         // Scan-out contradicts the other two intents and is refused rather than silently reduced.
-        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,true,true,true)==E_INVALIDARG);
-        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,false,true)==E_INVALIDARG);
+        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,true,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
+        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,false,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
         // And the geometry rules of the composed path still hold for it.
-        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,4096,owner,false,true,true)==E_INVALIDARG);
-        CHECK(c.prepare_surface(0,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true)==E_INVALIDARG);
-        CHECK(c.prepare_surface(width,0,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true)==E_INVALIDARG);
+        CHECK(c.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,4096,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
+        CHECK(c.prepare_surface(0,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
+        CHECK(c.prepare_surface(width,0,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
     }
     // (c2) BD-133: the Present copy's destination for a D3D9 X8R8G8B8 back buffer (DXGI 88, lab arms B and C of
     // 2026-10-12). X8R8G8B8 has no COMPOSED row, so the composed rule still refuses it for every caller that does
@@ -397,7 +438,8 @@ int main() {
         CHECK(own.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,false,false,true,true)==E_INVALIDARG);
         CHECK(own.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,nullptr,true,false,false,true,true)==E_INVALIDARG);
         // A surface of the driver's own is never scanned out and names no runtime resource.
-        CHECK(own.prepare_surface(width,height,pitch,D3DDDIFMT_X8R8G8B8,size,nullptr,false,true,true,true)==E_INVALIDARG);
+        CHECK(own.prepare_surface(width,height,pitch,D3DDDIFMT_X8R8G8B8,size,nullptr,false,true,true,true,false,
+                                  BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
         CHECK(own.prepare_surface(width,height,pitch,D3DDDIFMT_X8R8G8B8,size,owner,false,true,false,true)==E_INVALIDARG);
         CHECK(own.prepare_surface(width,height,pitch,D3DDDIFMT_A8R8G8B8,size,owner,false,false,false,true)==E_INVALIDARG);
         // The geometry rules hold for it as for every row: a pitch that is not 16-byte aligned, or short of the row.
@@ -583,6 +625,18 @@ int main() {
         CHECK(scanout_decide(none,on,0,false,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::DesktopRoute);
         CHECK(scanout_decide(none,off,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
         CHECK(scanout_decide(none,flagless,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
+        // Multi-source adapter: D3D12 create-resource carries no VidPnSourceId, so scanout_decide stands down
+        // to CapsClosed for both identical and different modes (ForceCpu/DesktopRoute/ModeOff still win first).
+        const bc250_scanout_caps multi=caps_on(1920,1200,BC250_SCANOUT_CAPS_MULTI_SOURCE);
+        CHECK(bc250_scanout_single_source(&on)==1 && bc250_scanout_single_source(&multi)==0 &&
+              bc250_scanout_single_source(&flagless)==0 && bc250_scanout_single_source(nullptr)==0);
+        CHECK(scanout_decide(none,multi,0,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::CapsClosed);
+        CHECK(!scanout_decide(none,multi,0,true,bgra,1920,1200,pitch,false).admitted);
+        CHECK(scanout_decide(none,multi,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
+        CHECK(scanout_decide(none,multi,1,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::ForceCpu);
+        CHECK(scanout_decide(none,multi,0,false,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::DesktopRoute);
+        CHECK(scanout_decide("scanout-flip-off",multi,0,true,bgra,1920,1200,pitch,false).reason==
+              ScanoutStandDown::ModeOff);
         CHECK(scanout_decide(none,on,0,true,AMDGPU_WDDM_DXGI_R16G16B16A16_FLOAT,1920,1080,15360,true).reason==
               ScanoutStandDown::Format);
         CHECK(scanout_decide(none,on,0,true,bgra,1920,1080,7936,true).reason==ScanoutStandDown::Pitch);
@@ -602,8 +656,10 @@ int main() {
         CHECK(!std::strcmp(bc250_scanout_primary_text(99),"unknown"));
         // Every admitted decision describes a surface prepare_surface then accepts: the two are one rule.
         AllocationRequest d;
-        CHECK(d.prepare_surface(1920,1200,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1200,owner,false,true,true)==S_OK);
-        CHECK(d.prepare_surface(1920,1080,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1080,owner,false,true,true)==S_OK);
+        CHECK(d.prepare_surface(1920,1200,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1200,owner,false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
+        CHECK(d.prepare_surface(1920,1080,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1080,owner,false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
         for(const auto& c:cases) {
             if(c.reason!=ScanoutStandDown::Admitted)continue;
             const auto* row=amdgpu_wddm_surface_format_by_dxgi(c.dxgi);
@@ -611,7 +667,7 @@ int main() {
             // rounded up to 4 KiB. An overlay chain's height need not be a multiple of 4 (BD-223, 120x75).
             const uint64_t bytes=(uint64_t(c.pitch)*((c.h+3u)&~3u)+4095u)&~uint64_t(4095);
             CHECK(row && d.prepare_surface(c.w,c.h,c.pitch,D3DDDIFORMAT(row->d3dddi),bytes,owner,
-                                           false,true,true)==S_OK);
+                                           false,true,true,false,false,BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
             check_scanout_record(d,c.w,c.h,c.dxgi);
         }
     }
@@ -759,48 +815,61 @@ int main() {
         // The lab's kind of list: the native mode and scaled ones, each in more than one format.
         reset({mode(1920,1200),mode(1920,1200,D3DDDIFMT_A8B8G8R8),mode(1920,1080),mode(1920,1080,D3DDDIFMT_A2B10G10R10),
                mode(1280,720)});
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::Offered);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Offered);
         CHECK(kmt_fake.opens==1 && kmt_fake.counts==1 && kmt_fake.reads==1 && kmt_fake.closes==1);
         CHECK(kmt_fake.luid.LowPart==0x1234 && kmt_fake.luid.HighPart==7 && kmt_fake.source==BC250_SCANOUT_VIDPN_SOURCE);
-        CHECK(scanout_mode_offered(luid,kmt,1920,1200)==ScanoutModeList::Offered);
-        CHECK(scanout_mode_offered(luid,kmt,1280,720)==ScanoutModeList::Offered);
+        // Secondary sources forward the caller's source_id verbatim.
+        CHECK(scanout_mode_offered(luid,kmt,1u,1920,1080)==ScanoutModeList::Offered && kmt_fake.source==1u);
+        CHECK(scanout_mode_offered(luid,kmt,2u,1920,1080)==ScanoutModeList::Offered && kmt_fake.source==2u);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1200)==ScanoutModeList::Offered);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1280,720)==ScanoutModeList::Offered);
         // Width and height both: a transposed or a one-sided match is no mode.
-        CHECK(scanout_mode_offered(luid,kmt,1200,1920)==ScanoutModeList::NotOffered);
-        CHECK(scanout_mode_offered(luid,kmt,1920,1000)==ScanoutModeList::NotOffered);
-        CHECK(scanout_mode_offered(luid,kmt,1600,900)==ScanoutModeList::NotOffered);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1200,1920)==ScanoutModeList::NotOffered);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1000)==ScanoutModeList::NotOffered);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1600,900)==ScanoutModeList::NotOffered);
         CHECK(kmt_fake.opens==kmt_fake.closes);
         // An empty list offers nothing and reads nothing.
         reset({});
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::NotOffered && !kmt_fake.reads && kmt_fake.closes==1);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::NotOffered &&
+              !kmt_fake.reads && kmt_fake.closes==1);
         // A list that grew between the count and the read is counted once more.
         reset({mode(1920,1200),mode(1920,1080)});kmt_fake.grow=1;
-        CHECK(scanout_mode_offered(luid,kmt,1280,720)==ScanoutModeList::Offered);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1280,720)==ScanoutModeList::Offered);
         CHECK(kmt_fake.counts==2 && kmt_fake.reads==2 && kmt_fake.closes==1);
         // ... but only once: a list that keeps growing is a failure, not a loop.
         reset({mode(1920,1200),mode(1920,1080)});kmt_fake.grow=5;
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::Failed);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed);
         CHECK(kmt_fake.counts==2 && kmt_fake.closes==1);
         // Failures: open, count, read and close, and a list above the cap.
         reset({mode(1920,1080)});kmt_fake.open_status=static_cast<NTSTATUS>(0xC000000DL);
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::Failed && !kmt_fake.counts && !kmt_fake.closes);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed &&
+              !kmt_fake.counts && !kmt_fake.closes);
         reset({mode(1920,1080)});kmt_fake.count_status=static_cast<NTSTATUS>(0xC0000001L);
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::Failed && kmt_fake.closes==1);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed &&
+              kmt_fake.closes==1);
         reset({mode(1920,1080)});kmt_fake.read_status=static_cast<NTSTATUS>(0xC0000001L);
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::Failed && kmt_fake.closes==1);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed &&
+              kmt_fake.closes==1);
         reset({mode(1920,1080)});kmt_fake.close_status=static_cast<NTSTATUS>(0xC0000008L);
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::Failed && kmt_fake.closes==1);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed &&
+              kmt_fake.closes==1);
         reset({});kmt_fake.modes.resize(kScanoutModeListMax+1,mode(1920,1080));
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::Failed && !kmt_fake.reads && kmt_fake.closes==1);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed &&
+              !kmt_fake.reads && kmt_fake.closes==1);
         // An informational open status with a handle: the handle is closed and nothing is read.
         reset({mode(1920,1080)});kmt_fake.open_status=1;
-        CHECK(scanout_mode_offered(luid,kmt,1920,1080)==ScanoutModeList::Failed && !kmt_fake.counts && kmt_fake.closes==1);
-        // A missing entry or an empty geometry asks nothing.
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed &&
+              !kmt_fake.counts && kmt_fake.closes==1);
+        // A missing entry, an empty geometry, or an uninitialized source asks nothing.
         reset({mode(1920,1080)});
-        CHECK(scanout_mode_offered(luid,ScanoutModeKmt{&fake_open,nullptr,&fake_close},1920,1080)==ScanoutModeList::Failed);
-        CHECK(scanout_mode_offered(luid,kmt,0,1080)==ScanoutModeList::Failed);
-        CHECK(scanout_mode_offered(luid,kmt,1920,0)==ScanoutModeList::Failed && !kmt_fake.opens);
-        // The shell's reader with no adapter LUID asks nothing.
-        CHECK(scanout_mode_list_read(0,1920,1080)==ScanoutModeList::Failed);
+        CHECK(scanout_mode_offered(luid,ScanoutModeKmt{&fake_open,nullptr,&fake_close},
+                                   BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,0,1080)==ScanoutModeList::Failed);
+        CHECK(scanout_mode_offered(luid,kmt,BC250_SCANOUT_VIDPN_SOURCE,1920,0)==ScanoutModeList::Failed && !kmt_fake.opens);
+        CHECK(scanout_mode_offered(luid,kmt,D3DDDI_ID_UNINITIALIZED,1920,1080)==ScanoutModeList::Failed && !kmt_fake.opens);
+        // The shell's reader with no adapter LUID or uninitialized source asks nothing.
+        CHECK(scanout_mode_list_read(0,BC250_SCANOUT_VIDPN_SOURCE,1920,1080)==ScanoutModeList::Failed);
+        CHECK(scanout_mode_list_read(0x1234,D3DDDI_ID_UNINITIALIZED,1920,1080)==ScanoutModeList::Failed);
         for(unsigned value=0;value<=unsigned(ScanoutModeList::Failed);++value)
             CHECK(std::strcmp(scanout_mode_list_text(ScanoutModeList(value)),"unknown")!=0);
         CHECK(!std::strcmp(scanout_mode_list_text(ScanoutModeList::Offered),"offered"));

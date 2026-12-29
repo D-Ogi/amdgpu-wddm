@@ -6,6 +6,7 @@
 #include "../../contract/bc250_direct_flip.h"
 namespace bc250::umd {
 static_assert(BC250_DIRECT_FLIP_CHECK_IMMEDIATE==D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE);
+static_assert(BC250_VIDPN_SOURCE_UNINITIALIZED==D3DDDI_ID_UNINITIALIZED);
 
 // Converts a RuntimeSurface into the shared contract descriptor evaluated by bc250_direct_flip_reason.
 inline bc250_direct_flip_resource direct_flip_resource_of(const RuntimeSurface &s) {
@@ -30,7 +31,9 @@ inline bc250_direct_flip_refusal direct_flip_reason(const RuntimeSurface *front,
     if (front->phase!=SurfacePhase::ready || back->phase!=SurfacePhase::ready ||
         !front->allocation.allocation || !back->allocation.allocation) return BC250_DIRECT_FLIP_RECORD;
     if (!front->primary || !back->primary) return BC250_DIRECT_FLIP_PRIMARY;
-    if (front->vidpn_source!=back->vidpn_source) return BC250_DIRECT_FLIP_VIDPN_SOURCE;
+    if (front->vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED ||
+        back->vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED ||
+        front->vidpn_source!=back->vidpn_source) return BC250_DIRECT_FLIP_VIDPN_SOURCE;
     if (!front->scanout) return BC250_DIRECT_FLIP_CLIENT_SCANNABLE;
     if (!back->scanout) return BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE;
     const auto *row=runtime_scanout_format(front->desc.Format);

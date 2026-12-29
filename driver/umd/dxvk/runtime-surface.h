@@ -27,8 +27,9 @@ struct RuntimeSurface {
     D3D11_TEXTURE2D_DESC1 desc{};
     // What the runtime said about this surface when it was created or opened: a primary is the buffer of a
     // flip-model or fullscreen swap chain, and vidpn_source is the video present source its primary
-    // descriptor named (BC250_SCANOUT_VIDPN_SOURCE for an opened surface). opened distinguishes an adopted
-    // surface from a created one, and record holds the E26R record written at create or received at open.
+    // descriptor named (BC250_VIDPN_SOURCE_UNINITIALIZED for an opened or non-primary surface). opened
+    // distinguishes an adopted surface from a created one, and record holds the E26R record written at create
+    // or received at open.
     // CheckDirectFlipSupport reads these through the shared contract rule (bc250_direct_flip.h).
     bool opened=false;
     bool bare_open=false;
@@ -47,7 +48,7 @@ struct RuntimeSurface {
     UINT bpp=0;
     ID3D11Texture2D *shadow_texture=nullptr;
     ID3D11Texture2D *staging_texture=nullptr;
-    UINT vidpn_source=0;
+    UINT vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
     UINT pitch=0;
     UINT64 bytes=0;
     SurfacePhase phase=SurfacePhase::empty;

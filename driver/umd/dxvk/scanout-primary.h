@@ -26,8 +26,8 @@
 //                BC250_SURFACE_RESOURCE_DISPLAYABLE in place of PRIMARY. It can then reach a plane only through
 //                the multiplane-overlay present; the front's DirectFlip rule still demands two primaries. The
 //                line names the case so that a trial can say which shape a game uses.
-//   VidPnSource  the descriptor names a video present source other than the one this adapter has
-//                (BC250_SCANOUT_VIDPN_SOURCE).
+//   VidPnSource  the descriptor carries an uninitialized video present source
+//                (BC250_VIDPN_SOURCE_UNINITIALIZED).
 //   then the shared rule: ForceCpu, DesktopRoute (the compositor's record, driver/contract/bc250_desktop_route.h,
 //   read for every primary), CapsClosed, SourceGeometry, Format, Pitch.
 //
@@ -193,7 +193,7 @@ inline ScanoutPrimaryDecision scanout_primary_decide(const ScanoutSource *source
         if (!bc250_scanout_displayable_open(&out.caps)) return out;
         out.displayable=true;
         mode_width=mode_height=0;
-    } else if (vidpn_source!=BC250_SCANOUT_VIDPN_SOURCE) {
+    } else if (vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED) {
         out.reason=ScanoutPrimaryReason::VidPnSource; return out;
     } else out.caps=query_scanout_caps(source->adapter,source->query);
     out.desktop_read=source->desktop_route!=nullptr;

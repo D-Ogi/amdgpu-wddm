@@ -59,6 +59,7 @@ struct bc250_direct_flip_resource {
     int primary;
     int shared;
     unsigned int vidpn_source;
+    int vidpn_source_implicit;
     unsigned int width;
     unsigned int height;
     unsigned int pitch;
@@ -122,9 +123,18 @@ static __inline enum bc250_direct_flip_refusal bc250_direct_flip_reason(
         return BC250_DIRECT_FLIP_SIDES;
     if (!client->primary || !compositor->primary)
         return BC250_DIRECT_FLIP_PRIMARY;
-    if (client->vidpn_source != BC250_SCANOUT_VIDPN_SOURCE ||
-        compositor->vidpn_source != BC250_SCANOUT_VIDPN_SOURCE)
-        return BC250_DIRECT_FLIP_VIDPN_SOURCE;
+    {
+        const int single = bc250_scanout_single_source(caps);
+        unsigned int comp_source = compositor->vidpn_source;
+        if (comp_source == BC250_VIDPN_SOURCE_UNINITIALIZED &&
+            compositor->vidpn_source_implicit && single)
+            comp_source = BC250_SCANOUT_VIDPN_SOURCE;
+        if (comp_source == BC250_VIDPN_SOURCE_UNINITIALIZED ||
+            (single && comp_source != BC250_SCANOUT_VIDPN_SOURCE) ||
+            (client->vidpn_source != BC250_VIDPN_SOURCE_UNINITIALIZED &&
+             client->vidpn_source != comp_source))
+            return BC250_DIRECT_FLIP_VIDPN_SOURCE;
+    }
     if (!WddmGdiRecordScannable(&client->record, (unsigned int)sizeof(client->record)))
         return BC250_DIRECT_FLIP_CLIENT_SCANNABLE;
     if (!WddmGdiCreatedScannable(&compositor->record, (unsigned int)sizeof(compositor->record)))

@@ -191,8 +191,9 @@ RuntimeHeapImports::RuntimeHeapImports(Device& d,bc250::umd::RuntimeDomain& doma
     mode_list_reader_=&scanout_mode_list_read;
     envelope_=envelope_create(ddi_experiment_name());
 }
-ScanoutModeList RuntimeHeapImports::mode_list_now(unsigned width,unsigned height) const noexcept {
-    return mode_list_reader_(adapter_?adapter_->contract.luid:0,width,height);
+ScanoutModeList RuntimeHeapImports::mode_list_now(D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
+                                                  unsigned width,unsigned height) const noexcept {
+    return mode_list_reader_(adapter_?adapter_->contract.luid:0,source_id,width,height);
 }
 bc250_scanout_caps RuntimeHeapImports::scanout_caps_now() const noexcept {
     if(!adapter_)return {};
@@ -924,6 +925,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     // BD-133: the row of the driver's own Present copy surface of a B8G8R8X8 source, when that is the row (below).
     const AMDGPU_WDDM_SURFACE_FORMAT* own=nullptr;
     bool surface_scanout=false;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID surface_scanout_source=D3DDDI_ID_UNINITIALIZED;
     uint32_t shared_bind=0;
     if(surface){
         const auto* r=request->resource;
@@ -991,34 +993,39 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         // is asked, as the other clauses of scanout-mode.h stand it down. Admitting it would put it in the local
         // segment as a scan-out primary of video present source 0, against the real primary of that source.
         if(primary && !driver_surface){
+            // WDK D3D12DDIARG_CREATERESOURCE_0088 and D3D12DDIARG_CREATEHEAP_0001 carry no VidPnSourceId
+            // or pPrimaryDesc at create time (only D3D12DDIARG_PRESENT_0001 carries VidPnSourceID later).
+            // Source 0 may only be used when the KMD trailer confirms a single-source adapter; on a
+            // multi-source adapter we stand down to a composed primary rather than guessing source 0.
             // The trailer and the compositor's record of this moment: the geometry clause compares the
             // chain with the source mode the kernel driver has committed now, which a game may have changed
             // since the device was made, and dwm.exe may have restarted on another route since then. The
             // off switch is asked first, so a start that turned scan-out off reads neither.
             const bool off=scanout_switch(ddi_experiment_name())==ScanoutSwitch::Off;
             const bc250_scanout_caps caps=off?bc250_scanout_caps{}:scanout_caps_now();
+            const bool single_source=bc250_scanout_single_source(&caps)!=0;
             bc250_desktop_route desktop{};
             const unsigned desktop_status=off?BC250_DESKTOP_ROUTE_READ_ABSENT:desktop_route_now(&desktop);
             const bool desktop_gpu=scanout_desktop_gpu(desktop_status,&desktop,caps);
             ScanoutDecision decision=scanout_decide(ddi_experiment_name(),caps,force_cpu_,desktop_gpu,
                 unsigned(r->Format),unsigned(r->Width),r->Height,request->surface_row_pitch,false,force_cpu_denied_);
             // C71: a chain made before the mode commit is not the trailer's geometry yet. The kernel driver's
-            // mode list is asked only then, and only a geometry it offers turns the answer; every later
-            // clause still applies, and the flip itself still waits for the commit (bc250_scanout_primary.h).
+            // mode list is asked only on a confirmed single-source adapter, and only a geometry it offers turns
+            // the answer; every later clause still applies, and the flip itself still waits for the commit.
             ScanoutModeList modes=ScanoutModeList::NotRead;
-            if(decision.reason==ScanoutStandDown::SourceGeometry){
-                modes=mode_list_now(unsigned(r->Width),r->Height);
+            if(single_source && decision.reason==ScanoutStandDown::SourceGeometry){
+                modes=mode_list_now(BC250_SCANOUT_VIDPN_SOURCE,unsigned(r->Width),r->Height);
                 if(modes==ScanoutModeList::Offered)
                     decision=scanout_decide(ddi_experiment_name(),caps,force_cpu_,desktop_gpu,unsigned(r->Format),
                                             unsigned(r->Width),r->Height,request->surface_row_pitch,true,
                                             force_cpu_denied_);
             }
-            if(decision.admitted){
+            if(single_source && decision.admitted){
                 const auto* direct=amdgpu_wddm_surface_admit(amdgpu_wddm_surface_format_by_dxgi(unsigned(r->Format)),
                                                              AMDGPU_WDDM_SURFACE_SCANOUT_PRIMARY);
                 // The decision has already admitted the row; a null here would be a contract drift between
                 // the two lookups, and the composed primary is the safe answer to that as well.
-                if(direct){row=direct;surface_scanout=true;}
+                if(direct){row=direct;surface_scanout=true;surface_scanout_source=BC250_SCANOUT_VIDPN_SOURCE;}
             }
             scanout_note(decision,caps,force_cpu_,
                          off?"not-read":bc250_desktop_route_text(desktop_status,desktop.route),desktop.pid,modes,
@@ -1106,12 +1113,13 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
             // The v4 record keeps Shared 1 placement but removes its handle-based CPU view. Only this
             // private GPU-copy destination makes that promise; no opener ever reads its resource record.
             hr=allocation.prepare_surface(static_cast<uint32_t>(request->resource->Width),request->resource->Height,
-                 request->surface_row_pitch,surface_format,request->byte_size,nullptr,false,false,false,true,true);
+                 request->surface_row_pitch,surface_format,request->byte_size,nullptr,false,false,false,true,true,
+                 D3DDDI_ID_UNINITIALIZED);
         else
             hr=allocation.prepare_surface(static_cast<uint32_t>(request->resource->Width),request->resource->Height,
                 request->surface_row_pitch,surface_format,request->byte_size,request->rt_owner.handle,
                 ddi_experiment("present-cached"),!ddi_experiment("present-noprimary"),surface_scanout,
-                driver_surface);
+                driver_surface,false,surface_scanout?surface_scanout_source:D3DDDI_ID_UNINITIALIZED);
         if(FAILED(hr))return hr;
     } else if(engine_layout_texture){
         report_.stage=ImportStage::Surface;

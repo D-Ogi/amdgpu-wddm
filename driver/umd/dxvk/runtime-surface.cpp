@@ -43,7 +43,8 @@ HRESULT begin_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &q
         !validFormat) return E_INVALIDARG;
     out.owner=&runtime; out.queue=queue; out.desc=desc;
     out.opened=false; out.bare_open=false;
-    out.primary=request.primary; out.vidpn_source=request.vidpn_source;
+    out.primary=request.primary;
+    out.vidpn_source=request.primary ? request.vidpn_source : BC250_VIDPN_SOURCE_UNINITIALIZED;
     out.scanout=(request.texture.Access&BC250_SURFACE_RESOURCE_SCANOUT)!=0;
     out.record=request.texture;
     out.cross_adapter=request.cross_adapter;
@@ -109,7 +110,7 @@ HRESULT adopt_runtime_surface(RuntimeDevice &runtime,const SurfacePagingQueue &q
     }
     out.owner=&runtime; out.queue=queue; out.desc=desc;
     out.opened=true; out.bare_open=bareOpen;
-    out.vidpn_source=BC250_SCANOUT_VIDPN_SOURCE;
+    out.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
     if (resourceRecord && resourceRecord->Magic==BC250_SURFACE_RESOURCE_MAGIC) {
         out.record=*resourceRecord;
         out.primary=(resourceRecord->Access&BC250_SURFACE_RESOURCE_PRIMARY)!=0;
@@ -290,7 +291,7 @@ HRESULT close_runtime_surface(HostBridge &bridge,VkDevice device,const RuntimeIm
     surface.mapping={};
     surface.owner=nullptr; surface.queue={}; surface.desc={}; surface.pitch=0; surface.bytes=0;
     surface.opened=false; surface.bare_open=false; surface.primary=false; surface.scanout=false;
-    surface.vidpn_source=0; surface.record={};
+    surface.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED; surface.record={};
     surface.cross_adapter=false; surface.cpu_bridge=false; surface.bpp=0;
     surface.nv12={}; surface.texture.preparedInfo={}; surface.texture.preparedLayout={};
     surface.engine={}; surface.form=SurfaceForm::linear;

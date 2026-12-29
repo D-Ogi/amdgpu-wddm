@@ -82,6 +82,9 @@
 // this bit lets application shells admit scan-out primaries in AppContainer while preserving the
 // fail-safe stand-down on older kernel drivers where the bit is 0.
 #define BC250_SCANOUT_CAPS_DESKTOP_GPU 0x40u
+// Set by KMD when the adapter exposes more than one video present source (SourceCount > 1).
+// When clear on a valid DIRECT_FLIP trailer, the adapter is confirmed single-source (source 0 only).
+#define BC250_SCANOUT_CAPS_MULTI_SOURCE 0x100u
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 /* A fixed client policy for this driver load. Keep the desktop primary, its
@@ -214,4 +217,13 @@ static __inline int bc250_scanout_caps_desktop_gpu(const struct bc250_scanout_ca
         caps->size != BC250_SCANOUT_CAPS_BYTES)
         return 0;
     return (caps->flags & BC250_SCANOUT_CAPS_DESKTOP_GPU) != 0u;
+}
+
+// Confirmed single-source adapter: valid trailer with DIRECT_FLIP and MULTI_SOURCE clear.
+static __inline int bc250_scanout_single_source(const struct bc250_scanout_caps* caps)
+{
+    if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION ||
+        !(caps->flags & BC250_SCANOUT_CAPS_DIRECT_FLIP))
+        return 0;
+    return (caps->flags & BC250_SCANOUT_CAPS_MULTI_SOURCE) == 0u;
 }

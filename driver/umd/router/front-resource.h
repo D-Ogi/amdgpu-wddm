@@ -46,6 +46,7 @@ struct Resource {
     bool primary;         // BIND_PRESENT, or a pPrimaryDesc, or an E26R record that says PRIMARY
     bool shared;          // the create asked for a shared surface, or the record says so
     unsigned int vidpn_source;
+    bool vidpn_source_implicit;  // true only when created with BIND_PRESENT and pPrimaryDesc == nullptr
     unsigned int width, height;
     // 0 means "not known here". An opened surface carries its pitch in the LB7A blob its creator wrote. A
     // surface this device created gets the pitch the hosted driver gives every surface it allocates

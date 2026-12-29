@@ -27,11 +27,14 @@
 #pragma once
 #include "runtime-bridge.h"
 #include "../d3d12/stdio-log.h"
+#include "../../kmd/surface_resource_private.h"
 #include <d3dkmthk.h>
 #include <cstdio>
 #include <cstring>
 
 namespace bc250::umd {
+
+static_assert(BC250_VIDPN_SOURCE_UNINITIALIZED==D3DDDI_ID_UNINITIALIZED);
 
 class VBlankPacer {
 public:
@@ -48,16 +51,22 @@ public:
     VBlankPacer &operator=(const VBlankPacer &)=delete;
     // The LUID of the adapter that the device runs on, before the first wait.
     void set_luid(UINT64 luid) noexcept { luid_=luid; }
+    static constexpr D3DDDI_VIDEO_PRESENT_SOURCE_ID select_source(
+        D3DDDI_VIDEO_PRESENT_SOURCE_ID preferred,
+        D3DDDI_VIDEO_PRESENT_SOURCE_ID fallback) noexcept {
+        return preferred!=BC250_VIDPN_SOURCE_UNINITIALIZED ? preferred : fallback;
+    }
     // Waits for count vertical blanks of the output. False when no output of this adapter can be opened or a wait
     // fails; the Present goes on unpaced then, as before this pacer.
-    bool wait(unsigned count) noexcept {
+    bool wait(unsigned count,
+              D3DDDI_VIDEO_PRESENT_SOURCE_ID preferred_source=BC250_VIDPN_SOURCE_UNINITIALIZED) noexcept {
         if (!count) return true;
         AcquireSRWLockExclusive(&lock_);
         if (!tried_) { tried_=true; open(); }
         const D3DKMT_HANDLE adapter=adapter_;
-        const D3DDDI_VIDEO_PRESENT_SOURCE_ID source=source_;
+        const D3DDDI_VIDEO_PRESENT_SOURCE_ID source=select_source(preferred_source,source_);
         ReleaseSRWLockExclusive(&lock_);
-        if (!adapter || !wait_) return false;
+        if (!adapter || !wait_ || source==BC250_VIDPN_SOURCE_UNINITIALIZED) return false;
         D3DKMT_WAITFORVERTICALBLANKEVENT event{};
         event.hAdapter=adapter; event.hDevice=0; event.VidPnSourceId=source;
         for (unsigned i=0;i<count;++i) {
@@ -124,7 +133,7 @@ private:
     PFND3DKMT_CLOSEADAPTER close_=nullptr;
     PFND3DKMT_WAITFORVERTICALBLANKEVENT wait_=nullptr;
     D3DKMT_HANDLE adapter_=0;
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID source_=0;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID source_=BC250_VIDPN_SOURCE_UNINITIALIZED;
 };
 
 }

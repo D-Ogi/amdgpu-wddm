@@ -48,6 +48,7 @@ static_assert(uint32_t(BC250_SURFACE_RESOURCE_MAGIC)==kE26rMagic &&
               uint32_t(BC250_SURFACE_RESOURCE_CPU_READ)==kE26rCpuRead &&
               uint32_t(BC250_SURFACE_RESOURCE_SCANOUT)==kE26rScanout);
 static_assert(sizeof(BC250_SURFACE_RESOURCE_PRIVATE)==64 && sizeof(BC250_WDDM_ALLOCATION_PRIVATE)==32);
+static_assert(BC250_VIDPN_SOURCE_UNINITIALIZED==D3DDDI_ID_UNINITIALIZED);
 // The wire layout is the contract's, field for field: the scan-out record is built by the contract's own
 // builder (Bc250ScanoutRecordInit) and copied into this struct, so every offset must be the same one.
 static_assert(sizeof(E26rResource)==sizeof(BC250_SURFACE_RESOURCE_PRIVATE) &&
@@ -247,14 +248,18 @@ struct AllocationRequest final {
     HRESULT prepare_surface(uint32_t width,uint32_t height,uint32_t pitch,D3DDDIFORMAT format,
                             uint64_t size,HANDLE runtimeOwner=nullptr,bool cpuRead=false,
                             bool primary=true,bool scanout=false,bool driverSurface=false,
-                            bool noCpuAccess=false) noexcept {
+                            bool noCpuAccess=false,
+                            D3DDDI_VIDEO_PRESENT_SOURCE_ID vidpnSourceId=D3DDDI_ID_UNINITIALIZED) noexcept {
         blob={};surface={};resource={};texture={};engine_record={};info={};args={};held=0;
         constexpr uint32_t edge=8192;
         // Scan-out needs the SCANOUT_PRIMARY policy bit (BGRA8, RGBA8 and RGB10A2 today; the caller has
         // already checked the caps with bc250_scanout_format_admitted), and it needs the surface to be a
-        // primary of video present source 0: a scanned-out buffer with no source is a contradiction.
+        // primary bound to an explicit video present source: a scanned-out buffer with no source is a
+        // contradiction, and a non-scanout surface must not claim a source id.
         // Composition keeps the COMPOSED bit and every row that has it.
         if(scanout && (!primary || cpuRead))return E_INVALIDARG;
+        if(scanout && vidpnSourceId==D3DDDI_ID_UNINITIALIZED)return E_INVALIDARG;
+        if(!scanout && vidpnSourceId!=D3DDDI_ID_UNINITIALIZED)return E_INVALIDARG;
         // A surface of the driver's own has no runtime resource and is never scanned out; a request that says
         // otherwise is two contracts at once.
         if(driverSurface && (scanout || runtimeOwner))return E_INVALIDARG;
@@ -286,9 +291,9 @@ struct AllocationRequest final {
         info.pPrivateDriverData=&surface;info.PrivateDriverDataSize=sizeof(surface);
         info.Flags=primary?D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY:D3D12DDI_ALLOCATION_INFO_FLAGS_0022_NONE;
         // A composed primary carries no video present source, because it is never the argument of
-        // SetVidPnSourceAddress. A scan-out primary is exactly that argument, so it names source 0 -
-        // the one source this adapter has - and the kernel driver can match the flip to the surface.
-        info.VidPnSourceId=primary&&!scanout?D3DDDI_ID_UNINITIALIZED:0;
+        // SetVidPnSourceAddress. A scan-out primary carries the caller's explicit source id, and a
+        // non-primary allocation leaves VidPnSourceId at 0.
+        info.VidPnSourceId=scanout?vidpnSourceId:(primary?D3DDDI_ID_UNINITIALIZED:0u);
         // shared stays 1 for a scan-out surface as well: the OS composes this buffer again whenever a
         // window overlaps the output, and the compositor can only open what the record shares. What the
         // SCANOUT bit changes is the placement - the local segment, the only one the display core reads -

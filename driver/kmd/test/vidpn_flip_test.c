@@ -4817,6 +4817,264 @@ static void MultiSourceState(void)
     CHECK(WddmPrimaryExclusiveEnd(&d, BC250_SCANOUT_SOURCE_UNBOUND, gen0, FALSE) == STATUS_SUCCESS && !w.Source[0].WriterActive);
 }
 
+/* Cross-source DirectFlip KMD proof: an allocation created for source 0 (LB7A or BC2A) checked or flipped on
+ * source 1 either produces a valid source-1 flip without touching source 0 or fails closed cleanly with zero
+ * hardware writes and zero state mutation. */
+static void CrossSourceDirectFlipProof(void)
+{
+    BC250_DEVICE d;
+    BC250_WDDM w;
+    BC250_WDDM_OBJECT lb7aClient, bc2aClient, lb7aMismatch, bc2aMismatch, nonScannable, noScanoutReq;
+    BC250_SOURCE_SCANOUT src0Before, src1Before;
+    DXGKARG_SETVIDPNSOURCEADDRESS flip;
+    DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 mpo3;
+    DXGK_MULTIPLANE_OVERLAY_PLANE3 p3, *pp3[1];
+    DXGK_PRIMARYCONTEXTDATA ctx, *pctx[1];
+    DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3 ck;
+    DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 cp, *cpp[1];
+    unsigned hwBefore;
+    LONG geomBefore, segBefore, noReqBefore, alignBefore, gatedBefore;
+
+    memset(&lb7aClient, 0, sizeof(lb7aClient));
+    lb7aClient.Magic = BC250_WDDM_MAGIC_ALLOCATION;
+    lb7aClient.Serial = 0x8101;
+    lb7aClient.UmdAlloc = FALSE;
+    lb7aClient.ScanoutRequested = TRUE;
+    lb7aClient.Scannable = TRUE;
+    lb7aClient.Allocation.Width = 1366;
+    lb7aClient.Allocation.Height = 768;
+    lb7aClient.Allocation.Pitch = 5632;
+    lb7aClient.Allocation.Format = D3DDDIFMT_A8R8G8B8;
+    lb7aClient.Allocation.Size = 5632ull * 768;
+
+    memset(&bc2aClient, 0, sizeof(bc2aClient));
+    bc2aClient.Magic = BC250_WDDM_MAGIC_ALLOCATION;
+    bc2aClient.Serial = 0x8102;
+    bc2aClient.UmdAlloc = TRUE;
+    bc2aClient.ScanoutRequested = TRUE;
+    bc2aClient.Scannable = TRUE;
+    bc2aClient.ScanoutWidth = 1366;
+    bc2aClient.ScanoutHeight = 768;
+    bc2aClient.ScanoutPitch = 5632;
+    bc2aClient.ScanoutFormat = D3DDDIFMT_A8R8G8B8;
+    bc2aClient.UmdBytes = 5632ull * 768;
+
+    /* 1. SourceCount == 1: single-source topology refuses source 1 on Flip, Flip3, and Check3. */
+    Setup(&d, &w, 0);
+    src0Before = w.Source[0];
+    hwBefore = hardware;
+    memset(&flip, 0, sizeof(flip));
+    flip.VidPnSourceId = 1;
+    flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    flip.PrimaryAddress.QuadPart = 0x10000;
+    flip.Flags.FlipOnNextVSync = 1;
+    flip.hAllocation = &lb7aClient;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER && hardware == hwBefore &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0);
+    flip.hAllocation = &bc2aClient;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER && hardware == hwBefore &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0);
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.SegmentId = BC250_WDDM_SEGMENT_VRAM;
+    ctx.SegmentAddress.QuadPart = 0x20000;
+    pctx[0] = &ctx;
+    memset(&p3, 0, sizeof(p3));
+    p3.LayerIndex = 0;
+    p3.PresentId = 7001;
+    p3.InputFlags.Enabled = 1;
+    p3.InputFlags.FlipOnNextVSync = 1;
+    p3.ContextCount = 1;
+    p3.ppContextData = pctx;
+    Mpo3Attributes(&p3.PlaneAttributes);
+    pp3[0] = &p3;
+    memset(&mpo3, 0, sizeof(mpo3));
+    mpo3.VidPnSourceId = 1;
+    mpo3.PlaneCount = 1;
+    mpo3.ppPlanes = pp3;
+    ctx.hAllocation = &lb7aClient;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER && mpo3.OutputFlags.Value == 0 &&
+          hardware == hwBefore && memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0);
+    ctx.hAllocation = &bc2aClient;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER && mpo3.OutputFlags.Value == 0 &&
+          hardware == hwBefore && memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0);
+
+    memset(&ck, 0, sizeof(ck));
+    memset(&cp, 0, sizeof(cp));
+    cp.VidPnSourceId = 1;
+    cp.hAllocation = &lb7aClient;
+    Mpo3Attributes(&cp.PlaneAttributes);
+    cpp[0] = &cp;
+    ck.PlaneCount = 1;
+    ck.ppPlanes = cpp;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d, &ck) == STATUS_SUCCESS && !ck.Supported &&
+          w.Mpo3Checks[BC250_MPO3_SOURCE] == 1);
+
+    /* 2. SourceCount == 2: CheckMultiPlaneOverlaySupport3 on source 1 stays refused (BC250_MPO3_SOURCE). */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632;
+    w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    w.Source[1].PrimaryAddress.QuadPart = 0x1000;
+    w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    {
+        LONG srcChecks = w.Mpo3Checks[BC250_MPO3_SOURCE];
+        cp.hAllocation = &lb7aClient;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d, &ck) == STATUS_SUCCESS && !ck.Supported);
+        cp.hAllocation = &bc2aClient;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d, &ck) == STATUS_SUCCESS && !ck.Supported);
+        CHECK(w.Mpo3Checks[BC250_MPO3_SOURCE] == srcChecks + 2);
+    }
+
+    /* 3. SourceCount == 2, matching 1366x768 BGRA8 VRAM 4 KiB-aligned mode on source 1:
+     *    Legacy Flip, MPO3 Flip, and Destroy all update Source[1] cleanly with zero Source[0] contamination. */
+    src0Before = w.Source[0];
+    hwBefore = hardware;
+    flip.VidPnSourceId = 1;
+    flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    flip.PrimaryAddress.QuadPart = 0x10000;
+    flip.Flags.Value = 0;
+    flip.Flags.FlipOnNextVSync = 1;
+    flip.hAllocation = &lb7aClient;
+    CHECK(Flip(&d, &flip) == STATUS_SUCCESS && hardware == hwBefore + 1 &&
+          programmed_pitch == 5632 && programmed_format == BC250_PLANE_FORMAT_ARGB8888 &&
+          w.Source[1].PrimaryAddress.QuadPart == 0x10000 &&
+          (ULONGLONG)w.Source[1].ScanoutObject == lb7aClient.Serial && w.Source[1].DesiredOwed &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0);
+
+    ctx.hAllocation = &bc2aClient;
+    ctx.SegmentId = BC250_WDDM_SEGMENT_VRAM;
+    ctx.SegmentAddress.QuadPart = 0x20000;
+    p3.PresentId = 7101;
+    p3.InputFlags.Value = 0;
+    p3.InputFlags.Enabled = 1;
+    p3.InputFlags.FlipOnNextVSync = 1;
+    mpo3.VidPnSourceId = 1;
+    CHECK(Flip3(&d, &mpo3) == STATUS_SUCCESS && hardware == hwBefore + 2 &&
+          (ULONGLONG)w.Source[1].ScanoutObject == bc2aClient.Serial &&
+          w.Source[1].Mpo3.PendingValid && w.Source[1].Mpo3.PendingId == 7101 &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0);
+
+    freed = 0;
+    CHECK(Destroy(&d, &bc2aClient) == STATUS_SUCCESS && freed == 1 &&
+          w.Source[1].ScanoutObject == 0 && w.Source[1].PrimaryNeedsRestore &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0);
+
+    /* 4. SourceCount == 2, mismatched mode geometry (1920x1080 client from source 0 on 1366x768 source 1):
+     *    Both LB7A and BC2A refused with BC250_SCANOUT_GEOMETRY on Legacy Flip and Flip3, zero HW writes. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632;
+    w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    w.Source[1].PrimaryAddress.QuadPart = 0x1000;
+    w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    lb7aMismatch = lb7aClient;
+    lb7aMismatch.Serial = 0x8201;
+    lb7aMismatch.Allocation.Width = 1920;
+    lb7aMismatch.Allocation.Height = 1080;
+    lb7aMismatch.Allocation.Pitch = 7680;
+    lb7aMismatch.Allocation.Size = 7680ull * 1080;
+    bc2aMismatch = bc2aClient;
+    bc2aMismatch.Serial = 0x8202;
+    bc2aMismatch.ScanoutWidth = 1920;
+    bc2aMismatch.ScanoutHeight = 1080;
+    bc2aMismatch.ScanoutPitch = 7680;
+    bc2aMismatch.UmdBytes = 7680ull * 1080;
+
+    src0Before = w.Source[0];
+    src1Before = w.Source[1];
+    hwBefore = hardware;
+    geomBefore = w.ScanoutAdmits[BC250_SCANOUT_GEOMETRY];
+    flip.VidPnSourceId = 1;
+    flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    flip.PrimaryAddress.QuadPart = 0x30000;
+    flip.hAllocation = &lb7aMismatch;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_GEOMETRY] == geomBefore + 1 &&
+          hardware == hwBefore &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0 &&
+          memcmp(&w.Source[1], &src1Before, sizeof(src1Before)) == 0);
+    flip.hAllocation = &bc2aMismatch;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_GEOMETRY] == geomBefore + 2 &&
+          hardware == hwBefore &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0 &&
+          memcmp(&w.Source[1], &src1Before, sizeof(src1Before)) == 0);
+    p3.PresentId = 7201;
+    ctx.SegmentId = BC250_WDDM_SEGMENT_VRAM;
+    ctx.SegmentAddress.QuadPart = 0x30000;
+    ctx.hAllocation = &lb7aMismatch;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_GEOMETRY] == geomBefore + 3 &&
+          hardware == hwBefore &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0 &&
+          memcmp(&w.Source[1], &src1Before, sizeof(src1Before)) == 0);
+    ctx.hAllocation = &bc2aMismatch;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_GEOMETRY] == geomBefore + 4 &&
+          hardware == hwBefore &&
+          memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0 &&
+          memcmp(&w.Source[1], &src1Before, sizeof(src1Before)) == 0);
+
+    /* 5. SourceCount == 2, safety refusals on source 1 (both Legacy Flip and Flip3):
+     *    non-scannable LB7A, non-scanout BC2A, APERTURE segment, non-4 KiB address, and ScanoutAdmitGate=0. */
+    nonScannable = lb7aClient;
+    nonScannable.Serial = 0x8301;
+    nonScannable.Scannable = FALSE;
+    noScanoutReq = bc2aClient;
+    noScanoutReq.Serial = 0x8302;
+    noScanoutReq.ScanoutRequested = FALSE;
+
+    segBefore = w.ScanoutAdmits[BC250_SCANOUT_SEGMENT];
+    flip.hAllocation = &nonScannable;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_SEGMENT] == segBefore + 1 && hardware == hwBefore);
+    ctx.hAllocation = &nonScannable;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_SEGMENT] == segBefore + 2 && hardware == hwBefore);
+
+    noReqBefore = w.ScanoutAdmits[BC250_SCANOUT_NOT_REQUESTED];
+    flip.hAllocation = &noScanoutReq;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_NOT_REQUESTED] == noReqBefore + 1 && hardware == hwBefore);
+    ctx.hAllocation = &noScanoutReq;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_NOT_REQUESTED] == noReqBefore + 2 && hardware == hwBefore);
+
+    segBefore = w.ScanoutAdmits[BC250_SCANOUT_SEGMENT];
+    flip.hAllocation = &lb7aClient;
+    flip.PrimarySegment = BC250_WDDM_SEGMENT_APERTURE;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_SEGMENT] == segBefore + 1 && hardware == hwBefore);
+    ctx.hAllocation = &lb7aClient;
+    ctx.SegmentId = BC250_WDDM_SEGMENT_APERTURE;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_SEGMENT] == segBefore + 2 && hardware == hwBefore);
+
+    alignBefore = w.ScanoutAdmits[BC250_SCANOUT_ALIGNMENT];
+    flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    flip.PrimaryAddress.QuadPart = 0x30080;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_ALIGNMENT] == alignBefore + 1 && hardware == hwBefore);
+    ctx.SegmentId = BC250_WDDM_SEGMENT_VRAM;
+    ctx.SegmentAddress.QuadPart = 0x30080;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_ALIGNMENT] == alignBefore + 2 && hardware == hwBefore);
+
+    gatedBefore = w.ScanoutAdmits[BC250_SCANOUT_GATED];
+    w.ScanoutAdmitGate = FALSE;
+    flip.PrimaryAddress.QuadPart = 0x30000;
+    CHECK(Flip(&d, &flip) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_GATED] == gatedBefore + 1 && hardware == hwBefore);
+    ctx.SegmentAddress.QuadPart = 0x30000;
+    CHECK(Flip3(&d, &mpo3) == STATUS_INVALID_PARAMETER &&
+          w.ScanoutAdmits[BC250_SCANOUT_GATED] == gatedBefore + 2 && hardware == hwBefore);
+    CHECK(memcmp(&w.Source[0], &src0Before, sizeof(src0Before)) == 0 &&
+          memcmp(&w.Source[1], &src1Before, sizeof(src1Before)) == 0);
+}
+
 static void BeforeSectionRebindAndAckOtg1(BC250_DEVICE *d)
 {
     /* While the old DPC is in flight (after claiming oldGen and sampling Source, before L), rebind OTG 1
@@ -5721,6 +5979,7 @@ int main(void)
     MultiSourceState();
     PerOtgVsync5a();
     CloneCompletion5b();
+    CrossSourceDirectFlipProof();
     /* Render-only adapter (DisplayBackend == NONE): display/MPO/flip/CRTC_VSYNC DDIs fail closed cleanly while
      * DXGK_INTERRUPT_DMA_COMPLETED stays enabled. */
     {

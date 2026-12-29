@@ -132,6 +132,12 @@ inline ScanoutDecision scanout_decide(const char* experiments,const bc250_scanou
     case BC250_SCANOUT_PRIMARY_FORMAT:out.reason=ScanoutStandDown::Format;break;
     default:out.reason=ScanoutStandDown::Pitch;break;
     }
+    // D3D12DDI create-resource carries no VidPnSourceId or pPrimaryDesc. On a multi-source adapter,
+    // never guess source 0: stand down to a composed primary (CapsClosed).
+    if((caps.flags&BC250_SCANOUT_CAPS_MULTI_SOURCE) &&
+       out.reason!=ScanoutStandDown::ForceCpu && out.reason!=ScanoutStandDown::DesktopRoute){
+        out.reason=ScanoutStandDown::CapsClosed;out.admitted=false;
+    }
     // The clauses this function asked inline up to increment 2 are now the shared rule above, which both
     // application shells call; the PLANE_FORMATS half of the format clause moved with them
     // (driver/contract/bc250_scanout_primary.h).
@@ -205,14 +211,16 @@ struct ScanoutModeKmt {
 // A list longer than this is not read (tools/win/dxgimodes has the same cap). The kernel driver offers a few
 // geometries in a few formats, so a real list is short.
 inline constexpr UINT kScanoutModeListMax=4096;
-// One question: does BC250_SCANOUT_VIDPN_SOURCE of the adapter with this LUID offer a width x height source
-// mode now. The list is counted first and then read; a list that grew between the two calls
+// One question: does source_id of the adapter with this LUID offer a width x height source mode now.
+// The list is counted first and then read; a list that grew between the two calls
 // (STATUS_BUFFER_TOO_SMALL) is counted once more. Only the geometry is compared: the format clause and the
 // kernel driver decide the format, and the list has one entry per format and refresh rate. The adapter handle
 // is this function's own and is closed before it returns; a close that fails makes the answer Failed.
 inline ScanoutModeList scanout_mode_offered(const LUID& luid,const ScanoutModeKmt& kmt,
+                                            D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
                                             unsigned width,unsigned height) noexcept {
-    if(!kmt.open || !kmt.list || !kmt.close || !width || !height)return ScanoutModeList::Failed;
+    if(!kmt.open || !kmt.list || !kmt.close || !width || !height ||
+       source_id==D3DDDI_ID_UNINITIALIZED)return ScanoutModeList::Failed;
     constexpr NTSTATUS buffer_too_small=static_cast<NTSTATUS>(0xC0000023L);   // STATUS_BUFFER_TOO_SMALL
     D3DKMT_OPENADAPTERFROMLUID opened{};opened.AdapterLuid=luid;
     const NTSTATUS open_status=kmt.open(&opened);
@@ -220,7 +228,7 @@ inline ScanoutModeList scanout_mode_offered(const LUID& luid,const ScanoutModeKm
     ScanoutModeList answer=ScanoutModeList::Failed;
     for(int attempt=0;open_status==0 && opened.hAdapter && attempt<2;++attempt){
         D3DKMT_GETDISPLAYMODELIST query{};
-        query.hAdapter=opened.hAdapter;query.VidPnSourceId=BC250_SCANOUT_VIDPN_SOURCE;
+        query.hAdapter=opened.hAdapter;query.VidPnSourceId=source_id;
         if(kmt.list(&query)!=0 || query.ModeCount>kScanoutModeListMax)break;
         if(!query.ModeCount){answer=ScanoutModeList::NotOffered;break;}
         const UINT count=query.ModeCount;
@@ -243,8 +251,9 @@ inline ScanoutModeList scanout_mode_offered(const LUID& luid,const ScanoutModeKm
 }
 // The shell's reader: gdi32's entries, the adapter's LUID. Like the desktop-route record, the caller holds
 // it as a function pointer so that the host tests can answer for the kernel driver.
-inline ScanoutModeList scanout_mode_list_read(UINT64 luid,unsigned width,unsigned height) noexcept {
-    if(!luid)return ScanoutModeList::Failed;
+inline ScanoutModeList scanout_mode_list_read(UINT64 luid,D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
+                                              unsigned width,unsigned height) noexcept {
+    if(!luid || source_id==D3DDDI_ID_UNINITIALIZED)return ScanoutModeList::Failed;
     HMODULE gdi=LoadLibraryExW(L"gdi32.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!gdi)return ScanoutModeList::Failed;
     ScanoutModeKmt kmt{};
@@ -256,7 +265,7 @@ inline ScanoutModeList scanout_mode_list_read(UINT64 luid,unsigned width,unsigne
     entry(kmt.list,"D3DKMTGetDisplayModeList");
     entry(kmt.close,"D3DKMTCloseAdapter");
     LUID adapter{};std::memcpy(&adapter,&luid,sizeof(adapter));
-    const ScanoutModeList answer=scanout_mode_offered(adapter,kmt,width,height);
+    const ScanoutModeList answer=scanout_mode_offered(adapter,kmt,source_id,width,height);
     FreeLibrary(gdi);
     return answer;
 }

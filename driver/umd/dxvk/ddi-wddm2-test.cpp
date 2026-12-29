@@ -237,6 +237,13 @@ void direct_flip_rule() {
     CHECK(has_rule(BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE,[](RuntimeSurface &,RuntimeSurface &b) { b.scanout=false; }));
     CHECK(has_rule(BC250_DIRECT_FLIP_CLIENT_SCANNABLE,[](RuntimeSurface &a,RuntimeSurface &b) { a.scanout=false; b.scanout=false; }));
     CHECK(has_rule(BC250_DIRECT_FLIP_VIDPN_SOURCE,[](RuntimeSurface &,RuntimeSurface &b) { b.vidpn_source=1; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_OK,[](RuntimeSurface &a,RuntimeSurface &b) { a.vidpn_source=1; b.vidpn_source=1; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_VIDPN_SOURCE,[](RuntimeSurface &a,RuntimeSurface &b) {
+        a.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED; b.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+    }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_VIDPN_SOURCE,[](RuntimeSurface &,RuntimeSurface &b) {
+        b.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+    }));
     CHECK(has_rule(BC250_DIRECT_FLIP_GEOMETRY,[](RuntimeSurface &,RuntimeSurface &b) { b.desc.Width=1280; }));
     CHECK(has_rule(BC250_DIRECT_FLIP_GEOMETRY,[](RuntimeSurface &,RuntimeSurface &b) { b.desc.Height=1080; }));
     CHECK(has_rule(BC250_DIRECT_FLIP_PITCH,[](RuntimeSurface &,RuntimeSurface &b) { b.pitch=5120; }));
@@ -775,12 +782,16 @@ void scanout_primary() {
     CHECK(scanout_primary_decide(&byDefault,true,0,87,1920,1200,7680).admitted);
     queries=adapterQueries;
     CHECK(scanout_primary_decide(&off,true,0,87,1920,1200,7680).reason==R::Off);
-    // A buffer without a primary descriptor (a windowed flip-model chain, M746) and a foreign video present
-    // source stand down before the query too.
+    // A buffer without a primary descriptor (a windowed flip-model chain, M746) and an uninitialized video
+    // present source stand down before the query; a valid secondary source id (1) is admitted.
     CHECK(scanout_primary_decide(&on,false,0,87,1920,1200,7680).reason==R::NotPrimary);
     primary.VidPnSourceId=1;
-    CHECK(composed(&on) && request.vidpn_source==1 && adapterQueries==queries);
-    CHECK(scanout_primary_decide(&on,true,1,87,1920,1200,7680).reason==R::VidPnSource);
+    CHECK(convert(&on)==S_OK && request.scanout && request.vidpn_source==1 && adapterQueries==queries+1);
+    CHECK(scanout_primary_decide(&on,true,1,87,1920,1200,7680).admitted);
+    queries=adapterQueries;
+    primary.VidPnSourceId=D3DDDI_ID_UNINITIALIZED;
+    CHECK(composed(&on) && request.vidpn_source==D3DDDI_ID_UNINITIALIZED && adapterQueries==queries);
+    CHECK(scanout_primary_decide(&on,true,D3DDDI_ID_UNINITIALIZED,87,1920,1200,7680).reason==R::VidPnSource);
     primary.VidPnSourceId=0;
     auto window=desc; window.pPrimaryDesc=nullptr;
     window.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE;
@@ -836,7 +847,8 @@ void scanout_primary() {
     CHECK(composed(&unread) && scanout_primary_decide(&unread,true,0,87,1920,1080,7680,1920,1080).reason==R::DesktopRoute);
     CHECK(scanout_primary_decide(&off,true,0,87,1920,1080,7680,1920,1080).reason==R::Off);
     CHECK(scanout_primary_decide(&on,false,0,87,1920,1080,7680,1920,1080).reason==R::NotPrimary);
-    CHECK(scanout_primary_decide(&on,true,1,87,1920,1080,7680,1920,1080).reason==R::VidPnSource);
+    CHECK(scanout_primary_decide(&on,true,1,87,1920,1080,7680,1920,1080).reason==R::Admitted);
+    CHECK(scanout_primary_decide(&on,true,D3DDDI_ID_UNINITIALIZED,87,1920,1080,7680,1920,1080).reason==R::VidPnSource);
     CHECK(scanout_primary_decide(&on,true,0,UINT(DXGI_FORMAT_R10G10B10A2_UNORM),1920,1080,7680,1920,1080).reason==
           R::Format);
     CHECK(scanout_primary_decide(&on,true,0,87,1920,1080,7936,1920,1080).reason==R::Pitch);
@@ -908,7 +920,8 @@ void scanout_primary() {
     CHECK(composed(&unread) && scanout_primary_decide(&unread,true,0,87,1920,1080,7680).reason==R::DesktopRoute);
     CHECK(composed(&off) && scanout_primary_decide(&off,true,0,87,1920,1080,7680).reason==R::Off);
     CHECK(scanout_primary_decide(&on,false,0,87,1920,1080,7680).reason==R::NotPrimary);
-    CHECK(scanout_primary_decide(&on,true,1,87,1920,1080,7680).reason==R::VidPnSource);
+    CHECK(scanout_primary_decide(&on,true,1,87,1920,1080,7680).reason==R::Admitted);
+    CHECK(scanout_primary_decide(&on,true,D3DDDI_ID_UNINITIALIZED,87,1920,1080,7680).reason==R::VidPnSource);
     CHECK(convert_runtime_resource(window,&runtimeResource,request,texture,&on)==S_OK && !request.scanout &&
           !request.primary && request.displayable && !request.texture.Access);
     // BD-223 step R3: with DISPLAYABLE next to DIRECT_FLIP and MPO the window buffer asks too. Its record says
@@ -1187,6 +1200,46 @@ void compositor_direct_flip_and_mpo() {
             BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
         const bc250_direct_flip_resource bpr=direct_flip_resource_of(badPitch);
         CHECK(bc250_direct_flip_reason(&caps,&bpr,&dr,0)==BC250_DIRECT_FLIP_PITCH);
+        // Asymmetric compositor VidPnSourceId truth table (single-source vs multi-source):
+        // - Single-source (MULTI_SOURCE clear): (UNINIT, 0) -> OK; explicit non-zero (1, 2) refused in both
+        //   normal and IMMEDIATE modes; explicit UNINIT refused.
+        // - Multi-source (MULTI_SOURCE set): (UNINIT, 0) -> OK, (UNINIT, 1) -> OK, (1, 1) -> OK,
+        //   (0, 1) -> VIDPN_SOURCE, (1, 0) -> VIDPN_SOURCE, (UNINIT, UNINIT) -> VIDPN_SOURCE, (0, UNINIT) -> VIDPN_SOURCE.
+        {
+            bc250_scanout_caps multiCaps=caps; multiCaps.flags|=BC250_SCANOUT_CAPS_MULTI_SOURCE;
+            RuntimeSurface cl,cp;
+            init_client(cl,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,
+                BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+            init_compositor(cp,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0,BC250_SURFACE_RESOURCE_PRIMARY);
+            cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED; cp.vidpn_source=0;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_OK);
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_OK);
+            // Single-source rejects explicit non-zero sources (1, 2) in normal and IMMEDIATE modes.
+            cp.vidpn_source=1;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(caps,&cl,&cp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=1;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(caps,&cl,&cp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cp.vidpn_source=2; cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(caps,&cl,&cp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            // Multi-source admits explicit matching non-zero sources and rejects mismatches / UNINIT.
+            cp.vidpn_source=1; cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_OK);
+            cl.vidpn_source=1;
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_OK);
+            cl.vidpn_source=0;
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=1; cp.vidpn_source=0;
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED; cp.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=0;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+        }
     }
     // Cross-format RGBA8 client + BGRA8 compositor: admitted with PLANE_FORMATS when flags==0,
     // refused by K4 with D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE.
@@ -1292,13 +1345,29 @@ void compositor_direct_flip_and_mpo() {
         CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
         cs.Format=DXGI_FORMAT_B8G8R8A8_UNORM; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; cs.Supported=TRUE;
         CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
-        // Foreign VidPn source -> safe defaults / unsupported.
+        // Non-zero VidPn source (1) and uninitialized VidPn source -> safe defaults / unsupported
+        // (KMD restricts MPO caps to source 0).
         mpoCaps.VidPnSourceId=1; mpoCaps.MultiplaneOverlayCaps={};
         CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
               mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
               mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==0);
-        cs.VidPnSourceId=1; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; cs.Supported=TRUE;
+        cs.VidPnSourceId=1; cs.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; cs.Supported=TRUE;
         CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
+        mpoCaps.VidPnSourceId=D3DDDI_ID_UNINITIALIZED; mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==0);
+        cs.VidPnSourceId=D3DDDI_ID_UNINITIALIZED; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        cs.Supported=TRUE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
+        // VBlankPacer source selection: explicit preferred source wins over fallback; UNINITIALIZED uses fallback.
+        static_assert(VBlankPacer::select_source(1u,0u)==1u);
+        static_assert(VBlankPacer::select_source(0u,1u)==0u);
+        static_assert(VBlankPacer::select_source(BC250_VIDPN_SOURCE_UNINITIALIZED,2u)==2u);
+        CHECK(VBlankPacer::select_source(1u,0u)==1u &&
+              VBlankPacer::select_source(0u,1u)==0u &&
+              VBlankPacer::select_source(BC250_VIDPN_SOURCE_UNINITIALIZED,2u)==2u);
         // With MPO_PLANE1 + PLANE_FORMATS + SOURCE_MODE_10BIT: 2 planes, RGBA8 and RGB10A2 admitted, FP16 refused.
         trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO|BC250_SCANOUT_CAPS_MPO_PLANE1|
             BC250_SCANOUT_CAPS_PLANE_FORMATS|BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;

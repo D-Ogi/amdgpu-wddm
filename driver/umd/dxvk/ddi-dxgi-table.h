@@ -27,6 +27,7 @@ inline HRESULT APIENTRY unsupported_gamma(DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS *a
 inline bool overlay_caps_admitted(DXGI_DDI_HDEVICE hDevice,D3DDDI_VIDEO_PRESENT_SOURCE_ID vidpnSource,
                                   bc250_scanout_caps &caps) {
     caps={};
+    // KMD currently restricts MPO caps and Check3 to source 0 (BC250_SCANOUT_VIDPN_SOURCE).
     if (!hDevice || vidpnSource!=BC250_SCANOUT_VIDPN_SOURCE) return false;
     auto *storage=reinterpret_cast<DdiDeviceHandle *>(hDevice);
     if (!storage || !storage->owner) return false;

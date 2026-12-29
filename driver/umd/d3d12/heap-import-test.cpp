@@ -85,8 +85,10 @@ static unsigned desktop_double(bc250_desktop_route* record) noexcept {
 static unsigned mode_reads=0;
 static uint32_t offered_width=0,offered_height=0;
 static UINT64 mode_luid=0;
-static ScanoutModeList mode_double(UINT64 luid,unsigned width,unsigned height) noexcept {
- ++mode_reads;mode_luid=luid;
+static D3DDDI_VIDEO_PRESENT_SOURCE_ID mode_source=D3DDDI_ID_UNINITIALIZED;
+static ScanoutModeList mode_double(UINT64 luid,D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
+                                   unsigned width,unsigned height) noexcept {
+ ++mode_reads;mode_luid=luid;mode_source=source_id;
  return width==offered_width && height==offered_height?ScanoutModeList::Offered:ScanoutModeList::NotOffered;
 }
 static unsigned long surface_format=0;
@@ -1731,7 +1733,8 @@ int main(){
   // Every field of the record and the stand-down decision are allocation-request-test's; the shape on
   // the wire is here.
   AllocationRequest direct;
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true)==S_OK);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
   assert(direct.args.PrivateDriverDataSize==64 && direct.args.pPrivateDriverData==&direct.resource);
   std::memcpy(e,direct.args.pPrivateDriverData,sizeof(e));
   assert(e[0]==0x52363245u && e[1]==3 && e[2]==1 && e[3]==5);
@@ -1739,31 +1742,45 @@ int main(){
   assert(direct.info.PrivateDriverDataSize==32);
   {uint32_t d[8];std::memcpy(d,direct.info.pPrivateDriverData,sizeof(d));
    assert(d[0]==0x4137424Cu && d[1]==1 && d[2]==1920 && d[3]==1200 && d[4]==7680 && d[5]==21 && d[6]==7680u*1200u && !d[7]);}
+  // Explicit secondary source id passes through; omitting vidpnSourceId on scanout=true fails closed.
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true,false,
+                                false,1u)==S_OK && direct.info.VidPnSourceId==1u);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,false,false,
+                                false,0u)==E_INVALIDARG);
   // X8 is the other scan-out row of the table and has no DXGI name, so no v3 record can describe it and
   // the compositor could never open it: refused, although the plane itself could read it.
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_X8R8G8B8,7680*1200,handle<void*>(2),false,true,true)==E_NOTIMPL);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_X8R8G8B8,7680*1200,handle<void*>(2),false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_NOTIMPL);
   // The composed-only FP16 row cannot be scanned out, which keeps an FP16 primary on the composition
   // path whatever the instance selects. RGB10A2 and RGBA8 are SCANOUT_PRIMARY rows from 0.7.216.20: the
   // wire shape is the same v3 record with their own DXGI format and the LB7A blob with their own
   // D3DDDIFORMAT (scanout_decide asks the caps first; allocation-request-test drives that).
-  assert(direct.prepare_surface(1920,1200,15360,D3DDDIFMT_A16B16G16R16F,15360*1200,handle<void*>(2),false,true,true)==E_NOTIMPL);
+  assert(direct.prepare_surface(1920,1200,15360,D3DDDIFMT_A16B16G16R16F,15360*1200,handle<void*>(2),false,true,true,
+                                false,false,BC250_SCANOUT_VIDPN_SOURCE)==E_NOTIMPL);
   for(const auto pair:{std::pair<D3DDDIFORMAT,uint32_t>{D3DDDIFMT_A2B10G10R10,24u},
                        std::pair<D3DDDIFORMAT,uint32_t>{D3DDDIFMT_A8B8G8R8,28u}}){
-   assert(direct.prepare_surface(1920,1200,7680,pair.first,7680*1200,handle<void*>(2),false,true,true)==S_OK);
+   assert(direct.prepare_surface(1920,1200,7680,pair.first,7680*1200,handle<void*>(2),false,true,true,false,false,
+                                 BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
    uint32_t r[16];std::memcpy(r,direct.args.pPrivateDriverData,sizeof(r));
    assert(direct.args.PrivateDriverDataSize==64 && r[1]==3 && r[3]==5 && r[8]==pair.second);
    uint32_t d[8];std::memcpy(d,direct.info.pPrivateDriverData,sizeof(d));
    assert(d[4]==7680 && d[5]==uint32_t(pair.first) && direct.info.VidPnSourceId==0);
   }
   // Scan-out contradicts both of the other two intents and is refused rather than silently reduced.
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),true,true,true)==E_INVALIDARG);
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,false,true)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),true,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,false,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
   // The geometry rules are the same ones: a pitch that does not hold the row, and a size that does not
   // hold the rows, are refused before any record is built.
-  assert(direct.prepare_surface(1920,1200,7676,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true)==E_INVALIDARG);
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,4096,handle<void*>(2),false,true,true)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7676,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,4096,handle<void*>(2),false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
   // The pitch pin: a wider pitch is a valid composed primary and not a scan-out one.
-  assert(direct.prepare_surface(1920,1200,7936,D3DDDIFMT_A8R8G8B8,7936ull*1200u,handle<void*>(2),false,true,true)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7936,D3DDDIFMT_A8R8G8B8,7936ull*1200u,handle<void*>(2),false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
   assert(direct.prepare_surface(1920,1200,7936,D3DDDIFMT_A8R8G8B8,7936ull*1200u,handle<void*>(2))==S_OK);
   // M15.14 increment 3: the trailer is read for every primary, so the geometry clause follows the source
   // mode of the moment of the create. A device with no adapter - every other owner of this suite - has no
@@ -1864,12 +1881,15 @@ int main(){
    // double: the kernel driver offers the chain's geometry, so it is a scan-out primary after one list read; it
    // offers another one, so the chain is composed. A chain that is the committed mode reads no list, and nor
    // does a chain that an earlier clause stands down: an offered geometry turns the geometry clause only.
-   assert(carried.mode_list_now(256,64)==ScanoutModeList::Failed);
+   assert(carried.mode_list_now(BC250_SCANOUT_VIDPN_SOURCE,256,64)==ScanoutModeList::Failed);
    carried.read_mode_list_with(&mode_double);probe.contract.luid=0x1234;
    const unsigned list_reads=shell_on?1u:0u;
    trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
+   mode_source=D3DDDI_ID_UNINITIALIZED;
    unsigned reads=mode_reads;create(shell_on);assert(mode_reads==reads+list_reads);
-   assert(!shell_on || mode_luid==0x1234);
+   assert(!shell_on || (mode_luid==0x1234 && mode_source==BC250_SCANOUT_VIDPN_SOURCE));
+   assert(carried.mode_list_now(1u,256,64)==ScanoutModeList::Offered && mode_source==1u);
+   mode_reads=reads+list_reads;
    offered_width=1280;offered_height=720;reads=mode_reads;create(false);assert(mode_reads==reads+list_reads);
    trailer_width=256;trailer_height=64;reads=mode_reads;create(shell_on);assert(mode_reads==reads);
    trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
@@ -1883,11 +1903,20 @@ int main(){
    trailer_width=1920;trailer_height=1080;offered_width=128;offered_height=64;
    reads=mode_reads;create(false);assert(mode_reads==reads+list_reads);
    target.Format=DXGI_FORMAT_B8G8R8A8_UNORM;target.Width=256;surface_width=256;surface_format=D3DDDIFMT_A8R8G8B8;
+   // Multi-source adapter (BC250_SCANOUT_CAPS_MULTI_SOURCE): D3D12 create-resource has no VidPnSourceId,
+   // so both identical-mode and different-mode creates stand down to composed primaries (D3DDDI_ID_UNINITIALIZED)
+   // without calling mode_list_now with a guessed source 0.
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MULTI_SOURCE;
+   trailer_width=256;trailer_height=64;offered_width=256;offered_height=64;
+   reads=mode_reads;create(false);assert(mode_reads==reads);
+   trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
+   reads=mode_reads;create(false);assert(mode_reads==reads);
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP;trailer_width=256;trailer_height=64;
    assert(carried.close_after_engine_retirement()==S_OK && carried.discard_metadata()==0);
    heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
    scanout_block_composed=surfaces-composed_before;
    const unsigned appcontainer_scanout=env_on?2u:0u;
-   assert(scanout_block_composed==(shell_on?9u:14u)+(5u-appcontainer_scanout) &&
+   assert(scanout_block_composed==(shell_on?11u:16u)+(5u-appcontainer_scanout) &&
           scanout_surfaces==(shell_on?5u:0u)+appcontainer_scanout);
    std::printf("scan-out primaries %u (shell %s), trailer queries %u, desktop-route reads %u, mode-list reads %u\n",
                scanout_surfaces,shell_on?"on":"off",trailer_queries,desktop_reads,mode_reads);

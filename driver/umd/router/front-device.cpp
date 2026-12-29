@@ -320,8 +320,9 @@ bool FillCreatedResource(const D3D11DDIARG_CREATERESOURCE *args, Resource *out)
     // format with no row in the shared table keeps 0, which the rule refuses as pitch-unknown.
     const AMDGPU_WDDM_SURFACE_FORMAT *row = amdgpu_wddm_surface_format_by_dxgi(out->format);
     out->pitch = row ? HostedSurfacePitch(out->width, row->bytes_per_pixel) : 0u;
+    out->vidpn_source_implicit = (args->pPrimaryDesc == nullptr);
     out->vidpn_source = args->pPrimaryDesc ? (unsigned int)args->pPrimaryDesc->VidPnSourceId
-                                           : BC250_SCANOUT_VIDPN_SOURCE;
+                                           : BC250_VIDPN_SOURCE_UNINITIALIZED;
     out->record.Magic = BC250_SURFACE_RESOURCE_MAGIC;
     out->record.Version = BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
     out->record.Shared = shared ? 1ul : 0ul;
@@ -350,7 +351,7 @@ void FillOpenedResource(const D3D10DDIARG_OPENRESOURCE *args, Resource *out)
     out->recorded = true;
     out->opened = true;
     out->shared = true;
-    out->vidpn_source = BC250_SCANOUT_VIDPN_SOURCE;
+    out->vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
     if (!args) return;
     if (DecodeRecord(args->pPrivateDriverData, args->PrivateDriverDataSize, &out->record)) {
         out->primary = (out->record.Access & BC250_SURFACE_RESOURCE_PRIMARY) != 0;
@@ -893,25 +894,30 @@ VOID APIENTRY CheckDirectFlipSupport(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURC
     // swizzles is refused by the rule itself, not answered TRUE and then quietly flipped at VUPDATE.
     static_assert(kFlipCheckImmediate == D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE,
                   "front-direct-flip.h mirrors D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE: the WDK value changed");
+    static_assert(BC250_VIDPN_SOURCE_UNINITIALIZED == D3DDDI_ID_UNINITIALIZED,
+                  "surface_resource_private.h mirrors D3DDDI_ID_UNINITIALIZED: the WDK value changed");
     const FlipRefusal reason = FlipReason(caps, client, compositor, checkFlags);
     const bool answer = reason == FlipRefusal::none;
     if (answer) InterlockedIncrement(&dev->direct_flip_true);
     if (supported) *supported = answer ? TRUE : FALSE;
     // The log writes what changes and counts the rest (front-flip-log.h): the compositor asks at every present
     // of a chain it may flip, and increment 2's line per call spent its budget in the first seconds of trial 478.
-    // The key is every field the line prints except the call number and the two handles.
+    // The key hashes every field the line prints (except the call number and the two handles) plus both
+    // vidpn_source values for multi-source change detection while keeping the printed log format frozen.
     unsigned long long key = FlipKeyStart();
     const unsigned long long words[] = {
         answer ? 1ull : 0ull, (unsigned long long)reason, checkFlags, (unsigned long)query, caps.flags,
         caps.post_width, caps.post_height, found_client ? 1ull : 0ull,
         client ? ((client->opened ? 1ull : 0ull) | (client->primary ? 2ull : 0ull) | (client->shared ? 4ull : 0ull))
                : 8ull,
+        client ? client->vidpn_source : BC250_VIDPN_SOURCE_UNINITIALIZED,
         client ? client->width : 0u, client ? client->height : 0u, client ? client->pitch : 0u,
         client ? client->format : 0u, client ? client->record.Version : 0ul, client ? client->record.Access : 0ul,
         found_compositor ? 1ull : 0ull,
         compositor ? ((compositor->opened ? 1ull : 0ull) | (compositor->primary ? 2ull : 0ull) |
-                      (compositor->shared ? 4ull : 0ull))
-                   : 8ull,
+                      (compositor->shared ? 4ull : 0ull) | (compositor->vidpn_source_implicit ? 8ull : 0ull))
+                   : 16ull,
+        compositor ? compositor->vidpn_source : BC250_VIDPN_SOURCE_UNINITIALIZED,
         compositor ? compositor->width : 0u, compositor ? compositor->height : 0u,
         compositor ? compositor->pitch : 0u, compositor ? compositor->format : 0u,
         compositor ? compositor->record.Version : 0ul, compositor ? compositor->record.Access : 0ul};

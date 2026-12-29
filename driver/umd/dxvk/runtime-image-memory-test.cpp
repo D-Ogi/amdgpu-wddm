@@ -367,9 +367,12 @@ int main() {
     surfaceFence=5;
     check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,adopted)==S_OK);
     opened={&identity,31,77}; surfaceFence=9; failSurfaceResident=false; remainingRefs=0;
+    check(adopted.vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED);
     check(adopt_runtime_surface(runtime,queue,opened,request.surface,textureDesc,adopted)==S_FALSE);
+    check(adopted.vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED);
     check(finish_runtime_surface(device,imageDispatch,textureDispatch,properties,adopted)==S_OK);
     check(close_runtime_surface(bridge,device,imageDispatch,textureDispatch,adopted)==S_OK);
+    check(adopted.vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED);
     check(surfaceAllocates==allocationsBeforeAdopt && !opened.runtime_resource);
     // DWM surface interop: bare D3DDDIFMT_X8R8G8B8 -> B8G8R8X8_UNORM, E26R v3 B8G8R8X8_UNORM_SRGB,
     // surface metadata (opened, bare_open, primary, scanout, record) preserved & cleared on close.

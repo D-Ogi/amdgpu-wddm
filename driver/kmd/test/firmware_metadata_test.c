@@ -135,7 +135,7 @@ static NTSTATUS AmdIdentityQuery(void* process,const void* capability,volatile l
 #define BC250_WDDM_NODE_COMPUTE 2u
 // BD-247: ScanoutCapsLogged holds the trailer flags last logged, plus 1, so a line is written only on a change.
 // BD-223 Part S: ScaledPlane holds the start-latched scaled-plane flags passed to WddmMpoFlags.
-typedef struct {BOOLEAN DirectFlipHandshake;unsigned NodeCount;volatile long ScanoutCapsLogged;ULONG ScaledPlane;} BC250_WDDM;
+typedef struct {BOOLEAN DirectFlipHandshake;unsigned NodeCount;volatile long ScanoutCapsLogged;ULONG ScaledPlane;ULONG SourceCount;} BC250_WDDM;
 static long InterlockedExchange(volatile long* p,long v){long old=*p;*p=v;return old;}
 static unsigned trailerLines;
 static void GuardLog(const char* format,...){(void)format;trailerLines++;}
@@ -304,6 +304,7 @@ int main(int argc,char**argv)
         // (2) With it on, and a buffer that holds the whole trailer: every header field, the flag, the
         // POST geometry, the identity trailer before it untouched, the caller's bytes after it untouched.
         wddm->DirectFlipHandshake=1;
+        wddm->SourceCount=1u;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
@@ -491,7 +492,8 @@ int main(int argc,char**argv)
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         for(j=BC250_ADAPTER_CAPS_BYTES;j<sizeof(extended);j++) CHECK(extended[j]==0xA5);
-        wddm->DirectFlipHandshake=1;d.DcnPlaneFormats=0;
+        wddm->DirectFlipHandshake=1;
+        wddm->SourceCount=1u;d.DcnPlaneFormats=0;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
@@ -522,6 +524,23 @@ int main(int argc,char**argv)
                         CHECK(bc250_scanout_caps_desktop_gpu(&scanout)==(expect!=0u));
                     }
             d.DesktopCompositorReported=0;d.DesktopCpuCompositor=0;testDesktopKillSwitch=0;
+        }
+        // (2d) SourceCount == 0 withholds DIRECT_FLIP (and DISPLAYABLE/MPO/single-source);
+        // SourceCount == 1 confirms single-source; SourceCount > 1 sets BC250_SCANOUT_CAPS_MULTI_SOURCE.
+        {
+            const ULONG counts[]={0u,1u,2u,4u};
+            unsigned ci;
+            for(ci=0;ci<RTL_NUMBER_OF(counts);ci++) {
+                const unsigned int expect=counts[ci]==0u ? 0u :
+                    (FLIP_SHOWN | (counts[ci]>1u ? BC250_SCANOUT_CAPS_MULTI_SOURCE : 0u));
+                wddm->SourceCount=counts[ci];
+                memset(extended,0xA5,sizeof(extended));
+                CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+                memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+                CHECK(scanout.flags==expect);
+                CHECK(bc250_scanout_single_source(&scanout)==(counts[ci]==1u ? 1 : 0));
+            }
+            wddm->SourceCount=1u;
         }
         memcpy(&identity,extended+BC250_ADAPTER_IDENTITY_OFFSET,sizeof(identity));
         CHECK(identity.magic==BC250_ADAPTER_IDENTITY_MAGIC && identity.size==sizeof(identity));
