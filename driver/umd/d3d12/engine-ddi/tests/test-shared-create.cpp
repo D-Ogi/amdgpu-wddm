@@ -233,6 +233,7 @@ void test_shared_create(Env& env) {
         // B8G8R8X8_UNORM, at the lab's 624x441. It must be inside the envelope and get a linear image of the
         // engine; outside it, the create took an ordinary allocation with no record and its open was refused.
         // The fourth byte of an X format is undefined, so only the three colour bytes are compared.
+        {Shape{384, 261, DXGI_FORMAT_B8G8R8X8_UNORM}, {0.2f, 0.4f, 0.6f, 1.0f}, 0x00336699u, 0x00ffffffu},
         {Shape{624, 441, DXGI_FORMAT_B8G8R8X8_UNORM}, {0.2f, 0.4f, 0.6f, 1.0f}, 0x00336699u, 0x00ffffffu},
         {Shape{64, 48, DXGI_FORMAT_B8G8R8X8_UNORM_SRGB}, {1.0f, 0.0f, 0.0f, 1.0f}, 0x00ff0000u, 0x00ffffffu},
     };
@@ -260,13 +261,23 @@ void test_shared_create(Env& env) {
                static_cast<unsigned long long>(m.last_byte_size), static_cast<unsigned long long>(m.last_layout_size),
                static_cast<unsigned long long>(m.last_alignment));
         if (hr != S_OK) continue;
-        // The destroy needs the surface's allocation by name, exactly as a primary's destroy does: the shell
-        // releases it by its runtime resource, inside that resource's own DDI.
-        D3DKMT_HANDLE presented = 0;
-        const HRESULT named = engine_ddi::present_allocation(device.context, target.hres(), &presented);
-        checkf(named == S_OK && presented,
-               "shared create %ux%u: the created surface names its allocation to its own destroy (hr %08lx)", s.width,
-               s.height, static_cast<unsigned long>(named));
+        // Only the windowed Blt source must go through the copy. The same allocation
+        // is still a valid destination and belongs to this device at destroy.
+        D3DKMT_HANDLE presented = 1;
+        checkf(engine_ddi::present_allocation(device.context, target.hres(), true, &presented) == E_INVALIDARG &&
+                   !presented,
+               "shared create %ux%u: no direct windowed Blt", s.width, s.height);
+        checkf(engine_ddi::present_allocation(device.context, target.hres(), false, &presented) == S_OK &&
+                   presented && presented == m.last_allocation,
+               "shared create %ux%u: other present forms keep the allocation", s.width, s.height);
+        D3DKMT_HANDLE destination = 0, owner = 0;
+        void* cookie = nullptr;
+        checkf(engine_ddi::present_destination_allocation(device.context, target.hres(), &destination) == S_OK &&
+                   destination == m.last_allocation,
+               "shared create %ux%u: Blt destination keeps the allocation", s.width, s.height);
+        checkf(engine_ddi::destroy_owner_allocation(device.context, target.hheap(), target.hres(), &owner, &cookie) ==
+                   S_OK && owner == m.last_allocation && cookie == &m,
+               "shared create %ux%u: destroy keeps the allocation and cookie", s.width, s.height);
         // Nothing else lives on a linear surface's memory.
         Buffer beside;
         const HRESULT placed = create_placed_buffer(env, device, target, 0, 4096, beside);

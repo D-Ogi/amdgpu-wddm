@@ -904,14 +904,12 @@ HRESULT update_tile_mappings(EngineQueue* queue, D3D12DDI_HRESOURCE resource, UI
 HRESULT copy_tile_mappings(EngineQueue* queue, D3D12DDI_HRESOURCE dst, const D3D12DDI_TILED_RESOURCE_COORDINATE* dst_start,
                            D3D12DDI_HRESOURCE src, const D3D12DDI_TILED_RESOURCE_COORDINATE* src_start,
                            const D3D12DDI_TILE_REGION_SIZE* size, D3D12DDI_TILE_MAPPING_FLAGS flags) noexcept;
-// Present, and the destroy's owner scope: the runtime allocation of a surface this device created as a linear
-// surface of its own - a linear primary or a shared create - one image from the first byte of its allocation.
-// E_INVALIDARG for any other resource, and *allocation is 0 unless S_OK. An opened shared surface is refused
-// here on purpose: it is nobody's primary and only its creator's own destroy may release that allocation, which
-// is what the destroy slot uses this answer for.
-HRESULT present_allocation(DeviceContext* context, D3D12DDI_HRESOURCE resource,
+// A direct source must be a linear surface created here. For a windowed Blt it must also be a primary.
+// A shared create needs the copy's present context for that Blt. Other present forms retain
+// their direct answer. On refusal *allocation is zero. Destroy uses destroy_owner_allocation below.
+HRESULT present_allocation(DeviceContext* context, D3D12DDI_HRESOURCE resource, bool windowed_blt,
                            D3DKMT_HANDLE* allocation) noexcept;
-// The same answer for the destination of a blt-model Present, which may also be a surface this device opened
+// A Blt destination can be a primary, a shared create or a surface this device opened
 // (ResourceKind::Opened). The runtime named it and owns it for the call; nothing of its lifetime is ours, so this
 // form must never be used for the destroy's owner scope. Before BD-075 no opened resource could exist and the two
 // questions had one answer; giving the destination the stricter answer turned a legal Present into a removed

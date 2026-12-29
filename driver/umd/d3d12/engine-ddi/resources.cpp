@@ -4776,28 +4776,35 @@ HRESULT adopt_memory(DeviceContext* c, const AdoptRequest& request, ImportedMemo
     return S_OK;
 }
 
-// One rule, two admitted kinds. `opened` is the destination form: see engine-ddi.h for why the two questions
-// must not share an answer.
-HRESULT linear_surface_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, bool opened,
+enum class LinearUse { Source, BltSource, Destination };
+
+HRESULT linear_surface_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, LinearUse use,
                                  D3DKMT_HANDLE* allocation) noexcept {
     if (!allocation) return E_INVALIDARG;
     *allocation = 0;
     if (!c) return E_INVALIDARG;
     auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
+    const bool opened = use == LinearUse::Destination;
     const bool kind = r && (r->kind == ResourceKind::Committed || (opened && r->kind == ResourceKind::Opened));
     if (!r || !kind || c->mode != MemoryMode::RuntimeBacked || !r->backing || !r->backing->imported ||
         !r->backing->linear || r->offset || !r->linear_row_pitch || !r->backing->memory.allocation)
+        return E_INVALIDARG;
+    // A shared create has linear bytes but no primary. Direct presentation keeps the
+    // UMD queue context, which WddmBuildGpuPresent refuses before it reads either allocation.
+    // Use the existing ordered copy on its separate present context for this Blt.
+    if (use == LinearUse::BltSource && !(r->backing->desc.Flags & D3D12DDI_HEAP_FLAG_PRIMARY))
         return E_INVALIDARG;
     *allocation = r->backing->memory.allocation;
     return S_OK;
 }
 
-HRESULT present_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, D3DKMT_HANDLE* allocation) noexcept {
-    return linear_surface_allocation(c, hres, false, allocation);
+HRESULT present_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, bool windowed_blt,
+                           D3DKMT_HANDLE* allocation) noexcept {
+    return linear_surface_allocation(c, hres, windowed_blt ? LinearUse::BltSource : LinearUse::Source, allocation);
 }
 
 HRESULT present_destination_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, D3DKMT_HANDLE* allocation) noexcept {
-    return linear_surface_allocation(c, hres, true, allocation);
+    return linear_surface_allocation(c, hres, LinearUse::Destination, allocation);
 }
 
 HRESULT destroy_owner_allocation(DeviceContext* c, D3D12DDI_HHEAP hheap, D3D12DDI_HRESOURCE hres,

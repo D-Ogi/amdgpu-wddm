@@ -342,11 +342,12 @@ struct PresentSourceCall {
     D3D12DDI_HRESOURCE surface;
     Device* device;
     unsigned* stage;
+    bool windowed_blt;
     HANDLE present_context;                     // set by a copy: the context its kernel present is made on
 };
 HRESULT present_source_direct(void* state,D3DKMT_HANDLE* allocation) noexcept {
     const auto& call=*static_cast<const PresentSourceCall*>(state);
-    return engine_ddi::present_allocation(call.engine,call.surface,allocation);
+    return engine_ddi::present_allocation(call.engine,call.surface,call.windowed_blt,allocation);
 }
 HRESULT present_copy_mark_of(void* state,PresentCopyListMark** mark) noexcept {
     const auto& call=*static_cast<const PresentSourceCall*>(state);
@@ -432,7 +433,8 @@ HRESULT present_outputs(Device& device,D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMM
     // without private driver data: the queue's context is a UMD context, and the kernel driver refuses a present on
     // one (present-context.h, lab arm B of 2026-10-12 17:26Z). A failure is the device error of this present, as
     // every other stage's; a refusal for want of a reusable surface or of budget comes before anything is recorded.
-    PresentSourceCall call{engine_context(device),list,args->phSurfacesToPresent[0].hSurface,&device,&stage,nullptr};
+    PresentSourceCall call{engine_context(device),list,args->phSurfacesToPresent[0].hSurface,&device,&stage,
+                           present_copy_flags_admitted(args->Flags),nullptr};
     if(args->hDstResource.pDrvPrivate){
         stage=4;
         // The destination may also be a surface this device opened (BD-075): the runtime named it and owns it for

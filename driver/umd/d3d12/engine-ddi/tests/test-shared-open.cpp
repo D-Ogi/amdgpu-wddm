@@ -216,10 +216,9 @@ void test_shared_open(Env& env) {
                static_cast<unsigned long long>(m.last_adopt_byte_size),
                static_cast<unsigned long long>(m.last_adopt_alignment));
         if (hr == S_OK) {
-            // An opened resource is not a primary: present_allocation refuses it, because the destroy slot asks
-            // that question to find out whose allocation it is to release, and this process is not the creator.
+            // A surface opened here can be a destination but never a direct source.
             D3DKMT_HANDLE presented = 1;
-            const HRESULT named = engine_ddi::present_allocation(device.context, opened.hres(), &presented);
+            const HRESULT named = engine_ddi::present_allocation(device.context, opened.hres(), true, &presented);
             checkf(named == E_INVALIDARG && !presented,
                    "shared open: present_allocation refuses an opened resource (hr %08lx)",
                    static_cast<unsigned long>(named));
