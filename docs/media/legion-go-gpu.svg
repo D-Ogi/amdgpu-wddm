@@ -1,57 +1,57 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="455" viewBox="0 0 880 455" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
-  <title id="title">GPU tests on the Lenovo Legion Go</title>
-  <desc id="description">Bars show the change in median FPS from stock AMD to Nagi. Left is lower and right is higher. 2560 x 1600   /   Ultra Vulkan -8.0%. 2560 x 1600   /   Ultra D3D12 -2.9%. 2560 x 1600   /   Ultra D3D11 -2.1%. 1280 x 720   /   High Vulkan -10.1%. 1280 x 720   /   High D3D12 -9.6%. 1280 x 720   /   High D3D11 -1.5%.</desc>
-  <rect x="0.00" y="0" width="880.00" height="455" fill="#0D1729"/>
-  <text x="28" y="40" text-anchor="start" fill="#F6F9FE" font-size="28" font-weight="700">GPU tests</text>
-  <text x="852" y="38" text-anchor="end" fill="#91ACD5" font-size="18" font-weight="700">Two resolutions</text>
+  <title id="title">GPU tests on the Lenovo Legion Go, 29 December 2026</title>
+  <desc id="description">Bars show the change in average FPS from stock AMD to Nagi. Left is lower and right is higher. 2560 x 1600 Vulkan: Nagi 39.8 FPS, AMD 37.8 FPS, +5.4%. 2560 x 1600 D3D12: Nagi 35.8 FPS, AMD 37.0 FPS, -3.2%. 2560 x 1600 D3D11: Nagi 35.3 FPS, AMD 38.8 FPS, -9.0%. 1280 x 720 Vulkan: Nagi 84.6 FPS, AMD 71.7 FPS, +17.9%. 1280 x 720 D3D12: Nagi 71.5 FPS, AMD 71.5 FPS, +0.1%. 1280 x 720 D3D11: Nagi 69.0 FPS, AMD 74.4 FPS, -7.2%.</desc>
+  <rect x="0" y="0" width="880" height="455" fill="#0D1729"/>
+  <text x="28" y="40" text-anchor="start" fill="#F6F9FE" font-size="28" font-weight="700">Nagi vs stock AMD</text>
+  <text x="852" y="38" text-anchor="end" fill="#91ACD5" font-size="16" font-weight="700">LEGION GO  /  ULTRA  /  29 DEC 2026</text>
   <text x="28" y="75" text-anchor="start" fill="#B8C6DA" font-size="17" font-weight="700">API</text>
-  <text x="155" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">-20%</text>
-  <text x="265" y="75" text-anchor="middle" fill="#F6F9FE" font-size="16" font-weight="700">AMD  0%</text>
-  <text x="375" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">+20%</text>
-  <text x="485" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">+40%</text>
-  <text x="605" y="75" text-anchor="end" fill="#B8C6DA" font-size="17" font-weight="700">Change</text>
-  <text x="730" y="75" text-anchor="end" fill="#B8C6DA" font-size="17" font-weight="700">Nagi FPS</text>
+  <text x="210" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">-10%</text>
+  <text x="430" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">+10%</text>
+  <text x="540" y="75" text-anchor="middle" fill="#B8C6DA" font-size="16" font-weight="400">+20%</text>
+  <text x="320" y="75" text-anchor="middle" fill="#F6F9FE" font-size="16" font-weight="700">AMD  0%</text>
+  <text x="655" y="75" text-anchor="end" fill="#B8C6DA" font-size="17" font-weight="700">Change</text>
+  <text x="755" y="75" text-anchor="end" fill="#B8C6DA" font-size="17" font-weight="700">Nagi FPS</text>
   <text x="852" y="75" text-anchor="end" fill="#B8C6DA" font-size="17" font-weight="700">AMD FPS</text>
-  <rect x="0.00" y="91" width="880.00" height="39" fill="#16263D"/>
-  <text x="28" y="117" text-anchor="start" fill="#F6F9FE" font-size="19" font-weight="700">2560 x 1600   /   Ultra</text>
-  <path d="M155 130 L155 268" stroke="#32445D" stroke-width="1"/>
-  <path d="M375 130 L375 268" stroke="#32445D" stroke-width="1"/>
-  <path d="M485 130 L485 268" stroke="#32445D" stroke-width="1"/>
+  <rect x="0" y="91" width="880" height="39" fill="#16263D"/>
+  <text x="28" y="117" text-anchor="start" fill="#F6F9FE" font-size="19" font-weight="700">2560 x 1600</text>
+  <path d="M210 130 V268" stroke="#32445D" stroke-width="1"/>
+  <path d="M430 130 V268" stroke="#32445D" stroke-width="1"/>
+  <path d="M540 130 V268" stroke="#32445D" stroke-width="1"/>
   <text x="28" y="160" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">Vulkan</text>
-  <rect x="221.11" y="144" width="43.89" height="18" fill="#FFB47A"/>
-  <text x="605" y="160" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-8.0%</text>
-  <text x="730" y="160" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">36.9</text>
-  <text x="852" y="160" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">40.1</text>
+  <rect x="320.00" y="144" width="59.76" height="18" fill="#58E2C2"/>
+  <text x="655" y="160" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+5.4%</text>
+  <text x="755" y="160" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">39.8</text>
+  <text x="852" y="160" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">37.8</text>
   <text x="28" y="205" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D12</text>
-  <rect x="248.87" y="189" width="16.13" height="18" fill="#FFB47A"/>
-  <text x="605" y="205" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-2.9%</text>
-  <text x="730" y="205" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">36.4</text>
-  <text x="852" y="205" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">37.5</text>
+  <rect x="284.61" y="189" width="35.39" height="18" fill="#FFB47A"/>
+  <text x="655" y="205" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-3.2%</text>
+  <text x="755" y="205" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">35.8</text>
+  <text x="852" y="205" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">37.0</text>
   <text x="28" y="250" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
-  <rect x="253.42" y="234" width="11.58" height="18" fill="#FFB47A"/>
-  <text x="605" y="250" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-2.1%</text>
-  <text x="730" y="250" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">37.2</text>
-  <text x="852" y="250" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">38.0</text>
-  <path d="M265 130 L265 268" stroke="#AABDD9" stroke-width="1"/>
-  <rect x="0.00" y="268" width="880.00" height="39" fill="#16263D"/>
-  <text x="28" y="294" text-anchor="start" fill="#F6F9FE" font-size="19" font-weight="700">1280 x 720   /   High</text>
-  <path d="M155 307 L155 445" stroke="#32445D" stroke-width="1"/>
-  <path d="M375 307 L375 445" stroke="#32445D" stroke-width="1"/>
-  <path d="M485 307 L485 445" stroke="#32445D" stroke-width="1"/>
+  <rect x="221.14" y="234" width="98.86" height="18" fill="#FFB47A"/>
+  <text x="655" y="250" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-9.0%</text>
+  <text x="755" y="250" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">35.3</text>
+  <text x="852" y="250" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">38.8</text>
+  <path d="M320 130 V268" stroke="#AABDD9" stroke-width="1"/>
+  <rect x="0" y="268" width="880" height="39" fill="#16263D"/>
+  <text x="28" y="294" text-anchor="start" fill="#F6F9FE" font-size="19" font-weight="700">1280 x 720</text>
+  <path d="M210 307 V445" stroke="#32445D" stroke-width="1"/>
+  <path d="M430 307 V445" stroke="#32445D" stroke-width="1"/>
+  <path d="M540 307 V445" stroke="#32445D" stroke-width="1"/>
   <text x="28" y="337" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">Vulkan</text>
-  <rect x="209.69" y="321" width="55.31" height="18" fill="#FFB47A"/>
-  <text x="605" y="337" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-10.1%</text>
-  <text x="730" y="337" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">112.7</text>
-  <text x="852" y="337" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">125.3</text>
+  <rect x="320.00" y="321" width="197.35" height="18" fill="#58E2C2"/>
+  <text x="655" y="337" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+17.9%</text>
+  <text x="755" y="337" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">84.6</text>
+  <text x="852" y="337" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">71.7</text>
   <text x="28" y="382" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D12</text>
-  <rect x="211.98" y="366" width="53.02" height="18" fill="#FFB47A"/>
-  <text x="605" y="382" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-9.6%</text>
-  <text x="730" y="382" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">107.8</text>
-  <text x="852" y="382" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">119.3</text>
+  <rect x="320.00" y="366" width="1.13" height="18" fill="#58E2C2"/>
+  <text x="655" y="382" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+0.1%</text>
+  <text x="755" y="382" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">71.5</text>
+  <text x="852" y="382" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">71.5</text>
   <text x="28" y="427" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
-  <rect x="257.00" y="411" width="8.00" height="18" fill="#FFB47A"/>
-  <text x="605" y="427" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-1.5%</text>
-  <text x="730" y="427" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">122.0</text>
-  <text x="852" y="427" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">123.8</text>
-  <path d="M265 307 L265 445" stroke="#AABDD9" stroke-width="1"/>
+  <rect x="240.27" y="411" width="79.73" height="18" fill="#FFB47A"/>
+  <text x="655" y="427" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-7.2%</text>
+  <text x="755" y="427" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">69.0</text>
+  <text x="852" y="427" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">74.4</text>
+  <path d="M320 307 V445" stroke="#AABDD9" stroke-width="1"/>
 </svg>
