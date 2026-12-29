@@ -59,10 +59,30 @@ typedef struct BC250_DISPLAY_INVENTORY {
     unsigned Sources, Children;
 } BC250_DISPLAY_INVENTORY;
 
-static inline BC250_DISPLAY_INVENTORY Bc250DisplayStartInventory(
-    BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps)
+/* The first Windows route keeps its UID across starts. Zero means no child
+ * in this inventory. Do not mask inputs to the 24 bits of a change record. */
+#define BC250_DISPLAY_FIRST_UID   0x250001ul
+#ifndef BC250_DISPLAY_MAX_TARGETS
+#define BC250_DISPLAY_MAX_TARGETS 4u
+#endif
+typedef char bc250_display_max_targets_limit_check[
+    (BC250_DISPLAY_MAX_TARGETS >= 1u && BC250_DISPLAY_MAX_TARGETS <= 31u) ? 1 : -1];
+
+/* Derive the admitted Windows source and child inventory from hardware display
+ * backend and DCN caps, bounded by MaxSources (<= 15u, 4-bit scan-out caps
+ * ceiling) and MaxChildren (<= BC250_DISPLAY_MAX_TARGETS). Sources equals
+ * min(Pipes, TimingGenerators, sourceCap) and is intentionally not capped by
+ * MaxChildren so DisplayPort MST dynamic targets can share a physical connector. */
+static inline BC250_DISPLAY_INVENTORY Bc250DisplayInventoryForCaps(
+    BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps,
+    unsigned MaxSources, unsigned MaxChildren)
 {
     BC250_DISPLAY_INVENTORY result = {0u, 0u, 0u, 0u};
+    unsigned sourceCap = MaxSources <= 15u ? MaxSources : 15u;
+    unsigned childCap = MaxChildren < BC250_DISPLAY_MAX_TARGETS
+        ? MaxChildren : BC250_DISPLAY_MAX_TARGETS;
+    unsigned sources;
+
     if (Backend == BC250_DISPLAY_BACKEND_DCN_2_01 && Caps && Caps->Version == BC250_DCN_2_01) {
         result.Pipes = Caps->Pipes;
         result.TimingGenerators = Caps->TimingGenerators;
@@ -70,18 +90,21 @@ static inline BC250_DISPLAY_INVENTORY Bc250DisplayStartInventory(
         result.Pipes = BC250_PHX_DCN314_HUBP_COUNT;
         result.TimingGenerators = BC250_PHX_DCN314_OTG_COUNT;
     }
-    if (result.Pipes && result.TimingGenerators) {
-        /* Only the first route has a complete Windows implementation. */
-        result.Sources = 1u;
-        result.Children = 1u;
+    if (result.Pipes && result.TimingGenerators && sourceCap && childCap) {
+        sources = result.Pipes < result.TimingGenerators ? result.Pipes : result.TimingGenerators;
+        if (sources > sourceCap) sources = sourceCap;
+        result.Sources = sources;
+        result.Children = childCap;
     }
     return result;
 }
 
-/* The first Windows route keeps its UID across starts. Zero means no child
- * in this inventory. Do not mask inputs to the 24 bits of a change record. */
-#define BC250_DISPLAY_FIRST_UID   0x250001ul
-#define BC250_DISPLAY_MAX_TARGETS 4u
+static inline BC250_DISPLAY_INVENTORY Bc250DisplayStartInventory(
+    BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps)
+{
+    /* Only the first route has a complete Windows implementation. */
+    return Bc250DisplayInventoryForCaps(Backend, Caps, 1u, 1u);
+}
 
 static inline unsigned long Bc250DisplayChildUid(BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps)
 {

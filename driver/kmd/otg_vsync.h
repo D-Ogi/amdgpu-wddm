@@ -16,6 +16,8 @@
 #ifndef BC250_OTG_COUNT
 #define BC250_OTG_COUNT 4u
 #endif
+typedef char bc250_otg_count_limit_check[
+    (BC250_OTG_COUNT >= 1u && BC250_OTG_COUNT <= 31u) ? 1 : -1];
 
 typedef enum _BC250_OTG_STATE {
     BC250_OTG_UNBOUND = 0,

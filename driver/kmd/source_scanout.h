@@ -16,7 +16,8 @@
 #ifndef BC250_SCANOUT_SOURCES
 #define BC250_SCANOUT_SOURCES 4u
 #endif
-typedef char bc250_scanout_sources_limit_check[BC250_SCANOUT_SOURCES <= 15u ? 1 : -1];
+typedef char bc250_scanout_sources_limit_check[
+    (BC250_SCANOUT_SOURCES >= 1u && BC250_SCANOUT_SOURCES <= 15u) ? 1 : -1];
 
 #ifndef BC250_SCANOUT_SOURCES_ONLY
 

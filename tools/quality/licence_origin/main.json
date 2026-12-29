@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5965,
+  "ours": 5967,
   "mixed": 79,
   "foreign": 120
  },
@@ -6191,6 +6191,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_synthetic_adapter.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_telemetry_escape.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -6362,6 +6367,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/submit_watchdog_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/synthetic_adapter_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
