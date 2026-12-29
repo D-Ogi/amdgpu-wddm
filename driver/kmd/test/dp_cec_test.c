@@ -500,14 +500,452 @@ static void TestAbiLayout(void)
     CHECK(BC250_DP_CEC_CAP_MULTI_LA == DP_CEC_MULTIPLE_LA_CAPABLE);
 }
 
-int main(void)
+typedef struct TRACE_MOCK {
+    int Dump;
+    uint64_t Hash;
+    uint32_t CurrentCalls;
+    uint32_t FailCurrentOnCall; // 1-based; 0 = never
+    uint32_t ReadCalls;
+    uint32_t FailReadOnCall;    // 1-based; 0 = never
+    uint32_t WriteCalls;
+    uint32_t FailWriteOnCall;   // 1-based; 0 = never
+    uint64_t NowUs;
+    uint64_t NowSchedule[8];
+    uint32_t NowScheduleLen;
+    uint32_t NowIdx;
+    uint32_t DelayCalls;
+    uint8_t TxInfo;
+    uint8_t IrqSchedule[8];
+    uint32_t IrqScheduleLen;
+    uint32_t IrqIdx;
+    uint8_t RxInfo;
+    uint8_t RxBuf[16];
+    uint8_t TxBuf[16];
+    uint32_t TxBufLen;
+    uint8_t TxCmdWritten;
+    int TxCmdSeen;
+} TRACE_MOCK;
+
+static void TraceHashBytes(uint64_t *hash, const char *s)
 {
+    while (*s) {
+        *hash ^= (uint8_t)(*s++);
+        *hash *= 1099511628211ull;
+    }
+}
+
+static void TraceLine(TRACE_MOCK *t, const char *line)
+{
+    TraceHashBytes(&t->Hash, line);
+    TraceHashBytes(&t->Hash, "\n");
+    if (t->Dump) printf("%s\n", line);
+}
+
+static void TraceReset(TRACE_MOCK *t, int dump, uint64_t *sharedHash)
+{
+    uint64_t h = sharedHash ? *sharedHash : 14695981039346656037ull;
+    memset(t, 0, sizeof(*t));
+    t->Dump = dump;
+    t->Hash = h;
+}
+
+static int TraceCurrent(void *ctx)
+{
+    TRACE_MOCK *t = (TRACE_MOCK *)ctx;
+    char buf[64];
+    int ok;
+    t->CurrentCalls++;
+    ok = (t->FailCurrentOnCall == 0u || t->CurrentCalls != t->FailCurrentOnCall) ? 1 : 0;
+    snprintf(buf, sizeof(buf), "  CUR #%u -> %d", t->CurrentCalls, ok);
+    TraceLine(t, buf);
+    return ok;
+}
+
+static uint64_t TraceNowUs(void *ctx)
+{
+    TRACE_MOCK *t = (TRACE_MOCK *)ctx;
+    char buf[64];
+    uint64_t v = t->NowUs;
+    if (t->NowIdx < t->NowScheduleLen) {
+        v = t->NowSchedule[t->NowIdx++];
+        t->NowUs = v;
+    }
+    snprintf(buf, sizeof(buf), "  NOW -> %llu", (unsigned long long)v);
+    TraceLine(t, buf);
+    return v;
+}
+
+static void TraceDelayUs(void *ctx, uint32_t us)
+{
+    TRACE_MOCK *t = (TRACE_MOCK *)ctx;
+    char buf[64];
+    t->DelayCalls++;
+    t->NowUs += us;
+    snprintf(buf, sizeof(buf), "  DLY %u -> now=%llu", us, (unsigned long long)t->NowUs);
+    TraceLine(t, buf);
+}
+
+static void FormatHex(char *dst, size_t dstSz, const uint8_t *data, uint32_t len)
+{
+    size_t pos = 0u;
+    uint32_t i;
+    if (dstSz == 0u) return;
+    dst[0] = '\0';
+    for (i = 0u; i < len && pos + 3u < dstSz; ++i) {
+        pos += (size_t)snprintf(dst + pos, dstSz - pos, "%02X", data[i]);
+    }
+}
+
+static int TraceRead(void *ctx, uint32_t addr, uint8_t *data, uint32_t len)
+{
+    TRACE_MOCK *t = (TRACE_MOCK *)ctx;
+    char hex[40], buf[128];
+    t->ReadCalls++;
+    if (t->FailReadOnCall != 0u && t->ReadCalls == t->FailReadOnCall) {
+        snprintf(buf, sizeof(buf), "  RD 0x%04X len=%u -> ERR", addr, len);
+        TraceLine(t, buf);
+        return -1;
+    }
+    memset(data, 0, len);
+    if (addr == DP_CEC_TX_MESSAGE_INFO && len == 1u) {
+        data[0] = t->TxInfo;
+    } else if (addr == DP_CEC_TUNNELING_IRQ_FLAGS && len == 1u) {
+        if (t->IrqScheduleLen > 0u) {
+            uint32_t idx = t->IrqIdx < t->IrqScheduleLen ? t->IrqIdx : (t->IrqScheduleLen - 1u);
+            data[0] = t->IrqSchedule[idx];
+            t->IrqIdx++;
+        }
+    } else if (addr == DP_CEC_RX_MESSAGE_INFO && len == 1u) {
+        data[0] = t->RxInfo;
+    } else if (addr == DP_CEC_RX_MESSAGE_BUFFER && len <= 16u) {
+        memcpy(data, t->RxBuf, len);
+    } else {
+        snprintf(buf, sizeof(buf), "  RD 0x%04X len=%u -> UNEXP", addr, len);
+        TraceLine(t, buf);
+        return -1;
+    }
+    FormatHex(hex, sizeof(hex), data, len);
+    snprintf(buf, sizeof(buf), "  RD 0x%04X len=%u -> OK [%s]", addr, len, hex);
+    TraceLine(t, buf);
+    return 0;
+}
+
+static int TraceWrite(void *ctx, uint32_t addr, const uint8_t *data, uint32_t len)
+{
+    TRACE_MOCK *t = (TRACE_MOCK *)ctx;
+    char hex[40], buf[128];
+    t->WriteCalls++;
+    FormatHex(hex, sizeof(hex), data, len);
+    if (t->FailWriteOnCall != 0u && t->WriteCalls == t->FailWriteOnCall) {
+        snprintf(buf, sizeof(buf), "  WR 0x%04X len=%u [%s] -> ERR", addr, len, hex);
+        TraceLine(t, buf);
+        return -1;
+    }
+    if (addr == DP_CEC_TX_MESSAGE_BUFFER && len <= 16u) {
+        memcpy(t->TxBuf, data, len);
+        t->TxBufLen = len;
+    } else if (addr == DP_CEC_TX_MESSAGE_INFO && len == 1u) {
+        t->TxCmdWritten = data[0];
+        t->TxCmdSeen = 1;
+    }
+    snprintf(buf, sizeof(buf), "  WR 0x%04X len=%u [%s] -> OK", addr, len, hex);
+    TraceLine(t, buf);
+    return 0;
+}
+
+static BC250_DP_CEC_IO TraceIo(TRACE_MOCK *t)
+{
+    BC250_DP_CEC_IO io;
+    io.Context = t;
+    io.Current = TraceCurrent;
+    io.Read = TraceRead;
+    io.Write = TraceWrite;
+    io.NowUs = TraceNowUs;
+    io.DelayUs = TraceDelayUs;
+    return io;
+}
+
+static void InitEnabledState(BC250_DP_CEC_STATE *st)
+{
+    Bc250DpCecStateInit(st);
+    Bc250DpCecStateAttach(st, 1u, 1, 1, 0x07u, 1, 0x1000u);
+    st->Enabled = 1u;
+    st->LogicalAddrMask = 0x8010u;
+    st->DesiredEnabled = 1u;
+    st->DesiredLogicalAddrMask = 0x8010u;
+}
+
+static void TraceResult(TRACE_MOCK *t, const char *name, enum BC250_DP_CEC_STATUS st,
+    uint32_t retries, enum BC250_DP_CEC_TX_STATUS txSt, const BC250_DP_CEC_STATE *s)
+{
+    char buf[160];
+    snprintf(buf, sizeof(buf), "END %s: st=%d ret=%u tx=%d txCnt=%u rxCnt=%u rxQ=%u rxHwOv=%u dly=%u",
+        name, (int)st, retries, (int)txSt,
+        s ? s->TxCount : 0u, s ? s->RxCount : 0u, s ? s->RxCountQueued : 0u,
+        s ? s->RxHwOverflows : 0u, t->DelayCalls);
+    TraceLine(t, buf);
+}
+
+static uint64_t TestTransmitExhaustiveTrace(int dumpTrace)
+{
+    TRACE_MOCK t;
+    BC250_DP_CEC_IO io;
+    BC250_DP_CEC_STATE st;
+    uint8_t msg[16];
+    uint32_t retries, i;
+    enum BC250_DP_CEC_TX_STATUS txSt;
+    enum BC250_DP_CEC_STATUS rc;
+    uint64_t hash = 14695981039346656037ull;
+
+    for (i = 0u; i < 16u; ++i) msg[i] = (uint8_t)(0x30u + i);
+
+    // 1. Argument validation matrix (every missing callback / NULL / bad length).
+    {
+        for (i = 0u; i < 10u; ++i) {
+            char name[32];
+            TraceReset(&t, dumpTrace, &hash);
+            io = TraceIo(&t);
+            InitEnabledState(&st);
+            retries = 77u;
+            txSt = BC250_DP_CEC_TX_OK;
+            snprintf(name, sizeof(name), "arg_%u", i);
+            TraceLine(&t, name);
+            if (i == 0u) rc = Bc250DpCecTransmit(NULL, &st, msg, 2u, 9u, &retries, &txSt);
+            else if (i == 1u) { io.Current = NULL; rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 9u, &retries, &txSt); }
+            else if (i == 2u) { io.Read = NULL; rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 9u, &retries, &txSt); }
+            else if (i == 3u) { io.Write = NULL; rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 9u, &retries, &txSt); }
+            else if (i == 4u) { io.NowUs = NULL; rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 9u, &retries, &txSt); }
+            else if (i == 5u) { io.DelayUs = NULL; rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 9u, &retries, &txSt); }
+            else if (i == 6u) rc = Bc250DpCecTransmit(&io, NULL, msg, 2u, 9u, &retries, &txSt);
+            else if (i == 7u) rc = Bc250DpCecTransmit(&io, &st, NULL, 2u, 9u, &retries, &txSt);
+            else if (i == 8u) rc = Bc250DpCecTransmit(&io, &st, msg, 0u, 9u, &retries, &txSt);
+            else rc = Bc250DpCecTransmit(&io, &st, msg, 17u, 9u, &retries, &txSt);
+            CHECK(rc == BC250_DP_CEC_ARGUMENT && retries == 0u && txSt == BC250_DP_CEC_TX_NONE);
+            CHECK(t.CurrentCalls == 0u && t.ReadCalls == 0u && t.WriteCalls == 0u);
+            TraceResult(&t, name, rc, retries, txSt, &st);
+            hash = t.Hash;
+        }
+    }
+
+    // 2. State gating: retries still clamped before state checks, zero callbacks.
+    {
+        for (i = 0u; i < 4u; ++i) {
+            char name[32];
+            enum BC250_DP_CEC_STATUS expRc = (i < 3u) ? BC250_DP_CEC_UNSUPPORTED : BC250_DP_CEC_NOT_ENABLED;
+            TraceReset(&t, dumpTrace, &hash);
+            io = TraceIo(&t);
+            InitEnabledState(&st);
+            if (i == 0u) st.Connected = 0u;
+            else if (i == 1u) st.Supported = 0u;
+            else if (i == 2u) st.Suspended = 1u;
+            else st.Enabled = 0u;
+            retries = 99u;
+            txSt = BC250_DP_CEC_TX_OK;
+            snprintf(name, sizeof(name), "state_%u", i);
+            TraceLine(&t, name);
+            rc = Bc250DpCecTransmit(&io, &st, msg, 3u, 9u, &retries, &txSt);
+            CHECK(rc == expRc && retries == 5u && txSt == BC250_DP_CEC_TX_NONE);
+            CHECK(t.CurrentCalls == 0u && t.ReadCalls == 0u && t.WriteCalls == 0u);
+            TraceResult(&t, name, rc, retries, txSt, &st);
+            hash = t.Hash;
+        }
+    }
+
+    // 3. Busy check: active SEND bit refuses; non-SEND bits (0x7F) proceed.
+    {
+        TraceReset(&t, dumpTrace, &hash);
+        io = TraceIo(&t);
+        InitEnabledState(&st);
+        t.TxInfo = DP_CEC_TX_MESSAGE_SEND;
+        TraceLine(&t, "busy_active");
+        rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 3u, &retries, &txSt);
+        CHECK(rc == BC250_DP_CEC_BUSY && txSt == BC250_DP_CEC_TX_BUSY && retries == 3u && t.WriteCalls == 0u);
+        TraceResult(&t, "busy_active", rc, retries, txSt, &st);
+        hash = t.Hash;
+
+        TraceReset(&t, dumpTrace, &hash);
+        io = TraceIo(&t);
+        InitEnabledState(&st);
+        t.TxInfo = 0x7Fu;
+        t.IrqSchedule[0] = 0u;
+        t.IrqSchedule[1] = DP_CEC_TX_MESSAGE_SENT;
+        t.IrqScheduleLen = 2u;
+        TraceLine(&t, "busy_non_send_bits_ok");
+        rc = Bc250DpCecTransmit(&io, &st, msg, 1u, 0u, &retries, &txSt);
+        CHECK(rc == BC250_DP_CEC_OK && txSt == BC250_DP_CEC_TX_OK && st.TxCount == 1u);
+        CHECK(t.TxCmdSeen && t.TxCmdWritten == (uint8_t)DP_CEC_TX_MESSAGE_SEND);
+        TraceResult(&t, "busy_non_send_bits_ok", rc, retries, txSt, &st);
+        hash = t.Hash;
+    }
+
+    // 4. Stale pre-drain IRQ with TX_SENT + RX_VALID + RX_OVERFLOW + RX-only poll then real TX completion.
+    {
+        BC250_DP_CEC_RX_FRAME f = { 0 };
+        TraceReset(&t, dumpTrace, &hash);
+        io = TraceIo(&t);
+        InitEnabledState(&st);
+        t.NowUs = 1000ull;
+        t.RxInfo = 0x01u; // 2 bytes
+        t.RxBuf[0] = 0x4Fu; t.RxBuf[1] = 0x82u;
+        t.IrqSchedule[0] = (uint8_t)(DP_CEC_TX_MESSAGE_SENT | DP_CEC_RX_MESSAGE_INFO_VALID | DP_CEC_RX_MESSAGE_OVERFLOW);
+        t.IrqSchedule[1] = (uint8_t)(DP_CEC_RX_MESSAGE_INFO_VALID | DP_CEC_RX_MESSAGE_OVERFLOW); // poll 1: RX only
+        t.IrqSchedule[2] = (uint8_t)(DP_CEC_TX_ADDRESS_NACK_ERROR | DP_CEC_TX_DATA_NACK_ERROR | DP_CEC_TX_MESSAGE_SENT);
+        t.IrqScheduleLen = 3u;
+        TraceLine(&t, "predrain_stale_and_poll_rx");
+        rc = Bc250DpCecTransmit(&io, &st, msg, 4u, 9u, &retries, &txSt);
+        CHECK(rc == BC250_DP_CEC_OK && txSt == BC250_DP_CEC_TX_ADDR_NACK && retries == 5u);
+        CHECK(st.TxCount == 1u && st.RxCount == 2u && st.RxCountQueued == 2u && st.RxHwOverflows == 2u);
+        CHECK(t.DelayCalls == 1u);
+        CHECK(t.TxCmdSeen && t.TxCmdWritten == (uint8_t)(3u | (5u << 4) | DP_CEC_TX_MESSAGE_SEND));
+        CHECK(Bc250DpCecPopRx(&st, &f) == 1 && f.Seq == 1ull && f.Length == 2u && f.Data[0] == 0x4Fu);
+        CHECK(Bc250DpCecPopRx(&st, &f) == 1 && f.Seq == 2ull && f.Length == 2u && f.Data[1] == 0x82u);
+        TraceResult(&t, "predrain_stale_and_poll_rx", rc, retries, txSt, &st);
+        hash = t.Hash;
+    }
+
+    // 5. Exhaustive Current() cancellation at every single check point (calls 1..16) on full pre-drain + poll path.
+    {
+        for (i = 1u; i <= 16u; ++i) {
+            char name[32];
+            TraceReset(&t, dumpTrace, &hash);
+            io = TraceIo(&t);
+            InitEnabledState(&st);
+            t.RxInfo = 0x00u; // 1 byte
+            t.RxBuf[0] = 0x55u;
+            t.IrqSchedule[0] = DP_CEC_RX_MESSAGE_INFO_VALID; // pre-drain RX
+            t.IrqSchedule[1] = DP_CEC_RX_MESSAGE_INFO_VALID; // poll 1 RX only
+            t.IrqSchedule[2] = DP_CEC_TX_MESSAGE_SENT;       // poll 2 TX ok
+            t.IrqScheduleLen = 3u;
+            t.FailCurrentOnCall = i;
+            snprintf(name, sizeof(name), "cancel_at_%u", i);
+            TraceLine(&t, name);
+            rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 1u, &retries, &txSt);
+            CHECK(rc == BC250_DP_CEC_CANCELLED && txSt == BC250_DP_CEC_TX_ABORTED && retries == 1u);
+            CHECK(st.TxCount == 0u);
+            if (i >= 15u) {
+                CHECK(st.RxCount == 2u && st.RxCountQueued == 2u);
+            }
+            TraceResult(&t, name, rc, retries, txSt, &st);
+            hash = t.Hash;
+        }
+    }
+
+    // 6. Exhaustive Read() failure at every read point (calls 1..8) on pre-drain + poll RX path.
+    {
+        for (i = 1u; i <= 8u; ++i) {
+            char name[32];
+            TraceReset(&t, dumpTrace, &hash);
+            io = TraceIo(&t);
+            InitEnabledState(&st);
+            t.RxInfo = 0x00u;
+            t.RxBuf[0] = 0x66u;
+            t.IrqSchedule[0] = DP_CEC_RX_MESSAGE_INFO_VALID;
+            t.IrqSchedule[1] = DP_CEC_RX_MESSAGE_INFO_VALID;
+            t.IrqSchedule[2] = DP_CEC_TX_MESSAGE_SENT;
+            t.IrqScheduleLen = 3u;
+            t.FailReadOnCall = i;
+            snprintf(name, sizeof(name), "read_err_at_%u", i);
+            TraceLine(&t, name);
+            rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 1u, &retries, &txSt);
+            CHECK(rc == BC250_DP_CEC_IO_ERROR && txSt == BC250_DP_CEC_TX_IO_ERROR && retries == 1u);
+            CHECK(st.TxCount == 0u);
+            TraceResult(&t, name, rc, retries, txSt, &st);
+            hash = t.Hash;
+        }
+    }
+
+    // 7. Exhaustive Write() failure at every write point (calls 1..6) on pre-drain + arm + poll path.
+    {
+        for (i = 1u; i <= 6u; ++i) {
+            char name[32];
+            TraceReset(&t, dumpTrace, &hash);
+            io = TraceIo(&t);
+            InitEnabledState(&st);
+            t.RxInfo = 0x00u;
+            t.RxBuf[0] = 0x77u;
+            t.IrqSchedule[0] = DP_CEC_RX_MESSAGE_INFO_VALID; // writes 1(3004), 2(2004)
+            t.IrqSchedule[1] = DP_CEC_TX_MESSAGE_SENT;       // arm writes 3(3020), 4(3003); poll writes 5(3004), 6(2004)
+            t.IrqScheduleLen = 2u;
+            t.FailWriteOnCall = i;
+            snprintf(name, sizeof(name), "write_err_at_%u", i);
+            TraceLine(&t, name);
+            rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 1u, &retries, &txSt);
+            CHECK(rc == BC250_DP_CEC_IO_ERROR && txSt == BC250_DP_CEC_TX_IO_ERROR && retries == 1u);
+            CHECK(st.TxCount == 0u);
+            TraceResult(&t, name, rc, retries, txSt, &st);
+            hash = t.Hash;
+        }
+    }
+
+    // 8. Exact timeout boundaries: 799999 continues, 800000 stops without extra DelayUs, wrap-around safe.
+    {
+        TraceReset(&t, dumpTrace, &hash);
+        io = TraceIo(&t);
+        InitEnabledState(&st);
+        t.NowSchedule[0] = 1000ull;                                // startUs
+        t.NowSchedule[1] = 1000ull + BC250_DP_CEC_TX_TIMEOUT_US - 1ull; // 799999 -> must DelayUs
+        t.NowSchedule[2] = 1000ull + BC250_DP_CEC_TX_TIMEOUT_US;        // 800000 -> timeout
+        t.NowScheduleLen = 3u;
+        TraceLine(&t, "timeout_boundary_exact");
+        rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 2u, &retries, &txSt);
+        CHECK(rc == BC250_DP_CEC_OK && txSt == BC250_DP_CEC_TX_TIMEOUT && t.DelayCalls == 1u && st.TxCount == 0u);
+        TraceResult(&t, "timeout_boundary_exact", rc, retries, txSt, &st);
+        hash = t.Hash;
+
+        TraceReset(&t, dumpTrace, &hash);
+        io = TraceIo(&t);
+        InitEnabledState(&st);
+        t.NowSchedule[0] = 0xFFFFFFFFFFFF0000ull;                  // startUs near UINT64_MAX
+        t.NowSchedule[1] = 0xFFFFFFFFFFFF0000ull + BC250_DP_CEC_TX_TIMEOUT_US; // wraps unsigned cleanly
+        t.NowScheduleLen = 2u;
+        TraceLine(&t, "timeout_wrap_immediate");
+        rc = Bc250DpCecTransmit(&io, &st, msg, 1u, 0u, &retries, &txSt);
+        CHECK(rc == BC250_DP_CEC_OK && txSt == BC250_DP_CEC_TX_TIMEOUT && t.DelayCalls == 0u && st.TxCount == 0u);
+        TraceResult(&t, "timeout_wrap_immediate", rc, retries, txSt, &st);
+        hash = t.Hash;
+    }
+
+    // 9. NULL optional outputs on success, busy, error, and invalid args.
+    {
+        TraceReset(&t, dumpTrace, &hash);
+        io = TraceIo(&t);
+        InitEnabledState(&st);
+        t.IrqSchedule[0] = 0u;
+        t.IrqSchedule[1] = (uint8_t)(DP_CEC_TX_DATA_NACK_ERROR | DP_CEC_TX_MESSAGE_SENT);
+        t.IrqScheduleLen = 2u;
+        TraceLine(&t, "null_outputs_ok");
+        rc = Bc250DpCecTransmit(&io, &st, msg, 16u, 9u, NULL, NULL);
+        CHECK(rc == BC250_DP_CEC_OK && st.TxCount == 1u);
+        TraceResult(&t, "null_outputs_ok", rc, 0u, BC250_DP_CEC_TX_NONE, &st);
+        hash = t.Hash;
+
+        TraceReset(&t, dumpTrace, &hash);
+        io = TraceIo(&t);
+        InitEnabledState(&st);
+        t.TxInfo = DP_CEC_TX_MESSAGE_SEND;
+        TraceLine(&t, "null_outputs_busy");
+        rc = Bc250DpCecTransmit(&io, &st, msg, 2u, 2u, NULL, NULL);
+        CHECK(rc == BC250_DP_CEC_BUSY);
+        TraceResult(&t, "null_outputs_busy", rc, 0u, BC250_DP_CEC_TX_NONE, &st);
+        hash = t.Hash;
+    }
+
+    return hash;
+}
+
+int main(int argc, char **argv)
+{
+    int dumpTrace = (argc > 1 && strcmp(argv[1], "--dump-trace") == 0);
+    uint64_t traceHash;
     TestProbeAndAttach();
     TestSetConfig();
     TestTransmit();
     TestIrqAndRing();
     TestSuspendResume();
     TestAbiLayout();
-    printf("dp_cec_test: %u checks, %u failures\n", g_checks, g_failures);
+    traceHash = TestTransmitExhaustiveTrace(dumpTrace);
+    CHECK(traceHash == 0x34372434FA0F9B47ull);
+    printf("dp_cec_test: %u checks, %u failures, trace_hash=0x%016llX\n",
+        g_checks, g_failures, (unsigned long long)traceHash);
     return g_failures ? 1 : 0;
 }
