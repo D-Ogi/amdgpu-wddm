@@ -17,6 +17,7 @@
 #include "phoenix_dcn314_regs.h"
 #include "display_io.h"
 #include "phoenix_ports.h"
+#include "phoenix_dcn314_ext.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -160,6 +161,9 @@ typedef struct _PHOENIX_DCN314_STATE {
     UCHAR Edid[PHOENIX_DCN314_EDID_MAX_BYTES];
     ULONG EdidBytes;
     BOOLEAN EdidValid;
+
+    /* Passive read-only external-port hardware snapshot (post AllowZstates(0)). */
+    PHX_EXT_SNAPSHOT ExtSnapshot;
 } PHOENIX_DCN314_STATE;
 
 BOOLEAN PhoenixDcn314InitialPostCovered(_In_ const BC250_DEVICE *Device);

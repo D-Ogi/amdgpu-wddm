@@ -4489,6 +4489,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     dcn->InitialResumePending = FALSE;
     PhxDcnAdmitDisplay(Device, dcn, dpgCtrl);
 
+    PhoenixDcn314ObserveExternalPorts(kmd, dcn);
     PhxDcnLogAdmission(kmd, dcn);
     return STATUS_SUCCESS;
 }
