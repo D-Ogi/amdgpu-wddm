@@ -9,12 +9,37 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5982,
+  "ours": 5987,
   "mixed": 79,
   "foreign": 120
  },
  "files": {
+  "driver/kmd/phoenix_dcn314_dp.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_dp.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_ext_link.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_dcn314_dp_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/phoenix_dmub_smu_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dcn314_dp.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
