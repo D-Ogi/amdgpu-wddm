@@ -4394,53 +4394,15 @@ static BOOLEAN WddmPrimaryRetireOwed(_In_ const BC250_WDDM* Wddm)
     return FALSE;
 }
 
-static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
+static void WddmSummaryCoreExec(_In_ BC250_WDDM* Wddm)
 {
-    ULONG i;
-
-    GuardLog("wddm summary: ---- DDI calls: name, count, first log line ----");
-    for (i = 0; i < WddmDdiCount; i++)
-        if (Wddm->Calls[i] != 0)
-            GuardLog("wddm summary: %-30s %6ld  first at %ld", g_DdiNames[i], Wddm->Calls[i],
-                     Wddm->FirstSequence[i]);
-
-    GuardLog("wddm summary: ---- QueryAdapterInfo types: type, count, first log line ----");
-    for (i = 0; i < BC250_WDDM_KINDS; i++)
-        if (Wddm->AdapterInfo[i].Value != 0)
-            GuardLog("wddm summary: adapter info type %3ld  %6ld  first at %ld", Wddm->AdapterInfo[i].Value - 1,
-                     Wddm->AdapterInfo[i].Count, Wddm->AdapterInfo[i].FirstSequence);
-    if (Wddm->AdapterInfoOverflow != 0)
-        GuardLog("wddm summary: %ld adapter info calls with types past the %u slots", Wddm->AdapterInfoOverflow,
-                 (ULONG)BC250_WDDM_KINDS);
-
     GuardLog("wddm summary: capture plans reserved %lld heap %lld",
              InterlockedCompareExchange64(&Wddm->CaptureReservedTotal,0,0),
              InterlockedCompareExchange64(&Wddm->CaptureHeapTotal,0,0));
-
     GuardLog("wddm summary: capture context peaks plans %lld reserved-bytes %lld",
              InterlockedCompareExchange64(&Wddm->CaptureContextPeakPlans,0,0),
              InterlockedCompareExchange64(&Wddm->CaptureContextPeakReservedBytes,0,0));
-
-    GuardLog("wddm summary: ---- BuildPagingBuffer operations: operation, count, first log line ----");
-    for (i = 0; i < BC250_WDDM_KINDS; i++)
-        if (Wddm->PagingOps[i].Value != 0)
-            GuardLog("wddm summary: paging operation %3ld  %6ld  first at %ld", Wddm->PagingOps[i].Value - 1,
-                     Wddm->PagingOps[i].Count, Wddm->PagingOps[i].FirstSequence);
-    if (Wddm->PagingOpsOverflow != 0)
-        GuardLog("wddm summary: %ld paging buffer calls with operations past the %u slots", Wddm->PagingOpsOverflow,
-                 (ULONG)BC250_WDDM_KINDS);
-
-    // Two lines since 0.7.208 (BD-070): the one line this was is 174 characters at its widest, 15
-    // more than a log line holds, and the count that fell off the end was the live one. The
-    // allocation pair, the one that grows into six digits, has a line to itself, and it goes
-    // first on purpose: both lines carry the same name, so a reader that keeps the last line of
-    // that name - and several of our own scripts do - still ends up with the pairs and the live
-    // count it always had. runcompare reads the two lines as one block, the allocation line
-    // first, and stops at the line that ends in "alive".
-    //
-    // WddmSummary also runs while the adapter runs (the overlay polls it), so the nine counters
-    // go into locals first. Read once per GuardLog call they would be two samples, and a reader
-    // could no longer add the pairs up against the live count inside one report.
+    // Two lines since 0.7.208 (BD-070): sample all nine counters into locals first so the pair matches one moment.
     {
         LONG devMade = Wddm->Calls[WddmDdiCreateDevice], devGone = Wddm->Calls[WddmDdiDestroyDevice];
         LONG ctxMade = Wddm->Calls[WddmDdiCreateContext], ctxGone = Wddm->Calls[WddmDdiDestroyContext];
@@ -4453,7 +4415,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  devMade, devGone, ctxMade, ctxGone, procMade, procGone, live);
     }
     {
-        // The three move together under the lock; read apart, a concurrent create would look like a mismatch.
         ULONG indexed, misses;
         LONG alive;
         KIRQL irql;
@@ -4468,14 +4429,11 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      indexed, alive, misses);
     }
     GuardLog("wddm summary: allocations opened/closed: %ld/%ld calls", Wddm->Calls[WddmDdiOpenAllocation], Wddm->Calls[WddmDdiCloseAllocation]);
-    WddmStdAllocSummary(Wddm);
     GuardLog("wddm summary: submissions %ld physical + %ld virtual, %ld preemptions, last completed fence %ld",
              Wddm->Calls[WddmDdiSubmitCommand], Wddm->Calls[WddmDdiSubmitCommandVirtual],
              Wddm->Calls[WddmDdiPreemptCommand], Wddm->LastCompletedFence);
     GuardLog("wddm summary: node 0 hardware: %ld submitted, %ld completed, %ld timeouts, %ld refused, %ld soft-recovered",
              Wddm->Gfx.Submitted, Wddm->Gfx.Completed, Wddm->HwTimeouts, Wddm->Gfx.Refused, Wddm->SoftRecoveries);
-    // Timer rearming is not activity. Head age is sampled software residence, not
-    // a retirement timestamp or GPU execution duration.
     GuardLog("wddm summary: submit diagnostic v2 %lu ms (OS TdrDelay unavailable), %ld checks, %ld re-armed",
              Wddm->SubmitBudgetMs, Wddm->SubmitChecks, Wddm->SubmitRearms);
     GuardLog("wddm summary: submit watchdog observations: activity %ld, primes %ld, gap resets %ld",
@@ -4484,31 +4442,23 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->SubmitQueueMaxMs);
     GuardLog("wddm summary: umd: %ld allocs (%ld refused), %ld contexts, %ld submits on the ring, %ld not run",
              Wddm->UmdAllocs, Wddm->UmdAllocRefused, Wddm->UmdContexts, Wddm->UmdSubmitHw, Wddm->UmdSubmitSoft);
-    // BD-205: the opens that failed their call with STATUS_INVALID_PARAMETER, BC2A and LB7A (all type slots). Both
-    // are 0 on a driver that created every blob it is asked to open; the LB7A count per type is on the lb7a lines.
     {
         LONG lb7a = 0;
         ULONG slot;
         for (slot = 0; slot < BC250_GDI_SLOTS; slot++) lb7a += Wddm->StdAlloc.GdiOpened[slot][1];
         GuardLog("wddm summary: OpenAllocation refused (invalid parameter): umd %ld, lb7a %ld", Wddm->UmdOpenRefused, lb7a);
     }
-    // Cross-adapter tier 1 (cross_adapter.h): buffer counts the cross-adapter allocations of this start.
     GuardLog("wddm summary: describe allocation: surface %ld, cross-adapter buffer %ld, refused %ld",
              Wddm->DescribeSurface, Wddm->DescribeBuffer, Wddm->DescribeRefused);
-    // A line of its own, so that the line above keeps the text its readers parse.
     GuardLog("wddm summary: umd placement (shared residency %s): local %ld, local+aperture %ld, aperture %ld",
              Wddm->SharedResidency ? "on" : "off", Wddm->UmdAllocsLocalOnly, Wddm->UmdAllocsShared,
              Wddm->UmdAllocsAperture);
-    // A line of its own again, and only on a start with 64 KiB host pages: the lines above keep their text.
     if (Wddm->UmdAllocs64K != 0)
         GuardLog("wddm summary: 64 KiB sizes: %ld umd allocations eligible, %ld grown by %lld bytes, %ld alignment raised",
                  Wddm->UmdAllocs64K, Wddm->UmdAllocs64KGrown, Wddm->UmdAllocs64KGrownBytes, Wddm->UmdAllocs64KAligned);
-    // BD-210, a line of its own for the same reason.
     GuardLog("wddm summary: umd cpu view: gpu-only %ld (%lld MiB), cpu-visible %ld (%lld MiB)",
              Wddm->UmdAllocsGpuOnly, (long long)(Wddm->UmdGpuOnlyBytes >> 20),
              Wddm->UmdAllocs - Wddm->UmdAllocsGpuOnly, (long long)(Wddm->UmdCpuVisibleBytes >> 20));
-    // BD-210 G1 and BD-352, a line of its own for the same reason: the part of cpu-visible that VidMm maps at the
-    // first Lock2, the UMD (GTT heap) allocations and the type-0 LB7A allocations apart.
     GuardLog("wddm summary: cpu view on demand (%s): gtt %ld (%lld MiB), lb7a %ld (%lld MiB)",
              Wddm->CpuVisibleOnDemand ? "on" : "off",
              Wddm->UmdAllocsOnDemand, (long long)(Wddm->UmdOnDemandBytes >> 20),
@@ -4517,23 +4467,19 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->Lb7aAllocsGpuOnly, (long long)(Wddm->Lb7aGpuOnlyBytes >> 20),
              Wddm->Lb7aAllocs-Wddm->Lb7aAllocsGpuOnly, (long long)(Wddm->Lb7aCpuVisibleBytes >> 20),
              Wddm->Lb7aNoCpuAccess);
-    // ADR 0008 stage D: node 1 exists in this line whether or not the
-    // gate is open - every counter stays 0 with it closed, same as every other stage-behind-a-gate counter here.
+}
+
+static void WddmSummaryCoreProfile(_In_ BC250_WDDM* Wddm)
+{
     GuardLog("wddm profile: umd calls %ld, elapsed ticks %lld, QPC frequency %lld",
              Wddm->UmdProfileCalls, Wddm->UmdSubmitTicks, Wddm->UmdProfileFrequency.QuadPart);
     GuardLog("wddm profile: probe enabled %u, calls %ld, elapsed ticks %lld (included in umd)",
              Wddm->TraceUmdProbes, Wddm->UmdProbeCalls, Wddm->UmdProbeTicks);
-    // KMD196. Mean held time is Us/holds. The sleep this replaced measured 4700 us a hold over sessions 313/314;
-    // the spin-then-event wait should land near 130 us (what the blocking job still had to run) plus the ~550 us
-    // a plain submit costs. SpinOnly/holds is the share the bounded spin resolved with no wait at all. Timeout
-    // wakes near zero means the end-of-pipe interrupt is doing the waking; a large share means it is being
-    // missed and the fallback is carrying the path, which is a correctness question, not a performance one.
     GuardLog("wddm profile: holds %ld (spin-only %ld), held %lld us worst %lld, %lld spins",
              Wddm->SubmitHolds, Wddm->SubmitHoldSpinOnly, Wddm->SubmitHeldUs, Wddm->SubmitHeldMaxUs,
              Wddm->SubmitHoldSpins);
     GuardLog("wddm profile: hold wakes %lld event, %lld timeout",
              Wddm->SubmitHoldEventWakes, Wddm->SubmitHoldTimeoutWakes);
-    // The histogram, one line. Nine counts and nine names, so a reader needs neither this file nor the edges.
     GuardLog("wddm profile: held us %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld",
              g_WddmHoldBucketNames[0], Wddm->SubmitHeldHistogram[0],
              g_WddmHoldBucketNames[1], Wddm->SubmitHeldHistogram[1],
@@ -4544,25 +4490,12 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              g_WddmHoldBucketNames[6], Wddm->SubmitHeldHistogram[6],
              g_WddmHoldBucketNames[7], Wddm->SubmitHeldHistogram[7],
              g_WddmHoldBucketNames[8], Wddm->SubmitHeldHistogram[8]);
-    // C48/C49, the number the project's goal is stated in: how long each ring stood idle, and how much of that
-    // idle ended at a display VSync. The trace this instrument was built from (RotTR 418-420) counted 682 gaps
-    // >= 4 ms per 105 s on node 0, 418 of them VSync-ended, 0.45 ms a frame - near it, NOT the same object:
-    // ring_gap.h says why (the driver cannot see a packet dxgkrnl holds queued, so this is a superset of that
-    // class mixed with application-starved idle, and its edges sit one DPC later). Every counter here is
-    // cumulative since WddmStart, so an A/B is the difference of two reads - except "ns/frame", which is a ratio
-    // of two cumulative counters and must be recomputed from the two vsync-ended/VSyncReports pairs, never
-    // subtracted. "lost" must stay 0: it counts a close with no open gap and a counter that went backwards,
-    // either of which would make the rest of the line fiction.
     {
         UINT gapNode;
         for (gapNode = 0; gapNode < BC250_WDDM_NODE_COUNT_MAX; gapNode++)
         {
             const BC250_RING_GAP* gap = &Wddm->RingGap[gapNode];
-            if (gap->Gaps == 0u && gap->Lost == 0u) continue;        // a node that never ran says nothing
-            // Four lines, not one: BC250_LOG_TEXT is 160 bytes and RtlStringCchVPrintfA truncates without a
-            // word, which is how 0.7.207.1 lost every scan-out refusal count (BD-070). The bucket edges are
-            // written into the format instead of passed as %s, so the guardlog-width gate sees the real worst
-            // case of each line (149, 155, 114, 99 characters) rather than 32 characters a name.
+            if (gap->Gaps == 0u && gap->Lost == 0u) continue;
             GuardLog("wddm profile: node %u ring idle %llu us in %lu gaps, worst %llu us, lost %lu, %lu vsyncs",
                      gapNode, gap->TotalUs, gap->Gaps, gap->MaxUs, gap->Lost, (ULONG)Wddm->VSyncReports);
             GuardLog("wddm profile: node %u ring >=4ms %lu/%llu us, vsync-ended %lu/%llu us, %llu ns/frame",
@@ -4575,47 +4508,29 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      gapNode, gap->Histogram[5], gap->Histogram[6], gap->Histogram[7], gap->Histogram[8]);
         }
     }
-    // Which phase grid the vsync-ended class was measured against, and whether any stamp was taken at all: a
-    // vsync-ended count of 0 with no stamp means the instrument saw no vblank, not that no gap ended at one. The
-    // hardware vblank and the 16 ms software timer are different grids, so a baseline and a window that do not
-    // agree here cannot be read against each other.
     GuardLog("wddm profile: ring gap vblank stamps: %ld hardware, %ld software timer",
              Wddm->RingGapVsyncStampsHw, Wddm->RingGapVsyncStampsTimer);
-    // C50: where the completion report's DPC-level notification came from. "same pass" is the contract's shape
-    // and is what the gate produces; "deferred" is a report that waited for the next dxgkrnl DPC. "unpaired"
-    // must be 0 or 1 at a summary taken mid-run and 0 at the stop; anything larger means reports are piling up
-    // without a notification, which is a correctness question, not a latency one.
     GuardLog("wddm profile: notify pairing gate %u, %lu reports: %lu same pass, %lu deferred",
              Wddm->NotifyDpcInReport, Wddm->NotifyPairing.Reports, Wddm->NotifyPairing.SamePass,
              Wddm->NotifyPairing.Deferred);
     GuardLog("wddm profile: notify pairing %lu waiting now (worst %lu), %lu notifications carried no report",
              Wddm->NotifyPairing.Unpaired, Wddm->NotifyPairing.MaxUnpaired, Wddm->NotifyPairing.IdleNotifies);
-    // The flip path's own reports, on their own counters: a notification that carries one of these is not idle,
-    // and "waiting" above is about the completion path alone. "contended" counts the notifications that found
-    // another processor inside DxgkCbNotifyDpc and asked dxgkrnl for its DPC instead - the gate-closed shape, so
-    // none of them is a lost pairing. A number that is not small says the two DPCs are racing often.
     GuardLog("wddm profile: notify pairing %lu vsync reports (%lu waiting, worst %lu), %lu contended",
              Wddm->NotifyPairing.VsyncReports, Wddm->NotifyPairing.VsyncPending,
              Wddm->NotifyPairing.MaxVsyncPending, Wddm->NotifyPairing.Contended);
-    // Undelivered reports. Every number here should be 0: a dropped completion is a fence dxgkrnl was never told
-    // about, which ends as a scheduler timeout, and a lost preemption ack ends the same way. They are printed
-    // even at 0 so that a TDR in the trail can be read against them instead of being guessed at.
     GuardLog("wddm profile: reports not delivered: node 0 retried %ld dropped %ld",
              Wddm->CompletionRetries[BC250_WDDM_NODE_3D], Wddm->CompletionsDropped[BC250_WDDM_NODE_3D]);
     GuardLog("wddm profile: reports not delivered: node 1 retried %ld dropped %ld, %ld preemption acks lost",
              Wddm->CompletionRetries[BC250_WDDM_NODE_COPY], Wddm->CompletionsDropped[BC250_WDDM_NODE_COPY],
              Wddm->PreemptionReportsLost);
-    // D5: a quiet log must never be read as a quiet ring, so the lines HotSubmitLog left out are counted here.
     GuardLog("wddm profile: hot submit log lines left out: %lu (HotSubmitLog off)",
              GfxHotSubmitLinesSkipped(Wddm->Device));
-    // BD-097: and the same for the paging submit line, which is rate limited rather than gated (log_rate.h).
     {
         ULONG submits = 0, skipped = 0, summaries = 0;
         GfxPagingLogCounts(Wddm->Device, &submits, &skipped, &summaries);
         GuardLog("wddm profile: paging submit lines: %lu submits, %lu with no line, %lu summary lines",
                  submits, skipped, summaries);
     }
-    // Rate-limited preemption lines: report per-node totals so a quiet log never hides real preemption traffic.
     {
         ULONG qCalls[BC250_WDDM_NODE_COUNT_MAX], qSkipped[BC250_WDDM_NODE_COUNT_MAX], qSums[BC250_WDDM_NODE_COUNT_MAX];
         ULONG rCalls[BC250_WDDM_NODE_COUNT_MAX], rSkipped[BC250_WDDM_NODE_COUNT_MAX], rSums[BC250_WDDM_NODE_COUNT_MAX];
@@ -4639,8 +4554,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                          n, qCalls[n], qSkipped[n], qSums[n], rCalls[n], rSkipped[n], rSums[n]);
         }
     }
-    // KMD214: the VMID pool. RuleRefusals must be 0: a refusal is a root change of a VMID with a live job that
-    // the rule check caught. Busy is the old wait, now only when no VMID of the pool is free.
     {
         BC250_GFX_VMID_COUNTERS vmid;
         GfxVmidCounters(Wddm->Device, &vmid);
@@ -4649,12 +4562,14 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  vmid.Reuses, vmid.Busy, vmid.RuleRefusals);
         GuardLog("wddm summary: VMID pool FLUSH_TLB: %lu built, %lu VMID invalidations", vmid.Flushes,
                  vmid.FlushVmids);
-        // The ring VM flush: the root write and the invalidation as packets in front of the frame. With the gate off
-        // both numbers are 0 and the flush was MMIO ahead of every job, as before.
         GuardLog("wddm summary: ring VM flush %s elide %s: %lu frames, %lu same, %lu elided",
                  vmid.RingFlushGate ? "on" : "off", vmid.RingFlushElideGate ? "on" : "off",
                  vmid.RingFlushes, vmid.RingFlushSame, vmid.RingFlushesElided);
     }
+}
+
+static void WddmSummaryCorePaging(_In_ const BC250_WDDM* Wddm)
+{
     GuardLog("wddm summary: node 1 (paging, %s): %ld hardware submitted, %ld completed, %ld timeouts, %ld refused",
              Wddm->NodeCount > BC250_WDDM_NODE_COPY ? "open" : "closed", Wddm->PagingHwSubmitted,
              Wddm->PagingHwCompleted, Wddm->PagingHwTimeouts, Wddm->PagingHwRefused);
@@ -4662,16 +4577,12 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE ? "open" : "closed", Wddm->Compute.Submitted,
              Wddm->Compute.Completed, Wddm->Compute.Refused, Wddm->ComputePolls);
     GuardLog("wddm: paging OS-private queue admissions=%ld (no submit allocation)",Wddm->PagingQueueBorrowed);
-    // Which node SubmitCommandVirtual was called on, and how the node-1 ones were resolved against the paging
-    // buffers. Run 006 had to infer the node-1 count by subtracting presents from submissions (facts M110);
-    // no run after it does.
     GuardLog("wddm summary: SubmitCommandVirtual by node: 0: %ld, 1: %ld, %ld private-buffer refusals",
              Wddm->PagingVirtualSubmits[0],Wddm->PagingVirtualSubmits[1],Wddm->PagingVirtualUnmapped);
     GuardLog("wddm summary: paging DMA VA nonzero %lld zero %lld, mapping observations %ld",
              Wddm->PagingDmaVaBuilds,Wddm->PagingDmaZeroVaBuilds,Wddm->PagingDmaVaObserved);
     GuardLog("wddm summary: native DMA transfers %lld fills %lld bytes %lld",
              Wddm->PagingNativeTransfers,Wddm->PagingNativeFills,Wddm->PagingNativeBytes);
-    // The other path of the same two operations. A line of its own: the line above keeps its text.
     GuardLog("wddm summary: per-page path: fill calls %lld, transfer calls %lld, bytes %lld, off bound %lld",
              Wddm->PagingPerPageFillCalls,Wddm->PagingPerPageTransferCalls,Wddm->PagingPerPageBytes,
              Wddm->PagingOutsideBound);
@@ -4685,7 +4596,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
     GuardLog("wddm summary: BuildPagingBuffer: %ld statuses outside the DDI (last op%ld 0x%08lX), %ld inner failures",
              Wddm->PagingContractRefusals, Wddm->PagingContractLastOperation,
              (ULONG)Wddm->PagingContractLastStatus, Wddm->PagingInnerFailures);
-    // BC250_LOG_TEXT is 160 bytes: count/bytes pairs keep realistic values (6-digit counts, 11-digit bytes) in one line.
     GuardLog("wddm summary: virtual transfers (count/bytes) to system %ld/%lld, from system %ld/%lld, other %ld/%lld",
              Wddm->PagingXferCount[BC250WddmXferVirtualToSystem], Wddm->PagingXferBytes[BC250WddmXferVirtualToSystem],
              Wddm->PagingXferCount[BC250WddmXferVirtualFromSystem], Wddm->PagingXferBytes[BC250WddmXferVirtualFromSystem],
@@ -4703,23 +4613,15 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->PagingUnsupported[BC250PagingNotReady], Wddm->PagingUnsupported[BC250PagingNoRoot],
              Wddm->PagingUnsupported[BC250PagingNoTranslation], Wddm->PagingUnsupported[BC250PagingSystemMemory],
              Wddm->PagingUnsupported[BC250PagingNotContiguous]);
+}
+
+static void WddmSummaryCoreScanout(_In_ const BC250_WDDM* Wddm)
+{
     GuardLog("wddm summary: presents %ld, flips %ld of %ld address calls (%ld arrived above DISPATCH_LEVEL)",
              Wddm->Calls[WddmDdiPresent], Wddm->Flips, Wddm->Calls[WddmDdiSetVidPnSourceAddress],
              Wddm->FlipsAboveDispatch);
-    // BD-403: the presents without a context are not in the count above (no adapter is named in them).
     GuardLog("wddm summary: contextless presents (driver-wide) %ld, redirected %ld, refused %ld",
              g_ContextlessPresents[0], g_ContextlessPresents[1], g_ContextlessPresents[2]);
-    // Two lines since 0.7.208, because one line did not fit: on the lab the single line ended in
-    // "format/geometry/pitch/size/segment/alignment/gated 0/0/" and every refusal count was gone
-    // (BD-070). The first line keeps the text the scan-out trial parses, word for word. The second
-    // line carries the refusals and is 158 of the 159 characters a log line holds, so two reason
-    // names are short, "geom" and "align". scanout_admit.h gives all ten status names in full and
-    // in the order of this line. The admission function applies the rules in another order: it
-    // tests alignment before segment.
-    //
-    // WddmSummary also runs while the adapter runs (the overlay polls it), so the twelve counters
-    // go into locals first. Read once per GuardLog call they would be two samples, and the
-    // requested count would no longer have to equal the ten admission counts inside one report.
     {
         LONG admit[BC250_SCANOUT_STATUSES];
         LONG flips = Wddm->ScanoutFlips, requests = Wddm->ScanoutRequests;
@@ -4735,14 +4637,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  admit[BC250_SCANOUT_SIZE], admit[BC250_SCANOUT_SEGMENT], admit[BC250_SCANOUT_ALIGNMENT],
                  admit[BC250_SCANOUT_GATED]);
     }
-    // M15.14 increment 2, the create-time and flip-mode witnesses. They are in the summary and not only in
-    // the start-time guard-log lines because the per-create lines have a lifetime budget of
-    // BC250_WDDM_LOG_CALLS: the compositor's own primaries spend it at boot, so a client started minutes
-    // later writes none and "no line" cannot be told from "budget spent" or from "no such create". A
-    // counter the trial cannot read is a counter the trial does not have - that was the unreadable verdict
-    // of the first increment - so these are printed where `bc250kmd_cli log summary` returns them.
-    //   Three lines, by BD-070's rule: what records arrived, what they were, and what the OS asked for.
-    // Each record kind is printed as asked/not-asked, in BC250_WDDM_RECORD_* order.
     {
         LONG kind[BC250_WDDM_RECORD_KINDS][2];
         LONG flipFlags[4];
@@ -4761,10 +4655,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  Wddm->ScanoutCreatePrimaries, Wddm->ScanoutCreateResources);
         GuardLog("wddm summary: flip flags mode/immediate/shared-transition/independent %ld/%ld/%ld/%ld, redirected presents %ld",
                  flipFlags[0], flipFlags[1], flipFlags[2], flipFlags[3], Wddm->RedirectedPresents);
-        // M15.14 (0.7.216.20): the plane format half. "plane formats 1" is this start's DcnPlaneFormats (the
-        // firmware's format decoded), which is also what the caps trailer publishes as PLANE_FORMATS. The flip
-        // counts are by plane format (plane_format.h): every flip the hardware was written with, the
-        // compositor's own as well as a client's.
         GuardLog("wddm summary: plane formats %lu, flips argb8888/abgr8888/abgr2101010 %ld/%ld/%ld, changes %ld refused %ld",
                  (ULONG)(Wddm->Device->DcnPlaneFormats ? 1 : 0),
                  Wddm->ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ARGB8888],
@@ -4772,24 +4662,14 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  Wddm->ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR2101010],
                  Wddm->Device->DcnFormatChanges, Wddm->Device->DcnFormatRefused);
     }
-    // The published answer of this start, in the summary and not only in the start-time line: the log ring
-    // holds minutes, and a trial that reads the counters an hour after boot would otherwise have to guess
-    // whether the compositor was ever offered the flip at all. Without this, "no candidate reached the
-    // driver" cannot be told from "nobody was asked", which is the one distinction the whole handshake is
-    // about. It is a state, so it is printed as a word, not as a count.
     GuardLog("wddm summary: DirectFlip handshake %s", Wddm->DirectFlipHandshake ? "on" : "off");
     WddmSummaryMpo3(Wddm);
-    // BD-223: the scaled plane, with the shape and requestor writes of dcn.c. Verdicts with no count are left out.
     {
         const BC250_DEVICE* device = Wddm->Device;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        ULONG v;
         GuardLog("wddm summary: scaled plane 0x%lX checks off %ld sets %ld scaled %ld refused %ld unapproved %ld",
                  Wddm->ScaledPlane, Wddm->PlaneChecksOff, Wddm->PlaneSets, Wddm->PlaneSetsScaled,
                  Wddm->PlaneSetsRefused, Wddm->PlaneSetsUnapproved);
-        for (v = 0; v < BC250_PLANE_VERDICTS; v++)
-            if (Wddm->PlaneChecks[v])
-                GuardLog("wddm summary: plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->PlaneChecks[v]);
 #else
         GuardLog("wddm summary: scaled plane 0x%lX", Wddm->ScaledPlane);
 #endif
@@ -4801,20 +4681,17 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      device->DcnPlaneRequestorWrites, device->DcnPlaneRequestorRestores,
                      device->DcnPlaneRequestorDropped);
         }
-    }
-    {
-        ULONG v;
-        // Check3's scaled planes: the approvals, the refusals of the scaled-plane rule, and its verdicts.
         GuardLog("wddm summary: MPO3 scaled checks ok %ld scaled-rule %ld", Wddm->Mpo3ChecksScaled,
                  Wddm->Mpo3Checks[BC250_MPO3_SCALED_RULE]);
         GuardLog("wddm summary: MPO3 scaled flips %ld unapproved %ld", Wddm->Mpo3SetsScaled,
                  Wddm->Mpo3SetsUnapproved);
-        for (v = 0; v < BC250_PLANE_VERDICTS; v++)
-            if (Wddm->Mpo3PlaneChecks[v])
-                GuardLog("wddm summary: MPO3 plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->Mpo3PlaneChecks[v]);
     }
-    // Cumulative counters are not bounded by the detailed-log budget. Read
-    // closure after quiescence; individual atomic reads are not one snapshot.
+}
+
+static void WddmSummaryCorePresent(_In_ BC250_WDDM* Wddm)
+{
+    ULONG i;
+
     GuardLog("wddm: CDD interop%u GPU Present gate%u identity probe%u",
         Wddm->CddDwmInterop,Wddm->GpuPresentGate,Wddm->HandleIdentityProbe);
     GuardLog("wddm: DRIVERCAPS returned interop0 %lld interop1 %lld",
@@ -4824,7 +4701,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         GuardLog("wddm: DRIVERCAPS interop%u first100ns%lld last100ns%lld",
             i,InterlockedCompareExchange64(&Wddm->DriverCapsFirstTime[i],0,0),
             InterlockedCompareExchange64(&Wddm->DriverCapsLastTime[i],0,0));
-    // BD-324: the first reply of the start, the fields of the "wddm: DRIVERCAPS into" line, which the ring can lose.
     if (InterlockedCompareExchange(&Wddm->DriverCapsKept,0,0) == 2) {
         UCHAR f = Wddm->DriverCapsKeptFlags;
         GuardLog("wddm summary: DRIVERCAPS first %u bytes: wddm %u/%c sched 0x%X mm 0x%X flip 0x%X slots %u "
@@ -4835,30 +4711,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         GuardLog("wddm summary: DRIVERCAPS first mpo %u planes %lu", (f & 8) ? 1u : 0u, Wddm->DriverCapsKeptPlanes);
     } else {
         GuardLog("wddm summary: DRIVERCAPS first: no reply in this start yet");
-    }
-    GuardLog("wddm: Blt observation calls%lld capacity%u",
-        InterlockedCompareExchange64(&Wddm->PresentObservationCalls,0,0),BC250_PRESENT_OBSERVATIONS);
-    for (i=0;i<BC250_PRESENT_OBSERVATIONS;i++) {
-        BC250_PRESENT_OBSERVATION* o=&Wddm->PresentObservations[i];
-        UINT j;
-        // Acquire the immutable payload, skipping a still-active writer.
-        if (!InterlockedCompareExchange(&o->Published,0,0)) continue;
-        GuardLog("wddm: Blt obs%u interrupt100ns%llu qpc%llu",i,o->InterruptTime,o->Qpc);
-        GuardLog("wddm: Blt obs%u ctx%p dev%p flags%x node%u umd%u system%u",
-            i,o->Context,o->OwnerDevice,o->Flags,o->Node,o->UmdContext,o->SystemContext);
-        GuardLog("wddm: Blt obs%u dma%u private%u offset%u rects%u list%u valid%u snapshot%u",
-            i,o->DmaBytes,o->PrivateBytes,o->Offset,o->SubRects,o->ListSize,o->ListValid,o->SnapshotValid);
-        GuardLog("wddm: Blt obs%u src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
-            i,o->Src.left,o->Src.top,o->Src.right,o->Src.bottom,
-            o->Dst.left,o->Dst.top,o->Dst.right,o->Dst.bottom);
-        for (j=0;j<2;j++) {
-            const BC250_WDDM_ALLOCATION_PRIVATE* a=&o->Allocations[j];
-            GuardLog("wddm: Blt obs%u side%u handle%p adapter%u va%llX",
-                i,j,o->Handles[j],o->PhysicalAdapter[j],o->Va[j]);
-            if (o->SnapshotValid)
-                GuardLog("wddm: Blt obs%u side%u %ux%u pitch%u fmt%u bytes%llu",
-                    i,j,a->Width,a->Height,a->Pitch,a->Format,a->Size);
-        }
     }
     GuardLog("wddm: GPU Present calls%lld records%lld rotate%lld refused%lld",
         InterlockedCompareExchange64(&Wddm->GpuPresentCalls,0,0),
@@ -4874,7 +4726,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         InterlockedCompareExchange64(&Wddm->GpuPresentStatuses[1],0,0),
         InterlockedCompareExchange64(&Wddm->GpuPresentStatuses[2],0,0),
         InterlockedCompareExchange64(&Wddm->GpuPresentStatuses[3],0,0));
-    // BD-065: the "handle" errors above, split by the snapshot's first failing check.
     GuardLog("wddm: GPU Present snapshot refused stopping%lld unopened%lld owner%lld umdopen%lld unbound%lld "
         "gone%lld umdbacking%lld descriptor%lld same%lld format%lld",
         InterlockedCompareExchange64(&Wddm->GpuPresentSnapshotRefusals[Bc250SnapshotStopping],0,0),
@@ -4888,7 +4739,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         InterlockedCompareExchange64(&Wddm->GpuPresentSnapshotRefusals[Bc250SnapshotSameBacking],0,0),
         InterlockedCompareExchange64(&Wddm->GpuPresentSnapshotRefusals[Bc250SnapshotFormat],0,0));
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
-    // Lab flavour: the "parameter" errors above, split by the check of WddmBuildGpuPresent that returned.
     GuardLog("wddm: GPU Present parameter umd%lld flags%lld node%lld list%lld",
         InterlockedCompareExchange64(&Wddm->GpuPresentParameterRefusals[Bc250GpuPresentUmdContext],0,0),
         InterlockedCompareExchange64(&Wddm->GpuPresentParameterRefusals[Bc250GpuPresentFlags],0,0),
@@ -4912,14 +4762,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         InterlockedCompareExchange64(&Wddm->GpuPresentScaled,0,0),InterlockedCompareExchange64(&Wddm->GpuPresentClipped,0,0));
     GuardLog("wddm summary: blit gate %s, %ld blits, %ld skips, %ld sources translated contiguous", Wddm->BlitGate ? "open" : "closed",
              Wddm->Blits, Wddm->BlitSkips, Wddm->BlitTranslations);
-    // 2026-09-22 (ADR 0011 consequences, facts M100): where the copy actually landed. BlitsToFlip should be
-    // every blit once a flip is live and stays mappable; BlitsMapFailed says how many of BlitsToFirmware are a
-    // fallback rather than the ordinary gate-closed/pre-flip case, and the two scanout-remap counters say how
-    // much of that mapping work DcnScanoutMapping actually did (once a flip, not once a present - M97).
-    // Two lines since 0.7.208 (BD-070): the text alone is 162 characters, so the one line this was
-    // never printed its remap and last-blit numbers at all. Both lines keep the same prefix. They
-    // are two samples while the adapter runs, like every other counter in this summary, and no
-    // number on one line has to be added to a number on the other.
     GuardLog("wddm summary: blit destination: %ld to the flipped surface, %ld to the POST framebuffer (%ld a "
              "failed-mapping fallback)",
              Wddm->BlitsToFlip, Wddm->BlitsToFirmware, Wddm->BlitsMapFailed);
@@ -4929,185 +4771,222 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
     GuardLog("wddm summary: last blit reading %ld, %ldx%ld pitch %ld, %ld rectangles, source physical 0x%llX",
              Wddm->BlitReadingLast, Wddm->BlitWidthLast, Wddm->BlitHeightLast, Wddm->BlitPitchLast,
              Wddm->BlitSubRectsLast, (ULONGLONG)Wddm->BlitSourceLast);
+}
+
+static void WddmSummaryCoreFlip(_In_ BC250_WDDM* Wddm)
+{
+    const BC250_DEVICE* device = Wddm->Device;
+    LARGE_INTEGER frequency;
+    ULONG kind;
+
     GuardLog("wddm summary: vsync %s, %ld ticks, %ld reported, %ld owed-while-off",
              InterlockedCompareExchange(&Wddm->VSyncEnabled, 0, 0) ? "enabled" : "not enabled by ControlInterrupt",
              Wddm->VSyncTicks, Wddm->VSyncReports, Wddm->VSyncOwedWhileDisabled);
-    // ADR 0011 point 3 step 3 (0.7.24): VidPn flip gate. Every counter here stays 0 with EnableVidPnFlip
-    // closed, same convention as the node 1 line above.
     GuardLog("wddm summary: visibility calls %ld source 0x%08X requested %u status 0x%08X current %u",
-             Wddm->Device->VisibilityCalls,Wddm->Device->VisibilityLastSource,
-             Wddm->Device->VisibilityLastRequested,Wddm->Device->VisibilityLastStatus,Wddm->Device->SourceVisible);
+             device->VisibilityCalls, device->VisibilityLastSource,
+             device->VisibilityLastRequested, device->VisibilityLastStatus, device->SourceVisible);
     GuardLog("wddm summary: display mode %u blanked %u write %u commit calls %ld power-transition %u powered-off %u",
-             Wddm->Device->ModeActive,Wddm->Device->DcnBlanked,Wddm->Device->DcnWriteEnabled,
-             Wddm->Device->CommitPowerCalls,Wddm->Device->CommitLastPowerTransition,Wddm->Device->CommitLastPoweredOff);
+             device->ModeActive, device->DcnBlanked, device->DcnWriteEnabled,
+             device->CommitPowerCalls, device->CommitLastPowerTransition, device->CommitLastPoweredOff);
     GuardLog("wddm summary: display commit power-only %ld visible-link-off %ld",
-             Wddm->Device->CommitPowerOnly,Wddm->Device->VisibilityLinkOff);
-    {
-        LARGE_INTEGER frequency;
-        ULONG count=(ULONG)Wddm->Device->VisibilityCalls;
-        ULONG n,retained=count<BC250_VISIBILITY_HISTORY_COUNT?count:BC250_VISIBILITY_HISTORY_COUNT;
-        (void)KeQueryPerformanceCounter(&frequency);
-        GuardLog("wddm visibility: true %lu false %lu failures %lu first-true 0x%08X last-true 0x%08X QPC %lld",
-                 Wddm->Device->VisibilityTrueCalls,Wddm->Device->VisibilityFalseCalls,Wddm->Device->VisibilityFailures,
-                 Wddm->Device->VisibilityFirstTrueStatus,Wddm->Device->VisibilityLastTrueStatus,frequency.QuadPart);
-        for (n=0;n<retained;n++)
-        {
-            const BC250_VISIBILITY_EVENT* event=&Wddm->Device->VisibilityHistory[
-                (count-retained+n)%BC250_VISIBILITY_HISTORY_COUNT];
-            GuardLog("wddm visibility event: %lu src %lu req %lu status %08X visible %lu blank %lu qpc %lld..%lld",
-                     event->Call,event->Source,event->Requested,event->Status,event->SourceVisible,event->Blanked,
-                     event->BeginQpc,event->EndQpc);
-        }
-    }
+             device->CommitPowerOnly, device->VisibilityLinkOff);
+    (void)KeQueryPerformanceCounter(&frequency);
+    GuardLog("wddm visibility: true %lu false %lu failures %lu first-true 0x%08X last-true 0x%08X QPC %lld",
+             device->VisibilityTrueCalls, device->VisibilityFalseCalls, device->VisibilityFailures,
+             device->VisibilityFirstTrueStatus, device->VisibilityLastTrueStatus, frequency.QuadPart);
     GuardLog("wddm summary: dcn lock acknowledgement timeouts %ld",
              InterlockedCompareExchange(&Wddm->Device->DcnLockTimeouts, 0, 0));
-    // Two lines since 0.7.208 (BD-070): the text of the one line this was is 133 characters, so
-    // after a long session the five vsync counts fell off the end of it. The first line keeps the text the
-    // overlay and the scan-out trial parse. The second line says "vidpn flip vsyncs" and not
-    // "vidpn flip <state>:", so that neither parser can take it for the flip line. The two lines
-    // are two samples while the adapter runs, and no number on one is added to a number on the
-    // other: the vsync counts come from the interrupt, the flip counts from the present path.
     GuardLog("wddm summary: vidpn flip %s: %ld hardware flips, %ld refused",
-             Wddm->Device->VidPnFlipEnabled ? "open" : "closed", Wddm->Device->DcnFlipsHardware,
-             Wddm->Device->DcnFlipRefused);
+             device->VidPnFlipEnabled ? "open" : "closed", device->DcnFlipsHardware,
+             device->DcnFlipRefused);
     GuardLog("wddm summary: vidpn flip vsyncs %ld armed, %ld acked, %ld refused, %ld completion-deferred, %ld old-buffer-reports",
-             Wddm->Device->DcnVsyncArmed, Wddm->Device->DcnVsyncTicks, Wddm->Device->DcnVsyncRefused,
-             Wddm->Device->DcnVsyncDeferred, Wddm->Device->DcnVsyncOldBufferReports);
-    // BD-170: the immediate flips (dcn.c's DcnImmediateObserve) with their outcomes, the same-address promotions and
-    // the DMA flips Present refused; the flip state machine (section 7.2) by edge, result, writer and E5; then the
-    // last immediate-flip records, oldest first. The mean time to P' is sum / done. The counters are sampled without
-    // a lock like the lines above; each record is a whole copy under its own sequence lock.
+             device->DcnVsyncArmed, device->DcnVsyncTicks, device->DcnVsyncRefused,
+             device->DcnVsyncDeferred, device->DcnVsyncOldBufferReports);
+    GuardLog("wddm summary: immediate %ld programmed, %ld same-frame, %ld promoted; Present DMA flips refused %ld",
+             device->DcnImmediateFlips, device->DcnImmediateSameFrame, Wddm->ImmediatePromotions,
+             Wddm->DmaFlipsRefused);
+    GuardLog("wddm summary: immediate outcome done %ld late %ld pending %ld primary-other %ld read-failed %ld superseded %ld",
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_DONE],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_DONE_LATE],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_PENDING],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_PRIMARY_OTHER],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_READ_FAILED],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_SUPERSEDED]);
+    GuardLog("wddm summary: immediate done max %ld us sum %lld us, observe max %ld us overruns %ld, flip in L max %ld us",
+             device->DcnImmediateDoneMaxUs, device->DcnImmediateDoneSumUs, device->DcnImmediateObserveMaxUs,
+             device->DcnImmediateOverruns, Wddm->FlipLockedMaxUs);
+    GuardLog("wddm summary: flip edges f0 %ld f1 %ld a %ld wv %ld wi %ld wu %ld e %ld",
+             Wddm->FlipEdges[BC250_FLIP_EDGE_FAULTING], Wddm->FlipEdges[BC250_FLIP_EDGE_OVERLAP],
+             Wddm->FlipEdges[BC250_FLIP_EDGE_REFUSED], Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_VSYNC],
+             Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_DRAINED], Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN],
+             Wddm->FlipEdges[BC250_FLIP_EDGE_PROGRAM]);
+    GuardLog("wddm summary: flip results of e refused %ld ok %ld fault %ld u %ld",
+             Wddm->FlipResults[BC250_FLIP_RESULT_REFUSED], Wddm->FlipResults[BC250_FLIP_RESULT_SUCCESS],
+             Wddm->FlipResults[BC250_FLIP_RESULT_FAULT_PROGRAM], Wddm->FlipResults[BC250_FLIP_RESULT_UNPROVEN]);
+    GuardLog("wddm summary: flip writers faulting %ld high %ld sync-failed %ld low-sync-failed %ld resumed %ld",
+             Wddm->WriterFaulting, Wddm->WriterHigh, Wddm->WriterSyncFailed, Wddm->LowSyncFailed,
+             Wddm->DepositsResumed);
+    GuardLog("wddm summary: flip end-programs %ld owed-invalidated %ld owed-reported %ld flushes %ld destroy-unsync %ld",
+             Wddm->EndPrograms, Wddm->OwedInvalidated, Wddm->OwedReported, Wddm->FlipFlushes,
+             Wddm->DestroyUnsynchronized);
+    GuardLog("wddm summary: flip writer-busy %ld recovery-pending %ld owed-retired %ld retire-owed %u",
+             Wddm->WriterBusy, Wddm->WriterRecovery, Wddm->OwedRetired, (unsigned)WddmPrimaryRetireOwed(Wddm));
+    for (kind = 0; kind < BC250_WRITER_KINDS; kind++)
+        GuardLog("wddm summary: flip writer kind %lu busy %ld refused %ld", kind, Wddm->WriterBusyByKind[kind],
+                 Wddm->WriterRefusedByKind[kind]);
+    GuardLog("wddm summary: flip writer refused %ld last kind %lu at %s answer %lu status %08lX",
+             Wddm->WriterRefused, Wddm->WriterRefusedKind, WddmWriterRefusedSite(Wddm->WriterRefusedSite),
+             Wddm->WriterRefusedAnswer, (ULONG)Wddm->WriterRefusedStatus);
+    GuardLog("wddm summary: bridge programmed %ld retired %ld failed %ld",
+             Wddm->WriterBridgePrograms, Wddm->WriterBridgeRetired, Wddm->WriterBridgeFailures);
+    GuardLog("wddm summary: flip e5 %ld faulting %ld code 0x%06lX node %u blank %08lX",
+             Wddm->FlipFaults, Wddm->Faulting, Wddm->FaultCode, Wddm->FaultNode, (ULONG)Wddm->FaultBlank);
+    GuardLog("wddm summary: flip e5 notified %ld failed %ld drain %ld/%ld; exclusive refused %ld failed %ld",
+             Wddm->FaultNotified, Wddm->FaultNotifyFailed, Wddm->FaultDrain, Wddm->FaultDrainReads,
+             Wddm->ExclusiveRefused, Wddm->ExclusiveFailed);
+    GuardLog("vsync skip: odd %ld read %ld same %ld changed %ld",
+             device->DcnVsyncSkipOddGeneration, device->DcnVsyncSkipReadFailure,
+             device->DcnVsyncSkipSameAddress, device->DcnVsyncSkipChangedGeneration);
+    GuardLog("vsync skip100ns: odd %lld read %lld same %lld changed %lld",
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipOddGenerationTime,0,0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipReadFailureTime,0,0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipSameAddressTime,0,0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipChangedGenerationTime,0,0));
+    GuardLog("vsync vector: DPC polls %ld ACKs %ld sync-failures %ld",
+             device->DcnVsyncDpcPolls, device->DcnVsyncDpcAcked,
+             device->DcnVsyncDpcSyncFailures);
+    GuardLog("vsync diagnostic: irq %ld no-mmio %ld flip-off %ld unarmed %ld",
+             device->InterruptCount, device->DcnVsyncNoMmio,
+             device->DcnVsyncFlipDisabled, device->DcnVsyncUnarmed);
+    GuardLog("vsync diagnostic: no-event %ld read-fail %ld ack-fail %ld",
+             device->DcnVsyncNoEvent, device->DcnVsyncReadFailed, device->DcnVsyncAckFailed);
+    GuardLog("vsync diagnostic: 100ns irq %lld entry %lld ack %lld notify %lld status %08lX",
+             InterlockedCompareExchange64(&Wddm->Device->InterruptLastTime, 0, 0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncEntryTime, 0, 0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncAckTime, 0, 0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncNotifyTime, 0, 0),
+             (ULONG)device->DcnVsyncLastStatus);
+    if (Wddm->ReportFailures != 0)
+        GuardLog("wddm summary: *** %ld reports refused by DxgkCbSynchronizeExecution ***", Wddm->ReportFailures);
+    if (Wddm->Calls[WddmDdiResetFromTimeout] != 0 || Wddm->Calls[WddmDdiRestartFromTimeout] != 0 ||
+        Wddm->Calls[WddmDdiResetEngine] != 0)
+        GuardLog("wddm summary: *** TDR: ResetEngine %ld, ResetFromTimeout %ld, RestartFromTimeout %ld - the "
+                 "scheduler timed this adapter out ***", Wddm->Calls[WddmDdiResetEngine],
+                 Wddm->Calls[WddmDdiResetFromTimeout], Wddm->Calls[WddmDdiRestartFromTimeout]);
+    else
+        GuardLog("wddm summary: no TDR (ResetEngine, ResetFromTimeout and RestartFromTimeout were never called)");
+    GuardLog("wddm summary: adapter recovery mode %lu: %ld reset(s), %ld refused, %ld restart(s), %ld eviction(s)",
+             Wddm->AdapterRecovery, Wddm->AdapterResets, Wddm->AdapterRefusals, Wddm->AdapterRestarts,
+             Wddm->PagingEvictionNotices);
+    GuardLog("wddm summary: CollectDbgInfo called %ld time(s) since the driver was loaded", g_CollectDbgInfoCalls);
+}
+
+static void WddmSummaryCore(_In_ BC250_WDDM* Wddm)
+{
+    WddmSummaryCoreExec(Wddm);
+    WddmSummaryCoreProfile(Wddm);
+    WddmSummaryCorePaging(Wddm);
+    WddmSummaryCoreScanout(Wddm);
+    WddmSummaryCorePresent(Wddm);
+    WddmSummaryCoreFlip(Wddm);
+}
+
+static void WddmSummaryTables(_In_ BC250_WDDM* Wddm)
+{
+    ULONG i, v;
+
+    GuardLog("wddm summary: ---- DDI calls: name, count, first log line ----");
+    for (i = 0; i < WddmDdiCount; i++)
+        if (Wddm->Calls[i] != 0)
+            GuardLog("wddm summary: %-30s %6ld  first at %ld", g_DdiNames[i], Wddm->Calls[i],
+                     Wddm->FirstSequence[i]);
+
+    GuardLog("wddm summary: ---- QueryAdapterInfo types: type, count, first log line ----");
+    for (i = 0; i < BC250_WDDM_KINDS; i++)
+        if (Wddm->AdapterInfo[i].Value != 0)
+            GuardLog("wddm summary: adapter info type %3ld  %6ld  first at %ld", Wddm->AdapterInfo[i].Value - 1,
+                     Wddm->AdapterInfo[i].Count, Wddm->AdapterInfo[i].FirstSequence);
+    if (Wddm->AdapterInfoOverflow != 0)
+        GuardLog("wddm summary: %ld adapter info calls with types past the %u slots", Wddm->AdapterInfoOverflow,
+                 (ULONG)BC250_WDDM_KINDS);
+
+    GuardLog("wddm summary: ---- BuildPagingBuffer operations: operation, count, first log line ----");
+    for (i = 0; i < BC250_WDDM_KINDS; i++)
+        if (Wddm->PagingOps[i].Value != 0)
+            GuardLog("wddm summary: paging operation %3ld  %6ld  first at %ld", Wddm->PagingOps[i].Value - 1,
+                     Wddm->PagingOps[i].Count, Wddm->PagingOps[i].FirstSequence);
+    if (Wddm->PagingOpsOverflow != 0)
+        GuardLog("wddm summary: %ld paging buffer calls with operations past the %u slots", Wddm->PagingOpsOverflow,
+                 (ULONG)BC250_WDDM_KINDS);
+
+    WddmStdAllocSummary(Wddm);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    for (v = 0; v < BC250_PLANE_VERDICTS; v++)
+        if (Wddm->PlaneChecks[v])
+            GuardLog("wddm summary: plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->PlaneChecks[v]);
+#endif
+    for (v = 0; v < BC250_PLANE_VERDICTS; v++)
+        if (Wddm->Mpo3PlaneChecks[v])
+            GuardLog("wddm summary: MPO3 plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->Mpo3PlaneChecks[v]);
+}
+
+static void WddmSummaryRecordsFlip(_In_ BC250_WDDM* Wddm)
+{
+    const BC250_DEVICE* device = Wddm->Device;
     {
-        const BC250_DEVICE* device = Wddm->Device;
+        ULONG count = (ULONG)device->VisibilityCalls;
+        ULONG n, retained = count < BC250_VISIBILITY_HISTORY_COUNT ? count : BC250_VISIBILITY_HISTORY_COUNT;
+        for (n = 0; n < retained; n++)
+        {
+            const BC250_VISIBILITY_EVENT* event = &device->VisibilityHistory[
+                (count - retained + n) % BC250_VISIBILITY_HISTORY_COUNT];
+            GuardLog("wddm visibility event: %lu src %lu req %lu status %08X visible %lu blank %lu qpc %lld..%lld",
+                     event->Call, event->Source, event->Requested, event->Status, event->SourceVisible, event->Blanked,
+                     event->BeginQpc, event->EndQpc);
+        }
+    }
+    {
+        const LONG calls = Wddm->VSyncControlCalls;
+        const LONG kept = calls < (LONG)BC250_WDDM_VSYNC_CONTROL_EVENTS ? calls : (LONG)BC250_WDDM_VSYNC_CONTROL_EVENTS;
+        LARGE_INTEGER frequency;
+        LONG k;
+        const LARGE_INTEGER now = KeQueryPerformanceCounter(&frequency);
+        GuardLog("wddm summary: vsync control %ld calls, on %ld off %ld, last %ld, QPC now %lld at %lld/s", calls,
+                 Wddm->VSyncControlOn, Wddm->VSyncControlOff, kept, now.QuadPart, frequency.QuadPart);
+        for (k = calls - kept; k < calls; k++)
+        {
+            const BC250_WDDM_VSYNC_CONTROL* event = &Wddm->VSyncControl[(ULONG)k % BC250_WDDM_VSYNC_CONTROL_EVENTS];
+            GuardLog("wddm vsync control %ld: %s qpc %lld owed 0x%llX", event->Call, event->On ? "on" : "off",
+                     event->Qpc, (ULONGLONG)event->Owed);
+        }
+    }
+    {
+        static const char* const ends[BC250_WU_ENDS] = {
+            "open", "unblank", "end", "end-refused", "end-fault", "superseded", "dropped" };
+        BC250_WDDM_WU_COPY wu;
+        ULONG k;
+        if (!WddmWuCopy(Wddm->Device, Wddm, &wu))
+            GuardLog("wddm summary: flip wu %ld, records unavailable (no section)",
+                     Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN]);
+        else
+        {
+            GuardLog("wddm summary: flip wu %ld, records %ld, to-end max %ld us",
+                     Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN], wu.Next, wu.ToEndMaxUs);
+            for (k = 0; k < BC250_WDDM_WU_RECORDS; k++)
+            {
+                const BC250_WDDM_WU_RECORD* r = &wu.Records[((ULONG)wu.Next + k) % BC250_WDDM_WU_RECORDS];
+                if (r->Record == 0) continue;
+                GuardLog("flip wu %ld: code 0x%06lX writer %lu gen %lu card 0x%llX flags 0x%03lX", r->Record,
+                         r->Code, r->Writer, r->Generation, r->Request, r->Flags);
+                GuardLog("flip wu %ld: deposit %lu to-end %ld us %s", r->Record, r->Deposit, r->ToEndUs,
+                         r->End < BC250_WU_ENDS ? ends[r->End] : "unknown");
+            }
+        }
+    }
+    {
         const LONG next = device->DcnImmediateRecordNext;
         ULONG n;
         BC250_DCN_IMMEDIATE_RECORD record;
-        GuardLog("wddm summary: immediate %ld programmed, %ld same-frame, %ld promoted; Present DMA flips refused %ld",
-                 device->DcnImmediateFlips, device->DcnImmediateSameFrame, Wddm->ImmediatePromotions,
-                 Wddm->DmaFlipsRefused);
-        GuardLog("wddm summary: immediate outcome done %ld late %ld pending %ld primary-other %ld read-failed %ld superseded %ld",
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_DONE],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_DONE_LATE],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_PENDING],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_PRIMARY_OTHER],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_READ_FAILED],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_SUPERSEDED]);
-        GuardLog("wddm summary: immediate done max %ld us sum %lld us, observe max %ld us overruns %ld, flip in L max %ld us",
-                 device->DcnImmediateDoneMaxUs, device->DcnImmediateDoneSumUs, device->DcnImmediateObserveMaxUs,
-                 device->DcnImmediateOverruns, Wddm->FlipLockedMaxUs);
-        // The edges in flip_state.h's order (F0 F1 A W-v W-i W-u E), the results of edge E (refused, success,
-        // program fault, U), and the exclusive answers of A.
-        GuardLog("wddm summary: flip edges f0 %ld f1 %ld a %ld wv %ld wi %ld wu %ld e %ld",
-                 Wddm->FlipEdges[BC250_FLIP_EDGE_FAULTING], Wddm->FlipEdges[BC250_FLIP_EDGE_OVERLAP],
-                 Wddm->FlipEdges[BC250_FLIP_EDGE_REFUSED], Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_VSYNC],
-                 Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_DRAINED], Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN],
-                 Wddm->FlipEdges[BC250_FLIP_EDGE_PROGRAM]);
-        GuardLog("wddm summary: flip results of e refused %ld ok %ld fault %ld u %ld",
-                 Wddm->FlipResults[BC250_FLIP_RESULT_REFUSED], Wddm->FlipResults[BC250_FLIP_RESULT_SUCCESS],
-                 Wddm->FlipResults[BC250_FLIP_RESULT_FAULT_PROGRAM], Wddm->FlipResults[BC250_FLIP_RESULT_UNPROVEN]);
-        GuardLog("wddm summary: flip writers faulting %ld high %ld sync-failed %ld low-sync-failed %ld resumed %ld",
-                 Wddm->WriterFaulting, Wddm->WriterHigh, Wddm->WriterSyncFailed, Wddm->LowSyncFailed,
-                 Wddm->DepositsResumed);
-        GuardLog("wddm summary: flip end-programs %ld owed-invalidated %ld owed-reported %ld flushes %ld destroy-unsync %ld",
-                 Wddm->EndPrograms, Wddm->OwedInvalidated, Wddm->OwedReported, Wddm->FlipFlushes,
-                 Wddm->DestroyUnsynchronized);
-        GuardLog("wddm summary: flip writer-busy %ld recovery-pending %ld owed-retired %ld retire-owed %u",
-                 Wddm->WriterBusy, Wddm->WriterRecovery, Wddm->OwedRetired, (unsigned)WddmPrimaryRetireOwed(Wddm));
-        {
-            ULONG kind;
-            for (kind = 0; kind < BC250_WRITER_KINDS; kind++)
-                GuardLog("wddm summary: flip writer kind %lu busy %ld refused %ld", kind, Wddm->WriterBusyByKind[kind],
-                         Wddm->WriterRefusedByKind[kind]);
-        }
-        GuardLog("wddm summary: flip writer refused %ld last kind %lu at %s answer %lu status %08lX",
-                 Wddm->WriterRefused, Wddm->WriterRefusedKind, WddmWriterRefusedSite(Wddm->WriterRefusedSite),
-                 Wddm->WriterRefusedAnswer, (ULONG)Wddm->WriterRefusedStatus);
-        GuardLog("wddm summary: bridge programmed %ld retired %ld failed %ld",
-                 Wddm->WriterBridgePrograms, Wddm->WriterBridgeRetired, Wddm->WriterBridgeFailures);
-        GuardLog("wddm summary: flip e5 %ld faulting %ld code 0x%06lX node %u blank %08lX",
-                 Wddm->FlipFaults, Wddm->Faulting, Wddm->FaultCode, Wddm->FaultNode, (ULONG)Wddm->FaultBlank);
-        GuardLog("wddm summary: flip e5 notified %ld failed %ld drain %ld/%ld; exclusive refused %ld failed %ld",
-                 Wddm->FaultNotified, Wddm->FaultNotifyFailed, Wddm->FaultDrain, Wddm->FaultDrainReads,
-                 Wddm->ExclusiveRefused, Wddm->ExclusiveFailed);
-        // W-u (section 7.2): the deposits made with the plane not proven drained, each with its record code, writer,
-        // generation, request and time to the writer's End; then the longest such time. Oldest first.
-        {
-            static const char* const ends[BC250_WU_ENDS] = {
-                "open", "unblank", "end", "end-refused", "end-fault", "superseded", "dropped" };
-            BC250_WDDM_WU_COPY wu;
-            ULONG k;
-            if (!WddmWuCopy(Wddm->Device, Wddm, &wu))
-                GuardLog("wddm summary: flip wu %ld, records unavailable (no section)",
-                         Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN]);
-            else
-            {
-                GuardLog("wddm summary: flip wu %ld, records %ld, to-end max %ld us",
-                         Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN], wu.Next, wu.ToEndMaxUs);
-                for (k = 0; k < BC250_WDDM_WU_RECORDS; k++)
-                {
-                    const BC250_WDDM_WU_RECORD* r = &wu.Records[((ULONG)wu.Next + k) % BC250_WDDM_WU_RECORDS];
-                    if (r->Record == 0) continue;
-                    GuardLog("flip wu %ld: code 0x%06lX writer %lu gen %lu card 0x%llX flags 0x%03lX", r->Record,
-                             r->Code, r->Writer, r->Generation, r->Request, r->Flags);
-                    GuardLog("flip wu %ld: deposit %lu to-end %ld us %s", r->Record, r->Deposit, r->ToEndUs,
-                             r->End < BC250_WU_ENDS ? ends[r->End] : "unknown");
-                }
-            }
-        }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        // Lab flavour (WddmWitness): Q, the shipping decision, against the witnesses read after it. Three lines a
-        // record, each with its slot and request: the decision and the witnesses (q, fresh, e, r1, r2 as 0 or 1), the
-        // addresses, the raw words. Slot 16 is the last request, whatever it showed.
-        {
-            BC250_WDDM_WITNESS_COPY wc;
-            ULONG k;
-            if (!WddmWitnessCopy(Wddm->Device, Wddm, &wc))
-                GuardLog("wddm summary: flip witness (lab) unavailable (no section)");
-            else
-            {
-                GuardLog("wddm summary: flip witness (lab) requests %ld read-failed %ld stale %ld order %ld",
-                         wc.Requests, wc.ReadFailed, wc.Stale, wc.Order);
-                GuardLog("wddm summary: flip witness (lab) qe %ld qr %ld er %ld kept %ld lost %ld", wc.Qe, wc.Qr,
-                         wc.Er, wc.Kept, wc.Lost);
-                for (k = 0; k <= BC250_WDDM_WITNESS_RECORDS; k++)
-                {
-                    const BC250_WDDM_WITNESS_RECORD* r = k < BC250_WDDM_WITNESS_RECORDS ? &wc.Records[k] : &wc.Last;
-                    if (r->Request == 0 || (k < BC250_WDDM_WITNESS_RECORDS && k >= (ULONG)wc.Kept)) continue;
-                    GuardLog("flip witness %lu req %ld: gen %lu flags 0x%03lX outcome %lu result %lu "
-                             "q/fresh/e/r1/r2 %c%c%c%c%c", k, r->Request, r->Generation, r->Flags, r->Outcome,
-                             r->Result, r->Q ? '1' : '0', r->Fresh ? '1' : '0', r->E ? '1' : '0', r->R1 ? '1' : '0',
-                             r->R2 ? '1' : '0');
-                    GuardLog("flip witness %lu req %ld: card 0x%llX phys 0x%llX earliest 0x%llX/0x%llX", k,
-                             r->Request, r->Card, r->Physical, r->Earliest1, r->Earliest2);
-                    GuardLog("flip witness %lu req %ld: pending before %08lX after %08lX",
-                             k, r->Request, r->PendingBefore, r->PendingAfter);
-                    GuardLog("flip witness %lu req %ld: arm %08lX read %08lX int %08lX/%08lX/%08lX "
-                             "words %08lX %08lX %08lX %08lX", k, r->Request, (ULONG)r->ArmStatus,
-                             (ULONG)r->ReadStatus, r->InterruptBefore, r->InterruptCleared, r->Interrupt, r->Low1,
-                             r->High1, r->High2, r->Low2);
-                }
-            }
-        }
-#endif
-        {
-            const LONG calls = Wddm->VSyncControlCalls;
-            const LONG kept = calls < (LONG)BC250_WDDM_VSYNC_CONTROL_EVENTS ? calls : (LONG)BC250_WDDM_VSYNC_CONTROL_EVENTS;
-            LARGE_INTEGER frequency;
-            LONG k;
-            // The QPC now and its frequency, so that the age of each event below can be read from the log alone.
-            const LARGE_INTEGER now = KeQueryPerformanceCounter(&frequency);
-            GuardLog("wddm summary: vsync control %ld calls, on %ld off %ld, last %ld, QPC now %lld at %lld/s", calls,
-                     Wddm->VSyncControlOn, Wddm->VSyncControlOff, kept, now.QuadPart, frequency.QuadPart);
-            for (k = calls - kept; k < calls; k++)
-            {
-                const BC250_WDDM_VSYNC_CONTROL* event = &Wddm->VSyncControl[(ULONG)k % BC250_WDDM_VSYNC_CONTROL_EVENTS];
-                GuardLog("wddm vsync control %ld: %s qpc %lld owed 0x%llX", event->Call, event->On ? "on" : "off",
-                         event->Qpc, (ULONGLONG)event->Owed);
-            }
-        }
-        // Three lines a record. On the first, "physical" is the request and "seen" the last PRIMARY_SURFACE_ADDRESS
-        // sample, both physical. The second line's times are ProgramUs/FirstUs/ClearUs/DoneUs/EndUs (bc250kmd.h). The
-        // third line's "read S/N" is ReadStatus/Samples, and its flags are the request's.
         for (n = 0; n < BC250_DCN_IMMEDIATE_RECORDS; n++)
         {
             const ULONG slot = ((ULONG)next + n) % BC250_DCN_IMMEDIATE_RECORDS;
@@ -5124,61 +5003,87 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      record.Samples, record.Flags);
         }
     }
-    // Independently sampled counters/times: no interrupt lock and no per-frame logging.
-    // Counters/times are independently sampled, not an atomic incident record.
-    GuardLog("vsync skip: odd %ld read %ld same %ld changed %ld",
-             Wddm->Device->DcnVsyncSkipOddGeneration, Wddm->Device->DcnVsyncSkipReadFailure,
-             Wddm->Device->DcnVsyncSkipSameAddress, Wddm->Device->DcnVsyncSkipChangedGeneration);
-    GuardLog("vsync skip100ns: odd %lld read %lld same %lld changed %lld",
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipOddGenerationTime,0,0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipReadFailureTime,0,0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipSameAddressTime,0,0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipChangedGenerationTime,0,0));
-    GuardLog("vsync vector: DPC polls %ld ACKs %ld sync-failures %ld",
-             Wddm->Device->DcnVsyncDpcPolls, Wddm->Device->DcnVsyncDpcAcked,
-             Wddm->Device->DcnVsyncDpcSyncFailures);
-    GuardLog("vsync diagnostic: irq %ld no-mmio %ld flip-off %ld unarmed %ld",
-             Wddm->Device->InterruptCount, Wddm->Device->DcnVsyncNoMmio,
-             Wddm->Device->DcnVsyncFlipDisabled, Wddm->Device->DcnVsyncUnarmed);
-    GuardLog("vsync diagnostic: no-event %ld read-fail %ld ack-fail %ld",
-             Wddm->Device->DcnVsyncNoEvent, Wddm->Device->DcnVsyncReadFailed, Wddm->Device->DcnVsyncAckFailed);
-    GuardLog("vsync diagnostic: 100ns irq %lld entry %lld ack %lld notify %lld status %08lX",
-             InterlockedCompareExchange64(&Wddm->Device->InterruptLastTime, 0, 0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncEntryTime, 0, 0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncAckTime, 0, 0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncNotifyTime, 0, 0),
-             (ULONG)Wddm->Device->DcnVsyncLastStatus);
-    if (Wddm->ReportFailures != 0)
-        GuardLog("wddm summary: *** %ld reports refused by DxgkCbSynchronizeExecution ***", Wddm->ReportFailures);
-
-    // The one result that changes what stage A means: the scheduler declaring this adapter hung. Loud, and
-    // repeated here even though every call was logged where it happened, because the summary may be all anybody
-    // reads.
-    if (Wddm->Calls[WddmDdiResetFromTimeout] != 0 || Wddm->Calls[WddmDdiRestartFromTimeout] != 0 ||
-        Wddm->Calls[WddmDdiResetEngine] != 0)
-        GuardLog("wddm summary: *** TDR: ResetEngine %ld, ResetFromTimeout %ld, RestartFromTimeout %ld - the "
-                 "scheduler timed this adapter out ***", Wddm->Calls[WddmDdiResetEngine],
-                 Wddm->Calls[WddmDdiResetFromTimeout], Wddm->Calls[WddmDdiRestartFromTimeout]);
-    else
-        GuardLog("wddm summary: no TDR (ResetEngine, ResetFromTimeout and RestartFromTimeout were never called)");
-    GuardLog("wddm summary: adapter recovery mode %lu: %ld reset(s), %ld refused, %ld restart(s), %ld eviction(s)",
-             Wddm->AdapterRecovery, Wddm->AdapterResets, Wddm->AdapterRefusals, Wddm->AdapterRestarts,
-             Wddm->PagingEvictionNotices);
-    // Counted since the driver image was loaded, not since this start: the counter cannot live in the block.
-    GuardLog("wddm summary: CollectDbgInfo called %ld time(s) since the driver was loaded", g_CollectDbgInfoCalls);
 }
 
-// Reached from DxgkDdiEscape, and holds the pointer across some 40 GuardLog calls while WddmStop frees the block.
+static void WddmSummaryRecordsObservations(_In_ BC250_WDDM* Wddm)
+{
+    ULONG i;
+
+    GuardLog("wddm: Blt observation calls%lld capacity%u",
+        InterlockedCompareExchange64(&Wddm->PresentObservationCalls,0,0),BC250_PRESENT_OBSERVATIONS);
+    for (i = 0; i < BC250_PRESENT_OBSERVATIONS; i++) {
+        BC250_PRESENT_OBSERVATION* o = &Wddm->PresentObservations[i];
+        UINT j;
+        if (!InterlockedCompareExchange(&o->Published, 0, 0)) continue;
+        GuardLog("wddm: Blt obs%u interrupt100ns%llu qpc%llu", i, o->InterruptTime, o->Qpc);
+        GuardLog("wddm: Blt obs%u ctx%p dev%p flags%x node%u umd%u system%u",
+            i, o->Context, o->OwnerDevice, o->Flags, o->Node, o->UmdContext, o->SystemContext);
+        GuardLog("wddm: Blt obs%u dma%u private%u offset%u rects%u list%u valid%u snapshot%u",
+            i, o->DmaBytes, o->PrivateBytes, o->Offset, o->SubRects, o->ListSize, o->ListValid, o->SnapshotValid);
+        GuardLog("wddm: Blt obs%u src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
+            i, o->Src.left, o->Src.top, o->Src.right, o->Src.bottom,
+            o->Dst.left, o->Dst.top, o->Dst.right, o->Dst.bottom);
+        for (j = 0; j < 2; j++) {
+            const BC250_WDDM_ALLOCATION_PRIVATE* a = &o->Allocations[j];
+            GuardLog("wddm: Blt obs%u side%u handle%p adapter%u va%llX",
+                i, j, o->Handles[j], o->PhysicalAdapter[j], o->Va[j]);
+            if (o->SnapshotValid)
+                GuardLog("wddm: Blt obs%u side%u %ux%u pitch%u fmt%u bytes%llu",
+                    i, j, a->Width, a->Height, a->Pitch, a->Format, a->Size);
+        }
+    }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    {
+        BC250_WDDM_WITNESS_COPY wc;
+        ULONG k;
+        if (!WddmWitnessCopy(Wddm->Device, Wddm, &wc))
+            GuardLog("wddm summary: flip witness (lab) unavailable (no section)");
+        else
+        {
+            GuardLog("wddm summary: flip witness (lab) requests %ld read-failed %ld stale %ld order %ld",
+                     wc.Requests, wc.ReadFailed, wc.Stale, wc.Order);
+            GuardLog("wddm summary: flip witness (lab) qe %ld qr %ld er %ld kept %ld lost %ld", wc.Qe, wc.Qr,
+                     wc.Er, wc.Kept, wc.Lost);
+            for (k = 0; k <= BC250_WDDM_WITNESS_RECORDS; k++)
+            {
+                const BC250_WDDM_WITNESS_RECORD* r = k < BC250_WDDM_WITNESS_RECORDS ? &wc.Records[k] : &wc.Last;
+                if (r->Request == 0 || (k < BC250_WDDM_WITNESS_RECORDS && k >= (ULONG)wc.Kept)) continue;
+                GuardLog("flip witness %lu req %ld: gen %lu flags 0x%03lX outcome %lu result %lu "
+                         "q/fresh/e/r1/r2 %c%c%c%c%c", k, r->Request, r->Generation, r->Flags, r->Outcome,
+                         r->Result, r->Q ? '1' : '0', r->Fresh ? '1' : '0', r->E ? '1' : '0', r->R1 ? '1' : '0',
+                         r->R2 ? '1' : '0');
+                GuardLog("flip witness %lu req %ld: card 0x%llX phys 0x%llX earliest 0x%llX/0x%llX", k,
+                         r->Request, r->Card, r->Physical, r->Earliest1, r->Earliest2);
+                GuardLog("flip witness %lu req %ld: pending before %08lX after %08lX",
+                         k, r->Request, r->PendingBefore, r->PendingAfter);
+                GuardLog("flip witness %lu req %ld: arm %08lX read %08lX int %08lX/%08lX/%08lX "
+                         "words %08lX %08lX %08lX %08lX", k, r->Request, (ULONG)r->ArmStatus,
+                         (ULONG)r->ReadStatus, r->InterruptBefore, r->InterruptCleared, r->Interrupt, r->Low1,
+                         r->High1, r->High2, r->Low2);
+            }
+        }
+    }
+#endif
+}
+
+static void WddmSummaryRecords(_In_ BC250_WDDM* Wddm)
+{
+    WddmSummaryRecordsFlip(Wddm);
+    WddmSummaryRecordsObservations(Wddm);
+}
+
+static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
+{
+    WddmSummaryCore(Wddm);
+    WddmSummaryTables(Wddm);
+    WddmSummaryRecords(Wddm);
+}
+
+// Reached from DxgkDdiEscape, and holds the pointer across the summary calls while WddmStop frees the block.
 // No lock covers that, and none inside the block could (it would be freed with it). What covers it is dxgkrnl:
-// DxgkDdiStopDevice is a Level Three call - "only a single thread (the calling thread) is within the kernel-mode
-// driver", the one documented exception being QueryAdapterInfo against SetPowerState and QueryChildRelations - so
-// no escape runs while WddmStop does (LEARN display/threading-and-synchronization-third-level). The escape's own
-// side of it is enforced, not assumed: display.c refuses BC250_ESCAPE_LOG_SUMMARY unless the caller asked for
-// HardwareAccess without NoAdapterSynchronization, which makes this a Level Two call (-second-level).
-// The GDI totals so far, for `log summary only` on a running adapter. WddmStop writes the full set once, at
-// the stop; this is the part that a lab arm reads between two runs without a device stop (BD-306: the
-// same-surface counters show whether the OS sent same-allocation BitBlts to RenderGdi at all). The counters
-// keep counting while the lines are written, so two numbers of one line can come from different moments.
+// DxgkDdiStopDevice is a Level Three call, so no escape runs while WddmStop does. The escape's own side of it is
+// enforced, not assumed: display.c refuses BC250_ESCAPE_LOG_SUMMARY unless the caller asked for HardwareAccess
+// without NoAdapterSynchronization, which makes this a Level Two call.
 static void WddmGdiLiveSummary(_In_ BC250_WDDM* Wddm)
 {
     if (Wddm->GdiRenderCalls == 0)
@@ -5208,18 +5113,24 @@ void WddmSummary(_In_ BC250_DEVICE* Device)
         GuardLog("wddm summary: the full table is not running (EnableFullWddm closed, or no pool at the start)");
         return;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    Bd289ProbeSummary();            // BD-289: the counters and the bd289 ring first, before the block fills
-#endif
-    ConnectorLinkLogOpen(Device);
-    ConnectorLogChildSummary(Device);   // BD-341: what Windows was told about the child, after the ring wrapped
+    // Tier 1: short bounded counters and snapshots first, well inside BC250_LOG_SUMMARY_LINES.
     DcnLogVsyncSnapshot(Device);
-    DcnLogOutputSnapshot(Device);       // BD-422: the wire timing, DIG FIFO and pipe geometry of pipe 0 now
+    DcnLogOutputSnapshot(Device);
     DpmLogSummary(Device);
     InteropLogSummary(Device);
-    WddmSummaryOf(wddm);
+    ConnectorLinkLogOpen(Device);
+    ConnectorLogChildSummaryHeader(Device);
+    WddmSummaryCore(wddm);
     WddmGdiLiveSummary(wddm);
     VidMmSummary(Device);
+    // Tier 2: bounded medium tables.
+    WddmSummaryTables(wddm);
+    // Tier 3: long variable-length observation, event, witness, and probe lists last.
+    WddmSummaryRecords(wddm);
+    ConnectorLogChildEvents(Device);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    Bd289ProbeSummary();
+#endif
 }
 
 // BC250_ESCAPE_GET_INFO (2026-09-22, the overlay's live panel): the two counters worth a glance from outside

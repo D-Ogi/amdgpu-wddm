@@ -299,16 +299,13 @@ void ConnectorChildRecord(BC250_DEVICE* Device, ULONG Kind, BOOLEAN Connected, L
     ChildEventLog("event", (ULONG)slot, &e);
 }
 
-void ConnectorLogChildSummary(BC250_DEVICE* Device)
+void ConnectorLogChildSummaryHeader(BC250_DEVICE* Device)
 {
     BC250_CONNECTOR* c = &Device->Connector;
-    BC250_CONNECTOR_CHILD_EVENT last = c->ChildLast;
     LONG count = ReadAtomic(&c->ChildEventCount);
-    LONG kept = count < (LONG)BC250_CONNECTOR_CHILD_EVENTS ? count : (LONG)BC250_CONNECTOR_CHILD_EVENTS;
     unsigned long control = 0;
     int sense = 0;
     NTSTATUS probe = STATUS_DEVICE_NOT_READY;
-    LONG i;
     // A live read only while the display block is powered: a retained D3 is not the time to touch DCN.
     if (InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0) == BC250_POWER_ACTIVE)
         probe = ConnectorHpdProbe(Device, &sense, &control);
@@ -321,8 +318,23 @@ void ConnectorLogChildSummary(BC250_DEVICE* Device)
     GuardLog("connector: child summary hpd sense %d control %08lX status %08lX armed %d irq %ld work %ld refused %ld",
         sense, control, (ULONG)probe, c->Hpd.Armed, ReadAtomic(&c->Interrupts), ReadAtomic(&c->Workers),
         ReadAtomic(&c->Refusals));
+}
+
+void ConnectorLogChildEvents(BC250_DEVICE* Device)
+{
+    BC250_CONNECTOR* c = &Device->Connector;
+    BC250_CONNECTOR_CHILD_EVENT last = c->ChildLast;
+    LONG count = ReadAtomic(&c->ChildEventCount);
+    LONG kept = count < (LONG)BC250_CONNECTOR_CHILD_EVENTS ? count : (LONG)BC250_CONNECTOR_CHILD_EVENTS;
+    LONG i;
     for (i = 0; i < kept; i++) ChildEventLog("kept", (ULONG)i, &c->ChildEvents[i]);
     if (count > kept) ChildEventLog("last", (ULONG)(count - 1), &last);
+}
+
+void ConnectorLogChildSummary(BC250_DEVICE* Device)
+{
+    ConnectorLogChildSummaryHeader(Device);
+    ConnectorLogChildEvents(Device);
 }
 
 BOOLEAN ConnectorIsConnected(BC250_DEVICE* Device)

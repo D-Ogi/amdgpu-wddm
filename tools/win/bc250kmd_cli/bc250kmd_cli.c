@@ -608,15 +608,16 @@ static int SoftwareRead(unsigned long command)
 // when it reopens (a reloaded driver may be a newer one).
 static unsigned long g_SoftReads, g_HardReads;
 
-typedef char BC250_CLI_READ_FITS[(sizeof(BC250_ESCAPE_PAGING_JOURNAL) <= sizeof(BC250_ESCAPE_LOG)) ? 1 : -1];
+typedef char BC250_CLI_READ_FITS[(sizeof(BC250_ESCAPE_PAGING_JOURNAL) <= sizeof(BC250_ESCAPE_LOG_EX)) ? 1 : -1];
 // Status and Version sit at the same offsets in both replies (the common head of the escape structures).
 typedef char BC250_CLI_READ_HEAD[(FIELD_OFFSET(BC250_ESCAPE_LOG, Status) == FIELD_OFFSET(BC250_ESCAPE_PAGING_JOURNAL, Status) &&
-                                  FIELD_OFFSET(BC250_ESCAPE_LOG, Version) == FIELD_OFFSET(BC250_ESCAPE_PAGING_JOURNAL, Version))
+                                  FIELD_OFFSET(BC250_ESCAPE_LOG, Version) == FIELD_OFFSET(BC250_ESCAPE_PAGING_JOURNAL, Version) &&
+                                  FIELD_OFFSET(BC250_ESCAPE_LOG_EX, Base) == 0)
                                  ? 1 : -1];
 
 static NTSTATUS ReadEscapeOn(D3DKMT_HANDLE adapter, unsigned long command, void *data, unsigned size)
 {
-    static unsigned char request[sizeof(BC250_ESCAPE_LOG)];     // the request as sent, for the fallback
+    static unsigned char request[sizeof(BC250_ESCAPE_LOG_EX)];  // the request as sent, for the fallback
     const BC250_ESCAPE_LOG *reply = (const BC250_ESCAPE_LOG *)data;     // Status and Version only (see above)
     NTSTATUS status;
 
@@ -3903,11 +3904,26 @@ static int Confirm(void)
 // only the summary took the adapter lock (BD-054: a CLI from before 0.7.184.1 sent every page with HardwareAccess,
 // and the overlay's poll of it stalled a running game for 280-420 ms every 5 s).
 
+static void PrintSummaryTruncation(unsigned long dropped, unsigned long capacity)
+{
+    if (dropped > 0) {
+        if (capacity > 0)
+            printf("             summary truncated: %lu line(s) did not fit (%lu-line limit)\n",
+                   dropped, capacity);
+        else
+            printf("             summary truncated: %lu line(s) did not fit\n", dropped);
+    } else if (capacity > 0) {
+        printf("             summary truncated: 0 lines (%lu-line limit)\n", capacity);
+    }
+}
+
 static int Log(const WCHAR *fromText, int summary)
 {
-    static BC250_ESCAPE_LOG log;        // 10 KB: a static, not a frame this tool has no reason to grow
+    static BC250_ESCAPE_LOG_EX log;     // 10 KB: a static, not a frame this tool has no reason to grow
+    BC250_ESCAPE_LOG *base = &log.Base;
     unsigned long from = 0, printed = 0, block = 0;     // block: the summary block being paged, 0 = the ring
-    int first = 1;
+    unsigned long summaryDropped = 0, summaryCapacity = 0;
+    int first = 1, haveSummaryStats = 0;
     NTSTATUS status;
     WCHAR *end;
 
@@ -3923,38 +3939,40 @@ static int Log(const WCHAR *fromText, int summary)
         }
     }
     for (;;) {
+        int overtaken;
+
         memset(&log, 0, sizeof(log));
-        log.Magic = BC250_ESCAPE_MAGIC;
-        log.Command = (summary && first) ? BC250_ESCAPE_LOG_SUMMARY : BC250_ESCAPE_GET_LOG;
-        log.From = from;
+        base->Magic = BC250_ESCAPE_MAGIC;
+        base->Command = (summary && first) ? BC250_ESCAPE_LOG_SUMMARY : BC250_ESCAPE_GET_LOG;
+        base->From = from;
         // LOG_SUMMARY keeps HardwareAccess; GET_LOG pages go without adapter synchronization (ReadEscapeOn).
-        if (SendReadEscape(BC250_DEFAULT_HWID, log.Command, &log, sizeof(log), &status)) return 1;
+        if (SendReadEscape(BC250_DEFAULT_HWID, base->Command, &log, sizeof(log), &status)) return 1;
         if (!NT_SUCCESS(status)) { PrintStatus("D3DKMTEscape", status); return 1; }
-        if (log.Status == BC250_ESCAPE_STATUS_NOT_ADMIN) { printf("refused: caller is not an administrator\n"); return 3; }
-        if (log.Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) {
+        if (base->Status == BC250_ESCAPE_STATUS_NOT_ADMIN) { printf("refused: caller is not an administrator\n"); return 3; }
+        if (base->Status == BC250_ESCAPE_STATUS_UNKNOWN_COMMAND) {
             printf("refused: this driver build has no log command (0.7.0 or older)\n");
             return 3;
         }
-        if (log.Status != BC250_ESCAPE_STATUS_DONE) {
-            printf("refused: driver status %lu, NTSTATUS 0x%08lX %s\n", log.Status, log.NtStatus,
-                   StatusName((NTSTATUS)log.NtStatus));
+        if (base->Status != BC250_ESCAPE_STATUS_DONE) {
+            printf("refused: driver status %lu, NTSTATUS 0x%08lX %s\n", base->Status, base->NtStatus,
+                   StatusName((NTSTATUS)base->NtStatus));
             return 3;
         }
         if (first)
             printf("log          %lu lines since this driver load, %lu lost to the wrap, %lu dropped above "
                    "DISPATCH_LEVEL; ring %lu lines of which the first %lu are kept; table %s\n",
-                   log.Total, log.Lost, log.Above, log.RingLines, log.HeadLines,
-                   (log.Flags & BC250_ESCAPE_FLAG_FULL_WDDM) ? "FULL WDDM (the gate was open at DriverEntry)" :
-                                                               "display-only");
+                   base->Total, base->Lost, base->Above, base->RingLines, base->HeadLines,
+                   (base->Flags & BC250_ESCAPE_FLAG_FULL_WDDM) ? "FULL WDDM (the gate was open at DriverEntry)" :
+                                                                 "display-only");
         first = 0;
-        for (unsigned long i = 0; i < log.Returned && i < BC250_LOG_MAX_LINES; i++) {
-            log.Lines[i].Text[BC250_LOG_TEXT - 1] = 0;      // the driver terminates it; printing does not rely on that
-            printf("%6lu %6lu.%03lu %s\n", log.Lines[i].Sequence, log.Lines[i].Milliseconds / 1000,
-                   log.Lines[i].Milliseconds % 1000, log.Lines[i].Text);
+        for (unsigned long i = 0; i < base->Returned && i < BC250_LOG_MAX_LINES; i++) {
+            base->Lines[i].Text[BC250_LOG_TEXT - 1] = 0;    // the driver terminates it; printing does not rely on that
+            printf("%6lu %6lu.%03lu %s\n", base->Lines[i].Sequence, base->Lines[i].Milliseconds / 1000,
+                   base->Lines[i].Milliseconds % 1000, base->Lines[i].Text);
             printed++;
         }
         // The sentinel is no position to compare with: the driver answers the sequence it actually read from.
-        if (from == BC250_LOG_FROM_SUMMARY) from = log.From;
+        if (from == BC250_LOG_FROM_SUMMARY) from = base->From;
         // BD-097: a read inside the summary space pages one block, and the driver holds one block at a time. An
         // empty page whose SummaryFrom names another block is a block that a newer summary replaced, not the end
         // of this one, so a short block is never printed as if it were whole. A driver before 0.7.216.24 answers
@@ -3962,16 +3980,25 @@ static int Log(const WCHAR *fromText, int summary)
         if (from >= BC250_LOG_SUMMARY_SEQ)
             block = BC250_LOG_SUMMARY_SEQ +
                     (from - BC250_LOG_SUMMARY_SEQ) / BC250_LOG_SUMMARY_LINES * BC250_LOG_SUMMARY_LINES;
-        if (log.Returned == 0 && block != 0 && log.SummaryFrom >= BC250_LOG_SUMMARY_SEQ && log.SummaryFrom != block)
+        overtaken = (base->Returned == 0 && block != 0 &&
+                     base->SummaryFrom >= BC250_LOG_SUMMARY_SEQ && base->SummaryFrom != block);
+        if (!haveSummaryStats && !overtaken && (summary || from >= BC250_LOG_SUMMARY_SEQ) &&
+            (log.SummaryCapacity != 0 || log.SummaryDropped != 0)) {
+            summaryDropped = log.SummaryDropped;
+            summaryCapacity = log.SummaryCapacity;
+            haveSummaryStats = 1;
+        }
+        if (overtaken)
             printf("             the block beside the ring was replaced by a newer summary after %lu lines; the "
-                   "one held now reads from %lu\n", printed, log.SummaryFrom);
-        if (log.Returned == 0 || log.Next <= from) break;   // the end, or a driver that is not moving on
-        from = log.Next;
+                   "one held now reads from %lu\n", printed, base->SummaryFrom);
+        if (base->Returned == 0 || base->Next <= from) break;   // the end, or a driver that is not moving on
+        from = base->Next;
         // A driver that keeps logging while we read would keep us here: the ring is 1024 lines, so anything past
         // a few times that is a live stream rather than a trail, and whoever wants more can ask again.
-        if (printed > 4 * log.RingLines) { printf("             stopped at %lu lines; ask again from %lu\n", printed, from); break; }
+        if (printed > 4 * base->RingLines) { printf("             stopped at %lu lines; ask again from %lu\n", printed, from); break; }
     }
     printf("             %lu lines printed\n", printed);
+    PrintSummaryTruncation(summaryDropped, summaryCapacity);
     printf("             escapes: %lu without adapter synchronization, %lu with HardwareAccess\n",
            g_SoftReads, g_HardReads);
     return 0;

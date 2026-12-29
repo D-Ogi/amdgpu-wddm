@@ -1769,6 +1769,14 @@ typedef struct _BC250_ESCAPE_LOG {
     BC250_LOG_LINE Lines[BC250_LOG_MAX_LINES];
 } BC250_ESCAPE_LOG;
 
+// Additive tail extension for BC250_ESCAPE_LOG: preserves sizeof(BC250_ESCAPE_LOG) == 10812 for existing readers
+// while letting newer readers learn how many summary lines overflowed the fixed summary buffer.
+typedef struct _BC250_ESCAPE_LOG_EX {
+    BC250_ESCAPE_LOG Base;
+    unsigned long SummaryDropped;           // out, LOG_SUMMARY / summary GET_LOG: summary lines dropped past limit
+    unsigned long SummaryCapacity;          // out: summary buffer line capacity (BC250_LOG_SUMMARY_LINES)
+} BC250_ESCAPE_LOG_EX;
+
 // The first escape struct with mixed 4 and 8 byte alignment (four bytes of padding before Last[]). The driver and the
 // CLI must agree on it; a packing option on either side makes this a build failure instead of garbage vectors.
 typedef char BC250_ESCAPE_FENCE_SIZE_CHECK[(sizeof(BC250_ESCAPE_FENCE) == 112) ? 1 : -1];
@@ -1780,6 +1788,7 @@ typedef char BC250_ESCAPE_IH_SIZE_CHECK[(sizeof(BC250_ESCAPE_IH) == 2344) ? 1 : 
                                                                                       // 12 - 4)
 typedef char BC250_LOG_LINE_SIZE_CHECK[(sizeof(BC250_LOG_LINE) == 168) ? 1 : -1];
 typedef char BC250_ESCAPE_LOG_SIZE_CHECK[(sizeof(BC250_ESCAPE_LOG) == 10812) ? 1 : -1];
+typedef char BC250_ESCAPE_LOG_EX_SIZE_CHECK[(sizeof(BC250_ESCAPE_LOG_EX) == 10820) ? 1 : -1];
 typedef char BC250_ESCAPE_DCN_REG_SIZE_CHECK[(sizeof(BC250_ESCAPE_DCN_REG) == 56) ? 1 : -1];
 typedef char BC250_ESCAPE_DCN_SIZE_CHECK[(sizeof(BC250_ESCAPE_DCN) == 4288) ? 1 : -1];  // still 4288: Otg0VupdateIntStatus
                                                                                         // (+4 bytes) exactly consumes the 4

@@ -1116,6 +1116,7 @@ ULONGLONG GuardLogMilliseconds(void);                           // the stamp a l
 BOOLEAN GuardLogSummaryBegin(void);
 void GuardLogSummaryEnd(_Out_ ULONG* First, _Out_ ULONG* Lines, _Out_ ULONG* Dropped, _Out_ ULONG* RingSeq);
 ULONG GuardLogSummaryBase(void);
+ULONG GuardLogSummaryDropped(ULONG From);
 void GuardLogStats(_Out_ ULONG* Total, _Out_ ULONG* Lost, _Out_ ULONG* Above);
 ULONG GuardLogRead(ULONG From, _Out_writes_to_(Max, return) struct _BC250_LOG_LINE* Lines, ULONG Max,
                    _Out_ ULONG* Next);
@@ -2099,6 +2100,8 @@ BOOLEAN VidMmTranslate(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, 
 // or the dword would cross into the next page. PASSIVE_LEVEL. The walk is VidMmTranslate's.
 BOOLEAN VidMmProbeIb(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf, _Out_ ULONGLONG* Physical,
                      _Out_ BOOLEAN* System, _Out_writes_(BC250_IB_PROBE_DWORDS) ULONG* Dwords);
+void ConnectorLogChildSummaryHeader(BC250_DEVICE* Device);
+void ConnectorLogChildEvents(BC250_DEVICE* Device);
 void VidMmSummary(_In_ const BC250_DEVICE* Device);
 void WddmSummary(_In_ BC250_DEVICE* Device);        // writes the DDI counter tables into the log ring, or beside
                                                     // it under GuardLogSummaryBegin (BD-097). It does nothing

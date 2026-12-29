@@ -481,8 +481,14 @@ static void LogSummaryNote(_Inout_ BC250_DEVICE* Device, ULONG First, ULONG Line
         GuardLog("log: summary of %lu lines beside the ring at seq %lu (%lu did not fit), read from %lu",
                  Lines, RingSeq, Dropped, First);
     else if (outcome == BC250_LOG_RATE_SUMMARY)
-        GuardLog("log: summary of %lu lines beside the ring at seq %lu: %lu taken in %llu ms, %lu of %lu silent",
-                 Lines, RingSeq, note.Pending, note.ElapsedMs, note.Skipped, note.Calls);
+    {
+        if (Dropped != 0)
+            GuardLog("log: summary of %lu lines beside the ring at seq %lu dropped=%lu: %lu in %llu ms, %lu/%lu silent",
+                     Lines, RingSeq, Dropped, note.Pending, note.ElapsedMs, note.Skipped, note.Calls);
+        else
+            GuardLog("log: summary of %lu lines beside the ring at seq %lu: %lu taken in %llu ms, %lu of %lu silent",
+                     Lines, RingSeq, note.Pending, note.ElapsedMs, note.Skipped, note.Calls);
+    }
 }
 
 // BC250_ESCAPE_GET_LOG and BC250_ESCAPE_LOG_SUMMARY. The driver's own log, a page of lines at a time. This is how an
@@ -496,10 +502,18 @@ static void LogSummaryNote(_Inout_ BC250_DEVICE* Device, ULONG First, ULONG Line
 static NTSTATUS LogEscape(_In_ BC250_DEVICE* device, _In_ const DXGKARG_ESCAPE* Escape, BOOLEAN summary)
 {
     BC250_ESCAPE_LOG* log = (BC250_ESCAPE_LOG*)Escape->pPrivateDriverData;
+    BC250_ESCAPE_LOG_EX* logEx = NULL;
     BC250_LOG_LINE* page;
     ULONG from, total, lost, above, next, returned, summaryFrom = 0;
+    ULONG summaryDropped = 0, summaryCapacity = 0;
 
     if (Escape->PrivateDriverDataSize < sizeof(BC250_ESCAPE_LOG)) return STATUS_INVALID_PARAMETER;
+    if (Escape->PrivateDriverDataSize >= sizeof(BC250_ESCAPE_LOG_EX))
+    {
+        logEx = (BC250_ESCAPE_LOG_EX*)Escape->pPrivateDriverData;
+        logEx->SummaryDropped = 0;
+        logEx->SummaryCapacity = 0;
+    }
     log->Version = BC250_KMD_VERSION;   // before any refusal, so that a refused caller still learns the build
     // BD-168: NtStatus as well, not Status alone. Bc250LogRead reports data->NtStatus when the reply is not
     // DONE and falls back to STATUS_DEVICE_NOT_READY when it is zero, so a support report taken without
@@ -555,6 +569,8 @@ static NTSTATUS LogEscape(_In_ BC250_DEVICE* device, _In_ const DXGKARG_ESCAPE* 
             GuardLogSummaryEnd(&first, &lines, &dropped, &ringSeq);
             summaryFrom = first;
             from = summaryFrom;
+            summaryDropped = dropped;
+            summaryCapacity = BC250_LOG_SUMMARY_LINES;
             LogSummaryNote(device, first, lines, dropped, ringSeq);
         }
         else
@@ -577,8 +593,15 @@ static NTSTATUS LogEscape(_In_ BC250_DEVICE* device, _In_ const DXGKARG_ESCAPE* 
         // whose own block was replaced by a newer summary reads that from the same escape instead of seeing an
         // empty page it cannot tell from the end of its block (BD-097).
         summaryFrom = GuardLogSummaryBase();
+        summaryDropped = GuardLogSummaryDropped(from);
+        summaryCapacity = BC250_LOG_SUMMARY_LINES;
     }
     log->SummaryFrom = summaryFrom;
+    if (logEx != NULL)
+    {
+        logEx->SummaryDropped = summaryDropped;
+        logEx->SummaryCapacity = summaryCapacity;
+    }
     log->NtStatus = 0;
     log->Flags = (device->FullWddm ? BC250_ESCAPE_FLAG_FULL_WDDM : 0) |
                  (device->Mmio != NULL ? BC250_ESCAPE_FLAG_MMIO_MAPPED : 0) |

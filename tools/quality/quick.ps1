@@ -1261,6 +1261,10 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='large-pages-combined-sizes-drop-2mib';s='driver\kmd\test\run_large_pages_combined.ps1';a=@('-Root',$Workspace,'-Mutation','sizes-drop-2mib');Fails=$true}
   @{n='log-keep';s='driver\kmd\test\run_log_keep.ps1';a=@('-Root',$Workspace)}
   @{n='log-keep-no-lock';s='driver\kmd\test\run_log_keep.ps1';a=@('-Root',$Workspace,'-NoLock');Fails=$true}
+  @{n='log-summary';s='driver\kmd\test\run_log_summary.ps1';a=@('-Root',$Workspace)}
+  @{n='log-summary-old-order';s='driver\kmd\test\run_log_summary.ps1';a=@('-Root',$Workspace,'-Mutation','old-order');Fails=$true}
+  @{n='log-summary-zero-dropped';s='driver\kmd\test\run_log_summary.ps1';a=@('-Root',$Workspace,'-Mutation','zero-dropped');Fails=$true}
+  @{n='log-summary-no-ex-tail';s='driver\kmd\test\run_log_summary.ps1';a=@('-Root',$Workspace,'-Mutation','no-ex-tail');Fails=$true}
   @{n='guard-start';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace)}
   # BD-122: the start record, and the four pre-fix behaviours as its controls, one per requirement.
   @{n='start-record';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace)}

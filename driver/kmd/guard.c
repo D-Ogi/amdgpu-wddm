@@ -1182,6 +1182,21 @@ ULONG GuardLogSummaryBase(void)
     return base;
 }
 
+// Lines that did not fit in the summary block named by From, or 0 when From is outside the summary space,
+// refers to a superseded block, or another thread is still writing the summary block.
+ULONG GuardLogSummaryDropped(ULONG From)
+{
+    KIRQL irql;
+    ULONG dropped = 0ul;
+
+    if (From < BC250_LOG_SUMMARY_SEQ) return 0ul;
+    KeAcquireSpinLock(&g_LogLock, &irql);
+    if (g_SummaryThread == NULL && (From - BC250_LOG_SUMMARY_SEQ) / BC250_LOG_SUMMARY_LINES == g_SummaryBlock)
+        dropped = g_SummaryDropped;
+    KeReleaseSpinLock(&g_LogLock, irql);
+    return dropped;
+}
+
 // The sequence number the next line will get. Racy by nature and that is fine: its only use is to stamp "the
 // first call of this DDI happened about here" next to a counter.
 ULONG GuardLogSequence(void)
