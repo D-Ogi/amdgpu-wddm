@@ -1,7 +1,7 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host unit tests for EFI stage management in the Installer (docs/design/efi-stage-management.md).
-# Runs 100% offline under Windows PowerShell 5.1 with fake ESP directories, fake BCD store, fake UEFI firmware
+# Runs offline under Windows PowerShell 5.1 or PowerShell 7 with fake ESP directories, fake BCD store, fake UEFI firmware
 # variables, fake TPM servicer witness, and fake BitLocker state. Never writes to the real ESP, BCD, BIOS, or NVRAM.
 # One check reads the UEFI variable db of the host through the native provider, as the installer does (a read only;
 # without elevation or on a PC without UEFI the read fails, and the check accepts that result).
@@ -13,7 +13,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 # Started from PowerShell 7, Windows PowerShell 5.1 inherits the 7.x module folders and cannot load its own
 # Get-AuthenticodeSignature, which one check below runs for real.
-$env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:WINDIR\system32\WindowsPowerShell\v1.0\Modules"
+if ($PSVersionTable.PSVersion.Major -eq 5) {
+    $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:WINDIR\system32\WindowsPowerShell\v1.0\Modules"
+}
 
 $script:Passed = 0
 $script:Failed = 0
@@ -28,7 +30,8 @@ function Check([bool]$Ok, [string]$Text) {
 }
 
 # 1. Pure ASCII and Windows PowerShell 5.1 parse + Add-Type compile.
-Check ($PSVersionTable.PSVersion.Major -eq 5) "running on Windows PowerShell 5.1 ($($PSVersionTable.PSVersion))"
+$version = $PSVersionTable.PSVersion
+Check (($version.Major -eq 5 -and $version.Minor -eq 1) -or $version.Major -eq 7) "running on PowerShell 5.1 or 7 ($version)"
 foreach ($name in @('EfiStage.cs', 'efi-stage.ps1', 'install.ps1', 'uninstall.ps1')) {
     $p = Join-Path $Installer $name
     $bytes = [IO.File]::ReadAllBytes($p)
@@ -1515,6 +1518,7 @@ try {
                 efi_stage = $(if ($StartPhase -eq 'efi-cks-pending') { [pscustomobject]@{ disk_number = 1; media_route = 'gpt-nvme'; boot_entry_pending = $true } } else { $null })
             }
             $action = @{ action = 'install' }
+            $efiRecovery = Get-EfiRecoveryState -State $state
             function Save-InstallState($Value) { }
             $script:MockRevertCalls = New-Object System.Collections.ArrayList
             $script:MockNativeCalls = New-Object System.Collections.ArrayList
@@ -1582,6 +1586,7 @@ try {
                 efi_stage = $state.efi_stage
                 phase = $state.phase
                 saved_phases = @($script:MockSavedPhases.ToArray())
+                recovery = $efiRecovery
                 restarts = @($script:MockRestarts.ToArray())
                 resume_args = @($script:MockResumeArgs.ToArray())
                 exit_info = $script:MockExit
@@ -1592,6 +1597,7 @@ try {
 
         # MUST-FIX #1: failing or throwing Invoke-EfiStageRevert fails safely, preserves state.efi_stage and phase, never calls bcdedit.
         $rRefuse = Invoke-MockPhase1Recovery -NoEfi $true -SecureBoot 'on' -KernelRoute 'custom-kernel-signers' -RevertMode 'refuse'
+        Check ($rRefuse.recovery.Valid -and $rRefuse.recovery.HasStage) 'Phase 1 uses the recovery decision for the original pending stage'
         Check ((-not $rRefuse.reverted) -and $null -ne $rRefuse.efi_stage -and $rRefuse.phase -ceq 'efi-cks-pending' `
             -and @($rRefuse.native_calls).Count -eq 0 -and $null -ne $rRefuse.exit_info -and $rRefuse.exit_info.code -eq 5 `
             -and $rRefuse.exit_info.message_id -ceq 'result.efi-stage-failed') `
@@ -1755,9 +1761,10 @@ try {
             $revertedPendingEfiStage = $false
             $action = [ordered]@{ action = $ActionName; message = '' }
             $state = [pscustomobject]@{
-                phase = $Phase; package_version = '0.7.250-test'; kernel_trust_route = $KernelRoute
-                efi_stage = $(if ($PriorEfi) { [pscustomobject]@{ version = '0.7.250-test'; media_route = 'gpt-nvme'; disk_number = 0; boot_entry_permanent = $true; cks_policy_staged = $true; stage_guid = '{11111111-1111-1111-1111-111111111111}' } } else { $null })
+                schema = 1; phase = $Phase; package_version = '0.7.250-test'; kernel_trust_route = $KernelRoute
+                efi_stage = $(if ($PriorEfi) { [pscustomobject]@{ version = '0.7.250-test'; media_route = 'gpt-nvme'; disk_number = 0; boot_entry_pending = $false; boot_entry_permanent = $true; cks_policy_staged = $true; stage_guid = '{11111111-1111-1111-1111-111111111111}' } } else { $null })
             }
+            $efiRecovery = Get-EfiRecoveryState -State $state
             $prevEfiStage = $state.efi_stage; $prevEfiPerm = $PriorEfi; $prevEfiUnpromoted = $false
             $prevEfiGuid = $(if ($PriorEfi) { '{11111111-1111-1111-1111-111111111111}' } else { $null })
             $script:BdEfiCalls = New-Object System.Collections.ArrayList
