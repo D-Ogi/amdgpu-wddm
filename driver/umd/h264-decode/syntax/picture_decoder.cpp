@@ -868,7 +868,9 @@ void SliceDecoder::FinishRecord(MbRecord &rec, MbMotion &mot, bool intra) {
     for (auto &b : d) for (auto &v : b) v = 0;
     for (auto &b : d8) for (auto &v : b) v = 0;
     uint32_t coded = 0, nonZero = 0;
-    if (m_kind != kMbIntraPcm) {
+    if (m_kind != kMbIntraPcm) rec.coeffOffset = static_cast<uint32_t>(m_out.coeffs.size());
+    // Intra16x16 can carry luma DC even when the coded block pattern is zero.
+    if (m_kind != kMbIntraPcm && (m_cbp || m_kind == kMbIntra16x16)) {
         const LevelScale4 &lsY = m_s.scale4[intra ? 0 : 3];
         const int qm = qpY % 6, qd = qpY / 6;
         int64_t dcY[16] = {};
@@ -962,7 +964,6 @@ void SliceDecoder::FinishRecord(MbRecord &rec, MbMotion &mot, bool intra) {
                 if (any) coded |= 1u << (16 + comp * 4 + blk);
             }
         }
-        rec.coeffOffset = static_cast<uint32_t>(m_out.coeffs.size());
         for (unsigned b = 0; b < 24; ++b) {
             if (!(coded & (1u << b))) continue;
             if (b < 16 && m_t8) { // 64 values in raster order at the first 4x4 block of the 8x8 block
