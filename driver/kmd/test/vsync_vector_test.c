@@ -70,7 +70,7 @@ static void WddmDcnVsync(BC250_DEVICE*d){
   if((active&(1u<<k))==0u)continue;
   ackGen=InterlockedExchange(&d->Otg[k].PendingAckGen,0);
   if(ackGen==0)continue;
-  if(!d->Otg[k].Bound || InterlockedCompareExchange(&d->Otg[k].RouteGen,0,0)!=ackGen){stale_drops++;continue;}
+  if(!Bc250OtgIsRunning(&d->Otg[k]) || InterlockedCompareExchange(&d->Otg[k].RouteGen,0,0)!=ackGen){stale_drops++;continue;}
   reports++;if(k<2u)reports_by_otg[k]++;
  }
 }
@@ -123,10 +123,10 @@ int main(void){
  {
   LONG g1=dev.Otg[0].RouteGen;
   Bc250OtgUnbind(dev.Otg,&dev.OtgActiveMask,0u);
-  CHECK(!dev.Otg[0].Bound && dev.OtgActiveMask==0 && dev.Otg[0].RouteGen!=0 && dev.Otg[0].RouteGen!=g1);
+  CHECK(!Bc250OtgIsBound(&dev.Otg[0]) && dev.OtgActiveMask==0 && dev.Otg[0].RouteGen!=0 && dev.Otg[0].RouteGen!=g1);
   event_pending[0]=1;synchronized=1;CHECK(!DcnVsyncInterrupt(&dev) && acks==0 && event_pending[0]==1);synchronized=0;
   Bc250OtgBind(dev.Otg,&dev.OtgActiveMask,0u,0x250001u,0u);
-  CHECK(dev.Otg[0].Bound && dev.Otg[0].RouteGen!=g1 && dev.Otg[0].RouteGen!=0);
+  CHECK(Bc250OtgIsRunning(&dev.Otg[0]) && dev.Otg[0].RouteGen!=g1 && dev.Otg[0].RouteGen!=0);
   /* Wrap across 0xFFFFFFFF -> skips 0 and lands on 1; signed-negative tokens remain valid non-zero tokens. */
   dev.Otg[0].RouteGen=(LONG)0xFFFFFFFFu;
   Bc250OtgInvalidateEpoch(dev.Otg,0u);
@@ -139,5 +139,15 @@ int main(void){
   dev.Otg[0].RouteGen=Bc250OtgNextGen(dev.Otg[0].RouteGen);
   Bc250DpcRoutine(&dev);CHECK(reports==1 && stale_drops==1);
  }
- puts("PASS: connector delegation, coalesced vector, repeated DPC, ISR idempotence, multi-OTG, monotonic epoch, stale drop");return 0;
+ /* Step 5b: STOPPED OTG remains bound in ActiveMask but produces zero MMIO/ACK while sibling RUNNING OTG continues. */
+ reset();
+ Bc250OtgBind(dev.Otg,&dev.OtgActiveMask,1u,0x250002u,0u);
+ Bc250OtgSetRunning(dev.Otg,1u,FALSE);
+ CHECK(Bc250OtgIsBound(&dev.Otg[1]) && !Bc250OtgIsRunning(&dev.Otg[1]) && (dev.OtgActiveMask&(1u<<1))!=0u);
+ event_pending[0]=1;event_pending[1]=1;synchronized=1;
+ CHECK(DcnVsyncInterrupt(&dev));synchronized=0;
+ CHECK(acks==1 && acks_by_otg[0]==1 && acks_by_otg[1]==0 && !event_pending[0] && event_pending[1]==1);
+ Bc250DpcRoutine(&dev);
+ CHECK(reports==1 && reports_by_otg[0]==1 && reports_by_otg[1]==0);
+ puts("PASS: connector delegation, coalesced vector, repeated DPC, ISR idempotence, multi-OTG, stopped OTG, monotonic epoch, stale drop");return 0;
 }

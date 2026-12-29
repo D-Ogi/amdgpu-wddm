@@ -1863,6 +1863,12 @@ int DcnPlaneBlanked(_In_ const BC250_DEVICE* Device)
     return (value & HUBP0_DCHUBP_CNTL__HUBP_BLANK_EN_MASK) ? 1 : 0;
 }
 
+int DcnPlaneBlankedForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex)
+{
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT || OtgIndex != 0u) return -1;
+    return DcnPlaneBlanked(Device);
+}
+
 // OTG running: OTG0_OTG_CONTROL.OTG_MASTER_EN. 1 running, 0 stopped, -1 the read failed (Bc250WriterEnd).
 int DcnOtgRunning(_In_ const BC250_DEVICE* Device)
 {
@@ -2609,6 +2615,15 @@ NTSTATUS DcnReadScanoutAddress(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG*
     return STATUS_SUCCESS;
 }
 
+NTSTATUS DcnReadScanoutAddressForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ ULONGLONG* CardAddress)
+{
+    if (CardAddress == NULL) return STATUS_INVALID_PARAMETER;
+    *CardAddress = 0;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+    if (OtgIndex != 0u) return STATUS_NOT_SUPPORTED;
+    return DcnReadScanoutAddress(Device, CardAddress);
+}
+
 BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddress)
 {
     ULONG value;
@@ -2624,6 +2639,12 @@ BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddre
     if (value & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_PENDING_MASK) return TRUE;
     if (!NT_SUCCESS(DcnReadScanoutAddress(Device, &scanned))) return TRUE;
     return scanned != RequestedAddress;
+}
+
+BOOLEAN DcnFlipPendingForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, ULONGLONG RequestedAddress)
+{
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT || OtgIndex != 0u) return TRUE;
+    return DcnFlipPending(Device, RequestedAddress);
 }
 
 // PROVENANCE: Linux AMD display dc/optc/dcn10/dcn10_optc.c (MIT),
@@ -2700,6 +2721,7 @@ static BOOLEAN DcnVsyncEnableSynchronized(_In_ PVOID Context)
 {
     BC250_DCN_VSYNC_CHANGE* change=(BC250_DCN_VSYNC_CHANGE*)Context;
     ULONG value;
+    if (change->On) Bc250OtgFlushPendingLocked(change->Device->Otg);
     change->Status=MmioDcnRead(change->Device,BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS,&value);
     if (!NT_SUCCESS(change->Status)) return FALSE;
     if (change->On) value|=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK;
@@ -2813,7 +2835,7 @@ static BOOLEAN DcnVsyncCheckOtg(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex)
     ULONG status;
     NTSTATUS readStatus, writeStatus;
 
-    if (!Device->Otg[OtgIndex].Bound) return FALSE;
+    if (!Bc250OtgIsRunning(&Device->Otg[OtgIndex])) return FALSE;
 #ifdef BC250_TEST_OTG_GLOBAL_SYNC_REG
     {
         const ULONG reg = BC250_TEST_OTG_GLOBAL_SYNC_REG(OtgIndex);
@@ -2872,7 +2894,7 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
     if (active == 0u) { InterlockedIncrement(&Device->DcnVsyncNoEvent); return FALSE; }
     for (k = 0u; k < BC250_OTG_COUNT; k++)
     {
-        if ((active & (1u << k)) == 0u) continue;
+        if ((active & (1u << k)) == 0u || !Bc250OtgIsRunning(&Device->Otg[k])) continue;
         if (DcnVsyncCheckOtg(Device, k)) anyAcked = TRUE;
     }
     if (!anyAcked) return FALSE;

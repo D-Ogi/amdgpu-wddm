@@ -17,6 +17,8 @@ typedef unsigned UINT;
 typedef unsigned long ULONG;
 typedef unsigned long long ULONGLONG;
 typedef long long LONGLONG;
+typedef void* PVOID;
+typedef unsigned int D3DDDI_VIDEO_PRESENT_TARGET_ID;
 #define KernelMode 0
 typedef struct {long long QuadPart;} LARGE_INTEGER, PHYSICAL_ADDRESS;
 typedef long LONG;
@@ -25,11 +27,15 @@ typedef long long LONG64;
 #define TRUE 1
 #define FALSE 0
 #define PASSIVE_LEVEL 0
+#define DISPATCH_LEVEL 2
 #define STATUS_SUCCESS 0
 #define STATUS_INVALID_DEVICE_STATE -1
 #define STATUS_DEVICE_NOT_READY -2
 #define STATUS_DEVICE_BUSY -3
 #define NT_SUCCESS(x) ((x)>=0)
+static long InterlockedExchange(volatile long*p,long v){long old=*p;*p=v;return old;}
+static long InterlockedCompareExchange(volatile long*p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
+#include "otg_vsync.h"
 #define BC250_WDDM_NODE_COUNT_MAX 3
 #define BC250_WDDM_NODE_3D 0
 #define BC250_WDDM_NODE_COMPUTE 2
@@ -68,9 +74,15 @@ typedef struct {
  int DcnVsyncArmed,SourceVisible,DcnBlanked,VidPnFlipEnabled;
  /* M15.14 (0.7.216.20): the plane format state; the retained pause makes the current format unknown. */
  int DcnPlaneFormats;unsigned long DcnPlaneFormat;
+ volatile LONG OtgActiveMask;
+ BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
+ struct {
+  void* DeviceHandle;
+  NTSTATUS (*DxgkCbSynchronizeExecution)(void*,BOOLEAN(*)(void*),void*,ULONG,BOOLEAN*);
+ } Dxgk;
 } BC250_DEVICE;
-static unsigned checks,failures,flushes,cancels,removes,arms,mmio;
-static int currentIrql,lockHeld,gfxReady=1,pagingReady=1,enableStatus;
+static unsigned checks,failures,flushes,cancels,removes,arms,mmio,syncCalls;
+static int currentIrql,lockHeld,gfxReady=1,pagingReady=1,enableStatus,syncStatus;
 static BC250_WDDM *observed;
 #define CHECK(x) do {checks++;if(!(x)){failures++;printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static int KeGetCurrentIrql(void){return currentIrql;}
@@ -80,11 +92,30 @@ static void KeFlushQueuedDpcs(void){CHECK(!lockHeld);flushes++;}
 static void KeCancelTimer(int*t){(void)t;CHECK(lockHeld);cancels++;}
 static void KeRemoveQueueDpc(int*d){(void)d;CHECK(!lockHeld && observed->Stopping);removes++;}
 static void KeSetTimerEx(int*t,LARGE_INTEGER d,int ms,int*k){(void)t;(void)k;CHECK(lockHeld && !observed->Stopping && d.QuadPart==-160000 && ms==16);arms++;}
-static NTSTATUS DcnVsyncEnable(BC250_DEVICE*d,int on){CHECK(lockHeld);mmio++;if(enableStatus)return enableStatus;d->DcnVsyncArmed=on;return 0;}
+static NTSTATUS MockSync(void*h,BOOLEAN(*f)(void*),void*c,ULONG msg,BOOLEAN*ret){
+ (void)h;(void)msg;syncCalls++;
+ if(syncStatus){*ret=FALSE;return syncStatus;}
+ *ret=f(c);return 0;
+}
+static BOOLEAN MockDcnVsyncOnLocked(PVOID ctx){
+ BC250_DEVICE*d=(BC250_DEVICE*)ctx;
+ Bc250OtgFlushPendingLocked(d->Otg);
+ return TRUE;
+}
+static NTSTATUS DcnVsyncEnable(BC250_DEVICE*d,int on){
+ CHECK(lockHeld);mmio++;
+ if(enableStatus)return enableStatus;
+ if(on){
+  BOOLEAN ret=FALSE;NTSTATUS st;
+  if(d->Dxgk.DxgkCbSynchronizeExecution==NULL)return STATUS_DEVICE_NOT_READY;
+  st=d->Dxgk.DxgkCbSynchronizeExecution(d->Dxgk.DeviceHandle,MockDcnVsyncOnLocked,d,0,&ret);
+  if(!NT_SUCCESS(st) || !ret)return NT_SUCCESS(st)?STATUS_DEVICE_NOT_READY:st;
+ }
+ d->DcnVsyncArmed=on;return 0;
+}
 static int GfxSubmitReady(BC250_DEVICE*d){(void)d;CHECK(!lockHeld);return gfxReady;}
 static int GfxPagingSubmitReady(BC250_DEVICE*d){(void)d;CHECK(!lockHeld);return pagingReady;}
 static LONGLONG InterlockedExchange64(volatile LONGLONG*p,LONGLONG v){LONGLONG old=*p;CHECK(lockHeld);*p=v;return old;}
-static long InterlockedCompareExchange(volatile long*p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
 static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER*f){LARGE_INTEGER n={1234};f->QuadPart=1000000;return n;}
 /* BD-188 drain model: the interrupt clock moves only in the delay. stepTicks is how far one 1 ms delay really moves
  * it (the timer resolution can make it 15.6 ms). completeAfter > 0: the pending job completes on its normal path
@@ -111,15 +142,16 @@ static BC250_GFX_COMPLETION*Bc250GfxQueueTail(BC250_GFX_COMPLETION_QUEUE*q){retu
 static int GfxSubmitRestoredWithLostWork(BC250_DEVICE*d){(void)d;CHECK(!lockHeld);return restoredLost;}
 static int KeInsertQueueDpc(int*k,void*a,void*b){(void)k;(void)a;(void)b;CHECK(lockHeld&&!observed->Stopping);inserts++;return 1;}
 static void WddmRequeuePagingDrain(BC250_WDDM*w){(void)w;CHECK(!lockHeld&&!observed->Stopping);requeues++;}
-static void WddmOtgInvalidateAll(BC250_DEVICE*d){(void)d;}/* ACTUAL_SOURCE */
+/* ACTUAL_SOURCE */
 static void setup(BC250_DEVICE*d,BC250_WDDM*w){
  memset(w,0,sizeof(*w));memset(d,0,sizeof(*d));d->Wddm=w;observed=w;
  d->DcnBlanked=1;d->VidPnFlipEnabled=1;d->DcnVsyncArmed=1;
+ d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbSynchronizeExecution=MockSync;
  w->SourceCount=1u;
  w->VSyncEnabled=1;w->Objects=d;w->Aperture=&w->Lock;w->CaptureOwner=&w->Objects;
  w->SubmittedFence[0]=123;w->SubmittedFence[1]=456;
  w->LastReportedFence[0]=123;w->LastReportedFence[1]=456;w->LastCompletedFence=456;
- flushes=cancels=removes=arms=mmio=0;currentIrql=enableStatus=0;gfxReady=pagingReady=1;
+ flushes=cancels=removes=arms=mmio=syncCalls=0;currentIrql=enableStatus=syncStatus=0;gfxReady=pagingReady=1;
  delays=completeAfter=logs=delayLimitHit=0;stepTicks=10000;
  inserts=requeues=0;restoredLost=1;
 }
@@ -233,6 +265,43 @@ int main(void){
  // A pause that already ran: the forced form changes nothing.
  setup(&d,&w);CHECK(WddmSuspendRetained(&d)==0);before=w;cancels=0;WddmPauseForPowerLoss(&d);
  CHECK(!memcmp(&w,&before,sizeof(w))&&!cancels);
+ // Caller 1 (WddmRetainedPauseTail -> WddmOtgInvalidateAll): failed sync latches EpochInvalidationPending,
+ // WddmResumeRetained fails closed on HW VSync, SW timer, and !armVsync paths, and recovers when sync returns.
+ {
+  unsigned path, forced;
+  for(forced=0u; forced<2u; forced++){
+   for(path=0u; path<3u; path++){
+    LONG oldGen;
+    setup(&d,&w);
+    Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0x250001u,0u);
+    oldGen=d.Otg[0].RouteGen;
+    d.Otg[0].PendingAckGen=oldGen;
+    d.Otg[0].LatchedGenToken=5u;
+    if(path==1u){ d.VidPnFlipEnabled=0; d.DcnVsyncArmed=0; w.VSyncArmed=1; }
+    else if(path==2u){ w.VSyncEnabled=0; }
+    if(forced){ w.Gfx.Pending.Count=1; w.Gfx.Pending.Items[0].Seq=42; }
+    syncStatus=STATUS_DEVICE_NOT_READY;
+    if(forced) WddmPauseForPowerLoss(&d);
+    else CHECK(WddmSuspendRetained(&d)==0);
+    CHECK(w.Stopping && w.RetainedPowerPause);
+    CHECK(d.Otg[0].EpochInvalidationPending==1 && d.Otg[0].RouteGen==oldGen &&
+          d.Otg[0].PendingAckGen==oldGen && d.Otg[0].LatchedGenToken==5u);
+    // Resume fails closed while sync is unavailable.
+    CHECK(WddmResumeRetained(&d)==STATUS_DEVICE_NOT_READY);
+    CHECK(w.Stopping && w.RetainedPowerPause && !d.DcnVsyncArmed && !w.VSyncArmed && arms==0);
+    CHECK(d.Otg[0].EpochInvalidationPending==1 && d.Otg[0].RouteGen==oldGen &&
+          d.Otg[0].PendingAckGen==oldGen && d.Otg[0].LatchedGenToken==5u);
+    // Sync recovers: resume flushes pending invalidations under L and re-arms the chosen VSync source.
+    syncStatus=0;
+    CHECK(WddmResumeRetained(&d)==0 && !w.Stopping && !w.RetainedPowerPause);
+    CHECK(d.Otg[0].EpochInvalidationPending==0 && !Bc250OtgAnyInvalidationPending(d.Otg));
+    CHECK(d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
+    if(path==0u) CHECK(d.DcnVsyncArmed && !w.VSyncArmed && arms==0);
+    else if(path==1u) CHECK(!d.DcnVsyncArmed && w.VSyncArmed && arms==1);
+    else CHECK(!d.DcnVsyncArmed && !w.VSyncArmed && arms==0);
+   }
+  }
+ }
  printf("Retained WDDM power: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }
 

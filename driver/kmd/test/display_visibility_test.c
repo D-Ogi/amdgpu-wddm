@@ -566,6 +566,69 @@ int main(void)
             model.irq=1;CHECK(!DcnVsyncInterrupt(&d) && model.writes==writes_before);model.irq=0;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
         }
+        // Fail-closed EpochInvalidationPending handling on DCN 2.01 ISR, DcnVsyncEnable, and WddmVSyncArm.
+        {
+            LONG oldGen;
+            unsigned queuesBefore;
+            d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+            d.Mmio=&model;d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.DcnVsyncArmed=1;
+            w.Stopping=0;w.VSyncArmed=0;
+            d.Dxgk.DxgkCbSynchronizeExecution=MockSync;model.sync_status=STATUS_SUCCESS;
+            Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0x250001u,0u);
+            oldGen=d.Otg[0].RouteGen;
+            // DcnVsyncInterrupt refuses ACK while EpochInvalidationPending != 0.
+            Bc250OtgMarkInvalidationPending(d.Otg,0u);
+            model.sync=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK |
+                       OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
+            queuesBefore=model.queues;
+            model.irq=1;CHECK(!DcnVsyncInterrupt(&d));model.irq=0;
+            CHECK(d.Otg[0].PendingAckGen==0 && model.queues==queuesBefore && d.Otg[0].EpochInvalidationPending==1);
+            // DcnVsyncEnable(TRUE) fails closed on failing sync, preserving pending state.
+            d.DcnVsyncArmed=0;
+            d.Otg[0].PendingAckGen=oldGen;
+            d.Otg[0].LatchedGenToken=5u;
+            model.sync_status=STATUS_UNSUCCESSFUL;
+            CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_UNSUCCESSFUL);
+            CHECK(d.DcnVsyncArmed==0 && d.Otg[0].EpochInvalidationPending==1 &&
+                  d.Otg[0].RouteGen==oldGen && d.Otg[0].PendingAckGen==oldGen && d.Otg[0].LatchedGenToken==5u);
+            // When sync runs, DcnVsyncEnableSynchronized flushes BEFORE MMIO enable (even if MMIO read fails).
+            model.sync_status=STATUS_SUCCESS;
+            TestReadFail=1;
+            CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_DEVICE_NOT_READY);
+            TestReadFail=0;
+            CHECK(d.DcnVsyncArmed==0 && d.Otg[0].EpochInvalidationPending==0 &&
+                  d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
+            // Clean recovery: DcnVsyncEnable(TRUE) flushes pending invalidation and arms hardware VSync.
+            oldGen=d.Otg[0].RouteGen;
+            d.Otg[0].PendingAckGen=oldGen;
+            d.Otg[0].LatchedGenToken=7u;
+            Bc250OtgMarkInvalidationPending(d.Otg,0u);
+            CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_SUCCESS);
+            CHECK(d.DcnVsyncArmed==1 && d.Otg[0].EpochInvalidationPending==0 &&
+                  d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
+            // WddmVSyncArm(TRUE) retries flush even if DcnVsyncArmed is already 1.
+            oldGen=d.Otg[0].RouteGen;
+            d.Otg[0].PendingAckGen=oldGen;
+            d.Otg[0].LatchedGenToken=9u;
+            Bc250OtgMarkInvalidationPending(d.Otg,0u);
+            WddmVSyncArm(&d,TRUE);
+            CHECK(d.DcnVsyncArmed==1 && d.Otg[0].EpochInvalidationPending==0 &&
+                  d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
+            // SW timer branch: WddmVSyncArm(TRUE) blocks arming on failing sync and succeeds on recovery.
+            d.VidPnFlipEnabled=FALSE;w.VSyncArmed=0;
+            oldGen=d.Otg[0].RouteGen;
+            d.Otg[0].PendingAckGen=oldGen;
+            d.Otg[0].LatchedGenToken=11u;
+            Bc250OtgMarkInvalidationPending(d.Otg,0u);
+            model.sync_status=STATUS_UNSUCCESSFUL;
+            WddmVSyncArm(&d,TRUE);
+            CHECK(!w.VSyncArmed && d.Otg[0].EpochInvalidationPending==1 &&
+                  d.Otg[0].RouteGen==oldGen && d.Otg[0].PendingAckGen==oldGen && d.Otg[0].LatchedGenToken==11u);
+            model.sync_status=STATUS_SUCCESS;
+            WddmVSyncArm(&d,TRUE);
+            CHECK(w.VSyncArmed && d.Otg[0].EpochInvalidationPending==0 &&
+                  d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
+        }
     }
     printf("display visibility/sync: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

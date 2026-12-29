@@ -22,6 +22,7 @@
 typedef struct _BC250_SOURCE_SCANOUT {
     /* The published primary: the newest request that the driver answered with success, programmed or deposited. */
     PHYSICAL_ADDRESS PrimaryAddress;    /* 0 = none */
+    PHYSICAL_ADDRESS PreviousPrimaryAddress; /* last shown address before PrimaryAddress; 0 = none */
     ULONGLONG PrimaryBytes;
     ULONG PrimaryPitch;
     ULONG PrimaryPlaneFormat;           /* plane_format.h; 0 = none yet */

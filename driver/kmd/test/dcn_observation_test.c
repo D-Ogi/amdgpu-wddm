@@ -52,7 +52,7 @@ static unsigned checks, failures, clock_queries;
 #define CHECK(x) do { ++checks; if(!(x)){++failures;printf("FAIL %d: %s\n",__LINE__,#x);} } while(0)
 static struct {
     ULONGLONG inuse, next;
-    ULONG pending, bounds, total, position;
+    ULONG blank, pending, bounds, total, position;
     unsigned reads, change_on;
     NTSTATUS status;
 } model;
@@ -62,6 +62,7 @@ static NTSTATUS MmioDcnRead(const BC250_DEVICE *d,ULONG reg,ULONG *value)
     if (++model.reads==model.change_on) model.inuse=model.next;
     if (!NT_SUCCESS(model.status)) return model.status;
     switch(reg){
+    case BC250_REG_DMU_HUBP0_DCHUBP_CNTL: *value=model.blank;break;
     case BC250_REG_DMU_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH: *value=(ULONG)(model.inuse>>32);break;
     case BC250_REG_DMU_HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE: *value=(ULONG)model.inuse;break;
     case BC250_REG_DMU_HUBPREQ0_DCSURF_FLIP_CONTROL: *value=model.pending;break;
@@ -176,6 +177,44 @@ int main(void)
         d.VidPnFlipEnabled=0;
         Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0u,0u);
         line.VidPnTargetId=0u;
+    }
+    // Per-OTG observation wrappers: OTG 0 delegates directly with identical MMIO read counts;
+    // OTG != 0, out-of-range, or NULL arguments fail closed with zero MMIO reads.
+    {
+        unsigned r0, r_base, r_otg;
+        ULONGLONG addr0 = 0, addr_bad = 0xDEADBEEFull;
+        ULONGLONG expected_card = d.VramMcBase + old - (ULONGLONG)d.VramPhysical.QuadPart;
+        model.inuse = old; model.pending = 0; model.status = STATUS_SUCCESS;
+        model.blank = 0;
+        r0 = model.reads; CHECK(DcnPlaneBlanked(&d) == 0); r_base = model.reads - r0;
+        r0 = model.reads; CHECK(DcnPlaneBlankedForOtg(&d, 0u) == 0); r_otg = model.reads - r0;
+        CHECK(r_otg == r_base && r_base == 1u);
+        model.blank = HUBP0_DCHUBP_CNTL__HUBP_BLANK_EN_MASK;
+        CHECK(DcnPlaneBlankedForOtg(&d, 0u) == 1);
+        model.blank = 0;
+        r0 = model.reads; CHECK(DcnReadScanoutAddress(&d, &addr0) == STATUS_SUCCESS); r_base = model.reads - r0;
+        r0 = model.reads; CHECK(DcnReadScanoutAddressForOtg(&d, 0u, &observed) == STATUS_SUCCESS); r_otg = model.reads - r0;
+        CHECK(r_otg == r_base && observed == addr0 && observed == expected_card);
+        r0 = model.reads; CHECK(!DcnFlipPending(&d, expected_card)); r_base = model.reads - r0;
+        r0 = model.reads; CHECK(!DcnFlipPendingForOtg(&d, 0u, expected_card)); r_otg = model.reads - r0;
+        CHECK(r_otg == r_base);
+        CHECK(DcnFlipPendingForOtg(&d, 0u, expected_card - 0x1000ull));
+        /* Non-zero / out-of-range OTG and NULL pointers fail closed with ZERO MMIO reads. */
+        r0 = model.reads;
+        CHECK(DcnPlaneBlankedForOtg(&d, 1u) == -1);
+        CHECK(DcnPlaneBlankedForOtg(&d, BC250_OTG_COUNT) == -1);
+        CHECK(DcnPlaneBlankedForOtg(NULL, 0u) == -1);
+        addr_bad = 0xDEADBEEFull;
+        CHECK(DcnReadScanoutAddressForOtg(&d, 1u, &addr_bad) == STATUS_NOT_SUPPORTED && addr_bad == 0);
+        addr_bad = 0xDEADBEEFull;
+        CHECK(DcnReadScanoutAddressForOtg(&d, BC250_OTG_COUNT, &addr_bad) == STATUS_INVALID_PARAMETER && addr_bad == 0);
+        addr_bad = 0xDEADBEEFull;
+        CHECK(DcnReadScanoutAddressForOtg(NULL, 0u, &addr_bad) == STATUS_INVALID_PARAMETER && addr_bad == 0);
+        CHECK(DcnReadScanoutAddressForOtg(&d, 0u, NULL) == STATUS_INVALID_PARAMETER);
+        CHECK(DcnFlipPendingForOtg(&d, 1u, expected_card));
+        CHECK(DcnFlipPendingForOtg(&d, BC250_OTG_COUNT, expected_card));
+        CHECK(DcnFlipPendingForOtg(NULL, 0u, expected_card));
+        CHECK(model.reads == r0);
     }
     // Non-DCN-2.01 display backends fail closed with STATUS_NOT_SUPPORTED and zero MMIO reads.
     {

@@ -1685,6 +1685,7 @@ typedef struct _BC250_WDDM_NOTIFY {
     DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
     ULONG Sequence;
     LONG RouteGen;
+    ULONG Flags;
     BOOLEAN CheckSequence;
     BOOLEAN CheckHardwareActive;
     BOOLEAN Suppressed;
@@ -1693,6 +1694,7 @@ typedef struct _BC250_WDDM_NOTIFY {
 #define BC250_WDDM_NOTIFY_CHECK_SEQ 1u
 #define BC250_WDDM_NOTIFY_CHECK_HW  2u
 #define BC250_WDDM_NOTIFY_PAIR_PASS 4u
+#define BC250_WDDM_NOTIFY_SOFTWARE  8u
 
 static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
 {
@@ -1830,10 +1832,90 @@ static BOOLEAN WddmMpo3Notify(_In_ BC250_DEVICE* Device, _Inout_opt_ BC250_SOURC
 static BOOLEAN WddmNotifyOtgStaleLocked(_In_ const BC250_WDDM_NOTIFY* notify)
 {
     if (notify->Otg == NULL) return FALSE;
-    return (!notify->Otg->Bound ||
+    return (!Bc250OtgIsRunning(notify->Otg) ||
+            Bc250OtgInvalidationPending(notify->Otg) ||
             notify->Otg->RouteGen != notify->RouteGen ||
             notify->Otg->TargetId != notify->Data.CrtcVsync.VidPnTargetId ||
             (notify->CheckHardwareActive && !WddmOtgHardwareActive(notify->Device))) ? TRUE : FALSE;
+}
+
+static BOOLEAN WddmNotifySequenceStaleLocked(_In_ const BC250_WDDM_NOTIFY* notify,
+                                             _In_ const BC250_SOURCE_SCANOUT* source)
+{
+    if (notify->CheckSequence && (ULONG)source->PrimarySequence != notify->Sequence &&
+        ((source->DesiredOwed &&
+          notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->PrimaryAddress.QuadPart) ||
+         (source->RetireOwed &&
+          notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->RetireAddress.QuadPart) ||
+         source->Mpo3.PendingValid != 0u))
+        return TRUE;
+    return FALSE;
+}
+
+static BOOLEAN WddmNotifyCloneGateLocked(_Inout_ BC250_WDDM_NOTIFY* notify,
+                                         _In_ const BC250_SOURCE_SCANOUT* source, BOOLEAN VsyncEnabled,
+                                         _Out_ BOOLEAN* HeldBack)
+{
+    const LONGLONG addr = notify->Data.CrtcVsync.PhysicalAddress.QuadPart;
+    const BOOLEAN retiringDesired =
+        (source->DesiredOwed && addr == source->PrimaryAddress.QuadPart) ? TRUE : FALSE;
+    const BOOLEAN retiringMpo3 =
+        (source->Mpo3.Active != 0u && source->Mpo3.PendingValid != 0u &&
+         addr == source->Mpo3.PendingAddress) ? TRUE : FALSE;
+    const ULONG seq = (ULONG)source->PrimarySequence;
+
+    *HeldBack = FALSE;
+    if (notify->Otg == NULL || (!retiringDesired && !retiringMpo3)) return FALSE;
+    if (Bc250OtgRunningCloneCount(notify->Device->Otg, notify->Otg->SourceId) <= 1u) return FALSE;
+    if ((seq & 1u) != 0u) return TRUE;
+    Bc250OtgRecordLatch(notify->Otg, seq);
+    if (Bc250OtgAllRunningLatched(notify->Device->Otg, notify->Otg->SourceId, seq)) return FALSE;
+    if (!VsyncEnabled) return TRUE;
+    if (source->Mpo3.Active != 0u)
+    {
+        notify->Data.CrtcVsync.PhysicalAddress.QuadPart =
+            (source->Mpo3.PendingValid != 0u ? source->Mpo3.PendingAddress : addr) ^ 1LL;
+        *HeldBack = TRUE;
+        return FALSE;
+    }
+    if (source->PreviousPrimaryAddress.QuadPart != 0 &&
+        source->PreviousPrimaryAddress.QuadPart != source->PrimaryAddress.QuadPart)
+    {
+        notify->Data.CrtcVsync.PhysicalAddress = source->PreviousPrimaryAddress;
+        *HeldBack = TRUE;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void WddmNotifyRetireOwedLocked(_In_ const BC250_WDDM_NOTIFY* notify, _Inout_opt_ BC250_WDDM* wddm,
+                                       _Inout_opt_ BC250_SOURCE_SCANOUT* source, BOOLEAN HeldBack)
+{
+    BOOLEAN retired = FALSE;
+
+    if (wddm != NULL && source != NULL && !HeldBack)
+    {
+        // BD-170 r6: inside L, like every write of DesiredOwed. The report that carries Desired completes the
+        // next-VSync success the OS waits for, so a writer's End no longer owes it (WddmWriterEndLocked).
+        if (source->DesiredOwed &&
+            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->PrimaryAddress.QuadPart)
+        {
+            source->DesiredOwed = FALSE;
+            InterlockedIncrement(&wddm->OwedReported);
+            source->PreviousPrimaryAddress.QuadPart = 0;
+            retired = TRUE;
+        }
+        // BD-407: the same for an owed flip that End could not program (WddmWriterEndLocked, WddmDcnVsync).
+        if (source->RetireOwed &&
+            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->RetireAddress.QuadPart)
+        {
+            source->RetireOwed = FALSE;
+            InterlockedIncrement(&wddm->OwedReported);
+            retired = TRUE;
+        }
+        if (retired && notify->Otg != NULL) Bc250OtgClearSourceLatches(notify->Device->Otg, notify->Otg->SourceId);
+        if (retired && (notify->Flags & BC250_WDDM_NOTIFY_SOFTWARE) != 0u) InterlockedIncrement(&wddm->OwedRetired);
+    }
 }
 
 // Runs at the device's interrupt IRQL, under the interrupt's own lock: DxgkCbNotifyInterrupt must be called at
@@ -1845,6 +1927,7 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
     BC250_WDDM_NOTIFY* notify = (BC250_WDDM_NOTIFY*)Context;
     BC250_WDDM* wddm = (BC250_WDDM*)notify->Device->Wddm;
     BC250_SOURCE_SCANOUT* source = notify->Source;
+    BOOLEAN heldBack = FALSE;
 
     // Detached adapter guard: WddmStop clears Device->Wddm before KeFlushQueuedDpcs joins running VSync DPCs.
     // Suppress any OTG VSync that arrives under L after detach so stale epoch/hardware-revoked reports cannot leak.
@@ -1858,22 +1941,16 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
     // and an idle vblank whose flip already retired emits no spurious interrupt.
     if (notify->Data.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC && wddm != NULL && source != NULL)
     {
-        if (WddmNotifyOtgStaleLocked(notify))
+        const BOOLEAN vsyncEnabled =
+            InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0 ? TRUE : FALSE;
+        if (WddmNotifyOtgStaleLocked(notify) ||
+            WddmNotifySequenceStaleLocked(notify, source) ||
+            WddmNotifyCloneGateLocked(notify, source, vsyncEnabled, &heldBack))
         {
             notify->Suppressed = TRUE;
             return TRUE;
         }
-        if (notify->CheckSequence && (ULONG)source->PrimarySequence != notify->Sequence &&
-            ((source->DesiredOwed &&
-              notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->PrimaryAddress.QuadPart) ||
-             (source->RetireOwed &&
-              notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->RetireAddress.QuadPart) ||
-             source->Mpo3.PendingValid != 0u))
-        {
-            notify->Suppressed = TRUE;
-            return TRUE;
-        }
-        if (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) == 0)
+        if (!vsyncEnabled)
         {
             if (!WddmHasOwedFlip(source))
             {
@@ -1887,21 +1964,7 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
     if (notify->Data.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
     {
         InterlockedExchange64(&notify->Device->DcnVsyncNotifyTime, (LONG64)KeQueryInterruptTime());
-        // BD-170 r6: inside L, like every write of DesiredOwed. The report that carries Desired completes the
-        // next-VSync success the OS waits for, so a writer's End no longer owes it (WddmWriterEndLocked).
-        if (wddm != NULL && source != NULL && source->DesiredOwed &&
-            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->PrimaryAddress.QuadPart)
-        {
-            source->DesiredOwed = FALSE;
-            InterlockedIncrement(&wddm->OwedReported);
-        }
-        // BD-407: the same for an owed flip that End could not program (WddmWriterEndLocked, WddmDcnVsync).
-        if (wddm != NULL && source != NULL && source->RetireOwed &&
-            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->RetireAddress.QuadPart)
-        {
-            source->RetireOwed = FALSE;
-            InterlockedIncrement(&wddm->OwedReported);
-        }
+        WddmNotifyRetireOwedLocked(notify, wddm, source, heldBack);
     }
     return TRUE;
 }
@@ -1934,6 +1997,7 @@ static BOOLEAN WddmReportCore(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB
     notify.Data = *Data;
     notify.Sequence = Sequence;
     notify.RouteGen = RouteGen;
+    notify.Flags = Flags;
     notify.CheckSequence = (Flags & BC250_WDDM_NOTIFY_CHECK_SEQ) != 0u ? TRUE : FALSE;
     notify.CheckHardwareActive = (Flags & BC250_WDDM_NOTIFY_CHECK_HW) != 0u ? TRUE : FALSE;
     notify.Suppressed = FALSE;
@@ -3788,15 +3852,17 @@ static void WddmReportDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt
 // A writer starting during the sample invalidates it; retry at the next vblank,
 // never wait here (the writer may be the interrupt that preempted this DPC).
 static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_SOURCE_SCANOUT* Source,
-                                       _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* Sequence,
+                                       ULONG OtgIndex, _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* Sequence,
                                        _Out_opt_ ULONG* SampledGeneration)
 {
-    LONG generation = InterlockedCompareExchange(&Source->PrimarySequence, 0, 0);
+    LONG generation;
     LONGLONG address;
     ULONG programmedSequence;
+    if (OtgIndex >= BC250_OTG_COUNT) return FALSE;
+    generation = InterlockedCompareExchange(&Source->PrimarySequence, 0, 0);
     if (generation & 1) return FALSE;
     address = InterlockedCompareExchange64(&Source->PrimaryAddress.QuadPart, 0, 0);
-    if (Device->VidPnFlipEnabled && DcnFlipPending(Device, (ULONGLONG)address)) return FALSE;
+    if (Device->VidPnFlipEnabled && DcnFlipPendingForOtg(Device, OtgIndex, (ULONGLONG)address)) return FALSE;
     programmedSequence=(ULONG)InterlockedCompareExchange(&Source->PrimaryProgrammedSequence,0,0);
     if (InterlockedCompareExchange(&Source->PrimarySequence, 0, 0) != generation) return FALSE;
     Address->QuadPart = address;
@@ -3853,7 +3919,8 @@ static void WddmVSyncDpcTick(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PV
 
         if ((active & (1u << k)) == 0u) continue;
         otg = &device->Otg[k];
-        if (!otg->Bound) continue;
+        if (!Bc250OtgIsRunning(otg)) continue;
+        if (Bc250OtgInvalidationPending(otg)) continue;
         otg->SoftwareLastQpc = wddm->VSyncLast;
         routeGen = ReadAcquire(&otg->RouteGen);
         if (routeGen == 0) continue;
@@ -3865,7 +3932,7 @@ static void WddmVSyncDpcTick(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PV
         RtlZeroMemory(&data, sizeof(data));
         data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
         data.CrtcVsync.VidPnTargetId = otg->TargetId;
-        if (!WddmReadCompletedPrimary(device, source, &data.CrtcVsync.PhysicalAddress, NULL, &sampledGeneration)) continue;
+        if (!WddmReadCompletedPrimary(device, source, k, &data.CrtcVsync.PhysicalAddress, NULL, &sampledGeneration)) continue;
         data.CrtcVsync.PhysicalAdapterMask = 0;     // not in a link, so Flags.ValidPhysicalAdapterMask stays 0 too
         // C50: a CRTC_VSYNC report is a DxgkCbNotifyInterrupt call too, and it owes the same pairing. This one is made
         // from the timer's own DPC, with no WddmDpc behind it, so WddmReport queues the dxgkrnl DPC that pairs it.
@@ -3899,6 +3966,20 @@ static void WddmVSyncDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_
 // WDDM lock orders decisions against stop; DcnVsyncEnable then uses the graphics
 // interrupt-synchronization callback to serialize MMIO and armed state with ISR.
 // The synchronized callback never takes this WDDM lock (one-way lock order).
+static void WddmVSyncArmHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, BOOLEAN On)
+{
+    BOOLEAN changed = FALSE;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Wddm->Lock, &irql);
+    if (Wddm->Stopping && On) { KeReleaseSpinLock(&Wddm->Lock, irql); return; }
+    if (On != (Device->DcnVsyncArmed != 0) || (On && Bc250OtgAnyInvalidationPending(Device->Otg)))
+        changed = NT_SUCCESS(DcnVsyncEnable(Device, On));
+    KeReleaseSpinLock(&Wddm->Lock, irql);
+    if (changed)
+        GuardLog("wddm: hardware vsync %s (OTG0 VUPDATE_NO_LOCK, EnableVidPnFlip)", On ? "on" : "off");
+}
+
 static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
 {
     BC250_WDDM* wddm;
@@ -3913,13 +3994,7 @@ static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
 
     if (Device->VidPnFlipEnabled)
     {
-        KeAcquireSpinLock(&wddm->Lock, &irql);
-        if (wddm->Stopping && On) { KeReleaseSpinLock(&wddm->Lock, irql); return; }
-        if (On != (Device->DcnVsyncArmed != 0))
-            changed = NT_SUCCESS(DcnVsyncEnable(Device, On));
-        KeReleaseSpinLock(&wddm->Lock, irql);
-        if (changed)
-            GuardLog("wddm: hardware vsync %s (OTG0 VUPDATE_NO_LOCK, EnableVidPnFlip)", On ? "on" : "off");
+        WddmVSyncArmHardware(Device, wddm, On);
         return;
     }
 
@@ -3929,6 +4004,11 @@ static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
     if (wddm->Stopping && On)
     {
         KeReleaseSpinLock(&wddm->Lock, irql);   // the stop does the disarm; nothing may arm behind it
+        return;
+    }
+    if (On && !WddmOtgFlushPendingInvalidations(Device))
+    {
+        KeReleaseSpinLock(&wddm->Lock, irql);
         return;
     }
     if (On != wddm->VSyncArmed)
@@ -3967,13 +4047,15 @@ void WddmSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
 // and a blanked plane latches no flip). FALSE in FAULTING, where E5 recovers, and across a section that writes the
 // block (an odd or changed generation).
 static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, _In_ BC250_SOURCE_SCANOUT* Source,
-                               _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* SampledGeneration)
+                               ULONG OtgIndex, _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* SampledGeneration)
 {
-    const LONG generation = InterlockedCompareExchange(&Source->PrimarySequence, 0, 0);
+    LONG generation;
     LONGLONG address;
+    if (OtgIndex >= BC250_OTG_COUNT) return FALSE;
+    generation = InterlockedCompareExchange(&Source->PrimarySequence, 0, 0);
     if ((generation & 1) || InterlockedCompareExchange(&Wddm->Faulting, 0, 0) != 0) return FALSE;
     if (Source->RetireOwed) address = Source->RetireAddress.QuadPart;
-    else if (Source->DesiredOwed && DcnPlaneBlanked(Device) == 1)
+    else if (Source->DesiredOwed && DcnPlaneBlankedForOtg(Device, OtgIndex) == 1)
         address = InterlockedCompareExchange64(&Source->PrimaryAddress.QuadPart, 0, 0);
     else return FALSE;
     if (InterlockedCompareExchange(&Source->PrimarySequence, 0, 0) != generation) return FALSE;
@@ -3985,14 +4067,16 @@ static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
 static void WddmDcnVsyncOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm,
                             ULONG OtgIndex, LONG AckGen)
 {
-    BC250_OTG_VSYNC* otg = &Device->Otg[OtgIndex];
+    BC250_OTG_VSYNC* otg;
     BC250_SOURCE_SCANOUT* source;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
     ULONG completedSequence;
     ULONG sampledGeneration = 0u;
     BOOLEAN software = FALSE;
 
-    if (!otg->Bound || ReadAcquire(&otg->RouteGen) != AckGen || !WddmOtgHardwareActive(Device))
+    if (OtgIndex >= BC250_OTG_COUNT) return;
+    otg = &Device->Otg[OtgIndex];
+    if (!Bc250OtgIsRunning(otg) || Bc250OtgInvalidationPending(otg) || ReadAcquire(&otg->RouteGen) != AckGen || !WddmOtgHardwareActive(Device))
     {
         InterlockedIncrement(&Device->DcnVsyncStaleEpoch);
         return;
@@ -4010,11 +4094,11 @@ static void WddmDcnVsyncOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wd
     // BD-407: an owed flip that the plane cannot show is retired first, in software. Otherwise a stable completed
     // request may be retired. Otherwise preserve this vblank by reporting the buffer hardware is still reading,
     // never the queued one.
-    if (WddmOwedUnshown(Device, wddm, source, &data.CrtcVsync.PhysicalAddress, &sampledGeneration))
+    if (WddmOwedUnshown(Device, wddm, source, OtgIndex, &data.CrtcVsync.PhysicalAddress, &sampledGeneration))
     {
         software = TRUE;
     }
-    else if (!WddmReadCompletedPrimary(Device, source, &data.CrtcVsync.PhysicalAddress, &completedSequence, &sampledGeneration))
+    else if (!WddmReadCompletedPrimary(Device, source, OtgIndex, &data.CrtcVsync.PhysicalAddress, &completedSequence, &sampledGeneration))
     {
         ULONGLONG scanned;
         LONG generation;
@@ -4029,7 +4113,7 @@ static void WddmDcnVsyncOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wd
             InterlockedExchange64(&Device->DcnVsyncSkipOddGenerationTime, (LONG64)KeQueryInterruptTime());
             return;
         }
-        if (!NT_SUCCESS(DcnReadScanoutAddress(Device, &scanned)))
+        if (!NT_SUCCESS(DcnReadScanoutAddressForOtg(Device, OtgIndex, &scanned)))
         {
             InterlockedIncrement(&Device->DcnVsyncSkipReadFailure);
             InterlockedExchange64(&Device->DcnVsyncSkipReadFailureTime, (LONG64)KeQueryInterruptTime());
@@ -4060,11 +4144,12 @@ static void WddmDcnVsyncOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wd
     // C50: counted like any other report. Bc250DpcRoutine calls WddmDpc right after this, so in practice the
     // pairing happens in this very pass; PairInThisPass stays FALSE because that ordering belongs to pnp.c, not
     // here, and one extra dxgkrnl DPC a vblank is 62 a second.
-    if (WddmReportOtgVsync(Device, &data, source, otg, AckGen, sampledGeneration, TRUE))
+    if (WddmReportCore(Device, &data, source, otg, AckGen, sampledGeneration,
+                       BC250_WDDM_NOTIFY_CHECK_SEQ | BC250_WDDM_NOTIFY_CHECK_HW |
+                           (software ? BC250_WDDM_NOTIFY_SOFTWARE : 0u)))
     {
         InterlockedIncrement(&wddm->VSyncReports);
         WddmPairingReport(wddm, TRUE);
-        if (software) InterlockedIncrement(&wddm->OwedRetired);
     }
 }
 
@@ -4080,6 +4165,7 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
     {
         LONG ackGen;
         if ((active & (1u << k)) == 0u) continue;
+        if (Bc250OtgInvalidationPending(&Device->Otg[k])) continue;
         ackGen = InterlockedExchange(&Device->Otg[k].PendingAckGen, 0);
         if (ackGen == 0) continue;
         WddmDcnVsyncOtg(Device, wddm, k, ackGen);
@@ -5122,7 +5208,7 @@ static void WddmOtgInvalidateAll(_Inout_ BC250_DEVICE* Device)
 {
     ULONG k;
     for (k = 0u; k < BC250_OTG_COUNT; k++)
-        WddmOtgInvalidateEpoch(Device, k);
+        (void)WddmOtgInvalidateEpoch(Device, k);
 }
 
 static void WddmBindInitialOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm)
@@ -5145,21 +5231,40 @@ static BOOLEAN WddmOtgInvalidateEpochLocked(_In_ PVOID Context)
     return TRUE;
 }
 
-void WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex)
+BOOLEAN WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex)
 {
-    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return;
-    if (KeGetCurrentIrql() <= DISPATCH_LEVEL && Device->Dxgk.DxgkCbSynchronizeExecution != NULL)
-    {
-        BC250_WDDM_OTG_EPOCH req;
-        BOOLEAN returned = FALSE;
-        req.Device = Device;
-        req.OtgIndex = OtgIndex;
-        if (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
-                                                               WddmOtgInvalidateEpochLocked, &req, 0, &returned)) &&
-            returned)
-            return;
-    }
-    Bc250OtgInvalidateEpoch(Device->Otg, OtgIndex);
+    BC250_WDDM_OTG_EPOCH req;
+    BOOLEAN returned = FALSE;
+
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return FALSE;
+    Bc250OtgMarkInvalidationPending(Device->Otg, OtgIndex);
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)
+        return FALSE;
+    req.Device = Device;
+    req.OtgIndex = OtgIndex;
+    return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                              WddmOtgInvalidateEpochLocked, &req, 0, &returned)) &&
+            returned) ? TRUE : FALSE;
+}
+
+static BOOLEAN WddmOtgFlushPendingLocked(_In_ PVOID Context)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)Context;
+    Bc250OtgFlushPendingLocked(device->Otg);
+    return TRUE;
+}
+
+BOOLEAN WddmOtgFlushPendingInvalidations(_Inout_ BC250_DEVICE* Device)
+{
+    BOOLEAN returned = FALSE;
+
+    if (Device == NULL) return FALSE;
+    if (!Bc250OtgAnyInvalidationPending(Device->Otg)) return TRUE;
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)
+        return FALSE;
+    return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                              WddmOtgFlushPendingLocked, Device, 0, &returned)) &&
+            returned) ? TRUE : FALSE;
 }
 
 static ULONG WddmInitialSourceCount(_In_ const BC250_DEVICE* Device)
@@ -5882,6 +5987,8 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device)
         const BOOLEAN armVsync = (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0) || WddmAnyOwedFlip(wddm);
         if (armVsync && Device->VidPnFlipEnabled)
             status=DcnVsyncEnable(Device,TRUE);
+        else if (!WddmOtgFlushPendingInvalidations(Device))
+            status=STATUS_DEVICE_NOT_READY;
         if (NT_SUCCESS(status)) {
             wddm->VSyncLast=KeQueryPerformanceCounter(&wddm->VSyncFrequency);
             wddm->RetainedPowerPause=FALSE;
@@ -13802,6 +13909,7 @@ static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
 {
     Source->PrimaryNeedsRestore = TRUE;
     InterlockedExchange64(&Source->PrimaryAddress.QuadPart, 0);
+    Source->PreviousPrimaryAddress.QuadPart = 0;
     Source->PrimaryPitch = 0;
     Source->PrimaryPlaneFormat = 0;
     InterlockedExchange64(&Source->ScanoutObject, 0);
@@ -13854,6 +13962,7 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
                 source->RetireAddress = source->PrimaryAddress;
             }
             source->DesiredOwed = FALSE;
+            source->PreviousPrimaryAddress.QuadPart = 0;
             source->PrimaryNeedsRestore = TRUE;
             w->Status = status;
         } else {
@@ -13904,7 +14013,9 @@ static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
     for (s = 0; s < count; s++) {
         w->Wddm->Source[s].DesiredOwed = FALSE;
         w->Wddm->Source[s].RetireOwed = FALSE;
+        w->Wddm->Source[s].PreviousPrimaryAddress.QuadPart = 0;
         Bc250Mpo3Invalidate(&w->Wddm->Source[s].Mpo3);
+        Bc250OtgClearSourceLatches(w->Device->Otg, s);
     }
     InterlockedIncrement(&w->Wddm->FlipFlushes);
     return TRUE;
@@ -14068,9 +14179,15 @@ typedef struct _BC250_FLIP_REFRESH {
 
 // The request published as Desired (section 7.2): the address, the segment, the pitch, the bytes and the format.
 static void WddmFlipPublish(_Inout_ BC250_SOURCE_SCANOUT* Source, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args,
-                            _In_ const BC250_FLIP_SURFACE* Surface)
+                            _In_ const BC250_FLIP_SURFACE* Surface, BOOLEAN Immediate)
 {
-    InterlockedExchange64(&Source->PrimaryAddress.QuadPart, Args->PrimaryAddress.QuadPart);
+    const LONGLONG prev = Source->PrimaryAddress.QuadPart;
+    const LONGLONG next = Args->PrimaryAddress.QuadPart;
+
+    if (Immediate) Source->PreviousPrimaryAddress.QuadPart = 0;
+    else if (!Source->DesiredOwed) Source->PreviousPrimaryAddress.QuadPart = (prev != 0 && prev != next) ? prev : 0;
+    else if (Source->PreviousPrimaryAddress.QuadPart == next) Source->PreviousPrimaryAddress.QuadPart = 0;
+    InterlockedExchange64(&Source->PrimaryAddress.QuadPart, next);
     Source->PrimarySegment = Args->PrimarySegment;
     Source->PrimaryPitch = Surface->Pitch;
     Source->PrimaryBytes = Surface->Bytes;
@@ -14191,7 +14308,7 @@ static NTSTATUS WddmFlipInherited(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC25
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
     device->PendingVrrVTotalMin = 0u;
     device->PendingVrrVTotalMax = 0u;
-    WddmFlipPublish(source, Flip->Args, Surface);
+    WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
     source->PrimaryNeedsRestore = FALSE;
     source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     InterlockedIncrement(&wddm->Flips);
@@ -14266,7 +14383,7 @@ static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ cons
         return STATUS_DEVICE_BUSY;
     }
     InterlockedExchange64(&source->ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
-    WddmFlipPublish(source, Flip->Args, Surface);
+    WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
     source->PrimaryNeedsRestore = TRUE;
     source->WriterDeposit = TRUE;
     source->DepositSequence++;
@@ -14318,7 +14435,7 @@ static NTSTATUS WddmFlipProgrammed(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC2
     if (!Changed) InterlockedIncrement(&wddm->ImmediatePromotions);
     if (Surface->PlaneFormat < BC250_PLANE_FORMATS)
         InterlockedIncrement(&wddm->ScanoutFlipsByFormat[Surface->PlaneFormat]);
-    WddmFlipPublish(source, args, Surface);
+    WddmFlipPublish(source, args, Surface, immediate);
     source->PrimaryNeedsRestore = FALSE;
     InterlockedExchange(&source->PrimaryProgrammedSequence, (LONG)(Generation + 2u));
     if (Changed) InterlockedIncrement(&wddm->Flips);
@@ -14420,7 +14537,7 @@ static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC
     BC250_WDDM* wddm = Flip->Wddm;
     BC250_SOURCE_SCANOUT* source = Flip->Source;
 
-    WddmFlipPublish(source, Flip->Args, Surface);
+    WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
     source->PrimaryNeedsRestore = FALSE;
     source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     WddmLiftSoftwareBlank(Flip->Device);
@@ -14505,6 +14622,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         // The address is published already. A next-VSync request waits for the report that carries it; an immediate
         // one is complete by the stricter vblank test (DcnFlipPending: the pending bit clear and EARLIEST_INUSE on it).
         if (refresh.Valid) ConnectorQueueVrrState(device, refresh.State, refresh.FixedHz);
+        if (flip->EffectiveImmediate || !source->DesiredOwed) source->PreviousPrimaryAddress.QuadPart = 0;
         source->DesiredOwed = flip->EffectiveImmediate ? FALSE : TRUE;
         flip->Result = STATUS_SUCCESS;
     }

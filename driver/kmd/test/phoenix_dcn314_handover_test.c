@@ -451,7 +451,33 @@ enum {
     BC250_DISPLAY_BACKEND_DCN_3_1_4 = 3, BC250_DISPLAY_START_NO_POST = 2
 };
 #define WddmCommitBlankClear(d) ((void)((d)->CommitBlankPending = 0u))
-static void WddmOtgInvalidateEpoch(BC250_DEVICE *d, ULONG otg) { Bc250OtgInvalidateEpoch(d->Otg, otg); }
+typedef struct _TEST_WDDM_OTG_EPOCH {
+    BC250_DEVICE *Device;
+    ULONG OtgIndex;
+} TEST_WDDM_OTG_EPOCH;
+
+static BOOLEAN TestWddmOtgInvalidateEpochLocked(PVOID Context)
+{
+    const TEST_WDDM_OTG_EPOCH *req = (const TEST_WDDM_OTG_EPOCH *)Context;
+    Bc250OtgInvalidateEpoch(req->Device->Otg, req->OtgIndex);
+    return TRUE;
+}
+
+static BOOLEAN WddmOtgInvalidateEpoch(BC250_DEVICE *Device, ULONG OtgIndex)
+{
+    TEST_WDDM_OTG_EPOCH req;
+    BOOLEAN returned = FALSE;
+
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return FALSE;
+    Bc250OtgMarkInvalidationPending(Device->Otg, OtgIndex);
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)
+        return FALSE;
+    req.Device = Device;
+    req.OtgIndex = OtgIndex;
+    return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                              TestWddmOtgInvalidateEpochLocked, &req, 0u, &returned)) &&
+            returned) ? TRUE : FALSE;
+}
 NTSTATUS PhoenixDcn314VsyncEnable(BC250_DEVICE *d, BOOLEAN enable);
 static void timing_pair(ULONG irql, ULONG position);
 
@@ -3908,6 +3934,97 @@ static void monitor_vsync_retry(void)
     check(!power(PowerDeviceD3) && !attempts[irq], "direct standby rejects an absent VSync register");
 }
 
+static void otg_invalidation_fail_closed_and_recovery(void)
+{
+    const ULONG irqReg = DCN(OTG0_GLOBAL_SYNC_STATUS);
+    const ULONG enabled = DCN(GSS_VUPDATE_NO_LOCK_INT_EN);
+    unsigned caller;
+
+    /* Callers 2, 3, and 4:
+     *   0 = PhxDcnRestoreCore with HwAccessLost=TRUE, !Serialized
+     *   1 = PhxDcnRestoreCore with !HwAccessLost, !Serialized
+     *   2 = PhoenixDcn314MarkAccessLost */
+    for (caller = 0u; caller < 3u; ++caller) {
+        LONG oldGen;
+        ULONG token = 5u + (caller * 2u);
+
+        setup_post();
+        scanMock.irql = PASSIVE_LEVEL;
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, 0x250001u, 0u);
+        oldGen = dev.Otg[0].RouteGen;
+        dev.Otg[0].PendingAckGen = oldGen;
+        dev.Otg[0].LatchedGenToken = token;
+        dev.Dxgk.DxgkCbSynchronizeExecution = refuse_monitor_sync;
+        registers[irqReg] = 0u;
+
+        if (caller == 0u) {
+            display.HwAccessLost = TRUE;
+            check(PhxDcnRestoreCore(&dev, FALSE) == STATUS_DEVICE_NOT_READY,
+                  "caller 2 (HwAccessLost restore) reports device not ready");
+        } else if (caller == 1u) {
+            check(PhxDcnRestoreCore(&dev, FALSE) == FAULT,
+                  "caller 3 (normal restore) propagates failed sync on VSync disable");
+        } else {
+            PhoenixDcn314MarkAccessLost(&dev);
+        }
+
+        /* Failed sync marks EpochInvalidationPending == 1 with zero other OTG mutation, and ISR rejects ACKs. */
+        check(dev.Otg[0].EpochInvalidationPending == 1 &&
+                  dev.Otg[0].RouteGen == oldGen &&
+                  dev.Otg[0].PendingAckGen == oldGen &&
+                  dev.Otg[0].LatchedGenToken == token &&
+                  !Bc250OtgAckIsr(&dev.Otg[0]),
+              "failed sync latches EpochInvalidationPending with zero other OTG mutation");
+
+        /* While !Admitted (or HwAccessLost), PhoenixDcn314VsyncEnable(TRUE) fails closed before arming. */
+        dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
+        syncResult = STATUS_SUCCESS;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_DEVICE_NOT_READY &&
+                  !display.VsyncArmed && !dev.DcnVsyncArmed &&
+                  dev.Otg[0].EpochInvalidationPending == 1 && dev.Otg[0].RouteGen == oldGen,
+              "revoked or HwAccessLost display stays closed before flush");
+
+        /* Simulate display re-admission with failing sync: PhoenixDcn314VsyncEnable(TRUE) stays disarmed. */
+        display.HwAccessLost = FALSE;
+        display.Admitted = TRUE;
+        dev.VidPnFlipEnabled = TRUE;
+        dev.Dxgk.DxgkCbSynchronizeExecution = refuse_monitor_sync;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == FAULT &&
+                  !display.VsyncArmed && !dev.DcnVsyncArmed && !(registers[irqReg] & enabled) &&
+                  dev.Otg[0].EpochInvalidationPending == 1 && dev.Otg[0].RouteGen == oldGen &&
+                  dev.Otg[0].PendingAckGen == oldGen && dev.Otg[0].LatchedGenToken == token,
+              "failing PhoenixDcn314VsyncEnable(TRUE) stays disarmed and fail-closed");
+
+        /* Prove flush runs under L BEFORE MMIO enable: if MMIO write fails, flush already cleared stale state
+         * while VsyncArmed stays 0. */
+        dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
+        syncResult = STATUS_SUCCESS;
+        failWrite = irqReg;
+        writeNumber = attempts[irqReg] + 1u;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == FAULT &&
+                  !display.VsyncArmed && !dev.DcnVsyncArmed &&
+                  dev.Otg[0].EpochInvalidationPending == 0 && dev.Otg[0].RouteGen != oldGen &&
+                  dev.Otg[0].PendingAckGen == 0 && dev.Otg[0].LatchedGenToken == 0u,
+              "PhxDcnVsyncEnableSynchronized flushes under L before MMIO enable");
+
+        /* Full recovery: re-latch stale pending state, then PhoenixDcn314VsyncEnable(TRUE) flushes FIRST,
+         * THEN arms VsyncArmed == 1 and DcnVsyncArmed == 1. */
+        failWrite = 0u;
+        writeNumber = 0u;
+        oldGen = dev.Otg[0].RouteGen;
+        dev.Otg[0].PendingAckGen = oldGen;
+        dev.Otg[0].LatchedGenToken = token;
+        Bc250OtgMarkInvalidationPending(dev.Otg, 0u);
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+                  dev.Otg[0].EpochInvalidationPending == 0 && dev.Otg[0].RouteGen != oldGen &&
+                  dev.Otg[0].PendingAckGen == 0 && dev.Otg[0].LatchedGenToken == 0u &&
+                  display.VsyncArmed == 1u && dev.DcnVsyncArmed == 1u &&
+                  (registers[irqReg] & enabled) == enabled,
+              "recovery PhoenixDcn314VsyncEnable(TRUE) flushes under L then arms VSync");
+    }
+    reset();
+}
+
 void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
 {
     flip_control_reads();
@@ -3942,6 +4059,7 @@ void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
     monitor_dpg_faults();
     monitor_passive_retry();
     monitor_vsync_retry();
+    otg_invalidation_fail_closed_and_recovery();
     brightness_contract(20u, 0x000c0fa0u, 0u, 64000u);
     brightness_contract(62u, 0x000a03ffu, DCN(BL_PWM_FRACTIONAL_EN_MASK), 65472u);
     brightness_contract(86u, 0x000003e8u, 0u, 1000u);

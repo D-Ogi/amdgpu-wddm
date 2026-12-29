@@ -112,6 +112,7 @@ typedef struct {
     DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
     ULONG Sequence;
     LONG RouteGen;
+    ULONG Flags;
     BOOLEAN CheckSequence;
     BOOLEAN CheckHardwareActive;
     BOOLEAN Suppressed;

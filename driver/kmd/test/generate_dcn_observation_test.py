@@ -13,7 +13,9 @@ def function(s, signature):
     return s[start:s.index('\n}\n',start)+3]
 dcn=a.dcn.read_text();wddm=a.wddm.read_text()
 body='\n'.join(function(dcn,x) for x in (
-    'static NTSTATUS DcnReadScanoutPhysical(', 'NTSTATUS DcnReadScanoutAddress(', 'BOOLEAN DcnFlipPending(',
+    'int DcnPlaneBlanked(', 'int DcnPlaneBlankedForOtg(',
+    'static NTSTATUS DcnReadScanoutPhysical(', 'NTSTATUS DcnReadScanoutAddress(',
+    'NTSTATUS DcnReadScanoutAddressForOtg(', 'BOOLEAN DcnFlipPending(', 'BOOLEAN DcnFlipPendingForOtg(',
     'NTSTATUS DcnReadScanLineForOtg(', 'NTSTATUS DcnReadScanLine('))
 body+='\n'+function(wddm,'static NTSTATUS Bc250WddmGetScanLine(')
 fixture=Path(__file__).with_name('dcn_observation_test.c').read_text()

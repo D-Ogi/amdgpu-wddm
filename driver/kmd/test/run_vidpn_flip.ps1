@@ -60,7 +60,20 @@ param(
                  'source-wu-ignores-id', 'source-mpo3-id-dropped', 'source-late-vsync-same-addr',
                  'otg-skip-notify-route-check', 'otg-skip-hw-active-check', 'otg-only-zero-dpc',
                  'otg-skip-dpc-epoch-check', 'otg-no-clear-pending-ack',
-                 'otg-sw-timer-blocked-by-hw-active', 'otg-detach-wddm-leaks-vsync')][string]$Mutation = '',
+                 'otg-sw-timer-blocked-by-hw-active', 'otg-detach-wddm-leaks-vsync',
+                 'clone-retire-on-first-otg', 'clone-stopped-blocks-retire',
+                 'clone-stopped-emits-vsync', 'clone-sw-timer-emits-stopped',
+                 'clone-vsync-off-leaks-held', 'clone-mpo3-retires-early',
+                 'clone-no-previous-fallback', 'clone-stale-prev-same-addr',
+                 'clone-retire-keeps-latches', 'clone-heldback-retires-owed',
+                 'clone-set-running-keeps-latches', 'clone-set-running-no-epoch',
+                 'clone-pending-ignores-otg', 'clone-scanout-ignores-otg', 'clone-blank-ignores-otg',
+                 'otg-invalidate-unlocked-fallback', 'otg-invalidate-no-pending-marker',
+                 'otg-invalidate-missing-sync-fallback', 'otg-dpc-ignores-pending-invalidation',
+                 'otg-notify-ignores-pending-invalidation', 'otg-sw-timer-ignores-pending-invalidation',
+                 'otg-isr-ignores-pending-invalidation', 'otg-flush-unlocked-fallback',
+                 'otg-flush-skips-invalidate',
+                 'otg-clone-latched-ignores-pending-invalidation')][string]$Mutation = '',
     [switch]$Lab,
     [ValidateRange(0, 32)][int]$MaxParallel = 0
 )
@@ -129,8 +142,8 @@ $mutations = [ordered]@{
         why = 'the report that carries Desired does not complete the owed success' }
     'end-drops-owed' = @{ find = '                source->RetireOwed = TRUE;'; with = ''
         why = 'End drops the owed flip that it could not program, and no report ever carries it (BD-407)' }
-    'unshown-blank-ignored' = @{ find = 'else if (Source->DesiredOwed && DcnPlaneBlanked(Device) == 1)'
-        with = 'else if (Source->DesiredOwed && DcnPlaneBlanked(Device) == 2)'
+    'unshown-blank-ignored' = @{ find = 'else if (Source->DesiredOwed && DcnPlaneBlankedForOtg(Device, OtgIndex) == 1)'
+        with = 'else if (Source->DesiredOwed && DcnPlaneBlankedForOtg(Device, OtgIndex) == 2)'
         why = 'an owed flip on a blanked plane waits for a latch that never comes (BD-407)' }
     'retire-reported-twice' = @{ find = "            source->RetireOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported);"
         with = '            InterlockedIncrement(&wddm->OwedReported);'
@@ -306,12 +319,87 @@ $mutations = [ordered]@{
     'otg-no-clear-pending-ack' = @{ find = 'ackGen = InterlockedExchange(&Device->Otg[k].PendingAckGen, 0);'
         with = 'ackGen = InterlockedCompareExchange(&Device->Otg[k].PendingAckGen, 0, 0);'
         why = 'WddmDcnVsync reads PendingAckGen without atomically clearing it, causing double delivery' }
-    'otg-skip-dpc-epoch-check' = @{ find = 'if (!otg->Bound || ReadAcquire(&otg->RouteGen) != AckGen || !WddmOtgHardwareActive(Device))'
-        with = 'if (!otg->Bound || ((void)AckGen, 0))'
+    'otg-skip-dpc-epoch-check' = @{ find = 'if (!Bc250OtgIsRunning(otg) || Bc250OtgInvalidationPending(otg) || ReadAcquire(&otg->RouteGen) != AckGen || !WddmOtgHardwareActive(Device))'
+        with = 'if (!Bc250OtgIsRunning(otg) || ((void)AckGen, 0))'
         why = 'WddmDcnVsyncOtg skips the pre-sample OTG epoch check and leaks stale ACKs' }
     'otg-detach-wddm-leaks-vsync' = @{ find = "    if (notify->Otg != NULL && wddm == NULL)`n    {`n        notify->Suppressed = TRUE;`n        return TRUE;`n    }"
         with = '    (void)0;'
         why = 'WddmNotifyRoutine emits a stale OTG VSync after WddmStop detaches Device->Wddm' }
+    'clone-retire-on-first-otg' = @{ find = 'if (Bc250OtgAllRunningLatched(notify->Device->Otg, notify->Otg->SourceId, seq)) return FALSE;'
+        with = 'if (Bc250OtgAllRunningLatched(notify->Device->Otg, notify->Otg->SourceId, seq) || 1) return FALSE;'
+        why = 'WddmNotifyCloneGateLocked retires a cloned flip when only the first OTG latches' }
+    'clone-stopped-blocks-retire' = @{ find = 'if (!Bc250OtgIsRunning(&Otgs[k]) || Otgs[k].SourceId != SourceId) continue;'
+        with = 'if (!Bc250OtgIsBound(&Otgs[k]) || Otgs[k].SourceId != SourceId) continue;'
+        why = 'Bc250OtgAllRunningLatched waits for a STOPPED OTG and hangs clone completion' }
+    'clone-stopped-emits-vsync' = @{ find = 'return (!Bc250OtgIsRunning(notify->Otg) ||'
+        with = 'return (!Bc250OtgIsBound(notify->Otg) ||'
+        why = 'WddmNotifyOtgStaleLocked delivers VSync for a STOPPED OTG' }
+    'clone-sw-timer-emits-stopped' = @{ find = 'if (!Bc250OtgIsRunning(otg)) continue;'
+        with = 'if (!Bc250OtgIsBound(otg)) continue;'
+        why = 'WddmVSyncDpcTick emits software timer VSync for a STOPPED OTG' }
+    'clone-vsync-off-leaks-held' = @{ find = 'if (!VsyncEnabled) return TRUE;'
+        with = 'if (!VsyncEnabled && 0) return TRUE;'
+        why = 'WddmNotifyCloneGateLocked emits a non-retiring old-buffer interrupt while VSyncEnabled is 0' }
+    'clone-mpo3-retires-early' = @{ find = '(source->Mpo3.PendingValid != 0u ? source->Mpo3.PendingAddress : addr) ^ 1LL;'
+        with = '(source->Mpo3.PendingValid != 0u ? source->Mpo3.PendingAddress : addr);'
+        why = 'WddmNotifyCloneGateLocked retires a cloned MPO3 PresentId on the first OTG latch' }
+    'clone-no-previous-fallback' = @{ find = 'if (source->PreviousPrimaryAddress.QuadPart != 0 &&'
+        with = 'if (0 && source->PreviousPrimaryAddress.QuadPart != 0 &&'
+        why = 'WddmNotifyCloneGateLocked suppresses partial clone VSync instead of reporting PreviousPrimaryAddress' }
+    'clone-stale-prev-same-addr' = @{ find = 'else if (!Source->DesiredOwed) Source->PreviousPrimaryAddress.QuadPart = (prev != 0 && prev != next) ? prev : 0;'
+        with = 'else if (!Source->DesiredOwed) { if (prev != 0 && prev != next) Source->PreviousPrimaryAddress.QuadPart = prev; }'
+        why = 'WddmFlipPublish keeps stale PreviousPrimaryAddress across a same-address flip' }
+    'clone-retire-keeps-latches' = @{ find = 'if (retired && notify->Otg != NULL) Bc250OtgClearSourceLatches(notify->Device->Otg, notify->Otg->SourceId);'
+        with = '(void)0;'
+        why = 'WddmNotifyRetireOwedLocked leaves LatchedGenToken set after flip retirement' }
+    'clone-heldback-retires-owed' = @{ find = 'if (wddm != NULL && source != NULL && !HeldBack)'
+        with = 'if (wddm != NULL && source != NULL && ((void)HeldBack, 1))'
+        why = 'WddmNotifyRetireOwedLocked retires owed/software debt on a held-back clone VSync' }
+    'clone-set-running-keeps-latches' = @{ find = "    otg->SoftwareLastQpc.QuadPart = 0;`n    Bc250OtgClearSourceLatches(Otgs, otg->SourceId);"
+        with = '    otg->SoftwareLastQpc.QuadPart = 0;'
+        why = 'Bc250OtgSetRunning leaves stale LatchedGenToken on clone membership change' }
+    'clone-set-running-no-epoch' = @{ find = "    otg->State = nextState;`n    nextGen = Bc250OtgNextGen(InterlockedCompareExchange(&otg->RouteGen, 0, 0));"
+        with = "    otg->State = nextState;`n    nextGen = InterlockedCompareExchange(&otg->RouteGen, 0, 0);"
+        why = 'Bc250OtgSetRunning does not advance RouteGen when stopping or resuming an OTG' }
+    'clone-pending-ignores-otg' = @{ find = 'DcnFlipPendingForOtg(Device, OtgIndex, (ULONGLONG)address)'
+        with = 'DcnFlipPendingForOtg(Device, 0u, (ULONGLONG)address)'
+        why = 'WddmReadCompletedPrimary ignores OtgIndex and proves slow OTG completion from OTG 0' }
+    'clone-scanout-ignores-otg' = @{ find = 'DcnReadScanoutAddressForOtg(Device, OtgIndex, &scanned)'
+        with = 'DcnReadScanoutAddressForOtg(Device, 0u, &scanned)'
+        why = 'WddmDcnVsyncOtg deferred scanout fallback ignores OtgIndex and reads OTG 0' }
+    'clone-blank-ignores-otg' = @{ find = 'DcnPlaneBlankedForOtg(Device, OtgIndex) == 1'
+        with = 'DcnPlaneBlankedForOtg(Device, 0u) == 1'
+        why = 'WddmOwedUnshown ignores OtgIndex and applies OTG 0 blank state to another OTG' }
+    'otg-invalidate-unlocked-fallback' = @{ find = "    req.Device = Device;`n    req.OtgIndex = OtgIndex;`n    return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,`n                                                              WddmOtgInvalidateEpochLocked, &req, 0, &returned)) &&`n            returned) ? TRUE : FALSE;"
+        with = "    req.Device = Device;`n    req.OtgIndex = OtgIndex;`n    if (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,`n                                                           WddmOtgInvalidateEpochLocked, &req, 0, &returned)) &&`n        returned) return TRUE;`n    Bc250OtgInvalidateEpoch(Device->Otg, OtgIndex);`n    return FALSE;"
+        why = 'WddmOtgInvalidateEpoch mutates OTG and sibling latch state outside L after failed synchronization' }
+    'otg-invalidate-no-pending-marker' = @{ find = '    Bc250OtgMarkInvalidationPending(Device->Otg, OtgIndex);'
+        with = '    (void)Bc250OtgMarkInvalidationPending;'
+        why = 'WddmOtgInvalidateEpoch does not latch EpochInvalidationPending before synchronizing' }
+    'otg-invalidate-missing-sync-fallback' = @{ find = "    Bc250OtgMarkInvalidationPending(Device->Otg, OtgIndex);`n    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)`n        return FALSE;"
+        with = "    Bc250OtgMarkInvalidationPending(Device->Otg, OtgIndex);`n    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL) {`n        Bc250OtgInvalidateEpoch(Device->Otg, OtgIndex);`n        return FALSE;`n    }"
+        why = 'WddmOtgInvalidateEpoch mutates OTG state outside L when sync is missing or IRQL > DISPATCH_LEVEL' }
+    'otg-dpc-ignores-pending-invalidation' = @{ find = '        if (Bc250OtgInvalidationPending(&Device->Otg[k])) continue;'
+        with = '        if (0 && Bc250OtgInvalidationPending(&Device->Otg[k])) continue;'
+        why = 'WddmDcnVsync consumes PendingAckGen while EpochInvalidationPending is set' }
+    'otg-notify-ignores-pending-invalidation' = @{ find = '            Bc250OtgInvalidationPending(notify->Otg) ||'
+        with = '            0 ||'
+        why = 'WddmNotifyOtgStaleLocked ignores EpochInvalidationPending inside L' }
+    'otg-sw-timer-ignores-pending-invalidation' = @{ find = '        if (Bc250OtgInvalidationPending(otg)) continue;'
+        with = '        if (0 && Bc250OtgInvalidationPending(otg)) continue;'
+        why = 'WddmVSyncDpcTick emits software timer VSync while EpochInvalidationPending is set' }
+    'otg-isr-ignores-pending-invalidation' = @{ find = '    if (!Bc250OtgIsRunning(Otg) || Bc250OtgInvalidationPending(Otg)) return FALSE;'
+        with = '    if (!Bc250OtgIsRunning(Otg)) return FALSE;'
+        why = 'Bc250OtgAckIsr accepts a VSync ACK while EpochInvalidationPending is set' }
+    'otg-flush-unlocked-fallback' = @{ find = "    return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,`n                                                              WddmOtgFlushPendingLocked, Device, 0, &returned)) &&`n            returned) ? TRUE : FALSE;"
+        with = "    if (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,`n                                                           WddmOtgFlushPendingLocked, Device, 0, &returned)) &&`n        returned) return TRUE;`n    Bc250OtgFlushPendingLocked(Device->Otg);`n    return FALSE;"
+        why = 'WddmOtgFlushPendingInvalidations mutates OTG state outside L after failed synchronization' }
+    'otg-flush-skips-invalidate' = @{ find = "        if (Bc250OtgInvalidationPending(&Otgs[k]))`n            Bc250OtgInvalidateEpoch(Otgs, k);"
+        with = "        if (Bc250OtgInvalidationPending(&Otgs[k]))`n            InterlockedExchange(&Otgs[k].EpochInvalidationPending, 0);"
+        why = 'Bc250OtgFlushPendingLocked clears pending marker without invalidating OTG epoch or clearing stale ACK' }
+    'otg-clone-latched-ignores-pending-invalidation' = @{ find = 'if (Bc250OtgInvalidationPending(&Otgs[k]) || Otgs[k].LatchedGenToken != token) return FALSE;'
+        with = 'if (Otgs[k].LatchedGenToken != token) return FALSE;'
+        why = 'Bc250OtgAllRunningLatched treats a sibling OTG with EpochInvalidationPending as latched and retires a cloned flip early' }
     'mpo3-gpu-clock-no-ip' = @{ find = 'Device->Mmio != NULL && Device->ClockTsc.MmioValid != 0 &&'
         with = 'Device->Mmio != NULL &&'
         why = 'WddmReadGpuClockDirql ignores ClockTsc.MmioValid and reads MMIO when no TSC descriptor is valid' }

@@ -1336,6 +1336,8 @@ NTSTATUS DcnWriterBridgeRetire(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG*
 int DcnOtgRunning(_In_ const BC250_DEVICE* Device);
 // BD-407: HUBP0_DCHUBP_CNTL.HUBP_BLANK_EN, 1 or 0, and -1 when the read failed. No wait, no log line, any IRQL.
 int DcnPlaneBlanked(_In_ const BC250_DEVICE* Device);
+// Per-OTG plane blank state: 1 blanked, 0 not, -1 read failed or unmapped OTG.
+int DcnPlaneBlankedForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex);
 NTSTATUS DcnFaultBlank(_Inout_ BC250_DEVICE* Device);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 // BD-170 r6, the lab flavour's witnesses (docs/design/vidpn-flip.md section 7.2), never in the release flavour. For an
@@ -1372,7 +1374,9 @@ void DcnPipeConnectorPlan(_Inout_ BC250_DEVICE* Device, ULONG DetPlane1);
 // Non-blocking hardware observations: pending includes EARLIEST_INUSE mismatch.
 // Scanout returns the actual card address, independently of request publication.
 BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddress);
+BOOLEAN DcnFlipPendingForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, ULONGLONG RequestedAddress);
 NTSTATUS DcnReadScanoutAddress(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG* CardAddress);
+NTSTATUS DcnReadScanoutAddressForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ ULONGLONG* CardAddress);
 NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine);
 NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine);
 // The hardware vsync interrupt's own enable/ack (0.7.24, ADR 0011 point 3 step 3). DcnVsyncEnable is
@@ -1970,7 +1974,14 @@ void WddmGpuFencesFromDpc(_Inout_ BC250_DEVICE* Device); // Wave 7A: poll all 3 
 // ambiguous observations remain deferred rather than retiring an unlatched flip. A no-op with Device->VidPnFlipEnabled closed. See pnp.c's
 // Bc250DpcRoutine and docs/design/vidpn-flip.md.
 void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
-void WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex);
+// Synchronize OTG epoch invalidation under the interrupt lock (L).
+// WddmOtgInvalidateEpoch marks EpochInvalidationPending before synchronizing so a failed sync fails closed
+// (blocking ISR ACKs and DPC/notify/timer reports without mutating other OTG or sibling latch fields outside L).
+// WddmOtgFlushPendingInvalidations flushes any pending epoch invalidations under L before re-arming VSync.
+// Direct Bc250OtgInvalidateEpoch / Bc250OtgFlushPendingLocked / Bc250OtgSetRunning calls are permitted only
+// while holding L (or strictly before interrupts / after KeFlushQueuedDpcs teardown).
+BOOLEAN WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex);
+BOOLEAN WddmOtgFlushPendingInvalidations(_Inout_ BC250_DEVICE* Device);
 void WddmGpuFence(_Inout_ BC250_DEVICE* Device);    // stage C: has the packet in flight finished? <= DISPATCH_LEVEL
 // ADR 0008 stage D: node 1's own twin of WddmGpuFence above, same call sites, same IRQL bound - see pnp.c's
 // Bc250DpcRoutine.

@@ -660,7 +660,7 @@ static void WddmRingGapVsync(BC250_WDDM *w){++ringGapVsyncs;w->RingGapLastVsyncQ
 /* C50: a CRTC_VSYNC report owes the same DPC-level notification as any other, so this path has to count one. The stub
  * insists on the vsync flavour, because the only paired reports this fixture can produce are vblank ones. */
 static void WddmPairingReport(BC250_WDDM *w,BOOLEAN vsync){(void)w;CHECK(vsync);++pairedVsyncReports;}
-static BOOLEAN WddmReadCompletedPrimary(BC250_DEVICE*,BC250_SOURCE_SCANOUT*,PHYSICAL_ADDRESS*,ULONG*,ULONG*);
+static BOOLEAN WddmReadCompletedPrimary(BC250_DEVICE*,BC250_SOURCE_SCANOUT*,ULONG,PHYSICAL_ADDRESS*,ULONG*,ULONG*);
 static BC250_SOURCE_SCANOUT* FindOddSource(BC250_DEVICE *d)
 {
     ULONG s;
@@ -783,17 +783,21 @@ static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG
      * another processor reports nothing and never waits for L. Its stamp is put back, so this check is no vblank. */
     {
         BC250_SOURCE_SCANOUT *odd=FindOddSource(d);
-        CHECK(odd!=NULL && !WddmReadCompletedPrimary(d,odd,&sample,NULL,NULL));
+        CHECK(odd!=NULL && !WddmReadCompletedPrimary(d,odd,0u,&sample,NULL,NULL));
         CHECK(sample.QuadPart==-1);
         if(odd==&d->Wddm->Source[0])
         {
+            LONG saved_ack[BC250_OTG_COUNT];
+            ULONG k;
             const LONG64 stamp=d->Wddm->RingGapLastVsyncQpc;
             const unsigned before=reports,sections=syncs;
             const int held=in_lock,level=irq;
+            for(k=1u;k<BC250_OTG_COUNT;k++){saved_ack[k]=d->Otg[k].PendingAckGen;d->Otg[k].PendingAckGen=0;}
             in_lock=0;irq=DISPATCH_LEVEL;
             Bc250OtgAckIsr(&d->Otg[0]);WddmDcnVsync(d);
             CHECK(reports==before && syncs==sections);
             in_lock=held;irq=level;
+            for(k=1u;k<BC250_OTG_COUNT;k++) d->Otg[k].PendingAckGen=saved_ack[k];
             d->Wddm->RingGapLastVsyncQpc=stamp;
             ++checks_at_vblank;
         }
@@ -909,8 +913,39 @@ static int DcnHubpDrained(const BC250_DEVICE *d)
     if(hubp_drain_after) return hubp_reads>=hubp_drain_after?1:0;
     return hubp_state;
 }
+static int otg_scan_split;
+static LONGLONG otg_displayed[BC250_OTG_COUNT];
+static int otg_pending[BC250_OTG_COUNT];
+static int otg_plane_blanked[BC250_OTG_COUNT];
+static int otg_scan_unknown[BC250_OTG_COUNT];
+static unsigned otg_pending_samples[BC250_OTG_COUNT];
+static BOOLEAN DcnFlipPendingForOtg(const BC250_DEVICE *d, ULONG otg, ULONGLONG expected)
+{
+    if(d==NULL || otg>=BC250_OTG_COUNT || otg_scan_unknown[otg]) return TRUE;
+    ++otg_pending_samples[otg];
+    if(!otg_scan_split) return DcnFlipPending(d, expected);
+    ++pending_samples;
+    return (otg_pending[otg] || otg_displayed[otg]!=(LONGLONG)expected) ? TRUE : FALSE;
+}
+static NTSTATUS DcnReadScanoutAddressForOtg(BC250_DEVICE *d, ULONG otg, ULONGLONG *out)
+{
+    if(out==NULL) return STATUS_INVALID_PARAMETER;
+    *out=0;
+    if(d==NULL || otg>=BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+    if(otg_scan_unknown[otg]) return STATUS_NOT_SUPPORTED;
+    if(!otg_scan_split) return DcnReadScanoutAddress(d, out);
+    *out=(ULONGLONG)otg_displayed[otg];
+    return STATUS_SUCCESS;
+}
 /* BD-407: read outside L by the vblank DPC, only for an owed flip that the plane has not latched. */
 static int DcnPlaneBlanked(const BC250_DEVICE *d){(void)d;CHECK(!in_lock);return plane_blanked;}
+static int DcnPlaneBlankedForOtg(const BC250_DEVICE *d, ULONG otg)
+{
+    CHECK(!in_lock);
+    if(d==NULL || otg>=BC250_OTG_COUNT || otg_scan_unknown[otg]) return -1;
+    if(!otg_scan_split) return DcnPlaneBlanked(d);
+    return otg_plane_blanked[otg];
+}
 static int DcnOtgRunning(const BC250_DEVICE *d){(void)d;CHECK(in_lock);++otg_reads;return otg_state;}
 static NTSTATUS DcnFaultBlank(BC250_DEVICE *d){(void)d;CHECK(in_lock);++fault_blanks;return fault_blank_status;}
 /* Programming is not retirement. The separate actual-DCN suite measures full-frame EARLIEST lag. This boundary
@@ -1034,6 +1069,11 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     sync_refuse_routine=after_section_routine=NULL;before_section=after_section=NULL;
     reports=faults_notified=dpcs=0;reported=0;reported_target=0;memset(&fault_data,0,sizeof(fault_data));
     history_n=0;plane_blanked=0;
+    otg_scan_split=0;
+    { ULONG k; for(k=0u;k<BC250_OTG_COUNT;k++){
+        otg_displayed[k]=0x1000;otg_pending[k]=0;otg_plane_blanked[k]=0;
+        otg_scan_unknown[k]=0;otg_pending_samples[k]=0u;
+    }}
     mpo_reports=mpo_empty=mpo_target=0;mpo_id=0;mpo_gpu_freq=0;mpo_gpu_counter=0;
     arms=logs=stalls1=stalls10=delays=stall_release_at=delay_release_at=delay_fault_at=0;
     delay_qpc_step=1000;qpc_jump_delta=0;qpc_frozen=0;qpc_jump_arm=0;delay_wddm=NULL;
@@ -1293,12 +1333,12 @@ static void Publication(int level)
     CHECK(pairedVsyncReports==reports && dpcs==reports);
     // A whole new transaction during the observation invalidates completion.
     inject_update=1;
-    CHECK(!WddmReadCompletedPrimary(&d,&w.Source[0],&sample,NULL,NULL));
+    CHECK(!WddmReadCompletedPrimary(&d,&w.Source[0],0u,&sample,NULL,NULL));
     CHECK(sample.QuadPart==-1);
-    CHECK(!WddmReadCompletedPrimary(&d,&w.Source[0],&sample,NULL,NULL));
+    CHECK(!WddmReadCompletedPrimary(&d,&w.Source[0],0u,&sample,NULL,NULL));
     CHECK(sample.QuadPart==-1 && w.Source[0].PrimaryAddress.QuadPart==30);
     displayed=30;
-    CHECK(WddmReadCompletedPrimary(&d,&w.Source[0],&sample,NULL,NULL) && sample.QuadPart==30);
+    CHECK(WddmReadCompletedPrimary(&d,&w.Source[0],0u,&sample,NULL,NULL) && sample.QuadPart==30);
     CHECK(w.Source[0].PrimarySegment==3 && hardware==3);
     CHECK(level ? arms==0 : arms==4);
     request.VidPnSourceId=1;CHECK(Flip(&d,&request)==STATUS_INVALID_PARAMETER);
@@ -4382,7 +4422,7 @@ static void MultiSourceState(void)
     {
         ULONG oldSampleGen = 0u, newSampleGen = 0u;
         displayed = 0x6100; pending = 0;
-        CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, &oldSampleGen) && sample.QuadPart == 0x6100);
+        CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], 1u, &sample, NULL, &oldSampleGen) && sample.QuadPart == 0x6100);
         memset(&vsync, 0, sizeof(vsync));
         vsync.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
         vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6100;
@@ -4397,7 +4437,7 @@ static void MultiSourceState(void)
         Bc250Mpo3Flipped(&w.Source[1].Mpo3, 0x6100, 404, 0);
         mpo_reports = 0; mpo_id = 0;
         displayed = 0x6100; pending = 0;
-        CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, &newSampleGen) && newSampleGen != oldSampleGen);
+        CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], 1u, &sample, NULL, &newSampleGen) && newSampleGen != oldSampleGen);
         vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6100;
         CHECK(!WddmReportOtgVsync(&d, &vsync, &w.Source[1], &d.Otg[1], d.Otg[1].RouteGen, oldSampleGen, TRUE));
         CHECK(w.Source[1].DesiredOwed && w.Source[1].Mpo3.PendingValid && mpo_reports == 0);
@@ -4425,15 +4465,15 @@ static void MultiSourceState(void)
     req.VidPnSourceId = 0; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
     req.VidPnSourceId = 1; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
     displayed = 0x7000; pending = 0;
-    CHECK(WddmReadCompletedPrimary(&d, &w.Source[0], &sample, NULL, NULL) && sample.QuadPart == 0x7000);
+    CHECK(WddmReadCompletedPrimary(&d, &w.Source[0], 0u, &sample, NULL, NULL) && sample.QuadPart == 0x7000);
     memset(&vsync, 0, sizeof(vsync));
     vsync.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC; vsync.CrtcVsync.PhysicalAddress = sample;
     CHECK(WddmReport(&d, &vsync, &w.Source[0], FALSE));
     pending = 1;
-    CHECK(!WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, NULL));
+    CHECK(!WddmReadCompletedPrimary(&d, &w.Source[1], 1u, &sample, NULL, NULL));
     CHECK(!w.Source[0].DesiredOwed && w.Source[1].DesiredOwed);
     pending = 0;
-    CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], &sample, NULL, NULL) && sample.QuadPart == 0x7000);
+    CHECK(WddmReadCompletedPrimary(&d, &w.Source[1], 1u, &sample, NULL, NULL) && sample.QuadPart == 0x7000);
     CHECK(WddmReport(&d, &vsync, &w.Source[1], FALSE) && !w.Source[1].DesiredOwed);
 
     /* 6. Equal generations of two sources in W-u records: End on source 0 closes only source 0's record. */
@@ -4688,7 +4728,7 @@ static void PerOtgVsync5a(void)
     /* 9. Render-only restart clears stale OTG bindings from an earlier display start. */
     w.SourceCount = 0u;
     WddmBindInitialOtg(&d, &w);
-    CHECK(d.OtgActiveMask == 0 && !d.Otg[0].Bound && d.Otg[0].RouteGen != 0);
+    CHECK(d.OtgActiveMask == 0 && !Bc250OtgIsBound(&d.Otg[0]) && d.Otg[0].RouteGen != 0);
 
     /* 10. Detached adapter (WddmStop clears Device->Wddm after DPC claims ACK and before L):
      *     WddmNotifyRoutine must suppress the OTG report -> zero notifications, zero pairing/DPC, zero retire. */
@@ -4731,6 +4771,607 @@ static void PerOtgVsync5a(void)
         d.Wddm = &w; /* restore fixture pointer */
         CHECK(reports == r0 && pairedVsyncReports == p0 && dpcs == d0);
         CHECK(w.VSyncReports == vr0 && w.OwedReported == or0 && w.Source[0].DesiredOwed);
+    }
+}
+
+static void SetOtgScan(ULONG k, LONGLONG addr, int pend, int blank)
+{
+    CHECK(k < BC250_OTG_COUNT);
+    otg_displayed[k] = addr;
+    otg_pending[k] = pend;
+    otg_plane_blanked[k] = blank;
+}
+
+static void CloneVsync(BC250_DEVICE *d, ULONG k)
+{
+    CHECK(Bc250OtgAckIsr(&d->Otg[k]));
+    irq = DISPATCH_LEVEL; WddmDcnVsync(d); irq = 0;
+}
+
+static void BeforeSectionStopResumeOtg1(BC250_DEVICE *d)
+{
+    Bc250OtgSetRunning(d->Otg, 1u, FALSE);
+    Bc250OtgSetRunning(d->Otg, 1u, TRUE);
+}
+
+static void BeforeSectionStopOtg1State(BC250_DEVICE *d)
+{
+    /* Isolate WddmNotifyOtgStaleLocked's running-state check from RouteGen advancement. */
+    d->Otg[1].State = BC250_OTG_STOPPED;
+}
+
+static void BeforeSectionArmRetirePrev(BC250_DEVICE *d)
+{
+    /* Arm RetireOwed == PreviousPrimaryAddress (0x1000) before L to prove !HeldBack blocks false retirement. */
+    d->Wddm->Source[0].RetireOwed = TRUE;
+    d->Wddm->Source[0].RetireAddress.QuadPart = 0x1000;
+}
+
+typedef struct _TEST_OTG_RUNNING {
+    BC250_DEVICE *Device;
+    ULONG OtgIndex;
+    BOOLEAN Running;
+} TEST_OTG_RUNNING;
+
+static BOOLEAN TestOtgSetRunningLocked(PVOID ctx)
+{
+    const TEST_OTG_RUNNING *r = (const TEST_OTG_RUNNING *)ctx;
+    CHECK(in_lock);
+    Bc250OtgSetRunning(r->Device->Otg, r->OtgIndex, r->Running);
+    return TRUE;
+}
+
+static BOOLEAN TestOtgSetRunning(BC250_DEVICE *d, ULONG otgIndex, BOOLEAN running)
+{
+    TEST_OTG_RUNNING req;
+    BOOLEAN returned = FALSE;
+    req.Device = d; req.OtgIndex = otgIndex; req.Running = running;
+    return (NT_SUCCESS(TestSync(d->Dxgk.DeviceHandle, TestOtgSetRunningLocked, &req, 0u, &returned)) &&
+            returned) ? TRUE : FALSE;
+}
+
+/* Step 5b: clone-group flip completion across shared-source OTGs with independent per-OTG scanout/pending/blank
+ * states, running/stopped gating, previous-address fallback and stale-previous suppression, MPO3/blanked/RetireOwed
+ * hold-back, ping-pong (normal and slow-clone overwrite), 2->1 and 3->2 hang prevention, all-stopped resume,
+ * retarget/flush latch clearing, delayed slow-OTG ACK isolation, unknown-mapping fail-closed, and fail-closed
+ * sync-failure handling + recovery for WddmOtgInvalidateEpoch / WddmOtgFlushPendingInvalidations. */
+static void CloneCompletion5b(void)
+{
+    BC250_WDDM w;
+    BC250_DEVICE d;
+    DXGKARG_SETVIDPNSOURCEADDRESS req;
+    unsigned r0, p0, d0;
+    ULONG gen = 0u, seqB;
+    LONG gen1, gen1b;
+
+    /* 1. Two running clones on source 0: OTG 0 holds back with previous A, OTG 1 retires B and clears latches. */
+    Setup(&d, &w, 0); otg_scan_split = 1;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+    CHECK(Bc250OtgIsBound(&d.Otg[0]) && Bc250OtgIsRunning(&d.Otg[0]));
+    CHECK(Bc250OtgIsBound(&d.Otg[1]) && Bc250OtgIsRunning(&d.Otg[1]));
+    memset(&req, 0, sizeof(req));
+    req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+    req.PrimaryAddress.QuadPart = 0xB100;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+    SetOtgScan(0u, 0xB100, 0, 0); SetOtgScan(1u, 0x1000, 1, 0);
+    CloneVsync(&d, 0u);
+    CHECK(reports == 1u && reported == 0x1000 && reported_target == 0x250001u);
+    CHECK(w.Source[0].DesiredOwed && w.OwedReported == 0);
+    CHECK(Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence) && !Bc250OtgHasLatched(&d.Otg[1]));
+    CloneVsync(&d, 0u);
+    CHECK(reports == 2u && reported == 0x1000 && w.Source[0].DesiredOwed && w.OwedReported == 0);
+    SetOtgScan(1u, 0xB100, 0, 0);
+    CloneVsync(&d, 1u);
+    CHECK(reports == 3u && reported == 0xB100 && reported_target == 0x250002u && !w.Source[0].DesiredOwed && w.OwedReported == 1);
+    CHECK(!Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+
+    /* 2. Stale-previous suppression: same-address B->B and immediate flip must never report stale A; flush clears latches. */
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+    r0 = reports; CloneVsync(&d, 0u);
+    CHECK(reports == r0 && reported != 0x1000 && w.Source[0].DesiredOwed);
+    CHECK(Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence));
+    CloneVsync(&d, 1u);
+    CHECK(reports == r0 + 1u && reported == 0xB100 && !w.Source[0].DesiredOwed);
+    CHECK(!Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+    /* Also test same-address flip through WddmFlipPublish (format/VRR change sets changed=TRUE with prev==next). */
+    req.PrimaryAddress.QuadPart = 0xB110; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB110, 0, 0); SetOtgScan(1u, 0xB110, 0, 0);
+    CloneVsync(&d, 0u); CloneVsync(&d, 1u);
+    CHECK(!w.Source[0].DesiredOwed && w.Source[0].PreviousPrimaryAddress.QuadPart == 0);
+    w.Source[0].PreviousPrimaryAddress.QuadPart = 0x1000;
+    w.Source[0].PrimaryNeedsRestore = TRUE;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+    CHECK(w.Source[0].PreviousPrimaryAddress.QuadPart == 0);
+    r0 = reports; CloneVsync(&d, 0u);
+    CHECK(reports == r0 && w.Source[0].DesiredOwed);
+    CloneVsync(&d, 1u); CHECK(reports == r0 + 1u && reported == 0xB110 && !w.Source[0].DesiredOwed);
+    /* Immediate flip clears PreviousPrimaryAddress so later same-address flip suppresses instead of leaking stale A. */
+    req.PrimaryAddress.QuadPart = 0xB120; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    req.Flags.Value = 0; req.Flags.FlipImmediate = 1; req.PrimaryAddress.QuadPart = 0xB130;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && !w.Source[0].DesiredOwed);
+    SetOtgScan(0u, 0xB130, 0, 0); SetOtgScan(1u, 0xB130, 0, 0);
+    CloneVsync(&d, 0u); CHECK(reported == 0xB130);
+    req.Flags.Value = 0; req.Flags.FlipOnNextVSync = 1;
+    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+    r0 = reports; CloneVsync(&d, 0u);
+    CHECK(reports == r0 && reported == 0xB130 && w.Source[0].DesiredOwed);
+    CloneVsync(&d, 1u); CHECK(reports == r0 + 1u && reported == 0xB130 && !w.Source[0].DesiredOwed);
+    req.PrimaryAddress.QuadPart = 0xB140; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB140, 0, 0); SetOtgScan(1u, 0xB130, 1, 0);
+    CloneVsync(&d, 0u); CHECK(Bc250OtgHasLatched(&d.Otg[0]));
+    WddmFlipFlushed(&d);
+    CHECK(!w.Source[0].DesiredOwed && !Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+
+    /* 3. Ping-pong A->B->A: normal retirement and slow-clone overwrite while OTG 0 latched B. */
+    Setup(&d, &w, 0); otg_scan_split = 1;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+    memset(&req, 0, sizeof(req)); req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+    req.PrimaryAddress.QuadPart = 0xB200; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB200, 0, 0); SetOtgScan(1u, 0x1000, 1, 0);
+    CloneVsync(&d, 0u); CHECK(reports == 1u && reported == 0x1000 && w.Source[0].DesiredOwed);
+    SetOtgScan(1u, 0xB200, 0, 0);
+    CloneVsync(&d, 1u); CHECK(reports == 2u && reported == 0xB200 && !w.Source[0].DesiredOwed);
+    req.PrimaryAddress.QuadPart = 0x1000; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0x1000, 0, 0); SetOtgScan(1u, 0xB200, 1, 0);
+    CloneVsync(&d, 0u); CHECK(reports == 3u && reported == 0xB200 && w.Source[0].DesiredOwed);
+    SetOtgScan(1u, 0x1000, 0, 0);
+    CloneVsync(&d, 1u); CHECK(reports == 4u && reported == 0x1000 && !w.Source[0].DesiredOwed);
+    req.PrimaryAddress.QuadPart = 0xB200; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    seqB = (ULONG)w.Source[0].PrimarySequence; SetOtgScan(0u, 0xB200, 0, 0); SetOtgScan(1u, 0x1000, 1, 0);
+    CloneVsync(&d, 0u); CHECK(Bc250OtgLatchedMatches(&d.Otg[0], seqB) && w.Source[0].DesiredOwed);
+    req.PrimaryAddress.QuadPart = 0x1000; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB200, 1, 0); SetOtgScan(1u, 0x1000, 0, 0);
+    CHECK(!Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence));
+    r0 = reports; CloneVsync(&d, 1u);
+    CHECK(w.Source[0].DesiredOwed && Bc250OtgLatchedMatches(&d.Otg[1], (ULONG)w.Source[0].PrimarySequence));
+    CHECK(reports == r0 || reported == 0xB200);
+    SetOtgScan(0u, 0x1000, 0, 0);
+    CloneVsync(&d, 0u);
+    CHECK(reported == 0x1000 && reported_target == 0x250001u && !w.Source[0].DesiredOwed);
+    CHECK(!Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+
+    /* 4. Bc250OtgSetRunning under L clears latches & advances epoch; stopped OTG emits no VSync & does not block (2->1). */
+    Setup(&d, &w, 0); otg_scan_split = 1;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+    memset(&req, 0, sizeof(req)); req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+    req.PrimaryAddress.QuadPart = 0xB300; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB300, 0, 0); SetOtgScan(1u, 0xB300, 0, 0);
+    CloneVsync(&d, 0u); CHECK(Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence));
+    CHECK(TestOtgSetRunning(&d, 0u, FALSE));
+    CHECK(Bc250OtgIsBound(&d.Otg[0]) && !Bc250OtgIsRunning(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[0]));
+    CHECK(TestOtgSetRunning(&d, 0u, TRUE));
+    CHECK(Bc250OtgIsRunning(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[0]));
+    CloneVsync(&d, 1u);
+    CHECK(w.Source[0].DesiredOwed && !Bc250OtgHasLatched(&d.Otg[0]) && Bc250OtgLatchedMatches(&d.Otg[1], (ULONG)w.Source[0].PrimarySequence));
+    gen1 = d.Otg[1].RouteGen; r0 = reports;
+    CHECK(Bc250OtgAckIsr(&d.Otg[1]));
+    before_section = BeforeSectionStopResumeOtg1;
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == r0 && d.Otg[1].RouteGen != gen1 && w.Source[0].DesiredOwed && !Bc250OtgHasLatched(&d.Otg[1]));
+    /* Post-sample stop under L with unchanged RouteGen: WddmNotifyOtgStaleLocked suppresses STOPPED OTG. */
+    r0 = reports; p0 = pairedVsyncReports; d0 = dpcs;
+    CHECK(Bc250OtgAckIsr(&d.Otg[1]));
+    before_section = BeforeSectionStopOtg1State;
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == r0 && pairedVsyncReports == p0 && dpcs == d0 && w.Source[0].DesiredOwed);
+    d.Otg[1].State = BC250_OTG_RUNNING;
+    gen1b = d.Otg[1].RouteGen; CHECK(Bc250OtgAckIsr(&d.Otg[1]));
+    CHECK(TestOtgSetRunning(&d, 1u, FALSE));
+    CHECK(d.Otg[1].RouteGen != gen1b && d.Otg[1].PendingAckGen == 0 && !Bc250OtgIsRunning(&d.Otg[1]));
+    CHECK(Bc250OtgFindByTarget(d.Otg, (ULONG)d.OtgActiveMask, 0x250002u) == 1);
+    r0 = reports; p0 = pairedVsyncReports; d0 = dpcs;
+    d.Otg[1].PendingAckGen = d.Otg[1].RouteGen;
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == r0 && pairedVsyncReports == p0 && dpcs == d0 && w.Source[0].DesiredOwed);
+    CloneVsync(&d, 0u);
+    CHECK(reports == r0 + 1u && reported == 0xB300 && reported_target == 0x250001u && !w.Source[0].DesiredOwed);
+
+    /* 5. Software timer skips stopped OTG; all-stopped -> resume-1 retires without waiting for stopped sibling. */
+    Setup(&d, &w, 0); otg_scan_split = 1; d.VidPnFlipEnabled = 0;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+    CHECK(TestOtgSetRunning(&d, 1u, FALSE));
+    {
+        KDPC dummyDpc = 0;
+        irq = DISPATCH_LEVEL; WddmVSyncDpcTick(&dummyDpc, &d, NULL, NULL); irq = 0;
+        CHECK(reports == 1u && reported_target == 0x250001u && d.Otg[0].SoftwareLastQpc.QuadPart > 0 && d.Otg[1].SoftwareLastQpc.QuadPart == 0);
+    }
+    Setup(&d, &w, 0); otg_scan_split = 1;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+    memset(&req, 0, sizeof(req)); req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+    req.PrimaryAddress.QuadPart = 0xB400; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB400, 0, 0); SetOtgScan(1u, 0xB400, 0, 0);
+    CHECK(TestOtgSetRunning(&d, 0u, FALSE)); CHECK(TestOtgSetRunning(&d, 1u, FALSE));
+    d.Otg[0].PendingAckGen = d.Otg[0].RouteGen; d.Otg[1].PendingAckGen = d.Otg[1].RouteGen;
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 0u && w.Source[0].DesiredOwed);
+    CHECK(TestOtgSetRunning(&d, 1u, TRUE));
+    CloneVsync(&d, 1u);
+    CHECK(reports == 1u && reported == 0xB400 && reported_target == 0x250002u && !w.Source[0].DesiredOwed);
+
+    /* 6. VSyncEnabled == 0 suppresses held-back clone OTG while latching, then drains on final OTG. */
+    Setup(&d, &w, 0); otg_scan_split = 1; w.VSyncEnabled = 0;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+    memset(&req, 0, sizeof(req)); req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+    req.PrimaryAddress.QuadPart = 0xB500; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB500, 0, 0); SetOtgScan(1u, 0x1000, 1, 0);
+    CloneVsync(&d, 0u);
+    CHECK(reports == 0u && pairedVsyncReports == 0u && dpcs == 0u && w.Source[0].DesiredOwed);
+    CHECK(Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence));
+    SetOtgScan(1u, 0xB500, 0, 0);
+    CloneVsync(&d, 1u);
+    CHECK(reports == 1u && reported == 0xB500 && reported_target == 0x250002u && !w.Source[0].DesiredOwed);
+    CHECK(pairedVsyncReports == 1u && dpcs == 1u && !Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+
+    /* 7. MPO3 clone hold-back: CurrentValid==0 emits empty MPO2 on OTG 0; CurrentValid==1 keeps previous PresentId. */
+    {
+        DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 set;
+        DXGK_MULTIPLANE_OVERLAY_PLANE3 plane, *planes[1];
+        DXGK_PRIMARYCONTEXTDATA data, *contexts[1];
+        BC250_WDDM_OBJECT desktop;
+        Setup(&d, &w, 0); otg_scan_split = 1; Mpo3Desktop(&desktop);
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+        memset(&set, 0, sizeof(set)); memset(&plane, 0, sizeof(plane)); memset(&data, 0, sizeof(data));
+        Mpo3Attributes(&plane.PlaneAttributes);
+        planes[0] = &plane; contexts[0] = &data;
+        data.hAllocation = &desktop; data.SegmentId = BC250_WDDM_SEGMENT_VRAM; data.SegmentAddress.QuadPart = 0x20000;
+        set.PlaneCount = 1u; set.ppPlanes = planes;
+        plane.InputFlags.Enabled = 1; plane.InputFlags.FlipOnNextVSync = 1; plane.PresentId = 200ull;
+        plane.ContextCount = 1u; plane.ppContextData = contexts;
+        CHECK(Flip3(&d, &set) == STATUS_SUCCESS && w.Source[0].DesiredOwed && w.Source[0].Mpo3.PendingValid == 1u && w.Source[0].Mpo3.CurrentValid == 0u);
+        SetOtgScan(0u, 0x20000, 0, 0); SetOtgScan(1u, 0x1000, 1, 0);
+        CloneVsync(&d, 0u);
+        CHECK(mpo_empty == 1u && mpo_reports == 0u && mpo_target == 0x250001u && w.Source[0].Mpo3.PendingValid == 1u && w.Source[0].DesiredOwed);
+        SetOtgScan(1u, 0x20000, 0, 0);
+        CloneVsync(&d, 1u);
+        CHECK(mpo_reports == 1u && mpo_id == 200ull && mpo_target == 0x250002u && w.Source[0].Mpo3.PendingValid == 0u && !w.Source[0].DesiredOwed);
+        plane.PresentId = 201ull; data.SegmentAddress.QuadPart = 0x30000;
+        CHECK(Flip3(&d, &set) == STATUS_SUCCESS && w.Source[0].DesiredOwed && w.Source[0].Mpo3.PendingValid == 1u);
+        SetOtgScan(0u, 0x30000, 0, 0); SetOtgScan(1u, 0x20000, 1, 0);
+        CloneVsync(&d, 0u);
+        CHECK(mpo_reports == 2u && mpo_id == 200ull && mpo_target == 0x250001u && w.Source[0].Mpo3.PendingValid == 1u && w.Source[0].DesiredOwed);
+        SetOtgScan(1u, 0x30000, 0, 0);
+        CloneVsync(&d, 1u);
+        CHECK(mpo_reports == 3u && mpo_id == 201ull && mpo_target == 0x250002u && w.Source[0].Mpo3.PendingValid == 0u && !w.Source[0].DesiredOwed);
+        CHECK(!Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+    }
+
+    /* 8. Blanked plane & RetireOwed with 2 clones: OTG 0 held back does not retire or bump OwedRetired; OTG 1 bumps once. */
+    Setup(&d, &w, 0); otg_scan_split = 1;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+    memset(&req, 0, sizeof(req)); req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+    req.PrimaryAddress.QuadPart = 0xB600; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    /* Concurrent RetireOwed matching PreviousPrimaryAddress (0x1000) must NOT retire on held-back OTG 0! */
+    SetOtgScan(0u, 0x1000, 1, 1); SetOtgScan(1u, 0x1000, 1, 1);
+    before_section = BeforeSectionArmRetirePrev;
+    CloneVsync(&d, 0u);
+    CHECK(reports == 1u && reported == 0x1000 && w.Source[0].DesiredOwed && w.Source[0].RetireOwed && w.OwedReported == 0 && w.OwedRetired == 0);
+    w.Source[0].RetireOwed = FALSE;
+    CloneVsync(&d, 1u);
+    CHECK(reports == 2u && reported == 0xB600 && !w.Source[0].DesiredOwed && w.OwedReported == 1 && w.OwedRetired == 1);
+    /* Pure RetireOwed (!DesiredOwed) after writer bridge already retired the app surface completes on first OTG. */
+    SetOtgScan(0u, 0x1000, 0, 0); SetOtgScan(1u, 0x1000, 0, 0);
+    req.PrimaryAddress.QuadPart = 0xB610; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    CHECK(Begin(&d, &gen)); hardware_result = STATUS_ACCESS_DENIED;
+    CHECK(End(&d, gen, FALSE) == STATUS_ACCESS_DENIED); hardware_result = STATUS_SUCCESS;
+    CHECK(w.Source[0].RetireOwed && !w.Source[0].DesiredOwed);
+    CloneVsync(&d, 0u); CHECK(!w.Source[0].RetireOwed && reported == 0xB610 && w.OwedRetired == 2 && w.OwedReported == 2);
+
+    /* 9. 3->2 hang prevention (STOPPED 3rd clone does not block AllRunningLatched; unbind clears latches) & retarget. */
+    Setup(&d, &w, 0); otg_scan_split = 1;
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 2u, 0x250003u, 0u);
+    memset(&req, 0, sizeof(req)); req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+    req.PrimaryAddress.QuadPart = 0xB700; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB700, 0, 0); SetOtgScan(1u, 0xB700, 0, 0); SetOtgScan(2u, 0x1000, 1, 0);
+    CloneVsync(&d, 0u); CHECK(reports == 1u && reported == 0x1000 && w.Source[0].DesiredOwed);
+    /* Stop OTG 2 (still BOUND in ActiveMask, STOPPED state) -> latches cleared, then OTG 1 + OTG 0 retire without OTG 2! */
+    CHECK(TestOtgSetRunning(&d, 2u, FALSE));
+    CHECK(Bc250OtgIsBound(&d.Otg[2]) && !Bc250OtgIsRunning(&d.Otg[2]) && !Bc250OtgHasLatched(&d.Otg[0]));
+    CloneVsync(&d, 1u); CHECK(reports == 2u && reported == 0x1000 && w.Source[0].DesiredOwed);
+    CloneVsync(&d, 0u); CHECK(reports == 3u && reported == 0xB700 && !w.Source[0].DesiredOwed);
+    /* Retarget OTG 1 from source 0 -> source 1 clears remaining source-0 latch on OTG 0. */
+    Bc250OtgUnbind(d.Otg, &d.OtgActiveMask, 2u);
+    req.PrimaryAddress.QuadPart = 0xB800; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    SetOtgScan(0u, 0xB800, 0, 0); SetOtgScan(1u, 0xB700, 1, 0);
+    CloneVsync(&d, 0u); CHECK(Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence) && w.Source[0].DesiredOwed);
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 1u);
+    CHECK(Bc250OtgIsBound(&d.Otg[1]) && Bc250OtgIsRunning(&d.Otg[1]) && !Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+    CloneVsync(&d, 0u); CHECK(reported == 0xB800 && reported_target == 0x250001u && !w.Source[0].DesiredOwed);
+
+    /* 10. Delayed slow-OTG ACK isolation: slow OTG 1 ACKs on A (0x1000), flip B (0xB900), fast OTG 0 latches B
+     *     while slow OTG 1 stays on A (pending=0 and 1), single DPC consumes both ACKs for VSyncEnabled=0 and 1. */
+    {
+        unsigned enabled, slow_pend;
+        for (enabled = 0u; enabled <= 1u; enabled++) {
+            for (slow_pend = 0u; slow_pend <= 1u; slow_pend++) {
+                Setup(&d, &w, 0); otg_scan_split = 1;
+                w.VSyncEnabled = (LONG)enabled;
+                Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+                Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+                SetOtgScan(0u, 0x1000, 0, 0); SetOtgScan(1u, 0x1000, 0, 0);
+                CHECK(Bc250OtgAckIsr(&d.Otg[1]));
+                memset(&req, 0, sizeof(req));
+                req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+                req.PrimaryAddress.QuadPart = 0xB900;
+                CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+                SetOtgScan(0u, 0xB900, 0, 0);
+                SetOtgScan(1u, 0x1000, (int)slow_pend, 0);
+                CHECK(Bc250OtgAckIsr(&d.Otg[0]));
+                irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+                CHECK(w.Source[0].DesiredOwed && w.OwedReported == 0);
+                CHECK(Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence) && !Bc250OtgHasLatched(&d.Otg[1]));
+                if (enabled == 0u) {
+                    CHECK(reports == 0u);
+                } else {
+                    CHECK(reports == 2u && history_n == 2u && history[0] == 0x1000 && history[1] == 0x1000 &&
+                          history_target[0] == 0x250001u && history_target[1] == 0x250002u);
+                }
+                /* Slow OTG 1 now latches B and retires 0xB900 exactly once. */
+                SetOtgScan(1u, 0xB900, 0, 0);
+                CloneVsync(&d, 1u);
+                CHECK(!w.Source[0].DesiredOwed && w.OwedReported == 1 &&
+                      reported == 0xB900 && reported_target == 0x250002u);
+                CHECK(!Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+            }
+        }
+        /* Single-output control: no extra pending read per VSync. */
+        Setup(&d, &w, 0); otg_scan_split = 1;
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+        SetOtgScan(0u, 0x1000, 0, 0);
+        memset(&req, 0, sizeof(req));
+        req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+        req.PrimaryAddress.QuadPart = 0xB910;
+        CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+        SetOtgScan(0u, 0xB910, 0, 0);
+        otg_pending_samples[0] = 0u;
+        CloneVsync(&d, 0u);
+        CHECK(!w.Source[0].DesiredOwed && w.OwedReported == 1 && otg_pending_samples[0] == 1u);
+        w.VSyncEnabled = 0;
+        CloneVsync(&d, 0u);
+        CHECK(otg_pending_samples[0] == 1u);
+    }
+
+    /* 11. Independent per-OTG blank state and unknown-mapping fail-closed. */
+    {
+        unsigned enabled;
+        for (enabled = 0u; enabled <= 1u; enabled++) {
+            Setup(&d, &w, 0); otg_scan_split = 1;
+            w.VSyncEnabled = (LONG)enabled;
+            Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+            Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+            memset(&req, 0, sizeof(req));
+            req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+            req.PrimaryAddress.QuadPart = 0xB920;
+            CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+            SetOtgScan(0u, 0x1000, 1, 1); /* OTG 0 blanked */
+            SetOtgScan(1u, 0x1000, 1, 0); /* OTG 1 unblanked, still on A */
+            CloneVsync(&d, 0u);
+            CHECK(w.Source[0].DesiredOwed && w.OwedReported == 0 &&
+                  Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence) &&
+                  !Bc250OtgHasLatched(&d.Otg[1]));
+            r0 = reports;
+            CloneVsync(&d, 1u);
+            CHECK(w.Source[0].DesiredOwed && w.OwedReported == 0 && !Bc250OtgHasLatched(&d.Otg[1]));
+            if (enabled == 0u) CHECK(reports == r0);
+            else CHECK(reports == r0 + 1u && reported == 0x1000 && reported_target == 0x250002u);
+            SetOtgScan(1u, 0xB920, 0, 0);
+            CloneVsync(&d, 1u);
+            CHECK(!w.Source[0].DesiredOwed && w.OwedReported == 1 &&
+                  reported == 0xB920 && reported_target == 0x250002u);
+        }
+        /* Unknown mapping on OTG 1 fails closed: cannot prove completion or blank, increments read-failure counter. */
+        Setup(&d, &w, 0); otg_scan_split = 1;
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+        memset(&req, 0, sizeof(req));
+        req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.Flags.FlipOnNextVSync = 1;
+        req.PrimaryAddress.QuadPart = 0xB930;
+        CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+        SetOtgScan(0u, 0xB930, 0, 0);
+        SetOtgScan(1u, 0xB930, 0, 1);
+        otg_scan_unknown[1] = 1;
+        CloneVsync(&d, 0u);
+        CHECK(w.Source[0].DesiredOwed && Bc250OtgLatchedMatches(&d.Otg[0], (ULONG)w.Source[0].PrimarySequence));
+        r0 = reports;
+        CloneVsync(&d, 1u);
+        CHECK(reports == r0 && d.DcnVsyncSkipReadFailure == 1 &&
+              w.Source[0].DesiredOwed && w.OwedReported == 0 && !Bc250OtgHasLatched(&d.Otg[1]));
+    }
+
+    /* 12. Fail-closed synchronization zero-mutation for WddmOtgInvalidateEpoch and WddmOtgFlushPendingInvalidations. */
+    {
+        unsigned mode;
+        for (mode = 0u; mode < 4u; mode++) {
+            BC250_OTG_VSYNC snap0, snap1;
+            BOOLEAN ok;
+            Setup(&d, &w, 0);
+            Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+            Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+            d.Otg[0].LatchedGenToken = 5u;
+            d.Otg[1].PendingAckGen = d.Otg[1].RouteGen;
+            d.Otg[1].SoftwareLastQpc.QuadPart = 12345;
+            snap0 = d.Otg[0]; snap1 = d.Otg[1];
+            if (mode == 0u) sync_refusals = 1u;
+            else if (mode == 1u) sync_no_callback = 1;
+            else if (mode == 2u) d.Dxgk.DxgkCbSynchronizeExecution = NULL;
+            else irq = TEST_DIRQL;
+            ok = WddmOtgInvalidateEpoch(&d, 1u);
+            irq = 0;
+            CHECK(!ok);
+            CHECK(d.Otg[1].EpochInvalidationPending == 1 && Bc250OtgInvalidationPending(&d.Otg[1]) &&
+                  Bc250OtgAnyInvalidationPending(d.Otg));
+            snap1.EpochInvalidationPending = 1;
+            CHECK(memcmp(&d.Otg[0], &snap0, sizeof(snap0)) == 0);
+            CHECK(memcmp(&d.Otg[1], &snap1, sizeof(snap1)) == 0);
+            /* Failing flush in the same mode also keeps EpochInvalidationPending == 1 with zero other mutation. */
+            if (mode == 0u) sync_refusals = 1u;
+            else if (mode == 1u) sync_no_callback = 1;
+            else if (mode == 2u) d.Dxgk.DxgkCbSynchronizeExecution = NULL;
+            else irq = TEST_DIRQL;
+            ok = WddmOtgFlushPendingInvalidations(&d);
+            irq = 0;
+            CHECK(!ok);
+            CHECK(memcmp(&d.Otg[0], &snap0, sizeof(snap0)) == 0);
+            CHECK(memcmp(&d.Otg[1], &snap1, sizeof(snap1)) == 0);
+        }
+        /* Out-of-range and NULL arguments also return FALSE with zero mutation. */
+        Setup(&d, &w, 0);
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+        d.Otg[0].LatchedGenToken = 5u;
+        d.Otg[1].PendingAckGen = d.Otg[1].RouteGen;
+        d.Otg[1].SoftwareLastQpc.QuadPart = 12345;
+        {
+            BC250_OTG_VSYNC snap0 = d.Otg[0], snap1 = d.Otg[1];
+            LONG g1 = d.Otg[1].RouteGen;
+            unsigned s0 = syncs;
+            CHECK(!WddmOtgInvalidateEpoch(NULL, 1u));
+            CHECK(!WddmOtgInvalidateEpoch(&d, BC250_OTG_COUNT));
+            CHECK(!WddmOtgFlushPendingInvalidations(NULL));
+            CHECK(WddmOtgFlushPendingInvalidations(&d) && syncs == s0);
+            CHECK(memcmp(&d.Otg[0], &snap0, sizeof(snap0)) == 0);
+            CHECK(memcmp(&d.Otg[1], &snap1, sizeof(snap1)) == 0);
+            /* Positive control: working synchronization at PASSIVE_LEVEL updates state & clears sibling latches under L. */
+            CHECK(WddmOtgInvalidateEpoch(&d, 1u));
+            CHECK(d.Otg[1].RouteGen != g1 && d.Otg[1].PendingAckGen == 0 &&
+                  d.Otg[1].EpochInvalidationPending == 0 && d.Otg[0].LatchedGenToken == 0u);
+            /* Positive control for Bc250OtgSetRunning inside L. */
+            g1 = d.Otg[1].RouteGen;
+            d.Otg[0].LatchedGenToken = 7u;
+            d.Otg[1].PendingAckGen = g1;
+            d.Otg[1].SoftwareLastQpc.QuadPart = 54321;
+            CHECK(TestOtgSetRunning(&d, 1u, FALSE));
+            CHECK(d.Otg[1].State == BC250_OTG_STOPPED && d.Otg[1].RouteGen != g1 &&
+                  d.Otg[1].PendingAckGen == 0 && d.Otg[1].SoftwareLastQpc.QuadPart == 0 &&
+                  d.Otg[0].LatchedGenToken == 0u);
+        }
+    }
+
+    /* 13. InvalidateEpochFailClosedAndRecovery: Caller 1 (WddmOtgInvalidateAll) fail-closed gating and recovery. */
+    {
+        LONG oldGen;
+        ULONG sampleSeq;
+        DXGKARGCB_NOTIFY_INTERRUPT_DATA vsyncData;
+        KDPC dummyDpc = 0;
+
+        Setup(&d, &w, 0);
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+        memset(&req, 0, sizeof(req));
+        req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+        req.Flags.FlipOnNextVSync = 1;
+        req.PrimaryAddress.QuadPart = 0xC100;
+        CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+        displayed = 0xC100; pending = 0;
+        oldGen = d.Otg[0].RouteGen;
+        sampleSeq = (ULONG)w.Source[0].PrimarySequence;
+        d.Otg[0].LatchedGenToken = sampleSeq | 1u;
+        CHECK(Bc250OtgAckIsr(&d.Otg[0]) && d.Otg[0].PendingAckGen == oldGen);
+
+        /* Close flip gate before DPC consumes PendingAckGen. */
+        d.VidPnFlipEnabled = 0;
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 0u && d.Otg[0].PendingAckGen == oldGen);
+
+        /* Failing sync on WddmOtgInvalidateAll marks EpochInvalidationPending == 1 with zero other mutation. */
+        sync_refusals = BC250_OTG_COUNT;
+        WddmOtgInvalidateAll(&d);
+        CHECK(d.Otg[0].EpochInvalidationPending == 1 && Bc250OtgInvalidationPending(&d.Otg[0]));
+        CHECK(d.Otg[0].RouteGen == oldGen && d.Otg[0].PendingAckGen == oldGen &&
+              d.Otg[0].LatchedGenToken == (sampleSeq | 1u));
+
+        /* Failing flush keeps fail-closed state untouched. */
+        sync_refusals = 1u;
+        CHECK(!WddmOtgFlushPendingInvalidations(&d));
+        CHECK(d.Otg[0].EpochInvalidationPending == 1 && d.Otg[0].RouteGen == oldGen &&
+              d.Otg[0].PendingAckGen == oldGen && d.Otg[0].LatchedGenToken == (sampleSeq | 1u));
+
+        /* Re-open flip gate: non-display DPC WddmDcnVsync with NO fresh ACK must emit 0 reports and leave PendingAckGen untouched. */
+        d.VidPnFlipEnabled = 1;
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 0u && w.Source[0].DesiredOwed && d.Otg[0].PendingAckGen == oldGen && d.DcnVsyncStaleEpoch == 0);
+
+        /* Direct WddmDcnVsyncOtg fails closed and increments DcnVsyncStaleEpoch. */
+        irq = DISPATCH_LEVEL; WddmDcnVsyncOtg(&d, &w, 0u, oldGen); irq = 0;
+        CHECK(reports == 0u && d.DcnVsyncStaleEpoch == 1 && w.Source[0].DesiredOwed);
+
+        /* Direct WddmReportOtgVsync fails closed inside L (WddmNotifyOtgStaleLocked). */
+        memset(&vsyncData, 0, sizeof(vsyncData));
+        vsyncData.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+        vsyncData.CrtcVsync.VidPnTargetId = 0x250001u;
+        vsyncData.CrtcVsync.PhysicalAddress.QuadPart = 0xC100;
+        CHECK(!WddmReportOtgVsync(&d, &vsyncData, &w.Source[0], &d.Otg[0], oldGen, sampleSeq, TRUE));
+        CHECK(reports == 0u && w.Source[0].DesiredOwed);
+
+        /* Software timer WddmVSyncDpcTick fails closed while EpochInvalidationPending != 0. */
+        irq = DISPATCH_LEVEL; WddmVSyncDpcTick(&dummyDpc, &d, NULL, NULL); irq = 0;
+        CHECK(reports == 0u && d.Otg[0].SoftwareLastQpc.QuadPart == 0 && w.Source[0].DesiredOwed);
+
+        /* ISR Bc250OtgAckIsr refuses ACK while EpochInvalidationPending != 0. */
+        CHECK(!Bc250OtgAckIsr(&d.Otg[0]));
+        CHECK(d.Otg[0].PendingAckGen == oldGen);
+
+        /* Recovery without restart: sync recovers -> flush under L advances RouteGen and clears stale state. */
+        CHECK(WddmOtgFlushPendingInvalidations(&d));
+        CHECK(d.Otg[0].RouteGen != oldGen && d.Otg[0].PendingAckGen == 0 &&
+              d.Otg[0].LatchedGenToken == 0u && d.Otg[0].EpochInvalidationPending == 0 &&
+              !Bc250OtgAnyInvalidationPending(d.Otg));
+
+        /* Non-display DPC without fresh ACK emits 0 reports; fresh ACK + DPC retires the flip cleanly. */
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 0u && w.Source[0].DesiredOwed);
+        CHECK(Bc250OtgAckIsr(&d.Otg[0]) && d.Otg[0].PendingAckGen == d.Otg[0].RouteGen);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 1u && reported == 0xC100 && reported_target == 0x250001u && !w.Source[0].DesiredOwed);
+
+        /* Cloned sibling with EpochInvalidationPending must NOT satisfy Bc250OtgAllRunningLatched. */
+        Setup(&d, &w, 0); otg_scan_split = 1;
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 0u, 0x250001u, 0u);
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, 0x250002u, 0u);
+        memset(&req, 0, sizeof(req));
+        req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+        req.Flags.FlipOnNextVSync = 1;
+        req.PrimaryAddress.QuadPart = 0xC200;
+        CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[0].DesiredOwed);
+        sampleSeq = (ULONG)w.Source[0].PrimarySequence;
+        SetOtgScan(0u, 0xC200, 0, 0); SetOtgScan(1u, 0x1000, 1, 0);
+        CloneVsync(&d, 0u);
+        CHECK(reports == 1u && reported == 0x1000 && reported_target == 0x250001u);
+        CHECK(w.Source[0].DesiredOwed && w.OwedReported == 0 && Bc250OtgLatchedMatches(&d.Otg[0], sampleSeq));
+        oldGen = d.Otg[0].RouteGen;
+        sync_refusals = 1u;
+        CHECK(!WddmOtgInvalidateEpoch(&d, 0u));
+        CHECK(d.Otg[0].EpochInvalidationPending == 1 && d.Otg[0].RouteGen == oldGen &&
+              d.Otg[0].LatchedGenToken == (sampleSeq | 1u));
+        /* Sibling OTG 1 ticks on 0xC200: must hold back with PreviousPrimaryAddress while OTG 0 awaits flush. */
+        SetOtgScan(1u, 0xC200, 0, 0);
+        CloneVsync(&d, 1u);
+        CHECK(reports == 2u && reported == 0x1000 && reported_target == 0x250002u);
+        CHECK(w.Source[0].DesiredOwed && w.OwedReported == 0);
+        CHECK(Bc250OtgLatchedMatches(&d.Otg[1], sampleSeq) && d.Otg[0].LatchedGenToken == (sampleSeq | 1u));
+        /* Flush clears OTG 0 + sibling OTG 1 latches, advances OTG 0 RouteGen, and clears pending marker. */
+        CHECK(WddmOtgFlushPendingInvalidations(&d));
+        CHECK(d.Otg[0].EpochInvalidationPending == 0 && d.Otg[0].RouteGen != oldGen);
+        CHECK(!Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
+        /* Fresh post-flush VSyncs on OTG 0 and OTG 1 retire 0xC200 cleanly. */
+        CloneVsync(&d, 0u);
+        CHECK(reports == 3u && reported == 0x1000 && reported_target == 0x250001u &&
+              w.Source[0].DesiredOwed && w.OwedReported == 0);
+        CloneVsync(&d, 1u);
+        CHECK(reports == 4u && reported == 0xC200 && reported_target == 0x250002u &&
+              !w.Source[0].DesiredOwed && w.OwedReported == 1);
+        CHECK(!Bc250OtgHasLatched(&d.Otg[0]) && !Bc250OtgHasLatched(&d.Otg[1]));
     }
 }
 
@@ -4789,6 +5430,7 @@ int main(void)
     DmaFlips();
     MultiSourceState();
     PerOtgVsync5a();
+    CloneCompletion5b();
     /* Render-only adapter (DisplayBackend == NONE): display/MPO/flip/CRTC_VSYNC DDIs fail closed cleanly while
      * DXGK_INTERRUPT_DMA_COMPLETED stays enabled. */
     {

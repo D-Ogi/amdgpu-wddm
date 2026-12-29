@@ -3710,6 +3710,9 @@ PhxDcnVsyncEnableSynchronized(_In_ PVOID Context)
     if (chg->Monitor && !chg->On) {
         PhxDcnSaveMonitorVsync(chg->Dcn);
     }
+    if (chg->On) {
+        Bc250OtgFlushPendingLocked(chg->Device->Otg);
+    }
 
     curVal = 0u;
     status = PhxDcnReadSeg2(chg->Kmd, chg->Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS, &curVal);
@@ -4121,6 +4124,7 @@ PhxDcnAdmitDisplay(_Inout_ BC250_DEVICE *Device,
                    _Inout_ PHOENIX_DCN314_STATE *Dcn,
                    ULONG DpgCtrl)
 {
+    Bc250OtgInvalidateEpoch(Device->Otg, 0u);
     Device->DcnWriteEnabled = TRUE;
     Device->VidPnFlipEnabled = TRUE;
     Device->DcnFirmwareKnown = TRUE;
@@ -4136,7 +4140,6 @@ PhxDcnAdmitDisplay(_Inout_ BC250_DEVICE *Device,
 
     InterlockedExchange(&Dcn->VsyncArmed, 0L);
     InterlockedExchange(&Dcn->Generation, 1L);
-    Bc250OtgInvalidateEpoch(Device->Otg, 0u);
     Dcn->GopRestoreStatus = STATUS_DEVICE_NOT_READY;
     Dcn->Initialized = TRUE;
     Dcn->Admitted = TRUE;
@@ -5123,7 +5126,7 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
 
     gss = 0u;
     if (((ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0) & 1u) == 0u ||
-        !Device->Otg[0].Bound) {
+        !Bc250OtgIsRunning(&Device->Otg[0])) {
         InterlockedIncrement(&Device->DcnVsyncNoEvent);
         return FALSE;
     }
@@ -5539,7 +5542,7 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
         InterlockedExchange(&dcn->VsyncArmed, 0L);
         InterlockedExchange(&Device->DcnVsyncArmed, 0L);
         InterlockedIncrement(&dcn->Generation);
-        if (!Serialized) WddmOtgInvalidateEpoch(Device, 0u);
+        if (!Serialized) (void)WddmOtgInvalidateEpoch(Device, 0u);
         else Bc250OtgInvalidateEpoch(Device->Otg, 0u);
         return STATUS_DEVICE_NOT_READY;
     }
@@ -5557,7 +5560,7 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
         KeFlushQueuedDpcs();
     }
     InterlockedIncrement(&dcn->Generation);
-    if (!Serialized) WddmOtgInvalidateEpoch(Device, 0u);
+    if (!Serialized) (void)WddmOtgInvalidateEpoch(Device, 0u);
     else Bc250OtgInvalidateEpoch(Device->Otg, 0u);
 
     /* 5. Restore the firmware scanout, timing and backlight independently. */
@@ -5657,7 +5660,7 @@ PhoenixDcn314MarkAccessLost(_Inout_ BC250_DEVICE *Device)
     InterlockedExchange(&dcn->VsyncArmed, 0L);
     InterlockedExchange(&Device->DcnVsyncArmed, 0L);
     InterlockedIncrement(&dcn->Generation);
-    WddmOtgInvalidateEpoch(Device, 0u);
+    (void)WddmOtgInvalidateEpoch(Device, 0u);
 }
 
 BOOLEAN
