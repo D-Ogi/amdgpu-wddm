@@ -398,7 +398,10 @@ static PFN_vkVoidFunction VKAPI_CALL gipa(VkInstance i,const char* name){
  if(!std::strcmp(name,"vkGetPhysicalDeviceMemoryProperties"))return reinterpret_cast<PFN_vkVoidFunction>(memory_properties);
  if(!std::strcmp(name,"vkGetDeviceProcAddr"))return reinterpret_cast<PFN_vkVoidFunction>(gdpa);return nullptr;
 }
-int main(){
+int main(int argc,char** argv){
+ const bool off=argc==2 && !std::strcmp(argv[1],"--scanout-off");
+ assert(argc==1 || off);
+ test_experiments(off);
  Device device{};device.runtime={handle<void*>(1)};device.callbacks.pfnAllocateCb=allocate_cb;device.callbacks.pfnDeallocateCb=deallocate_cb;
  auto& k=device.kernel_callbacks;k.pfnCreatePagingQueueCb=paging_create;k.pfnDestroyPagingQueueCb=paging_destroy;k.pfnMapGpuVirtualAddressCb=map_cb;
  k.pfnFreeGpuVirtualAddressCb=unmap_cb;k.pfnReserveGpuVirtualAddressCb=reserve_cb;
@@ -411,6 +414,8 @@ int main(){
  // so the suite is also the proof that the switches off reproduce it. The gate itself is tested at the end.
  RuntimeHeapImports owner(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,identity,
                           ImportReleasePolicy::off());imports=&owner;
+ assert(scanout_request().state==(off?ScanoutSwitch::Off:ScanoutSwitch::Default));
+ assert(ddi_lookup_count>0);
  assert(owner.initialize()==E_UNEXPECTED);bc250::umd::RuntimeDomain::Scope scope(domain);assert(owner.initialize()==S_OK);
  D3D12DDIARG_CREATEHEAP_0001 heap{};heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;heap.CreationNodeMask=heap.VisibleNodeMask=1;
  D3D12DDIARG_CREATERESOURCE_0088 resource{};resource.ResourceType=D3D12DDI_RT_BUFFER;
@@ -2778,6 +2783,8 @@ int main(){
   assert(idle.initialize()==S_OK && idle.order_internal_submission(order_context)==S_FALSE);
   assert(idle.close_after_engine_retirement()==S_OK && idle.discard_metadata()==0);
  }
+ std::printf("import calls=%u lookups=%u off=%d\n",import_calls,import_lookups,int(off));
+ assert(import_calls && !import_lookups);
  std::puts("PASS heap import: DEFAULT/UPLOAD/READBACK, coherent L0 policy and rejection, exact private import, borrowed map, a CPU lock the ICD left unlocked by the release (retried at close after a failure), ordered cleanup, own residency reference and one CPU wait before the VA leaves, evicted before unmap, linear primary as an LB7A surface under E26R (8-, 10-bit and FP16 storage, pitch by the table's bytes), "
   "released by its runtime resource inside that resource's DDI only, present-cached v2 CPU_READ record, present-noprimary ordinary allocation, "
   "release gate off reproducing adapter106 and on in all five shapes (depth, count cap, byte cap, age bound, device progress whose unproved teardown release goes through the OS: no evict, no VA free, deallocate flags 0, an ordinary mapping's range left to the destroy and a reservation kept and counted; after its deallocate fails, the teardown walk releases it with flags 0 again), "

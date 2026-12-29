@@ -235,11 +235,15 @@ QueueEngineRegistry* engine_queues(Device& device) noexcept {
 }
 }
 int main() {
+    native12::test_experiments();
     D3D12DDI_DEVICE_FUNCS_CORE_0088 core{};
     native12::install_native_queue_entries(core); native12::install_fence_entries(core);
     D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 queue{};
     D3D12DDI_EXTENDED_FEATURES_FUNCS_0021 ext{};
+    native12::ddi_lookup_count=0;
     assert(native12::fill_native_queue_table(&queue)==S_OK);
+    assert(native12::ddi_lookup_count==1);
+    native12::ddi_lookup_count=0;
     assert(native12::fill_native_extended_table(&ext)==S_OK);
     assert(!queue.pfnUnused && !queue.pfnUnused2 && queue.pfnExecuteCommandLists &&
         queue.pfnSignalFence && queue.pfnWaitForFence && queue.pfnUpdateTileMappings && queue.pfnCopyTileMappings);
@@ -407,5 +411,6 @@ int main() {
     std::puts("PASSED: 0096 extended features: zero count at every upper bound, untouched output buffers, unknown-feature refusals and invalid/lost devices");
 #endif
     test_native_execute_paths(core, queue, args);
+    assert(native12::ddi_lookup_count==0);
     std::puts("PASSED: native typed queue create/execute/Signal and Wait mask/close, actual registry ownership, foreign fence refusal, tile mappings to the engine queue, and empty extended features; host-only");
 }

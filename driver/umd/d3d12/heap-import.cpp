@@ -189,6 +189,7 @@ RuntimeHeapImports::RuntimeHeapImports(Device& d,bc250::umd::RuntimeDomain& doma
     force_cpu_denied_=force_cpu_state.denied;
     desktop_route_reader_=&scanout_desktop_route_read;
     mode_list_reader_=&scanout_mode_list_read;
+    (void)scanout_request();
     envelope_=envelope_create(ddi_experiment_name());
 }
 ScanoutModeList RuntimeHeapImports::mode_list_now(D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
@@ -824,6 +825,9 @@ void RuntimeHeapImports::log_failure(const char* call,HRESULT hr,uint32_t reques
 // failure. The line is a refusal line: written in every flavour, under ddi_refusal_budget. The request's fields are
 // read only when its size is this module's, because a malformed request may be anything.
 HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,engine_ddi::ImportedMemory* out) noexcept {
+#ifdef AMDGPU_WDDM_TEST_EXPERIMENT_LOOKUPS
+    ImportLookupCheck lookups;
+#endif
     const HRESULT hr=allocate_import(request,out);
     if(FAILED(hr) && hr!=engine_ddi::kShareRequired && !report_.line_written){
         const bool whole=request && request->size==sizeof(*request);
@@ -832,6 +836,9 @@ HRESULT RuntimeHeapImports::allocate(const engine_ddi::MemoryRequest* request,en
     return hr;
 }
 HRESULT RuntimeHeapImports::adopt(const engine_ddi::AdoptRequest* request,engine_ddi::ImportedMemory* out) noexcept {
+#ifdef AMDGPU_WDDM_TEST_EXPERIMENT_LOOKUPS
+    ImportLookupCheck lookups;
+#endif
     const HRESULT hr=adopt_import(request,out);
     if(FAILED(hr) && !report_.line_written)
         log_failure("open",hr,request && request->size==sizeof(*request)?request->flags:0u,nullptr,nullptr);
@@ -1001,13 +1008,13 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
             // chain with the source mode the kernel driver has committed now, which a game may have changed
             // since the device was made, and dwm.exe may have restarted on another route since then. The
             // off switch is asked first, so a start that turned scan-out off reads neither.
-            const bool off=scanout_switch(ddi_experiment_name())==ScanoutSwitch::Off;
+            const bool off=scanout_request().state==ScanoutSwitch::Off;
             const bc250_scanout_caps caps=off?bc250_scanout_caps{}:scanout_caps_now();
             const bool single_source=bc250_scanout_single_source(&caps)!=0;
             bc250_desktop_route desktop{};
             const unsigned desktop_status=off?BC250_DESKTOP_ROUTE_READ_ABSENT:desktop_route_now(&desktop);
             const bool desktop_gpu=scanout_desktop_gpu(desktop_status,&desktop,caps);
-            ScanoutDecision decision=scanout_decide(ddi_experiment_name(),caps,force_cpu_,desktop_gpu,
+            ScanoutDecision decision=scanout_decide(scanout_request(),caps,force_cpu_,desktop_gpu,
                 unsigned(r->Format),unsigned(r->Width),r->Height,request->surface_row_pitch,false,force_cpu_denied_);
             // C71: a chain made before the mode commit is not the trailer's geometry yet. The kernel driver's
             // mode list is asked only on a confirmed single-source adapter, and only a geometry it offers turns
@@ -1016,7 +1023,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
             if(single_source && decision.reason==ScanoutStandDown::SourceGeometry){
                 modes=mode_list_now(BC250_SCANOUT_VIDPN_SOURCE,unsigned(r->Width),r->Height);
                 if(modes==ScanoutModeList::Offered)
-                    decision=scanout_decide(ddi_experiment_name(),caps,force_cpu_,desktop_gpu,unsigned(r->Format),
+                    decision=scanout_decide(scanout_request(),caps,force_cpu_,desktop_gpu,unsigned(r->Format),
                                             unsigned(r->Width),r->Height,request->surface_row_pitch,true,
                                             force_cpu_denied_);
             }
@@ -1118,7 +1125,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
         else
             hr=allocation.prepare_surface(static_cast<uint32_t>(request->resource->Width),request->resource->Height,
                 request->surface_row_pitch,surface_format,request->byte_size,request->rt_owner.handle,
-                ddi_experiment("present-cached"),!ddi_experiment("present-noprimary"),surface_scanout,
+                scanout_request().present_cached,!scanout_request().present_noprimary,surface_scanout,
                 driver_surface,false,surface_scanout?surface_scanout_source:D3DDDI_ID_UNINITIALIZED);
         if(FAILED(hr))return hr;
     } else if(engine_layout_texture){
@@ -1504,6 +1511,9 @@ HRESULT RuntimeHeapImports::adopt_import(const engine_ddi::AdoptRequest* request
     return hr;
 }
 HRESULT RuntimeHeapImports::free(const engine_ddi::ImportedMemory* memory,bool proved) noexcept {
+#ifdef AMDGPU_WDDM_TEST_EXPERIMENT_LOOKUPS
+    ImportLookupCheck lookups;
+#endif
     free_report_={};free_report_.stage=FreeStage::Request;
     if(!active_.load() || !domain_.entered())return E_UNEXPECTED;
     if(!memory || memory->size!=sizeof(*memory))return E_INVALIDARG;

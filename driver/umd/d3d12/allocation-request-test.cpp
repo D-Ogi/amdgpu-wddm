@@ -579,7 +579,7 @@ int main() {
             {none,mpo_only,0,true,bgra,1920,1080,pitch,ScanoutStandDown::CapsClosed,ScanoutSwitch::Default},
         };
         for(const auto& c:cases) {
-            const ScanoutDecision d=scanout_decide(c.list,c.caps,c.force,c.desktop,c.dxgi,c.w,c.h,c.pitch);
+            const ScanoutDecision d=scanout_decide(scanout_request(c.list),c.caps,c.force,c.desktop,c.dxgi,c.w,c.h,c.pitch);
             if(d.reason!=c.reason || d.switch_state!=c.state)
                 std::printf("case '%s' %ux%u format %u pitch %u caps %08x: got %s/%s, expected %s/%s\n",c.list,c.w,c.h,
                             c.dxgi,c.pitch,c.caps.flags,scanout_stand_down_text(d.reason),
@@ -601,47 +601,47 @@ int main() {
         // trailer with the flag but a wrong header is no trailer either (the decoder zeroes it; the rule
         // checks again, so a caller that skips the decoder cannot open the path).
         bc250_scanout_caps flagless=on;flagless.flags=0;
-        CHECK(scanout_decide(none,flagless,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::CapsClosed);
+        CHECK(scanout_decide(scanout_request(none),flagless,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::CapsClosed);
         bc250_scanout_caps unsigned_caps=on;unsigned_caps.magic=0;
-        CHECK(scanout_decide(none,unsigned_caps,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::CapsClosed);
+        CHECK(scanout_decide(scanout_request(none),unsigned_caps,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::CapsClosed);
         bc250_scanout_caps newer=on;newer.version=BC250_SCANOUT_CAPS_VERSION+1;
-        CHECK(scanout_decide(none,newer,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::CapsClosed);
+        CHECK(scanout_decide(scanout_request(none),newer,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::CapsClosed);
         CHECK(bc250_scanout_primary_rule(nullptr,0,1,bgra,1920,1200,pitch,1)==BC250_SCANOUT_PRIMARY_CAPS_CLOSED);
         // A null list is the same as an empty one: the default.
-        CHECK(scanout_decide(nullptr,on,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::Admitted);
+        CHECK(scanout_decide(scanout_request(nullptr),on,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::Admitted);
         // C71, session 480: the chain made before the mode commit. W3's exclusive 1080 chain on a trailer that
         // still says 1200, and its 1200 chain on the way back on a trailer that still says 1080, admit when the
         // kernel driver's mode list offers their geometry, and stay composed when it does not.
         const bc250_scanout_caps on1080=caps_on(1920,1080);
-        CHECK(scanout_decide(none,on,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::Admitted);
-        CHECK(scanout_decide(none,on1080,0,true,bgra,1920,1200,pitch,true).reason==ScanoutStandDown::Admitted);
-        CHECK(scanout_decide(none,on,0,true,bgra,1920,1080,pitch,false).reason==ScanoutStandDown::SourceGeometry);
-        CHECK(scanout_decide(none,on1080,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::SourceGeometry);
-        CHECK(scanout_decide(none,caps_on(1280,720),0,true,bgra,1920,1080,pitch,true).admitted);
+        CHECK(scanout_decide(scanout_request(none),on,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::Admitted);
+        CHECK(scanout_decide(scanout_request(none),on1080,0,true,bgra,1920,1200,pitch,true).reason==ScanoutStandDown::Admitted);
+        CHECK(scanout_decide(scanout_request(none),on,0,true,bgra,1920,1080,pitch,false).reason==ScanoutStandDown::SourceGeometry);
+        CHECK(scanout_decide(scanout_request(none),on1080,0,true,bgra,1920,1200,pitch).reason==ScanoutStandDown::SourceGeometry);
+        CHECK(scanout_decide(scanout_request(none),caps_on(1280,720),0,true,bgra,1920,1080,pitch,true).admitted);
         // An offered mode turns the geometry clause only. Every other clause still answers first or after it.
-        CHECK(scanout_decide("scanout-flip-off",on,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::ModeOff);
-        CHECK(scanout_decide("present-cached",on,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::OtherIntent);
-        CHECK(scanout_decide(none,on,1,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::ForceCpu);
-        CHECK(scanout_decide(none,on,0,false,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::DesktopRoute);
-        CHECK(scanout_decide(none,off,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
-        CHECK(scanout_decide(none,flagless,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
+        CHECK(scanout_decide(scanout_request("scanout-flip-off"),on,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::ModeOff);
+        CHECK(scanout_decide(scanout_request("present-cached"),on,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::OtherIntent);
+        CHECK(scanout_decide(scanout_request(none),on,1,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::ForceCpu);
+        CHECK(scanout_decide(scanout_request(none),on,0,false,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::DesktopRoute);
+        CHECK(scanout_decide(scanout_request(none),off,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
+        CHECK(scanout_decide(scanout_request(none),flagless,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
         // Multi-source adapter: D3D12 create-resource carries no VidPnSourceId, so scanout_decide stands down
         // to CapsClosed for both identical and different modes (ForceCpu/DesktopRoute/ModeOff still win first).
         const bc250_scanout_caps multi=caps_on(1920,1200,BC250_SCANOUT_CAPS_MULTI_SOURCE);
         CHECK(bc250_scanout_single_source(&on)==1 && bc250_scanout_single_source(&multi)==0 &&
               bc250_scanout_single_source(&flagless)==0 && bc250_scanout_single_source(nullptr)==0);
-        CHECK(scanout_decide(none,multi,0,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::CapsClosed);
-        CHECK(!scanout_decide(none,multi,0,true,bgra,1920,1200,pitch,false).admitted);
-        CHECK(scanout_decide(none,multi,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
-        CHECK(scanout_decide(none,multi,1,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::ForceCpu);
-        CHECK(scanout_decide(none,multi,0,false,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::DesktopRoute);
-        CHECK(scanout_decide("scanout-flip-off",multi,0,true,bgra,1920,1200,pitch,false).reason==
+        CHECK(scanout_decide(scanout_request(none),multi,0,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::CapsClosed);
+        CHECK(!scanout_decide(scanout_request(none),multi,0,true,bgra,1920,1200,pitch,false).admitted);
+        CHECK(scanout_decide(scanout_request(none),multi,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
+        CHECK(scanout_decide(scanout_request(none),multi,1,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::ForceCpu);
+        CHECK(scanout_decide(scanout_request(none),multi,0,false,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::DesktopRoute);
+        CHECK(scanout_decide(scanout_request("scanout-flip-off"),multi,0,true,bgra,1920,1200,pitch,false).reason==
               ScanoutStandDown::ModeOff);
-        CHECK(scanout_decide(none,on,0,true,AMDGPU_WDDM_DXGI_R16G16B16A16_FLOAT,1920,1080,15360,true).reason==
+        CHECK(scanout_decide(scanout_request(none),on,0,true,AMDGPU_WDDM_DXGI_R16G16B16A16_FLOAT,1920,1080,15360,true).reason==
               ScanoutStandDown::Format);
-        CHECK(scanout_decide(none,on,0,true,bgra,1920,1080,7936,true).reason==ScanoutStandDown::Pitch);
-        CHECK(scanout_decide(none,on,0,true,bgra,0,1080,pitch,true).reason==ScanoutStandDown::SourceGeometry);
-        CHECK(scanout_decide(none,on,0,true,bgra,1920,0,pitch,true).reason==ScanoutStandDown::SourceGeometry);
+        CHECK(scanout_decide(scanout_request(none),on,0,true,bgra,1920,1080,7936,true).reason==ScanoutStandDown::Pitch);
+        CHECK(scanout_decide(scanout_request(none),on,0,true,bgra,0,1080,pitch,true).reason==ScanoutStandDown::SourceGeometry);
+        CHECK(scanout_decide(scanout_request(none),on,0,true,bgra,1920,0,pitch,true).reason==ScanoutStandDown::SourceGeometry);
         CHECK(bc250_scanout_primary_rule(&on,0,1,bgra,1920,1080,pitch,1)==BC250_SCANOUT_PRIMARY_ADMITTED);
         CHECK(bc250_scanout_primary_rule(&on,0,1,bgra,1920,1080,pitch,0)==BC250_SCANOUT_PRIMARY_SOURCE_GEOMETRY);
         CHECK(bc250_scanout_primary_rule(&on,0,1,bgra,1920,0,pitch,1)==BC250_SCANOUT_PRIMARY_SOURCE_GEOMETRY);
@@ -725,11 +725,11 @@ int main() {
         CHECK(!scanout_desktop_gpu(BC250_DESKTOP_ROUTE_READ_ABSENT,&rec,oldKmd));
         CHECK(!scanout_desktop_gpu(BC250_DESKTOP_ROUTE_READ_DENIED,&rec,oldKmd));
         // AppContainer: access-denied DwmForceCpu + DESKTOP_GPU -> Admitted; explicit DwmForceCpu or old KMD -> ForceCpu.
-        CHECK(scanout_decide("",desktopGpu,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,true).reason==
+        CHECK(scanout_decide(scanout_request(""),desktopGpu,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,true).reason==
               ScanoutStandDown::Admitted);
-        CHECK(scanout_decide("",desktopGpu,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,false).reason==
+        CHECK(scanout_decide(scanout_request(""),desktopGpu,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,false).reason==
               ScanoutStandDown::ForceCpu);
-        CHECK(scanout_decide("",oldKmd,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,true).reason==
+        CHECK(scanout_decide(scanout_request(""),oldKmd,1,true,AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM,1920,1200,7680,false,true).reason==
               ScanoutStandDown::ForceCpu);
     }
     // (g) The compositor's desktop-route record (driver/contract/bc250_desktop_route.h), through the one writer

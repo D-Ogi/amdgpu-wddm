@@ -98,6 +98,19 @@ inline ScanoutSwitch scanout_switch(const char* experiments) noexcept {
         return ScanoutSwitch::Named;
     return kScanoutDefaultOn?ScanoutSwitch::Default:ScanoutSwitch::Off;
 }
+// One immutable request per process. Geometry, mode and desktop route stay live.
+struct ScanoutRequest {
+    ScanoutSwitch state;
+    bool present_cached,present_noprimary;
+};
+inline ScanoutRequest scanout_request(const char* list) noexcept {
+    return {scanout_switch(list),ddi_experiment_listed(list,"present-cached"),
+            ddi_experiment_listed(list,"present-noprimary")};
+}
+inline const ScanoutRequest& scanout_request() noexcept {
+    static const ScanoutRequest request=scanout_request(ddi_experiment_name());
+    return request;
+}
 struct ScanoutDecision {
     ScanoutStandDown reason{ScanoutStandDown::ModeOff};
     bool admitted{};                            // reason==Admitted
@@ -109,15 +122,14 @@ struct ScanoutDecision {
 // type, is on), desktop_gpu whether the compositor's record, read for this primary, says GPU, and
 // offered_mode whether the kernel driver's mode list holds width x height (scanout_mode_offered). The
 // caller asks the list only after a first answer of SourceGeometry with offered_mode false.
-inline ScanoutDecision scanout_decide(const char* experiments,const bc250_scanout_caps& caps,
+inline ScanoutDecision scanout_decide(const ScanoutRequest& request,const bc250_scanout_caps& caps,
                                       unsigned long force_cpu,bool desktop_gpu,unsigned dxgi,
                                       unsigned width,unsigned height,unsigned pitch,
                                       bool offered_mode=false,bool force_cpu_denied=false) noexcept {
     ScanoutDecision out{};
-    out.switch_state=scanout_switch(experiments);
+    out.switch_state=request.state;
     if(out.switch_state==ScanoutSwitch::Off){out.reason=ScanoutStandDown::ModeOff;return out;}
-    if(ddi_experiment_listed(experiments,"present-cached") ||
-       ddi_experiment_listed(experiments,"present-noprimary")){
+    if(request.present_cached || request.present_noprimary){
         out.reason=ScanoutStandDown::OtherIntent;return out;
     }
     const unsigned long effective_force_cpu=bc250_scanout_force_cpu_effective(

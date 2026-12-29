@@ -214,10 +214,13 @@ try {
   & cl.exe @flags /DAMDGPU_WDDM_D3D12_HOST_TEST /Fe:entry-concurrency-test.exe "$repo\driver\umd\d3d12\entry-concurrency-test.cpp" "$repo\driver\umd\d3d12\device-engine.cpp" "$repo\driver\umd\d3d12\adapter-caps.cpp" "$repo\driver\umd\d3d12\hosted-dispatch.cpp" "$repo\driver\umd\d3d12\hosted-queue.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" "$repo\driver\umd\d3d12\heap-import.cpp" $engineLib
   if($LASTEXITCODE){throw 'Entry concurrency test build failed'}
   Invoke-HostTest .\entry-concurrency-test.exe 'Entry concurrency tests'
-  & cl.exe @flags /Fe:heap-import-test.exe "$repo\driver\umd\d3d12\heap-import.cpp" "$repo\driver\umd\d3d12\heap-import-test.cpp"
+  $shell="$repo\driver\umd\d3d12"
+  $countLookups="/FI$shell\lookup-test.h"
+  & cl.exe @flags $countLookups /Fe:heap-import-test.exe "$repo\driver\umd\d3d12\heap-import.cpp" "$repo\driver\umd\d3d12\heap-import-test.cpp"
   if($LASTEXITCODE){throw 'heap-import test build failed'}
   Invoke-HostTest .\heap-import-test.exe 'heap-import tests'
-  & cl.exe @flags /analyze /analyze:external- /Fe:native-queue-ddi-test.exe "$repo\driver\umd\d3d12\extended-features.cpp" "$repo\driver\umd\d3d12\native-queue-ddi.cpp" "$repo\driver\umd\d3d12\native-queue-ddi-test.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" $engineLib
+  Invoke-HostTest .\heap-import-test.exe 'heap-import with scan-out off' @('--scanout-off')
+  & cl.exe @flags /analyze /analyze:external- $countLookups /Fe:native-queue-ddi-test.exe "$repo\driver\umd\d3d12\extended-features.cpp" "$repo\driver\umd\d3d12\native-queue-ddi.cpp" "$repo\driver\umd\d3d12\native-queue-ddi-test.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" $engineLib
   if($LASTEXITCODE){throw 'native-queue-ddi test build failed'}
   Invoke-HostTest .\native-queue-ddi-test.exe 'native-queue-ddi tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:extended-features-test.exe "$repo\driver\umd\d3d12\extended-features.cpp" "$repo\driver\umd\d3d12\extended-features-test.cpp"
@@ -247,6 +250,17 @@ try {
   & cl.exe @flags /analyze /analyze:external- /Fe:device-table-test.exe "$repo\driver\umd\d3d12\device-table-test.cpp" $engineLib
   if($LASTEXITCODE){throw 'Device table composition test build failed'}
   Invoke-HostTest .\device-table-test.exe 'Device table composition tests'
+  # Compile the actual Present entry and its decision with host stand-ins for the engine.
+  $tables=[IO.File]::ReadAllText("$shell\native-tables.cpp")
+  $begin=$tables.IndexOf('HRESULT present_outputs(')
+  $end=$tables.IndexOf('using Queue=D3D12DDI_COMMAND_QUEUE_FUNCS')
+  if($begin -lt 0 -or $end -le $begin){throw 'Present entry boundaries changed'}
+  $entry=$tables.Substring($begin,$end-$begin)
+  if(!$entry.Contains('void APIENTRY present(')){throw 'Missing Present entry'}
+  [IO.File]::WriteAllText("$OutputDir\present-body.inc",$entry)
+  & cl.exe @flags $countLookups "/I$OutputDir" /Fe:present-entry-test.exe "$shell\present-entry-test.cpp"
+  if($LASTEXITCODE){throw 'Present entry test build failed'}
+  Invoke-HostTest .\present-entry-test.exe 'Present entry tests'
   & cl.exe @flags /analyze /analyze:external- /Fe:present-outputs-test.exe "$repo\driver\umd\d3d12\present-outputs-test.cpp"
   if($LASTEXITCODE){throw 'Present outputs test build failed'}
   Invoke-HostTest .\present-outputs-test.exe 'Present outputs tests'
