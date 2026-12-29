@@ -3267,107 +3267,123 @@ int main() {
     }
 
     // Initialization Close, retirement Signal and init-fence Signal failures all stop application submission.
-    // A successful control uses the same fake lists, fences and queue, including the initialization batch.
+    // A successful control uses the same fake lists, fences and private init queue, including the initialization batch.
     for (unsigned mode = 0; mode != 4; ++mode) {
         Fixture f;
         Objects objects(&f.context);
-        FakeQueue queue;
-        FakeFence fence, init_fence;
+        FakeQueue queue, init_q_eng;
+        FakeFence fence, init_retire_fence, init_fence;
         FakeAllocator allocator;
         FakeList init_list;
         init_list.caller = self;
         if (mode == 0) init_list.after_reset_close = E_OUTOFMEMORY;
-        if (mode == 1 || mode == 2) queue.fail_signal_at = mode;
-        queue.signal_failure = mode == 1 ? E_FAIL : E_INVALIDARG;
-        EngineQueue q{};
-        q.context = &f.context; q.queue = &queue; q.fence = &fence;
-        q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        f.context.queues[0] = &q; f.context.queue_mask = 1;
-        q.id = 1; f.context.init_fence = &init_fence;
+        if (mode == 1 || mode == 2) init_q_eng.fail_signal_at = mode;
+        init_q_eng.signal_failure = mode == 1 ? E_FAIL : E_INVALIDARG;
+        EngineQueue q{}, iq{};
+        q.context = iq.context = &f.context;
+        q.queue = &queue; q.fence = &fence; q.type = D3D12_COMMAND_LIST_TYPE_DIRECT; q.id = 1; q.slot = 0;
+        iq.queue = &init_q_eng; iq.fence = &init_retire_fence; iq.type = D3D12_COMMAND_LIST_TYPE_DIRECT; iq.id = 2; iq.slot = 1;
+        f.context.queues[0] = &q; f.context.queues[1] = &iq; f.context.queue_mask = 3;
+        f.context.init_queue.store(&iq);
+        f.context.init_fence = &init_fence;
         f.context.init_lists.push_back({&allocator, &init_list, 0});
         ListBox& application = f.list();
         f.reset(application); f.close(application);
         queue_initialization(&f.context, &objects.texture);
         const HRESULT expected = mode == 0 ? E_OUTOFMEMORY : mode == 1 ? E_FAIL : mode == 2 ? E_INVALIDARG : S_OK;
         const HRESULT hr = execute_command_lists(&q, 1, &application.h);
-        const uint32_t executes = mode == 0 ? 0 : mode == 3 ? 2 : 1;
-        const uint32_t signals = mode == 0 ? 0 : mode == 3 ? 3 : mode;
-        check(hr == expected && queue.execute_calls == executes && queue.signal_calls == signals &&
+        const uint32_t init_execs = mode == 0 ? 0 : 1;
+        const uint32_t init_sigs = mode == 0 ? 0 : mode == 3 ? 2 : mode;
+        const uint32_t app_execs = mode == 3 ? 1 : 0;
+        const uint32_t app_sigs = mode == 3 ? 1 : 0;
+        check(hr == expected && init_q_eng.execute_calls == init_execs && init_q_eng.signal_calls == init_sigs &&
+                  queue.execute_calls == app_execs && queue.signal_calls == app_sigs &&
                   f.context.init_failure == expected &&
                   (mode == 3 || (f.shell.device_error == expected && f.shell.error_thread == self)),
-              "initialization mode %u: HRESULT %08lx, backend executes %u and signals %u, no application work on failure",
-              mode, static_cast<unsigned long>(hr), queue.execute_calls, queue.signal_calls);
+              "initialization mode %u: HRESULT %08lx, init executes %u/signals %u, app executes %u/signals %u",
+              mode, static_cast<unsigned long>(hr), init_q_eng.execute_calls, init_q_eng.signal_calls,
+              queue.execute_calls, queue.signal_calls);
         if (FAILED(expected)) {
-            const uint64_t state = q.state.load(), init_calls = init_list.calls.load();
-            queue.signal_failure = E_UNEXPECTED;
+            const uint64_t state = iq.state.load(), init_calls = init_list.calls.load();
+            init_q_eng.signal_failure = E_UNEXPECTED;
             queue_initialization(&f.context, &objects.texture2);
             const HRESULT later = execute_command_lists(&q, 1, &application.h);
             check(later == expected && f.shell.device_errors == 2 && f.shell.device_error == expected &&
-                      queue.execute_calls == executes && queue.signal_calls == signals &&
-                      init_list.calls == init_calls && q.state == state,
+                      init_q_eng.execute_calls == init_execs && init_q_eng.signal_calls == init_sigs &&
+                      queue.execute_calls == 0 && queue.signal_calls == 0 &&
+                      init_list.calls == init_calls && iq.state == state,
                   "initialization mode %u: later work preserves the first error, retirement state and backend counts", mode);
             cancel_initialization(&f.context, &objects.texture2);
         } else {
             f.reset(application); f.close(application);
-            check(execute_command_lists(&q, 1, &application.h) == S_OK && queue.execute_calls == 3 &&
-                      queue.signal_calls == 4 && !f.shell.device_errors,
+            check(execute_command_lists(&q, 1, &application.h) == S_OK && queue.execute_calls == 2 &&
+                      queue.signal_calls == 2 && queue.wait_calls == 1 && !f.shell.device_errors,
                   "initialization control: a later valid Reset/Close/Execute still succeeds");
         }
         release_initialization(&f.context);
         check(init_list.refs == 0 && allocator.refs == 0 && init_fence.refs == 0,
               "initialization mode %u: fixture-owned internal objects released once", mode);
-        f.context.queues[0] = nullptr; f.context.queue_mask = 0;
+        f.context.init_queue.store(nullptr);
+        f.context.queues[0] = f.context.queues[1] = nullptr; f.context.queue_mask = 0;
     }
 
-    // Two DIRECT queues can finish initialization in reverse order. A global signal of 2 does not
-    // prove that the allocator of the first batch is idle. No wait on A may be added to queue B.
+    // Back-to-back initialization batches on the private DIRECT init queue must never reset an allocator whose
+    // previous batch has not completed, and neither application queue borrows the other.
     {
         Fixture f;
         Objects objects(&f.context), more(&f.context);
-        FakeQueue a, b;
-        FakeFence first, second, init;
+        FakeQueue a, b, iq_eng;
+        FakeFence first, second, iq_fence, init;
         FakeAllocator alloc1, alloc2;
         FakeList list1, list2;
         list1.caller = list2.caller = self;
-        EngineQueue q1{}, q2{};
-        q1.context = q2.context = &f.context;
-        q1.type = q2.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        q1.id = 41; q1.queue = &a; q1.fence = &first;
+        EngineQueue q1{}, q2{}, iq{};
+        q1.context = q2.context = iq.context = &f.context;
+        q1.type = q2.type = iq.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        q1.id = 41; q1.queue = &a; q1.fence = &first; q1.slot = 0;
         q2.id = 42; q2.queue = &b; q2.fence = &second; q2.slot = 1;
+        iq.id = 43; iq.queue = &iq_eng; iq.fence = &iq_fence; iq.slot = 2;
         f.context.queues[0] = &q1;
         f.context.queues[1] = &q2;
-        f.context.queue_mask = 3;
+        f.context.queues[2] = &iq;
+        f.context.queue_mask = 7;
+        f.context.init_queue.store(&iq);
         f.context.init_fence = &init;
         f.context.init_lists.push_back({&alloc1, &list1, 0});
         f.context.init_lists.push_back({&alloc2, &list2, 0});
-        a.delay_signals = true;
+        iq_eng.delay_signals = true;
         queue_initialization(&f.context, &objects.texture);
-        check(execute_command_lists(&q1, 0, nullptr) == S_OK && init.value == 0 && first.value == 0 &&
-                  a.execute_calls == 1 && alloc1.calls_at_reset == 0 && alloc2.calls_at_reset == UINT64_MAX,
-              "reverse completion: A has a pending batch");
+        check(execute_command_lists(&q1, 0, nullptr) == S_OK && init.value == 0 && iq_fence.value == 0 &&
+                  iq_eng.execute_calls == 1 && a.wait_calls == 1 &&
+                  alloc1.calls_at_reset == 0 && alloc2.calls_at_reset == UINT64_MAX,
+              "init-queue alloc reuse: batch 1 runs on private init_queue with pair 1");
         queue_initialization(&f.context, &objects.texture2);
-        check(execute_command_lists(&q2, 0, nullptr) == S_OK && init.value == 2 && first.value == 0 &&
-                  b.execute_calls == 1 && alloc2.calls_at_reset == 0,
-              "reverse completion: B signals 2 before A signals 1");
+        check(execute_command_lists(&q2, 0, nullptr) == S_OK && iq_eng.execute_calls == 2 && b.wait_calls == 1 &&
+                  alloc2.calls_at_reset == 0 && f.context.init_lists.size() == 2,
+              "init-queue alloc reuse: batch 2 takes pair 2 while pair 1 is still in flight");
+        // Retire batch 1 (mark 1) while batch 2 (mark 2) stays in flight -> batch 3 reuses pair 1 without waiting.
+        iq_fence.Signal(1);
         alloc1.calls_at_reset = alloc2.calls_at_reset = UINT64_MAX;
         queue_initialization(&f.context, &more.texture);
         const HRESULT hr = execute_command_lists(&q2, 0, nullptr);
-        check(hr == S_OK && alloc1.calls_at_reset == UINT64_MAX && alloc2.calls_at_reset == 0 &&
-                  !b.wait_calls && b.execute_calls == 2 && f.context.init_lists.size() == 2,
-              "reverse completion: B reuses only its own pair (A reset %u, B reset %u)",
+        check(hr == S_OK && alloc1.calls_at_reset == 0 && alloc2.calls_at_reset == UINT64_MAX &&
+                  iq_eng.execute_calls == 3 && !iq_eng.wait_calls && f.context.init_lists.size() == 2,
+              "init-queue alloc reuse: batch 3 reuses completed pair 1 (pair1 reset %u, pair2 reset %u)",
               unsigned(alloc1.calls_at_reset != UINT64_MAX), unsigned(alloc2.calls_at_reset != UINT64_MAX));
-        first.Signal(q1.state.load() >> 1);
-        init.Signal(1);
-        a.delay_signals = false;
-        alloc1.calls_at_reset = UINT64_MAX;
+        // Retire batch 2 (mark 2) while batch 3 (mark 3 on pair 1) stays in flight -> batch 4 reuses pair 2.
+        iq_fence.Signal(2);
+        init.Signal(2);
+        iq_eng.delay_signals = false;
+        alloc2.calls_at_reset = UINT64_MAX;
         queue_initialization(&f.context, &more.texture2);
-        check(execute_command_lists(&q1, 0, nullptr) == S_OK && alloc1.calls_at_reset == 0 &&
-                  f.context.init_lists.size() == 2 && !a.wait_calls,
-              "reverse completion: A reuses its own completed pair");
+        check(execute_command_lists(&q1, 0, nullptr) == S_OK && alloc2.calls_at_reset == 0 &&
+                  f.context.init_lists.size() == 2 && !iq_eng.wait_calls,
+              "init-queue alloc reuse: batch 4 reuses completed pair 2");
         release_initialization(&f.context);
         check(!alloc1.refs && !alloc2.refs && !list1.refs && !list2.refs && !init.refs,
-              "reverse completion: released both pairs and the shared fence");
-        f.context.queues[0] = f.context.queues[1] = nullptr;
+              "init-queue alloc reuse: released both pairs and the shared fence");
+        f.context.init_queue.store(nullptr);
+        f.context.queues[0] = f.context.queues[1] = f.context.queues[2] = nullptr;
         f.context.queue_mask = 0;
     }
 
@@ -3375,16 +3391,18 @@ int main() {
     {
         Fixture f;
         Objects objects(&f.context);
-        FakeQueue queue;
-        FakeFence fence, init_fence;
+        FakeQueue queue, iq_eng;
+        FakeFence fence, iq_fence, init_fence;
         FakeAllocator allocator;
         FakeList init_list;
         init_list.caller = self;
-        EngineQueue q{};
-        q.context = &f.context; q.queue = &queue; q.fence = &fence;
-        q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        f.context.queues[0] = &q; f.context.queue_mask = 1;
-        q.id = 1; f.context.init_fence = &init_fence;
+        EngineQueue q{}, iq{};
+        q.context = iq.context = &f.context;
+        q.queue = &queue; q.fence = &fence; q.type = D3D12_COMMAND_LIST_TYPE_DIRECT; q.id = 1; q.slot = 0;
+        iq.queue = &iq_eng; iq.fence = &iq_fence; iq.type = D3D12_COMMAND_LIST_TYPE_DIRECT; iq.id = 2; iq.slot = 1;
+        f.context.queues[0] = &q; f.context.queues[1] = &iq; f.context.queue_mask = 3;
+        f.context.init_queue.store(&iq);
+        f.context.init_fence = &init_fence;
         f.context.init_lists.push_back({&allocator, &init_list, 1});
         f.context.init_value = 1;
         init_fence.value = kFenceRemoved;
@@ -3398,14 +3416,16 @@ int main() {
                   f.shell.device_errors == 1 && f.shell.device_error == hr && f.shell.error_thread == self,
               "removed device: report the initialization error once on the calling thread");
         check(allocator.calls_at_reset == UINT64_MAX && !init_list.calls &&
+                  !iq_eng.execute_calls && !iq_eng.signal_calls && !iq_eng.wait_calls &&
                   !queue.execute_calls && !queue.signal_calls && !queue.wait_calls,
-              "removed device: leave the allocator, list and queue untouched");
+              "removed device: leave the allocator, list and queues untouched");
         check(!f.context.init_pending && !f.context.init_head && objects.texture.init_state == kInitNone,
               "removed device: remove the resource from the pending batch");
         release_initialization(&f.context);
         check(init_list.refs == 0 && allocator.refs == 0 && init_fence.refs == 0,
               "removed device: release each internal object once");
-        f.context.queues[0] = nullptr; f.context.queue_mask = 0;
+        f.context.init_queue.store(nullptr);
+        f.context.queues[0] = f.context.queues[1] = nullptr; f.context.queue_mask = 0;
     }
 
     // 4. Order across threads: a second thread records a list whose calls wait on the first thread's ring, held at
@@ -8769,16 +8789,18 @@ int main() {
             objects.texture.kind = ResourceKind::Committed;
             objects.texture.desc.Flags = tc.flags;
             objects.texture.linear_row_pitch = tc.linear_pitch;
-            FakeQueue queue;
-            FakeFence fence, init_fence;
+            FakeQueue queue, iq_eng;
+            FakeFence fence, iq_fence, init_fence;
             FakeAllocator allocator;
             FakeList init_list;
             init_list.caller = self;
-            EngineQueue q{};
-            q.context = &f.context; q.queue = &queue; q.fence = &fence;
-            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-            f.context.queues[0] = &q; f.context.queue_mask = 1;
-            q.id = 1; f.context.init_fence = &init_fence;
+            EngineQueue q{}, iq{};
+            q.context = iq.context = &f.context;
+            q.queue = &queue; q.fence = &fence; q.type = D3D12_COMMAND_LIST_TYPE_DIRECT; q.id = 1; q.slot = 0;
+            iq.queue = &iq_eng; iq.fence = &iq_fence; iq.type = D3D12_COMMAND_LIST_TYPE_DIRECT; iq.id = 2; iq.slot = 1;
+            f.context.queues[0] = &q; f.context.queues[1] = &iq; f.context.queue_mask = 3;
+            f.context.init_queue.store(&iq);
+            f.context.init_fence = &init_fence;
             f.context.init_lists.push_back({&allocator, &init_list, 0});
             ListBox& application = f.list();
             f.reset(application); f.close(application);
@@ -8798,7 +8820,8 @@ int main() {
                   static_cast<unsigned>(init_list.last_transition.StateBefore),
                   static_cast<unsigned>(init_list.last_transition.StateAfter));
             release_initialization(&f.context);
-            f.context.queues[0] = nullptr; f.context.queue_mask = 0;
+            f.context.init_queue.store(nullptr);
+            f.context.queues[0] = f.context.queues[1] = nullptr; f.context.queue_mask = 0;
         }
         // Pure mapping edge cases.
         {

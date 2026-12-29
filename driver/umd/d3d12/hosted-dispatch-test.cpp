@@ -1309,6 +1309,72 @@ int main(){
    assert(hd.discard_metadata()==0);
   }
  }
+ // Private internal queue context (queue == nullptr, bit-31 token): SubmitCommand invokes hooks_.order
+ // strictly before pfnSubmitCommandCb and aborts without calling pfnSubmitCommandCb if hooks_.order fails.
+ {
+  struct IqState {
+   std::vector<int> events; // 1 = hooks_.order, 2 = pfnSubmitCommandCb
+   HANDLE created_ctx{};
+   HANDLE ordered_ctx{};
+   HANDLE submitted_ctx{};
+   HRESULT order_hr{S_OK};
+   UINT64 next_fence{41};
+  } st;
+  struct IqCb {
+   static HRESULT APIENTRY create_ctx(HANDLE h,D3DDDICB_CREATECONTEXTVIRTUAL* a){
+    auto* s=static_cast<IqState*>(h);
+    s->created_ctx=reinterpret_cast<HANDLE>(uintptr_t{0x7701});
+    a->hContext=s->created_ctx;
+    return S_OK;
+   }
+   static HRESULT APIENTRY destroy_ctx(HANDLE,const D3DDDICB_DESTROYCONTEXT*){return S_OK;}
+   static HRESULT APIENTRY submit_cmd(HANDLE h,const D3DDDICB_SUBMITCOMMAND* a){
+    auto* s=static_cast<IqState*>(h);
+    s->events.push_back(2);
+    s->submitted_ctx=a->BroadcastContext[0];
+    return S_OK;
+   }
+  };
+  D3DDDI_DEVICECALLBACKS iqkt{};
+  iqkt.pfnCreateContextVirtualCb=&IqCb::create_ctx;
+  iqkt.pfnDestroyContextCb=&IqCb::destroy_ctx;
+  iqkt.pfnSubmitCommandCb=&IqCb::submit_cmd;
+  native12::HostedDispatchHooks hooks{};
+  hooks.userdata=&st;
+  hooks.order=[](void* u,HANDLE ctx,UINT64* synced) noexcept -> HRESULT {
+   auto* s=static_cast<IqState*>(u);
+   s->events.push_back(1);
+   s->ordered_ctx=ctx;
+   if(SUCCEEDED(s->order_hr) && synced)*synced=++s->next_fence;
+   return s->order_hr;
+  };
+  D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 user{};
+  D3D12DDI_HRTDEVICE rt{&st};
+  bc250::umd::RuntimeDomain dom;
+  native12::HostedDispatch hd(dom,0,rt,user,iqkt,hooks);
+  auto iqhost=host_of(hd);
+  auto iqcall=[&](uint32_t op,void* a){return iqhost.dispatch(iqhost.userdata,op,a);};
+  {
+   bc250::umd::RuntimeDomain::Scope iqscope(dom);
+   D3DKMT_CREATECONTEXTVIRTUAL cc{};
+   bc250_host_queue_context create_wrap{nullptr,&cc};
+   assert(iqcall(BC250_HOST_CREATE_QUEUE_CONTEXT,&create_wrap)==0);
+   assert((cc.hContext & 0x80000000u)!=0u);
+   D3DKMT_SUBMITCOMMAND sb{};sb.BroadcastContextCount=1;sb.BroadcastContext[0]=cc.hContext;
+   assert(iqcall(BC250_HOST_SubmitCommand,&sb)==0);
+   assert(st.events.size()==2 && st.events[0]==1 && st.events[1]==2);
+   assert(st.ordered_ctx==st.created_ctx && st.submitted_ctx==st.created_ctx);
+   // Failing hooks_.order must abort before pfnSubmitCommandCb.
+   st.events.clear();
+   st.order_hr=E_OUTOFMEMORY;
+   assert(iqcall(BC250_HOST_SubmitCommand,&sb)<0);
+   assert(st.events.size()==1 && st.events[0]==1);
+   D3DKMT_DESTROYCONTEXT dc{};dc.hContext=cc.hContext;
+   bc250_host_queue_context destroy_wrap{nullptr,&dc};
+   assert(iqcall(BC250_HOST_DESTROY_QUEUE_CONTEXT,&destroy_wrap)==0);
+   assert(hd.discard_metadata()==0);
+  }
+ }
  std::puts("PASS hosted dispatch: BD-179 adapter check, native allocation/paging/VA/lock, pending residency, internal full-width context token, "
            "cleanup retries, destroy of a mapped allocation with its retry and the lost range of a refused one, scope, "
            "loss, a fence at UINT64_MAX that proves no retirement, address reuse inside a free and inside a destroy, "

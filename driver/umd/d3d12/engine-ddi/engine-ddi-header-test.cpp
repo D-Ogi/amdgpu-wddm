@@ -119,6 +119,9 @@ static_assert(sizeof(D3D12DDI_MEMORY_ARCHITECTURE_CAPS_0041) == 20 && D3D12DDI_H
 static_assert(std::is_same_v<decltype(&engine_ddi::set_retire_policy),
                              HRESULT (*)(engine_ddi::DeviceContext*, const engine_ddi::RetirePolicy*) noexcept>,
               "set_retire_policy");
+static_assert(std::is_same_v<decltype(&engine_ddi::set_residency_evict_hook),
+                             HRESULT (*)(engine_ddi::DeviceContext*, engine_ddi::ResidencyEvictHook, void*) noexcept>,
+              "set_residency_evict_hook");
 static_assert(std::is_standard_layout_v<engine_ddi::RetirePolicy> && sizeof(engine_ddi::RetirePolicy) == 16 &&
                   offsetof(engine_ddi::RetirePolicy, age_bound_ms) == 12,
               "RetirePolicy size and offsets");

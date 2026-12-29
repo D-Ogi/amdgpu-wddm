@@ -1187,7 +1187,8 @@ void test_copy_compute_and_high_word_split() {
 }
 
 void test_execute_command_lists_mode_init_paths() {
-    // 1. Non-DIRECT queue with pending committed RT init and NO DIRECT queue: does NOT defer (no thrashing).
+    // 1. Non-DIRECT queue with pending committed RT init and NO app DIRECT queue: creates the private internal
+    //    DIRECT init queue, flushes the RT on it, and waits on init_fence without deferring.
     {
         TestRig rig;
         auto* comp_q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_COMPUTE);
@@ -1206,31 +1207,32 @@ void test_execute_command_lists_mode_init_paths() {
 
         bool needs_excl = true;
         const HRESULT hr = engine_ddi::execute_command_lists_mode(comp_q, 1, &comp_l.h, false, &needs_excl);
-        check(hr == S_OK && !needs_excl && rig.eng.device_errors == 0 && rig.eng.submits.size() == 1 &&
-                  rig.ctx->init_pending.load() && rig.ctx->init_head == &rt,
-              "mode no-DIRECT: COMPUTE succeeds without deferring when no DIRECT queue exists");
-
-        // 2. Add a live DIRECT queue: COMPUTE with allow_borrow_direct=false now defers cleanly (E_PENDING,
-        //    needs_exclusive=true, 0 submits, 0 device_errors, init_pending intact); Exclusive execute borrows
-        //    DIRECT, flushes init batch, and succeeds.
-        auto* dir_q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
-        rig.eng.submits.clear();
-        needs_excl = false;
-        const HRESULT hr_defer = engine_ddi::execute_command_lists_mode(comp_q, 1, &comp_l.h, false, &needs_excl);
-        check(hr_defer == E_PENDING && needs_excl && rig.eng.submits.empty() && rig.eng.device_errors == 0 &&
-                  rig.ctx->init_pending.load() && rig.ctx->init_head == &rt,
-              "mode borrow-needed: COMPUTE defers cleanly without submitting or reporting error");
-
-        const HRESULT hr_excl = engine_ddi::execute_command_lists(comp_q, 1, &comp_l.h);
         auto* comp_fq = static_cast<FakeQueue*>(comp_q->queue);
-        check(hr_excl == S_OK && rig.eng.device_errors == 0 && !rig.ctx->init_pending.load() &&
-                  rig.ctx->init_head == nullptr && rig.ctx->init_value.load() == 1 &&
+        check(hr == S_OK && !needs_excl && rig.eng.device_errors == 0 && rig.ctx->init_queue.load() != nullptr &&
+                  !rig.ctx->init_pending.load() && rig.ctx->init_head == nullptr && rig.ctx->init_value.load() == 1 &&
                   comp_fq->wait_calls == 1 && comp_fq->last_wait_fence == rig.ctx->init_fence &&
                   comp_fq->last_wait_value == 1,
-              "mode borrow-fallback: Exclusive execute borrows DIRECT, flushes init batch, and waits on init_fence");
+              "mode no-app-DIRECT: COMPUTE flushes on private DIRECT init queue without deferring");
+
+        // 2. Add a live app DIRECT queue and queue a second RT: COMPUTE with allow_borrow_direct=false still
+        //    succeeds directly without deferring or borrowing the app DIRECT queue.
+        auto* dir_q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        auto* dir_fq = static_cast<FakeQueue*>(dir_q->queue);
+        engine_ddi::ResourceRecord rt_mid{};
+        rt_mid.h.tag = engine_ddi::Tag::Resource;
+        rt_mid.h.device = rig.ctx;
+        rt_mid.h.engine = &fake_rt;
+        rt_mid.desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        engine_ddi::queue_initialization(rig.ctx, &rt_mid);
+        needs_excl = true;
+        const HRESULT hr_comp2 = engine_ddi::execute_command_lists_mode(comp_q, 1, &comp_l.h, false, &needs_excl);
+        check(hr_comp2 == S_OK && !needs_excl && rig.eng.device_errors == 0 &&
+                  !rig.ctx->init_pending.load() && rig.ctx->init_value.load() == 2 &&
+                  dir_fq->wait_calls == 0 && comp_fq->wait_calls == 2 && comp_fq->last_wait_value == 2,
+              "mode app-DIRECT-present: COMPUTE uses private init queue without borrowing or deferring");
 
         // 3. Another non-DIRECT (COPY) queue with init_pending==false and allow_borrow_direct=false succeeds
-        //    and issues q->queue->Wait(c->init_fence, 1) when init > q->init_waited.
+        //    and issues q->queue->Wait(c->init_fence, 2) when init > q->init_waited.
         auto* copy_q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_COPY);
         auto copy_l = rig.make_list(D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_COPY,
                                     D3D12DDI_COMMAND_LIST_FLAG_NONE, 0xE002u);
@@ -1240,10 +1242,11 @@ void test_execute_command_lists_mode_init_paths() {
         const HRESULT hr_copy = engine_ddi::execute_command_lists_mode(copy_q, 1, &copy_l.h, false, &needs_excl);
         auto* copy_fq = static_cast<FakeQueue*>(copy_q->queue);
         check(hr_copy == S_OK && !needs_excl && rig.eng.device_errors == 0 && copy_fq->wait_calls == 1 &&
-                  copy_fq->last_wait_fence == rig.ctx->init_fence && copy_fq->last_wait_value == 1,
+                  copy_fq->last_wait_fence == rig.ctx->init_fence && copy_fq->last_wait_value == 2,
               "mode init_pending=false: COPY succeeds under allow_borrow_direct=false and waits on init_fence");
 
-        // 4. DIRECT queue with pending committed RT init and allow_borrow_direct=false flushes on itself.
+        // 4. DIRECT queue with pending committed RT init and allow_borrow_direct=false flushes on private init
+        //    queue and waits on init_fence.
         auto dir_l = rig.make_list(D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_3D,
                                    D3D12DDI_COMMAND_LIST_FLAG_NONE, 0xE003u);
         rig.reset_list(dir_l, D3D12DDI_COMMAND_LIST_FLAG_NONE);
@@ -1257,8 +1260,8 @@ void test_execute_command_lists_mode_init_paths() {
         needs_excl = true;
         const HRESULT hr_dir = engine_ddi::execute_command_lists_mode(dir_q, 1, &dir_l.h, false, &needs_excl);
         check(hr_dir == S_OK && !needs_excl && rig.eng.device_errors == 0 && !rig.ctx->init_pending.load() &&
-                  rig.ctx->init_value.load() == 2,
-              "mode DIRECT self-flush: DIRECT flushes pending init under allow_borrow_direct=false");
+                  rig.ctx->init_value.load() == 3 && dir_fq->wait_calls == 1 && dir_fq->last_wait_value == 3,
+              "mode DIRECT: flushes pending init on private init queue and waits on init_fence");
 
         // 5. Prior init_failure propagates and reports on non-DIRECT without setting needs_exclusive.
         rig.ctx->init_failure.store(E_OUTOFMEMORY, std::memory_order_release);
@@ -1278,13 +1281,11 @@ void test_execute_command_lists_mode_init_paths() {
 }
 
 void test_abi16_init_retirement() {
-    // Fail the timeline read at close or before reset. Also test a clean close and a short timeline.
+    // Fail the timeline read at close or before reset on the private init queue. Also test a clean close and a short timeline.
     for (unsigned mode = 0; mode < 5; ++mode) {
         TestRig rig(true, 50);
         auto* q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
         if (!q) continue;
-        const uint64_t id = q->id;
-        const uint32_t slot = q->slot;
         auto& lists = rig.ctx->init_lists;
         auto resets = [&](size_t i) { return static_cast<FakeAllocator*>(lists[i].allocator)->resets; };
         FakeResource resources[4];
@@ -1299,18 +1300,23 @@ void test_abi16_init_retirement() {
             return engine_ddi::execute_command_lists(q, 0, nullptr);
         };
 
-        // The first batch ends at 53. Its shared initialization fence already reads 1.
+        // The first batch ends at 53 on the private init queue. Its shared initialization fence already reads 1.
         rig.eng.timeline_auto_complete = false;
         rig.eng.timeline_query_override = true;
         rig.eng.timeline_query_value = 53;
-        check(submit(0) == S_OK && lists.size() == 1 && lists[0].owner_id == id && lists[0].value == 53 &&
+        const HRESULT hr0 = submit(0);
+        auto* iq = rig.ctx->init_queue.load();
+        const uint64_t id = iq ? iq->id : 0;
+        const uint32_t slot = iq ? iq->slot : 0;
+        check(hr0 == S_OK && iq != nullptr && lists.size() == 1 && lists[0].owner_id == id && lists[0].value == 53 &&
                   rig.ctx->init_fence && rig.ctx->init_fence->GetCompletedValue() == 1,
               "init %u: record the final timeline value of the first batch", mode);
+        if (!iq) continue;
         rig.eng.timeline_query_override = false;
         if (mode == 4) {
             // A wait-only submit can advance the engine timeline before the shell queries it again.
             rig.eng.timeline_submitted = rig.eng.timeline_completed = 54;
-            check((q->state.load() >> 1) == 53 && submit(1) == S_OK && lists.size() == 1 &&
+            check((iq->state.load() >> 1) == 53 && submit(1) == S_OK && lists.size() == 1 &&
                       lists[0].owner_id == id && lists[0].value == 55 && resets(0) == 1 &&
                       rig.ctx->init_failure == S_OK && !rig.eng.device_errors && !rig.eng.timeline_wait_calls,
                   "init: progress beyond the shell snapshot allows reuse without a device error");
@@ -1336,34 +1342,40 @@ void test_abi16_init_retirement() {
                   "init: a failed timeline read prevents reset and submission");
             check(engine_ddi::destroy_engine_queue(q) == engine_ddi::QueueClose::NotRetired,
                   "init: the failed timeline read leaves retirement unproven");
+            // Restore timeline read so TestRig::~TestRig can close iq cleanly (mode 3 checks failed read before reset).
+            rig.eng.timeline_read_result = VK_SUCCESS;
             continue;
         }
 
         const bool clean = mode == 0;
         rig.eng.timeline_completed = mode == 1 ? 54 : 55;
         if (mode == 2) rig.eng.timeline_read_result = VK_ERROR_DEVICE_LOST;
-        const auto closed = engine_ddi::destroy_engine_queue(q);
+        rig.ctx->init_queue.store(nullptr, std::memory_order_release);
+        const auto closed = engine_ddi::destroy_engine_queue(iq);
         const uint64_t owner = clean ? 0 : id;
         check(closed == (clean ? engine_ddi::QueueClose::Retired : engine_ddi::QueueClose::NotRetired) &&
                   rig.ctx->retirement_lost != clean && lists.size() == 2 &&
                   lists[0].owner_id == owner && lists[1].owner_id == owner,
               "init %u: only a clean close clears the owner of both lists", mode);
 
-        // A new queue can reuse the slot. Its progress cannot prove that the old work finished.
+        // A new private init queue can reuse the slot. Its progress cannot prove that the old work finished.
         rig.eng.timeline_read_result = VK_SUCCESS;
         rig.eng.timeline_auto_complete = true;
         rig.eng.timeline_submitted = rig.eng.timeline_completed = 100;
-        q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
-        if (!q) continue;
-        check(q->slot == slot && q->id != id, "init %u: new queue in the old slot", mode);
         const unsigned used = clean ? 0u : 2u;
-        check(submit(3) == S_OK && lists.size() == (clean ? 2u : 3u) &&
-                  lists[used].owner_id == q->id && lists[used].value == 101 &&
+        const HRESULT hr3 = submit(3);
+        auto* iq2 = rig.ctx->init_queue.load();
+        check(iq2 != nullptr && iq2->slot == slot && iq2->id != id, "init %u: new init queue in the old slot", mode);
+        check(hr3 == S_OK && lists.size() == (clean ? 2u : 3u) &&
+                  iq2 != nullptr && lists[used].owner_id == iq2->id && lists[used].value == 101 &&
                   resets(0) == (clean ? 2u : 1u) && !resets(1) && !rig.eng.timeline_wait_calls,
               "init %u: reuse an allocator from the previous queue only after a clean close", mode);
-        check(engine_ddi::destroy_engine_queue(q) == engine_ddi::QueueClose::Retired &&
+        rig.ctx->init_queue.store(nullptr, std::memory_order_release);
+        check(engine_ddi::destroy_engine_queue(iq2) == engine_ddi::QueueClose::Retired &&
                   lists.size() >= 2 && lists[0].owner_id == owner && lists[1].owner_id == owner,
               "init %u: closing the new queue preserves any unproven owner", mode);
+        check(engine_ddi::destroy_engine_queue(q) == engine_ddi::QueueClose::Retired,
+              "init %u: app DIRECT queue retired cleanly", mode);
     }
 }
 

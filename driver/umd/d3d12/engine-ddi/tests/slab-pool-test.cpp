@@ -1092,11 +1092,11 @@ void test_end_to_end_and_residency() {
     check(env.shell.alloc_calls.load() == 2, "only 1 slab + 1 lazy zero buffer allocated (got %u)",
           env.shell.alloc_calls.load());
 
-    // Flush initializations on DIRECT queue -> CopyBufferRegion + ALIASING + DiscardResource!
+    // Flush initializations on private internal DIRECT queue -> CopyBufferRegion + ALIASING + DiscardResource!
     // Verify pending_init_children pinned the slab until two-phase GPU retirement of the init batch completes!
     check(r5.slab_alloc->slab->pending_init_children == 1, "dirty RT reuse pinned pending_init_children=1");
     uint64_t init_val = 0;
-    const HRESULT fhr = flush_initializations(env.ctx, direct_q, &init_val);
+    const HRESULT fhr = flush_initializations(env.ctx, &init_val);
     check(fhr == S_OK && init_val == 1,
           "flush_initializations S_OK (val=%llu)", static_cast<unsigned long long>(init_val));
     check(env.dev.cmd_log.copy_buffer_regions.load() == 1 &&
@@ -1105,7 +1105,7 @@ void test_end_to_end_and_residency() {
               env.dev.cmd_log.alias_barriers.load() == 1 &&
               env.dev.cmd_log.discards.load() == 1,
           "dirty RT reuse emitted CopyBufferRegion + ALIASING + DiscardResource");
-    // Advance fence to retire the two-phase GPU init pin on direct_q.
+    // Advance fence to retire the two-phase GPU init pin.
     fake_fence->completed.store(direct_q->state.load() >> 1);
     env.ctx->process_retired();
     env.ctx->process_retired();
@@ -1301,12 +1301,12 @@ void test_compute_only_dirty_zero() {
           "compute-only dirty reuse 2");
 
     uint64_t val = 0;
-    check(flush_initializations(env.ctx, comp_q, &val) == S_OK && val == 1,
-          "compute-only queue flushes dirty zero-clear without any DIRECT queue");
+    check(flush_initializations(env.ctx, &val) == S_OK && val == 1,
+          "compute-only device flushes dirty zero-clear on private DIRECT init queue");
     check(env.dev.cmd_log.copy_buffer_regions.load() == 1 &&
               env.dev.cmd_log.alias_barriers.load() == 1 &&
-              env.dev.cmd_log.last_list_type.load() == D3D12_COMMAND_LIST_TYPE_COMPUTE,
-          "compute-only zero-clear recorded on COMPUTE list with ALIASING barrier");
+              env.dev.cmd_log.last_list_type.load() == D3D12_COMMAND_LIST_TYPE_DIRECT,
+          "compute-only zero-clear recorded on private DIRECT list with ALIASING barrier");
 
     g_core.pfnDestroyHeapAndResource({env.ctx}, {&h2}, {&r2});
     check(destroy_engine_queue(comp_q) == QueueClose::Retired, "destroy COMPUTE queue");
@@ -1418,7 +1418,7 @@ void test_audit_regressions() {
         // Flush init batch while GPU has not completed yet -> still pinned!
         dq->state.store(1ull << 1);
         uint64_t val = 0;
-        check(flush_initializations(env.ctx, dq, &val) == S_OK, "reg: flush RT init");
+        check(flush_initializations(env.ctx, &val) == S_OK, "reg: flush RT init");
         const uint32_t evict_before = env.shell.evict_slab_calls.load();
         check(r1.slab_alloc->slab->pending_init_children == 1 && r1.slab_alloc->slab->kernel_residency_refs == 1,
               "B1: slab stays resident while GPU init batch is in flight");
