@@ -82,7 +82,7 @@ typedef struct {
  } Dxgk;
 } BC250_DEVICE;
 static unsigned checks,failures,flushes,cancels,removes,arms,mmio,syncCalls;
-static int currentIrql,lockHeld,gfxReady=1,pagingReady=1,enableStatus,syncStatus;
+static int currentIrql,lockHeld,gfxReady=1,pagingReady=1,enableStatus,syncStatus,syncReturnFalse;
 static BC250_WDDM *observed;
 #define CHECK(x) do {checks++;if(!(x)){failures++;printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static int KeGetCurrentIrql(void){return currentIrql;}
@@ -95,6 +95,7 @@ static void KeSetTimerEx(int*t,LARGE_INTEGER d,int ms,int*k){(void)t;(void)k;CHE
 static NTSTATUS MockSync(void*h,BOOLEAN(*f)(void*),void*c,ULONG msg,BOOLEAN*ret){
  (void)h;(void)msg;syncCalls++;
  if(syncStatus){*ret=FALSE;return syncStatus;}
+ if(syncReturnFalse){*ret=FALSE;return 0;}
  *ret=f(c);return 0;
 }
 static BOOLEAN MockDcnVsyncOnLocked(PVOID ctx){
@@ -151,7 +152,7 @@ static void setup(BC250_DEVICE*d,BC250_WDDM*w){
  w->VSyncEnabled=1;w->Objects=d;w->Aperture=&w->Lock;w->CaptureOwner=&w->Objects;
  w->SubmittedFence[0]=123;w->SubmittedFence[1]=456;
  w->LastReportedFence[0]=123;w->LastReportedFence[1]=456;w->LastCompletedFence=456;
- flushes=cancels=removes=arms=mmio=syncCalls=0;currentIrql=enableStatus=syncStatus=0;gfxReady=pagingReady=1;
+ flushes=cancels=removes=arms=mmio=syncCalls=0;currentIrql=enableStatus=syncStatus=syncReturnFalse=0;gfxReady=pagingReady=1;
  delays=completeAfter=logs=delayLimitHit=0;stepTicks=10000;
  inserts=requeues=0;restoredLost=1;
 }
@@ -301,6 +302,20 @@ int main(void){
     else CHECK(!d.DcnVsyncArmed && !w.VSyncArmed && arms==0);
    }
   }
+ }
+ // WddmClearStoppedRoutes: normal sync clears under L without logging; failed NTSTATUS or returned==FALSE
+ // logs the sync failure and still clears StoppedRouteEpoch as a fail-safe fallback.
+ {
+  setup(&d,&w);w.SourceCount=2u;w.Source[0].StoppedRouteEpoch=5u;w.Source[1].StoppedRouteEpoch=7u;
+  CHECK(WddmSuspendRetained(&d)==0 && w.Source[0].StoppedRouteEpoch==0u && w.Source[1].StoppedRouteEpoch==0u && logs==0);
+
+  setup(&d,&w);w.SourceCount=2u;w.Source[0].StoppedRouteEpoch=9u;w.Source[1].StoppedRouteEpoch=11u;
+  syncStatus=STATUS_DEVICE_NOT_READY;
+  CHECK(WddmSuspendRetained(&d)==0 && w.Source[0].StoppedRouteEpoch==0u && w.Source[1].StoppedRouteEpoch==0u && logs==1);
+
+  setup(&d,&w);w.SourceCount=2u;w.Source[0].StoppedRouteEpoch=13u;w.Source[1].StoppedRouteEpoch=15u;
+  syncReturnFalse=1;
+  CHECK(WddmSuspendRetained(&d)==0 && w.Source[0].StoppedRouteEpoch==0u && w.Source[1].StoppedRouteEpoch==0u && logs==1);
  }
  printf("Retained WDDM power: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

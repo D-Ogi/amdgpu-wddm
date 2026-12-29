@@ -4207,8 +4207,7 @@ static void WddmDcnRetireStoppedRoutes(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
     for (s = 0u; s < count; s++)
     {
         BC250_SOURCE_SCANOUT* source = &wddm->Source[s];
-        const ULONG epochToken =
-            (ULONG)InterlockedCompareExchange((volatile LONG*)&source->StoppedRouteEpoch, 0, 0);
+        const ULONG epochToken = (ULONG)ReadAcquire((volatile LONG*)&source->StoppedRouteEpoch);
         DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
 
         if (epochToken == 0u) continue;
@@ -5930,10 +5929,19 @@ static BOOLEAN WddmClearStoppedRoutesLocked(_In_ PVOID Context)
 static void WddmClearStoppedRoutes(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm)
 {
     BOOLEAN returned = FALSE;
-    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)
-        return;
-    (void)Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
-                                                  WddmClearStoppedRoutesLocked, wddm, 0, &returned);
+    NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
+    if (KeGetCurrentIrql() <= DISPATCH_LEVEL && Device->Dxgk.DxgkCbSynchronizeExecution != NULL)
+    {
+        status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                         WddmClearStoppedRoutesLocked, wddm, 0, &returned);
+        if (NT_SUCCESS(status) && returned) return;
+    }
+    GuardLog("WddmClearStoppedRoutes: sync failed status=0x%08X returned=%u\n", (ULONG)status, (ULONG)returned);
+    {
+        ULONG s, count = WddmActiveSources(wddm);
+        for (s = 0u; s < count; s++)
+            InterlockedExchange((volatile LONG*)&wddm->Source[s].StoppedRouteEpoch, 0);
+    }
 }
 
 // The second half of both pauses, with Lock held, Stopping and RetainedPowerPause set and VSyncArmed clear (the callers

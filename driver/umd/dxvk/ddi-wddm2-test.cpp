@@ -993,6 +993,20 @@ void scanout_primary() {
             const ScanoutPrimaryDecision closed=shownAs(&on,87,1920,1200,7680);
             CHECK(closed.reason==R::NotPrimary && !closed.displayable && !scanout_primary_record_access(closed));
         }
+        // Multi-source topology stands down non-primary displayable surfaces symmetrically with primaries;
+        // single active source 1 still admits.
+        trailerFlags=open|bc250_scanout_pack_source_topology(4u,2u,0u);
+        {
+            const ScanoutPrimaryDecision multi=shownAs(&on,87,1920,1200,7680);
+            CHECK(multi.reason==R::NotPrimary && !multi.admitted && !multi.displayable &&
+                  !scanout_primary_record_access(multi));
+        }
+        trailerFlags=open|bc250_scanout_pack_source_topology(4u,1u,1u);
+        {
+            const ScanoutPrimaryDecision single1=shownAs(&on,87,1920,1200,7680);
+            CHECK(single1.reason==R::Admitted && single1.admitted && single1.displayable &&
+                  scanout_primary_record_access(single1)==shown);
+        }
         trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO;
     }
     // The MPO flag alone is no trailer, and without it the same chain stays composed.

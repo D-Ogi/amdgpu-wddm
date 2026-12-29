@@ -524,18 +524,30 @@ int main() {
         CHECK(call_present(dxgi14, dev.dxgi_handle(), res2, nullptr, DXGI_DDI_FLIP_INTERVAL_IMMEDIATE) == S_OK);
         CHECK(g_kmt.waits.size() == 2 && g_kmt.waits[1].adapter == 0x400u && g_kmt.waits[1].source == 2u);
 
-        // Unplugged / missing explicit source 7 -> S_OK unpaced with ZERO fallback to screen 0.
+        // Unplugged / missing explicit source 7 -> S_OK unpaced with ZERO fallback to screen 0,
+        // and must NOT mark the healthy cache dirty (next wait on cached source 0 must NOT re-enumerate).
         CHECK(call_present(dxgi14, dev.dxgi_handle(), res7, nullptr, DXGI_DDI_FLIP_INTERVAL_IMMEDIATE) == S_OK);
         CHECK(g_kmt.waits.size() == 2);
+        {
+            const unsigned opens_after_miss = g_kmt.open_count;
+            CHECK(call_present(dxgi14, dev.dxgi_handle(), res0, nullptr, DXGI_DDI_FLIP_INTERVAL_IMMEDIATE) == S_OK);
+            CHECK(g_kmt.waits.size() == 3 && g_kmt.waits[2].adapter == 0x100u && g_kmt.waits[2].source == 0u);
+            CHECK(g_kmt.open_count == opens_after_miss);
+        }
+
+        // Later hotplug of source 7 still triggers a refresh on explicit miss and paces on source 7.
+        g_kmt.add_output(L"\\\\.\\DISPLAY5", DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, kDeviceLuid, 7u, 0x500u);
+        CHECK(call_present(dxgi14, dev.dxgi_handle(), res7, nullptr, DXGI_DDI_FLIP_INTERVAL_IMMEDIATE) == S_OK);
+        CHECK(g_kmt.waits.size() == 4 && g_kmt.waits[3].adapter == 0x500u && g_kmt.waits[3].source == 7u);
 
         // Inject STATUS_INVALID_PARAMETER from wait_vblank -> S_OK unpaced with ZERO fallback to screen 0,
         // and marks dirty so a subsequent wait re-enumerates cleanly.
         g_kmt.next_wait_status = static_cast<NTSTATUS>(0xC000000DL);
         g_kmt.fail_source = 1u;
         CHECK(call_present(dxgi14, dev.dxgi_handle(), res1, nullptr, DXGI_DDI_FLIP_INTERVAL_IMMEDIATE) == S_OK);
-        CHECK(g_kmt.waits.size() == 2);
+        CHECK(g_kmt.waits.size() == 4);
         CHECK(call_present(dxgi14, dev.dxgi_handle(), res1, nullptr, DXGI_DDI_FLIP_INTERVAL_IMMEDIATE) == S_OK);
-        CHECK(g_kmt.waits.size() == 3 && g_kmt.waits[2].adapter == 0x200u && g_kmt.waits[2].source == 1u);
+        CHECK(g_kmt.waits.size() == 5 && g_kmt.waits[4].adapter == 0x200u && g_kmt.waits[4].source == 1u);
 
         // Overflow (> 16 outputs) with DISPLAY_DEVICE_PRIMARY_DEVICE appearing AFTER slot 15 (at slot 17):
         // primary (source 17) is retained, uncached explicit source 16 probes cleanly and closes immediately,

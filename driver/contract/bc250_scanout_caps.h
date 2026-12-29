@@ -210,29 +210,6 @@ static __inline int bc250_scanout_mpo_format(const struct bc250_scanout_caps* ca
     return bc250_scanout_format_admitted(row, caps->flags);
 }
 
-// BD-223 step R3: may a shell ask for the scan-out placement of a displayable surface with no primary descriptor?
-// Three bits, all from this trailer: DIRECT_FLIP (this start flips a client surface at all), DISPLAYABLE (the
-// kernel driver's parser admits the record) and MPO (the kernel driver answers the multiplane-overlay check). MPO
-// is needed because the overlay present is the only route of such a surface to a plane: a DirectFlip pair needs
-// two managed primaries of one video present source, and a displayable surface has none. Without MPO the request
-// would cost the surface its aperture placement and its CPU mapping, and no flip would follow. The geometry,
-// format and pitch clauses stay the shared rule's (bc250_scanout_primary_rule). A null or foreign caps is "no".
-static __inline int bc250_scanout_displayable_open(const struct bc250_scanout_caps* caps)
-{
-    const unsigned int need = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_DISPLAYABLE | BC250_SCANOUT_CAPS_MPO;
-    if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION) return 0;
-    return (caps->flags & need) == need;
-}
-
-// BD-223: whether the scan-out caps trailer carries a valid BC250_SCANOUT_CAPS_DESKTOP_GPU claim from KMD.
-static __inline int bc250_scanout_caps_desktop_gpu(const struct bc250_scanout_caps* caps)
-{
-    if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION ||
-        caps->size != BC250_SCANOUT_CAPS_BYTES)
-        return 0;
-    return (caps->flags & BC250_SCANOUT_CAPS_DESKTOP_GPU) != 0u;
-}
-
 // Adapter VidPn source count packed in flags bits 13..16; 0 decodes as legacy 1u.
 static __inline unsigned int bc250_scanout_source_count(const struct bc250_scanout_caps* caps)
 {
@@ -292,4 +269,28 @@ static __inline int bc250_scanout_single_source(const struct bc250_scanout_caps*
     src = (caps->flags & BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_MASK) >> BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_SHIFT;
     count = bc250_scanout_source_count(caps);
     return src < count ? 1 : 0;
+}
+
+// BD-223 step R3: may a shell ask for the scan-out placement of a displayable surface with no primary descriptor?
+// Three bits, all from this trailer: DIRECT_FLIP (this start flips a client surface at all), DISPLAYABLE (the
+// kernel driver's parser admits the record) and MPO (the kernel driver answers the multiplane-overlay check), plus
+// confirmed single active source topology (bc250_scanout_single_source). MPO is needed because the overlay present
+// is the only route of such a surface to a plane: a DirectFlip pair needs two managed primaries of one video present
+// source, and a displayable surface has none. Without MPO the request would cost the surface its aperture placement
+// and its CPU mapping, and no flip would follow. The geometry, format and pitch clauses stay the shared rule's
+// (bc250_scanout_primary_rule). A null or foreign caps is "no".
+static __inline int bc250_scanout_displayable_open(const struct bc250_scanout_caps* caps)
+{
+    const unsigned int need = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_DISPLAYABLE | BC250_SCANOUT_CAPS_MPO;
+    if (!bc250_scanout_single_source(caps)) return 0;
+    return (caps->flags & need) == need;
+}
+
+// BD-223: whether the scan-out caps trailer carries a valid BC250_SCANOUT_CAPS_DESKTOP_GPU claim from KMD.
+static __inline int bc250_scanout_caps_desktop_gpu(const struct bc250_scanout_caps* caps)
+{
+    if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION ||
+        caps->size != BC250_SCANOUT_CAPS_BYTES)
+        return 0;
+    return (caps->flags & BC250_SCANOUT_CAPS_DESKTOP_GPU) != 0u;
 }

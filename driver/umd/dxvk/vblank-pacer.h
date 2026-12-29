@@ -146,8 +146,6 @@ public:
                             }
                         }
                         if (ephemeral && close_fn) close_handle(close_fn,adapter);
-                    } else if (preferred_source!=BC250_VIDPN_SOURCE_UNINITIALIZED) {
-                        mark_dirty=true;
                     }
                     ReleaseSRWLockShared(&lock_);
                     if (mark_dirty) {
