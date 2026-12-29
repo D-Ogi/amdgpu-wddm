@@ -323,6 +323,8 @@ void DeviceContext::release(PendingRelease* node) noexcept {
             wait.ids[s] = q->id;
             wait.states[s] = q->state.load();
             wait.done[s] = observed_value(q);
+            // A later poll must not clear a failed observation while we pin the fence.
+            if (wait.done[s] == kFenceRemoved) node->stuck = true;
             // Every successful submit already signals our private fence (or fused submission timeline). An uncovered mark
             // means an in-flight or failed engine Signal/submit, not a future application Signal. Do not spend
             // the whole DDI bound waiting for a signal that may never be issued successfully.
