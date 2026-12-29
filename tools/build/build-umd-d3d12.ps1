@@ -12,7 +12,9 @@ param([string]$OutputDir,[string]$VsInstall,[string]$MesaSource,[string]$VulkanI
       # build says so; the release reads every resource back before it ships.
       [string]$Version='',[ValidateSet('release','lab')][string]$Flavour='release',[switch]$Lab,
       [ValidateSet('clang-cl','msvc')][string]$Compiler='clang-cl',[string]$DdiInclude,[string]$ApiInclude, [string]$MsvcReason='',
-    [ValidateRange(1, 256)][int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 4))
+    [ValidateRange(1, 256)][int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 4),
+    # Keep compiler objects, test symbols and temporary libraries after a successful build.
+    [switch]$KeepObjects)
 # One flavour, two names: -Lab is BD-167's and -Flavour is BD-166's, and the release passes the one it knows.
 # Without this line a caller that passes one knob alone ships a release-flavour binary stamped lab, or the reverse.
 if ($Lab) { $Flavour = 'lab' } elseif ($Flavour -eq 'lab') { $Lab = $true }
@@ -50,6 +52,7 @@ if(!$OutputDir){$OutputDir=Join-Path $root 'scratch\build\d3d12-adapter'}
 # Full paths: /d1trimfile below cuts each of these prefixes from the source paths the compiler sees.
 $MesaSource=[IO.Path]::GetFullPath($MesaSource);$VulkanInclude=[IO.Path]::GetFullPath($VulkanInclude);$EngineInclude=[IO.Path]::GetFullPath($EngineInclude)
 $OutputDir=[IO.Path]::GetFullPath($OutputDir)
+$buildStarted=[DateTime]::UtcNow
 New-Item -ItemType Directory -Force $OutputDir|Out-Null
 $env:TEMP=$OutputDir;$env:TMP=$OutputDir
 $engineSource=Split-Path -Parent (Split-Path -Parent $EngineInclude)
@@ -58,6 +61,7 @@ $engineArgs=@('-NoProfile','-File',"$PSScriptRoot\build-engine-ddi.ps1",'-Output
 # The library and the shell share one budget, including when -Jobs is one.
 $engineJobs=[Math]::Max(1,[int][Math]::Floor(0.6*$Jobs))
 $engineArgs+=@('-Compiler',$Compiler,'-Jobs',$engineJobs)
+if (!$KeepObjects) { $engineArgs+='-ListObjects' }
 if($DdiInclude){$engineArgs+=@('-DdiInclude',$DdiInclude)}
 if($ApiInclude){$engineArgs+=@('-ApiInclude',$ApiInclude)}
 if($MsvcReason){$engineArgs+=@('-MsvcReason',$MsvcReason)}
@@ -267,4 +271,20 @@ try {
 Set-Bc250VersionStamp -Repo $repo -Files @((Join-Path $OutputDir 'amdgpu_wddm_d3d12.dll')) -Names @('amdgpu_wddm_d3d12.dll') `
     -Version $Version -Flavour $Flavour
 '{0}  amdgpu_wddm_d3d12.dll' -f (Get-FileHash -LiteralPath (Join-Path $OutputDir 'amdgpu_wddm_d3d12.dll')).Hash
+# The library is still needed until the last link. Preserve the files of a failed
+# build, including failures in the host checks or the version stamp.
+if (!$KeepObjects) {
+    $files = @(
+        'amdgpu_wddm_d3d12.lib'
+        if ($Compiler -eq 'clang-cl') { 'clang-sdk-probe.obj','umd-compiler-sdk-test.obj' }
+        Get-Bc250BuildObjects $tests
+        foreach ($unit in $adapter.Compile) {
+            [IO.Path]::GetFileNameWithoutExtension($unit.Name) + '.obj'
+        }
+        foreach ($item in (Get-Content -LiteralPath (Join-Path $engineBuild 'engine-objects.txt'))) {
+            "engine-ddi\$item"
+        }
+    )
+    Remove-Bc250BuildObjects $OutputDir $files $buildStarted
+}
 Write-Host 'Adapter caps linked; functional device tables and deployment remain separate gates.'

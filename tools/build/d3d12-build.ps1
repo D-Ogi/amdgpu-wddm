@@ -1,5 +1,41 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Derive names from the recipes. A build directory can also hold unrelated files.
+function Get-Bc250BuildObjects($Tests) {
+    foreach ($test in $Tests) {
+        # A split link command has no sources. The original recipe owns its files.
+        $sources = @($test.Flags -match '\.c(pp)?$')
+        if (!$sources.Count) { continue }
+        $name = $test.Name
+        "$name.pdb"
+        "test-objects\$name\compiler.pdb"
+        foreach ($source in $sources) {
+            "test-objects\$name\" + [IO.Path]::GetFileNameWithoutExtension($source) + '.obj'
+        }
+    }
+}
+
+# Keep the DLL's own PDB for the symbol archive. Only consider files named by
+# this build. Never follow a link, expand a wildcard, or remove a directory.
+function Remove-Bc250BuildObjects([string]$Directory, [string[]]$Files, [datetime]$Started) {
+    $root = [IO.DirectoryInfo]::new($Directory)
+    $remove = foreach ($name in $Files) {
+        if ($name -notmatch '^(?:engine-ddi\\)?(?:(?:test-objects\\[\w-]+|analysis|native|generic-signatures)\\)?[\w-]+\.(obj|pdb|lib)\z' -or
+            $name -ieq 'amdgpu_wddm_d3d12.pdb') { throw "Unexpected intermediate: $name" }
+        $file = [IO.FileInfo]::new([IO.Path]::Combine($root.FullName, $name))
+        if (!$file.Exists -or $file.LastWriteTimeUtc -lt $Started) { continue }
+        for ($dir = $file.Directory; $dir; $dir = $dir.Parent) {
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked directory: $dir" }
+            if ($dir.FullName -eq $root.FullName) { break }
+        }
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked file: $name" }
+        $file.FullName
+    }
+    foreach ($path in ($remove | Sort-Object -Unique)) {
+        Remove-Item -LiteralPath $path -ErrorAction Stop
+    }
+}
+
 # Compile in the original working directory. Each test has private objects and a private
 # compiler PDB. The program and linker PDB keep the names that the host tests expect.
 function New-Bc250TestBuild {

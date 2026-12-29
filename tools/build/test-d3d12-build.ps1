@@ -57,6 +57,25 @@ try {
     $bad | Add-Member -NotePropertyName Jobs -NotePropertyValue 1
     Assert-BuildFailure { Invoke-Bc250BuildBatch @($late) 1 $bad } 'failed (7): broken.cpp'
     Assert-BuildResult (!(Test-Path late)) 'Started a build after the producer failed'
+    $start = [DateTime]::UtcNow.AddMinutes(-1)
+    $items = @(Get-Bc250BuildObjects @($one,$two,$split.Link))
+    Assert-BuildResult ($items.Count -eq 7) 'A separate link step added objects'
+    Assert-BuildResult ($items -contains 'test-objects\first\lib.obj') 'Missing object from a source path with spaces'
+    Assert-BuildResult ($items -contains 'test-objects\second\compiler.pdb') 'Missing test compiler symbols'
+    $items += 'engine-ddi\engine-ddi.lib','engine-ddi\analysis\commands.obj','amdgpu_wddm_d3d12.lib'
+    $keep = 'amdgpu_wddm_d3d12.pdb','check.dll','first.exe','second.log','other.obj','test-objects\first\other.obj','stale.obj'
+    foreach ($name in $items + $keep) {
+        New-Item -ItemType File -Path $name -Force | Out-Null
+    }
+    (Get-Item -LiteralPath 'stale.obj').LastWriteTimeUtc = $start.AddMinutes(-1)
+    foreach ($badName in '..\other.obj','*.pdb','first.exe','amdgpu_wddm_d3d12.pdb','engine-ddi\..\other.obj') {
+        Assert-BuildFailure { Remove-Bc250BuildObjects $dir ($items + $badName) $start } 'Unexpected intermediate'
+        Assert-BuildResult (Test-Path -LiteralPath $items[0]) 'Removed part of an invalid list'
+    }
+    Remove-Bc250BuildObjects $dir ($items + 'stale.obj' + 'absent.pdb') $start
+    foreach ($name in $items) { Assert-BuildResult (!(Test-Path -LiteralPath $name)) "Still present: $name" }
+    foreach ($name in $keep) { Assert-BuildResult (Test-Path -LiteralPath $name) "Lost: $name" }
+    'PASS D3D12 intermediate file selection and removal'
     'PASS D3D12 build arguments, isolation, job budget, priority and error handling'
 } finally {
     Pop-Location

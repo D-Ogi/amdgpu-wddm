@@ -56,7 +56,8 @@ param(
     [switch]$Lab,
     [ValidateSet('clang-cl','msvc')][string]$Compiler='clang-cl',
     [string]$DdiInclude, [string]$ApiInclude, [string]$MsvcReason='',
-    [ValidateRange(1, 256)][int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 4)
+    [ValidateRange(1, 256)][int]$Jobs = [Math]::Max(1, [Environment]::ProcessorCount - 4),
+    [switch]$ListObjects
 )
 # One flavour, two names: -Lab is BD-167's and -Flavour is BD-166's, and the release passes the one it knows.
 # Without this line a caller that passes one knob alone ships a release-flavour binary stamped lab, or the reverse.
@@ -395,4 +396,27 @@ try {
         Invoke-HostTest .\markers-test.exe 'markers test'
     } finally { Pop-Location }
 } finally { Restore-ProcessEnvironment $saved }
+if ($ListObjects) {
+    # Tell the parent which files it can discard once its own checks pass.
+    # A standalone library build always keeps the library and its symbols.
+    $files = @(
+        'engine-ddi.lib'
+        if ($Compiler -eq 'clang-cl') { 'clang-sdk-probe.obj','umd-compiler-sdk-test.obj' }
+        foreach ($dir in 'analysis','native') {
+            "$dir\engine-ddi.pdb"
+            foreach ($source in $libSources) {
+                "$dir\" + [IO.Path]::GetFileNameWithoutExtension($source) + '.obj'
+            }
+        }
+        foreach ($name in 'engine-ddi-header-test','so-admission-test','raytracing-tier12-header-test','sm610-agility621-header-test') {
+            "native\$name.obj"
+            "$name.pdb"
+        }
+        foreach ($name in 'dxil-metadata','generic-signature-test','mesh-repeat-test','shader-container') {
+            "generic-signatures\$name.obj"
+        }
+        Get-Bc250BuildObjects (@($test) + $tests)
+    )
+    Set-Content -LiteralPath (Join-Path $OutputDir 'engine-objects.txt') -Value $files -Encoding ascii
+}
 Write-Host "engine-ddi: build and checks passed: $OutputDir"
