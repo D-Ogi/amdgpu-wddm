@@ -11,10 +11,16 @@
 #ifndef BC250_SOURCE_SCANOUT_H
 #define BC250_SOURCE_SCANOUT_H
 
-#include "mpo3_track.h"
-
-/* Largest known display block (DCN 3.1.4 has 4 pipes/OTGs; DCN 2.01 has 2). Active count is Wddm->SourceCount. */
+/* Largest known display block (DCN 3.1.4 has 4 pipes/OTGs; DCN 2.01 has 2). Active count is Wddm->SourceCount.
+ * Bounded by 15u to match the 4-bit source_count / single_active_source fields in bc250_scanout_caps.h. */
+#ifndef BC250_SCANOUT_SOURCES
 #define BC250_SCANOUT_SOURCES 4u
+#endif
+typedef char bc250_scanout_sources_limit_check[BC250_SCANOUT_SOURCES <= 15u ? 1 : -1];
+
+#ifndef BC250_SCANOUT_SOURCES_ONLY
+
+#include "mpo3_track.h"
 
 /* Named source id for a writer that does not carry its source id yet; later multi-monitor wiring replaces each use. */
 #define BC250_SCANOUT_SOURCE_UNBOUND 0u
@@ -43,6 +49,8 @@ typedef struct _BC250_SOURCE_SCANOUT {
     BOOLEAN DesiredOwed;                /* the published primary is a next-VSync success that no report carried yet */
     BOOLEAN RetireOwed;                 /* End could not program an owed flip: a software report completes it */
     PHYSICAL_ADDRESS RetireAddress;     /* the address of that report */
+    volatile ULONG StoppedRouteEpoch;   /* 0 = none; (even PrimarySequence | 1u) = deferred DPC check for stopped route */
+    D3DDDI_VIDEO_PRESENT_TARGET_ID LastTargetId; /* last known bound target UID for this source; 0 = unset */
     BC250_MPO3_TRACK Mpo3;              /* plane 0 of the MPO3 DDIs, completed by its PresentId */
 
     /* The BC250_WDDM_OBJECT::Serial of the application allocation that the plane reads; 0 = none. It is not the
@@ -50,5 +58,7 @@ typedef struct _BC250_SOURCE_SCANOUT {
      * never used again, so DestroyAllocation can only match the object that the plane reads. */
     volatile LONG64 ScanoutObject;
 } BC250_SOURCE_SCANOUT;
+
+#endif /* BC250_SCANOUT_SOURCES_ONLY */
 
 #endif

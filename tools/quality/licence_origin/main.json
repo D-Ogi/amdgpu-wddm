@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5883,
+  "ours": 5885,
   "mixed": 79,
   "foreign": 120
  },
@@ -11240,6 +11240,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/dxvk/ddi-vblank-pacer-test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/dxvk/ddi-video-caps.h": {
    "state": "tracked",
    "class": "ours",
@@ -20952,6 +20957,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/build/test-umd-surface-allocation.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-umd-vblank-pacer.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

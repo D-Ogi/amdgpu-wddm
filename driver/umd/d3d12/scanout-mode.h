@@ -144,9 +144,10 @@ inline ScanoutDecision scanout_decide(const ScanoutRequest& request,const bc250_
     case BC250_SCANOUT_PRIMARY_FORMAT:out.reason=ScanoutStandDown::Format;break;
     default:out.reason=ScanoutStandDown::Pitch;break;
     }
-    // D3D12DDI create-resource carries no VidPnSourceId or pPrimaryDesc. On a multi-source adapter,
-    // never guess source 0: stand down to a composed primary (CapsClosed).
-    if((caps.flags&BC250_SCANOUT_CAPS_MULTI_SOURCE) &&
+    // D3D12DDI create-resource carries no VidPnSourceId or pPrimaryDesc. Stand down to a composed primary
+    // (CapsClosed) whenever the trailer does not confirm a single active source (MULTI_SOURCE set or
+    // single_active_source out of range).
+    if(!bc250_scanout_single_source(&caps) &&
        out.reason!=ScanoutStandDown::ForceCpu && out.reason!=ScanoutStandDown::DesktopRoute){
         out.reason=ScanoutStandDown::CapsClosed;out.admitted=false;
     }
@@ -230,9 +231,12 @@ inline constexpr UINT kScanoutModeListMax=4096;
 // is this function's own and is closed before it returns; a close that fails makes the answer Failed.
 inline ScanoutModeList scanout_mode_offered(const LUID& luid,const ScanoutModeKmt& kmt,
                                             D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
-                                            unsigned width,unsigned height) noexcept {
+                                            unsigned width,unsigned height,
+                                            UINT source_count=BC250_SCANOUT_CAPS_MAX_SOURCES) noexcept {
     if(!kmt.open || !kmt.list || !kmt.close || !width || !height ||
-       source_id==D3DDDI_ID_UNINITIALIZED)return ScanoutModeList::Failed;
+       source_id==D3DDDI_ID_UNINITIALIZED || !source_count ||
+       source_count>BC250_SCANOUT_CAPS_MAX_SOURCES || source_id>=source_count)
+        return ScanoutModeList::Failed;
     constexpr NTSTATUS buffer_too_small=static_cast<NTSTATUS>(0xC0000023L);   // STATUS_BUFFER_TOO_SMALL
     D3DKMT_OPENADAPTERFROMLUID opened{};opened.AdapterLuid=luid;
     const NTSTATUS open_status=kmt.open(&opened);
@@ -265,7 +269,8 @@ inline ScanoutModeList scanout_mode_offered(const LUID& luid,const ScanoutModeKm
 // it as a function pointer so that the host tests can answer for the kernel driver.
 inline ScanoutModeList scanout_mode_list_read(UINT64 luid,D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
                                               unsigned width,unsigned height) noexcept {
-    if(!luid || source_id==D3DDDI_ID_UNINITIALIZED)return ScanoutModeList::Failed;
+    if(!luid || source_id==D3DDDI_ID_UNINITIALIZED || source_id>=BC250_SCANOUT_CAPS_MAX_SOURCES)
+        return ScanoutModeList::Failed;
     HMODULE gdi=LoadLibraryExW(L"gdi32.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!gdi)return ScanoutModeList::Failed;
     ScanoutModeKmt kmt{};

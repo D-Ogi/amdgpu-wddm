@@ -26,6 +26,7 @@
 #include "dcn_cnvc_color.h"      /* BD-223 Part Y: the planner formats and colour inputs of the group description */
 #include "wddm_mpo_storage.h"    /* BD-223 Part Y: the storage snapshot that the group description reads */
 #include "bc250_scanout_caps.h"  /* BD-223: the stretch and shrink limits the caps DDI answers */
+#include "bc250_direct_flip.h"   /* P019.6 Pre (6c): hotplug MULTI_SOURCE stand-down proof */
 #include "regs.generated.h"      /* BD-412/BD-439: SMUIO golden TSC offsets */
 #include "gpu_clock.h"           /* BD-412/BD-439: GpuClockRead / GpuClockScale */
 #include "dcn_caps.h"            /* BD-412/BD-439: per-IP display table lookup */
@@ -4577,6 +4578,7 @@ static void MultiSourceState(void)
     /* 1. Same address on A and B, two presents pending (both legacy and MPO3): VSync of A does not retire B. */
     Setup(&d, &w, 0);
     w.SourceCount = 2u;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
     w.Source[1].PrimaryPitch = 5632;
     w.Source[1].PrimaryBytes = 5632ull * 768;
     w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
@@ -4637,6 +4639,7 @@ static void MultiSourceState(void)
     /* 2. Source A in a mode change (writer active) while Source B flips freely. */
     Setup(&d, &w, 0);
     w.SourceCount = 2u;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
     w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
     w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
     w.Source[1].PrimaryAddress.QuadPart = 0x1000; w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
@@ -4662,6 +4665,7 @@ static void MultiSourceState(void)
         /* 3a. Both sources scanning alloc -> both retired, then freed. */
         Setup(&d, &w, 0);
         w.SourceCount = 2u;
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
         w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
         w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
         memset(&req, 0, sizeof(req));
@@ -4676,6 +4680,7 @@ static void MultiSourceState(void)
         /* 3b. Source 0 retires, Source 1 has an un-ready writer -> BUSY, memory NOT freed; retry succeeds. */
         Setup(&d, &w, 0);
         w.SourceCount = 2u;
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
         w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
         w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
         req.VidPnSourceId = 0; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
@@ -4690,6 +4695,7 @@ static void MultiSourceState(void)
         /* 3c. Allocation scanned ONLY by source 1 (not source 0) is still detected and retired. */
         Setup(&d, &w, 0);
         w.SourceCount = 2u;
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
         w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
         w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
         req.VidPnSourceId = 1; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
@@ -4747,6 +4753,7 @@ static void MultiSourceState(void)
      *    pending. (Per-target OTG tracking for a single cloned source feeding two targets belongs to step 5.) */
     Setup(&d, &w, 0);
     w.SourceCount = 2u;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
     w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
     w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
     memset(&req, 0, sizeof(req));
@@ -4929,6 +4936,7 @@ static void CrossSourceDirectFlipProof(void)
 
     /* 3. SourceCount == 2, matching 1366x768 BGRA8 VRAM 4 KiB-aligned mode on source 1:
      *    Legacy Flip, MPO3 Flip, and Destroy all update Source[1] cleanly with zero Source[0] contamination. */
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
     src0Before = w.Source[0];
     hwBefore = hardware;
     flip.VidPnSourceId = 1;
@@ -5930,6 +5938,349 @@ static void CloneCompletion5b(void)
     }
 }
 
+/* P019.6 Pre (6c):
+ * 1. MPO3 Check3 -> stop OTG1 -> Flip3 (non-immediate, NoTearing, already-FlipImmediate, and route return).
+ * 2. MPO2 (lab) Check2 -> stop OTG1 -> SetAddress2 (FlipImmediate, FlipOnNextVSync route stays gone,
+ *    FlipOnNextVSync route returns before DPC -> strictly 1 report in both cases, plus route return).
+ * 3. Legacy SetVidPnSourceAddress on stopped OTG (FlipImmediate and FlipOnNextVSync, both DPC orderings).
+ * 4. Hotplug active_sources: 1 -> 2 in-flight DirectFlip continuity (KMD keeps accepting source 0 flips
+ *    including SharedPrimaryTransition while bc250_direct_flip_reason stands down to FALSE). */
+static void CheckStopSetAndHotplugContinuity(void)
+{
+    BC250_DEVICE d;
+    BC250_WDDM w;
+    BC250_WDDM_OBJECT desktop;
+    DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3 ck3;
+    DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 cp3, *cpp3[1];
+    DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 set3;
+    DXGK_MULTIPLANE_OVERLAY_PLANE3 p3, *pp3[1];
+    DXGK_PRIMARYCONTEXTDATA ctx, *pctx[1];
+    DXGKARG_SETVIDPNSOURCEADDRESS flip;
+    unsigned hwBefore, dpcBefore;
+
+    Mpo3Desktop(&desktop);
+
+    /* 1. MPO3 Check3 -> stop OTG1 -> Flip3 (both non-immediate and already-FlipImmediate) -> route return. */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    w.Source[1].PrimaryAddress.QuadPart = 0x1000; w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+
+    memset(&ck3, 0, sizeof(ck3)); memset(&cp3, 0, sizeof(cp3));
+    cp3.VidPnSourceId = 1u; cp3.hAllocation = &desktop; Mpo3Attributes(&cp3.PlaneAttributes);
+    cpp3[0] = &cp3; ck3.PlaneCount = 1u; ck3.ppPlanes = cpp3;
+    CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&d, &ck3) == STATUS_SUCCESS && ck3.Supported);
+
+    /* Stop OTG1 between Check3 and Flip3. */
+    Bc250OtgSetRunning(d.Otg, 1u, FALSE);
+
+    /* 1a. Non-immediate Flip3 (FlipOnNextVSync = 1, SharedPrimaryTransition = 1):
+     *     STATUS_SUCCESS, zero HW write, zero NotifyInterrupt, PendingValid = 0, PrimaryNeedsRestore = TRUE,
+     *     FlipConvertedToImmediate = 1, HsyncInterruptCompletion = 0. */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.hAllocation = &desktop; ctx.SegmentId = BC250_WDDM_SEGMENT_VRAM; ctx.SegmentAddress.QuadPart = 0x41000;
+    pctx[0] = &ctx;
+    memset(&p3, 0, sizeof(p3));
+    p3.LayerIndex = 0u; p3.PresentId = 9001;
+    p3.InputFlags.Enabled = 1; p3.InputFlags.FlipOnNextVSync = 1; p3.InputFlags.SharedPrimaryTransition = 1;
+    p3.ContextCount = 1u; p3.ppContextData = pctx; Mpo3Attributes(&p3.PlaneAttributes);
+    pp3[0] = &p3;
+    memset(&set3, 0, sizeof(set3));
+    set3.VidPnSourceId = 1u; set3.PlaneCount = 1u; set3.ppPlanes = pp3;
+    hwBefore = hardware;
+    CHECK(Flip3(&d, &set3) == STATUS_SUCCESS);
+    CHECK(hardware == hwBefore && reports == 0 && mpo_reports == 0);
+    CHECK(w.Source[1].PrimaryAddress.QuadPart == 0x41000 && w.Source[1].PrimaryNeedsRestore &&
+          !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u);
+    CHECK(w.Source[1].Mpo3.Active == 1u && w.Source[1].Mpo3.PendingValid == 0u &&
+          w.Source[1].Mpo3.CurrentValid == 1u && w.Source[1].Mpo3.CurrentId == 9001);
+    CHECK(p3.OutputFlags.FlipConvertedToImmediate == 1 && p3.OutputFlags.HsyncInterruptCompletion == 0);
+
+    /* 1b. FlipImmediateNoTearing = 1 (InputFlags.FlipImmediate == 0): FlipConvertedToImmediate = 1, Hsync = 0. */
+    ctx.SegmentAddress.QuadPart = 0x42000;
+    p3.PresentId = 9002;
+    p3.InputFlags.Value = 0; p3.InputFlags.Enabled = 1; p3.InputFlags.FlipImmediateNoTearing = 1;
+    CHECK(Flip3(&d, &set3) == STATUS_SUCCESS);
+    CHECK(hardware == hwBefore && reports == 0 && mpo_reports == 0);
+    CHECK(w.Source[1].PrimaryAddress.QuadPart == 0x42000 && w.Source[1].PrimaryNeedsRestore &&
+          !w.Source[1].DesiredOwed && w.Source[1].Mpo3.PendingValid == 0u && w.Source[1].Mpo3.CurrentId == 9002);
+    CHECK(p3.OutputFlags.FlipConvertedToImmediate == 1 && p3.OutputFlags.HsyncInterruptCompletion == 0);
+
+    /* 1c. Already-FlipImmediate = 1 (alone and with FlipImmediateNoTearing = 1):
+     *     FlipConvertedToImmediate = 0 AND HsyncInterruptCompletion = 0, zero HW write, PendingValid = 0. */
+    ctx.SegmentAddress.QuadPart = 0x43000;
+    p3.PresentId = 9003;
+    p3.InputFlags.Value = 0; p3.InputFlags.Enabled = 1; p3.InputFlags.FlipImmediate = 1;
+    CHECK(Flip3(&d, &set3) == STATUS_SUCCESS);
+    CHECK(hardware == hwBefore && reports == 0 && mpo_reports == 0);
+    CHECK(w.Source[1].PrimaryAddress.QuadPart == 0x43000 && w.Source[1].PrimaryNeedsRestore &&
+          !w.Source[1].DesiredOwed && w.Source[1].Mpo3.PendingValid == 0u && w.Source[1].Mpo3.CurrentId == 9003);
+    CHECK(p3.OutputFlags.FlipConvertedToImmediate == 0 && p3.OutputFlags.HsyncInterruptCompletion == 0);
+
+    ctx.SegmentAddress.QuadPart = 0x44000;
+    p3.PresentId = 9004;
+    p3.InputFlags.Value = 0; p3.InputFlags.Enabled = 1;
+    p3.InputFlags.FlipImmediate = 1; p3.InputFlags.FlipImmediateNoTearing = 1;
+    CHECK(Flip3(&d, &set3) == STATUS_SUCCESS);
+    CHECK(hardware == hwBefore && reports == 0 && mpo_reports == 0);
+    CHECK(w.Source[1].PrimaryAddress.QuadPart == 0x44000 && w.Source[1].PrimaryNeedsRestore &&
+          !w.Source[1].DesiredOwed && w.Source[1].Mpo3.PendingValid == 0u && w.Source[1].Mpo3.CurrentId == 9004);
+    CHECK(p3.OutputFlags.FlipConvertedToImmediate == 0 && p3.OutputFlags.HsyncInterruptCompletion == 0);
+
+    /* 1d. Route returns -> next flip (even to the exact same saved address 0x44000) programs hardware cleanly! */
+    Bc250OtgSetRunning(d.Otg, 1u, TRUE);
+    p3.PresentId = 9005;
+    p3.InputFlags.Value = 0; p3.InputFlags.Enabled = 1; p3.InputFlags.FlipOnNextVSync = 1;
+    CHECK(Flip3(&d, &set3) == STATUS_SUCCESS);
+    CHECK(hardware == hwBefore + 1 && plane_card == 0x44000 && !w.Source[1].PrimaryNeedsRestore &&
+          w.Source[1].Mpo3.PendingValid == 1u && w.Source[1].Mpo3.PendingId == 9005);
+    CHECK(p3.OutputFlags.FlipConvertedToImmediate == 0 && p3.OutputFlags.HsyncInterruptCompletion == 0);
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    /* 2. Lab MPO2 Check2 -> stop OTG1 -> SetAddress2 (FlipImmediate + FlipOnNextVSync, both DPC orderings). */
+    {
+        DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT2 ck2;
+        DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE p2s;
+        DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY2 set2;
+        DXGK_MULTIPLANE_OVERLAY_PLANE2 pl2;
+
+        Setup(&d, &w, 0);
+        w.SourceCount = 2u;
+        w.ScaledPlane = BC250_WDDM_SCALED_PLANE_CHECK;
+        w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+        w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        w.Source[1].PrimaryAddress.QuadPart = 0x1000; w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+
+        memset(&ck2, 0, sizeof(ck2)); memset(&p2s, 0, sizeof(p2s));
+        ck2.PlaneCount = 1u; ck2.pPlanes = &p2s;
+        p2s.hAllocation = &desktop; p2s.VidPnSourceId = 1u; p2s.LayerIndex = 0u;
+        p2s.PlaneAttributes.SrcRect = (RECT){0, 0, 1366, 768};
+        p2s.PlaneAttributes.DstRect = (RECT){0, 0, 1366, 768};
+        p2s.PlaneAttributes.ClipRect = (RECT){0, 0, 1366, 768};
+        p2s.PlaneAttributes.Rotation = D3DDDI_ROTATION_IDENTITY;
+        p2s.PlaneAttributes.VideoFrameFormat = DXGK_MULTIPLANE_OVERLAY_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        p2s.PlaneAttributes.ColorSpaceType = D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        p2s.PlaneAttributes.StereoFormat = DXGK_MULTIPLANE_OVERLAY_STEREO_FORMAT_MONO;
+        p2s.PlaneAttributes.StereoFlipMode = DXGK_MULTIPLANE_OVERLAY_STEREO_FLIP_NONE;
+        p2s.PlaneAttributes.StretchQuality = DXGK_MULTIPLANE_OVERLAY_STRETCH_QUALITY_BILINEAR;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport2(&d, &ck2) == STATUS_SUCCESS && ck2.Supported);
+
+        /* Stop OTG1 between Check2 and SetAddress2. */
+        Bc250OtgSetRunning(d.Otg, 1u, FALSE);
+        memset(&set2, 0, sizeof(set2)); memset(&pl2, 0, sizeof(pl2));
+        set2.VidPnSourceId = 1u; set2.PlaneCount = 1u; set2.pPlanes = &pl2;
+        pl2.LayerIndex = 0u; pl2.Enabled = TRUE; pl2.hAllocation = &desktop;
+        pl2.AllocationSegment = BC250_WDDM_SEGMENT_VRAM;
+        pl2.PlaneAttributes = p2s.PlaneAttributes;
+
+        /* 2a. MPO2 FlipImmediate == 1 on stopped OTG1: immediate STATUS_SUCCESS, zero HW write, no DPC. */
+        set2.Flags.Value = 0; set2.Flags.FlipImmediate = 1;
+        pl2.AllocationAddress.QuadPart = 0x51000;
+        hwBefore = hardware; dpcBefore = dpcs;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(&d, &set2) == STATUS_SUCCESS);
+        CHECK(hardware == hwBefore && dpcs == dpcBefore && reports == 0);
+        CHECK(w.Source[1].PrimaryAddress.QuadPart == 0x51000 && w.Source[1].PrimaryNeedsRestore &&
+              !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u && w.Source[1].Mpo3.PendingValid == 0u);
+
+        /* 2b. MPO2 FlipOnNextVSync == 1 on stopped OTG1, route STAYS gone -> deferred DPC reports strictly once. */
+        set2.Flags.Value = 0; set2.Flags.FlipOnNextVSync = 1;
+        pl2.AllocationAddress.QuadPart = 0x52000;
+        hwBefore = hardware; dpcBefore = dpcs;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(&d, &set2) == STATUS_SUCCESS);
+        CHECK(hardware == hwBefore && dpcs == dpcBefore + 1 && reports == 0);
+        CHECK(w.Source[1].PrimaryAddress.QuadPart == 0x52000 && w.Source[1].PrimaryNeedsRestore &&
+              w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch != 0u && w.Source[1].Mpo3.PendingValid == 0u);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 1 && reported == 0x52000 && reported_target == BC250_CHILD_UID + 1u &&
+              !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u);
+        /* Repeated DPC emits zero extra reports. */
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 1);
+
+        /* 2c. MPO2 FlipOnNextVSync == 1 on stopped OTG1, route RETURNS BEFORE DPC (without any hardware write of
+         *     0x53000!) -> DPC suppresses (0 reports), real VSync retires in software via WddmOwedUnshown strictly
+         *     once (zero wedge!). */
+        reports = 0; reported = 0;
+        displayed = 0x1000; pending = 0;
+        pl2.AllocationAddress.QuadPart = 0x53000;
+        hwBefore = hardware; dpcBefore = dpcs;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(&d, &set2) == STATUS_SUCCESS);
+        CHECK(hardware == hwBefore && dpcs == dpcBefore + 1 && reports == 0 &&
+              w.Source[1].DesiredOwed && w.Source[1].PrimaryNeedsRestore && w.Source[1].StoppedRouteEpoch != 0u);
+        Bc250OtgSetRunning(d.Otg, 1u, TRUE);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 0 && w.Source[1].DesiredOwed);
+        /* Real VSync on OTG1 completes strictly once WITHOUT forging displayed == 0x53000! */
+        Bc250OtgAckIsr(&d.Otg[1]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 1 && reported == 0x53000 && reported_target == BC250_CHILD_UID + 1u &&
+              !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u);
+        /* Repeated DPC (and subsequent VSync with VSyncEnabled=0) emit zero extra reports. */
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        CHECK(reports == 1);
+        w.VSyncEnabled = 0;
+        Bc250OtgAckIsr(&d.Otg[1]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+        w.VSyncEnabled = 1;
+        CHECK(reports == 1);
+
+        /* 2d. Route returned -> next SetAddress2 programs hardware cleanly (valid picture). */
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(&d, &set2) == STATUS_SUCCESS);
+        CHECK(hardware == hwBefore + 1 && plane_card == 0x53000 && !w.Source[1].PrimaryNeedsRestore);
+    }
+#endif
+
+    /* 3. Legacy SetVidPnSourceAddress on stopped OTG (FlipImmediate + FlipOnNextVSync both orderings + return). */
+    Setup(&d, &w, 0);
+    w.SourceCount = 2u;
+    w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
+    w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+    w.Source[1].PrimaryAddress.QuadPart = 0x1000; w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    Bc250OtgSetRunning(d.Otg, 1u, FALSE);
+    memset(&flip, 0, sizeof(flip));
+    flip.VidPnSourceId = 1u; flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; flip.hAllocation = &desktop;
+    /* 3a. FlipImmediate on stopped OTG. */
+    flip.Flags.FlipImmediate = 1; flip.PrimaryAddress.QuadPart = 0x61000;
+    hwBefore = hardware; dpcBefore = dpcs;
+    CHECK(Flip(&d, &flip) == STATUS_SUCCESS && hardware == hwBefore && dpcs == dpcBefore &&
+          w.Source[1].PrimaryAddress.QuadPart == 0x61000 && w.Source[1].PrimaryNeedsRestore &&
+          !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u);
+    /* 3b. FlipOnNextVSync on stopped OTG, route stays gone -> DPC reports strictly once. */
+    flip.Flags.Value = 0; flip.Flags.FlipOnNextVSync = 1; flip.PrimaryAddress.QuadPart = 0x62000;
+    hwBefore = hardware; dpcBefore = dpcs;
+    CHECK(Flip(&d, &flip) == STATUS_SUCCESS && hardware == hwBefore && dpcs == dpcBefore + 1 &&
+          w.Source[1].PrimaryAddress.QuadPart == 0x62000 && w.Source[1].PrimaryNeedsRestore &&
+          w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch != 0u);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && reported == 0x62000 && reported_target == BC250_CHILD_UID + 1u &&
+          !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1);
+    /* 3c. FlipOnNextVSync on stopped OTG, route returns before DPC (without hardware write of 0x63000!) ->
+     *     DPC suppresses, real VSync retires strictly once via WddmOwedUnshown (zero wedge!). */
+    reports = 0; reported = 0;
+    displayed = 0x1000; pending = 0;
+    flip.PrimaryAddress.QuadPart = 0x63000;
+    hwBefore = hardware; dpcBefore = dpcs;
+    CHECK(Flip(&d, &flip) == STATUS_SUCCESS && hardware == hwBefore && dpcs == dpcBefore + 1 &&
+          w.Source[1].DesiredOwed && w.Source[1].PrimaryNeedsRestore && w.Source[1].StoppedRouteEpoch != 0u);
+    Bc250OtgSetRunning(d.Otg, 1u, TRUE);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 0 && w.Source[1].DesiredOwed);
+    Bc250OtgAckIsr(&d.Otg[1]);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && reported == 0x63000 && reported_target == BC250_CHILD_UID + 1u &&
+          !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u);
+    /* 3d. Resume then re-stop BEFORE any real VSync fires -> DPC retires cleanly once, zero wedge! */
+    Bc250OtgSetRunning(d.Otg, 1u, FALSE);
+    reports = 0; reported = 0;
+    flip.PrimaryAddress.QuadPart = 0x64000;
+    CHECK(Flip(&d, &flip) == STATUS_SUCCESS && w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch != 0u);
+    Bc250OtgSetRunning(d.Otg, 1u, TRUE);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 0 && w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch != 0u);
+    Bc250OtgSetRunning(d.Otg, 1u, FALSE);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && reported == 0x64000 && reported_target == BC250_CHILD_UID + 1u &&
+          !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u);
+    /* 3e. Unbound secondary source after prior bind resolves LastTargetId under L; never-bound secondary
+     *     source suppresses instead of emitting D3DDDI_ID_UNINITIALIZED (0xFFFFFFFFu). */
+    Bc250OtgUnbind(d.Otg, &d.OtgActiveMask, 1u);
+    reports = 0; reported = 0; reported_target = 0;
+    flip.PrimaryAddress.QuadPart = 0x65000;
+    CHECK(Flip(&d, &flip) == STATUS_SUCCESS && w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch != 0u);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 1 && reported == 0x65000 && reported_target == BC250_CHILD_UID + 1u && !w.Source[1].DesiredOwed);
+    w.Source[1].LastTargetId = 0u;
+    reports = 0; reported = 0; reported_target = 0;
+    flip.PrimaryAddress.QuadPart = 0x66000;
+    CHECK(Flip(&d, &flip) == STATUS_SUCCESS && w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch != 0u);
+    irq = DISPATCH_LEVEL; WddmDcnVsync(&d); irq = 0;
+    CHECK(reports == 0 && !w.Source[1].DesiredOwed && w.Source[1].StoppedRouteEpoch == 0u);
+    /* 3f. Detached-adapter guard (H1): Device->Wddm == NULL with Otg == NULL + BC250_WDDM_NOTIFY_STOPPED_ROUTE
+     *     suppresses cleanly inside WddmNotifyRoutine (Suppressed == TRUE, 0 interrupts, 0 DPCs). */
+    {
+        BC250_WDDM_NOTIFY n;
+        memset(&n, 0, sizeof(n));
+        n.Device = &d;
+        n.Source = &w.Source[1];
+        n.Otg = NULL;
+        n.Flags = BC250_WDDM_NOTIFY_CHECK_SEQ | BC250_WDDM_NOTIFY_SOFTWARE | BC250_WDDM_NOTIFY_STOPPED_ROUTE;
+        n.Data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+        n.Data.CrtcVsync.VidPnTargetId = BC250_CHILD_UID + 1u;
+        n.Data.CrtcVsync.PhysicalAddress.QuadPart = 0x66000;
+        d.Wddm = NULL;
+        reports = 0; dpcBefore = dpcs;
+        WddmNotifyRoutine(&n);
+        d.Wddm = &w;
+        CHECK(n.Suppressed && reports == 0 && dpcs == dpcBefore);
+    }
+    /* Route return -> next flip programs hardware cleanly. */
+    Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    hwBefore = hardware;
+    flip.PrimaryAddress.QuadPart = 0x63000;
+    CHECK(Flip(&d, &flip) == STATUS_SUCCESS && hardware == hwBefore + 1 && plane_card == 0x63000 &&
+          !w.Source[1].PrimaryNeedsRestore);
+
+    /* 4. Hotplug active_sources: 1 -> 2 in-flight DirectFlip continuity:
+     *    KMD continues admitting in-flight flips on source 0 (including SharedPrimaryTransition) while
+     *    MULTI_SOURCE turns on and bc250_direct_flip_reason stands down cleanly to FALSE. */
+    {
+        struct bc250_scanout_caps caps;
+        struct bc250_direct_flip_resource client, comp;
+        ULONG singleSrc = 0u, activeSrcs;
+
+        Setup(&d, &w, 0);
+        w.SourceCount = 4u;
+        activeSrcs = Bc250OtgActiveSourceTopology(d.Otg, (ULONG)d.OtgActiveMask, w.SourceCount, &singleSrc);
+        CHECK(activeSrcs == 1u && singleSrc == 0u);
+        memset(&caps, 0, sizeof(caps));
+        caps.magic = BC250_SCANOUT_CAPS_MAGIC; caps.version = BC250_SCANOUT_CAPS_VERSION;
+        caps.size = sizeof(caps); caps.post_width = 1366; caps.post_height = 768;
+        caps.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP |
+                     bc250_scanout_pack_source_topology(w.SourceCount, activeSrcs, singleSrc);
+        memset(&client, 0, sizeof(client)); memset(&comp, 0, sizeof(comp));
+        client.recorded = 1; client.opened = 1; client.primary = 1; client.shared = 1;
+        client.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
+        client.width = 1366; client.height = 768; client.pitch = 5632; client.format = AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM;
+        client.record.Magic = BC250_SURFACE_RESOURCE_MAGIC; client.record.Version = BC250_SURFACE_RESOURCE_TEXTURE_VERSION;
+        client.record.Shared = 1u; client.record.Access = BC250_SURFACE_RESOURCE_PRIMARY | BC250_SURFACE_RESOURCE_SCANOUT;
+        comp = client; comp.opened = 0; comp.shared = 0; comp.vidpn_source = 0u;
+        comp.record.Shared = 0u; comp.record.Access = BC250_SURFACE_RESOURCE_PRIMARY;
+        CHECK(bc250_direct_flip_reason(&caps, &client, &comp, 0u) == BC250_DIRECT_FLIP_OK);
+
+        /* Hotplug 2nd active monitor on source 1 -> active_sources becomes 2, MULTI_SOURCE turns on. */
+        Bc250OtgBind(d.Otg, &d.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+        activeSrcs = Bc250OtgActiveSourceTopology(d.Otg, (ULONG)d.OtgActiveMask, w.SourceCount, &singleSrc);
+        CHECK(activeSrcs == 2u);
+        caps.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP |
+                     bc250_scanout_pack_source_topology(w.SourceCount, activeSrcs, singleSrc);
+        CHECK((caps.flags & BC250_SCANOUT_CAPS_MULTI_SOURCE) != 0u && bc250_scanout_single_source(&caps) == 0);
+        /* DWM CheckDirectFlipSupport stands down cleanly to FALSE. */
+        CHECK(bc250_direct_flip_reason(&caps, &client, &comp, 0u) == BC250_DIRECT_FLIP_VIDPN_SOURCE);
+        /* In-flight DirectFlip on source 0 (with SharedPrimaryTransition = 1) is STILL accepted by KMD! */
+        hwBefore = hardware;
+        memset(&flip, 0, sizeof(flip));
+        flip.VidPnSourceId = 0u; flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+        flip.PrimaryAddress.QuadPart = 0x71000; flip.hAllocation = &desktop;
+        flip.Flags.FlipOnNextVSync = 1; flip.Flags.SharedPrimaryTransition = 1;
+        CHECK(Flip(&d, &flip) == STATUS_SUCCESS && hardware == hwBefore + 1 &&
+              w.Source[0].PrimaryAddress.QuadPart == 0x71000 && w.Source[0].DesiredOwed);
+        /* Same for in-flight MPO3 flip on source 0 with SharedPrimaryTransition = 1. */
+        ctx.hAllocation = &desktop; ctx.SegmentId = BC250_WDDM_SEGMENT_VRAM; ctx.SegmentAddress.QuadPart = 0x72000;
+        p3.PresentId = 9101;
+        p3.InputFlags.Value = 0; p3.InputFlags.Enabled = 1;
+        p3.InputFlags.FlipOnNextVSync = 1; p3.InputFlags.SharedPrimaryTransition = 1;
+        set3.VidPnSourceId = 0u;
+        CHECK(Flip3(&d, &set3) == STATUS_SUCCESS && hardware == hwBefore + 2 &&
+              w.Source[0].PrimaryAddress.QuadPart == 0x72000 && w.Source[0].Mpo3.PendingValid == 1u);
+    }
+}
+
 int main(void)
 {
     int level;
@@ -5988,6 +6339,7 @@ int main(void)
     PerOtgVsync5a();
     CloneCompletion5b();
     CrossSourceDirectFlipProof();
+    CheckStopSetAndHotplugContinuity();
     /* Render-only adapter (DisplayBackend == NONE): display/MPO/flip/CRTC_VSYNC DDIs fail closed cleanly while
      * DXGK_INTERRUPT_DMA_COMPLETED stays enabled. */
     {

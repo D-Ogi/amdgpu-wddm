@@ -195,7 +195,20 @@ inline ScanoutPrimaryDecision scanout_primary_decide(const ScanoutSource *source
         mode_width=mode_height=0;
     } else if (vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED) {
         out.reason=ScanoutPrimaryReason::VidPnSource; return out;
-    } else out.caps=query_scanout_caps(source->adapter,source->query);
+    } else {
+        out.caps=query_scanout_caps(source->adapter,source->query);
+        if (out.caps.magic==BC250_SCANOUT_CAPS_MAGIC && out.caps.version==BC250_SCANOUT_CAPS_VERSION) {
+            if (vidpn_source>=bc250_scanout_source_count(&out.caps)) {
+                out.reason=ScanoutPrimaryReason::VidPnSource; return out;
+            }
+            if (!compositor && !source->compositor &&
+                (out.caps.flags&BC250_SCANOUT_CAPS_DIRECT_FLIP)!=0u &&
+                (!bc250_scanout_single_source(&out.caps) ||
+                 vidpn_source!=bc250_scanout_single_active_source(&out.caps))) {
+                out.reason=ScanoutPrimaryReason::VidPnSource; return out;
+            }
+        }
+    }
     out.desktop_read=source->desktop_route!=nullptr;
     if (out.desktop_read) out.desktop_status=source->desktop_route(&out.desktop);
     // C71: D3DKMT_SETDISPLAYMODE takes the new mode's primary as input, so the runtime creates that primary

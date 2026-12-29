@@ -82,9 +82,23 @@
 // this bit lets application shells admit scan-out primaries in AppContainer while preserving the
 // fail-safe stand-down on older kernel drivers where the bit is 0.
 #define BC250_SCANOUT_CAPS_DESKTOP_GPU 0x40u
-// Set by KMD when the adapter exposes more than one video present source (SourceCount > 1).
-// When clear on a valid DIRECT_FLIP trailer, the adapter is confirmed single-source (source 0 only).
+// Set by KMD when the adapter does not have exactly one active video present source
+// (0 active sources or >= 2 distinct active sources). When clear on a valid DIRECT_FLIP
+// trailer, exactly one active source is confirmed (named by single_active_source below).
 #define BC250_SCANOUT_CAPS_MULTI_SOURCE 0x100u
+// Packed 4-bit active VidPn source id (bits 9..12, valid 0..14) when MULTI_SOURCE is clear.
+#define BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_SHIFT 9u
+#define BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_MASK  0x1E00u
+// Packed 4-bit adapter VidPn source count (bits 13..16, 1..15; 0 decodes as legacy 1u).
+#define BC250_SCANOUT_CAPS_SOURCE_COUNT_SHIFT 13u
+#define BC250_SCANOUT_CAPS_SOURCE_COUNT_MASK  0x1E000u
+#define BC250_SCANOUT_CAPS_MAX_SOURCES 15u
+typedef char bc250_scanout_caps_topology_bits_check[
+    ((0xFu << BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_SHIFT) == BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_MASK &&
+     (0xFu << BC250_SCANOUT_CAPS_SOURCE_COUNT_SHIFT) == BC250_SCANOUT_CAPS_SOURCE_COUNT_MASK &&
+     (BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_MASK & 0x1FFu) == 0u &&
+     (BC250_SCANOUT_CAPS_SOURCE_COUNT_MASK & (0x1FFu | BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_MASK)) == 0u)
+        ? 1 : -1];
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 /* A fixed client policy for this driver load. Keep the desktop primary, its
@@ -219,11 +233,63 @@ static __inline int bc250_scanout_caps_desktop_gpu(const struct bc250_scanout_ca
     return (caps->flags & BC250_SCANOUT_CAPS_DESKTOP_GPU) != 0u;
 }
 
-// Confirmed single-source adapter: valid trailer with DIRECT_FLIP and MULTI_SOURCE clear.
+// Adapter VidPn source count packed in flags bits 13..16; 0 decodes as legacy 1u.
+static __inline unsigned int bc250_scanout_source_count(const struct bc250_scanout_caps* caps)
+{
+    unsigned int count;
+    if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION)
+        return 1u;
+    count = (caps->flags & BC250_SCANOUT_CAPS_SOURCE_COUNT_MASK) >> BC250_SCANOUT_CAPS_SOURCE_COUNT_SHIFT;
+    return count ? count : 1u;
+}
+
+// Active VidPn source id packed in flags bits 9..12 when a single source is active (0..14).
+static __inline unsigned int bc250_scanout_single_active_source(const struct bc250_scanout_caps* caps)
+{
+    unsigned int src;
+    unsigned int count;
+    if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION)
+        return 0u;
+    src = (caps->flags & BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_MASK) >> BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_SHIFT;
+    count = bc250_scanout_source_count(caps);
+    return src < count ? src : 0u;
+}
+
+// Packs live source topology into the v1 trailer flags word without altering the 24-byte ABI.
+// Sets MULTI_SOURCE iff active_sources != 1 (0 active or >= 2 distinct active sources).
+static __inline unsigned int bc250_scanout_pack_source_topology(
+    unsigned int source_count, unsigned int active_sources, unsigned int single_active_source)
+{
+    unsigned int flags = 0u;
+    unsigned int count = source_count <= BC250_SCANOUT_CAPS_MAX_SOURCES
+        ? source_count : BC250_SCANOUT_CAPS_MAX_SOURCES;
+    if (count > 0u)
+        flags |= (count << BC250_SCANOUT_CAPS_SOURCE_COUNT_SHIFT) & BC250_SCANOUT_CAPS_SOURCE_COUNT_MASK;
+    if (active_sources == 1u && count > 0u && single_active_source < count &&
+        single_active_source < BC250_SCANOUT_CAPS_MAX_SOURCES)
+    {
+        flags |= (single_active_source << BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_SHIFT) &
+                 BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_MASK;
+    }
+    else
+    {
+        flags |= BC250_SCANOUT_CAPS_MULTI_SOURCE;
+    }
+    return flags;
+}
+
+// Confirmed single active source: valid trailer with DIRECT_FLIP, MULTI_SOURCE clear,
+// and packed single_active_source strictly below packed source_count.
 static __inline int bc250_scanout_single_source(const struct bc250_scanout_caps* caps)
 {
+    unsigned int src;
+    unsigned int count;
     if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION ||
         !(caps->flags & BC250_SCANOUT_CAPS_DIRECT_FLIP))
         return 0;
-    return (caps->flags & BC250_SCANOUT_CAPS_MULTI_SOURCE) == 0u;
+    if ((caps->flags & BC250_SCANOUT_CAPS_MULTI_SOURCE) != 0u)
+        return 0;
+    src = (caps->flags & BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_MASK) >> BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_SHIFT;
+    count = bc250_scanout_source_count(caps);
+    return src < count ? 1 : 0;
 }

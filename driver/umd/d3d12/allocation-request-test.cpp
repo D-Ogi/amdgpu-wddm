@@ -625,11 +625,30 @@ int main() {
         CHECK(scanout_decide(scanout_request(none),on,0,false,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::DesktopRoute);
         CHECK(scanout_decide(scanout_request(none),off,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
         CHECK(scanout_decide(scanout_request(none),flagless,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
-        // Multi-source adapter: D3D12 create-resource carries no VidPnSourceId, so scanout_decide stands down
-        // to CapsClosed for both identical and different modes (ForceCpu/DesktopRoute/ModeOff still win first).
-        const bc250_scanout_caps multi=caps_on(1920,1200,BC250_SCANOUT_CAPS_MULTI_SOURCE);
-        CHECK(bc250_scanout_single_source(&on)==1 && bc250_scanout_single_source(&multi)==0 &&
-              bc250_scanout_single_source(&flagless)==0 && bc250_scanout_single_source(nullptr)==0);
+        // Multi-source and live active_sources topology checks (P019.6 Pre 6c):
+        // - Legacy v1 trailer (bits 9..16 == 0) decodes to source_count == 1u, single_active_source == 0u.
+        // - SourceCount = 4, active_sources = 1 (single_active_source = 0 or 1) admits scanout.
+        // - active_sources = 0 or >= 2 (MULTI_SOURCE set) or corrupt single_active_source >= source_count stands down to CapsClosed.
+        const bc250_scanout_caps multi=caps_on(1920,1200,bc250_scanout_pack_source_topology(4u,2u,0u));
+        const bc250_scanout_caps zeroActive=caps_on(1920,1200,bc250_scanout_pack_source_topology(4u,0u,0u));
+        const bc250_scanout_caps src4Act0=caps_on(1920,1200,bc250_scanout_pack_source_topology(4u,1u,0u));
+        const bc250_scanout_caps src4Act1=caps_on(1920,1200,bc250_scanout_pack_source_topology(4u,1u,1u));
+        bc250_scanout_caps corruptSrc=caps_on(1920,1200,
+            (4u<<BC250_SCANOUT_CAPS_SOURCE_COUNT_SHIFT)|(4u<<BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_SHIFT));
+        CHECK(bc250_scanout_single_source(&on)==1 && bc250_scanout_source_count(&on)==1u &&
+              bc250_scanout_single_active_source(&on)==0u);
+        CHECK(bc250_scanout_single_source(&src4Act0)==1 && bc250_scanout_source_count(&src4Act0)==4u &&
+              bc250_scanout_single_active_source(&src4Act0)==0u);
+        CHECK(bc250_scanout_single_source(&src4Act1)==1 && bc250_scanout_source_count(&src4Act1)==4u &&
+              bc250_scanout_single_active_source(&src4Act1)==1u);
+        CHECK(bc250_scanout_single_source(&multi)==0 && bc250_scanout_source_count(&multi)==4u);
+        CHECK(bc250_scanout_single_source(&zeroActive)==0 && bc250_scanout_source_count(&zeroActive)==4u);
+        CHECK(bc250_scanout_single_source(&corruptSrc)==0 && bc250_scanout_single_source(&flagless)==0 &&
+              bc250_scanout_single_source(nullptr)==0);
+        CHECK(scanout_decide(scanout_request(none),src4Act0,0,true,bgra,1920,1200,pitch,false).admitted);
+        CHECK(scanout_decide(scanout_request(none),src4Act1,0,true,bgra,1920,1200,pitch,false).admitted);
+        CHECK(scanout_decide(scanout_request(none),zeroActive,0,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::CapsClosed);
+        CHECK(scanout_decide(scanout_request(none),corruptSrc,0,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::CapsClosed);
         CHECK(scanout_decide(scanout_request(none),multi,0,true,bgra,1920,1200,pitch,false).reason==ScanoutStandDown::CapsClosed);
         CHECK(!scanout_decide(scanout_request(none),multi,0,true,bgra,1920,1200,pitch,false).admitted);
         CHECK(scanout_decide(scanout_request(none),multi,0,true,bgra,1920,1080,pitch,true).reason==ScanoutStandDown::CapsClosed);
@@ -660,6 +679,16 @@ int main() {
                                 false,BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
         CHECK(d.prepare_surface(1920,1080,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1080,owner,false,true,true,false,
                                 false,BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
+        // Multi-source range bounds: SourceId < sourceCount admitted (including source 1 on 4-source adapter);
+        // SourceId >= sourceCount or >= BC250_SCANOUT_CAPS_MAX_SOURCES refused with E_INVALIDARG.
+        CHECK(d.prepare_surface(1920,1200,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1200,owner,false,true,true,false,
+                                false,1u,4u)==S_OK && d.info.VidPnSourceId==1u);
+        CHECK(d.prepare_surface(1920,1200,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1200,owner,false,true,true,false,
+                                false,4u,4u)==E_INVALIDARG);
+        CHECK(d.prepare_surface(1920,1200,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1200,owner,false,true,true,false,
+                                false,BC250_SCANOUT_CAPS_MAX_SOURCES)==E_INVALIDARG);
+        CHECK(d.prepare_surface(1920,1200,pitch,D3DDDIFMT_A8R8G8B8,uint64_t(pitch)*1200,owner,false,true,true,false,
+                                false,0u,0u)==E_INVALIDARG);
         for(const auto& c:cases) {
             if(c.reason!=ScanoutStandDown::Admitted)continue;
             const auto* row=amdgpu_wddm_surface_format_by_dxgi(c.dxgi);

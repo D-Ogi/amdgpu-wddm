@@ -1665,63 +1665,83 @@ static void FrontRuleTests()
         a = client;
         a.vidpn_source = 1;
         run(caps, &a, &compositor, FlipRefusal::vidpn_source, "a client on another video present source");
-        // Asymmetric opened-resource VidPnSourceId truth table:
-        // On confirmed single-source (MULTI_SOURCE clear): only source 0 (or implicit missing pPrimaryDesc)
-        // is admitted; explicit non-zero sources (1, 2) are refused for both normal and IMMEDIATE checks.
-        // On multi-source (MULTI_SOURCE set): explicit matching sources (0, 1, 2) are admitted; missing
-        // pPrimaryDesc and mismatches are refused.
+        // Asymmetric opened-resource VidPnSourceId truth table (P019.6 Pre 6c):
+        // - Whenever MULTI_SOURCE is set (active_sources == 0 or >= 2), refuse ALL pairs (implicit or explicit).
+        // - When active_sources == 1 (MULTI_SOURCE clear): admit only active_src (0 or nonzero e.g. 1 on a 4-source
+        //   adapter), resolve vidpn_source_implicit to active_src, and reject any explicit source >= source_count.
         {
             bc250_scanout_caps multi = caps;
-            multi.flags |= BC250_SCANOUT_CAPS_MULTI_SOURCE;
+            multi.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | bc250_scanout_pack_source_topology(4u, 2u, 0u);
+            bc250_scanout_caps zeroActive = caps;
+            zeroActive.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | bc250_scanout_pack_source_topology(4u, 0u, 0u);
+            bc250_scanout_caps src4Act0 = caps;
+            src4Act0.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | bc250_scanout_pack_source_topology(4u, 1u, 0u);
+            bc250_scanout_caps src4Act1 = caps;
+            src4Act1.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | bc250_scanout_pack_source_topology(4u, 1u, 1u);
             Resource cl = client, cp = compositor;
             cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
             cp.vidpn_source = 0;
-            run(caps, &cl, &cp, FlipRefusal::none, "opened client UNINIT against compositor source 0 (single)");
-            run(multi, &cl, &cp, FlipRefusal::none, "opened client UNINIT against compositor source 0 (multi)");
-            // Single-source rejects explicit non-zero sources (1, 2) in normal and IMMEDIATE modes.
-            cp.vidpn_source = 1;
-            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 1 on single-source");
-            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 1 on single-source (IMMEDIATE)",
-                kFlipCheckImmediate);
-            cl.vidpn_source = 1;
-            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "client 1 against source 1 on single-source");
-            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "client 1 against source 1 on single-source (IMMEDIATE)",
-                kFlipCheckImmediate);
-            cp.vidpn_source = 2;
-            cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
-            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 2 on single-source");
-            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 2 on single-source (IMMEDIATE)",
-                kFlipCheckImmediate);
-            // Multi-source admits explicit non-zero sources (1, 2) and refuses mismatches.
-            cp.vidpn_source = 1;
-            cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
-            run(multi, &cl, &cp, FlipRefusal::none, "opened client UNINIT against compositor source 1 (multi)");
-            cl.vidpn_source = 1;
-            run(multi, &cl, &cp, FlipRefusal::none, "client source 1 against compositor source 1 (multi)");
+            // Legacy v1 trailer (bits 9..16 == 0) decodes to source_count = 1u, active_src = 0u.
+            run(caps, &cl, &cp, FlipRefusal::none, "opened client UNINIT against compositor source 0 (legacy single)");
+            run(src4Act0, &cl, &cp, FlipRefusal::none, "opened client UNINIT against source 0 (4-source active 0)");
+            // MULTI_SOURCE (active_sources == 2 or 0) stands down ALL pairs.
+            run(multi, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 0 (multi stand-down)");
+            run(zeroActive, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 0 (0 active)");
             cl.vidpn_source = 0;
-            run(multi, &cl, &cp, FlipRefusal::vidpn_source, "client source 0 against compositor source 1 (multi)");
-            cl.vidpn_source = 1;
-            cp.vidpn_source = 0;
-            run(multi, &cl, &cp, FlipRefusal::vidpn_source, "client source 1 against compositor source 0 (multi)");
-            cp.vidpn_source = 2;
+            run(multi, &cl, &cp, FlipRefusal::vidpn_source, "client 0 against source 0 (multi stand-down)");
+            cp.vidpn_source = 1;
             cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
-            run(multi, &cl, &cp, FlipRefusal::none, "opened client UNINIT against compositor source 2 (multi)");
-            // Explicit UNINITIALIZED on compositor is refused on both single- and multi-source.
+            run(multi, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 1 (multi stand-down)");
+            cl.vidpn_source = 1;
+            run(multi, &cl, &cp, FlipRefusal::vidpn_source, "client 1 against source 1 (multi stand-down)");
+            // Single-source active 0 rejects explicit non-zero sources (1, 2, 4) in normal and IMMEDIATE modes.
+            cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
+            cp.vidpn_source = 1;
+            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 1 on legacy single");
+            run(src4Act0, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 1 (4-source active 0)");
+            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against source 1 on single (IMMEDIATE)",
+                kFlipCheckImmediate);
+            cl.vidpn_source = 1;
+            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "client 1 against source 1 on legacy single");
+            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "client 1 against source 1 on single (IMMEDIATE)",
+                kFlipCheckImmediate);
+            cp.vidpn_source = 4;
+            cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
+            run(src4Act0, &cl, &cp, FlipRefusal::vidpn_source, "out-of-range compositor source 4 on 4-source");
+            // SourceCount = 4, active_sources = 1, single_active_source = 1 (external monitor alone on source 1).
+            cp.vidpn_source = 1;
+            cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
+            run(src4Act1, &cl, &cp, FlipRefusal::none, "opened client UNINIT against source 1 (4-source active 1)");
+            cl.vidpn_source = 1;
+            run(src4Act1, &cl, &cp, FlipRefusal::none, "client 1 against source 1 (4-source active 1)");
+            cl.vidpn_source = 0;
+            run(src4Act1, &cl, &cp, FlipRefusal::vidpn_source, "client 0 against source 1 (4-source active 1)");
+            cl.vidpn_source = 4;
+            run(src4Act1, &cl, &cp, FlipRefusal::vidpn_source, "out-of-range client source 4 (4-source active 1)");
+            cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
+            cp.vidpn_source = 0;
+            run(src4Act1, &cl, &cp, FlipRefusal::vidpn_source, "compositor source 0 refused when active_src == 1");
+            // Explicit UNINITIALIZED on compositor is refused on all topologies.
             cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
             cp.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
             cp.vidpn_source_implicit = false;
             run(caps, &cl, &cp, FlipRefusal::vidpn_source, "both UNINIT (explicit compositor UNINIT, single)");
+            run(src4Act1, &cl, &cp, FlipRefusal::vidpn_source, "both UNINIT (explicit compositor UNINIT, active 1)");
             run(multi, &cl, &cp, FlipRefusal::vidpn_source, "both UNINIT (explicit compositor UNINIT, multi)");
-            // Missing pPrimaryDesc (vidpn_source_implicit == true) preserves prior source-0 admission ONLY
-            // on a confirmed single-source adapter, and fails closed on multi-source.
+            // Missing pPrimaryDesc (vidpn_source_implicit == true) resolves to active_src when single == 1,
+            // and fails closed on MULTI_SOURCE.
             cp.vidpn_source_implicit = true;
-            run(caps, &cl, &cp, FlipRefusal::none, "opened client UNINIT against implicit compositor on single-source");
-            cl.vidpn_source = 0;
-            run(caps, &cl, &cp, FlipRefusal::none, "client source 0 against implicit compositor on single-source");
+            run(caps, &cl, &cp, FlipRefusal::none, "opened client UNINIT against implicit compositor (legacy single)");
+            run(src4Act1, &cl, &cp, FlipRefusal::none, "opened client UNINIT against implicit compositor (active 1)");
             cl.vidpn_source = 1;
-            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "client source 1 against implicit compositor on single-source");
+            run(src4Act1, &cl, &cp, FlipRefusal::none, "client 1 against implicit compositor (active 1)");
+            cl.vidpn_source = 0;
+            run(src4Act1, &cl, &cp, FlipRefusal::vidpn_source, "client 0 against implicit compositor (active 1)");
+            run(caps, &cl, &cp, FlipRefusal::none, "client source 0 against implicit compositor on legacy single");
+            cl.vidpn_source = 1;
+            run(caps, &cl, &cp, FlipRefusal::vidpn_source, "client source 1 against implicit compositor on legacy single");
             cl.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
-            run(multi, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against implicit compositor on multi-source");
+            run(multi, &cl, &cp, FlipRefusal::vidpn_source, "opened client UNINIT against implicit compositor on multi");
             cp.vidpn_source_implicit = false;
             cp.vidpn_source = BC250_VIDPN_SOURCE_UNINITIALIZED;
             cl.vidpn_source = 0;
@@ -2362,8 +2382,9 @@ static void FrontAnswerChecks(const D3D11_1DDI_DEVICEFUNCS &device, D3D10DDI_HDE
     lb7a.Pitch = width * 4;
     lb7a.Size = (unsigned long long)lb7a.Pitch * height;
     // Multi-source and single-source missing-descriptor checks against the opened client (vidpn_source == UNINIT):
-    // - Explicit non-zero compositor primaries (VidPnSourceId = 1, 2) are refused on single-source (normal and
-    //   IMMEDIATE) and admitted when BC250_SCANOUT_CAPS_MULTI_SOURCE is set.
+    // - Explicit non-zero compositor primaries (VidPnSourceId = 1, 2) are refused on single-source source 0
+    //   (normal and IMMEDIATE) and also stand down when BC250_SCANOUT_CAPS_MULTI_SOURCE is set (all pairs stand
+    //   down until per-source trailer caps exist).
     // - Missing pPrimaryDesc (BIND_PRESENT, pPrimaryDesc == nullptr) preserves prior admission on confirmed
     //   single-source, and fails closed with rule=vidpn-source when BC250_SCANOUT_CAPS_MULTI_SOURCE is set.
     // - Explicit pPrimaryDesc->VidPnSourceId = D3DDDI_ID_UNINITIALIZED is ALWAYS refused even on single-source.
@@ -2385,11 +2406,22 @@ static void FrontAnswerChecks(const D3D11_1DDI_DEVICEFUNCS &device, D3D10DDI_HDE
               "TRUE for single-source compositor source 1 (IMMEDIATE)");
         CHECK(Has(lastLine(), "answer=0 rule=vidpn-source"), "single-source source 1 IMMEDIATE: %s",
               lastLine().c_str());
-        // Multi-source admits explicit VidPnSourceId = 1.
-        ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MULTI_SOURCE;
-        CHECK(ask(client, compSrc1, 0) == TRUE, "opened client against multi-source compositor source 1 refused: %s",
+        // SourceCount = 4, active_sources = 1, single_active_source = 1 admits explicit VidPnSourceId = 1
+        // and implicit compositor (missing pPrimaryDesc), while refusing compositor source 0.
+        ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | bc250_scanout_pack_source_topology(4u, 1u, 1u);
+        CHECK(ask(client, compSrc1, 0) == TRUE, "opened client against 4-source active-1 compositor refused: %s",
               lastLine().c_str());
-        CHECK(Has(lastLine(), "answer=1 rule=supported"), "multi-source source 1 compositor line: %s",
+        CHECK(Has(lastLine(), "answer=1 rule=supported"), "4-source active-1 compositor line: %s",
+              lastLine().c_str());
+        CHECK(ask(client, compositor, 0) == FALSE, "TRUE for compositor source 0 when active_src == 1");
+        CHECK(Has(lastLine(), "answer=0 rule=vidpn-source"), "active-1 source 0 refusal: %s", lastLine().c_str());
+        // Hotplug 2nd active screen (MULTI_SOURCE set): CheckDirectFlipSupport stands down to FALSE for ALL pairs.
+        ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP | bc250_scanout_pack_source_topology(4u, 2u, 0u);
+        CHECK(ask(client, compSrc1, 0) == FALSE, "TRUE for multi-source compositor source 1 (must stand down)");
+        CHECK(Has(lastLine(), "answer=0 rule=vidpn-source"), "multi-source source 1 stand-down: %s",
+              lastLine().c_str());
+        CHECK(ask(client, compositor, 0) == FALSE, "TRUE for multi-source compositor source 0 (must stand down)");
+        CHECK(Has(lastLine(), "answer=0 rule=vidpn-source"), "multi-source source 0 stand-down: %s",
               lastLine().c_str());
         ScanoutFlags = BC250_SCANOUT_CAPS_DIRECT_FLIP;
         // Single-source rejects explicit VidPnSourceId = 2 (normal and IMMEDIATE).

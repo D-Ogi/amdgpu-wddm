@@ -469,6 +469,7 @@ HRESULT DeviceOwner::close() {
             modules_[i]=nullptr;
         }
     }
+    vblank_pacer_.close();
     runtime_.DXGICallbacks=nullptr;
     bridge_={}; bridge_.device=&runtime_; errors_={}; initialized_=false; closing_=false; step_="none";
     return S_OK;

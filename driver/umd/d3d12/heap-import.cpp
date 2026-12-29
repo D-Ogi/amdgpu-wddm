@@ -933,6 +933,7 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
     const AMDGPU_WDDM_SURFACE_FORMAT* own=nullptr;
     bool surface_scanout=false;
     D3DDDI_VIDEO_PRESENT_SOURCE_ID surface_scanout_source=D3DDDI_ID_UNINITIALIZED;
+    uint32_t surface_scanout_source_count=BC250_SCANOUT_CAPS_MAX_SOURCES;
     uint32_t shared_bind=0;
     if(surface){
         const auto* r=request->resource;
@@ -1011,17 +1012,19 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
             const bool off=scanout_request().state==ScanoutSwitch::Off;
             const bc250_scanout_caps caps=off?bc250_scanout_caps{}:scanout_caps_now();
             const bool single_source=bc250_scanout_single_source(&caps)!=0;
+            const D3DDDI_VIDEO_PRESENT_SOURCE_ID active_source=bc250_scanout_single_active_source(&caps);
+            const uint32_t source_count=bc250_scanout_source_count(&caps);
             bc250_desktop_route desktop{};
             const unsigned desktop_status=off?BC250_DESKTOP_ROUTE_READ_ABSENT:desktop_route_now(&desktop);
             const bool desktop_gpu=scanout_desktop_gpu(desktop_status,&desktop,caps);
             ScanoutDecision decision=scanout_decide(scanout_request(),caps,force_cpu_,desktop_gpu,
                 unsigned(r->Format),unsigned(r->Width),r->Height,request->surface_row_pitch,false,force_cpu_denied_);
             // C71: a chain made before the mode commit is not the trailer's geometry yet. The kernel driver's
-            // mode list is asked only on a confirmed single-source adapter, and only a geometry it offers turns
-            // the answer; every later clause still applies, and the flip itself still waits for the commit.
+            // mode list is asked only on a confirmed single active source (querying that active source id),
+            // and only a geometry it offers turns the answer; every later clause still applies.
             ScanoutModeList modes=ScanoutModeList::NotRead;
             if(single_source && decision.reason==ScanoutStandDown::SourceGeometry){
-                modes=mode_list_now(BC250_SCANOUT_VIDPN_SOURCE,unsigned(r->Width),r->Height);
+                modes=mode_list_now(active_source,unsigned(r->Width),r->Height);
                 if(modes==ScanoutModeList::Offered)
                     decision=scanout_decide(scanout_request(),caps,force_cpu_,desktop_gpu,unsigned(r->Format),
                                             unsigned(r->Width),r->Height,request->surface_row_pitch,true,
@@ -1032,7 +1035,11 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
                                                              AMDGPU_WDDM_SURFACE_SCANOUT_PRIMARY);
                 // The decision has already admitted the row; a null here would be a contract drift between
                 // the two lookups, and the composed primary is the safe answer to that as well.
-                if(direct){row=direct;surface_scanout=true;surface_scanout_source=BC250_SCANOUT_VIDPN_SOURCE;}
+                if(direct){
+                    row=direct;surface_scanout=true;
+                    surface_scanout_source=active_source;
+                    surface_scanout_source_count=source_count;
+                }
             }
             scanout_note(decision,caps,force_cpu_,
                          off?"not-read":bc250_desktop_route_text(desktop_status,desktop.route),desktop.pid,modes,
@@ -1126,7 +1133,8 @@ HRESULT RuntimeHeapImports::allocate_import(const engine_ddi::MemoryRequest* req
             hr=allocation.prepare_surface(static_cast<uint32_t>(request->resource->Width),request->resource->Height,
                 request->surface_row_pitch,surface_format,request->byte_size,request->rt_owner.handle,
                 scanout_request().present_cached,!scanout_request().present_noprimary,surface_scanout,
-                driver_surface,false,surface_scanout?surface_scanout_source:D3DDDI_ID_UNINITIALIZED);
+                driver_surface,false,surface_scanout?surface_scanout_source:D3DDDI_ID_UNINITIALIZED,
+                surface_scanout_source_count);
         if(FAILED(hr))return hr;
     } else if(engine_layout_texture){
         report_.stage=ImportStage::Surface;

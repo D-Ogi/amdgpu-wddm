@@ -55,7 +55,8 @@ static engine_ddi::ImportedMemory* evict_free_target=nullptr;
 static HRESULT evict_free_result=S_OK;
 static bool evict_free_done=false;
 static unsigned surfaces=0;
-static unsigned scanout_surfaces=0;           // M15.14: primaries created with the v3 scan-out record
+static unsigned scanout_surfaces=0;
+D3DDDI_VIDEO_PRESENT_SOURCE_ID expected_scanout_source=BC250_SCANOUT_VIDPN_SOURCE;           // M15.14: primaries created with the v3 scan-out record
 static bool last_alloc_scanout=false;           // whether the most recent allocate_cb created a scan-out primary
 static unsigned scanout_block_composed=0;     // the composed primaries the M15.14 block made
 // M15.14 increment 3: the adapter's QueryAdapterInfo, answering with the trailer of "now". The geometry
@@ -155,7 +156,7 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
     a->pAllocationInfo->Flags==D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY){
   // M15.14, the scan-out primary: the same LB7A v1 description at the scan-out pitch, PRIMARY on the scan-out
   // video present source, under the 64-byte E26R v3 record with Access PRIMARY|SCANOUT.
-  assert(a->pPrivateDriverData && a->pAllocationInfo->VidPnSourceId==BC250_SCANOUT_VIDPN_SOURCE);
+  assert(a->pPrivateDriverData && a->pAllocationInfo->VidPnSourceId==expected_scanout_source);
   uint32_t w[8];std::memcpy(w,a->pAllocationInfo->pPrivateDriverData,sizeof(w));
   assert(w[0]==0x4137424Cu && w[1]==1 && w[2]==surface_width && w[3]==64 && w[4]==1024);
   assert(w[5]==surface_format && w[6]==65536 && w[7]==0);
@@ -1911,18 +1912,33 @@ int main(int argc,char** argv){
    // Multi-source adapter (BC250_SCANOUT_CAPS_MULTI_SOURCE): D3D12 create-resource has no VidPnSourceId,
    // so both identical-mode and different-mode creates stand down to composed primaries (D3DDDI_ID_UNINITIALIZED)
    // without calling mode_list_now with a guessed source 0.
-   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MULTI_SOURCE;
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,2u,0u);
    trailer_width=256;trailer_height=64;offered_width=256;offered_height=64;
    reads=mode_reads;create(false);assert(mode_reads==reads);
    trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
    reads=mode_reads;create(false);assert(mode_reads==reads);
+   // Zero active sources (active_sources == 0) also stands down cleanly.
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,0u,0u);
+   trailer_width=256;trailer_height=64;
+   reads=mode_reads;create(false);assert(mode_reads==reads);
+   // SourceCount = 4, active_sources = 1, single_active_source = 1 (external monitor alone on source 1):
+   // both matching mode and offered mode (mode_list_now queried on source 1!) admit scan-out on source 1.
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,1u,1u);
+   expected_scanout_source=1u;
+   trailer_width=256;trailer_height=64;
+   reads=mode_reads;create(shell_on);assert(mode_reads==reads);
+   trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
+   mode_source=D3DDDI_ID_UNINITIALIZED;
+   reads=mode_reads;create(shell_on);assert(mode_reads==reads+list_reads);
+   assert(!shell_on || mode_source==1u);
+   expected_scanout_source=BC250_SCANOUT_VIDPN_SOURCE;
    trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP;trailer_width=256;trailer_height=64;
    assert(carried.close_after_engine_retirement()==S_OK && carried.discard_metadata()==0);
    heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
    scanout_block_composed=surfaces-composed_before;
    const unsigned appcontainer_scanout=env_on?2u:0u;
-   assert(scanout_block_composed==(shell_on?11u:16u)+(5u-appcontainer_scanout) &&
-          scanout_surfaces==(shell_on?5u:0u)+appcontainer_scanout);
+   assert(scanout_block_composed==(shell_on?12u:19u)+(5u-appcontainer_scanout) &&
+          scanout_surfaces==(shell_on?7u:0u)+appcontainer_scanout);
    std::printf("scan-out primaries %u (shell %s), trailer queries %u, desktop-route reads %u, mode-list reads %u\n",
                scanout_surfaces,shell_on?"on":"off",trailer_queries,desktop_reads,mode_reads);
   }

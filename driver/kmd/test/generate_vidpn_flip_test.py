@@ -40,6 +40,7 @@ body='\n'.join([
         'static void WddmVSyncDpcTick(',
         'static BOOLEAN WddmOwedUnshown(',
         'static void WddmDcnVsyncOtg(',
+        'static void WddmDcnRetireStoppedRoutes(',
         'void WddmDcnVsync(',
         'static void WddmUnbindAllOtgs(',
         'static void WddmBindInitialOtg(',

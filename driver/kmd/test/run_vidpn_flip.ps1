@@ -146,8 +146,8 @@ $mutations = [ordered]@{
         why = 'the report that carries Desired does not complete the owed success' }
     'end-drops-owed' = @{ find = '                source->RetireOwed = TRUE;'; with = ''
         why = 'End drops the owed flip that it could not program, and no report ever carries it (BD-407)' }
-    'unshown-blank-ignored' = @{ find = 'else if (Source->DesiredOwed && DcnPlaneBlankedForOtg(Device, OtgIndex) == 1)'
-        with = 'else if (Source->DesiredOwed && DcnPlaneBlankedForOtg(Device, OtgIndex) == 2)'
+    'unshown-blank-ignored' = @{ find = '             (DcnPlaneBlankedForOtg(Device, OtgIndex) == 1 || Source->PrimaryNeedsRestore))'
+        with = '             (DcnPlaneBlankedForOtg(Device, OtgIndex) == 2 || Source->PrimaryNeedsRestore))'
         why = 'an owed flip on a blanked plane waits for a latch that never comes (BD-407)' }
     'retire-reported-twice' = @{ find = "            source->RetireOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported);"
         with = '            InterlockedIncrement(&wddm->OwedReported);'
@@ -326,7 +326,7 @@ $mutations = [ordered]@{
     'otg-skip-dpc-epoch-check' = @{ find = 'if (!Bc250OtgIsRunning(otg) || Bc250OtgInvalidationPending(otg) || ReadAcquire(&otg->RouteGen) != AckGen || !WddmOtgHardwareActive(Device))'
         with = 'if (!Bc250OtgIsRunning(otg) || ((void)AckGen, 0))'
         why = 'WddmDcnVsyncOtg skips the pre-sample OTG epoch check and leaks stale ACKs' }
-    'otg-detach-wddm-leaks-vsync' = @{ find = "    if (notify->Otg != NULL && wddm == NULL)`n    {`n        notify->Suppressed = TRUE;`n        return TRUE;`n    }"
+    'otg-detach-wddm-leaks-vsync' = @{ find = "    if (wddm == NULL && (notify->Otg != NULL || (notify->Flags & BC250_WDDM_NOTIFY_STOPPED_ROUTE) != 0u))`n    {`n        notify->Suppressed = TRUE;`n        return TRUE;`n    }"
         with = '    (void)0;'
         why = 'WddmNotifyRoutine emits a stale OTG VSync after WddmStop detaches Device->Wddm' }
     'clone-retire-on-first-otg' = @{ find = 'if (Bc250OtgAllRunningLatched(notify->Device->Otg, notify->Otg->SourceId, seq)) return FALSE;'

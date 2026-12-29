@@ -1691,10 +1691,11 @@ typedef struct _BC250_WDDM_NOTIFY {
     BOOLEAN Suppressed;
 } BC250_WDDM_NOTIFY;
 
-#define BC250_WDDM_NOTIFY_CHECK_SEQ 1u
-#define BC250_WDDM_NOTIFY_CHECK_HW  2u
-#define BC250_WDDM_NOTIFY_PAIR_PASS 4u
-#define BC250_WDDM_NOTIFY_SOFTWARE  8u
+#define BC250_WDDM_NOTIFY_CHECK_SEQ     1u
+#define BC250_WDDM_NOTIFY_CHECK_HW      2u
+#define BC250_WDDM_NOTIFY_PAIR_PASS     4u
+#define BC250_WDDM_NOTIFY_SOFTWARE      8u
+#define BC250_WDDM_NOTIFY_STOPPED_ROUTE 16u
 
 static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
 {
@@ -1903,6 +1904,7 @@ static void WddmNotifyRetireOwedLocked(_In_ const BC250_WDDM_NOTIFY* notify, _In
             source->DesiredOwed = FALSE;
             InterlockedIncrement(&wddm->OwedReported);
             source->PreviousPrimaryAddress.QuadPart = 0;
+            source->StoppedRouteEpoch = 0u;
             retired = TRUE;
         }
         // BD-407: the same for an owed flip that End could not program (WddmWriterEndLocked, WddmDcnVsync).
@@ -1918,6 +1920,42 @@ static void WddmNotifyRetireOwedLocked(_In_ const BC250_WDDM_NOTIFY* notify, _In
     }
 }
 
+static BOOLEAN WddmNotifyStoppedRouteCheckLocked(_Inout_ BC250_WDDM_NOTIFY* notify,
+                                                 _In_ const BC250_WDDM* wddm,
+                                                 _Inout_ BC250_SOURCE_SCANOUT* source)
+{
+    ULONG sourceId;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID fallback, targetId;
+    if ((notify->Flags & BC250_WDDM_NOTIFY_STOPPED_ROUTE) == 0u) return FALSE;
+    sourceId = WddmSourceId(wddm, source);
+    if (source->StoppedRouteEpoch != (notify->Sequence | 1u) ||
+        (ULONG)source->PrimarySequence != notify->Sequence ||
+        !source->DesiredOwed ||
+        wddm->Faulting != 0)
+    {
+        if (source->StoppedRouteEpoch == (notify->Sequence | 1u))
+            source->StoppedRouteEpoch = 0u;
+        return TRUE;
+    }
+    if (Bc250OtgRunningCloneCount(notify->Device->Otg, sourceId) != 0u)
+        return TRUE;
+    fallback = source->LastTargetId != 0u
+                   ? source->LastTargetId
+                   : (sourceId == 0u ? wddm->VSyncTargetId
+                                     : (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu);
+    targetId = Bc250OtgBoundTargetForSource(notify->Device->Otg, sourceId, fallback);
+    if (targetId == (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+    {
+        source->StoppedRouteEpoch = 0u;
+        source->DesiredOwed = FALSE;
+        return TRUE;
+    }
+    notify->Data.CrtcVsync.VidPnTargetId = targetId;
+    notify->Data.CrtcVsync.PhysicalAddress = source->PrimaryAddress;
+    source->StoppedRouteEpoch = 0u;
+    return FALSE;
+}
+
 // Runs at the device's interrupt IRQL, under the interrupt's own lock: DxgkCbNotifyInterrupt must be called at
 // DIRQL and never reentrantly, and DxgkCbSynchronizeExecution is the documented way to get there from a DDI
 // (LEARN nc-d3dkmddi-dxgkcb_notify_interrupt, and the same recipe in the PreemptCommand page). No log here: this
@@ -1930,8 +1968,8 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
     BOOLEAN heldBack = FALSE;
 
     // Detached adapter guard: WddmStop clears Device->Wddm before KeFlushQueuedDpcs joins running VSync DPCs.
-    // Suppress any OTG VSync that arrives under L after detach so stale epoch/hardware-revoked reports cannot leak.
-    if (notify->Otg != NULL && wddm == NULL)
+    // Suppress any OTG VSync or stopped-route report that arrives under L after detach so stale reports cannot leak.
+    if (wddm == NULL && (notify->Otg != NULL || (notify->Flags & BC250_WDDM_NOTIFY_STOPPED_ROUTE) != 0u))
     {
         notify->Suppressed = TRUE;
         return TRUE;
@@ -1944,12 +1982,15 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
         const BOOLEAN vsyncEnabled =
             InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0 ? TRUE : FALSE;
         if (WddmNotifyOtgStaleLocked(notify) ||
+            WddmNotifyStoppedRouteCheckLocked(notify, wddm, source) ||
             WddmNotifySequenceStaleLocked(notify, source) ||
             WddmNotifyCloneGateLocked(notify, source, vsyncEnabled, &heldBack))
         {
             notify->Suppressed = TRUE;
             return TRUE;
         }
+        if (notify->Otg != NULL && notify->Otg->TargetId != 0u)
+            source->LastTargetId = notify->Otg->TargetId;
         if (!vsyncEnabled)
         {
             if (!WddmHasOwedFlip(source))
@@ -4055,7 +4096,8 @@ static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
     generation = InterlockedCompareExchange(&Source->PrimarySequence, 0, 0);
     if ((generation & 1) || InterlockedCompareExchange(&Wddm->Faulting, 0, 0) != 0) return FALSE;
     if (Source->RetireOwed) address = Source->RetireAddress.QuadPart;
-    else if (Source->DesiredOwed && DcnPlaneBlankedForOtg(Device, OtgIndex) == 1)
+    else if (Source->DesiredOwed &&
+             (DcnPlaneBlankedForOtg(Device, OtgIndex) == 1 || Source->PrimaryNeedsRestore))
         address = InterlockedCompareExchange64(&Source->PrimaryAddress.QuadPart, 0, 0);
     else return FALSE;
     if (InterlockedCompareExchange(&Source->PrimarySequence, 0, 0) != generation) return FALSE;
@@ -4153,12 +4195,46 @@ static void WddmDcnVsyncOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wd
     }
 }
 
+// Deferred retirement for legacy/MPO2 FlipOnNextVSync flips accepted while the source's OTG route was stopped.
+// Re-verifies route and epoch under lock L via WddmNotifyRoutine (source-based, Otg == NULL): emits exactly one
+// report if the route is still gone, or suppresses if a running OTG returned so real VSync reports once.
+static void WddmDcnRetireStoppedRoutes(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm)
+{
+    ULONG s, count;
+
+    if (WddmStopping(wddm)) return;
+    count = WddmActiveSources(wddm);
+    for (s = 0u; s < count; s++)
+    {
+        BC250_SOURCE_SCANOUT* source = &wddm->Source[s];
+        const ULONG epochToken =
+            (ULONG)InterlockedCompareExchange((volatile LONG*)&source->StoppedRouteEpoch, 0, 0);
+        DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
+
+        if (epochToken == 0u) continue;
+        RtlZeroMemory(&data, sizeof(data));
+        data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+        data.CrtcVsync.VidPnTargetId = (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu;
+        data.CrtcVsync.PhysicalAddress.QuadPart =
+            InterlockedCompareExchange64(&source->PrimaryAddress.QuadPart, 0, 0);
+        data.CrtcVsync.PhysicalAdapterMask = 0;
+        if (WddmReportCore(Device, &data, source, NULL, 0, epochToken & ~1u,
+                           BC250_WDDM_NOTIFY_CHECK_SEQ | BC250_WDDM_NOTIFY_SOFTWARE |
+                               BC250_WDDM_NOTIFY_STOPPED_ROUTE))
+        {
+            InterlockedIncrement(&wddm->VSyncReports);
+            WddmPairingReport(wddm, TRUE);
+        }
+    }
+}
+
 void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
 {
     BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
     ULONG active, k;
 
     if (wddm == NULL || !Device->VidPnFlipEnabled) return;
+    WddmDcnRetireStoppedRoutes(Device, wddm);
     active = (ULONG)ReadAcquire(&Device->OtgActiveMask);
     if (active == 0u) return;
     for (k = 0u; k < BC250_OTG_COUNT; k++)
@@ -5842,6 +5918,24 @@ static BOOLEAN WddmAnyOwedFlip(_In_ const BC250_WDDM* Wddm)
     return FALSE;
 }
 
+static BOOLEAN WddmClearStoppedRoutesLocked(_In_ PVOID Context)
+{
+    BC250_WDDM* wddm = (BC250_WDDM*)Context;
+    ULONG s, count = WddmActiveSources(wddm);
+    for (s = 0u; s < count; s++)
+        wddm->Source[s].StoppedRouteEpoch = 0u;
+    return TRUE;
+}
+
+static void WddmClearStoppedRoutes(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm)
+{
+    BOOLEAN returned = FALSE;
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)
+        return;
+    (void)Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                  WddmClearStoppedRoutesLocked, wddm, 0, &returned);
+}
+
 // The second half of both pauses, with Lock held, Stopping and RetainedPowerPause set and VSyncArmed clear (the callers
 // write the flags of the transition, so that it reads in one function): no timer and no DPC of this file runs after it.
 // Releases Lock. Device->Wddm, Objects, aperture, capture state and all fence values stay.
@@ -5858,6 +5952,7 @@ static void WddmRetainedPauseTail(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WD
     KeCancelTimer(&wddm->PagingDrainTimer);  // the normal pause: no queued paging job; the forced one requeues at D0
     WddmRingTimerCancelLocked(&wddm->Compute);
     KeReleaseSpinLock(&wddm->Lock,irql);
+    WddmClearStoppedRoutes(Device, wddm);
     KeRemoveQueueDpc(&wddm->Gfx.Dpc);
     KeRemoveQueueDpc(&wddm->Compute.Dpc);
     KeRemoveQueueDpc(&wddm->PagingSubmitDpc);
@@ -7038,8 +7133,14 @@ static void WddmWriteScanoutCapsTrailer(_Inout_ BC250_DEVICE* Device, BC250_WDDM
         scanout.flags |= WddmMpoFlags(Wddm->ScaledPlane, Device->WddmLevel);
     if (WddmDesktopOnGpu(Device))
         scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
-    if (Wddm->SourceCount > 1u)
-        scanout.flags |= BC250_SCANOUT_CAPS_MULTI_SOURCE;
+    {
+        ULONG singleActiveSource = 0u;
+        const ULONG activeSources = Bc250OtgActiveSourceTopology(
+            Device->Otg, (ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0),
+            Wddm->SourceCount, &singleActiveSource);
+        scanout.flags |= bc250_scanout_pack_source_topology(
+            Wddm->SourceCount, activeSources, singleActiveSource);
+    }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     scanout.flags = bc250_scanout_window_flags(scanout.flags, GuardLabComposeWindows(), Wddm->ScaledPlane);
 #endif
@@ -13914,6 +14015,7 @@ static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
     Source->PreviousPrimaryAddress.QuadPart = 0;
     Source->PrimaryPitch = 0;
     Source->PrimaryPlaneFormat = 0;
+    Source->StoppedRouteEpoch = 0u;
     InterlockedExchange64(&Source->ScanoutObject, 0);
     Bc250Mpo3Invalidate(&Source->Mpo3);
 }
@@ -14015,6 +14117,7 @@ static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
     for (s = 0; s < count; s++) {
         w->Wddm->Source[s].DesiredOwed = FALSE;
         w->Wddm->Source[s].RetireOwed = FALSE;
+        w->Wddm->Source[s].StoppedRouteEpoch = 0u;
         w->Wddm->Source[s].PreviousPrimaryAddress.QuadPart = 0;
         Bc250Mpo3Invalidate(&w->Wddm->Source[s].Mpo3);
         Bc250OtgClearSourceLatches(w->Device->Otg, s);
@@ -14196,6 +14299,7 @@ static void WddmFlipPublish(_Inout_ BC250_SOURCE_SCANOUT* Source, _In_ const DXG
     Source->PrimaryPitch = Surface->Pitch;
     Source->PrimaryBytes = Surface->Bytes;
     Source->PrimaryPlaneFormat = Surface->PlaneFormat;
+    Source->StoppedRouteEpoch = 0u;
 }
 
 static void WddmLiftSoftwareBlank(_Inout_ BC250_DEVICE* Device)
@@ -14549,6 +14653,52 @@ static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC
     return STATUS_SUCCESS;
 }
 
+// Target OTG route disappeared between Check and Flip (re-checked under L before any hardware write):
+// never write to the stopped OTG, never leave PendingValid = 1, and save PrimaryNeedsRestore = TRUE so the
+// surface programs cleanly when the route returns.
+//  - MPO3: complete immediately on return (FlipConvertedToImmediate for non-immediate planes, Hsync = 0).
+//  - MPO2 / legacy FlipImmediate: complete immediately on return.
+//  - MPO2 / legacy FlipOnNextVSync: keep DesiredOwed = TRUE and queue the existing DPC path to retire once
+//    via WddmNotifyRoutine if the route is still gone on this epoch.
+static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface,
+                                          ULONG Generation, BOOLEAN Changed)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const BOOLEAN immediateComplete = (Flip->Mpo3 || Flip->Args->Flags.FlipImmediate) ? TRUE : FALSE;
+
+    if (!device->VidPnFlipEnabled || Bc250OtgRunningCloneCount(device->Otg, Flip->Args->VidPnSourceId) != 0u)
+        return FALSE;
+
+    {
+        const D3DDDI_VIDEO_PRESENT_TARGET_ID boundTarget =
+            Bc250OtgBoundTargetForSource(device->Otg, Flip->Args->VidPnSourceId,
+                                         (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu);
+        if (boundTarget != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu && boundTarget != 0u)
+            source->LastTargetId = boundTarget;
+    }
+
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    Flip->EffectiveImmediate = immediateComplete;
+    InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
+    InterlockedExchange64(&source->ScanoutObject, 0);
+    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
+    source->PrimaryNeedsRestore = TRUE;
+    source->DesiredOwed = immediateComplete ? FALSE : TRUE;
+    if (!immediateComplete)
+    {
+        source->StoppedRouteEpoch = (Generation + 2u) | 1u;
+        if (device->Dxgk.DxgkCbQueueDpc != NULL)
+            device->Dxgk.DxgkCbQueueDpc(device->Dxgk.DeviceHandle);
+    }
+    if (Changed) InterlockedIncrement(&wddm->Flips);
+    InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 2u));
+    Flip->Result = STATUS_SUCCESS;
+    return TRUE;
+}
+
 // The flip transaction, inside L: at DIRQL from dxgmms2's own synchronized call, or inside the low entry's section.
 // The edges of flip_state.h in their order: F0 FAULTING, F1 overlap, A admission, W a writer (deposit), E program.
 // Args->Duration is the frame time of the flip: from the MPO3 entry after the rule of Bc250VrrFlipFrameTime.
@@ -14604,6 +14754,8 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     default:
         break;
     }
+
+    if (WddmFlipRouteStoppedLocked(flip, &surface, generation, changed)) return TRUE;
 
     if (WddmFlipRefresh(flip, &refresh)) changed = TRUE;
     // The rule of SupportMultiPlaneOverlayImmediateFlip: on edge E an immediate flip is safe only when the hardware
@@ -14797,6 +14949,7 @@ static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
     if (keep->Plane) Bc250Mpo3Kept(&source->Mpo3, keep->PresentId);
     else Bc250Mpo3Enter(&source->Mpo3);
     if (device != NULL && device->VidPnFlipEnabled &&
+        Bc250OtgRunningCloneCount(device->Otg, WddmSourceId(keep->Wddm, source)) != 0u &&
         Bc250DcnCapsVrr(device->DcnCaps) &&
         InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0)
     {
@@ -15414,6 +15567,13 @@ static void WddmMpo3ConvertPlanes(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_S
     }
 }
 
+static void WddmMpo3ConvertForFlip(_Inout_ BC250_WDDM* Wddm,
+                                   _In_ const DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet,
+                                   _In_ const DXGK_MULTIPLANE_OVERLAY_PLANE3* Plane, BOOLEAN EffectiveImmediate)
+{
+    WddmMpo3ConvertPlanes(Wddm, pSet, EffectiveImmediate ? NULL : Plane);
+}
+
 static DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3;
 static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const HANDLE hAdapter,
     _Inout_ DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet)
@@ -15551,7 +15711,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
             if (soon && !effectiveImmediate &&
                 device->WddmLevel >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)
                 plane->OutputFlags.HsyncInterruptCompletion = 1;
-            WddmMpo3ConvertPlanes(wddm, pSet, plane);
+            WddmMpo3ConvertForFlip(wddm, pSet, plane, effectiveImmediate);
             WddmMpo3ProcessHdrMeta(device, pSet->VidPnSourceId, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
     }
@@ -15905,6 +16065,7 @@ refused:
 // ---- the table --------------------------------------------------------------------------------------------------
 
 // Research section 5.6: check host-side, at compile time, that the structure we fill is the one we think it is.
+C_ASSERT(BC250_SCANOUT_SOURCES <= BC250_SCANOUT_CAPS_MAX_SOURCES);
 //
 // The members stage A needs exist (a missing one would not compile at all, so the asserts say something stronger:
 // that they are where a WDDM 2.0 table has them).

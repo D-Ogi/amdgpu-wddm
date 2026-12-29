@@ -261,4 +261,50 @@ static __inline LONG Bc250OtgFindByTarget(const BC250_OTG_VSYNC* Otgs, ULONG Act
     return -1;
 }
 
+/* Counts distinct VidPn sources currently driven by at least one running OTG (a 1-source clone on 2 OTGs
+ * counts as 1 active source). Writes SingleActiveSource when activeCount == 1, else 0. */
+static __inline ULONG Bc250OtgActiveSourceTopology(const BC250_OTG_VSYNC* Otgs, ULONG ActiveMask,
+                                                   ULONG SourceCount, ULONG* SingleActiveSource)
+{
+    ULONG sourceMask = 0u;
+    ULONG activeCount = 0u;
+    ULONG singleSource = 0u;
+    ULONG k;
+
+    if (SingleActiveSource != NULL) *SingleActiveSource = 0u;
+    if (Otgs == NULL || SourceCount == 0u) return 0u;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        ULONG sid;
+        if ((ActiveMask & (1u << k)) == 0u) continue;
+        if (!Bc250OtgIsRunning(&Otgs[k])) continue;
+        sid = Otgs[k].SourceId;
+        if (sid >= SourceCount || sid >= 31u) continue;
+        if ((sourceMask & (1u << sid)) == 0u)
+        {
+            sourceMask |= (1u << sid);
+            singleSource = sid;
+            activeCount++;
+        }
+    }
+    if (SingleActiveSource != NULL)
+        *SingleActiveSource = (activeCount == 1u) ? singleSource : 0u;
+    return activeCount;
+}
+
+/* Returns the bound TargetId for SourceId (even when the OTG is STOPPED), or Fallback when unbound. */
+static __inline D3DDDI_VIDEO_PRESENT_TARGET_ID Bc250OtgBoundTargetForSource(
+    const BC250_OTG_VSYNC* Otgs, ULONG SourceId, D3DDDI_VIDEO_PRESENT_TARGET_ID Fallback)
+{
+    ULONG k;
+
+    if (Otgs == NULL) return Fallback;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        if (Bc250OtgIsBound(&Otgs[k]) && Otgs[k].SourceId == SourceId)
+            return Otgs[k].TargetId;
+    }
+    return Fallback;
+}
+
 #endif

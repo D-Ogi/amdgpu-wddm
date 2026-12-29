@@ -33,6 +33,7 @@ inline bc250_direct_flip_refusal direct_flip_reason(const RuntimeSurface *front,
     if (!front->primary || !back->primary) return BC250_DIRECT_FLIP_PRIMARY;
     if (front->vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED ||
         back->vidpn_source==BC250_VIDPN_SOURCE_UNINITIALIZED ||
+        front->vidpn_source>=BC250_SCANOUT_CAPS_MAX_SOURCES ||
         front->vidpn_source!=back->vidpn_source) return BC250_DIRECT_FLIP_VIDPN_SOURCE;
     if (!front->scanout) return BC250_DIRECT_FLIP_CLIENT_SCANNABLE;
     if (!back->scanout) return BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE;
@@ -60,7 +61,17 @@ inline bc250_direct_flip_refusal direct_flip_reason(const bc250_scanout_caps &ca
         const bc250_direct_flip_resource compositor=direct_flip_resource_of(*resource2);
         return bc250_direct_flip_reason(&caps,&client,&compositor,checkFlags);
     }
-    return direct_flip_reason(resource1,resource2);
+    const bc250_direct_flip_refusal app=direct_flip_reason(resource1,resource2);
+    if (app!=BC250_DIRECT_FLIP_OK) return app;
+    if (caps.magic==BC250_SCANOUT_CAPS_MAGIC && caps.version==BC250_SCANOUT_CAPS_VERSION) {
+        if (resource1->vidpn_source>=bc250_scanout_source_count(&caps))
+            return BC250_DIRECT_FLIP_VIDPN_SOURCE;
+        if ((caps.flags&BC250_SCANOUT_CAPS_DIRECT_FLIP)!=0u &&
+            (!bc250_scanout_single_source(&caps) ||
+             resource1->vidpn_source!=bc250_scanout_single_active_source(&caps)))
+            return BC250_DIRECT_FLIP_VIDPN_SOURCE;
+    }
+    return BC250_DIRECT_FLIP_OK;
 }
 inline bool direct_flip_supported(const bc250_scanout_caps &caps,const RuntimeSurface *resource1,
                                   const RuntimeSurface *resource2,UINT checkFlags) {

@@ -257,6 +257,16 @@ HRESULT write_present_shadow(DeviceOwner &owner,const DdiResource &source,UINT s
     if (FAILED(hr)) return hr;
     out=&slot; return S_OK;
 }
+D3DDDI_VIDEO_PRESENT_SOURCE_ID present_vblank_source(const DdiResource *source,
+                                                     const DdiResource *destination) noexcept {
+    if (source && source->runtime_surface &&
+        source->runtime_surface->vidpn_source!=BC250_VIDPN_SOURCE_UNINITIALIZED)
+        return source->runtime_surface->vidpn_source;
+    if (destination && destination->runtime_surface &&
+        destination->runtime_surface->vidpn_source!=BC250_VIDPN_SOURCE_UNINITIALIZED)
+        return destination->runtime_surface->vidpn_source;
+    return BC250_VIDPN_SOURCE_UNINITIALIZED;
+}
 // What one Present did, for present_ddi_status and the BD-170 lines.
 // BD-283: `refusal` names the check of present_work that refused the Present before any work, for the removal line.
 struct PresentOutcome { HRESULT callback=S_OK; PresentSyncOverride sync{}; char step=0; const char *refusal="-"; };
@@ -394,7 +404,8 @@ HRESULT present_work(DXGI_DDI_ARG_PRESENT *args,bool multi_surface_batch,Present
             // BD-099: on the old present callback VSync 1 does not reach the runtime (d3d11_runtime_override,
             // vblank-pacer.h). The shell then waits here for the vertical blanks that the application's interval does
             // not give. On the whole callback the runtime paces the frame, and extra_vblanks gives 0.
-            owner.vblank_pacer().wait(as::extra_vblanks(vsync,unsigned(args->FlipInterval),fullCallback));
+            owner.vblank_pacer().wait(as::extra_vblanks(vsync,unsigned(args->FlipInterval),fullCallback),
+                                      present_vblank_source(source,destination));
             owner.frame_limiter().frame(as::frame_rate_limit(settings));
         }
         return ddi_device_status(hr);
