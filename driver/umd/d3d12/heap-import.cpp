@@ -357,8 +357,9 @@ void RuntimeHeapImports::deposit(Record* record) noexcept {
 }
 // Releases what the policy admits, oldest first; with `all` everything, whatever the progress says (device
 // teardown, where the engine has released every object and destroyed every queue). One thread drains at a
-// time: a free() that finds a drain in flight leaves the work to it. No lock of this module is held across
-// the progress source or a runtime callback.
+// time: a free() that finds a drain in flight leaves the work to it. So the drain ends under the same lock
+// as the look that found nothing more to release: a deposit comes before that look, or finds no drain.
+// No lock of this module is held across the progress source or a runtime callback.
 void RuntimeHeapImports::drain(bool all) noexcept {
     {
         SrwExclusive held(lock_);
@@ -366,12 +367,18 @@ void RuntimeHeapImports::drain(bool all) noexcept {
         draining_=true;
     }
     unsigned released=0;
+    const auto finish=[&]() noexcept {           // under lock_
+        draining_=false;
+        free_report_.released=released;
+        free_report_.held_count=held_count_;
+        free_report_.held_bytes=held_bytes_;
+    };
     for(;;){
         Record* front=nullptr;ProgressSnapshot progress{};bool gated=false,proved=true;
         {
             SrwExclusive held(lock_);
             front=held_;
-            if(!front)break;
+            if(!front){finish();return;}
             if(!all){
                 const uint64_t now=GetTickCount64();
                 const bool delayed=front->deposit+policy_.quarantine_depth<=deposits_;
@@ -379,7 +386,7 @@ void RuntimeHeapImports::drain(bool all) noexcept {
                     now-front->tick>=policy_.quarantine_age_ms;
                 const bool over=(policy_.quarantine_count_cap && held_count_>policy_.quarantine_count_cap) ||
                     (policy_.quarantine_byte_cap && held_bytes_>policy_.quarantine_byte_cap);
-                if(!delayed && !aged && !over)break;
+                if(!delayed && !aged && !over){finish();return;}
             }
             gated=policy_.progress_gate && progress_.usable();
             progress=front->progress;
@@ -420,11 +427,9 @@ void RuntimeHeapImports::drain(bool all) noexcept {
             front->releasing=0;
         } else delete front;
     }
+    // The GPU may still use the oldest entry. A later free() looks at it again.
     SrwExclusive held(lock_);
-    draining_=false;
-    free_report_.released=released;
-    free_report_.held_count=held_count_;
-    free_report_.held_bytes=held_bytes_;
+    finish();
 }
 // BD-052. The import gives the paging domain's residency reference back inside the creation DDI that took
 // it, before that DDI returns: with the residency DDI entry points installed the driver "must no longer

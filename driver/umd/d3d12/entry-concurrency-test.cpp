@@ -25,7 +25,7 @@
 #include <vector>
 using namespace native12;
 namespace {
-constexpr unsigned kThreads=8,kRounds=200,kImportThreads=4,kImportRounds=50;
+constexpr unsigned kThreads=8,kRounds=200,kImportThreads=4,kImportRounds=50,kReleaseRounds=20000;
 constexpr ULONGLONG kDeadlineMs=5000;
 // A fake handle: a pointer type gets the address, an integer handle (a non-dispatchable Vulkan handle is
 // uint64_t on x86) the value.
@@ -276,6 +276,42 @@ void imports(Device& device){
     // What the quarantine still holds is bounded by the policy's depth, whichever thread deposited it.
     assert(owner->held_count()<=owner->policy().quarantine_depth);
     assert(!failures.load() && allocate_meeting.met.load());
+}
+// 4b. Releases on every thread at the same time, many times. A release that reaches the quarantine while another
+// thread ends its drain must be seen by one of the two: after each round no more than the depth stays held.
+void release_race(Device& device){
+    auto owner=engine_imports(device);assert(owner);
+    const uint32_t depth=owner->policy().quarantine_depth;
+    std::atomic<unsigned> arrived{},late{};
+    const auto meet=[&](unsigned meeting){
+        arrived.fetch_add(1);
+        for(unsigned spins=0;arrived.load()<meeting*kImportThreads;++spins)
+            if(spins>4000)SwitchToThread();else YieldProcessor();
+    };
+    std::vector<std::thread> threads;
+    for(unsigned t=0;t<kImportThreads;++t)threads.emplace_back([&,t]{
+        DeviceEngineScope scope(device);
+        if(!scope.entered())++failures;
+        D3D12DDIARG_CREATEHEAP_0001 heap{};heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;heap.CreationNodeMask=heap.VisibleNodeMask=1;
+        heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+        D3D12DDIARG_CREATERESOURCE_0088 resource{};resource.ResourceType=D3D12DDI_RT_BUFFER;
+        engine_ddi::MemoryRequest request{};request.size=sizeof(request);request.rt_owner={handle<void*>(2)};
+        request.heap=&heap;request.resource=&resource;request.byte_size=4096;request.alignment=65536;
+        request.flags=engine_ddi::kMemoryDedicated;
+        for(unsigned round=0;round<kReleaseRounds;++round){
+            OwnerScope span(owner,0);
+            engine_ddi::ImportedMemory memory{};
+            if(span.refused() || owner->allocate(&request,&memory)!=S_OK)++failures;
+            meet(3*round+1);
+            if(owner->free(&memory)!=S_OK)++failures;
+            meet(3*round+2);
+            if(!t && owner->held_count()>depth)++late;
+            meet(3*round+3);
+        }
+    });
+    for(auto& thread:threads)thread.join();
+    if(late.load())std::fprintf(stderr,"release race: %u of %u rounds kept more than the depth\n",late.load(),kReleaseRounds);
+    assert(!failures.load() && !late.load());
 }
 // 5. One internal context named by two threads at once, which RADV's queue lock never lets happen
 // (lend() in hosted-dispatch.cpp): both submissions are made, not refused, and the context closes after.
@@ -654,6 +690,7 @@ int main(){
     callbacks(device);
     refusals(other);
     imports(device);
+    release_race(device);
     shared_context(device);
     recording(device,other);
     assert(!errors.load() && !device.lost.load() && !other.lost.load());
@@ -662,7 +699,7 @@ int main(){
     // Everything created was released: the owners close without an unresolved object.
     assert(host_test_close_device_engine(other) && host_test_close_device_engine(device));
     assert(!live_instances.load() && !device.engine && !other.engine && !device.recording);
-    assert(allocations.load()==kThreads*kRounds+kImportThreads*kImportRounds+kThreads*kRecordingRounds &&
+    assert(allocations.load()==kThreads*kRounds+kImportThreads*(kImportRounds+kReleaseRounds)+kThreads*kRecordingRounds &&
            deallocations.load()==allocations.load());
     assert(paging_creates.load()==3 && paging_destroys.load()==3);
     std::printf("PASS entry concurrency: %u threads in scopes of one device at once, %u hosted callback rounds "
