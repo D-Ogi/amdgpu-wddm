@@ -751,6 +751,26 @@ failed:
     return status;
 }
 
+// The IOMMU part of every stop: a refused orderly stop is forced, and the log names the state that refused.
+static void IommuAdapterStop(_Inout_ BC250_DEVICE* Device)
+{
+    unsigned previousState, previousStarted;
+    int result;
+
+    ExAcquireFastMutex(&Device->IommuLock);
+    previousState = Device->Iommu.State;
+    previousStarted = Device->Iommu.AdapterStarted;
+    result = Bc250Wddm29SetAdapterStarted(&Device->Iommu, 0u);
+    if (result != BC250_WDDM29_OK) {
+        (void)Bc250Wddm29ForceStopAdapter(&Device->Iommu, Bc250DeviceProfileDmaAddressBits(Device->Profile));
+    }
+    InterlockedExchange(&Device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&Device->Iommu));
+    ExReleaseFastMutex(&Device->IommuLock);
+    if (result != BC250_WDDM29_OK) {
+        GuardLog("stop: IOMMU exclusive state %u (started %u) handled on stop (rc %d)", previousState, previousStarted, result);
+    }
+}
+
 NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
@@ -807,16 +827,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
         device->DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
         device->DcnCaps = NULL;
         device->DmaRemappingActive = FALSE;
-        {
-            int iommuRc;
-            ExAcquireFastMutex(&device->IommuLock);
-            iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 0u);
-            if (iommuRc != BC250_WDDM29_OK) {
-                (void)Bc250Wddm29ForceStopAdapter(&device->Iommu, Bc250DeviceProfileDmaAddressBits(device->Profile));
-            }
-            InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
-            ExReleaseFastMutex(&device->IommuLock);
-        }
+        IommuAdapterStop(device);
         if (device->PhoenixCaps != NULL) {
             ExFreePoolWithTag(device->PhoenixCaps, BC250_TAG);
             device->PhoenixCaps = NULL;
@@ -897,23 +908,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
         GfxTraceRlcState(device,"after-gart-stop");
     VramStop(device);
     device->DmaRemappingActive = FALSE;
-    {
-        unsigned iommuPrevState = 0u, iommuPrevStarted = 0u;
-        int iommuRc;
-        ExAcquireFastMutex(&device->IommuLock);
-        iommuPrevState = device->Iommu.State;
-        iommuPrevStarted = device->Iommu.AdapterStarted;
-        iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 0u);
-        if (iommuRc != BC250_WDDM29_OK) {
-            (void)Bc250Wddm29ForceStopAdapter(&device->Iommu, Bc250DeviceProfileDmaAddressBits(device->Profile));
-        }
-        InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
-        ExReleaseFastMutex(&device->IommuLock);
-        if (iommuRc != BC250_WDDM29_OK) {
-            GuardLog("stop: IOMMU exclusive state %u (started %u) handled on stop (rc %d)",
-                     iommuPrevState, iommuPrevStarted, iommuRc);
-        }
-    }
+    IommuAdapterStop(device);
     device->GpuCounterFreqKhz = 0;
     RtlZeroMemory(&device->ClockTsc, sizeof(device->ClockTsc));
     device->VramTopReserved = 0;
