@@ -558,8 +558,15 @@ static void test_masks_reset_and_path_state(void)
               Bc250WriterGateAdmits(&lc.WriterGate, 1ul) == 1);
         Bc250WriterGateSetSyncUncertain(&lc.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
         CHECK(Bc250WriterGateIsSyncUncertain(&lc.WriterGate) == 1);
+        CHECK(Bc250DisplayReadyPictureAllowed(&lc) == 0);
         Bc250WriterGateClearSyncUncertain(&lc.WriterGate);
         CHECK(Bc250WriterGateIsSyncUncertain(&lc.WriterGate) == 0);
+        CHECK(Bc250DisplayReadyPictureAllowed(&lc) == 1);
+        Bc250DisplayLifecycleSetFence(&lc, BC250_DISPLAY_FENCE_ACCESS_LOST);
+        CHECK(Bc250DisplayReadyPictureAllowed(&lc) == 0);
+        CHECK(Bc250DisplayReadyPictureAllowed(0) == 0);
+        Bc250DisplayLifecycleReset(&lc);
+        CHECK(Bc250DisplayReadyPictureAllowed(&lc) == 1);
     }
 
     /* Lifecycle reset clears all state cleanly. */

@@ -50,6 +50,41 @@ $clang = Join-Path $llvmDir.FullName 'bin\clang-cl.exe'
 if (-not (Test-Path $clang)) { throw "clang-cl.exe not found at $clang" }
 
 # Compile the production register transactions with an in-memory register file.
+# Verify TDR display-state preservation and writer-barrier wiring in phoenix_kmd.c and wddm.c.
+$phxKmdText = (Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_kmd.c')).Replace("`r`n", "`n")
+$wddmText = (Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\wddm.c')).Replace("`r`n", "`n")
+$phxResetAt = $phxKmdText.IndexOf('BOOLEAN PhoenixWddmResetFromTimeout(')
+if ($phxResetAt -lt 0) { throw 'PhoenixWddmResetFromTimeout missing from phoenix_kmd.c' }
+$phxResetBody = $phxKmdText.Substring($phxResetAt, $phxKmdText.IndexOf("`n}`n", $phxResetAt) - $phxResetAt)
+$confirmAt = $phxResetBody.IndexOf('if (confirmRc == NAGI_PHX_OK) {')
+$preserveAt = $phxResetBody.IndexOf('WddmTdrPreserveDisplayState(Device);')
+$phxRetTrueAt = $phxResetBody.IndexOf('return TRUE;', $confirmAt)
+if ($confirmAt -lt 0 -or $preserveAt -lt $confirmAt -or $phxRetTrueAt -lt $preserveAt) {
+    throw 'phoenix_kmd.c PhoenixWddmResetFromTimeout must call WddmTdrPreserveDisplayState(Device) on confirmRc == NAGI_PHX_OK before returning TRUE'
+}
+$wddmResetAt = $wddmText.IndexOf('static NTSTATUS Bc250WddmResetFromTimeout(')
+$wddmResetBody = $wddmText.Substring($wddmResetAt, $wddmText.IndexOf("`n}`n", $wddmResetAt) - $wddmResetAt)
+$enterAt = $wddmResetBody.IndexOf('WddmTdrWriterBarrierEnter(device,')
+$phxCallAt = $wddmResetBody.IndexOf('PhoenixWddmResetFromTimeout(device)')
+$relFailAt = $wddmResetBody.IndexOf('WddmTdrWriterBarrierRelease(device)')
+if ($enterAt -lt 0 -or $phxCallAt -lt $enterAt -or $relFailAt -lt $phxCallAt) {
+    throw 'wddm.c Bc250WddmResetFromTimeout must enter TDR writer barrier before reset and release it on failure exit'
+}
+$wddmFinishAt = $wddmText.IndexOf('static void WddmAdapterResetFinish(')
+$wddmFinishBody = $wddmText.Substring($wddmFinishAt, $wddmText.IndexOf("`n}`n", $wddmFinishAt) - $wddmFinishAt)
+if ($wddmFinishBody.IndexOf('WddmTdrPreserveDisplayState(Device);') -lt 0) {
+    throw 'wddm.c WddmAdapterResetFinish must call WddmTdrPreserveDisplayState(Device)'
+}
+$wddmRestartAt = $wddmText.IndexOf('static NTSTATUS Bc250WddmRestartFromTimeout(')
+$wddmRestartBody = $wddmText.Substring($wddmRestartAt, $wddmText.IndexOf("`n}`n", $wddmRestartAt) - $wddmRestartAt)
+if ($wddmRestartBody.IndexOf('WddmTdrWriterBarrierRelease(device);') -lt 0) {
+    throw 'wddm.c Bc250WddmRestartFromTimeout must release TDR writer barrier on Phoenix recovery'
+}
+$wddmAdpRestartAt = $wddmText.IndexOf('static void WddmAdapterRestart(')
+$wddmAdpRestartBody = $wddmText.Substring($wddmAdpRestartAt, $wddmText.IndexOf("`n}`n", $wddmAdpRestartAt) - $wddmAdpRestartAt)
+if ($wddmAdpRestartBody.IndexOf('WddmTdrWriterBarrierRelease(Device);') -lt 0) {
+    throw 'wddm.c WddmAdapterRestart must release TDR writer barrier after adapter restart'
+}
 # Select complete definitions only. Fail if a name is missing or ambiguous.
 $dcnText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314.c')
 $dcnHeader = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314.h')

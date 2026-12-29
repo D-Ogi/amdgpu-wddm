@@ -57,6 +57,7 @@ typedef struct {
     BOOLEAN DcnWriteEnabled,DcnBlanked,SourceVisible,VidPnFlipEnabled;
     volatile LONG StartVisibilityPending;
     volatile LONG CommitBlankPending;
+    volatile LONG RetainedPowerPhase;
     unsigned long DisplayStart;
     volatile LONG RuntimeDisplayChanged;
     volatile LONG VisibilityCalls,CommitPowerCalls,VisibilityLinkOff;
@@ -109,6 +110,8 @@ static struct {
 } color_model;
 static void ConnectorOperationAcquire(BC250_DEVICE*d){(void)d;CHECK(!ConnectorHeld);ConnectorHeld=1;}
 static void ConnectorOperationRelease(BC250_DEVICE*d){(void)d;CHECK(ConnectorHeld);ConnectorHeld=0;}
+static void WddmLogReadyPictureBlockedOnce(BC250_DEVICE*d,const char*w){(void)d;(void)w;}
+static BOOLEAN WddmRecoverTransientSync(BC250_DEVICE*d){(void)d;return FALSE;}
 static LONG64 KeQueryInterruptTime(void){return ++TestInterruptTime;}
 static LONG64 InterlockedExchange64(volatile LONG64*p,LONG64 v){LONG64 old=*p;CHECK(model.irq);*p=v;return old;}
 static LONG64 InterlockedCompareExchange64(volatile LONG64*p,LONG64 v,LONG64 c){LONG64 old=*p;if(old==c)*p=v;return old;}

@@ -1960,6 +1960,9 @@ NTSTATUS WddmPrimaryExclusiveEndSources(_Inout_ BC250_DEVICE* Device, _Inout_ BC
                                         BOOLEAN Invalidate);
 BOOLEAN WddmWriterGatePause(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
                             BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan);
+BOOLEAN WddmWriterGatePauseEx(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                              BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan,
+                              _Out_opt_ BOOLEAN* AlreadyClosed);
 BOOLEAN WddmWriterGateResume(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, _Out_opt_ BOOLEAN* CallbackRan);
 // WddmWriterResumeClaim authorizes only reserved-buffer writes for the active epoch claim. Bugcheck/stop callbacks
 // use a distinct, explicitly OS-serialized entry; IRQL or a failed section never selects that entry implicitly.
@@ -1978,6 +1981,13 @@ NTSTATUS WddmDetachOtgChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
                               _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ BOOLEAN* SourceRetired);
 // Clear CommitBlankPending inside L before PASSIVE_LEVEL source-visibility writes to OTG_BLANK_CONTROL.
 void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device);
+// Shared transient sync-uncertainty recovery and one-shot ready-picture gate hold logger (PASSIVE_LEVEL).
+BOOLEAN WddmRecoverTransientSync(_Inout_ BC250_DEVICE* Device);
+void WddmLogReadyPictureBlockedOnce(_Inout_ BC250_DEVICE* Device, _In_z_ const char* Where);
+// TDR writer admission barrier and multi-source display state preservation (PASSIVE_LEVEL).
+BOOLEAN WddmTdrWriterBarrierEnter(_Inout_ BC250_DEVICE* Device, _Out_opt_ BOOLEAN* AlreadyClosed);
+BOOLEAN WddmTdrWriterBarrierRelease(_Inout_ BC250_DEVICE* Device);
+void WddmTdrPreserveDisplayState(_Inout_ BC250_DEVICE* Device);
 // pnp.c's Bc250DpcRoutine: E5's notification (DMA_PAGE_FAULTED) and drain record, a no-op unless E5 queued it.
 void WddmFlipFaultDpc(_Inout_ BC250_DEVICE* Device);
 // PASSIVE/Level Three, software-owner retention only. Not wired to power DDIs

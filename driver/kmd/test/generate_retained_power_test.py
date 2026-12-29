@@ -18,5 +18,6 @@ body='\n'.join([
  struct_def('typedef struct _BC250_WDDM_FLUSH_REQ {', '} BC250_WDDM_FLUSH_REQ;'),
  function('static BOOLEAN WddmFlipFlushedLocked('),
  function('NTSTATUS WddmFlipFlushedChecked('),
+ function('BOOLEAN WddmRecoverTransientSync('),
  *(function(sig) for sig in ['static BOOLEAN WddmPrimaryRetireOwed(', 'static BOOLEAN WddmHasOwedFlip(', 'static BOOLEAN WddmAnyOwedFlip(', 'static void WddmRingTimerCancelLocked(', 'static ULONG WddmPowerBusyLocked(', 'static BOOLEAN WddmClearStoppedRoutesLocked(', 'static void WddmClearStoppedRoutes(', 'static void WddmRetainedPauseTail(', 'NTSTATUS WddmSuspendRetained(', 'void WddmPauseForPowerLoss(', 'static NTSTATUS WddmResumeRecoverSync(', 'static NTSTATUS WddmResumeArmAndOpenLocked(', 'NTSTATUS WddmResumeRetained('])])
 a.out.write_text(Path(__file__).with_name('retained_power_test.c').read_text().replace('/* ACTUAL_SOURCE */',body))

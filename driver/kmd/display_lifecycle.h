@@ -110,6 +110,7 @@ typedef struct _BC250_DISPLAY_LIFECYCLE {
     unsigned long TargetDpmsOffMask;/* bit i = child target i currently in DPMS off at Adapter D0 */
     unsigned long TargetVisibleMask;/* bit s = VidPn source s currently visible */
     BC250_WRITER_GATE WriterGate;   /* WddmSection writer admission, epoch, and sync-certainty gate */
+    volatile long ReadyGateBlockedState;
 } BC250_DISPLAY_LIFECYCLE;
 
 typedef struct _BC250_STOP_SOURCE_STATE {
@@ -310,6 +311,13 @@ static __inline int Bc250WriterGateIsSyncUncertain(const BC250_WRITER_GATE* Gate
     return (Gate->ScanoutSyncUncertain != (long)BC250_SYNC_UNCERTAIN_NONE) ? 1 : 0;
 }
 
+static __inline int Bc250DisplayReadyPictureAllowed(const BC250_DISPLAY_LIFECYCLE* State)
+{
+    if (State == 0) return 0;
+    return (State->AccessLostFence == BC250_DISPLAY_FENCE_NONE &&
+            !Bc250WriterGateIsSyncUncertain(&State->WriterGate)) ? 1 : 0;
+}
+
 static __inline void Bc250DisplayTargetSetDpms(BC250_DISPLAY_LIFECYCLE* State, unsigned long TargetIndex, int On)
 {
     unsigned long bit;
@@ -373,6 +381,7 @@ static __inline void Bc250DisplayLifecycleReset(BC250_DISPLAY_LIFECYCLE* State)
     State->WriterGate.ExemptOwnerKind = 0ul;
     State->WriterGate.ScanoutSyncUncertain = (long)BC250_SYNC_UNCERTAIN_NONE;
     State->WriterGate.LifecycleEpoch = Bc250WriterGateNextEpoch(State->WriterGate.LifecycleEpoch);
+    State->ReadyGateBlockedState = 0l;
 }
 
 static __inline void Bc250DisplayLifecycleSetFence(BC250_DISPLAY_LIFECYCLE* State, unsigned long FenceBits)

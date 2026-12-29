@@ -1290,6 +1290,21 @@ NTSTATUS DcnSetSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
         return PhoenixDcn314SetSourceVisibility(Device, Visible);
     }
 #endif
+    if (Visible &&
+        Device->DisplayLifecycle.AccessLostFence == BC250_DISPLAY_FENCE_NONE &&
+        Device->DisplayLifecycle.WriterGate.AdmissionClosed == BC250_WRITER_BARRIER_NONE &&
+        InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0) == BC250_POWER_ACTIVE &&
+        (Bc250WriterGateIsSyncUncertain(&Device->DisplayLifecycle.WriterGate) ||
+         Bc250OtgAnyInvalidationPending(Device->Otg))) {
+        (void)WddmRecoverTransientSync(Device);
+    }
+    if (Visible && !Bc250DisplayReadyPictureAllowed(&Device->DisplayLifecycle)) {
+        Device->SourceVisible = TRUE;
+        InterlockedExchange(&Device->StartVisibilityPending, 0);
+        InterlockedExchange(&Device->CommitBlankPending, 1);
+        WddmLogReadyPictureBlockedOnce(Device, "dcn-vis");
+        return STATUS_SUCCESS;
+    }
     // Clear any pending commit-time blank under the interrupt lock before touching OTG_BLANK_CONTROL
     // so a concurrent DIRQL flip cannot unblank underneath a PASSIVE_LEVEL visibility transition.
     WddmCommitBlankClear(Device);
@@ -2400,6 +2415,9 @@ void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device)
     }
 #endif
     if (InterlockedCompareExchange(&Device->CommitBlankPending,0,0)==0) return;
+    if (Device->DisplayLifecycle.AccessLostFence != BC250_DISPLAY_FENCE_NONE ||
+        InterlockedCompareExchange(&Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain, 0L, 0L) != 0L)
+        return;
     if (!InterlockedCompareExchange(&Device->StartVisibilityPending,0,0) &&
         Device->SourceVisible && Device->DcnWriteEnabled)
     {

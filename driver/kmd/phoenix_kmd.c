@@ -4238,6 +4238,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     }
 
     if (confirmRc == NAGI_PHX_OK) {
+        WddmTdrPreserveDisplayState(Device);
         PhoenixKmdDrainDeferredPagingBos(state);
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_GFX);
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_PAGING);

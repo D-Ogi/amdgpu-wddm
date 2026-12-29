@@ -455,6 +455,31 @@ enum {
     BC250_DISPLAY_START_NO_POST = 2
 };
 #define WddmCommitBlankClear(d) ((void)((d)->CommitBlankPending = 0u))
+static unsigned testRecoverSyncCalls = 0u, testRecoverSyncFail = 0u, testReadyBlockLogs = 0u;
+static BOOLEAN WddmRecoverTransientSync(BC250_DEVICE *d)
+{
+    testRecoverSyncCalls++;
+    if (d == NULL || d->DisplayLifecycle.AccessLostFence != BC250_DISPLAY_FENCE_NONE || testRecoverSyncFail)
+        return FALSE;
+    Bc250WriterGateClearSyncUncertain(&d->DisplayLifecycle.WriterGate);
+    d->DisplayLifecycle.ReadyGateBlockedState = 0L;
+    return TRUE;
+}
+static void WddmLogReadyPictureBlockedOnce(BC250_DEVICE *d, const char *where)
+{
+    ULONG f, u;
+    LONG s;
+    if (d == NULL) return;
+    f = (ULONG)d->DisplayLifecycle.AccessLostFence;
+    u = (ULONG)d->DisplayLifecycle.WriterGate.ScanoutSyncUncertain;
+    s = (LONG)(((f & 0xFFul) << 8) | (u & 0xFFul));
+    if (s == 0L) { d->DisplayLifecycle.ReadyGateBlockedState = 0L; return; }
+    if (d->DisplayLifecycle.ReadyGateBlockedState != s) {
+        d->DisplayLifecycle.ReadyGateBlockedState = s;
+        testReadyBlockLogs++;
+        GuardLog("ready-picture gate held blank (%s): fence=%lu uncertain=0x%lx", where, f, u);
+    }
+}
 typedef struct _TEST_WDDM_OTG_EPOCH {
     BC250_DEVICE *Device;
     ULONG OtgIndex;
@@ -4153,6 +4178,126 @@ static void otg_invalidation_fail_closed_and_recovery(void)
                   dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
                   dev.DisplayLifecycle.TargetDpmsOffMask == 0x1ul,
               "target 0 alone on OTG 1 disarms adapter DcnVsyncArmed on DPMS off");
+
+        /* Ready-picture gate: CommitBlankPending stays closed (never promotes 1->2, PhxDcnPlaneReady stays FALSE)
+         * whenever ScanoutSyncUncertain is set (BEFORE_CB or AFTER_CB), and lifts cleanly once cleared. */
+        {
+            const unsigned long bits[2] = { BC250_SYNC_UNCERTAIN_BEFORE_CB, BC250_SYNC_UNCERTAIN_AFTER_CB };
+            unsigned k;
+            for (k = 0u; k < 2u; ++k) {
+                setup_panel(0x000c0fa0u, 24320u);
+                dev.CommitBlankPending = 1L;
+                panelPending = 0u;
+                Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, bits[k]);
+                PhoenixDcn314CommitBlankLift(&dev);
+                check(dev.CommitBlankPending == 1L && !panelPending && !PhxDcnPlaneReady(&dev, &display),
+                      "PhoenixDcn314CommitBlankLift refuses promotion to 2 while scanout sync is uncertain");
+                dev.CommitBlankPending = 2L;
+                check(!PhxDcnPlaneReady(&dev, &display),
+                      "PhxDcnPlaneReady refuses ready picture while scanout sync is uncertain");
+                dev.CommitBlankPending = 1L;
+                Bc250WriterGateClearSyncUncertain(&dev.DisplayLifecycle.WriterGate);
+                PhoenixDcn314CommitBlankLift(&dev);
+                check(dev.CommitBlankPending == 2L && panelPending && PhxDcnPlaneReady(&dev, &display),
+                      "clearing scanout sync uncertainty allows CommitBlankPending promotion cleanly");
+            }
+        }
+
+        /* No-SetMode auto-restore on Phoenix:
+         * (a) PhoenixDcn314SetSourceVisibility(TRUE) while barrier + uncertain holds blank + arms CommitBlankPending=1
+         *     with one-shot log; after recovery, next flip lifts blank & queues panel wake without SetMode.
+         * (a2) PhoenixDcn314SetSourceVisibility(TRUE) at Adapter D0 with no barrier self-recovers transient
+         *      uncertainty via WddmRecoverTransientSync and unblanks directly without SetMode.
+         * (b) PhxDcnResumeMonitor alone with transient uncertainty calls WddmRecoverTransientSync and returns
+         *     picture without SetMode.
+         * (c) Unrecoverable AccessLostFence keeps blank held and records ReadyGateBlockedState != 0 (1 log). */
+        {
+            setup_panel(0x000c0fa0u, 24320u);
+            display.Blanked = TRUE;
+            dev.SourceVisible = FALSE;
+            dev.StartVisibilityPending = 1u;
+            dev.CommitBlankPending = 0u;
+            dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+            dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+            panelPending = 0u;
+            testReadyBlockLogs = 0u; testRecoverSyncCalls = 0u; testRecoverSyncFail = 0u;
+            Bc250WriterGateClose(&dev.DisplayLifecycle.WriterGate, BC250_WRITER_BARRIER_TDR, 0ul);
+            Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+            check(PhoenixDcn314SetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS &&
+                      dev.SourceVisible && display.Blanked && dev.StartVisibilityPending == 0u &&
+                      dev.CommitBlankPending == 1u && !panelPending && testRecoverSyncCalls == 0u &&
+                      dev.DisplayLifecycle.ReadyGateBlockedState != 0L && testReadyBlockLogs == 1u,
+                  "PhoenixDcn314SetSourceVisibility(TRUE) while blocked holds blank and arms CommitBlankPending=1");
+            check(PhoenixDcn314SetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS && testReadyBlockLogs == 1u,
+                  "repeated blocked visibility does not duplicate ready-picture gate log");
+            Bc250WriterGateOpen(&dev.DisplayLifecycle.WriterGate, BC250_WRITER_BARRIER_TDR);
+            check(WddmRecoverTransientSync(&dev) && dev.DisplayLifecycle.ReadyGateBlockedState == 0L,
+                  "transient sync recovery clears uncertainty and resets ReadyGateBlockedState");
+            PhoenixDcn314CommitBlankLift(&dev);
+            check(dev.CommitBlankPending == 2u && panelPending && PhxDcnPlaneReady(&dev, &display),
+                  "next flip after recovery lifts blank and queues panel wake with zero SetMode");
+
+            /* (a2) Monitor wake via SetSourceVisibility(TRUE) at Adapter D0 with no barrier self-recovers;
+             * non-active power phase skips recovery and holds blank. */
+            setup_panel(0x000c0fa0u, 24320u);
+            display.Blanked = TRUE;
+            dev.DcnBlanked = TRUE;
+            dev.SourceVisible = FALSE;
+            dev.StartVisibilityPending = 1u;
+            dev.CommitBlankPending = 0u;
+            dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+            dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+            panelPending = 0u;
+            testReadyBlockLogs = 0u; testRecoverSyncCalls = 0u; testRecoverSyncFail = 0u;
+            Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+            check(PhoenixDcn314SetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS &&
+                      testRecoverSyncCalls == 1u &&
+                      !Bc250WriterGateIsSyncUncertain(&dev.DisplayLifecycle.WriterGate) &&
+                      !display.Blanked && !dev.DcnBlanked && dev.StartVisibilityPending == 0u &&
+                      dev.CommitBlankPending == 0u && testReadyBlockLogs == 0u,
+                  "PhoenixDcn314SetSourceVisibility(TRUE) at D0 self-recovers transient uncertainty and unblanks");
+            display.Blanked = TRUE;
+            dev.DcnBlanked = TRUE;
+            dev.CommitBlankPending = 0u;
+            dev.RetainedPowerPhase = BC250_POWER_SUSPENDED;
+            testReadyBlockLogs = 0u; testRecoverSyncCalls = 0u;
+            Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+            check(PhoenixDcn314SetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS &&
+                      testRecoverSyncCalls == 0u && display.Blanked && dev.CommitBlankPending == 1u &&
+                      testReadyBlockLogs == 1u,
+                  "PhoenixDcn314SetSourceVisibility(TRUE) in D3 skips transient recovery and holds blank");
+            dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+
+            /* (b) PhxDcnResumeMonitor alone recovers transient uncertainty and unblanks without SetMode. */
+            setup_panel(0x000c0fa0u, 24320u);
+            display.Blanked = TRUE;
+            dev.SourceVisible = TRUE;
+            dev.StartVisibilityPending = 0u;
+            dev.CommitBlankPending = 0u;
+            dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+            testRecoverSyncCalls = 0u; testRecoverSyncFail = 0u; testReadyBlockLogs = 0u;
+            Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_AFTER_CB);
+            check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      testRecoverSyncCalls == 1u &&
+                      !Bc250WriterGateIsSyncUncertain(&dev.DisplayLifecycle.WriterGate) &&
+                      !display.Blanked && dev.CommitBlankPending == 0u && testReadyBlockLogs == 0u,
+                  "PhxDcnResumeMonitor recovers transient uncertainty and unblanks cleanly without SetMode");
+
+            /* (c) Unrecoverable AccessLostFence keeps blank held on monitor D0 and logs once. */
+            setup_panel(0x000c0fa0u, 24320u);
+            display.Blanked = TRUE;
+            dev.SourceVisible = TRUE;
+            dev.StartVisibilityPending = 0u;
+            dev.CommitBlankPending = 0u;
+            dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+            testRecoverSyncCalls = 0u; testReadyBlockLogs = 0u;
+            Bc250DisplayLifecycleSetFence(&dev.DisplayLifecycle, BC250_DISPLAY_FENCE_ACCESS_LOST);
+            check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      testRecoverSyncCalls == 0u && display.Blanked && dev.CommitBlankPending == 1u &&
+                      dev.DisplayLifecycle.ReadyGateBlockedState != 0L && testReadyBlockLogs == 1u,
+                  "PhxDcnResumeMonitor with AccessLostFence holds blank, arms CommitBlankPending=1, and logs once");
+            Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        }
     }
     reset();
 }

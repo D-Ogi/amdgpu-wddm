@@ -83,7 +83,14 @@ param(
                  'writer-skip-admission-gate',
                  'writer-skip-stale-epoch-end',
                  'otg-bind-skips-last-target',
-                 'destroy-skip-section-failure')][string]$Mutation = '',
+                 'destroy-skip-section-failure',
+                 'tdr-skip-otg-invalidate',
+                 'tdr-skip-epoch-advance',
+                 'tdr-lift-while-uncertain',
+                 'tdr-timeout-skips-epoch',
+                 'writer-stale-ignores-epoch-pending',
+                 'tdr-release-flushes-in-d3',
+                 'writer-end-clears-restore-while-uncertain')][string]$Mutation = '',
     [switch]$Lab,
     [ValidateRange(0, 32)][int]$MaxParallel = 0
 )
@@ -435,6 +442,27 @@ $mutations = [ordered]@{
         find = "        status = WddmSection(Device, WddmDestroyTakeLocked, &d);`n        if (!NT_SUCCESS(status)) {`n            WddmWriterSectionFailure(Device, Wddm, status);`n            return status;`n        }"
         with = "        status = WddmSection(Device, WddmDestroyTakeLocked, &d);`n        if (!NT_SUCCESS(status)) {`n            return status;`n        }"
         why = 'WddmDestroyRestoreSource skips WddmWriterSectionFailure recovery handoff after successful BeginClaim' }
+    'tdr-skip-otg-invalidate' = @{ find = "    if (Device == NULL) return;`n    WddmOtgInvalidateAll(Device);"
+        with = "    if (Device == NULL) return;"
+        why = 'WddmTdrPreserveDisplayState skips multi-OTG epoch invalidation' }
+    'tdr-skip-epoch-advance' = @{ find = '    if (!WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK, TRUE, &epochRan))'
+        with = '    if (0 && !WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK, TRUE, &epochRan))'
+        why = 'WddmTdrPreserveDisplayState skips LifecycleEpoch advance and lets stale End write hardware' }
+    'tdr-lift-while-uncertain' = @{ find = '    if (WddmDisplayReadyPictureAllowed(device)) DcnCommitBlankLift(device);'
+        with = '    DcnCommitBlankLift(device);'
+        why = 'WddmFlipProgrammed lifts CommitBlankPending while scanout sync state is uncertain' }
+    'tdr-timeout-skips-epoch' = @{ find = "        if (!WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK,`n                                 TRUE, &epochRan))"
+        with = "        if (0 && !WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK,`n                                      TRUE, &epochRan))"
+        why = 'WddmTdrWriterBarrierEnter skips epoch advance on drain timeout before hardware reset' }
+    'writer-stale-ignores-epoch-pending' = @{ find = '    if ((WddmSyncUncertainBits(Device) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) != 0ul) return TRUE;'
+        with = '    if (0 && (WddmSyncUncertainBits(Device) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) != 0ul) return TRUE;'
+        why = 'WddmWriterIsStaleLocked admits a pre-TDR claim while EPOCH_PENDING is latched' }
+    'tdr-release-flushes-in-d3' = @{ find = "    allowRecover = (InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0) == BC250_POWER_ACTIVE &&`n                    (wddm == NULL || !wddm->Stopping)) ? TRUE : FALSE;"
+        with = '    allowRecover = TRUE; (void)wddm;'
+        why = 'WddmTdrWriterBarrierRelease flushes D3 uncertainty and flips during D3 or Stopping' }
+    'writer-end-clears-restore-while-uncertain' = @{ find = "            programmed = TRUE;`n            if (WddmDisplayReadyPictureAllowed(device)) source->PrimaryNeedsRestore = FALSE;"
+        with = "            programmed = TRUE;`n            source->PrimaryNeedsRestore = FALSE;"
+        why = 'WddmWriterEndLocked clears PrimaryNeedsRestore while scanout sync state is uncertain' }
 }
 
 # The lab flavour's controls (-Lab): the witnesses read after the shipping decision and never change it.

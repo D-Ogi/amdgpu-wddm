@@ -453,7 +453,9 @@ typedef struct {
     volatile LONG Mpo3PlaneChecks[BC250_PLANE_VERDICTS];   /* BD-223 Part S: Check3's scaled planes by verdict */
     volatile LONG Mpo3ChecksScaled;
     volatile LONG Mpo3SetsScaled, Mpo3SetsUnapproved;
+    BOOLEAN Stopping;
 } BC250_WDDM;
+#include "power_phase.h"
 /* BD-170: bc250kmd.h's immediate-flip record, for the summary's copy of it (WddmImmediateRecordCopy). */
 #define BC250_DCN_IMMEDIATE_RECORDS 8u
 #define BC250_DCN_IMMEDIATE_READS 3u
@@ -468,6 +470,7 @@ typedef struct {
     BOOLEAN RuntimePostValid;
     volatile LONG RuntimeDisplayChanged;    /* BD-223: a runtime mode change committed (WddmPlaneRequestOf) */
     volatile LONG CommitBlankPending;
+    volatile LONG RetainedPowerPhase;
     BC250_WDDM *Wddm;
     ULONG PciId;
     const BC250_DCN_CAPS* DcnCaps;
@@ -625,7 +628,7 @@ static NTSTATUS TestSync(HANDLE h,PKSYNCHRONIZE_ROUTINE routine,PVOID context,UL
     in_lock=1;irq=TEST_DIRQL;
     *returned=routine(context);
     in_lock=0;irq=level;
-    if(sync_fail_after_callback){sync_fail_after_callback=0;return STATUS_UNSUCCESSFUL;}
+    if(sync_fail_after_callback){--sync_fail_after_callback;return STATUS_UNSUCCESSFUL;}
     if(after_section && after_section_routine==routine){
         void (*next)(BC250_DEVICE*)=after_section;after_section=NULL;after_section_routine=NULL;next((BC250_DEVICE*)h);
     }
@@ -6345,6 +6348,12 @@ static void TestInterposeD3BetweenSources(BC250_DEVICE *d)
     (void)WddmWriterGatePause(d, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, NULL);
 }
 
+static void TestInterposeTdrBetweenSources(BC250_DEVICE *d)
+{
+    (void)WddmTdrWriterBarrierEnter(d, NULL);
+    WddmTdrPreserveDisplayState(d);
+}
+
 static BC250_WRITER_CLAIM g_retireHookClaimB;
 static void TestRetireHookAdvanceAndBeginB(BC250_DEVICE *d)
 {
@@ -6957,6 +6966,372 @@ int main(void)
         CHECK(claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && !gw.Source[1].WriterActive &&
               (gw.Source[0].PrimarySequence & 1) == 0 && (gw.Source[1].PrimarySequence & 1) == 0 &&
               hardware == hwBefore && gw.Faulting == 0 && gw.WriterRecovery == 0);
+    }
+
+    /* TDR multi-source display state preservation, writer barrier, Case (a)/(b) sync faults, recovery, and 3-point interposition. */
+    {
+        BC250_WDDM tw; BC250_DEVICE td;
+        DXGKARG_SETVIDPNSOURCEADDRESS flip;
+        BC250_WDDM_MULTI_CLAIM claim;
+        BC250_WRITER_CLAIM claimA, claimB, claimTmp, reusedA, zeroClaim;
+        LONG oldGen0, oldGen1, flushesBefore;
+        unsigned long epochBefore;
+        unsigned hwBefore, liftsBefore;
+        BOOLEAN untouched = FALSE, ran = FALSE;
+
+        /* 1. Normal multi-source TDR preservation: invalidates ALL OTGs 0..1, flushes all sources once,
+         *    marks PrimaryNeedsRestore = TRUE across sources 0 & 1, advances LifecycleEpoch, demotes CommitBlankPending 2->1. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        WddmOtgBind(&td, 0u, BC250_CHILD_UID, 0u);
+        WddmOtgBind(&td, 1u, BC250_CHILD_UID + 1u, 1u);
+        oldGen0 = td.Otg[0].RouteGen; oldGen1 = td.Otg[1].RouteGen;
+        td.Otg[0].PendingAckGen = oldGen0; td.Otg[0].LatchedGenToken = 5u;
+        td.Otg[1].PendingAckGen = oldGen1; td.Otg[1].LatchedGenToken = 7u;
+        tw.Source[0].DesiredOwed = TRUE; tw.Source[0].PrimaryNeedsRestore = FALSE;
+        tw.Source[1].DesiredOwed = TRUE; tw.Source[1].RetireOwed = TRUE; tw.Source[1].PrimaryNeedsRestore = FALSE;
+        td.CommitBlankPending = 2;
+        epochBefore = Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate);
+        flushesBefore = tw.FlipFlushes;
+        WddmTdrPreserveDisplayState(&td);
+        CHECK(td.CommitBlankPending == 1);
+        CHECK(td.Otg[0].RouteGen != oldGen0 && td.Otg[0].PendingAckGen == 0 && td.Otg[0].LatchedGenToken == 0u);
+        CHECK(td.Otg[1].RouteGen != oldGen1 && td.Otg[1].PendingAckGen == 0 && td.Otg[1].LatchedGenToken == 0u);
+        CHECK(!tw.Source[0].DesiredOwed && !tw.Source[1].DesiredOwed && !tw.Source[1].RetireOwed);
+        CHECK(tw.Source[0].PrimaryNeedsRestore && tw.Source[1].PrimaryNeedsRestore);
+        CHECK(tw.FlipFlushes == flushesBefore + 1);
+        CHECK(Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate) != epochBefore);
+        CHECK(WddmDisplayReadyPictureAllowed(&td));
+        CHECK(WddmTdrWriterBarrierRelease(&td) &&
+              (td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) == 0ul);
+
+        /* 2. Case (a) sync refused BEFORE callback on WddmFlipFlushedChecked during TDR:
+         *    CallbackRan == FALSE, debts stay unresolved, ScanoutSyncUncertain has BEFORE_CB,
+         *    PrimaryNeedsRestore == TRUE across all active sources, ready-picture gate blocks CommitBlankLift
+         *    and PrimaryNeedsRestore clearing; healthy RestartFromTimeout release recovers cleanly. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        WddmOtgBind(&td, 0u, BC250_CHILD_UID, 0u);
+        WddmOtgBind(&td, 1u, BC250_CHILD_UID + 1u, 1u);
+        tw.Source[0].DesiredOwed = TRUE; tw.Source[0].PrimaryNeedsRestore = FALSE;
+        tw.Source[1].DesiredOwed = TRUE; tw.Source[1].PrimaryNeedsRestore = FALSE;
+        td.CommitBlankPending = 2;
+        CHECK(WddmTdrWriterBarrierEnter(&td, NULL));
+        sync_refuse_routine = WddmFlipFlushedLocked;
+        flushesBefore = tw.FlipFlushes;
+        WddmTdrPreserveDisplayState(&td);
+        CHECK(td.CommitBlankPending == 1);
+        CHECK(tw.FlipFlushes == flushesBefore);
+        CHECK(tw.Source[0].DesiredOwed && tw.Source[1].DesiredOwed);
+        CHECK(tw.Source[0].PrimaryNeedsRestore && tw.Source[1].PrimaryNeedsRestore);
+        CHECK((WddmSyncUncertainBits(&td) & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0ul);
+        CHECK(!WddmDisplayReadyPictureAllowed(&td));
+        memset(&flip, 0, sizeof(flip));
+        flip.VidPnSourceId = 0u; flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+        flip.PrimaryAddress.QuadPart = 0x62000; flip.Flags.FlipOnNextVSync = 1;
+        liftsBefore = commit_blank_lifts;
+        CHECK(Flip(&td, &flip) == STATUS_SUCCESS);
+        CHECK(commit_blank_lifts == liftsBefore && td.CommitBlankPending == 1 && tw.Source[0].PrimaryNeedsRestore);
+        /* Healthy RestartFromTimeout release recovers transient BEFORE_CB while preserving PrimaryNeedsRestore. */
+        CHECK(WddmTdrWriterBarrierRelease(&td));
+        CHECK(!WddmSyncUncertainAny(&td) && WddmDisplayReadyPictureAllowed(&td));
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) == 0ul);
+        CHECK(tw.Source[0].PrimaryNeedsRestore && tw.Source[1].PrimaryNeedsRestore);
+        flip.PrimaryAddress.QuadPart = 0x63000;
+        CHECK(Flip(&td, &flip) == STATUS_SUCCESS && commit_blank_lifts == liftsBefore + 1 &&
+              td.CommitBlankPending == 0 && !tw.Source[0].PrimaryNeedsRestore);
+
+        /* 3. Case (b) sync error AFTER callback on WddmFlipFlushedChecked:
+         *    CallbackRan == TRUE, debts cleared once (zero duplicate completion), AFTER_CB set, ready-picture gate
+         *    blocked; live sync failure or AccessLostFence on release keeps barrier CLOSED with zero out-of-section write. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        WddmOtgBind(&td, 0u, BC250_CHILD_UID, 0u);
+        WddmOtgBind(&td, 1u, BC250_CHILD_UID + 1u, 1u);
+        tw.Source[0].DesiredOwed = TRUE; tw.Source[0].PrimaryNeedsRestore = FALSE;
+        tw.Source[1].DesiredOwed = TRUE; tw.Source[1].PrimaryNeedsRestore = FALSE;
+        td.CommitBlankPending = 1;
+        CHECK(WddmTdrWriterBarrierEnter(&td, NULL));
+        flushesBefore = tw.FlipFlushes;
+        sync_fail_after_callback = 1;
+        CHECK(!NT_SUCCESS(WddmFlipFlushedChecked(&td, 0xFFFFFFFFul, &ran)) && ran);
+        CHECK(tw.FlipFlushes == flushesBefore + 1 && !tw.Source[0].DesiredOwed && !tw.Source[1].DesiredOwed);
+        CHECK((WddmSyncUncertainBits(&td) & BC250_SYNC_UNCERTAIN_AFTER_CB) != 0ul);
+        CHECK(!WddmDisplayReadyPictureAllowed(&td));
+        liftsBefore = commit_blank_lifts;
+        flip.PrimaryAddress.QuadPart = 0x64000;
+        CHECK(Flip(&td, &flip) == STATUS_SUCCESS && commit_blank_lifts == liftsBefore && td.CommitBlankPending == 1);
+        /* AccessLostFence set -> release fails closed, keeps barrier closed & uncertainty set. */
+        Bc250DisplayLifecycleSetFence(&td.DisplayLifecycle, BC250_DISPLAY_FENCE_ACCESS_LOST);
+        CHECK(!WddmTdrWriterBarrierRelease(&td));
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) != 0ul);
+        CHECK(!WddmDisplayReadyPictureAllowed(&td));
+        td.DisplayLifecycle.AccessLostFence = BC250_DISPLAY_FENCE_NONE;
+        /* Live sync failure on recovery flush during release -> fails closed, keeps barrier closed. */
+        sync_refusals = 1;
+        CHECK(!WddmTdrWriterBarrierRelease(&td));
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) != 0ul &&
+              WddmSyncUncertainAny(&td));
+        /* Healthy release clears transient AFTER_CB and reopens admission; next flip restores picture. */
+        CHECK(WddmTdrWriterBarrierRelease(&td) && !WddmSyncUncertainAny(&td) &&
+              (td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) == 0ul &&
+              WddmDisplayReadyPictureAllowed(&td));
+        flip.PrimaryAddress.QuadPart = 0x65000;
+        CHECK(Flip(&td, &flip) == STATUS_SUCCESS && commit_blank_lifts == liftsBefore + 1 &&
+              td.CommitBlankPending == 0 && !tw.Source[0].PrimaryNeedsRestore);
+
+        /* 4. Deferred EPOCH_PENDING during TDR: AdvanceEpoch sync refusal latches EPOCH_PENDING -> healthy
+         *    WddmTdrWriterBarrierRelease executes deferred AdvanceEpoch (retiring stale writer) before reopening barrier. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_LINK_COMMIT, &claimA, &untouched));
+        epochBefore = Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate);
+        CHECK(WddmWriterGatePause(&td, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK, FALSE, &ran) && ran);
+        sync_refuse_routine = WddmWriterGateLocked;
+        WddmTdrPreserveDisplayState(&td);
+        CHECK((WddmSyncUncertainBits(&td) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) != 0ul);
+        CHECK(Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate) == epochBefore);
+        CHECK(WddmTdrWriterBarrierRelease(&td));
+        CHECK(Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate) != epochBefore);
+        CHECK(!tw.Source[0].WriterActive && !WddmSyncUncertainAny(&td) &&
+              (td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) == 0ul);
+
+        /* 5. 3-point writer-pause interposition with TDR + claim tokens + barrier release on failure exit:
+         *    Point 1 (before claim): TDR barrier refuses modeset writer with *Untouched = TRUE, exempts power writer,
+         *    and release fails closed (zero out-of-section write) on open sync failure before succeeding on healthy sync. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        CHECK(WddmTdrWriterBarrierEnter(&td, NULL));
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) != 0ul);
+        hwBefore = hardware;
+        CHECK(!WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_MODESET_COMMIT, &claimTmp, &untouched) &&
+              untouched && hardware == hwBefore && !tw.Source[0].WriterActive && tw.Faulting == 0);
+        CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_LINK_SUSPEND, &claimTmp, &untouched) &&
+              tw.Source[0].WriterActive);
+        CHECK(WddmPrimaryExclusiveEndClaim(&td, &claimTmp, FALSE) == STATUS_SUCCESS && !tw.Source[0].WriterActive);
+        /* Open sync refusal leaves barrier CLOSED (zero out-of-section mutation); healthy retry reopens cleanly. */
+        sync_refusals = 1;
+        CHECK(!WddmTdrWriterBarrierRelease(&td));
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) != 0ul &&
+              WddmSyncUncertainAny(&td));
+        CHECK(WddmTdrWriterBarrierRelease(&td));
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) == 0ul &&
+              !WddmSyncUncertainAny(&td));
+        CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_MODESET_COMMIT, &claimTmp, &untouched) &&
+              tw.Source[0].WriterActive);
+        CHECK(WddmPrimaryExclusiveEndClaim(&td, &claimTmp, FALSE) == STATUS_SUCCESS && !tw.Source[0].WriterActive);
+
+        /* Point 2 (after claim while holding source): WddmTdrWriterBarrierEnter drains active writer OUTSIDE WddmSection. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_MODESET_COMMIT, &claimTmp, NULL) &&
+              tw.Source[0].WriterActive);
+        delay_wddm = &tw; delay_release_at = 2; delays = 0;
+        CHECK(WddmTdrWriterBarrierEnter(&td, NULL));
+        CHECK(delays == 2 && !tw.Source[0].WriterActive &&
+              (td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) != 0ul);
+        delay_wddm = NULL; delay_release_at = 0;
+        CHECK(WddmTdrWriterBarrierRelease(&td));
+
+        /* Point 3 (after HW work just before End): TDR retires A & closes A's W-u record -> Restart -> B claims
+         * immediately -> late ResumeClaim(A), EndClaim(A), reused-Generation EndClaim(A), zero-epoch EndClaim, and
+         * (Lab) stale LatchProbeCheck all reject with STATUS_INVALID_DEVICE_STATE, ZERO HW writes, ZERO E5 fault,
+         * and ZERO touch on B or B's open W-u record. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        tw.Source[0].PrimaryAddress.QuadPart = 0x66000;
+        tw.Source[0].PrimaryPitch = 5632;
+        tw.Source[0].PrimaryBytes = 5632ull * 768;
+        tw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        tw.Source[0].DesiredOwed = TRUE;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_LINK_COMMIT, &claimA, &untouched) &&
+              tw.Source[0].WriterActive);
+        {
+            BC250_WDDM_WU_COPY wu;
+            DXGKARG_SETVIDPNSOURCEADDRESS wuReq;
+            memset(&wuReq, 0, sizeof(wuReq));
+            wuReq.VidPnSourceId = 0u; wuReq.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+            wuReq.PrimaryAddress.QuadPart = 0x66100;
+            tw.Source[0].DepositSequence = 1;
+            in_lock = 1;
+            WddmWuRecord(&tw, &tw.Source[0], &wuReq, claimA.Generation + 1u);
+            in_lock = 0;
+            CHECK(WuCopy(&td, &wu) && wu.Next == 1 && wu.Records[0].End == BC250_WU_OPEN);
+            WddmTdrPreserveDisplayState(&td);
+            CHECK(!tw.Source[0].WriterActive && (tw.Source[0].PrimarySequence & 1) == 0 &&
+                  WuCopy(&td, &wu) && wu.Records[0].End != BC250_WU_OPEN);
+            CHECK(WddmTdrWriterBarrierRelease(&td));
+            CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_MODESET_COMMIT, &claimB, &untouched) &&
+                  tw.Source[0].WriterActive && claimB.Epoch != claimA.Epoch);
+            tw.Source[0].DepositSequence = 2;
+            in_lock = 1;
+            WddmWuRecord(&tw, &tw.Source[0], &wuReq, claimB.Generation + 1u);
+            in_lock = 0;
+            CHECK(WuCopy(&td, &wu) && wu.Next == 2 && wu.Records[1].End == BC250_WU_OPEN);
+            hwBefore = hardware;
+            reusedA = claimA; reusedA.Generation = claimB.Generation;
+            zeroClaim.SourceId = 0u; zeroClaim.Generation = claimB.Generation; zeroClaim.Epoch = 0ul;
+            CHECK(WddmWriterResumeClaim(&td, &claimA) == STATUS_INVALID_DEVICE_STATE && !tw.Source[0].WriterResumed);
+            CHECK(WddmWriterResumeClaim(&td, &zeroClaim) == STATUS_INVALID_DEVICE_STATE && !tw.Source[0].WriterResumed);
+            CHECK(WddmPrimaryExclusiveEndClaim(&td, &claimA, FALSE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(WddmPrimaryExclusiveEndClaim(&td, &reusedA, FALSE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(WddmPrimaryExclusiveEndClaim(&td, &zeroClaim, FALSE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(hardware == hwBefore && tw.Source[0].WriterActive && tw.Source[0].WriterEpoch == claimB.Epoch &&
+                  (ULONG)tw.Source[0].PrimarySequence == claimB.Generation + 1u &&
+                  tw.Faulting == 0 && tw.WriterRecovery == 0);
+            CHECK(WuCopy(&td, &wu) && wu.Records[1].End == BC250_WU_OPEN);
+            CHECK(WddmPrimaryExclusiveEndClaim(&td, &claimB, FALSE) == STATUS_SUCCESS && !tw.Source[0].WriterActive);
+            CHECK(WuCopy(&td, &wu) && wu.Records[1].End != BC250_WU_OPEN);
+        }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        /* Lab flavour: stale probe A after TDR -> Restart -> probe B on reused Generation rejected with 0 Faulting. */
+        {
+            BC250_WRITER_CLAIM pA, pB, pReused;
+            Setup(&td, &tw, 0);
+            tw.SourceCount = 2u;
+            CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_LATCH_PROBE, &pA, &untouched));
+            CHECK(WddmWriterResumeClaim(&td, &pA) == STATUS_SUCCESS);
+            WddmTdrPreserveDisplayState(&td);
+            CHECK(WddmTdrWriterBarrierRelease(&td));
+            CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_LATCH_PROBE, &pB, &untouched));
+            CHECK(WddmWriterResumeClaim(&td, &pB) == STATUS_SUCCESS);
+            pReused = pA; pReused.Generation = pB.Generation;
+            CHECK(WddmLatchProbeCheck(&td, &pReused, TRUE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(tw.Faulting == 0 && tw.WriterRecovery == 0 && tw.Source[0].WriterActive &&
+                  tw.Source[0].WriterResumed && tw.Source[0].WriterEpoch == pB.Epoch);
+            CHECK(WddmPrimaryExclusiveEndClaim(&td, &pB, FALSE) == STATUS_SUCCESS);
+        }
+#endif
+
+        /* 6. Multi-source partial-claim rollback during TDR between source 0 claim and source 1 claim. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        tw.Source[0].PrimaryAddress.QuadPart = 0x67000;
+        tw.Source[0].PrimaryPitch = 5632;
+        tw.Source[0].PrimaryBytes = 5632ull * 768;
+        tw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        after_section_routine = WddmWriterRetiredLocked;
+        after_section = TestInterposeTdrBetweenSources;
+        hwBefore = hardware;
+        CHECK(!WddmPrimaryExclusiveBeginSources(&td, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim));
+        CHECK(claim.ClaimedMask == 0ul && !tw.Source[0].WriterActive && !tw.Source[1].WriterActive &&
+              (tw.Source[0].PrimarySequence & 1) == 0 && (tw.Source[1].PrimarySequence & 1) == 0 &&
+              hardware == hwBefore && tw.Faulting == 0 && tw.WriterRecovery == 0);
+        CHECK(WddmTdrWriterBarrierRelease(&td));
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) == 0ul);
+
+        /* 7. Drain timeout in WddmTdrWriterBarrierEnter advances LifecycleEpoch BEFORE HW reset,
+         *    retiring stuck writer so late ResumeClaim/EndClaim reject even before PreserveDisplayState. */
+        {
+            BOOLEAN alreadyClosed = TRUE;
+            Setup(&td, &tw, 0);
+            tw.SourceCount = 2u;
+            tw.Source[0].PrimaryAddress.QuadPart = 0x68000;
+            tw.Source[0].PrimaryPitch = 5632;
+            tw.Source[0].PrimaryBytes = 5632ull * 768;
+            tw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+            CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_MODESET_COMMIT, &claimA, &untouched) &&
+                  tw.Source[0].WriterActive);
+            epochBefore = Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate);
+            delay_wddm = NULL; delay_release_at = 0; delays = 0;
+            CHECK(WddmTdrWriterBarrierEnter(&td, &alreadyClosed) && !alreadyClosed);
+            CHECK(delays >= BC250_WDDM_TDR_WRITER_DRAIN_MS);
+            CHECK(Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate) != epochBefore);
+            CHECK(!tw.Source[0].WriterActive && (tw.Source[0].PrimarySequence & 1) == 0 &&
+                  tw.Source[0].PrimaryNeedsRestore && tw.Source[1].PrimaryNeedsRestore);
+            hwBefore = hardware;
+            CHECK(WddmWriterResumeClaim(&td, &claimA) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(WddmPrimaryExclusiveEndClaim(&td, &claimA, FALSE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(hardware == hwBefore && tw.Faulting == 0);
+            /* Re-entrant Enter while TDR barrier is already closed reports alreadyClosed == TRUE. */
+            alreadyClosed = FALSE;
+            CHECK(WddmTdrWriterBarrierEnter(&td, &alreadyClosed) && alreadyClosed);
+            CHECK(WddmTdrWriterBarrierRelease(&td));
+        }
+
+        /* 8. EPOCH_PENDING rejects pre-TDR stale claim immediately in WddmWriterIsStaleLocked (zero HW
+         *    writes), and an exempt writer drains EPOCH_PENDING inside WddmWriterBeginLocked. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        tw.Source[0].PrimaryAddress.QuadPart = 0x69000;
+        tw.Source[0].PrimaryPitch = 5632;
+        tw.Source[0].PrimaryBytes = 5632ull * 768;
+        tw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_LINK_COMMIT, &claimA, &untouched) &&
+              tw.Source[0].WriterActive);
+        epochBefore = Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate);
+        CHECK(WddmWriterGatePause(&td, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK, FALSE, &ran) && ran);
+        sync_refuse_routine = WddmWriterGateLocked;
+        CHECK(!WddmWriterGatePause(&td, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK, TRUE, &ran) && !ran);
+        CHECK((WddmSyncUncertainBits(&td) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) != 0ul);
+        CHECK(Bc250WriterGateEpoch(&td.DisplayLifecycle.WriterGate) == epochBefore);
+        hwBefore = hardware;
+        CHECK(WddmWriterResumeClaim(&td, &claimA) == STATUS_INVALID_DEVICE_STATE && !tw.Source[0].WriterResumed);
+        CHECK(WddmPrimaryExclusiveEndClaim(&td, &claimA, FALSE) == STATUS_INVALID_DEVICE_STATE);
+        CHECK(hardware == hwBefore && tw.Source[0].PrimaryNeedsRestore && tw.Faulting == 0);
+        /* Exempt writer enters BeginLocked: flushes EPOCH_PENDING, retires claimA, gets new epoch. */
+        CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_LINK_RESUME, &claimB, &untouched) &&
+              tw.Source[0].WriterActive && claimB.Epoch != epochBefore &&
+              (WddmSyncUncertainBits(&td) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) == 0ul);
+        CHECK(WddmPrimaryExclusiveEndClaim(&td, &claimB, FALSE) == STATUS_SUCCESS && !tw.Source[0].WriterActive);
+        CHECK(WddmTdrWriterBarrierRelease(&td));
+
+        /* 9. Refused TDR during D3 or Stopping preserves D3 BEFORE_CB/AFTER_CB and queued D3 flips. */
+        Setup(&td, &tw, 0);
+        tw.SourceCount = 2u;
+        tw.Source[0].DesiredOwed = TRUE;
+        td.RetainedPowerPhase = BC250_POWER_SUSPENDED;
+        CHECK(WddmWriterGatePause(&td, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, FALSE, &ran) && ran);
+        CHECK(WddmTdrWriterBarrierEnter(&td, NULL));
+        Bc250WriterGateSetSyncUncertain(&td.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        flushesBefore = tw.FlipFlushes;
+        CHECK(WddmTdrWriterBarrierRelease(&td));
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) == 0ul);
+        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_D3) != 0ul);
+        CHECK((WddmSyncUncertainBits(&td) & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0ul);
+        CHECK(tw.FlipFlushes == flushesBefore && tw.Source[0].DesiredOwed);
+        /* Stopping == TRUE also skips recovery flush in WddmTdrWriterBarrierRelease. */
+        td.RetainedPowerPhase = BC250_POWER_ACTIVE;
+        tw.Stopping = TRUE;
+        CHECK(WddmTdrWriterBarrierEnter(&td, NULL));
+        CHECK(WddmTdrWriterBarrierRelease(&td));
+        CHECK((WddmSyncUncertainBits(&td) & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0ul &&
+              tw.FlipFlushes == flushesBefore && tw.Source[0].DesiredOwed);
+
+        /* 10. Ready-picture gate preserves PrimaryNeedsRestore in WriterEnd, FlipSoftware, and FlipInherited
+         *     while ScanoutSyncUncertain != 0; recovery + next flip restores cleanly with zero SetMode. */
+        Setup(&td, &tw, 0);
+        tw.Source[0].PrimaryAddress.QuadPart = 0x6A000;
+        tw.Source[0].PrimaryPitch = 5632;
+        tw.Source[0].PrimaryBytes = 5632ull * 768;
+        tw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&td, 0u, BC250_WRITER_LINK_COMMIT, &claimA, &untouched));
+        Bc250WriterGateSetSyncUncertain(&td.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        CHECK(WddmPrimaryExclusiveEndClaim(&td, &claimA, FALSE) == STATUS_SUCCESS);
+        CHECK(tw.Source[0].PrimaryNeedsRestore);
+        /* Software flip (!VidPnFlipEnabled) keeps PrimaryNeedsRestore == TRUE while uncertain. */
+        td.VidPnFlipEnabled = FALSE;
+        td.CommitBlankPending = 1;
+        liftsBefore = commit_blank_lifts;
+        memset(&flip, 0, sizeof(flip));
+        flip.VidPnSourceId = 0u; flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+        flip.PrimaryAddress.QuadPart = 0x6A100; flip.Flags.FlipOnNextVSync = 1;
+        CHECK(Flip(&td, &flip) == STATUS_SUCCESS && tw.Source[0].PrimaryNeedsRestore &&
+              td.CommitBlankPending == 1 && commit_blank_lifts == liftsBefore);
+        /* Inherited flip (DCN 3.1.4 with !VidPnFlipEnabled) keeps PrimaryNeedsRestore == TRUE while uncertain. */
+        td.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        flip.PrimaryAddress.QuadPart = 0x6A200;
+        CHECK(Flip(&td, &flip) == STATUS_SUCCESS && tw.Source[0].PrimaryNeedsRestore);
+        /* Recovery clears uncertainty; next normal flip restores primary & lifts blank with zero SetMode. */
+        td.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+        td.VidPnFlipEnabled = TRUE;
+        WddmLogReadyPictureBlockedOnce(&td, "test-vis");
+        CHECK(td.DisplayLifecycle.ReadyGateBlockedState != 0L);
+        CHECK(WddmRecoverTransientSync(&td) && !WddmSyncUncertainAny(&td) &&
+              td.DisplayLifecycle.ReadyGateBlockedState == 0L);
+        flip.PrimaryAddress.QuadPart = 0x6A300;
+        CHECK(Flip(&td, &flip) == STATUS_SUCCESS && !tw.Source[0].PrimaryNeedsRestore &&
+              td.CommitBlankPending == 0 && commit_blank_lifts == liftsBefore + 1);
     }
     /* Post-BeginClaim section failure handoff in WddmDestroyRestoreSource:
      * Point 1 (immediately after failed Destroy), Point 2 (after fault DPC),

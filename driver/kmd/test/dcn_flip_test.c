@@ -51,21 +51,30 @@ typedef struct {
 } BC250_DCN_IMMEDIATE_RECORD;
 /* Modeset.PipeChanged: a committed scaled display mode (modeset.c); the escape refuses while it is set.
    M15.14: the plane format state DcnCaptureFirmwareFormat fills and DcnPlaneFormatRegisters reads. */
+#define TRUE 1
+#define FALSE 0
+typedef unsigned int D3DDDI_VIDEO_PRESENT_TARGET_ID;
+static long InterlockedIncrement(volatile long *value) { return ++*value; }
+static long InterlockedExchange(volatile long *p, long v) { long old = *p; *p = v; return old; }
+static long InterlockedCompareExchange(volatile long *p, long v, long c) { long old = *p; if (old == c) *p = v; return old; }
 #include "display_backend.h"
 #include "display_lifecycle.h"
+#include "otg_vsync.h"
 typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     BC250_DISPLAY_BACKEND DisplayBackend;
     const BC250_DCN_CAPS* DcnCaps;
     struct { BOOLEAN PipeChanged, InheritedFixed; ULONG InheritedSupport; } Modeset;
     void *Mmio;
     BOOLEAN DcnWriteEnabled, VramEnabled, DcnFirmwareKnown, DcnDiverged, DcnBlanked, SourceVisible;
-    volatile LONG StartVisibilityPending, CommitBlankPending;
+    volatile LONG StartVisibilityPending, CommitBlankPending, RetainedPowerPhase;
     ULONG SourceWidth, SourceHeight;
     struct { ULONG Width, Height, Pitch, ColorFormat, TargetId; LARGE_INTEGER PhysicAddress; } Post, RuntimePost;
     void *Framebuffer, *RuntimeFramebuffer;
     ULONGLONG RuntimeFramebufferLength;
     LARGE_INTEGER RuntimeFramebufferPhysical;
     volatile LONG RuntimeDisplayChanged, RuntimePostValid;
+    ULONG DisplayStart;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     LARGE_INTEGER VramPhysical;
     ULONGLONG VramMcBase, VramLength, FramebufferLength, DcnFirmwareAddress, DcnCurrentAddress;
@@ -88,14 +97,9 @@ static void TestGuardLog(const char *format, ...);
 #define GuardLog TestGuardLog
 static ULONG DisplaySourceWidth(const BC250_DEVICE *d) { return d->SourceWidth; }
 static ULONG DisplaySourceHeight(const BC250_DEVICE *d) { return d->SourceHeight; }
-static long InterlockedIncrement(volatile long *value) { return ++*value; }
-static long InterlockedExchange(volatile long *p, long v) { long old = *p; *p = v; return old; }
-static long InterlockedCompareExchange(volatile long *p, long v, long c) { long old = *p; if (old == c) *p = v; return old; }
 static LONG64 InterlockedExchangeAdd64(volatile LONG64 *p, LONG64 v) { LONG64 old = *p; *p += v; return old; }
 static void TestCopy(void *to, const void *from, size_t bytes);
 #define RtlCopyMemory(to, from, bytes) TestCopy((to), (from), (bytes))
-#define TRUE 1
-#define FALSE 0
 #define STATUS_DEVICE_BUSY ((NTSTATUS)0x80000011u)
 #define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3u)
 #define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184u)
@@ -119,6 +123,38 @@ static void DcnFlipCore(BC250_DEVICE *d, ULONGLONG address, BOOLEAN restore, ULO
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_IO_TIMEOUT ((NTSTATUS)0xC00000B5u)
 #define NT_SUCCESS(s) ((s) >= 0)
+#define BC250_DISPLAY_START_NO_POST 2u
+static unsigned vis_core_calls = 0u, vis_core_last = 0u, ready_block_logs = 0u;
+static unsigned recover_sync_calls = 0u, recover_sync_fail = 0u;
+static void WddmCommitBlankClear(BC250_DEVICE *d) { d->CommitBlankPending = 0L; }
+static BOOLEAN WddmRecoverTransientSync(BC250_DEVICE *d)
+{
+    recover_sync_calls++;
+    if (d == NULL || d->DisplayLifecycle.AccessLostFence != BC250_DISPLAY_FENCE_NONE || recover_sync_fail)
+        return FALSE;
+    Bc250WriterGateClearSyncUncertain(&d->DisplayLifecycle.WriterGate);
+    d->DisplayLifecycle.ReadyGateBlockedState = 0L;
+    return TRUE;
+}
+static void WddmLogReadyPictureBlockedOnce(BC250_DEVICE *d, const char *where)
+{
+    ULONG f = (ULONG)d->DisplayLifecycle.AccessLostFence;
+    ULONG u = (ULONG)d->DisplayLifecycle.WriterGate.ScanoutSyncUncertain;
+    LONG s = (LONG)(((f & 0xFFul) << 8) | (u & 0xFFul));
+    (void)where;
+    if (s == 0L) { d->DisplayLifecycle.ReadyGateBlockedState = 0L; return; }
+    if (d->DisplayLifecycle.ReadyGateBlockedState != s) {
+        d->DisplayLifecycle.ReadyGateBlockedState = s;
+        ready_block_logs++;
+    }
+}
+static NTSTATUS DcnSetVisibilityCore(BC250_DEVICE *d, BOOLEAN visible, BOOLEAN osReq, BOOLEAN *touched)
+{
+    (void)osReq; if (touched) *touched = TRUE;
+    vis_core_calls++; vis_core_last = visible ? 1u : 0u;
+    d->SourceVisible = visible; d->DcnBlanked = visible ? FALSE : TRUE;
+    return STATUS_SUCCESS;
+}
 static unsigned checks, failures;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 static unsigned protected_call, protected_logs;
@@ -1537,6 +1573,74 @@ int main(void)
         dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
         CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS);
         CHECK(wrote && dev.CommitBlankPending == 1 && dev.DcnBlanked && (model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK));
+        /* Case 6: ScanoutSyncUncertain or AccessLostFence keeps CommitBlankPending closed with zero MMIO writes. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = 0x40000000u | OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
+                      OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = TRUE; dev.StartVisibilityPending = 0; dev.CommitBlankPending = 1;
+        Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        DcnCommitBlankLift(&dev);
+        CHECK(dev.CommitBlankPending == 1 && dev.DcnBlanked && model.reads == 0u && model.writes == 0u);
+        Bc250WriterGateClearSyncUncertain(&dev.DisplayLifecycle.WriterGate);
+        Bc250DisplayLifecycleSetFence(&dev.DisplayLifecycle, BC250_DISPLAY_FENCE_ACCESS_LOST);
+        DcnCommitBlankLift(&dev);
+        CHECK(dev.CommitBlankPending == 1 && dev.DcnBlanked && model.reads == 0u && model.writes == 0u);
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        DcnCommitBlankLift(&dev);
+        CHECK(!dev.CommitBlankPending && !dev.DcnBlanked && model.blank == 0x40000000u);
+
+        /* Case 7: DcnSetSourceVisibility(TRUE) while barrier + ScanoutSyncUncertain != 0 holds blank and arms
+         * CommitBlankPending=1 with one-shot log; after recovery, next normal flip unblanks with zero SetMode
+         * and zero second SetSourceVisibility. Visible=FALSE always blanks unconditionally. */
+        memset(&model, 0, sizeof(model)); model.quiet = 1;
+        model.blank = 0x40000000u | OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
+                      OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DE_MODE_MASK;
+        dev.DcnBlanked = TRUE; dev.SourceVisible = FALSE; dev.StartVisibilityPending = 1; dev.CommitBlankPending = 0;
+        dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+        dev.DisplayLifecycle.ReadyGateBlockedState = 0; dev.DisplayStart = 1u;
+        vis_core_calls = 0u; ready_block_logs = 0u; recover_sync_calls = 0u; recover_sync_fail = 0u;
+        Bc250WriterGateClose(&dev.DisplayLifecycle.WriterGate, BC250_WRITER_BARRIER_TDR, 0ul);
+        Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        CHECK(DcnSetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS);
+        CHECK(dev.SourceVisible && dev.DcnBlanked && dev.StartVisibilityPending == 0 &&
+              dev.CommitBlankPending == 1 && vis_core_calls == 0u && ready_block_logs == 1u &&
+              recover_sync_calls == 0u &&
+              dev.DisplayLifecycle.ReadyGateBlockedState != 0L && model.writes == 0u);
+        /* Second blocked visibility call does not spam logs. */
+        CHECK(DcnSetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS && ready_block_logs == 1u);
+        /* Recovery clears barrier + uncertainty; next normal flip lifts CommitBlankPending without SetMode or second visibility. */
+        Bc250WriterGateOpen(&dev.DisplayLifecycle.WriterGate, BC250_WRITER_BARRIER_TDR);
+        Bc250WriterGateClearSyncUncertain(&dev.DisplayLifecycle.WriterGate);
+        dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+        CHECK(DcnFlipSourceAddress(&dev, appCard, 7680, BC250_PLANE_FORMAT_ARGB8888, 16u*1024*1024, FALSE, &phys, &wrote) == STATUS_SUCCESS && wrote);
+        DcnCommitBlankLift(&dev);
+        CHECK(!dev.CommitBlankPending && !dev.DcnBlanked && model.blank == 0x40000000u && vis_core_calls == 0u);
+        /* Visible=FALSE always blanks even while uncertain. */
+        Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        CHECK(DcnSetSourceVisibility(&dev, FALSE) == STATUS_SUCCESS && vis_core_calls == 1u &&
+              vis_core_last == 0u && !dev.SourceVisible && dev.DcnBlanked);
+
+        /* Case 8: Monitor wake alone (AdmissionClosed=NONE, RetainedPowerPhase=ACTIVE, no fence) self-recovers
+         * transient ScanoutSyncUncertain and unblanks directly; non-active power phase skips recovery and holds blank. */
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        dev.DcnBlanked = TRUE; dev.SourceVisible = FALSE; dev.StartVisibilityPending = 1; dev.CommitBlankPending = 0;
+        dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+        vis_core_calls = 0u; ready_block_logs = 0u; recover_sync_calls = 0u; recover_sync_fail = 0u;
+        Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        CHECK(DcnSetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS);
+        CHECK(recover_sync_calls == 1u && !Bc250WriterGateIsSyncUncertain(&dev.DisplayLifecycle.WriterGate) &&
+              !dev.DcnBlanked && dev.SourceVisible && dev.CommitBlankPending == 0 &&
+              vis_core_calls == 1u && vis_core_last == 1u && ready_block_logs == 0u);
+        /* Non-active power phase (D3) must NOT run transient recovery. */
+        dev.DcnBlanked = TRUE; dev.SourceVisible = FALSE; dev.CommitBlankPending = 0;
+        dev.RetainedPowerPhase = BC250_POWER_SUSPENDED;
+        vis_core_calls = 0u; ready_block_logs = 0u; recover_sync_calls = 0u;
+        Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        CHECK(DcnSetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS);
+        CHECK(recover_sync_calls == 0u && dev.DcnBlanked && dev.CommitBlankPending == 1 &&
+              vis_core_calls == 0u && ready_block_logs == 1u);
+        dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
     }
     printf("dcn flip: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

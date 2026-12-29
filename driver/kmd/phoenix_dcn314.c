@@ -4628,6 +4628,21 @@ PhoenixDcn314SetSourceVisibility(_Inout_ BC250_DEVICE *Device,
     if (Device == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
+    if (Visible &&
+        Device->DisplayLifecycle.AccessLostFence == BC250_DISPLAY_FENCE_NONE &&
+        Device->DisplayLifecycle.WriterGate.AdmissionClosed == BC250_WRITER_BARRIER_NONE &&
+        InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0) == BC250_POWER_ACTIVE &&
+        (Bc250WriterGateIsSyncUncertain(&Device->DisplayLifecycle.WriterGate) ||
+         Bc250OtgAnyInvalidationPending(Device->Otg))) {
+        (void)WddmRecoverTransientSync(Device);
+    }
+    if (Visible && !Bc250DisplayReadyPictureAllowed(&Device->DisplayLifecycle)) {
+        Device->SourceVisible = TRUE;
+        InterlockedExchange(&Device->StartVisibilityPending, 0L);
+        InterlockedExchange(&Device->CommitBlankPending, 1L);
+        WddmLogReadyPictureBlockedOnce(Device, "phx-vis");
+        return STATUS_SUCCESS;
+    }
     WddmCommitBlankClear(Device);
     if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
         if (Visible) {
@@ -5195,7 +5210,9 @@ PhoenixDcn314CommitBlankLift(_Inout_ BC250_DEVICE *Device)
 {
     PHOENIX_KMD_STATE *kmd;
 
-    if (!Device || !Device->VidPnFlipEnabled || !Device->DcnWriteEnabled) {
+    if (!Device || !Device->VidPnFlipEnabled || !Device->DcnWriteEnabled ||
+        Device->DisplayLifecycle.AccessLostFence != BC250_DISPLAY_FENCE_NONE ||
+        InterlockedCompareExchange(&Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain, 0L, 0L) != 0L) {
         return;
     }
     kmd = PhxDcnKmdState(Device);
@@ -5240,7 +5257,9 @@ PhxDcnPlaneReady(_In_ BC250_DEVICE *Device, _In_ PHOENIX_DCN314_STATE *Dcn)
            Device->DisplayStart != BC250_DISPLAY_START_NO_POST && Dcn->Initialized &&
            Dcn->Admitted && !Dcn->Unwound && !Dcn->HwAccessLost && !PhxDcnMonitorOff(Dcn) &&
            InterlockedCompareExchange(&Device->StartVisibilityPending, 0L, 0L) == 0L &&
-           InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 2L;
+           InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 2L &&
+           Device->DisplayLifecycle.AccessLostFence == BC250_DISPLAY_FENCE_NONE &&
+           InterlockedCompareExchange(&Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain, 0L, 0L) == 0L;
 }
 
 static void
@@ -6643,8 +6662,20 @@ PhxDcnResumeMonitor(_Inout_ BC250_DEVICE *Device,
     Bc250DisplayTargetSetDpms(&Device->DisplayLifecycle, 0ul, 1);
     restoreBl = PhxDcnMonitorBacklight(Device, Kmd, Dcn, FALSE);
 
+    if (!Dcn->HwAccessLost &&
+        Device->DisplayLifecycle.AccessLostFence == BC250_DISPLAY_FENCE_NONE &&
+        Device->DisplayLifecycle.WriterGate.AdmissionClosed == BC250_WRITER_BARRIER_NONE &&
+        (Bc250WriterGateIsSyncUncertain(&Device->DisplayLifecycle.WriterGate) ||
+         Bc250OtgAnyInvalidationPending(Device->Otg))) {
+        (void)WddmRecoverTransientSync(Device);
+    }
+
     /* D0 cannot release the first-plane hold, including a redundant D0. */
     if (!Dcn->HwAccessLost && Device->SourceVisible &&
+        !Bc250DisplayReadyPictureAllowed(&Device->DisplayLifecycle)) {
+        InterlockedExchange(&Device->CommitBlankPending, 1L);
+        WddmLogReadyPictureBlockedOnce(Device, "phx-mon-wake");
+    } else if (!Dcn->HwAccessLost && Device->SourceVisible &&
         InterlockedCompareExchange(&Device->StartVisibilityPending, 0L, 0L) == 0L &&
         InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 0L) {
         unblanked = PhxDcnSetMonitorBlank(Device, Kmd, Dcn, FALSE);
@@ -6654,7 +6685,9 @@ PhxDcnResumeMonitor(_Inout_ BC250_DEVICE *Device,
     }
     /* The plane may have arrived in D3, or D3 may have won the race
      * with the passive callback. Only a hardware flip can publish 2. */
-    if (!Dcn->HwAccessLost && InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 2L) {
+    if (!Dcn->HwAccessLost &&
+        Bc250DisplayReadyPictureAllowed(&Device->DisplayLifecycle) &&
+        InterlockedCompareExchange(&Device->CommitBlankPending, 0L, 0L) == 2L) {
         PhoenixPanelQueueRequest(Kmd);
     }
     restoredVsync = PhxDcnRestoreMonitorVsync(Device, Dcn);
