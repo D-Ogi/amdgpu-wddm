@@ -187,6 +187,41 @@ static void journal_record_acquire(NagiPhxAcquireJournal *j, NagiPhxStepId step)
     }
 }
 
+_Static_assert((size_t)AMDGPU_MAX_MES_PIPES <= ARRAY_SIZE(((struct amdgpu_mes *)0)->mqd_backup),
+               "AMDGPU_MAX_MES_PIPES exceeds mqd_backup array size");
+_Static_assert((size_t)AMDGPU_MAX_MES_PIPES <= ARRAY_SIZE(((struct amdgpu_mes *)0)->eop_gpu_obj),
+               "AMDGPU_MAX_MES_PIPES exceeds eop_gpu_obj array size");
+
+static bool m5_mes_has_partial_sw_state(const NagiPhxAdapter *a)
+{
+    const struct amdgpu_mes *mes = &a->adev.mes;
+    for (size_t i = 0u; i < ARRAY_SIZE(mes->eop_gpu_obj); i++) {
+        if (mes->eop_gpu_obj[i] != NULL) {
+            return true;
+        }
+    }
+    for (size_t i = 0u; i < ARRAY_SIZE(mes->mqd_backup); i++) {
+        if (mes->mqd_backup[i] != NULL) {
+            return true;
+        }
+    }
+    for (size_t i = 0u; i < ARRAY_SIZE(mes->resource_1); i++) {
+        if (mes->resource_1[i] != NULL) {
+            return true;
+        }
+    }
+    if (mes->ring[0].mqd_obj != NULL || mes->ring[0].ring_obj != NULL || mes->ring[0].adev != NULL) {
+        return true;
+    }
+    if (a->adev.enable_mes_kiq &&
+        (a->adev.gfx.kiq[0].ring.mqd_obj != NULL ||
+         a->adev.gfx.kiq[0].ring.ring_obj != NULL ||
+         a->adev.gfx.kiq[0].ring.adev != NULL)) {
+        return true;
+    }
+    return false;
+}
+
 static void m5_sw_fini_engines(NagiPhxAdapter *a)
 {
     struct amdgpu_ip_block blk;
@@ -216,10 +251,13 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
         (void)sdma_v6_0_ip_funcs.sw_fini(&blk);
         a->adev.ip_blocks[7].status.sw = false;
     }
-    if (a->adev.ip_blocks[6].status.sw && mes_v11_0_ip_block.funcs && mes_v11_0_ip_block.funcs->sw_fini) {
+    if ((a->adev.ip_blocks[6].status.sw || m5_mes_has_partial_sw_state(a)) &&
+        mes_v11_0_ip_block.funcs && mes_v11_0_ip_block.funcs->sw_fini) {
         (void)mes_v11_0_ip_block.funcs->sw_fini(&blk);
-        /* It frees the queue backups and keeps the pointers. */
-        memset(a->adev.mes.mqd_backup, 0, sizeof(a->adev.mes.mqd_backup));
+        /* sw_fini() frees mqd_backup[0..AMDGPU_MAX_MES_PIPES-1] without clearing the pointers. */
+        for (size_t pipe = 0u; pipe < (size_t)AMDGPU_MAX_MES_PIPES; pipe++) {
+            a->adev.mes.mqd_backup[pipe] = NULL;
+        }
         a->adev.ip_blocks[6].status.sw = false;
     }
     if (a->adev.ip_blocks[5].status.sw && gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->sw_fini) {
@@ -230,8 +268,8 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
     amdgpu_gfx_cleaner_shader_sw_fini(&a->adev);
     amdgpu_gfx_mqd_sw_fini(&a->adev, 0);
     amdgpu_mes_fini(&a->adev);
-    /* Partial mes_v11_0_sw_init(): only its complete sw_fini() releases the queue backups. */
-    for (uint32_t pipe = 0u; pipe < AMDGPU_MAX_MES_PIPES; pipe++) {
+    /* Release any remaining MES queue backups across the full mqd_backup array. */
+    for (size_t pipe = 0u; pipe < ARRAY_SIZE(a->adev.mes.mqd_backup); pipe++) {
         kfree(a->adev.mes.mqd_backup[pipe]);
         a->adev.mes.mqd_backup[pipe] = NULL;
     }

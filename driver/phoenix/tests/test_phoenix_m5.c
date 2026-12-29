@@ -400,6 +400,9 @@ typedef struct M5Host {
     bool      withhold_gmc_tlb_sem;
     bool      withhold_gfxhub_tlb_ack;
     uint32_t  fail_dma_alloc_at;    /* 1-based dma_alloc_count failure */
+    uint32_t  fail_alloc_at;        /* 1-based alloc_count failure */
+    uint32_t  dma_at_psp_toc;       /* dma_alloc_count when psp_13_0_4_toc.bin loads */
+    uint32_t  alloc_at_psp_toc;     /* alloc_count when psp_13_0_4_toc.bin loads */
     bool      fail_cleaner_bo_alloc;
     bool      missing_mes_fw;
     bool      missing_sdma_fw;
@@ -858,7 +861,11 @@ static bool m5_cancel_work_sync(void *ctx, void *arg)
 static void *m5_alloc_zero(void *ctx, size_t bytes)
 {
     M5Host *h = (M5Host *)ctx;
-    void *p = calloc(1u, bytes ? bytes : 1u);
+    void *p;
+    if (h && h->fail_alloc_at != 0u && (h->alloc_count + 1u) == h->fail_alloc_at) {
+        return NULL;
+    }
+    p = calloc(1u, bytes ? bytes : 1u);
     if (p && h) {
         h->alloc_count++;
     }
@@ -1908,6 +1915,10 @@ static int m5_load_firmware(void *ctx, const char *name, const uint8_t **out_dat
     }
 
     if (strcmp(name, "psp_13_0_4_toc.bin") == 0) {
+        if (h->dma_at_psp_toc == 0u) {
+            h->dma_at_psp_toc = h->dma_alloc_count;
+            h->alloc_at_psp_toc = h->alloc_count;
+        }
         sz = 4096u;
         img = (uint8_t *)calloc(1u, sz);
         if (!img) return NAGI_PHX_ERR_NOMEM;
@@ -7233,6 +7244,111 @@ static void test_m5_start_dma_refusal_zero_leaks(void)
     printf("M5 DMA refusal sweep: %u buffers tested\n", buffers);
 }
 
+/* Inject failure at every partial-init allocation step inside mes_v11_0_sw_init
+ * (all 9 DMA BOs and all 4 pool blocks). Verify between start retries BEFORE
+ * adapter destroy that zero BOs, zero WB slots, zero pool blocks, zero active
+ * rings, and zero MES state pointers remain, and that the retry succeeds cleanly. */
+static void test_m5_mes_partial_init_between_retries(void)
+{
+    uint32_t end_dma = 0u;
+    uint32_t end_alloc = 0u;
+    uint32_t cal_stop_dma = 0u;
+    uint32_t cal_stop_alloc = 0u;
+    uint32_t cal_stop_fw = 0u;
+    uint32_t dma_steps = 9u;
+    uint32_t pool_steps = 4u;
+
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        uint32_t leaks = 99u, dirty = 99u;
+
+        EXPECT(h != NULL, "M5_MES_PARTIAL_CAL_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 274u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = false;
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "M5_MES_PARTIAL_CAL_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "M5_MES_PARTIAL_CAL_START");
+        end_dma = h->dma_at_psp_toc;
+        end_alloc = h->alloc_at_psp_toc;
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->trap_calls == 0u, "M5_MES_PARTIAL_CAL_STOP");
+        /* Adapter-lifetime wb_dma stays live until destroy; capture clean post-stop balance. */
+        cal_stop_dma = h->dma_alloc_count - h->dma_free_count;
+        cal_stop_alloc = h->alloc_count - h->free_count;
+        cal_stop_fw = h->fw_load_count - h->fw_release_count;
+        EXPECT(nagi_phx_check_m5_runtime(a, "check_active_bo_wb_leaks", 0u, 0u, &leaks) == NAGI_PHX_OK &&
+               leaks == 0u, "M5_MES_PARTIAL_CAL_STOP_LEAKS");
+        EXPECT(nagi_phx_check_m5_runtime(a, "check_mes_sw_clean", 0u, 0u, &dirty) == NAGI_PHX_OK &&
+               dirty == 0u, "M5_MES_PARTIAL_CAL_STOP_MES_CLEAN");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_MES_PARTIAL_CAL_ZERO_LEAKS");
+        free(h);
+    }
+
+    EXPECT(end_dma >= dma_steps && end_alloc >= pool_steps, "M5_MES_PARTIAL_BOUNDS");
+
+    for (uint32_t kind = 0u; kind < 2u; kind++) {
+        uint32_t count = (kind == 0u) ? dma_steps : pool_steps;
+        uint32_t start_at = (kind == 0u) ? (end_dma - dma_steps + 1u) : (end_alloc - pool_steps + 1u);
+        for (uint32_t step = 0u; step < count; step++) {
+            M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+            NagiPhxHostOps ops;
+            NagiPhxInventory inv;
+            NagiPhxAdapter *a = NULL;
+            uint32_t leaks = 99u, dirty = 99u;
+            uint32_t at = start_at + step;
+
+            EXPECT(h != NULL, "M5_MES_PARTIAL_HOST");
+            if (!h) {
+                return;
+            }
+            init_m5_host(h, &ops, 274u, 0u);
+            make_m5_inventory(&inv, 0u);
+            inv.enable_vcn = false;
+            EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "M5_MES_PARTIAL_CREATE");
+            h->self_adapter = a;
+
+            if (kind == 0u) {
+                h->fail_dma_alloc_at = at;
+            } else {
+                h->fail_alloc_at = at;
+            }
+            EXPECT(nagi_phx_order_start(a) != NAGI_PHX_OK && h->trap_calls == 0u, "M5_MES_PARTIAL_FIRST_FAILS");
+
+            /* Strictly BEFORE adapter destroy: zero BOs, WB slots, pool blocks, rings, and MES pointers. */
+            EXPECT(nagi_phx_check_m5_runtime(a, "check_active_bo_wb_leaks", 0u, 0u, &leaks) == NAGI_PHX_OK &&
+                   leaks == 0u, "M5_MES_PARTIAL_BETWEEN_RETRIES_ZERO_BO_WB_RING_LEAKS");
+            EXPECT(nagi_phx_check_m5_runtime(a, "check_mes_sw_clean", 0u, 0u, &dirty) == NAGI_PHX_OK &&
+                   dirty == 0u, "M5_MES_PARTIAL_BETWEEN_RETRIES_MES_STATE_CLEAN");
+            EXPECT((h->dma_alloc_count - h->dma_free_count) == cal_stop_dma &&
+                   (h->alloc_count - h->free_count) == cal_stop_alloc &&
+                   (h->fw_load_count - h->fw_release_count) == cal_stop_fw,
+                   "M5_MES_PARTIAL_BETWEEN_RETRIES_HOST_BASELINE");
+
+            /* Retry on the same adapter without destroy must succeed and stop cleanly. */
+            h->fail_dma_alloc_at = 0u;
+            h->fail_alloc_at = 0u;
+            EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "M5_MES_PARTIAL_RETRY_START_OK");
+            EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->trap_calls == 0u, "M5_MES_PARTIAL_RETRY_STOP_OK");
+            EXPECT(nagi_phx_check_m5_runtime(a, "check_active_bo_wb_leaks", 0u, 0u, &leaks) == NAGI_PHX_OK &&
+                   leaks == 0u, "M5_MES_PARTIAL_RETRY_STOP_LEAKS");
+            EXPECT(nagi_phx_check_m5_runtime(a, "check_mes_sw_clean", 0u, 0u, &dirty) == NAGI_PHX_OK &&
+                   dirty == 0u, "M5_MES_PARTIAL_RETRY_STOP_MES_CLEAN");
+            nagi_phx_adapter_destroy(a);
+            EXPECT(h->trap_calls == 0u && host_has_zero_leaks(h), "M5_MES_PARTIAL_DESTROY_ZERO_LEAKS");
+            free(h);
+        }
+    }
+    printf("M5 MES partial-init between-retries sweep: %u DMA + %u pool steps tested (end_dma=%u end_alloc=%u)\n",
+           dma_steps, pool_steps, end_dma, end_alloc);
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -7252,6 +7368,7 @@ int main(void)
     test_m5_phoenix_dpm_table_boot_logs();
     test_m5_phoenix_vcn_v1a();
     test_m5_start_dma_refusal_zero_leaks();
+    test_m5_mes_partial_init_between_retries();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;
