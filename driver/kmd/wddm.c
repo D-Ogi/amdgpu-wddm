@@ -1064,12 +1064,12 @@ typedef struct _BC250_WDDM {
     volatile LONG ExclusiveFailed;
     // BD-170 r7, the flip state machine (flip_state.h, docs/design/vidpn-flip.md section 7.2). Every field of this
     // block is written inside L, except the atomic WriterRecovery request. L is the interrupt lock of message 0: the flip transaction (WddmFlipLocked), the writer
-    // sections (WddmPrimaryExclusiveBegin, WddmWriterResume, WddmPrimaryExclusiveEnd,
+    // sections (WddmPrimaryExclusiveBeginClaim, WddmWriterResumeClaim, WddmPrimaryExclusiveEndClaim,
     // WddmFlipFlushed), E5 (WddmFlipFault) and WddmNotifyRoutine. The summary and the E5 DPC read them without L.
     // Desired is the published primary of the source (Source above).
     volatile LONG WriterBusy;           // hardware flips refused while a long writer owns the pipe
     volatile LONG WriterBusyByKind[BC250_WRITER_KINDS];
-    // BD-195: every FALSE of WddmPrimaryExclusiveBegin, by writer kind, and the last one's kind, site
+    // BD-195: every FALSE of WddmPrimaryExclusiveBeginClaim, by writer kind, and the last one's kind, site
     // (BC250_WRITER_REFUSED_*), answer and status. Written outside L: diagnostics, read without L by the summary.
     volatile LONG WriterRefused;
     volatile LONG WriterRefusedByKind[BC250_WRITER_KINDS];
@@ -5298,14 +5298,174 @@ static void WddmBindInitialOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM*
 {
     WddmUnbindAllOtgs(Device);
     Wddm->VSyncTargetId = BC250_CHILD_UID;
-    if (Wddm->SourceCount > 0u)
+    if (Wddm->SourceCount > 0u) {
         Bc250OtgBind(Device->Otg, &Device->OtgActiveMask, 0u, Wddm->VSyncTargetId, 0u);
+        Wddm->Source[0].LastTargetId = Wddm->VSyncTargetId;
+    }
 }
 
 typedef struct _BC250_WDDM_OTG_EPOCH {
     BC250_DEVICE* Device;
     ULONG OtgIndex;
 } BC250_WDDM_OTG_EPOCH;
+
+void WddmOtgBind(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                 D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+{
+    BC250_WDDM* wddm;
+    ULONG count;
+
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return;
+    Bc250OtgBind(Device->Otg, &Device->OtgActiveMask, OtgIndex, TargetId, SourceId);
+    wddm = (BC250_WDDM*)Device->Wddm;
+    if (wddm == NULL) return;
+    count = (wddm->SourceCount < BC250_SCANOUT_SOURCES) ? wddm->SourceCount : BC250_SCANOUT_SOURCES;
+    if (SourceId < count && TargetId != 0u && TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+        wddm->Source[SourceId].LastTargetId = TargetId;
+}
+
+#define BC250_WRITER_D3_EXEMPT_MASK \
+    (BC250_WRITER_KIND_BIT(BC250_WRITER_MODESET_D3) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_MODESET_D0) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_LINK_SUSPEND) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_LINK_RESUME) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_HDMI_START) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_HDMI_STOP))
+
+typedef struct _BC250_WDDM_WRITER_GATE_REQ {
+    BC250_DEVICE* Device;
+    ULONG BarrierBits;
+    ULONG ExemptKindMask;
+    BOOLEAN Pause;
+    BOOLEAN AdvanceEpoch;
+    BOOLEAN Ran;
+} BC250_WDDM_WRITER_GATE_REQ;
+
+static __inline ULONG WddmSyncUncertainBits(_In_ const BC250_DEVICE* Device)
+{
+    return (ULONG)InterlockedCompareExchange(
+        (volatile LONG*)&Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain, 0, 0);
+}
+
+static __inline void WddmSyncUncertainSet(_Inout_ BC250_DEVICE* Device, ULONG Bits)
+{
+    volatile LONG* cell = &Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain;
+    LONG cur, next;
+    do {
+        cur = InterlockedCompareExchange(cell, 0, 0);
+        next = (LONG)((ULONG)cur | Bits);
+    } while (InterlockedCompareExchange(cell, next, cur) != cur);
+}
+
+static __inline void WddmSyncUncertainClearBits(_Inout_ BC250_DEVICE* Device, ULONG Bits)
+{
+    volatile LONG* cell = &Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain;
+    LONG cur, next;
+    do {
+        cur = InterlockedCompareExchange(cell, 0, 0);
+        next = (LONG)((ULONG)cur & ~Bits);
+    } while (InterlockedCompareExchange(cell, next, cur) != cur);
+}
+
+static __inline BOOLEAN WddmSyncUncertainAny(_In_ const BC250_DEVICE* Device)
+{
+    return WddmSyncUncertainBits(Device) != 0ul ? TRUE : FALSE;
+}
+
+static void WddmWuCloseEpochRetiredLocked(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                          _In_ const BC250_SOURCE_SCANOUT* Source, ULONG Generation);
+
+static void WddmRetireWritersOnEpochLocked(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm)
+{
+    ULONG s, count = (Wddm->SourceCount < BC250_SCANOUT_SOURCES) ? Wddm->SourceCount : BC250_SCANOUT_SOURCES;
+    if (count == 0u) count = 1u;
+    for (s = 0u; s < count; s++) {
+        BC250_SOURCE_SCANOUT* src = &Wddm->Source[s];
+        ULONG seq = (ULONG)src->PrimarySequence;
+        if (src->WriterActive) {
+            WddmWuCloseEpochRetiredLocked(Device, Wddm, src, seq);
+            src->WriterActive = FALSE;
+            src->WriterReady = FALSE;
+            src->WriterResumed = FALSE;
+            src->WriterDeposit = FALSE;
+            src->WriterEpoch = 0u;
+            src->PrimaryNeedsRestore = TRUE;
+            seq = ((seq & 1u) != 0u) ? (seq + 1u) : ((seq == 0u) ? 2u : seq);
+            InterlockedExchange(&src->PrimarySequence, (LONG)seq);
+        } else if (seq == 0u) {
+            seq = 2u;
+            InterlockedExchange(&src->PrimarySequence, (LONG)seq);
+        }
+    }
+}
+
+static BOOLEAN WddmWriterGateLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_WRITER_GATE_REQ* req = (BC250_WDDM_WRITER_GATE_REQ*)Context;
+    BC250_DEVICE* device = req->Device;
+    BC250_WRITER_GATE* gate = &device->DisplayLifecycle.WriterGate;
+    BC250_WDDM* wddm = (BC250_WDDM*)device->Wddm;
+    BOOLEAN advanceEpoch = req->AdvanceEpoch;
+
+    req->Ran = TRUE;
+    if (!req->Pause && (WddmSyncUncertainBits(device) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) != 0ul)
+        advanceEpoch = TRUE;
+    if (req->Pause && req->BarrierBits != BC250_WRITER_BARRIER_NONE)
+        Bc250WriterGateClose(gate, req->BarrierBits, req->ExemptKindMask);
+    if (advanceEpoch) {
+        (void)Bc250WriterGateAdvanceEpoch(gate);
+        if (wddm != NULL) WddmRetireWritersOnEpochLocked(device, wddm);
+        WddmSyncUncertainClearBits(device, BC250_SYNC_UNCERTAIN_EPOCH_PENDING);
+    }
+    if (!req->Pause && req->BarrierBits != BC250_WRITER_BARRIER_NONE)
+        Bc250WriterGateOpen(gate, req->BarrierBits);
+    return TRUE;
+}
+
+static BOOLEAN WddmRunWriterGate(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                                 BOOLEAN Pause, BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan)
+{
+    BC250_WDDM_WRITER_GATE_REQ req;
+    BC250_WDDM* wddm;
+    BOOLEAN returned = FALSE;
+    NTSTATUS status;
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (Device == NULL) return FALSE;
+    wddm = (BC250_WDDM*)Device->Wddm;
+    RtlZeroMemory(&req, sizeof(req));
+    req.Device = Device;
+    req.BarrierBits = BarrierBits;
+    req.ExemptKindMask = ExemptKindMask;
+    req.Pause = Pause;
+    req.AdvanceEpoch = AdvanceEpoch;
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL) {
+        status = STATUS_INVALID_DEVICE_STATE;
+    } else {
+        status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                         WddmWriterGateLocked, &req, 0, &returned);
+    }
+    if (CallbackRan != NULL) *CallbackRan = req.Ran;
+    if (!NT_SUCCESS(status) || !returned) {
+        ULONG bits = req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB;
+        if (wddm != NULL) InterlockedIncrement(&wddm->WriterSyncFailed);
+        if (Pause && AdvanceEpoch && !req.Ran) bits |= BC250_SYNC_UNCERTAIN_EPOCH_PENDING;
+        WddmSyncUncertainSet(Device, bits);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOLEAN WddmWriterGatePause(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                            BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan)
+{
+    return WddmRunWriterGate(Device, BarrierBits, ExemptKindMask, TRUE, AdvanceEpoch, CallbackRan);
+}
+
+BOOLEAN WddmWriterGateResume(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, _Out_opt_ BOOLEAN* CallbackRan)
+{
+    return WddmRunWriterGate(Device, BarrierBits, 0ul, FALSE, FALSE, CallbackRan);
+}
 
 static BOOLEAN WddmOtgInvalidateEpochLocked(_In_ PVOID Context)
 {
@@ -5899,7 +6059,7 @@ Failed:
 static ULONG WddmPowerBusyLocked(const BC250_WDDM* Wddm)
 {
     UINT node;
-    ULONG busy=0;
+    ULONG busy=0, s, count;
     if (WddmRingPendingLocked(Wddm,BC250_WDDM_NODE_3D)) busy|=BC250_POWER_BUSY_GFX_HW;
     if (Wddm->Gfx.DeferredValid) busy|=BC250_POWER_BUSY_GFX_DEFERRED;
     if (WddmRingPendingLocked(Wddm,BC250_WDDM_NODE_COMPUTE)) busy|=BC250_POWER_BUSY_COMPUTE_HW;
@@ -5913,6 +6073,11 @@ static ULONG WddmPowerBusyLocked(const BC250_WDDM* Wddm)
         if (Wddm->PreemptionPending[node]) busy|=BC250_POWER_BUSY_PREEMPTION;
         if (Wddm->RefusalPending[node] || Wddm->RejectedPending[node]) busy|=BC250_POWER_BUSY_REFUSAL;
         if (Wddm->WatchdogFaulted[node]) busy|=BC250_POWER_BUSY_WATCHDOG;
+    }
+    count = WddmActiveSources(Wddm);
+    if (count == 0u) count = 1u;
+    for (s = 0u; s < count; s++) {
+        if (Wddm->Source[s].WriterActive) { busy |= BC250_POWER_BUSY_WRITER; break; }
     }
     return busy;
 }
@@ -5976,6 +6141,7 @@ static void WddmRetainedPauseTail(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WD
     KeRemoveQueueDpc(&wddm->VSyncDpc);
     KeRemoveQueueDpc(&wddm->ReportDpc);
     KeFlushQueuedDpcs();
+    (void)WddmWriterGatePause(Device, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, NULL);
     WddmOtgInvalidateAll(Device);
 }
 
@@ -5989,6 +6155,9 @@ NTSTATUS WddmSuspendRetained(_Inout_ BC250_DEVICE* Device)
     LARGE_INTEGER step;
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     if (!wddm) return STATUS_DEVICE_NOT_READY;
+    /* Close writer admission under WddmSection before sampling drain outside it; fail closed on sync refusal. */
+    if (!WddmWriterGatePause(Device,BC250_WRITER_BARRIER_D3,BC250_WRITER_D3_EXEMPT_MASK,FALSE,NULL))
+        return STATUS_DEVICE_NOT_READY;
     // BD-188: SetPowerState is Level Three and the OS has idled its work, but the last completions can still be on
     // their way (the interrupt, the DPC, the OS report). Wait for them on their normal path, a bounded time
     // (power_drain.h). Each round flushes the queued DPCs. Nothing here polls hardware, clears pending work or
@@ -6008,6 +6177,7 @@ NTSTATUS WddmSuspendRetained(_Inout_ BC250_DEVICE* Device)
         if (rounds==0) first=busy;
         waited=(ULONG)((KeQueryInterruptTime()-start)/10000u);
         if (!Bc250PowerDrainWorthWaiting(busy) || waited>=BC250_WDDM_SUSPEND_DRAIN_MS) {
+            (void)WddmWriterGateResume(Device,BC250_WRITER_BARRIER_D3,NULL);
             GuardLog("wddm: retained way down refused after %lu ms, %lu rounds: busy 0x%04lX (first 0x%04lX)",
                      waited,rounds,busy,first);
             return STATUS_DEVICE_BUSY;
@@ -6023,6 +6193,7 @@ NTSTATUS WddmSuspendRetained(_Inout_ BC250_DEVICE* Device)
     if (!NT_SUCCESS(status)) {
         wddm->Stopping=FALSE;
         KeReleaseSpinLock(&wddm->Lock,irql);
+        (void)WddmWriterGateResume(Device,BC250_WRITER_BARRIER_D3,NULL);
         return status;
     }
     wddm->RetainedPowerPause=TRUE;
@@ -6042,12 +6213,13 @@ void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device)
     KIRQL irql;
     UINT node;
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL || !wddm) return;
+    (void)WddmWriterGatePause(Device,BC250_WRITER_BARRIER_D3,BC250_WRITER_D3_EXEMPT_MASK,FALSE,NULL);
     KeAcquireSpinLock(&wddm->Lock,&irql);
     if (wddm->RetainedPowerPause) {
         KeReleaseSpinLock(&wddm->Lock,irql);
         return;
     }
-    wddm->PowerLostWork=WddmPowerBusyLocked(wddm);
+    wddm->PowerLostWork=WddmPowerBusyLocked(wddm) & ~BC250_POWER_BUSY_WRITER;
     for (node=0;node<BC250_WDDM_NODE_COUNT_MAX;node++) {
         wddm->PowerLostSeq[node]=0;
         if (node!=BC250_WDDM_NODE_3D && node!=BC250_WDDM_NODE_COMPUTE) continue;
@@ -6062,6 +6234,40 @@ void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device)
     GuardLog("wddm: forced pause for power loss: busy 0x%04lX, lost seq node 0 %lu, node 2 %lu, vsync off 0x%08X",
              wddm->PowerLostWork,wddm->PowerLostSeq[BC250_WDDM_NODE_3D],wddm->PowerLostSeq[BC250_WDDM_NODE_COMPUTE],
              (ULONG)vsync);
+}
+
+static NTSTATUS WddmResumeRecoverSync(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm)
+{
+    ULONG s, count;
+    NTSTATUS status;
+
+    if (!WddmSyncUncertainAny(Device)) return STATUS_SUCCESS;
+    count = WddmActiveSources(wddm);
+    for (s = 0u; s < count; s++) wddm->Source[s].PrimaryNeedsRestore = TRUE;
+    if (Device->DcnPlaneFormats) Device->DcnPlaneFormat = BC250_PLANE_FORMAT_NONE;
+    (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
+    status = WddmFlipFlushedChecked(Device, 0xFFFFFFFFul, NULL);
+    if (!NT_SUCCESS(status)) return STATUS_DEVICE_NOT_READY;
+    WddmOtgInvalidateAll(Device);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS WddmResumeArmAndOpenLocked(_Inout_ BC250_DEVICE* Device, BOOLEAN ArmVsync)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    BOOLEAN vsyncArmedNow = FALSE;
+
+    if (ArmVsync && Device->VidPnFlipEnabled) {
+        status = DcnVsyncEnable(Device, TRUE);
+        vsyncArmedNow = NT_SUCCESS(status);
+    } else if (!WddmOtgFlushPendingInvalidations(Device)) {
+        status = STATUS_DEVICE_NOT_READY;
+    }
+    if (NT_SUCCESS(status) && !WddmWriterGateResume(Device, BC250_WRITER_BARRIER_D3, NULL)) {
+        if (vsyncArmedNow) (void)DcnVsyncEnable(Device, FALSE);
+        status = STATUS_DEVICE_NOT_READY;
+    }
+    return status;
 }
 
 // Call only after the hardware coordinator restored private backing, engines,
@@ -6080,13 +6286,21 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device)
     // empty, so those jobs keep the normal readiness answer false until the adapter reset after D0 retires them.
     // Only the restored engines are checked then.
     lost=wddm->PowerLostWork;
-    if (Device->SourceVisible || !Device->DcnBlanked ||
+    if (!Bc250DisplayAllSourcesBlanked(&Device->DisplayLifecycle,
+                                       Device->SourceVisible ? 1 : 0,
+                                       Device->DcnBlanked ? 1 : 0) ||
+        (Device->DisplayLifecycle.AccessLostFence & BC250_DISPLAY_FENCE_ACCESS_LOST) != 0ul ||
         (lost==0 && (!GfxSubmitReady(Device) || !GfxPagingSubmitReady(Device))) ||
         (lost!=0 && !GfxSubmitRestoredWithLostWork(Device)))
         return STATUS_DEVICE_NOT_READY;
+    if (!wddm->RetainedPowerPause || !wddm->Stopping)
+        return STATUS_INVALID_DEVICE_STATE;
+    status = WddmResumeRecoverSync(Device, wddm);
+    if (!NT_SUCCESS(status)) return status;
     KeAcquireSpinLock(&wddm->Lock,&irql);
     // The pending work must be the work that the forced pause recorded: nothing ran in between.
-    if (!wddm->RetainedPowerPause || !wddm->Stopping || WddmPowerBusyLocked(wddm)!=lost) {
+    if (!wddm->RetainedPowerPause || !wddm->Stopping ||
+        (WddmPowerBusyLocked(wddm) & ~BC250_POWER_BUSY_WRITER)!=lost) {
         KeReleaseSpinLock(&wddm->Lock,irql);
         return STATUS_INVALID_DEVICE_STATE;
     }
@@ -6095,10 +6309,7 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device)
     // pixels black until the OS supplies its first frame.
     {
         const BOOLEAN armVsync = (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0) || WddmAnyOwedFlip(wddm);
-        if (armVsync && Device->VidPnFlipEnabled)
-            status=DcnVsyncEnable(Device,TRUE);
-        else if (!WddmOtgFlushPendingInvalidations(Device))
-            status=STATUS_DEVICE_NOT_READY;
+        status = WddmResumeArmAndOpenLocked(Device, armVsync);
         if (NT_SUCCESS(status)) {
             wddm->VSyncLast=KeQueryPerformanceCounter(&wddm->VSyncFrequency);
             wddm->RetainedPowerPause=FALSE;
@@ -13538,13 +13749,18 @@ typedef struct _BC250_WDDM_WRITER {
     BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
     BC250_SOURCE_SCANOUT* Source;
+    const BC250_WDDM_MULTI_CLAIM* MultiClaim;
     ULONG Kind;
     ULONG Generation;
+    ULONG SourceMask;
+    ULONG WriterEpoch;
+    ULONG ClaimEpoch;
     BOOLEAN Invalidate;
     NTSTATUS Status;
     ULONG Answer;
     BOOLEAN Claimed;
     BOOLEAN Wrote;
+    BOOLEAN StaleEpoch;
     BC250_DCN_WRITER_BRIDGE Bridge;
 } BC250_WDDM_WRITER;
 
@@ -13588,6 +13804,12 @@ static void WddmWuClose(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wdd
         r->End = Bc250WuEnd(r->Unblank ? 1u : 0u, r->Deposit == Source->DepositSequence ? 1u : 0u, Answer, Result);
         if (r->ToEndUs > Wddm->WuToEndMaxUs) Wddm->WuToEndMaxUs = r->ToEndUs;
     }
+}
+
+static void WddmWuCloseEpochRetiredLocked(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                          _In_ const BC250_SOURCE_SCANOUT* Source, ULONG Generation)
+{
+    WddmWuClose(Device, Wddm, Source, Generation, BC250_WRITER_END_NOTHING, BC250_FLIP_RESULT_REFUSED);
 }
 
 // The summary's copy of the W-u records, in one section (the records change only inside L). FALSE when the section
@@ -13717,9 +13939,16 @@ static BOOLEAN WddmWriterBeginLocked(_In_ PVOID Context)
     (void)WddmWriterRecoveryLocked(w->Device);
     w->Answer = Bc250WriterBegin(wddm->Faulting != 0 ? 1u : 0u, generation & 1u);
     if (w->Answer != BC250_WRITER_BEGIN_TAKE) return TRUE;
+    if (!Bc250WriterGateAdmits(&w->Device->DisplayLifecycle.WriterGate, w->Kind)) {
+        w->Status = STATUS_DEVICE_BUSY;
+        w->Answer = BC250_WRITER_BEGIN_REFUSED;
+        return TRUE;
+    }
     // Publish BUSY before programming. Keep the old application allocation
     // retained while EARLIEST catches up outside L, possibly at the next VSync.
     w->Generation = generation;
+    w->WriterEpoch = Bc250WriterGateEnsureEpoch(&w->Device->DisplayLifecycle.WriterGate);
+    w->ClaimEpoch = w->WriterEpoch;
     w->Claimed = TRUE;
     InterlockedExchange(&source->PrimarySequence, (LONG)(generation + 1u));
     source->WriterActive = TRUE;
@@ -13727,6 +13956,7 @@ static BOOLEAN WddmWriterBeginLocked(_In_ PVOID Context)
     source->WriterResumed = FALSE;
     source->WriterDeposit = FALSE;
     source->WriterKind = w->Kind;
+    source->WriterEpoch = w->WriterEpoch;
     w->Status = w->Device->VidPnFlipEnabled ?
         DcnWriterBridge(w->Device, &source->PrimarySequence, generation + 1u, &w->Wrote, &w->Bridge) : STATUS_SUCCESS;
     if (w->Wrote) InterlockedIncrement(&wddm->WriterBridgePrograms);
@@ -13736,6 +13966,7 @@ static BOOLEAN WddmWriterBeginLocked(_In_ PVOID Context)
             WddmFlipFault(w->Device, wddm, BC250_FLIP_FAULT_BRIDGE, BC250_WDDM_NODE_3D);
         } else {
             source->WriterActive = FALSE;
+            source->WriterEpoch = 0u;
             InterlockedExchange(&source->PrimarySequence, (LONG)generation);
             w->Claimed = FALSE;
         }
@@ -13746,15 +13977,26 @@ static BOOLEAN WddmWriterBeginLocked(_In_ PVOID Context)
     return TRUE;
 }
 
-// Commit the PASSIVE retirement proof under L. A fault or changed owner during
-// the observation cannot grant the long operation, including allocation free.
+static BOOLEAN WddmWriterIsStaleLocked(_In_ const BC250_DEVICE* Device, ULONG ClaimEpoch)
+{
+    const BC250_WRITER_GATE* gate = &Device->DisplayLifecycle.WriterGate;
+    return (ClaimEpoch == 0ul || !Bc250WriterGateEpochMatches(gate, ClaimEpoch)) ? TRUE : FALSE;
+}
+
+// Commit the PASSIVE retirement proof under L. Check epoch FIRST so a stale writer from a prior epoch
+// never touches a new epoch's active writer (even if Generation was reused) and never triggers E5.
 static BOOLEAN WddmWriterRetiredLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     BC250_WDDM* wddm = w->Wddm;
     BC250_SOURCE_SCANOUT* source = w->Source;
     (void)WddmWriterRecoveryLocked(w->Device);
-    if (!source->WriterActive || (ULONG)source->PrimarySequence != w->Generation + 1u) {
+    if (WddmWriterIsStaleLocked(w->Device, w->ClaimEpoch)) {
+        w->StaleEpoch = TRUE;
+        w->Answer = BC250_WRITER_END_NOTHING;
+        w->Status = STATUS_INVALID_DEVICE_STATE;
+    } else if (!source->WriterActive || (ULONG)source->PrimarySequence != w->Generation + 1u ||
+               source->WriterEpoch != w->ClaimEpoch) {
         w->Status = STATUS_INVALID_DEVICE_STATE;
         WddmFlipFault(w->Device, wddm, BC250_FLIP_FAULT_SECTION, BC250_WDDM_NODE_3D);
     } else if (wddm->Faulting) {
@@ -13794,7 +14036,7 @@ static LONGLONG WddmExclusiveElapsedUs(LONGLONG StartQpc, LONGLONG Frequency)
     return (LONGLONG)((delta * 1000000ull) / (ULONGLONG)Frequency);
 }
 
-// BD-195: where WddmPrimaryExclusiveBegin answered FALSE. 31v2's refused LINK_DISABLE (a bridge admission without a
+// BD-195: where WddmPrimaryExclusiveBeginClaim answered FALSE. 31v2's refused LINK_DISABLE (a bridge admission without a
 // write) left no counter and no line, only the caller's BUSY.
 #define BC250_WRITER_REFUSED_IRQL 0u        // above PASSIVE_LEVEL (also WriterHigh)
 #define BC250_WRITER_REFUSED_SECTION 1u     // a section failed (also WriterSyncFailed, or recovery when claimed)
@@ -13863,7 +14105,7 @@ static BOOLEAN WddmWriterTryClaim(_Inout_ BC250_WDDM_WRITER* W)
     return FALSE;
 }
 
-static BOOLEAN WddmWriterFinishClaim(_Inout_ BC250_WDDM_WRITER* W, _Out_ ULONG* Generation)
+static BOOLEAN WddmWriterFinishClaim(_Inout_ BC250_WDDM_WRITER* W, _Out_ BC250_WRITER_CLAIM* Claim)
 {
     BC250_DEVICE* Device = W->Device;
     BC250_WDDM* wddm = W->Wddm;
@@ -13885,7 +14127,8 @@ static BOOLEAN WddmWriterFinishClaim(_Inout_ BC250_WDDM_WRITER* W, _Out_ ULONG* 
     if (W->Bridge.NoApplicationSource)
         GuardLog("wddm: writer kind %lu bridge without a write: link changed, no runtime mode applied",
                  W->Kind);
-    *Generation = W->Generation;
+    Claim->Generation = W->Generation;
+    Claim->Epoch = W->WriterEpoch;
     return TRUE;
 }
 
@@ -13909,34 +14152,30 @@ static BOOLEAN WddmWriterRejectClaim(_In_ const BC250_WDDM_WRITER* W, _Out_ BOOL
     return FALSE;
 }
 
-BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation)
-{
-    BOOLEAN untouched;
-    return WddmPrimaryExclusiveBeginChecked(Device, SourceId, Kind, Generation, &untouched);
-}
-
-// Local to this call. On refusal only, prove that the writer did not
-// change the picture. Another writer can update the diagnostic slot.
-BOOLEAN WddmPrimaryExclusiveBeginChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation,
-    _Out_ BOOLEAN* Untouched)
+BOOLEAN WddmPrimaryExclusiveBeginClaim(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind,
+                                       _Out_ BC250_WRITER_CLAIM* Claim, _Out_opt_ BOOLEAN* Untouched)
 {
     BC250_WDDM* wddm = WddmOf(Device);
     BC250_WDDM_WRITER w;
     LARGE_INTEGER startQpc;
     ULONG fastTries = 0;
     ULONG delayTries = 0;
+    BOOLEAN localUntouched = FALSE;
+    BOOLEAN* untouchedOut = (Untouched != NULL) ? Untouched : &localUntouched;
 
-    *Untouched = FALSE;
-    *Generation = 0;
+    *untouchedOut = FALSE;
+    if (Claim == NULL) return FALSE;
+    RtlZeroMemory(Claim, sizeof(*Claim));
+    Claim->SourceId = SourceId;
     if (wddm == NULL) return TRUE;
-    if (!WddmWriterBeginSetup(&w, Device, wddm, SourceId, Kind, Untouched)) return FALSE;
+    if (!WddmWriterBeginSetup(&w, Device, wddm, SourceId, Kind, untouchedOut)) return FALSE;
     const LONGLONG qpcFrequency = Device->DcnQpcFrequency;
     startQpc.QuadPart = 0;
     for (;;)
     {
         if (!WddmWriterTryClaim(&w)) return FALSE;
-        if (w.Answer == BC250_WRITER_BEGIN_TAKE) return WddmWriterFinishClaim(&w, Generation);
-        if (w.Answer != BC250_WRITER_BEGIN_RETRY) return WddmWriterRejectClaim(&w, Untouched);
+        if (w.Answer == BC250_WRITER_BEGIN_TAKE) return WddmWriterFinishClaim(&w, Claim);
+        if (w.Answer != BC250_WRITER_BEGIN_RETRY) return WddmWriterRejectClaim(&w, untouchedOut);
         if (fastTries < BC250_WDDM_EXCLUSIVE_FAST_TRIES) {
             if (fastTries == 0 && qpcFrequency > 0) startQpc = KeQueryPerformanceCounter(NULL);
             fastTries++;
@@ -13955,35 +14194,47 @@ BOOLEAN WddmPrimaryExclusiveBeginChecked(_Inout_ BC250_DEVICE* Device, ULONG Sou
             (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
         }
     }
-    *Untouched = TRUE;
+    *untouchedOut = TRUE;
     WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY, STATUS_DEVICE_BUSY);
     return FALSE;
 }
 
-// Only driver-owned bridge storage may escape L during a writer. Resume
-// grants that operation, never an application address or a stale Desired copy.
+// Only driver-owned bridge storage may escape L during a writer. Resume requires a live
+// claim token carrying a non-zero matching epoch and generation; tokenless calls are rejected.
 static BOOLEAN WddmWriterResumeLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     BC250_SOURCE_SCANOUT* source = w->Source;
     (void)WddmWriterRecoveryLocked(w->Device);
+    if (WddmWriterIsStaleLocked(w->Device, w->ClaimEpoch)) {
+        w->StaleEpoch = TRUE;
+        w->Status = STATUS_INVALID_DEVICE_STATE;
+        return TRUE;
+    }
     w->Status = w->Wddm->Faulting ? STATUS_DEVICE_HARDWARE_ERROR :
-        (source->WriterActive && source->WriterReady ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
+        (source->WriterActive && source->WriterReady &&
+         (ULONG)source->PrimarySequence == w->Generation + 1u &&
+         source->WriterEpoch == w->ClaimEpoch
+         ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
     if (NT_SUCCESS(w->Status)) source->WriterResumed = TRUE;
     return TRUE;
 }
 
-NTSTATUS WddmWriterResume(_Inout_ BC250_DEVICE* Device, ULONG SourceId)
+NTSTATUS WddmWriterResumeClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim)
 {
     BC250_WDDM* wddm = WddmOf(Device);
     BC250_WDDM_WRITER w;
     NTSTATUS status;
+    if (Claim == NULL) return STATUS_INVALID_PARAMETER;
     if (wddm == NULL) return STATUS_SUCCESS;
+    if (Claim->Epoch == 0ul) return STATUS_INVALID_DEVICE_STATE;
     RtlZeroMemory(&w, sizeof(w));
     w.Device = Device;
     w.Wddm = wddm;
-    w.Source = WddmWriterSource(wddm, SourceId);
+    w.Source = WddmWriterSource(wddm, Claim->SourceId);
     if (w.Source == NULL) return STATUS_INVALID_PARAMETER;
+    w.Generation = Claim->Generation;
+    w.ClaimEpoch = Claim->Epoch;
     status = WddmSection(Device, WddmWriterResumeLocked, &w);
     if (!NT_SUCCESS(status)) {
         WddmWriterSectionFailure(Device, wddm, status);
@@ -14000,6 +14251,8 @@ static BOOLEAN WddmLatchProbeCheckLocked(_In_ PVOID Context)
     BC250_SOURCE_SCANOUT* source = w->Source;
     (void)WddmWriterRecoveryLocked(w->Device);
     w->Status = STATUS_INVALID_DEVICE_STATE;
+    if (WddmWriterIsStaleLocked(w->Device, w->ClaimEpoch) || source->WriterEpoch != w->ClaimEpoch)
+        return TRUE;
     if (!source->WriterActive || source->WriterKind != BC250_WRITER_LATCH_PROBE ||
         (ULONG)source->PrimarySequence != w->Generation + 1u) return TRUE;
     if (w->Invalidate) WddmFlipFault(w->Device,d,BC250_FLIP_FAULT_SECTION,BC250_WDDM_NODE_3D);
@@ -14008,14 +14261,17 @@ static BOOLEAN WddmLatchProbeCheckLocked(_In_ PVOID Context)
     return TRUE;
 }
 
-NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG SourceId, ULONG Generation, BOOLEAN Fail)
+NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim, BOOLEAN Fail)
 {
     BC250_WDDM_WRITER w;
     NTSTATUS status;
+    if (Claim == NULL) return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(&w,sizeof(w));
-    w.Device=Device;w.Wddm=WddmOf(Device);w.Source=WddmWriterSource(w.Wddm,SourceId);w.Generation=Generation;w.Invalidate=Fail;
+    w.Device=Device;w.Wddm=WddmOf(Device);
     if (!w.Wddm || KeGetCurrentIrql()!=PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    w.Source=WddmWriterSource(w.Wddm,Claim->SourceId);
     if (!w.Source) return STATUS_INVALID_PARAMETER;
+    w.Generation=Claim->Generation;w.ClaimEpoch=Claim->Epoch;w.Invalidate=Fail;
     status=WddmSection(Device,WddmLatchProbeCheckLocked,&w);
     if (!NT_SUCCESS(status)) { WddmWriterSectionFailure(Device,w.Wddm,status);return status; }
     return w.Status;
@@ -14052,7 +14308,14 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
     ULONG result = BC250_FLIP_RESULT_REFUSED;
 
     w->Status = STATUS_SUCCESS;
-    if (!source->WriterActive || (ULONG)source->PrimarySequence != w->Generation + 1u) {
+    if (WddmWriterIsStaleLocked(device, w->ClaimEpoch)) {
+        w->StaleEpoch = TRUE;
+        w->Answer = BC250_WRITER_END_NOTHING;
+        w->Status = STATUS_INVALID_DEVICE_STATE;
+        return TRUE;
+    }
+    if (!source->WriterActive || (ULONG)source->PrimarySequence != w->Generation + 1u ||
+        source->WriterEpoch != w->ClaimEpoch) {
         w->Status = STATUS_INVALID_DEVICE_STATE;
         return TRUE;
     }
@@ -14097,40 +14360,138 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
     source->WriterResumed = FALSE;
     source->WriterActive = FALSE;
     source->WriterReady = FALSE;
+    source->WriterEpoch = 0u;
     InterlockedExchange(&source->PrimarySequence, (LONG)(w->Generation + 2u));
     return TRUE;
 }
 
-NTSTATUS WddmPrimaryExclusiveEnd(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Generation, BOOLEAN Invalidate)
+NTSTATUS WddmPrimaryExclusiveEndClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim,
+                                      BOOLEAN Invalidate)
 {
     BC250_WDDM* wddm = WddmOf(Device);
     BC250_WDDM_WRITER w;
     NTSTATUS status;
+    if (Claim == NULL) return STATUS_INVALID_PARAMETER;
     if (wddm == NULL) return STATUS_SUCCESS;
+    if (Claim->Epoch == 0ul) return STATUS_INVALID_DEVICE_STATE;
     RtlZeroMemory(&w, sizeof(w));
     w.Device = Device;
     w.Wddm = wddm;
-    w.Source = WddmWriterSource(wddm, SourceId);
+    w.Source = WddmWriterSource(wddm, Claim->SourceId);
     if (w.Source == NULL) return STATUS_INVALID_PARAMETER;
-    w.Generation = Generation;
+    w.Generation = Claim->Generation;
+    w.ClaimEpoch = Claim->Epoch;
     w.Invalidate = Invalidate;
     status = WddmSection(Device, WddmWriterEndLocked, &w);
     if (!NT_SUCCESS(status)) {
         WddmWriterSectionFailure(Device, wddm, status);
         return status;
     }
-    if (w.Status == STATUS_INVALID_DEVICE_STATE) WddmWriterSectionFailure(Device, wddm, w.Status);
+    if (w.Status == STATUS_INVALID_DEVICE_STATE && !w.StaleEpoch) WddmWriterSectionFailure(Device, wddm, w.Status);
     return w.Status;
 }
 
-// At the start of D3 (pnp.c's Bc250SetPowerState), before the power writers: dxgmms2 flushed the flip queue
-// (VidSchFlushAdapter, VidSchFlushDevice, facts M904), so no next-VSync success is owed any more, and the D3 writers'
-// End must not program one into a pipe that is going down.
-static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
+static BOOLEAN WddmWriterSourcesEpochConsistentLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
+    BC250_WDDM* wddm = w->Wddm;
+    const ULONG count = WddmActiveSources(wddm);
+    ULONG s;
+
+    w->Claimed = TRUE;
+    if (w->MultiClaim == NULL) {
+        w->Claimed = FALSE;
+        return TRUE;
+    }
+    for (s = 0u; s < count; s++) {
+        const BC250_WRITER_CLAIM* c;
+        if ((w->SourceMask & (1ul << s)) == 0ul) continue;
+        c = &w->MultiClaim->Claims[s];
+        if (!wddm->Source[s].WriterActive ||
+            (ULONG)wddm->Source[s].PrimarySequence != c->Generation + 1u ||
+            wddm->Source[s].WriterEpoch != c->Epoch ||
+            !Bc250WriterGateEpochMatches(&w->Device->DisplayLifecycle.WriterGate, c->Epoch)) {
+            w->Claimed = FALSE;
+            return TRUE;
+        }
+    }
+    return TRUE;
+}
+
+NTSTATUS WddmPrimaryExclusiveEndSources(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM_MULTI_CLAIM* Claim,
+                                        BOOLEAN Invalidate)
+{
+    NTSTATUS first = STATUS_SUCCESS;
+    ULONG s;
+
+    if (Claim == NULL) return STATUS_INVALID_PARAMETER;
+    for (s = BC250_SCANOUT_SOURCES; s > 0u; s--) {
+        const ULONG idx = s - 1u;
+        NTSTATUS st;
+        if ((Claim->ClaimedMask & (1ul << idx)) == 0ul) continue;
+        st = WddmPrimaryExclusiveEndClaim(Device, &Claim->Claims[idx], Invalidate);
+        Claim->ClaimedMask &= ~(1ul << idx);
+        if (!NT_SUCCESS(st) && NT_SUCCESS(first)) first = st;
+    }
+    Claim->SourceMask = 0ul;
+    return first;
+}
+
+BOOLEAN WddmPrimaryExclusiveBeginSources(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, ULONG Kind,
+                                         _Out_ BC250_WDDM_MULTI_CLAIM* Claim)
+{
+    BC250_WDDM* wddm = WddmOf(Device);
+    ULONG s, count, validMask;
+
+    if (Claim == NULL) return FALSE;
+    RtlZeroMemory(Claim, sizeof(*Claim));
+    if (wddm == NULL) {
+        Claim->SourceMask = SourceMask;
+        return TRUE;
+    }
+    count = WddmActiveSources(wddm);
+    validMask = (count >= 32u) ? 0xFFFFFFFFul : ((1ul << count) - 1ul);
+    if (SourceMask == 0ul || (SourceMask & ~validMask) != 0ul) return FALSE;
+    Claim->SourceMask = SourceMask;
+    for (s = 0u; s < count; s++) {
+        if ((SourceMask & (1ul << s)) == 0ul) continue;
+        if (!WddmPrimaryExclusiveBeginClaim(Device, s, Kind, &Claim->Claims[s], NULL)) {
+            (void)WddmPrimaryExclusiveEndSources(Device, Claim, FALSE);
+            return FALSE;
+        }
+        Claim->ClaimedMask |= (1ul << s);
+    }
+    {
+        BC250_WDDM_WRITER check;
+        RtlZeroMemory(&check, sizeof(check));
+        check.Device = Device;
+        check.Wddm = wddm;
+        check.MultiClaim = Claim;
+        check.SourceMask = Claim->ClaimedMask;
+        if (!NT_SUCCESS(WddmSection(Device, WddmWriterSourcesEpochConsistentLocked, &check)) || !check.Claimed) {
+            (void)WddmPrimaryExclusiveEndSources(Device, Claim, FALSE);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+typedef struct _BC250_WDDM_FLUSH_REQ {
+    BC250_DEVICE* Device;
+    BC250_WDDM* Wddm;
+    ULONG SourceMask;
+    BOOLEAN Claimed;
+} BC250_WDDM_FLUSH_REQ;
+
+// Adapter-wide flush for Stop/D3/TDR (SourceMask == 0xFFFFFFFFul) or per-source flush on last-route hot-unplug
+// (SourceMask == (1ul << SourceId)), always serialized inside L.
+static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_FLUSH_REQ* w = (BC250_WDDM_FLUSH_REQ*)Context;
     ULONG s, count = WddmActiveSources(w->Wddm);
+    w->Claimed = TRUE;
     for (s = 0; s < count; s++) {
+        if ((w->SourceMask & (1ul << s)) == 0ul) continue;
         w->Wddm->Source[s].DesiredOwed = FALSE;
         w->Wddm->Source[s].RetireOwed = FALSE;
         w->Wddm->Source[s].StoppedRouteEpoch = 0u;
@@ -14138,20 +14499,191 @@ static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
         Bc250Mpo3Invalidate(&w->Wddm->Source[s].Mpo3);
         Bc250OtgClearSourceLatches(w->Device->Otg, s);
     }
+    if (w->SourceMask == 0xFFFFFFFFul)
+        WddmSyncUncertainClearBits(w->Device, BC250_SYNC_UNCERTAIN_BEFORE_CB | BC250_SYNC_UNCERTAIN_AFTER_CB);
     InterlockedIncrement(&w->Wddm->FlipFlushes);
     return TRUE;
 }
 
-void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device)
+NTSTATUS WddmFlipFlushedChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, _Out_opt_ BOOLEAN* CallbackRan)
 {
     BC250_WDDM* wddm = WddmOf(Device);
-    BC250_WDDM_WRITER w;
+    BC250_WDDM_FLUSH_REQ w;
+    NTSTATUS status;
 
-    if (wddm == NULL) return;
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (wddm == NULL) return STATUS_SUCCESS;
     RtlZeroMemory(&w, sizeof(w));
     w.Device = Device;
     w.Wddm = wddm;
-    if (!NT_SUCCESS(WddmSection(Device, WddmFlipFlushedLocked, &w))) InterlockedIncrement(&wddm->WriterSyncFailed);
+    w.SourceMask = SourceMask;
+    status = WddmSection(Device, WddmFlipFlushedLocked, &w);
+    if (CallbackRan != NULL) *CallbackRan = w.Claimed;
+    if (!NT_SUCCESS(status)) {
+        InterlockedIncrement(&wddm->WriterSyncFailed);
+        WddmSyncUncertainSet(Device,
+                             w.Claimed ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        return status;
+    }
+    return STATUS_SUCCESS;
+}
+
+void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device)
+{
+    (void)WddmFlipFlushedChecked(Device, 0xFFFFFFFFul, NULL);
+}
+
+NTSTATUS WddmFlipFlushedSourceChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _Out_opt_ BOOLEAN* CallbackRan)
+{
+    BC250_WDDM* wddm = WddmOf(Device);
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (wddm == NULL) return STATUS_SUCCESS;
+    if (WddmSource(wddm, SourceId) == NULL || SourceId >= 32u) return STATUS_INVALID_PARAMETER;
+    return WddmFlipFlushedChecked(Device, 1ul << SourceId, CallbackRan);
+}
+
+typedef struct _BC250_WDDM_OTG_DETACH {
+    BC250_DEVICE* Device;
+    BC250_WDDM* Wddm;
+    ULONG OtgMask;
+    ULONG RetiredSourceMask;
+    BOOLEAN Ran;
+} BC250_WDDM_OTG_DETACH;
+
+static BOOLEAN WddmDetachOtgSourceLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, ULONG SourceId,
+                                         BOOLEAN DetachedRunning, D3DDDI_VIDEO_PRESENT_TARGET_ID DetachedTarget)
+{
+    BC250_SOURCE_SCANOUT* src = &Wddm->Source[SourceId];
+    ULONG boundAfter;
+    BOOLEAN hasDebt;
+
+    if (Bc250OtgRunningCloneCount(Device->Otg, SourceId) > 0u)
+    {
+        const D3DDDI_VIDEO_PRESENT_TARGET_ID surviving =
+            Bc250OtgRunningTargetForSource(Device->Otg, SourceId, 0u);
+        if (surviving != 0u && surviving != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+            src->LastTargetId = surviving;
+        return FALSE;
+    }
+    boundAfter = Bc250OtgBoundCloneCount(Device->Otg, SourceId);
+    hasDebt = (src->DesiredOwed || src->RetireOwed || src->StoppedRouteEpoch != 0u ||
+               src->PreviousPrimaryAddress.QuadPart != 0 || src->Mpo3.PendingValid != 0u ||
+               src->Mpo3.CurrentValid != 0u) ? TRUE : FALSE;
+    if (DetachedRunning || (boundAfter == 0u && hasDebt))
+    {
+        if (DetachedTarget != 0u) src->LastTargetId = DetachedTarget;
+        src->DesiredOwed = FALSE;
+        src->RetireOwed = FALSE;
+        src->StoppedRouteEpoch = 0u;
+        src->PreviousPrimaryAddress.QuadPart = 0;
+        Bc250Mpo3Invalidate(&src->Mpo3);
+        Bc250OtgClearSourceLatches(Device->Otg, SourceId);
+        InterlockedIncrement(&Wddm->FlipFlushes);
+        return TRUE;
+    }
+    if (boundAfter > 0u)
+    {
+        const D3DDDI_VIDEO_PRESENT_TARGET_ID surviving =
+            Bc250OtgBoundTargetForSource(Device->Otg, SourceId, 0u);
+        if (surviving != 0u && surviving != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+            src->LastTargetId = surviving;
+    }
+    return FALSE;
+}
+
+/* Detach a mask of disconnected OTGs in one WddmSection against the active route set before shrinking counts:
+ * - Pass 1: unbind every OTG in OtgMask without clearing sibling clone LatchedGenToken entries.
+ * - Pass 2: for each affected source, preserve debt and surviving LatchedGenToken if any sibling OTG still
+ *   runs (updating LastTargetId to the surviving running target); otherwise retire the source once when its
+ *   last running OTG leaves (or when the last bound OTG leaves with outstanding debt), with zero double flush. */
+static BOOLEAN WddmDetachOtgMaskLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_OTG_DETACH* req = (BC250_WDDM_OTG_DETACH*)Context;
+    BC250_DEVICE* device = req->Device;
+    BC250_WDDM* wddm = req->Wddm;
+    const ULONG count = WddmActiveSources(wddm);
+    ULONG k, s, affectedSources = 0ul, detachedRunningSources = 0ul, detachedTargetRunning = 0ul;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID detachedTarget[BC250_SCANOUT_SOURCES];
+
+    req->Ran = TRUE;
+    RtlZeroMemory(detachedTarget, sizeof(detachedTarget));
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        BC250_OTG_VSYNC* otg;
+        BOOLEAN wasBound, wasRunning;
+        ULONG sourceId;
+        D3DDDI_VIDEO_PRESENT_TARGET_ID targetId;
+
+        if ((req->OtgMask & (1ul << k)) == 0ul) continue;
+        otg = &device->Otg[k];
+        wasBound = Bc250OtgIsBound(otg);
+        wasRunning = Bc250OtgIsRunning(otg);
+        sourceId = otg->SourceId;
+        targetId = otg->TargetId;
+        Bc250OtgUnbindOne(device->Otg, &device->OtgActiveMask, k);
+        if (!wasBound || sourceId >= count) continue;
+        affectedSources |= (1ul << sourceId);
+        if (wasRunning) detachedRunningSources |= (1ul << sourceId);
+        if (targetId != 0u && targetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu &&
+            (detachedTarget[sourceId] == 0u ||
+             (wasRunning && (detachedTargetRunning & (1ul << sourceId)) == 0ul)))
+        {
+            detachedTarget[sourceId] = targetId;
+            if (wasRunning) detachedTargetRunning |= (1ul << sourceId);
+        }
+    }
+    for (s = 0u; s < count; s++)
+    {
+        if ((affectedSources & (1ul << s)) == 0ul) continue;
+        if (WddmDetachOtgSourceLocked(device, wddm, s,
+                                      ((detachedRunningSources & (1ul << s)) != 0ul) ? TRUE : FALSE,
+                                      detachedTarget[s]))
+            req->RetiredSourceMask |= (1ul << s);
+    }
+    return TRUE;
+}
+
+NTSTATUS WddmDetachOtgMaskChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgMask,
+                                  _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ ULONG* RetiredSourceMask)
+{
+    BC250_WDDM* wddm = WddmOf(Device);
+    BC250_WDDM_OTG_DETACH req;
+    const ULONG validOtgMask = Bc250DisplayLifecycleOtgBitLimit(BC250_OTG_COUNT);
+    NTSTATUS status;
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (RetiredSourceMask != NULL) *RetiredSourceMask = 0ul;
+    if (Device == NULL || OtgMask == 0ul || (OtgMask & ~validOtgMask) != 0ul) return STATUS_INVALID_PARAMETER;
+    if (wddm == NULL) return STATUS_SUCCESS;
+    RtlZeroMemory(&req, sizeof(req));
+    req.Device = Device;
+    req.Wddm = wddm;
+    req.OtgMask = OtgMask;
+    status = WddmSection(Device, WddmDetachOtgMaskLocked, &req);
+    if (CallbackRan != NULL) *CallbackRan = req.Ran;
+    if (RetiredSourceMask != NULL) *RetiredSourceMask = req.RetiredSourceMask;
+    if (!NT_SUCCESS(status)) {
+        InterlockedIncrement(&wddm->WriterSyncFailed);
+        WddmSyncUncertainSet(Device,
+                             req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        return status;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WddmDetachOtgChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                              _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ BOOLEAN* SourceRetired)
+{
+    ULONG retiredMask = 0ul;
+    NTSTATUS status;
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (SourceRetired != NULL) *SourceRetired = FALSE;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+    status = WddmDetachOtgMaskChecked(Device, 1ul << OtgIndex, CallbackRan, &retiredMask);
+    if (SourceRetired != NULL) *SourceRetired = (retiredMask != 0ul) ? TRUE : FALSE;
+    return status;
 }
 
 static BOOLEAN WddmCommitBlankClearLocked(_In_ PVOID Context)
@@ -14204,7 +14736,7 @@ static NTSTATUS WddmDestroyRestoreSource(_Inout_ BC250_DEVICE* Device, _Inout_ B
                                          ULONGLONG Serial, _Out_ BOOLEAN* Taken)
 {
     BC250_WDDM_DESTROY d;
-    ULONG generation = 0;
+    BC250_WRITER_CLAIM claim;
     NTSTATUS status, ended;
     *Taken = FALSE;
     d.Wddm = Wddm;
@@ -14220,14 +14752,14 @@ static NTSTATUS WddmDestroyRestoreSource(_Inout_ BC250_DEVICE* Device, _Inout_ B
     }
     if (d.Refused) return STATUS_DEVICE_BUSY;
     if (d.NeedWriter) {
-        if (!WddmPrimaryExclusiveBegin(Device, SourceId, BC250_WRITER_DESTROY, &generation))
+        if (!WddmPrimaryExclusiveBeginClaim(Device, SourceId, BC250_WRITER_DESTROY, &claim, NULL))
             return STATUS_DEVICE_BUSY;
         status = WddmSection(Device, WddmDestroyTakeLocked, &d);
         if (!NT_SUCCESS(status)) {
             WddmWriterSectionFailure(Device, Wddm, status);
             return status;
         }
-        ended = WddmPrimaryExclusiveEnd(Device, SourceId, generation, d.Taken);
+        ended = WddmPrimaryExclusiveEndClaim(Device, &claim, d.Taken);
         if (!NT_SUCCESS(ended)) return ended;
         if (d.Refused) return STATUS_DEVICE_BUSY;
     }
@@ -14518,7 +15050,7 @@ static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ cons
 }
 
 // The variable refresh of a flip, on edge E only (no writer, under L), so that it never crosses a
-// WddmPrimaryExclusiveBegin or ClearDeviceVrrState. TRUE when OTG_V_TOTAL_MIN or MAX moves: that is a hardware change,
+// WddmPrimaryExclusiveBeginClaim or ClearDeviceVrrState. TRUE when OTG_V_TOTAL_MIN or MAX moves: that is a hardware change,
 // so a flip to the same address still programs the OPTC and tells the connector worker.
 static BOOLEAN WddmFlipRefresh(_In_ const BC250_WDDM_FLIP* Flip, _Out_ BC250_FLIP_REFRESH* Refresh)
 {

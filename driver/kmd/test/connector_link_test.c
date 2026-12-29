@@ -18,6 +18,7 @@
 #include "../regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "../flip_state.h"
+#include "../display_lifecycle.h"
 #include "../plane_format.h"
 #include "../display_modes.h"    /* BD-407: the plan classes, and the pitch rule of a primary by pixel size */
 #include "../dpaux.h"
@@ -247,16 +248,20 @@ static int scanout_object=1,last_invalidate;
 #ifndef BC250_SCANOUT_SOURCE_UNBOUND
 #define BC250_SCANOUT_SOURCE_UNBOUND 0u
 #endif
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG sourceId,ULONG k,ULONG* g)
-{ CHECK(d==&device && sourceId==BC250_SCANOUT_SOURCE_UNBOUND && k>BC250_WRITER_NONE && k<BC250_WRITER_KINDS);if(primary_locks){++nested_primary;return 0;}if(acquire_fail){if(fault_blank)plane_blank=1;return 0;}*g=77;++primary_locks;++primary_enters;scanned_surface=2;return 1; }
-static BOOLEAN WddmPrimaryExclusiveBeginChecked(BC250_DEVICE* d,ULONG sourceId,ULONG k,ULONG* g,BOOLEAN* untouched)
+static BOOLEAN WddmPrimaryExclusiveBeginClaim(BC250_DEVICE* d,ULONG sourceId,ULONG k,BC250_WRITER_CLAIM* claim,BOOLEAN* untouched)
 {
-    *untouched=(BOOLEAN)(acquire_fail && !fault_blank && !primary_locks);
-    return WddmPrimaryExclusiveBegin(d,sourceId,k,g);
+    CHECK(claim!=NULL && d==&device && sourceId==BC250_SCANOUT_SOURCE_UNBOUND && k>BC250_WRITER_NONE && k<BC250_WRITER_KINDS);
+    memset(claim,0,sizeof(*claim));
+    if(untouched)*untouched=(BOOLEAN)(acquire_fail && !fault_blank && !primary_locks);
+    if(primary_locks){++nested_primary;return 0;}
+    if(acquire_fail){if(fault_blank)plane_blank=1;return 0;}
+    claim->SourceId=sourceId;claim->Generation=77;claim->Epoch=1ul;
+    ++primary_locks;++primary_enters;scanned_surface=2;
+    return 1;
 }
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG sourceId,ULONG g,BOOLEAN changed)
+static NTSTATUS WddmPrimaryExclusiveEndClaim(BC250_DEVICE* d,const BC250_WRITER_CLAIM* claim,BOOLEAN changed)
 {
-    CHECK(d==&device && sourceId==BC250_SCANOUT_SOURCE_UNBOUND && primary_locks==1 && g==77);
+    CHECK(d==&device && claim!=NULL && claim->SourceId==BC250_SCANOUT_SOURCE_UNBOUND && primary_locks==1 && claim->Generation==77 && claim->Epoch==1ul);
     // BD-195, invariant I3: no writer leaves the runtime display flag over an empty RuntimePost.
     CHECK(!d->RuntimeDisplayChanged || d->RuntimePost.Pitch);
     if(primary_end_fail)return STATUS_IO_DEVICE_ERROR;
@@ -338,9 +343,9 @@ static unsigned plane_shape_forgets;
 static void DcnPlaneShapeModeset(BC250_DEVICE* d,BOOLEAN programmed) { CHECK(d==&device);CHECK(programmed);++plane_shape_forgets; }
 static BOOLEAN ConnectorIsConnected(BC250_DEVICE* d) { CHECK(d==&device && !operation_locks);return sink_connected; }
 static NTSTATUS DcnSetVisibility(BC250_DEVICE*,BOOLEAN);
-static NTSTATUS DcnRuntimeSurface(BC250_DEVICE*,BOOLEAN);
+static NTSTATUS DcnRuntimeSurface(BC250_DEVICE*,BOOLEAN,const BC250_WRITER_CLAIM*);
 NTSTATUS ConnectorLinkRelease(BC250_DEVICE*);
-static NTSTATUS DcnRestorePostDisplay(BC250_DEVICE*);
+static NTSTATUS DcnRestorePostDisplay(BC250_DEVICE*,const BC250_WRITER_CLAIM*);
 static long boundary_step(void*,const char*,int);
 static void tell(const char*,...);
 static BC250_LINK_SURFACE last_restored;
@@ -358,9 +363,9 @@ NTSTATUS DcnLinkSurfaceCapture(BC250_DEVICE* d,ULONG w,ULONG h,BC250_LINK_SURFAC
     }
     return status;
 }
-NTSTATUS DcnLinkSurfaceRestore(BC250_DEVICE* d,const BC250_LINK_SURFACE* surface) {
+NTSTATUS DcnLinkSurfaceRestore(BC250_DEVICE* d,const BC250_LINK_SURFACE* surface,const BC250_WRITER_CLAIM* claim) {
     long status=boundary_step(d->ConnectorLink,"restore-surface",0);
-    CHECK(primary_locks && crtc_enabled && surface!=NULL);
+    CHECK(primary_locks && crtc_enabled && surface!=NULL && claim!=NULL && claim->Epoch==1ul && claim->Generation==77);
     CHECK(pipe_programs && pipe_plans==pipe_programs);   /* BD-197: the format write keeps this pipe's DET */
     CHECK(surface->Physical==(ULONGLONG)d->RuntimeFramebufferPhysical.QuadPart);
     CHECK(surface->Width==link.Previous.Timing.HActive && surface->Height==link.Previous.Timing.VActive);
@@ -818,15 +823,15 @@ long Bc250OptcSetDrr(BC250_DISP_IO* io,unsigned long minVt,unsigned long maxVt,u
 { CHECK(io && nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL && minVt>=nomVt && maxVt>=minVt && maxVt<=BC250_VRR_OPTC2_MAX_VTOTAL); ++optc_drr_sets; tell("drr=%lu..%lu ",minVt,maxVt); return drr_fail?STATUS_IO_DEVICE_ERROR:0; }
 long Bc250OptcDisableDrr(BC250_DISP_IO* io,unsigned long nomVt)
 { CHECK(io && (nomVt==0ul || (nomVt>=4ul && nomVt<=BC250_VRR_OPTC2_MAX_VTOTAL))); if(drain_test)CHECK(device.Connector.Running); ++optc_drr_disables; tell("drr-off=%lu ",nomVt); return 0; }
-static NTSTATUS DcnRuntimeSurface(BC250_DEVICE* d,BOOLEAN unblank)
-{ long s=boundary_step(d->ConnectorLink,unblank?"surface":"suspend-surface",0);CHECK(primary_locks);if(unblank)CHECK(crtc_enabled && d->RuntimePostValid);
+static NTSTATUS DcnRuntimeSurface(BC250_DEVICE* d,BOOLEAN unblank,const BC250_WRITER_CLAIM* claim)
+{ long s=boundary_step(d->ConnectorLink,unblank?"surface":"suspend-surface",0);CHECK(primary_locks && claim!=NULL && claim->Epoch==1ul && claim->Generation==77);if(unblank)CHECK(crtc_enabled && d->RuntimePostValid);
   CHECK(pipe_plans==pipe_programs);if(unblank)CHECK(pipe_programs);   /* BD-197: the plan before every surface write */
   /* BD-179: an internal unblank cannot lift the startup hold (DcnSetVisibilityCore). */
   if(!s) {scanned_surface=2;plane_blank=0;if(unblank && !d->StartVisibilityPending)otg_blank=0;}return s; }
-static NTSTATUS DcnRestorePostDisplay(BC250_DEVICE* d)
+static NTSTATUS DcnRestorePostDisplay(BC250_DEVICE* d,const BC250_WRITER_CLAIM* claim)
 {
     long status=boundary_step(d->ConnectorLink,"original-surface",0);
-    CHECK(primary_locks && crtc_enabled);
+    CHECK(primary_locks && crtc_enabled && claim!=NULL && claim->Epoch==1ul && claim->Generation==77);
     if(!status) {scanned_surface=1;plane_blank=0;otg_blank=0;++original_surface_restores;}
     return status;
 }
@@ -1466,7 +1471,7 @@ static void callback_error_retention(void)
 }
 static void inherited_journal_controls(void)
 {
-    ULONG generation;BC250_HDMI_RESTORE_DETAIL detail;
+    BC250_HDMI_RESTORE_DETAIL detail;
     reset(BC250_SINK_HDMI);device.HdmiLinkContext=&inherited_hdmi;
     inherited_hdmi.Device=&device;inherited_hdmi.Link.Dirty=1;
     test_irql=2;CHECK(!HdmiLinkStop(&device) && !inherited_restores && !primary_enters);
@@ -1483,9 +1488,12 @@ static void inherited_journal_controls(void)
     CHECK(!device.HdmiLinkContext && !primary_locks && !inherited_hdmi.Owner);
     HdmiLinkGetRestoreFailure(&device,&detail);CHECK(!detail.Valid && !detail.ReadbackValid);
     device.HdmiLinkContext=&inherited_hdmi;
-    CHECK(WddmPrimaryExclusiveBegin(&device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_STOP,&generation));
-    CHECK(HdmiLinkStopOwned(&device) && !nested_primary && inherited_frees==2);
-    CHECK(primary_locks==1);WddmPrimaryExclusiveEnd(&device,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE);
+    {
+        BC250_WRITER_CLAIM hdmiClaim;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_STOP,&hdmiClaim,NULL));
+        CHECK(HdmiLinkStopOwned(&device) && !nested_primary && inherited_frees==2);
+        CHECK(primary_locks==1);WddmPrimaryExclusiveEndClaim(&device,&hdmiClaim,FALSE);
+    }
     prepare_cold(BC250_SINK_HDMI);hdmi_fail_once=1;
     CHECK(commit()==STATUS_DEVICE_DATA_ERROR);
     CHECK(!nested_primary && inherited_restores==2 && inherited_frees==1);
@@ -2469,7 +2477,7 @@ static void commit_result_outcomes(void)
     boundary_steps=0;fail_step=8;fault_triggered=0;
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)<0);
     CHECK(fault_triggered && r.Outcome==BC250_PATH_DARK && r.Picture==BC250_PATH_PICTURE_OFF && !r.PrimaryPipes);balanced();
-    /* Failed WddmPrimaryExclusiveEnd after complete change -> INCOMPLETE, SYNC_LOST. */
+    /* Failed WddmPrimaryExclusiveEndClaim after complete change -> INCOMPLETE, SYNC_LOST. */
     reset(BC250_SINK_HDMI);primary_end_fail=1;t=&snapshot.Sink.Targets[0];
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,BC250_PATH_ACTIVE,&r)==STATUS_IO_DEVICE_ERROR);
     CHECK(r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_SYNC_LOST);
@@ -2550,7 +2558,7 @@ static void blank_until_plane(void)
     CHECK(r.Outcome==BC250_PATH_PLANE_PLAN && r.Picture==BC250_PATH_PICTURE_DRIVER && r.PrimaryPipes==1);
     CHECK(otg_blank && device.CommitBlankPending==1 && apply_count==before && last_invalidate==1);
     CHECK(audio_starts==starts_before);balanced();}
-    /* Same timing with BLANK_UNTIL_PLANE when WddmPrimaryExclusiveEnd fails after blanking -> BC250_PATH_INCOMPLETE. */
+    /* Same timing with BLANK_UNTIL_PLANE when WddmPrimaryExclusiveEndClaim fails after blanking -> BC250_PATH_INCOMPLETE. */
     otg_blank=0;device.CommitBlankPending=0;primary_end_fail=1;
     CHECK(ConnectorLinkCommitResult(&device,&snapshot,t,t->HActive,t->VActive,D3DKMDT_VPPS_IDENTITY,
         BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_IO_DEVICE_ERROR);
@@ -3040,7 +3048,7 @@ static void vrr_lifecycle(void)
     CHECK(ConnectorLinkUpdateVrrState(&device, 7u, BC250_VRR_STATE_ACTIVE_VARIABLE, 0u) == STATUS_SUCCESS);
     CHECK(dp_info_writes >= 3u); /* SPD + Adaptive-Sync SDP both written when active */
     CHECK(ConnectorLinkUpdateVrrState(&device, 7u, BC250_VRR_STATE_ACTIVE_FIXED, 50u) == STATUS_SUCCESS);
-    /* Handoff must disarm VRR (DRR off, DPCD 0x0107 cleared, DP VRR packets stopped) under WddmPrimaryExclusiveBegin. */
+    /* Handoff must disarm VRR (DRR off, DPCD 0x0107 cleared, DP VRR packets stopped) under WddmPrimaryExclusiveBeginClaim. */
     CHECK(ConnectorLinkHandoff(&device, &h) == STATUS_SUCCESS);
     balanced();
     CHECK(device.CommittedVrrActive == 0 && optc_drr_disables == 1u && dp_msa_ignore_last == 0);
@@ -3570,8 +3578,8 @@ static LINK_MODE mode_of(unsigned kind,ULONG bpc,BOOLEAN hdr10)
 }
 static NTSTATUS put_on(LINK_MODE* m)
 {
-    ULONG primary=0;NTSTATUS status;
-    CHECK(WddmPrimaryExclusiveBegin(&device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_COMMIT,&primary));Begin(&link,7,FALSE);
+    NTSTATUS status;
+    CHECK(WddmPrimaryExclusiveBeginClaim(&device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_COMMIT,&link.WriterClaim,NULL));Begin(&link,7,FALSE);
     CHECK(ClockSessionEnter(&link)==STATUS_SUCCESS && DisableOwned(&link)==STATUS_SUCCESS);
     link.Previous=*m;link.HdrMetaValid=show.metadata;
     link.RecoveryVisible=show.was_visible;link.RecoveryModeActive=show.was_active;
@@ -3584,7 +3592,8 @@ static NTSTATUS put_on(LINK_MODE* m)
     status=Apply(&link,m,snapshot.Sink.Dpcd,show.restore,show.blank_until);
     telling=0;fail_step=cancel_after=0;
     if(!NT_SUCCESS(status) && link.Aux.Open)CHECK(CloseAux(&link)==STATUS_SUCCESS);    /* the caller does it in DisableOwned */
-    ClockSessionLeave(&link);End(&link);CHECK(WddmPrimaryExclusiveEnd(&device,BC250_SCANOUT_SOURCE_UNBOUND,primary,TRUE)==STATUS_SUCCESS);
+    ClockSessionLeave(&link);End(&link);CHECK(WddmPrimaryExclusiveEndClaim(&device,&link.WriterClaim,TRUE)==STATUS_SUCCESS);
+    memset(&link.WriterClaim,0,sizeof(link.WriterClaim));
     balanced();
     if(NT_SUCCESS(status)) {
         const BOOLEAN dp=m->Protocol==BC250_LINK_DP;

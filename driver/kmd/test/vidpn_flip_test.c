@@ -31,6 +31,7 @@
 #include "gpu_clock.h"           /* BD-412/BD-439: GpuClockRead / GpuClockScale */
 #include "dcn_caps.h"            /* BD-412/BD-439: per-IP display table lookup */
 #include "display_backend.h"     /* explicit 3-state per-adapter display backend */
+#include "display_lifecycle.h"   /* display lifecycle, writer gate, and multi-claim helpers */
 typedef struct _BC250_DEVICE_PROFILE { unsigned GcVersion; } BC250_DEVICE_PROFILE;
 static const BC250_DEVICE_PROFILE test_profile_gc1013 = { BC250_IP_VERSION(10, 1, 3) };
 static const BC250_DEVICE_PROFILE test_profile_gc1101 = { BC250_IP_VERSION(11, 0, 1) };
@@ -393,7 +394,7 @@ typedef struct {
     volatile LONG ExclusiveRefused, ExclusiveFailed;
     volatile LONG WriterBusy;
     volatile LONG WriterBusyByKind[BC250_WRITER_KINDS];
-    /* BD-195: every FALSE answer of WddmPrimaryExclusiveBegin, by kind, and the last one's site. */
+    /* BD-195: every FALSE answer of WddmPrimaryExclusiveBeginClaim, by kind, and the last one's site. */
     volatile LONG WriterRefused;
     volatile LONG WriterRefusedByKind[BC250_WRITER_KINDS];
     ULONG WriterRefusedKind, WriterRefusedSite, WriterRefusedAnswer;
@@ -505,6 +506,7 @@ typedef struct {
     BC250_VRR_RANGE CommittedVrrRange;
     BC250_TARGET_TIMING CommittedVrrTiming;
     volatile LONG MpoCapsCalls;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
 } BC250_DEVICE;
 static ULONG ReadULongNoFence(const volatile ULONG* p) { return *p; }
 static unsigned hdr_meta_calls;
@@ -560,7 +562,7 @@ static unsigned checks,fails;
  * before the next section takes L, once. */
 static int irq,in_lock;
 static unsigned syncs,sync_refusals,sync_refuse_at;
-static int sync_no_callback;
+static int sync_no_callback,sync_fail_after_callback;
 static PKSYNCHRONIZE_ROUTINE sync_refuse_routine;
 static void (*before_section)(BC250_DEVICE*);
 static PKSYNCHRONIZE_ROUTINE after_section_routine;
@@ -623,6 +625,7 @@ static NTSTATUS TestSync(HANDLE h,PKSYNCHRONIZE_ROUTINE routine,PVOID context,UL
     in_lock=1;irq=TEST_DIRQL;
     *returned=routine(context);
     in_lock=0;irq=level;
+    if(sync_fail_after_callback){sync_fail_after_callback=0;return STATUS_UNSUCCESSFUL;}
     if(after_section && after_section_routine==routine){
         void (*next)(BC250_DEVICE*)=after_section;after_section=NULL;after_section_routine=NULL;next((BC250_DEVICE*)h);
     }
@@ -738,10 +741,6 @@ typedef int KDPC;
 #endif
 void WddmDcnVsync(BC250_DEVICE*);
 void WddmFlipFaultDpc(BC250_DEVICE*);
-BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE*,ULONG,ULONG,ULONG*);
-BOOLEAN WddmPrimaryExclusiveBeginChecked(BC250_DEVICE*,ULONG,ULONG,ULONG*,BOOLEAN*);
-NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE*,ULONG,ULONG,BOOLEAN);
-NTSTATUS WddmWriterResume(BC250_DEVICE*,ULONG);
 void WddmFlipFlushed(BC250_DEVICE*);
 /* The flip DDI as dxgmms2 calls it: at or below DISPATCH_LEVEL without L, above it inside L (facts M904). */
 static NTSTATUS Flip(BC250_DEVICE *d,const DXGKARG_SETVIDPNSOURCEADDRESS *request)
@@ -1058,7 +1057,7 @@ static void KeStallExecutionProcessor(ULONG us)
         }
     }
 }
-/* BD-575: PASSIVE_LEVEL 1 ms relative sleep used by WddmPrimaryExclusiveBegin after its short fast spin. Never inside L. */
+/* BD-575: PASSIVE_LEVEL 1 ms relative sleep used by WddmPrimaryExclusiveBeginClaim after its short fast spin. Never inside L. */
 static NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE mode,BOOLEAN alertable,const LARGE_INTEGER *interval)
 {
     CHECK(!in_lock && irq==PASSIVE_LEVEL && mode==KernelMode && !alertable && interval!=NULL && interval->QuadPart==-10000LL);
@@ -1103,6 +1102,7 @@ static NTSTATUS WddmMpo3CheckGroup(BC250_DEVICE* Device, BC250_WDDM* Wddm,
     return STATUS_SUCCESS;
 }
 #endif
+static BC250_WRITER_CLAIM last_claim;
 /* A started adapter on the inherited 1366x768 mode, its desktop primary at 0x1000, the flip gate open, CRTC_VSYNC on,
  * the OTG running and the plane drained; every stub reset. level 1: the flip DDI arrives above DISPATCH_LEVEL. */
 static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
@@ -1125,7 +1125,8 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     hw_otg_active=TRUE;
     d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbSynchronizeExecution=TestSync;
     d->Dxgk.DxgkCbNotifyInterrupt=TestNotify;d->Dxgk.DxgkCbQueueDpc=TestQueueDpc;
-    irq=level?TEST_DIRQL:0;in_lock=0;syncs=sync_refusals=sync_refuse_at=0;sync_no_callback=0;
+    irq=level?TEST_DIRQL:0;in_lock=0;syncs=sync_refusals=sync_refuse_at=0;sync_no_callback=0;sync_fail_after_callback=0;
+    Bc250DisplayLifecycleReset(&d->DisplayLifecycle);
     sync_refuse_routine=after_section_routine=NULL;before_section=after_section=NULL;
     reports=faults_notified=dpcs=0;reported=0;reported_target=0;memset(&fault_data,0,sizeof(fault_data));
     history_n=0;plane_blanked=0;
@@ -1148,6 +1149,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     immediate_writes=observed=pending_samples=0;programmed_immediate=0;
     observe_outcome=BC250_DCN_IMMEDIATE_DONE;observed_flags=0;observed_address=0;
     ringGapVsyncs=0;begin_kind=BC250_WRITER_MODESET_COMMIT;
+    memset(&last_claim,0,sizeof(last_claim));
     shape_on=0;memset(&shape_now,0,sizeof(shape_now));shaped_writes=0;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     witness_arms=witness_reads=0;witness_fresh=witness_event=witness_r1=witness_r2=1;witness_status=STATUS_SUCCESS;
@@ -1170,14 +1172,35 @@ static NTSTATUS Destroy(BC250_DEVICE *d,HANDLE allocation)
     return status;
 }
 static BOOLEAN Begin(BC250_DEVICE *d,ULONG *generation)
-{const int level=irq;BOOLEAN taken;irq=0;taken=WddmPrimaryExclusiveBegin(d,BC250_SCANOUT_SOURCE_UNBOUND,begin_kind,generation);irq=level;return taken;}
+{
+    const int level=irq;BOOLEAN taken;
+    irq=0;taken=WddmPrimaryExclusiveBeginClaim(d,BC250_SCANOUT_SOURCE_UNBOUND,begin_kind,&last_claim,NULL);irq=level;
+    *generation=taken?last_claim.Generation:0u;
+    return taken;
+}
 /* The summary's copy of the W-u records, from PASSIVE_LEVEL. */
 static BOOLEAN WuCopy(BC250_DEVICE *d,BC250_WDDM_WU_COPY *copy)
 {const int level=irq;BOOLEAN copied;irq=0;copied=WddmWuCopy(d,d->Wddm,copy);irq=level;return copied;}
 static NTSTATUS Resume(BC250_DEVICE *d)
-{const int level=irq;NTSTATUS status;irq=0;status=WddmWriterResume(d,BC250_SCANOUT_SOURCE_UNBOUND);irq=level;return status;}
+{
+    const int level=irq;NTSTATUS status;
+    BC250_WRITER_CLAIM claim=last_claim;
+    if(claim.Epoch==0ul){
+        claim.SourceId=BC250_SCANOUT_SOURCE_UNBOUND;
+        claim.Generation=0u;
+        claim.Epoch=Bc250WriterGateEnsureEpoch(&d->DisplayLifecycle.WriterGate);
+    }
+    irq=0;status=WddmWriterResumeClaim(d,&claim);irq=level;return status;
+}
 static NTSTATUS End(BC250_DEVICE *d,ULONG generation,BOOLEAN invalidate)
-{const int level=irq;NTSTATUS status;irq=0;status=WddmPrimaryExclusiveEnd(d,BC250_SCANOUT_SOURCE_UNBOUND,generation,invalidate);irq=level;return status;}
+{
+    const int level=irq;NTSTATUS status;
+    BC250_WRITER_CLAIM claim;
+    claim.SourceId=BC250_SCANOUT_SOURCE_UNBOUND;
+    claim.Generation=generation;
+    claim.Epoch=last_claim.Epoch!=0ul?last_claim.Epoch:Bc250WriterGateEnsureEpoch(&d->DisplayLifecycle.WriterGate);
+    irq=0;status=WddmPrimaryExclusiveEndClaim(d,&claim,invalidate);irq=level;return status;
+}
 /* E5's notification as the DPC made it: DMA_PAGE_FAULTED with the payload of section 7.2. */
 static void CheckFault(ULONG code,UINT node)
 {
@@ -1991,9 +2014,13 @@ static void Writers(int level)
     /* Resume with no writer exports no app state; high IRQL cannot acquire its section. */
     sections=syncs;
     CHECK(Resume(&d)==STATUS_INVALID_DEVICE_STATE && syncs==sections+1 && !w.Source[0].WriterResumed);
-    irq=TEST_DIRQL;
-    CHECK(!NT_SUCCESS(WddmWriterResume(&d,BC250_SCANOUT_SOURCE_UNBOUND)) && syncs==sections+1);
-    irq=level?TEST_DIRQL:0;
+    {
+        BC250_WRITER_CLAIM probeClaim = { BC250_SCANOUT_SOURCE_UNBOUND, 0u,
+            Bc250WriterGateEnsureEpoch(&d.DisplayLifecycle.WriterGate) };
+        irq=TEST_DIRQL;
+        CHECK(!NT_SUCCESS(WddmWriterResumeClaim(&d,&probeClaim)) && syncs==sections+1);
+        irq=level?TEST_DIRQL:0;
+    }
 
     /* Invalidate removes the old Desired. A request refused during the writer cannot survive as a new Desired. */
     Setup(&d,&w,level);
@@ -2066,11 +2093,14 @@ static void Writers(int level)
     CHECK(!Begin(&d,&generation) && syncs==sections+1 && bridge_writes==0);
     CHECK(w.WriterRefused==2 && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && logs==4);
     /* Above PASSIVE_LEVEL the refusal is counted, never logged (GuardLog takes a spin lock). */
-    w.Faulting=0;irq=TEST_DIRQL;
-    CHECK(!WddmPrimaryExclusiveBegin(&d,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_START,&generation) && syncs==sections+1);
-    CHECK(w.WriterRefused==3 && w.WriterRefusedByKind[BC250_WRITER_HDMI_START]==1 && logs==4);
-    CHECK(w.WriterRefusedSite==BC250_WRITER_REFUSED_IRQL && w.WriterHigh==1);
-    irq=level?TEST_DIRQL:0;
+    {
+        BC250_WRITER_CLAIM highClaim;
+        w.Faulting=0;irq=TEST_DIRQL;
+        CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_START,&highClaim,NULL) && syncs==sections+1);
+        CHECK(w.WriterRefused==3 && w.WriterRefusedByKind[BC250_WRITER_HDMI_START]==1 && logs==4);
+        CHECK(w.WriterRefusedSite==BC250_WRITER_REFUSED_IRQL && w.WriterHigh==1);
+        irq=level?TEST_DIRQL:0;
+    }
     /* BD-575: a contending writer (for example, LINK_COMMIT after WddmDestroyRestore) waits out fast spin or 20/45 ms retirement. */
     Setup(&d,&w,level);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;delay_wddm=&w;stall_release_at=5;
     CHECK(Begin(&d,&generation) && generation==6 && stalls10==5 && delays==0 && syncs==7 && bridge_writes==1);
@@ -2352,41 +2382,41 @@ static void WriterRetirement(int level)
 static void WriterPictureRefusals(void)
 {
     BC250_WDDM w;BC250_DEVICE d;
-    ULONG generation;
+    BC250_WRITER_CLAIM claim;
     BOOLEAN untouched;
     const ULONG kind=BC250_WRITER_LINK_DISABLE;
 
     Setup(&d,&w,0);bridge_result=STATUS_ACCESS_DENIED;untouched=FALSE;
-    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&claim,&untouched));
     CHECK(untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_BRIDGE && !w.Faulting);
 
     Setup(&d,&w,0);bridge_result=STATUS_IO_TIMEOUT;bridge_wrote=TRUE;untouched=TRUE;
-    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&claim,&untouched));
     CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && w.WriterBridgePrograms==1);
 
     Setup(&d,&w,0);sync_refusals=1;untouched=TRUE;
-    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&claim,&untouched));
     CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_SECTION && !w.WriterRecovery);
 
     Setup(&d,&w,0);sync_refuse_routine=WddmWriterRetiredLocked;untouched=TRUE;
-    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&claim,&untouched));
     CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_SECTION && w.WriterRecovery);
 
     Setup(&d,&w,0);bridge_retire_result=STATUS_IO_TIMEOUT;untouched=TRUE;
-    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&claim,&untouched));
     CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETIRE && w.Faulting);
 
     Setup(&d,&w,0);w.Faulting=1;untouched=TRUE;
-    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&claim,&untouched));
     CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && !bridge_writes);
     CHECK(w.WriterRefusedStatus==STATUS_DEVICE_HARDWARE_ERROR);
 
     Setup(&d,&w,0);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;untouched=FALSE;
-    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&claim,&untouched));
     CHECK(untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY && !bridge_writes);
 
     Setup(&d,&w,0);irq=TEST_DIRQL;untouched=FALSE;
-    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!WddmPrimaryExclusiveBeginClaim(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&claim,&untouched));
     CHECK(untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_IRQL && !syncs);
     irq=0;
 }
@@ -2899,28 +2929,34 @@ static void PlaneShapeFlips(int level)
 static void LatchProbeOwner(void)
 {
     BC250_WDDM w;BC250_DEVICE d;ULONG generation;unsigned before;
+    BC250_WRITER_CLAIM claim, bogus, zeroClaim = { BC250_SCANOUT_SOURCE_UNBOUND, 0u, 0ul };
     Setup(&d,&w,0);begin_kind=BC250_WRITER_LATCH_PROBE;
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,0,FALSE)));
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,&zeroClaim,FALSE)));
     CHECK(Begin(&d,&generation));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE)) && !w.Faulting);
+    claim=last_claim;
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,&claim,FALSE)) && !w.Faulting);
     CHECK(NT_SUCCESS(Resume(&d)));
-    CHECK(NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE)));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation+2,TRUE)) && !w.Faulting);
+    CHECK(NT_SUCCESS(WddmLatchProbeCheck(&d,&claim,FALSE)));
+    bogus=claim;bogus.Generation=generation+2;
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,&bogus,TRUE)) && !w.Faulting);
     before=hardware;
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,TRUE)) && w.Faulting);
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,&claim,TRUE)) && w.Faulting);
     CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && hardware==before && !w.Source[0].WriterActive);
     Setup(&d,&w,0);begin_kind=BC250_WRITER_LATCH_PROBE;
     CHECK(Begin(&d,&generation));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,TRUE)) && w.Faulting && !w.Source[0].WriterResumed);
+    claim=last_claim;
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,&claim,TRUE)) && w.Faulting && !w.Source[0].WriterResumed);
     CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && !w.Source[0].WriterActive);
     Setup(&d,&w,0);begin_kind=BC250_WRITER_LATCH_PROBE;
     CHECK(Begin(&d,&generation) && NT_SUCCESS(Resume(&d)));
+    claim=last_claim;
     sync_refusals=1;before=hardware;
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,FALSE)) && w.WriterRecovery);
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,&claim,FALSE)) && w.WriterRecovery);
     CHECK(!NT_SUCCESS(End(&d,generation,FALSE)) && w.Faulting && hardware==before && !w.Source[0].WriterActive);
     Setup(&d,&w,0);
     CHECK(Begin(&d,&generation) && NT_SUCCESS(Resume(&d)));
-    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,BC250_SCANOUT_SOURCE_UNBOUND,generation,TRUE)) && !w.Faulting);
+    claim=last_claim;
+    CHECK(!NT_SUCCESS(WddmLatchProbeCheck(&d,&claim,TRUE)) && !w.Faulting);
     CHECK(NT_SUCCESS(End(&d,generation,FALSE)));
 }
 #endif
@@ -4626,13 +4662,15 @@ static void MultiSourceState(void)
     /* Lab flavour: LatchProbeCheck binds to its own source id and refuses an out-of-range id. */
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     {
-        ULONG pgen = 0;
-        CHECK(WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_LATCH_PROBE, &pgen));
-        CHECK(WddmWriterResume(&d, 1) == STATUS_SUCCESS);
-        CHECK(WddmLatchProbeCheck(&d, 1, pgen, FALSE) == STATUS_SUCCESS);
-        CHECK(WddmLatchProbeCheck(&d, 0, pgen, FALSE) == STATUS_INVALID_DEVICE_STATE);
-        CHECK(WddmLatchProbeCheck(&d, 2, pgen, FALSE) == STATUS_INVALID_PARAMETER);
-        CHECK(WddmPrimaryExclusiveEnd(&d, 1, pgen, FALSE) == STATUS_SUCCESS);
+        BC250_WRITER_CLAIM pclaim, otherSrc, badSrc;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&d, 1, BC250_WRITER_LATCH_PROBE, &pclaim, NULL));
+        CHECK(WddmWriterResumeClaim(&d, &pclaim) == STATUS_SUCCESS);
+        CHECK(WddmLatchProbeCheck(&d, &pclaim, FALSE) == STATUS_SUCCESS);
+        otherSrc = pclaim; otherSrc.SourceId = 0;
+        CHECK(WddmLatchProbeCheck(&d, &otherSrc, FALSE) == STATUS_INVALID_DEVICE_STATE);
+        badSrc = pclaim; badSrc.SourceId = 2;
+        CHECK(WddmLatchProbeCheck(&d, &badSrc, FALSE) == STATUS_INVALID_PARAMETER);
+        CHECK(WddmPrimaryExclusiveEndClaim(&d, &pclaim, FALSE) == STATUS_SUCCESS);
     }
 #endif
 
@@ -4643,15 +4681,18 @@ static void MultiSourceState(void)
     w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
     w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
     w.Source[1].PrimaryAddress.QuadPart = 0x1000; w.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
-    CHECK(WddmPrimaryExclusiveBegin(&d, 0, BC250_WRITER_MODESET_COMMIT, &gen0));
-    CHECK(w.Source[0].WriterActive && !w.Source[1].WriterActive);
-    memset(&req, 0, sizeof(req));
-    req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x4100;
-    CHECK(Flip(&d, &req) == STATUS_DEVICE_BUSY);
-    req.VidPnSourceId = 1; req.PrimaryAddress.QuadPart = 0x4200;
-    CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[1].PrimaryAddress.QuadPart == 0x4200 &&
-          w.Source[0].PrimaryAddress.QuadPart == 0x1000);
-    CHECK(WddmPrimaryExclusiveEnd(&d, 0, gen0, FALSE) == STATUS_SUCCESS && !w.Source[0].WriterActive);
+    {
+        BC250_WRITER_CLAIM c0;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&d, 0, BC250_WRITER_MODESET_COMMIT, &c0, NULL));
+        CHECK(w.Source[0].WriterActive && !w.Source[1].WriterActive);
+        memset(&req, 0, sizeof(req));
+        req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x4100;
+        CHECK(Flip(&d, &req) == STATUS_DEVICE_BUSY);
+        req.VidPnSourceId = 1; req.PrimaryAddress.QuadPart = 0x4200;
+        CHECK(Flip(&d, &req) == STATUS_SUCCESS && w.Source[1].PrimaryAddress.QuadPart == 0x4200 &&
+              w.Source[0].PrimaryAddress.QuadPart == 0x1000);
+        CHECK(WddmPrimaryExclusiveEndClaim(&d, &c0, FALSE) == STATUS_SUCCESS && !w.Source[0].WriterActive);
+    }
 
     /* 3. One scan-out allocation read by both sources is destroyed: both restore before free; if source 1 refuses
      *    BUSY after source 0 retired, the allocation is NOT freed and a retry completes cleanly. */
@@ -4722,8 +4763,11 @@ static void MultiSourceState(void)
         vsync.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
         vsync.CrtcVsync.PhysicalAddress.QuadPart = 0x6100;
         CHECK(WddmReportOtgVsync(&d, &vsync, &w.Source[1], &d.Otg[1], d.Otg[1].RouteGen, oldSampleGen, TRUE) && !w.Source[1].DesiredOwed);
-        CHECK(WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_LINK_DISABLE, &gen1));
-        CHECK(WddmPrimaryExclusiveEnd(&d, 1, gen1, TRUE) == STATUS_SUCCESS);
+        {
+            BC250_WRITER_CLAIM c1;
+            CHECK(WddmPrimaryExclusiveBeginClaim(&d, 1, BC250_WRITER_LINK_DISABLE, &c1, NULL));
+            CHECK(WddmPrimaryExclusiveEndClaim(&d, &c1, TRUE) == STATUS_SUCCESS);
+        }
         CHECK(w.Source[1].PrimaryAddress.QuadPart == 0);
         /* 4a. Reuse the SAME address 0x6100 on the same slot: late VSync carrying oldSampleGen must be suppressed
          *     before WddmMpo3Notify or DesiredOwed clearing. */
@@ -4776,13 +4820,15 @@ static void MultiSourceState(void)
     {
         BC250_WDDM_WU_COPY wu;
         DXGKARG_SETVIDPNSOURCEADDRESS req0, req1;
+        BC250_WRITER_CLAIM c0, c1;
         Setup(&d, &w, 0);
         d.VidPnFlipEnabled = 0;
         w.SourceCount = 2u;
         w.Source[1].PrimaryPitch = 5632; w.Source[1].PrimaryBytes = 5632ull * 768;
         w.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
-        CHECK(WddmPrimaryExclusiveBegin(&d, 0, BC250_WRITER_MODESET_COMMIT, &gen0));
-        CHECK(WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_MODESET_COMMIT, &gen1));
+        CHECK(WddmPrimaryExclusiveBeginClaim(&d, 0, BC250_WRITER_MODESET_COMMIT, &c0, NULL));
+        CHECK(WddmPrimaryExclusiveBeginClaim(&d, 1, BC250_WRITER_MODESET_COMMIT, &c1, NULL));
+        gen0 = c0.Generation; gen1 = c1.Generation;
         CHECK(gen0 == gen1);
         memset(&req0, 0, sizeof(req0)); memset(&req1, 0, sizeof(req1));
         req0.VidPnSourceId = 0; req0.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req0.PrimaryAddress.QuadPart = 0x8100;
@@ -4795,10 +4841,10 @@ static void MultiSourceState(void)
         CHECK(WuCopy(&d, &wu) && wu.Next == 2);
         CHECK(wu.Records[0].SourceId == 0 && wu.Records[0].Generation == gen0 + 1u && wu.Records[0].End == BC250_WU_OPEN);
         CHECK(wu.Records[1].SourceId == 1 && wu.Records[1].Generation == gen1 + 1u && wu.Records[1].End == BC250_WU_OPEN);
-        CHECK(WddmPrimaryExclusiveEnd(&d, 0, gen0, FALSE) == STATUS_SUCCESS);
+        CHECK(WddmPrimaryExclusiveEndClaim(&d, &c0, FALSE) == STATUS_SUCCESS);
         CHECK(WuCopy(&d, &wu));
         CHECK(wu.Records[0].End != BC250_WU_OPEN && wu.Records[1].End == BC250_WU_OPEN);
-        CHECK(WddmPrimaryExclusiveEnd(&d, 1, gen1, FALSE) == STATUS_SUCCESS);
+        CHECK(WddmPrimaryExclusiveEndClaim(&d, &c1, FALSE) == STATUS_SUCCESS);
         CHECK(WuCopy(&d, &wu) && wu.Records[1].End != BC250_WU_OPEN);
     }
 
@@ -4809,19 +4855,21 @@ static void MultiSourceState(void)
     memset(&req, 0, sizeof(req));
     req.VidPnSourceId = 0; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; req.PrimaryAddress.QuadPart = 0x9000;
     CHECK(Flip(&d, &req) == STATUS_INVALID_PARAMETER);
-    CHECK(!WddmPrimaryExclusiveBegin(&d, 1, BC250_WRITER_MODESET_COMMIT, &gen1));
-    CHECK(WddmPrimaryExclusiveBegin(&d, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &gen0));
-    CHECK(w.Source[0].WriterActive && (w.Source[0].PrimarySequence & 1));
     {
-        ULONG genSecond = 0xDEADBEEFu;
-        CHECK(!WddmPrimaryExclusiveBegin(&d, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_LINK_COMMIT, &genSecond));
-        CHECK(w.Source[0].WriterActive && (ULONG)w.Source[0].PrimarySequence == gen0 + 1u &&
-              w.Source[0].WriterKind == BC250_WRITER_MODESET_COMMIT && genSecond == 0u);
+        BC250_WRITER_CLAIM uclaim, secondClaim, badClaim;
+        CHECK(!WddmPrimaryExclusiveBeginClaim(&d, 1, BC250_WRITER_MODESET_COMMIT, &secondClaim, NULL));
+        CHECK(WddmPrimaryExclusiveBeginClaim(&d, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &uclaim, NULL));
+        CHECK(w.Source[0].WriterActive && (w.Source[0].PrimarySequence & 1));
+        secondClaim.Generation = 0xDEADBEEFu;
+        CHECK(!WddmPrimaryExclusiveBeginClaim(&d, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_LINK_COMMIT, &secondClaim, NULL));
+        CHECK(w.Source[0].WriterActive && (ULONG)w.Source[0].PrimarySequence == uclaim.Generation + 1u &&
+              w.Source[0].WriterKind == BC250_WRITER_MODESET_COMMIT && secondClaim.Generation == 0u);
+        CHECK(WddmWriterResumeClaim(&d, &uclaim) == STATUS_SUCCESS && w.Source[0].WriterResumed);
+        badClaim = uclaim; badClaim.SourceId = 1u;
+        CHECK(WddmWriterResumeClaim(&d, &badClaim) == STATUS_INVALID_PARAMETER);
+        CHECK(WddmPrimaryExclusiveEndClaim(&d, &badClaim, FALSE) == STATUS_INVALID_PARAMETER);
+        CHECK(WddmPrimaryExclusiveEndClaim(&d, &uclaim, FALSE) == STATUS_SUCCESS && !w.Source[0].WriterActive);
     }
-    CHECK(WddmWriterResume(&d, BC250_SCANOUT_SOURCE_UNBOUND) == STATUS_SUCCESS && w.Source[0].WriterResumed);
-    CHECK(WddmWriterResume(&d, 1) == STATUS_INVALID_PARAMETER);
-    CHECK(WddmPrimaryExclusiveEnd(&d, 1, gen0, FALSE) == STATUS_INVALID_PARAMETER);
-    CHECK(WddmPrimaryExclusiveEnd(&d, BC250_SCANOUT_SOURCE_UNBOUND, gen0, FALSE) == STATUS_SUCCESS && !w.Source[0].WriterActive);
 }
 
 /* Cross-source DirectFlip KMD proof: an allocation created for source 0 (LB7A or BC2A) checked or flipped on
@@ -6281,6 +6329,23 @@ static void CheckStopSetAndHotplugContinuity(void)
     }
 }
 
+static void TestInterposeEpochAdvance(BC250_DEVICE *d)
+{
+    (void)WddmWriterGatePause(d, BC250_WRITER_BARRIER_NONE, 0ul, TRUE, NULL);
+}
+
+static void TestInterposeD3BetweenSources(BC250_DEVICE *d)
+{
+    (void)WddmWriterGatePause(d, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, NULL);
+}
+
+static BC250_WRITER_CLAIM g_retireHookClaimB;
+static void TestRetireHookAdvanceAndBeginB(BC250_DEVICE *d)
+{
+    (void)WddmWriterGatePause(d, BC250_WRITER_BARRIER_NONE, 0ul, TRUE, NULL);
+    CHECK(WddmPrimaryExclusiveBeginClaim(d, 0u, BC250_WRITER_LINK_COMMIT, &g_retireHookClaimB, NULL));
+}
+
 int main(void)
 {
     int level;
@@ -6411,6 +6476,481 @@ int main(void)
         Bc250OtgInvalidateAll(otgs);
         CHECK(otgs[0].RouteGen != g0 && otgs[0].PendingAckGen == 0 && otgs[0].LatchedGenToken == 0u);
         CHECK(otgs[1].RouteGen != g1 && otgs[1].PendingAckGen == 0 && otgs[1].LatchedGenToken == 0u);
+    }
+    /* First-ever flip on source 1 after route bind -> unplug before any prior flip: must report TargetId 0x250002. */
+    {
+        BC250_WDDM fw; BC250_DEVICE fd;
+        BC250_WDDM_OBJECT fdesk;
+        DXGKARG_SETVIDPNSOURCEADDRESS fflip;
+        Setup(&fd, &fw, 0);
+        Mpo3Desktop(&fdesk);
+        fw.SourceCount = 2u;
+        fw.Source[1].PrimaryPitch = 5632; fw.Source[1].PrimaryBytes = 5632ull * 768;
+        fw.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        fw.Source[1].PrimaryAddress.QuadPart = 0x1000; fw.Source[1].PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+        WddmOtgBind(&fd, 1u, BC250_CHILD_UID + 1u, 1u);
+        CHECK(fw.Source[1].LastTargetId == BC250_CHILD_UID + 1u);
+        Bc250OtgUnbind(fd.Otg, &fd.OtgActiveMask, 1u);
+        memset(&fflip, 0, sizeof(fflip));
+        fflip.VidPnSourceId = 1u; fflip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM; fflip.hAllocation = &fdesk;
+        fflip.Flags.FlipOnNextVSync = 1; fflip.PrimaryAddress.QuadPart = 0x67000;
+        reports = 0; reported = 0; reported_target = 0;
+        CHECK(Flip(&fd, &fflip) == STATUS_SUCCESS && fw.Source[1].DesiredOwed && fw.Source[1].StoppedRouteEpoch != 0u);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&fd); irq = 0;
+        CHECK(reports == 1 && reported == 0x67000 && reported_target == BC250_CHILD_UID + 1u && !fw.Source[1].DesiredOwed);
+    }
+
+    /* Per-source and clone disconnect flush (extended unplug + clone unplug under both orderings + sync certainty). */
+    {
+        BC250_WDDM dw; BC250_DEVICE dd;
+        BOOLEAN ran = FALSE, retired = FALSE;
+        LONG oldOtg1Gen;
+
+        /* 1. Extended unplug: source 0 (OTG 0) and source 1 (OTG 1) carry distinct owed flips, PreviousPrimaryAddress,
+         *    and MPO3 PresentIds. Unplugging OTG 1 flushes ONLY source 1; source 0 completes strictly once at real VSync. */
+        Setup(&dd, &dw, 0);
+        dw.SourceCount = 2u;
+        dw.VSyncEnabled = 1;
+        WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+        WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 1u);
+        dw.Source[0].PrimaryAddress.QuadPart = 0x12000;
+        dw.Source[0].PreviousPrimaryAddress.QuadPart = 0x11000;
+        dw.Source[0].PrimarySequence = 4;
+        dw.Source[0].DesiredOwed = TRUE;
+        Bc250Mpo3Flipped(&dw.Source[0].Mpo3, 0x12000, 10ull, 0u);
+        dw.Source[1].PrimaryAddress.QuadPart = 0x22000;
+        dw.Source[1].PreviousPrimaryAddress.QuadPart = 0x21000;
+        dw.Source[1].PrimarySequence = 6;
+        dw.Source[1].DesiredOwed = TRUE;
+        dw.Source[1].RetireOwed = TRUE;
+        Bc250Mpo3Flipped(&dw.Source[1].Mpo3, 0x22000, 20ull, 0u);
+        oldOtg1Gen = dd.Otg[1].RouteGen;
+        CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && retired);
+        /* Source 1 is completely flushed; source 0 survives completely untouched. */
+        CHECK(!dw.Source[1].DesiredOwed && !dw.Source[1].RetireOwed &&
+              dw.Source[1].PreviousPrimaryAddress.QuadPart == 0 && !dw.Source[1].Mpo3.PendingValid);
+        CHECK(dw.Source[0].DesiredOwed && dw.Source[0].PreviousPrimaryAddress.QuadPart == 0x11000 &&
+              dw.Source[0].Mpo3.PendingValid && dw.Source[0].Mpo3.PendingId == 10ull);
+        CHECK(dd.Otg[1].RouteGen != oldOtg1Gen && !Bc250OtgIsBound(&dd.Otg[1]));
+        /* Reusing OTG 1 for another target produces zero completions for old source 1. */
+        WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 2u, 1u);
+        mpo_reports = 0; reports = 0; mpo_id = 0; mpo_target = 0;
+        displayed = 0x22000; pending = 0;
+        dw.VSyncEnabled = 0;
+        Bc250OtgAckIsr(&dd.Otg[1]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 0 && reports == 0);
+        /* Real VSync on OTG 0 completes source 0 strictly once (PresentId 10, target 0x250001). */
+        displayed = 0x12000; pending = 0;
+        Bc250OtgAckIsr(&dd.Otg[0]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 1 && mpo_id == 10ull && mpo_target == BC250_CHILD_UID &&
+              !dw.Source[0].DesiredOwed && !dw.Source[0].Mpo3.PendingValid);
+        /* Second VSync on OTG 0 emits zero duplicate completions. */
+        Bc250OtgAckIsr(&dd.Otg[0]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 1 && reports == 0);
+
+        /* 2a. Clone unplug, Ordering 1 (detach BEFORE last pending interrupt): source 0 drives OTG 0 + OTG 1. */
+        Setup(&dd, &dw, 0);
+        dw.SourceCount = 2u;
+        dw.VSyncEnabled = 0;
+        WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+        WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 0u);
+        dw.Source[0].PrimaryAddress.QuadPart = 0x32000;
+        dw.Source[0].PreviousPrimaryAddress.QuadPart = 0x31000;
+        dw.Source[0].PrimarySequence = 8;
+        dw.Source[0].DesiredOwed = TRUE;
+        Bc250Mpo3Flipped(&dw.Source[0].Mpo3, 0x32000, 30ull, 0u);
+        oldOtg1Gen = dd.Otg[1].RouteGen;
+        dd.Otg[1].PendingAckGen = oldOtg1Gen; /* pending ACK in flight before detach */
+        CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && !retired);
+        CHECK(dw.Source[0].DesiredOwed && dw.Source[0].PreviousPrimaryAddress.QuadPart == 0x31000 &&
+              dw.Source[0].Mpo3.PendingValid && dw.Source[0].Mpo3.PendingId == 30ull);
+        CHECK(dd.Otg[1].PendingAckGen == 0 && dd.Otg[1].RouteGen != oldOtg1Gen);
+        /* Reusing OTG 1 for source 1 yields zero completions for source 0. */
+        WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 2u, 1u);
+        mpo_reports = 0; reports = 0; mpo_id = 0; mpo_target = 0;
+        displayed = 0x32000; pending = 0;
+        Bc250OtgAckIsr(&dd.Otg[1]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 0 && reports == 0 && dw.Source[0].DesiredOwed);
+        /* Real VSync on surviving OTG 0 completes source 0 strictly once. */
+        Bc250OtgAckIsr(&dd.Otg[0]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 1 && mpo_id == 30ull && mpo_target == BC250_CHILD_UID && !dw.Source[0].DesiredOwed);
+        Bc250OtgAckIsr(&dd.Otg[0]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 1);
+
+        /* 2b. Clone unplug, Ordering 2 (last pending interrupt on OTG 1 arrives BEFORE detach). */
+        Setup(&dd, &dw, 0);
+        dw.SourceCount = 2u;
+        dw.VSyncEnabled = 0;
+        WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+        WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 0u);
+        dw.Source[0].PrimaryAddress.QuadPart = 0x42000;
+        dw.Source[0].PreviousPrimaryAddress.QuadPart = 0x41000;
+        dw.Source[0].PrimarySequence = 10;
+        dw.Source[0].DesiredOwed = TRUE;
+        Bc250Mpo3Flipped(&dw.Source[0].Mpo3, 0x42000, 40ull, 0u);
+        mpo_reports = 0; reports = 0; mpo_id = 0; mpo_target = 0;
+        displayed = 0x42000; pending = 0;
+        /* OTG 1 fires first -> latches only, zero premature completion. */
+        Bc250OtgAckIsr(&dd.Otg[1]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 0 && reports == 0 && dw.Source[0].DesiredOwed);
+        /* External DP unplugs before OTG 0 fires -> OTG 1 detached, source 0 NOT retired. */
+        CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && !retired);
+        CHECK(dw.Source[0].DesiredOwed && dw.Source[0].Mpo3.PendingValid);
+        /* Surviving OTG 0 real VSync completes strictly once. */
+        Bc250OtgAckIsr(&dd.Otg[0]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 1 && mpo_id == 40ull && mpo_target == BC250_CHILD_UID && !dw.Source[0].DesiredOwed);
+        Bc250OtgAckIsr(&dd.Otg[0]);
+        irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+        CHECK(mpo_reports == 1);
+
+        /* 2c. Clone unplug updates LastTargetId to the surviving target (NOT the disconnected one):
+         *     clone Source 0 on OTG 0 (0x250001) + OTG 1 (0x250002), detach OTG 1, then stop OTG 0 before VSync
+         *     and deliver a stopped-route flip on Source 0 -> reports 0x250001. */
+        Setup(&dd, &dw, 0);
+        dw.SourceCount = 2u;
+        dw.VSyncEnabled = 0;
+        WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+        WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 0u);
+        CHECK(Bc250OtgRunningTargetSlotMask(dd.Otg, BC250_DISPLAY_FIRST_UID, BC250_DISPLAY_MAX_TARGETS) == 0x3u);
+        CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && !retired);
+        CHECK(dw.Source[0].LastTargetId == BC250_CHILD_UID);
+        CHECK(Bc250OtgRunningTargetSlotMask(dd.Otg, BC250_DISPLAY_FIRST_UID, BC250_DISPLAY_MAX_TARGETS) == 0x1u);
+        Bc250OtgSetRunning(dd.Otg, 0u, FALSE);
+        {
+            DXGKARG_SETVIDPNSOURCEADDRESS flip;
+            memset(&flip, 0, sizeof(flip));
+            flip.VidPnSourceId = 0u;
+            flip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+            flip.PrimaryAddress.QuadPart = 0x45000;
+            flip.Flags.FlipOnNextVSync = 1;
+            reports = 0; reported = 0; reported_target = 0;
+            CHECK(Flip(&dd, &flip) == STATUS_SUCCESS && dw.Source[0].DesiredOwed);
+            irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+            CHECK(reports == 1 && reported == 0x45000 && reported_target == BC250_CHILD_UID && !dw.Source[0].DesiredOwed);
+        }
+        /* Non-identity OTG-to-target slot mapping: Target 1 on OTG 0 yields slot mask 0x2u. */
+        Setup(&dd, &dw, 0);
+        Bc250OtgUnbind(dd.Otg, &dd.OtgActiveMask, 0u);
+        Bc250OtgBind(dd.Otg, &dd.OtgActiveMask, 0u, BC250_CHILD_UID + 1u, 1u);
+        CHECK(Bc250OtgRunningTargetSlotMask(dd.Otg, BC250_DISPLAY_FIRST_UID, BC250_DISPLAY_MAX_TARGETS) == 0x2u);
+
+        /* 2d. All 8 (stoppedMask=0..3, first=0..1) sequential clone detach combinations:
+         *     every combination retires the source strictly once (a + b == 1) and increments FlipFlushes by +1. */
+        {
+            unsigned stoppedMask, first;
+            for (stoppedMask = 0u; stoppedMask < 4u; stoppedMask++) {
+                for (first = 0u; first < 2u; first++) {
+                    const ULONG second = first ^ 1u;
+                    BOOLEAN retA = FALSE, retB = FALSE;
+                    LONG flushes0;
+                    Setup(&dd, &dw, 0);
+                    dw.SourceCount = 2u;
+                    dw.VSyncEnabled = 0;
+                    WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+                    WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 0u);
+                    if ((stoppedMask & 1u) != 0u) Bc250OtgSetRunning(dd.Otg, 0u, FALSE);
+                    if ((stoppedMask & 2u) != 0u) Bc250OtgSetRunning(dd.Otg, 1u, FALSE);
+                    dw.Source[0].PrimaryAddress.QuadPart = 0x46000;
+                    dw.Source[0].PreviousPrimaryAddress.QuadPart = 0x45000;
+                    dw.Source[0].DesiredOwed = TRUE;
+                    Bc250Mpo3Flipped(&dw.Source[0].Mpo3, 0x46000, 50ull, 0u);
+                    flushes0 = dw.FlipFlushes;
+                    CHECK(WddmDetachOtgChecked(&dd, first, &ran, &retA) == STATUS_SUCCESS && ran);
+                    CHECK(WddmDetachOtgChecked(&dd, second, &ran, &retB) == STATUS_SUCCESS && ran);
+                    CHECK(((retA ? 1u : 0u) + (retB ? 1u : 0u)) == 1u);
+                    CHECK(dw.FlipFlushes == flushes0 + 1);
+                    CHECK(!dw.Source[0].DesiredOwed && dw.Source[0].PreviousPrimaryAddress.QuadPart == 0 &&
+                          !dw.Source[0].Mpo3.PendingValid);
+                }
+            }
+        }
+
+        /* 2e. Simultaneous 2-OTG clone unplug in one WddmSection (WddmDetachOtgMaskChecked(0x3ul))
+         *     produces 0 interleaved DPC reports and increments FlipFlushes strictly once (+1). */
+        {
+            ULONG retiredMask = 0ul;
+            LONG flushes0;
+            Setup(&dd, &dw, 0);
+            dw.SourceCount = 2u;
+            dw.VSyncEnabled = 0;
+            WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+            WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 0u);
+            dw.Source[0].PrimaryAddress.QuadPart = 0x47000;
+            dw.Source[0].DesiredOwed = TRUE;
+            Bc250Mpo3Flipped(&dw.Source[0].Mpo3, 0x47000, 60ull, 0u);
+            flushes0 = dw.FlipFlushes;
+            reports = 0; mpo_reports = 0;
+            CHECK(WddmDetachOtgMaskChecked(&dd, 0ul, &ran, &retiredMask) == STATUS_INVALID_PARAMETER && !ran);
+            CHECK(WddmDetachOtgMaskChecked(&dd, 0x100ul, &ran, &retiredMask) == STATUS_INVALID_PARAMETER && !ran);
+            CHECK(WddmDetachOtgMaskChecked(&dd, 0x3ul, &ran, &retiredMask) == STATUS_SUCCESS &&
+                  ran && retiredMask == 0x1ul && dw.FlipFlushes == flushes0 + 1);
+            CHECK(!Bc250OtgIsBound(&dd.Otg[0]) && !Bc250OtgIsBound(&dd.Otg[1]) &&
+                  !dw.Source[0].DesiredOwed && !dw.Source[0].Mpo3.PendingValid &&
+                  reports == 0 && mpo_reports == 0);
+        }
+
+        /* 2f. Detaching sibling clone OTG 1 preserves surviving OTG 0 LatchedGenToken (11 -> 11). */
+        Setup(&dd, &dw, 0);
+        dw.SourceCount = 2u;
+        WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+        WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 0u);
+        dd.Otg[0].LatchedGenToken = 11u;
+        dd.Otg[1].LatchedGenToken = 11u;
+        CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && !retired);
+        CHECK(dd.Otg[0].LatchedGenToken == 11u && dd.Otg[1].LatchedGenToken == 0u);
+
+        /* 3. Direct per-source flush and synchronization-error certainty tracking (before and after callback). */
+        Setup(&dd, &dw, 0);
+        dw.SourceCount = 2u;
+        dw.Source[0].DesiredOwed = TRUE; dw.Source[0].PreviousPrimaryAddress.QuadPart = 0x11000;
+        dw.Source[1].DesiredOwed = TRUE; dw.Source[1].PreviousPrimaryAddress.QuadPart = 0x21000;
+        CHECK(WddmFlipFlushedSourceChecked(&dd, 2u, &ran) == STATUS_INVALID_PARAMETER && !ran);
+        CHECK(WddmFlipFlushedSourceChecked(&dd, 1u, &ran) == STATUS_SUCCESS && ran);
+        CHECK(!dw.Source[1].DesiredOwed && dw.Source[1].PreviousPrimaryAddress.QuadPart == 0);
+        CHECK(dw.Source[0].DesiredOwed && dw.Source[0].PreviousPrimaryAddress.QuadPart == 0x11000);
+        /* Sync failure before callback sets BEFORE_CB; per-source flush MUST NOT clear adapter-wide uncertainty;
+         * failure after callback sets AFTER_CB; only full adapter-wide flush clears uncertainty. */
+        sync_refusals = 1;
+        CHECK(!NT_SUCCESS(WddmFlipFlushedChecked(&dd, 0xFFFFFFFFul, &ran)) && !ran);
+        CHECK(WddmSyncUncertainAny(&dd));
+        CHECK((dd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0L);
+        CHECK(dw.Source[0].DesiredOwed);
+        CHECK(WddmFlipFlushedSourceChecked(&dd, 1u, &ran) == STATUS_SUCCESS && ran);
+        CHECK(WddmSyncUncertainAny(&dd) &&
+              (dd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0L);
+        sync_fail_after_callback = 1;
+        CHECK(!NT_SUCCESS(WddmFlipFlushedChecked(&dd, 0xFFFFFFFFul, &ran)) && ran);
+        CHECK((dd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_AFTER_CB) != 0L);
+        CHECK(!dw.Source[0].DesiredOwed);
+        CHECK(WddmFlipFlushedChecked(&dd, 0xFFFFFFFFul, &ran) == STATUS_SUCCESS && ran &&
+              !WddmSyncUncertainAny(&dd) &&
+              !Bc250WriterGateIsSyncUncertain(&dd.DisplayLifecycle.WriterGate));
+        /* WddmDetachOtgChecked sets CallbackRan == TRUE and AFTER_CB when sync fails after callback ran. */
+        WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 1u);
+        sync_fail_after_callback = 1;
+        CHECK(!NT_SUCCESS(WddmDetachOtgChecked(&dd, 1u, &ran, &retired)) && ran && retired);
+        CHECK((dd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_AFTER_CB) != 0L);
+        CHECK(WddmFlipFlushedChecked(&dd, 0xFFFFFFFFul, &ran) == STATUS_SUCCESS && !WddmSyncUncertainAny(&dd));
+    }
+
+    /* Four-step WddmSection writer protocol: 3-point D3/TDR interposition, claim tokens, and multi-source rollback. */
+    {
+        BC250_WDDM gw; BC250_DEVICE gd;
+        BOOLEAN untouched = FALSE, ran = FALSE;
+        unsigned hwBefore;
+        BC250_WDDM_MULTI_CLAIM claim;
+        BC250_WRITER_CLAIM claimA, claimB, claimTmp;
+
+        /* Point 1: D3 closes writer admission BEFORE WddmPrimaryExclusiveBeginClaim -> non-exempt writer refused,
+         * exempt power-resume writer admitted without self-deadlock, reopen restores normal writer admission. */
+        Setup(&gd, &gw, 0);
+        gw.SourceCount = 2u;
+        CHECK(WddmWriterGatePause(&gd, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, FALSE, &ran) && ran);
+        hwBefore = hardware;
+        CHECK(!WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_MODESET_COMMIT, &claimTmp, &untouched) &&
+              untouched && hardware == hwBefore && !gw.Source[0].WriterActive && gw.Faulting == 0);
+        CHECK(WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_LINK_RESUME, &claimTmp, &untouched) &&
+              gw.Source[0].WriterActive);
+        CHECK(WddmPrimaryExclusiveEndClaim(&gd, &claimTmp, FALSE) == STATUS_SUCCESS && !gw.Source[0].WriterActive);
+        CHECK(WddmWriterGateResume(&gd, BC250_WRITER_BARRIER_D3, &ran) && ran);
+        CHECK(WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_MODESET_COMMIT, &claimTmp, &untouched) &&
+              gw.Source[0].WriterActive);
+        CHECK(WddmPrimaryExclusiveEndClaim(&gd, &claimTmp, FALSE) == STATUS_SUCCESS && !gw.Source[0].WriterActive);
+
+        /* Point 2 & Point 3: AdvanceEpoch retires active stale writer A under L (and closes A's open W-u record)
+         * so new-epoch Begin B succeeds immediately; late ResumeClaim(A)/EndClaim(A), zero-epoch tokens carrying B's
+         * Generation, and reused-Generation stale End reject with STATUS_INVALID_DEVICE_STATE, ZERO HW writes,
+         * ZERO Faulting, and ZERO mutation of B or B's open W-u record. */
+        Setup(&gd, &gw, 0);
+        gw.SourceCount = 2u;
+        gw.Source[0].PrimaryAddress.QuadPart = 0x55000;
+        gw.Source[0].PrimaryPitch = 5632;
+        gw.Source[0].PrimaryBytes = 5632ull * 768;
+        gw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        gw.Source[0].DesiredOwed = TRUE;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_LINK_COMMIT, &claimA, &untouched) &&
+              gw.Source[0].WriterActive && claimA.Epoch != 0ul);
+        {
+            BC250_WDDM_WU_COPY wu;
+            DXGKARG_SETVIDPNSOURCEADDRESS wuReq;
+            BC250_WRITER_CLAIM zeroEpoch, reusedA;
+            memset(&wuReq, 0, sizeof(wuReq));
+            wuReq.VidPnSourceId = 0u;
+            wuReq.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+            wuReq.PrimaryAddress.QuadPart = 0x55100;
+            gw.Source[0].DepositSequence = 1;
+            in_lock = 1;
+            WddmWuRecord(&gw, &gw.Source[0], &wuReq, claimA.Generation + 1u);
+            in_lock = 0;
+            CHECK(WuCopy(&gd, &wu) && wu.Next == 1 && wu.Records[0].End == BC250_WU_OPEN);
+            CHECK(WddmWriterGatePause(&gd, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, &ran) && ran);
+            /* AdvanceEpoch retired A immediately under L, closing A's W-u record and marking PrimaryNeedsRestore. */
+            CHECK(!gw.Source[0].WriterActive && (gw.Source[0].PrimarySequence & 1) == 0 &&
+                  gw.Source[0].PrimaryNeedsRestore);
+            CHECK(WuCopy(&gd, &wu) && wu.Records[0].End != BC250_WU_OPEN);
+            CHECK(WddmWriterGateResume(&gd, BC250_WRITER_BARRIER_D3, &ran) && ran);
+            /* New writer B immediately claims source 0 on the new epoch. */
+            CHECK(WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_MODESET_COMMIT, &claimB, &untouched) &&
+                  gw.Source[0].WriterActive && claimB.Epoch != claimA.Epoch);
+            /* Stale A ResumeClaim, zero-epoch ResumeClaim/EndClaim carrying B's Generation, and stale EndClaim reject
+             * cleanly without touching B, writing hardware, or tripping E5. */
+            hwBefore = hardware;
+            CHECK(WddmWriterResumeClaim(&gd, &claimA) == STATUS_INVALID_DEVICE_STATE && !gw.Source[0].WriterResumed);
+            zeroEpoch.SourceId = 0u; zeroEpoch.Generation = claimB.Generation; zeroEpoch.Epoch = 0ul;
+            CHECK(WddmWriterResumeClaim(&gd, &zeroEpoch) == STATUS_INVALID_DEVICE_STATE && !gw.Source[0].WriterResumed);
+            CHECK(WddmPrimaryExclusiveEndClaim(&gd, &zeroEpoch, FALSE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(hardware == hwBefore && gw.Source[0].WriterActive && gw.Source[0].WriterEpoch == claimB.Epoch &&
+                  (ULONG)gw.Source[0].PrimarySequence == claimB.Generation + 1u &&
+                  gw.Faulting == 0 && gw.WriterRecovery == 0);
+            CHECK(WddmPrimaryExclusiveEndClaim(&gd, &claimA, FALSE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(hardware == hwBefore && gw.Source[0].WriterActive && gw.Source[0].WriterEpoch == claimB.Epoch &&
+                  (ULONG)gw.Source[0].PrimarySequence == claimB.Generation + 1u &&
+                  gw.Faulting == 0 && gw.WriterRecovery == 0);
+            /* Reused-generation test: even if A carries the EXACT SAME Generation as live B (reused Generation ==
+             * genB) and B has an open W-u record, stale EndClaim(A) leaves B and B's open W-u record completely untouched. */
+            reusedA = claimA;
+            reusedA.Generation = claimB.Generation;
+            gw.Source[0].DepositSequence = 2;
+            in_lock = 1;
+            WddmWuRecord(&gw, &gw.Source[0], &wuReq, claimB.Generation + 1u);
+            in_lock = 0;
+            CHECK(WuCopy(&gd, &wu) && wu.Next == 2 && wu.Records[1].End == BC250_WU_OPEN);
+            CHECK(WddmPrimaryExclusiveEndClaim(&gd, &reusedA, FALSE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(hardware == hwBefore && gw.Source[0].WriterActive && gw.Source[0].WriterEpoch == claimB.Epoch &&
+                  (ULONG)gw.Source[0].PrimarySequence == claimB.Generation + 1u &&
+                  gw.Faulting == 0 && gw.WriterRecovery == 0);
+            CHECK(WuCopy(&gd, &wu) && wu.Records[1].End == BC250_WU_OPEN);
+            /* B itself resumes and ends cleanly, closing its own W-u record. */
+            CHECK(WddmWriterResumeClaim(&gd, &claimB) == STATUS_SUCCESS && gw.Source[0].WriterResumed);
+            CHECK(WddmPrimaryExclusiveEndClaim(&gd, &claimB, FALSE) == STATUS_SUCCESS && !gw.Source[0].WriterActive);
+            CHECK(WuCopy(&gd, &wu) && wu.Records[1].End != BC250_WU_OPEN);
+        }
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+        /* Lab flavour: stale probe A calling WddmLatchProbeCheck(Fail=TRUE) on a reused Generation while probe B
+         * owns the slot returns STATUS_INVALID_DEVICE_STATE with zero Faulting/WriterRecovery and B intact. */
+        {
+            BC250_WRITER_CLAIM probeA, probeB, zeroProbe;
+            Setup(&gd, &gw, 0);
+            gw.SourceCount = 2u;
+            CHECK(WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_LATCH_PROBE, &probeA, &untouched));
+            CHECK(WddmWriterResumeClaim(&gd, &probeA) == STATUS_SUCCESS);
+            CHECK(WddmWriterGatePause(&gd, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, &ran) && ran);
+            CHECK(WddmWriterGateResume(&gd, BC250_WRITER_BARRIER_D3, &ran) && ran);
+            CHECK(WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_LATCH_PROBE, &probeB, &untouched));
+            CHECK(WddmWriterResumeClaim(&gd, &probeB) == STATUS_SUCCESS);
+            gw.Source[0].PrimarySequence = (LONG)(probeA.Generation + 1u);
+            probeB.Generation = probeA.Generation;
+            CHECK(WddmLatchProbeCheck(&gd, &probeA, TRUE) == STATUS_INVALID_DEVICE_STATE);
+            zeroProbe.SourceId = 0u; zeroProbe.Generation = probeB.Generation; zeroProbe.Epoch = 0ul;
+            CHECK(WddmLatchProbeCheck(&gd, &zeroProbe, TRUE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(gw.Faulting == 0 && gw.WriterRecovery == 0 && gw.Source[0].WriterActive &&
+                  gw.Source[0].WriterResumed && gw.Source[0].WriterEpoch == probeB.Epoch);
+            CHECK(WddmLatchProbeCheck(&gd, &probeB, FALSE) == STATUS_SUCCESS);
+            CHECK(WddmPrimaryExclusiveEndClaim(&gd, &probeB, FALSE) == STATUS_SUCCESS && !gw.Source[0].WriterActive);
+        }
+#endif
+
+        /* Same-epoch corruption (matching epoch, wrong generation) STILL triggers E5 fault cleanly. */
+        Setup(&gd, &gw, 0);
+        gw.SourceCount = 2u;
+        CHECK(WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_MODESET_COMMIT, &claimA, &untouched));
+        {
+            BC250_WRITER_CLAIM bogus = claimA;
+            bogus.Generation = claimA.Generation + 4u;
+            CHECK(WddmPrimaryExclusiveEndClaim(&gd, &bogus, FALSE) == STATUS_INVALID_DEVICE_STATE);
+            CHECK(gw.WriterRecovery != 0 || gw.Faulting != 0);
+        }
+
+        /* Stale-epoch WddmWriterRetiredLocked: writer A pauses inside DcnWriterBridgeRetire, AdvanceEpoch retires A
+         * and B claims source 0 -> A finishes retire and enters WddmWriterRetiredLocked -> rejected without touching B or E5. */
+        Setup(&gd, &gw, 0);
+        gw.SourceCount = 2u;
+        memset(&g_retireHookClaimB, 0, sizeof(g_retireHookClaimB));
+        retire_hook = TestRetireHookAdvanceAndBeginB;
+        CHECK(!WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_MODESET_COMMIT, &claimA, &untouched));
+        CHECK(gw.Source[0].WriterActive && gw.Source[0].WriterEpoch == g_retireHookClaimB.Epoch &&
+              (ULONG)gw.Source[0].PrimarySequence == g_retireHookClaimB.Generation + 1u &&
+              gw.Faulting == 0 && gw.WriterRecovery == 0);
+        CHECK(WddmPrimaryExclusiveEndClaim(&gd, &g_retireHookClaimB, FALSE) == STATUS_SUCCESS &&
+              !gw.Source[0].WriterActive);
+
+        /* Deferred EPOCH_PENDING: Pause(..., AdvanceEpoch=TRUE) fails sync before callback -> latches BEFORE_CB | EPOCH_PENDING;
+         * adapter-wide WddmFlipFlushedChecked clears BEFORE_CB while PRESERVING EPOCH_PENDING; WddmWriterGateResume
+         * executes deferred AdvanceEpoch under L before clearing barrier. */
+        Setup(&gd, &gw, 0);
+        gw.SourceCount = 2u;
+        {
+            unsigned long ep0 = Bc250WriterGateEnsureEpoch(&gd.DisplayLifecycle.WriterGate);
+            sync_refusals = 1;
+            CHECK(!WddmWriterGatePause(&gd, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, &ran) && !ran);
+            CHECK((WddmSyncUncertainBits(&gd) & (BC250_SYNC_UNCERTAIN_BEFORE_CB | BC250_SYNC_UNCERTAIN_EPOCH_PENDING)) ==
+                  (BC250_SYNC_UNCERTAIN_BEFORE_CB | BC250_SYNC_UNCERTAIN_EPOCH_PENDING));
+            CHECK(WddmFlipFlushedChecked(&gd, 0xFFFFFFFFul, &ran) == STATUS_SUCCESS && ran);
+            CHECK((WddmSyncUncertainBits(&gd) & BC250_SYNC_UNCERTAIN_BEFORE_CB) == 0ul);
+            CHECK((WddmSyncUncertainBits(&gd) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) != 0ul);
+            CHECK(WddmWriterGateResume(&gd, BC250_WRITER_BARRIER_D3, &ran) && ran);
+            CHECK(Bc250WriterGateEpoch(&gd.DisplayLifecycle.WriterGate) != ep0);
+            CHECK(!WddmSyncUncertainAny(&gd));
+        }
+
+        /* Multi-source claim: normal 2-source claim/release + 2nd-claim failure deterministic rollback. */
+        Setup(&gd, &gw, 0);
+        gw.SourceCount = 2u;
+        CHECK(WddmPrimaryExclusiveBeginSources(&gd, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim) &&
+              claim.ClaimedMask == 0x3ul && gw.Source[0].WriterActive && gw.Source[1].WriterActive);
+        CHECK(WddmPrimaryExclusiveEndSources(&gd, &claim, FALSE) == STATUS_SUCCESS &&
+              claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && !gw.Source[1].WriterActive);
+
+        /* Inject 2nd-claim failure (source 1 already held by another writer): source 0 must roll back cleanly. */
+        gw.Source[1].PrimarySequence = 1;
+        gw.Source[1].WriterActive = TRUE;
+        CHECK(!WddmPrimaryExclusiveBeginSources(&gd, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim));
+        CHECK(claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && (gw.Source[0].PrimarySequence & 1) == 0 &&
+              gw.Faulting == 0);
+        gw.Source[1].WriterActive = FALSE;
+        gw.Source[1].PrimarySequence = 2;
+
+        /* Interpose D3 (close + epoch advance) between source 0 claim and source 1 claim via after_section:
+         * source 1 is refused, source 0 rolls back via stale-epoch zero-HW-write release with zero Faulting. */
+        Setup(&gd, &gw, 0);
+        gw.SourceCount = 2u;
+        gw.Source[0].PrimaryAddress.QuadPart = 0x56000;
+        gw.Source[0].PrimaryPitch = 5632;
+        gw.Source[0].PrimaryBytes = 5632ull * 768;
+        gw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        after_section_routine = WddmWriterRetiredLocked;
+        after_section = TestInterposeD3BetweenSources;
+        hwBefore = hardware;
+        CHECK(!WddmPrimaryExclusiveBeginSources(&gd, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim));
+        CHECK(claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && !gw.Source[1].WriterActive &&
+              (gw.Source[0].PrimarySequence & 1) == 0 && (gw.Source[1].PrimarySequence & 1) == 0 &&
+              hardware == hwBefore && gw.Faulting == 0 && gw.WriterRecovery == 0);
+        CHECK(WddmWriterGateResume(&gd, BC250_WRITER_BARRIER_D3, &ran) && ran);
+
+        /* Interpose completed epoch advance (barrier already reopened) between source 0 and source 1 claim:
+         * epoch consistency check catches source 0 != source 1 epoch and rolls back both cleanly. */
+        Setup(&gd, &gw, 0);
+        gw.SourceCount = 2u;
+        gw.Source[0].PrimaryAddress.QuadPart = 0x57000;
+        gw.Source[0].PrimaryPitch = 5632;
+        gw.Source[0].PrimaryBytes = 5632ull * 768;
+        gw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        after_section_routine = WddmWriterRetiredLocked;
+        after_section = TestInterposeEpochAdvance;
+        hwBefore = hardware;
+        CHECK(!WddmPrimaryExclusiveBeginSources(&gd, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim));
+        CHECK(claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && !gw.Source[1].WriterActive &&
+              (gw.Source[0].PrimarySequence & 1) == 0 && (gw.Source[1].PrimarySequence & 1) == 0 &&
+              hardware == hwBefore && gw.Faulting == 0 && gw.WriterRecovery == 0);
     }
     CHECK(!in_lock);
     printf("vidpn publication: %u checks, %u failures\n",checks,fails);

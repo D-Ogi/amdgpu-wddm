@@ -45,6 +45,39 @@
 #define BC250_SOURCE_STOP_TEARDOWN      1u
 #define BC250_SOURCE_STOP_PRESERVE_POST 2u
 
+/* WddmSection writer admission barrier bitmask (mutated via |= / &= / 0ul). */
+#define BC250_WRITER_BARRIER_NONE   0x00ul
+#define BC250_WRITER_BARRIER_D3     0x01ul
+#define BC250_WRITER_BARRIER_TDR    0x02ul
+#define BC250_WRITER_BARRIER_COMMIT 0x04ul
+
+/* Scanout synchronization certainty bitmask (mutated via |= / &= / 0ul). */
+#define BC250_SYNC_UNCERTAIN_NONE          0x00ul
+#define BC250_SYNC_UNCERTAIN_BEFORE_CB     0x01ul
+#define BC250_SYNC_UNCERTAIN_AFTER_CB      0x02ul
+#define BC250_SYNC_UNCERTAIN_EPOCH_PENDING 0x04ul
+
+#define BC250_WRITER_KIND_BIT(Kind) (((unsigned long)(Kind) < 32ul) ? (1ul << (unsigned long)(Kind)) : 0ul)
+
+typedef struct _BC250_WRITER_GATE {
+    unsigned long AdmissionClosed;      /* BC250_WRITER_BARRIER_* bitmask closing new writer claims */
+    unsigned long ExemptOwnerKind;      /* BC250_WRITER_KIND_BIT(...) mask exempt during active barrier */
+    unsigned long LifecycleEpoch;       /* strictly monotonic non-zero adapter/route lifecycle epoch */
+    volatile long ScanoutSyncUncertain; /* BC250_SYNC_UNCERTAIN_* bitmask from failed SynchronizeExecution */
+} BC250_WRITER_GATE;
+
+typedef struct _BC250_WRITER_CLAIM {
+    unsigned long SourceId;
+    unsigned long Generation;
+    unsigned long Epoch;
+} BC250_WRITER_CLAIM;
+
+typedef struct _BC250_WDDM_MULTI_CLAIM {
+    unsigned long SourceMask;
+    unsigned long ClaimedMask;
+    BC250_WRITER_CLAIM Claims[BC250_SCANOUT_SOURCES];
+} BC250_WDDM_MULTI_CLAIM;
+
 typedef struct _BC250_POST_TARGET {
     unsigned long Flags;
     unsigned long TargetId;
@@ -74,6 +107,9 @@ typedef struct _BC250_DISPLAY_LIFECYCLE {
     BC250_POST_TARGET PostTarget;   /* verified firmware or runtime POST handover record */
     unsigned long AccessLostFence;  /* BC250_DISPLAY_FENCE_* bitmask */
     unsigned long VsyncArmedMask;   /* bit k = hardware VSync currently armed on OTG k */
+    unsigned long TargetDpmsOffMask;/* bit i = child target i currently in DPMS off at Adapter D0 */
+    unsigned long TargetVisibleMask;/* bit s = VidPn source s currently visible */
+    BC250_WRITER_GATE WriterGate;   /* WddmSection writer admission, epoch, and sync-certainty gate */
 } BC250_DISPLAY_LIFECYCLE;
 
 typedef struct _BC250_STOP_SOURCE_STATE {
@@ -194,12 +230,149 @@ static __inline int Bc250PostTargetRecord(BC250_POST_TARGET* Out, const BC250_PO
     return 1;
 }
 
+static __inline unsigned long Bc250WriterGateNextEpoch(unsigned long Current)
+{
+    unsigned long next = Current + 1ul;
+    return (next == 0ul) ? 1ul : next;
+}
+
+static __inline unsigned long Bc250WriterGateEpoch(const BC250_WRITER_GATE* Gate)
+{
+    if (Gate == 0) return 1ul;
+    return (Gate->LifecycleEpoch != 0ul) ? Gate->LifecycleEpoch : 1ul;
+}
+
+static __inline unsigned long Bc250WriterGateEnsureEpoch(BC250_WRITER_GATE* Gate)
+{
+    if (Gate == 0) return 1ul;
+    if (Gate->LifecycleEpoch == 0ul) Gate->LifecycleEpoch = 1ul;
+    return Gate->LifecycleEpoch;
+}
+
+static __inline void Bc250WriterGateClose(BC250_WRITER_GATE* Gate, unsigned long BarrierBits,
+                                          unsigned long ExemptKindMask)
+{
+    if (Gate == 0 || BarrierBits == BC250_WRITER_BARRIER_NONE) return;
+    if (Gate->AdmissionClosed == BC250_WRITER_BARRIER_NONE)
+        Gate->ExemptOwnerKind = ExemptKindMask;
+    else
+        Gate->ExemptOwnerKind &= ExemptKindMask;
+    Gate->AdmissionClosed |= BarrierBits;
+}
+
+static __inline unsigned long Bc250WriterGateAdvanceEpoch(BC250_WRITER_GATE* Gate)
+{
+    unsigned long cur;
+    if (Gate == 0) return 1ul;
+    cur = Bc250WriterGateEpoch(Gate);
+    Gate->LifecycleEpoch = Bc250WriterGateNextEpoch(cur);
+    return Gate->LifecycleEpoch;
+}
+
+static __inline void Bc250WriterGateOpen(BC250_WRITER_GATE* Gate, unsigned long BarrierBits)
+{
+    if (Gate == 0) return;
+    Gate->AdmissionClosed &= ~BarrierBits;
+    if (Gate->AdmissionClosed == BC250_WRITER_BARRIER_NONE)
+        Gate->ExemptOwnerKind = 0ul;
+}
+
+static __inline int Bc250WriterGateAdmits(const BC250_WRITER_GATE* Gate, unsigned long WriterKind)
+{
+    if (Gate == 0 || Gate->AdmissionClosed == BC250_WRITER_BARRIER_NONE)
+        return 1;
+    if ((Gate->ExemptOwnerKind & BC250_WRITER_KIND_BIT(WriterKind)) != 0ul)
+        return 1;
+    return 0;
+}
+
+static __inline int Bc250WriterGateEpochMatches(const BC250_WRITER_GATE* Gate, unsigned long StampedEpoch)
+{
+    if (Gate == 0 || StampedEpoch == 0ul) return 0;
+    return (StampedEpoch == Bc250WriterGateEpoch(Gate)) ? 1 : 0;
+}
+
+static __inline void Bc250WriterGateSetSyncUncertain(BC250_WRITER_GATE* Gate, unsigned long Bits)
+{
+    if (Gate == 0) return;
+    Gate->ScanoutSyncUncertain = (long)((unsigned long)Gate->ScanoutSyncUncertain | Bits);
+}
+
+static __inline void Bc250WriterGateClearSyncUncertain(BC250_WRITER_GATE* Gate)
+{
+    if (Gate == 0) return;
+    Gate->ScanoutSyncUncertain = (long)BC250_SYNC_UNCERTAIN_NONE;
+}
+
+static __inline int Bc250WriterGateIsSyncUncertain(const BC250_WRITER_GATE* Gate)
+{
+    if (Gate == 0) return 0;
+    return (Gate->ScanoutSyncUncertain != (long)BC250_SYNC_UNCERTAIN_NONE) ? 1 : 0;
+}
+
+static __inline void Bc250DisplayTargetSetDpms(BC250_DISPLAY_LIFECYCLE* State, unsigned long TargetIndex, int On)
+{
+    unsigned long bit;
+    if (State == 0 || TargetIndex >= (unsigned long)BC250_DISPLAY_MAX_TARGETS || TargetIndex >= 32ul)
+        return;
+    bit = 1ul << TargetIndex;
+    if (On != 0) State->TargetDpmsOffMask &= ~bit;
+    else State->TargetDpmsOffMask |= bit;
+}
+
+static __inline int Bc250DisplayTargetIsDpmsOff(const BC250_DISPLAY_LIFECYCLE* State, unsigned long TargetIndex)
+{
+    if (State == 0 || TargetIndex >= (unsigned long)BC250_DISPLAY_MAX_TARGETS || TargetIndex >= 32ul)
+        return 0;
+    return ((State->TargetDpmsOffMask & (1ul << TargetIndex)) != 0ul) ? 1 : 0;
+}
+
+static __inline int Bc250DisplayHasSiblingRunningTarget(unsigned long ActiveTargetMask,
+                                                        unsigned long TargetDpmsOffMask,
+                                                        unsigned long SelfTargetIndex)
+{
+    unsigned long selfBit = (SelfTargetIndex < 32ul) ? (1ul << SelfTargetIndex) : 0ul;
+    unsigned long siblings = ActiveTargetMask & ~selfBit & ~TargetDpmsOffMask;
+    return (siblings != 0ul) ? 1 : 0;
+}
+
+static __inline void Bc250DisplaySetSourceVisible(BC250_DISPLAY_LIFECYCLE* State, unsigned long SourceId, int Visible)
+{
+    unsigned long bit;
+    if (State == 0 || SourceId >= (unsigned long)BC250_SCANOUT_SOURCES || SourceId >= 32ul)
+        return;
+    bit = 1ul << SourceId;
+    if (Visible != 0) State->TargetVisibleMask |= bit;
+    else State->TargetVisibleMask &= ~bit;
+}
+
+static __inline void Bc250DisplayClearSourceVisibility(BC250_DISPLAY_LIFECYCLE* State)
+{
+    if (State == 0) return;
+    State->TargetVisibleMask = 0ul;
+}
+
+static __inline int Bc250DisplayAllSourcesBlanked(const BC250_DISPLAY_LIFECYCLE* State,
+                                                  int LegacySourceVisible,
+                                                  int DcnBlanked)
+{
+    if (LegacySourceVisible != 0 || DcnBlanked == 0) return 0;
+    if (State != 0 && State->TargetVisibleMask != 0ul) return 0;
+    return 1;
+}
+
 static __inline void Bc250DisplayLifecycleReset(BC250_DISPLAY_LIFECYCLE* State)
 {
     if (State == 0) return;
     Bc250PostTargetClear(&State->PostTarget);
     State->AccessLostFence = BC250_DISPLAY_FENCE_NONE;
     State->VsyncArmedMask = 0ul;
+    State->TargetDpmsOffMask = 0ul;
+    State->TargetVisibleMask = 0ul;
+    State->WriterGate.AdmissionClosed = BC250_WRITER_BARRIER_NONE;
+    State->WriterGate.ExemptOwnerKind = 0ul;
+    State->WriterGate.ScanoutSyncUncertain = (long)BC250_SYNC_UNCERTAIN_NONE;
+    State->WriterGate.LifecycleEpoch = Bc250WriterGateNextEpoch(State->WriterGate.LifecycleEpoch);
 }
 
 static __inline void Bc250DisplayLifecycleSetFence(BC250_DISPLAY_LIFECYCLE* State, unsigned long FenceBits)

@@ -77,7 +77,12 @@ param(
                  'otg-notify-ignores-pending-invalidation', 'otg-sw-timer-ignores-pending-invalidation',
                  'otg-isr-ignores-pending-invalidation', 'otg-flush-unlocked-fallback',
                  'otg-flush-skips-invalidate',
-                 'otg-clone-latched-ignores-pending-invalidation')][string]$Mutation = '',
+                 'otg-clone-latched-ignores-pending-invalidation',
+                 'per-source-flush-clears-all',
+                 'detach-retires-clone-source',
+                 'writer-skip-admission-gate',
+                 'writer-skip-stale-epoch-end',
+                 'otg-bind-skips-last-target')][string]$Mutation = '',
     [switch]$Lab,
     [ValidateRange(0, 32)][int]$MaxParallel = 0
 )
@@ -410,6 +415,21 @@ $mutations = [ordered]@{
     'mpo3-gpu-clock-no-ip' = @{ find = 'Device->Mmio != NULL && Device->ClockTsc.MmioValid != 0 &&'
         with = 'Device->Mmio != NULL &&'
         why = 'WddmReadGpuClockDirql ignores ClockTsc.MmioValid and reads MMIO when no TSC descriptor is valid' }
+    'per-source-flush-clears-all' = @{ find = "        if ((w->SourceMask & (1ul << s)) == 0ul) continue;`n        w->Wddm->Source[s].DesiredOwed = FALSE;"
+        with = "        if (((void)w->SourceMask, 0)) continue;`n        w->Wddm->Source[s].DesiredOwed = FALSE;"
+        why = 'WddmFlipFlushedLocked flushes all active sources instead of only SourceMask' }
+    'detach-retires-clone-source' = @{ find = '    if (Bc250OtgRunningCloneCount(Device->Otg, SourceId) > 0u)'
+        with = '    if (0 && Bc250OtgRunningCloneCount(Device->Otg, SourceId) > 0u)'
+        why = 'WddmDetachOtgSourceLocked retires a cloned source while a sibling OTG is still running' }
+    'writer-skip-admission-gate' = @{ find = '    if (!Bc250WriterGateAdmits(&w->Device->DisplayLifecycle.WriterGate, w->Kind)) {'
+        with = '    if (0 && !Bc250WriterGateAdmits(&w->Device->DisplayLifecycle.WriterGate, w->Kind)) {'
+        why = 'WddmWriterBeginLocked ignores closed writer admission barrier' }
+    'writer-skip-stale-epoch-end' = @{ find = '    if (WddmWriterIsStaleLocked(device, w->ClaimEpoch)) {'
+        with = '    if (0 && WddmWriterIsStaleLocked(device, w->ClaimEpoch)) {'
+        why = 'WddmWriterEndLocked ignores stale lifecycle epoch and programs hardware on late End' }
+    'otg-bind-skips-last-target' = @{ find = "    if (SourceId < count && TargetId != 0u && TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)`n        wddm->Source[SourceId].LastTargetId = TargetId;"
+        with = '    (void)count;'
+        why = 'WddmOtgBind fails to seed Source[SourceId].LastTargetId on route acceptance' }
 }
 
 # The lab flavour's controls (-Lab): the witnesses read after the shipping decision and never change it.

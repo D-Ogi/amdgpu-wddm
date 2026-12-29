@@ -1228,10 +1228,10 @@ NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DcnSetVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);
 NTSTATUS DcnSetSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);
 NTSTATUS DcnBeginStartVisibility(_Inout_ BC250_DEVICE* Device, _Out_ BOOLEAN* Touched);
-NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device); // any IRQL; no allocation/log/lock
-NTSTATUS DcnRuntimeSurface(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);
+NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim);
+NTSTATUS DcnRuntimeSurface(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, _In_ const BC250_WRITER_CLAIM* Claim);
 NTSTATUS DcnRestorePostDisplaySerialized(_Inout_ BC250_DEVICE* Device);
-NTSTATUS DcnFlipToFirmwareSurface(_Inout_ BC250_DEVICE* Device);   // the same without the unblank (modeset.c)
+NTSTATUS DcnFlipToFirmwareSurface(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim);   // the same without the unblank (modeset.c)
 
 // dcn.c (0.7.24, ADR 0011 point 3 step 3): SetVidPnSourceAddress's own path - the same M87 write sequence
 // DcnFlipEscape uses (step 2), never PollFlipPending's blocking poll (this may run above DISPATCH_LEVEL, per
@@ -1947,20 +1947,33 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
 // Invalidate keeps the reserved surface unless a new deposit must be programmed. No application address escapes L.
 #include "flip_state.h"
 #include "source_scanout.h"
-BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation);
-BOOLEAN WddmPrimaryExclusiveBeginChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation,
-    _Out_ BOOLEAN* Untouched);
-NTSTATUS WddmPrimaryExclusiveEnd(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Generation, BOOLEAN Invalidate);
-// Resume authorizes only reserved-buffer writes. An error prohibits those writes as well. Bugcheck/stop callbacks
+BOOLEAN WddmPrimaryExclusiveBeginClaim(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind,
+                                       _Out_ BC250_WRITER_CLAIM* Claim, _Out_opt_ BOOLEAN* Untouched);
+NTSTATUS WddmWriterResumeClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim);
+NTSTATUS WddmPrimaryExclusiveEndClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim,
+                                      BOOLEAN Invalidate);
+BOOLEAN WddmPrimaryExclusiveBeginSources(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, ULONG Kind,
+                                         _Out_ BC250_WDDM_MULTI_CLAIM* Claim);
+NTSTATUS WddmPrimaryExclusiveEndSources(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM_MULTI_CLAIM* Claim,
+                                        BOOLEAN Invalidate);
+BOOLEAN WddmWriterGatePause(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                            BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan);
+BOOLEAN WddmWriterGateResume(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, _Out_opt_ BOOLEAN* CallbackRan);
+// WddmWriterResumeClaim authorizes only reserved-buffer writes for the active epoch claim. Bugcheck/stop callbacks
 // use a distinct, explicitly OS-serialized entry; IRQL or a failed section never selects that entry implicitly.
-NTSTATUS WddmWriterResume(_Inout_ BC250_DEVICE* Device, ULONG SourceId);
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 // Probe calls remain inside one OS-synchronized escape. A failure requests
 // display recovery before End, so failed cleanup cannot restore an app buffer.
-NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG SourceId, ULONG Generation, BOOLEAN Fail);
+NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim, BOOLEAN Fail);
 #endif
-// pnp.c's Bc250SetPowerState at the start of D3: dxgmms2 flushed the flip queue, so nothing is owed any more.
+// Adapter-wide flip flush for Stop/D3/TDR, plus per-source and per-OTG hot-unplug flush helpers.
 void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device);
+NTSTATUS WddmFlipFlushedChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, _Out_opt_ BOOLEAN* CallbackRan);
+NTSTATUS WddmFlipFlushedSourceChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _Out_opt_ BOOLEAN* CallbackRan);
+NTSTATUS WddmDetachOtgMaskChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgMask,
+                                  _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ ULONG* RetiredSourceMask);
+NTSTATUS WddmDetachOtgChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                              _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ BOOLEAN* SourceRetired);
 // Clear CommitBlankPending inside L before PASSIVE_LEVEL source-visibility writes to OTG_BLANK_CONTROL.
 void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device);
 // pnp.c's Bc250DpcRoutine: E5's notification (DMA_PAGE_FAULTED) and drain record, a no-op unless E5 queued it.
@@ -1997,6 +2010,7 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
 // WddmOtgFlushPendingInvalidations flushes any pending epoch invalidations under L before re-arming VSync.
 // Direct Bc250OtgInvalidateEpoch / Bc250OtgFlushPendingLocked / Bc250OtgSetRunning calls are permitted only
 // while holding L (or strictly before interrupts / after KeFlushQueuedDpcs teardown).
+void WddmOtgBind(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
 BOOLEAN WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex);
 void WddmOtgInvalidateAllEpochs(_Inout_ BC250_DEVICE* Device);
 BOOLEAN WddmOtgFlushPendingInvalidations(_Inout_ BC250_DEVICE* Device);

@@ -161,18 +161,16 @@ static __inline void Bc250OtgBind(BC250_OTG_VSYNC* Otgs, volatile LONG* ActiveMa
         Bc250OtgClearSourceLatches(Otgs, oldSourceId);
 }
 
-static __inline void Bc250OtgUnbind(BC250_OTG_VSYNC* Otgs, volatile LONG* ActiveMask, ULONG OtgIndex)
+/* Caller must hold interrupt lock L (or run strictly before interrupts / after DPC teardown).
+ * Unbinds one OTG and advances its RouteGen without clearing sibling clone LatchedGenToken entries. */
+static __inline void Bc250OtgUnbindOne(BC250_OTG_VSYNC* Otgs, volatile LONG* ActiveMask, ULONG OtgIndex)
 {
     BC250_OTG_VSYNC* otg;
-    BOOLEAN wasBound;
-    ULONG oldSourceId;
-    LONG nextGen;
     ULONG mask;
+    LONG nextGen;
 
     if (Otgs == NULL || ActiveMask == NULL || OtgIndex >= BC250_OTG_COUNT) return;
     otg = &Otgs[OtgIndex];
-    wasBound = Bc250OtgIsBound(otg);
-    oldSourceId = otg->SourceId;
     mask = (ULONG)InterlockedCompareExchange(ActiveMask, 0, 0) & ~(1u << OtgIndex);
     InterlockedExchange(ActiveMask, (LONG)mask);
     otg->State = BC250_OTG_UNBOUND;
@@ -182,6 +180,21 @@ static __inline void Bc250OtgUnbind(BC250_OTG_VSYNC* Otgs, volatile LONG* Active
     InterlockedExchange(&otg->PendingAckGen, 0);
     InterlockedExchange(&otg->EpochInvalidationPending, 0);
     otg->SoftwareLastQpc.QuadPart = 0;
+}
+
+/* Caller must hold interrupt lock L (or run strictly before interrupts / after DPC teardown)
+ * because this mutates OTG state/epoch and clears sibling LatchedGenToken entries for oldSourceId. */
+static __inline void Bc250OtgUnbind(BC250_OTG_VSYNC* Otgs, volatile LONG* ActiveMask, ULONG OtgIndex)
+{
+    BC250_OTG_VSYNC* otg;
+    ULONG oldSourceId;
+    BOOLEAN wasBound;
+
+    if (Otgs == NULL || ActiveMask == NULL || OtgIndex >= BC250_OTG_COUNT) return;
+    otg = &Otgs[OtgIndex];
+    wasBound = Bc250OtgIsBound(otg);
+    oldSourceId = otg->SourceId;
+    Bc250OtgUnbindOne(Otgs, ActiveMask, OtgIndex);
     if (wasBound)
         Bc250OtgClearSourceLatches(Otgs, oldSourceId);
 }
@@ -304,6 +317,20 @@ static __inline ULONG Bc250OtgActiveSourceTopology(const BC250_OTG_VSYNC* Otgs, 
     return activeCount;
 }
 
+/* Count all bound (RUNNING or STOPPED) OTGs currently assigned to SourceId. */
+static __inline ULONG Bc250OtgBoundCloneCount(const BC250_OTG_VSYNC* Otgs, ULONG SourceId)
+{
+    ULONG count = 0u, k;
+
+    if (Otgs == NULL) return 0u;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        if (Bc250OtgIsBound(&Otgs[k]) && Otgs[k].SourceId == SourceId)
+            count++;
+    }
+    return count;
+}
+
 /* Returns the bound TargetId for SourceId (even when the OTG is STOPPED), or Fallback when unbound. */
 static __inline D3DDDI_VIDEO_PRESENT_TARGET_ID Bc250OtgBoundTargetForSource(
     const BC250_OTG_VSYNC* Otgs, ULONG SourceId, D3DDDI_VIDEO_PRESENT_TARGET_ID Fallback)
@@ -317,6 +344,42 @@ static __inline D3DDDI_VIDEO_PRESENT_TARGET_ID Bc250OtgBoundTargetForSource(
             return Otgs[k].TargetId;
     }
     return Fallback;
+}
+
+/* Returns a RUNNING TargetId for SourceId, falling back to any bound target or Fallback. */
+static __inline D3DDDI_VIDEO_PRESENT_TARGET_ID Bc250OtgRunningTargetForSource(
+    const BC250_OTG_VSYNC* Otgs, ULONG SourceId, D3DDDI_VIDEO_PRESENT_TARGET_ID Fallback)
+{
+    ULONG k;
+
+    if (Otgs == NULL) return Fallback;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        if (Bc250OtgIsRunning(&Otgs[k]) && Otgs[k].SourceId == SourceId)
+            return Otgs[k].TargetId;
+    }
+    return Bc250OtgBoundTargetForSource(Otgs, SourceId, Fallback);
+}
+
+/* Bitmask of child target slots (TargetId - FirstUid) currently driven by at least one RUNNING OTG. */
+static __inline ULONG Bc250OtgRunningTargetSlotMask(const BC250_OTG_VSYNC* Otgs,
+                                                    ULONG FirstUid,
+                                                    ULONG MaxTargets)
+{
+    ULONG mask = 0u, k;
+    const ULONG limit = (MaxTargets < 32u) ? MaxTargets : 32u;
+
+    if (Otgs == NULL) return 0u;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        ULONG tid, slot;
+        if (!Bc250OtgIsRunning(&Otgs[k])) continue;
+        tid = (ULONG)Otgs[k].TargetId;
+        if (tid < FirstUid) continue;
+        slot = tid - FirstUid;
+        if (slot < limit) mask |= (1u << slot);
+    }
+    return mask;
 }
 
 #endif

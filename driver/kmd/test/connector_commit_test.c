@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <stddef.h>
+#include "display_lifecycle.h"
 typedef unsigned long ULONG;
 typedef long LONG;
 typedef unsigned int UINT;
@@ -175,18 +176,20 @@ static NTSTATUS primaryEndStatus;
 #ifndef BC250_SCANOUT_SOURCE_UNBOUND
 #define BC250_SCANOUT_SOURCE_UNBOUND 0u
 #endif
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* dv,ULONG sourceId,ULONG kind,ULONG* gen)
+static BOOLEAN WddmPrimaryExclusiveBeginClaim(BC250_DEVICE* dv,ULONG sourceId,ULONG kind,BC250_WRITER_CLAIM* claim,BOOLEAN* untouched)
 {
     (void)dv;
-    CHECK(sourceId==BC250_SCANOUT_SOURCE_UNBOUND && kind==BC250_WRITER_MODESET_COMMIT && !primaryDepth);
+    if(untouched)*untouched=FALSE;
+    CHECK(claim!=NULL && sourceId==BC250_SCANOUT_SOURCE_UNBOUND && kind==BC250_WRITER_MODESET_COMMIT && !primaryDepth);
+    memset(claim,0,sizeof(*claim));
     primaryBegins++;
-    if(primaryBeginFail)return FALSE;
-    primaryDepth++;*gen=41u;return TRUE;
+    if(primaryBeginFail){if(untouched)*untouched=TRUE;return FALSE;}
+    primaryDepth++;claim->SourceId=sourceId;claim->Generation=41u;claim->Epoch=1ul;return TRUE;
 }
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* dv,ULONG sourceId,ULONG gen,BOOLEAN invalidate)
+static NTSTATUS WddmPrimaryExclusiveEndClaim(BC250_DEVICE* dv,const BC250_WRITER_CLAIM* claim,BOOLEAN invalidate)
 {
     (void)dv;
-    CHECK(sourceId==BC250_SCANOUT_SOURCE_UNBOUND && primaryDepth==1 && gen==41u);
+    CHECK(claim!=NULL && claim->SourceId==BC250_SCANOUT_SOURCE_UNBOUND && primaryDepth==1 && claim->Generation==41u && claim->Epoch==1ul);
     primaryEnds++;primaryLastInvalidate=invalidate;primaryDepth--;
     return primaryEndStatus;
 }
@@ -926,7 +929,7 @@ int main(void)
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.VidPnFlipEnabled=0;d.Modeset.InheritedFixed=1;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
         CHECK(!visCalls && !d.CommitBlankPending && !primaryBegins && r.Outcome==BC250_PATH_UNCHANGED);
-        /* Static route when WddmPrimaryExclusiveBegin fails or End fails after blanking. */
+        /* Static route when WddmPrimaryExclusiveBeginClaim fails or End fails after blanking. */
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;primaryBeginFail=TRUE;
         staticModesetOutcome=BC250_PATH_PLANE_PLAN;staticModesetPicture=BC250_PATH_PICTURE_DRIVER;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_DEVICE_BUSY);

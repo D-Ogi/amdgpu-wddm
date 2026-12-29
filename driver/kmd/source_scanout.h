@@ -44,6 +44,7 @@ typedef struct _BC250_SOURCE_SCANOUT {
     BOOLEAN WriterResumed;              /* the writer called Resume: a drained readback does not count any more */
     BOOLEAN WriterDeposit;              /* a flip was deposited during this writer, with the hardware flips off */
     ULONG WriterKind;                   /* BC250_WRITER_* */
+    ULONG WriterEpoch;                  /* adapter/route lifecycle epoch stamped when this writer claimed the source */
     ULONG DepositSequence;              /* counts the deposits, so that End can see which one is the newest */
 
     /* What the next VSync reports still have to complete. */

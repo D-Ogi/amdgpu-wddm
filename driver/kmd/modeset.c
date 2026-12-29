@@ -557,7 +557,7 @@ ULONG ModesetScalingSupport(_In_ const BC250_DEVICE* Device, ULONG Width, ULONG 
 // firmware surface, whose native dimensions cover the larger viewport. End
 // alone selects the latest application primary after the new shape is ready.
 static long ProgramLocked(_Inout_ BC250_DEVICE* Device, _In_ const BC250_SCALER_PLAN* Plan, BOOLEAN Grow,
-                          _Out_ BOOLEAN* Invalidate)
+                          _In_ const BC250_WRITER_CLAIM* Claim, _Out_ BOOLEAN* Invalidate)
 {
     BC250_MODESET* m = &Device->Modeset;
     BC250_DISP_IO io;
@@ -568,7 +568,7 @@ static long ProgramLocked(_Inout_ BC250_DEVICE* Device, _In_ const BC250_SCALER_
     {
         // Black, not the boot picture, for the frames before dxgkrnl's next flip.
         if (Device->Framebuffer != NULL) RtlZeroMemory(Device->Framebuffer, Device->FramebufferLength);
-        status = DcnFlipToFirmwareSurface(Device);
+        status = DcnFlipToFirmwareSurface(Device, Claim);
         if (!NT_SUCCESS(status)) return status;
         *Invalidate = TRUE;
     }
@@ -585,7 +585,8 @@ NTSTATUS ModesetCommitResult(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG He
     BC250_MODESET* m = &Device->Modeset;
     const ULONG postWidth = Device->Post.Width, postHeight = Device->Post.Height;
     BC250_SCALER_PLAN plan;
-    ULONG generation, support;
+    BC250_WRITER_CLAIM claim;
+    ULONG support;
     BOOLEAN native = (Width == postWidth && Height == postHeight), invalidate = FALSE, grow;
     long status;
     BC250_PATH_RESULT local;
@@ -657,7 +658,7 @@ NTSTATUS ModesetCommitResult(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG He
         out->Status = STATUS_SUCCESS;
         return STATUS_SUCCESS;
     }
-    if (!WddmPrimaryExclusiveBegin(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &generation))
+    if (!WddmPrimaryExclusiveBeginClaim(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &claim, NULL))
     {
         m->Busy++;
         ExReleaseFastMutex(&m->Lock);
@@ -667,7 +668,7 @@ NTSTATUS ModesetCommitResult(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG He
         return STATUS_DEVICE_BUSY;
     }
     grow = Width > DisplaySourceWidth(Device) || Height > DisplaySourceHeight(Device);
-    status = ProgramLocked(Device, &plan, grow, &invalidate);
+    status = ProgramLocked(Device, &plan, grow, &claim, &invalidate);
     m->LastStatus = status;
     if (status >= 0)
     {
@@ -687,7 +688,7 @@ NTSTATUS ModesetCommitResult(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG He
         out->Picture = BC250_PATH_PICTURE_UNKNOWN;
     }
     {
-        const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, BC250_SCANOUT_SOURCE_UNBOUND, generation, invalidate);
+        const NTSTATUS finish=WddmPrimaryExclusiveEndClaim(Device, &claim, invalidate);
         if (!NT_SUCCESS(finish)) {
             if (status >= 0) out->Outcome = BC250_PATH_INCOMPLETE;
             status = finish;
@@ -778,19 +779,19 @@ void ModesetPowerDown(_Inout_ BC250_DEVICE* Device)
 {
     BC250_MODESET* m = &Device->Modeset;
     BC250_SCALER_RESULT result;
-    ULONG generation;
+    BC250_WRITER_CLAIM claim;
     long status = STATUS_SUCCESS, flip = STATUS_SUCCESS;
 
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0)) return;
     ExAcquireFastMutex(&m->Lock);
     if (m->PipeChanged && !m->Suspended)
     {
-        if (WddmPrimaryExclusiveBegin(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_D3, &generation))
+        if (WddmPrimaryExclusiveBeginClaim(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_D3, &claim, NULL))
         {
-            if (Device->DcnDiverged) flip = DcnFlipToFirmwareSurface(Device);
+            if (Device->DcnDiverged) flip = DcnFlipToFirmwareSurface(Device, &claim);
             status = NT_SUCCESS(flip) ? RestoreNative(Device, &result) : flip;
             {
-                const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, BC250_SCANOUT_SOURCE_UNBOUND, generation, TRUE);
+                const NTSTATUS finish=WddmPrimaryExclusiveEndClaim(Device, &claim, TRUE);
                 if (!NT_SUCCESS(finish)) status=finish;
             }
         }
@@ -808,7 +809,8 @@ void ModesetPowerUp(_Inout_ BC250_DEVICE* Device)
     BC250_MODESET* m = &Device->Modeset;
     BC250_DISP_IO io;
     BC250_PIPE_SHAPE shape;
-    ULONG generation = 0, maxLevel = BC250_DISPLAY_MODES_OFF, verdict = BC250_PIPE_VERDICT_COUNT;
+    BC250_WRITER_CLAIM claim;
+    ULONG maxLevel = BC250_DISPLAY_MODES_OFF, verdict = BC250_PIPE_VERDICT_COUNT;
     long status;
 
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0)) return;
@@ -831,7 +833,7 @@ void ModesetPowerUp(_Inout_ BC250_DEVICE* Device)
     if (status >= 0) verdict = Bc250PipeShapeCheck(&shape, Device->Post.Width, Device->Post.Height, &maxLevel);
     if (NT_SUCCESS(status) && maxLevel < m->Level) status=STATUS_NOT_SUPPORTED;
     if (NT_SUCCESS(status) &&
-        !WddmPrimaryExclusiveBegin(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_D0, &generation)) status=STATUS_DEVICE_BUSY;
+        !WddmPrimaryExclusiveBeginClaim(Device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_D0, &claim, NULL)) status=STATUS_DEVICE_BUSY;
     if (!NT_SUCCESS(status))
     {
         m->PipeChanged = FALSE;
@@ -848,7 +850,7 @@ void ModesetPowerUp(_Inout_ BC250_DEVICE* Device)
     DcnPlaneShapeModeset(Device, FALSE);       // BD-223
     status = Bc250ScalerProgram(&io, &m->Plan, &m->LastResult);
     {
-        const NTSTATUS finish=WddmPrimaryExclusiveEnd(Device, BC250_SCANOUT_SOURCE_UNBOUND, generation, FALSE);
+        const NTSTATUS finish=WddmPrimaryExclusiveEndClaim(Device, &claim, FALSE);
         if (!NT_SUCCESS(finish)) status=finish;
         m->LastStatus=status;
     }

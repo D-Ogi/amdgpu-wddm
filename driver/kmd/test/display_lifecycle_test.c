@@ -248,17 +248,19 @@ static NTSTATUS CursorUpdate(const BC250_DEVICE* d, ULONG reg, ULONG mask, ULONG
     return MmioDcnWriteEx(d, reg, (cur & ~mask) | (val & mask), TRUE);
 }
 
-static NTSTATUS DcnRuntimeSurfaceAuthorized(BC250_DEVICE* d, BOOLEAN visible, BOOLEAN serialized)
+static NTSTATUS DcnRuntimeSurfaceAuthorized(BC250_DEVICE* d, BOOLEAN visible, BOOLEAN serialized,
+    const BC250_WRITER_CLAIM* claim)
 {
-    (void)d; (void)visible; (void)serialized;
+    (void)d; (void)visible; (void)serialized; (void)claim;
     g_mmio.RestoreCalls++;
     g_mmio.Writes++;
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS DcnFirmwareSurfaceCore(BC250_DEVICE* d, BOOLEAN visible, BOOLEAN serialized)
+static NTSTATUS DcnFirmwareSurfaceCore(BC250_DEVICE* d, BOOLEAN visible, BOOLEAN serialized,
+    const BC250_WRITER_CLAIM* claim)
 {
-    (void)d; (void)visible; (void)serialized;
+    (void)d; (void)visible; (void)serialized; (void)claim;
     g_mmio.RestoreCalls++;
     g_mmio.Writes++;
     return STATUS_SUCCESS;
@@ -508,6 +510,57 @@ static void test_masks_reset_and_path_state(void)
     CHECK(Bc250DisplayLifecycleActivePipeMask(0xFul, 2ul) == 0x3ul);
     CHECK(Bc250DisplayLifecycleActivePipeMask(0x0ul, 4ul) == 0x1ul);
     CHECK(Bc250DisplayLifecycleActivePipeMask(0x3ul, 0ul) == 0x0ul);
+
+    /* Per-target DPMS, sibling-running check, multi-source visibility, and writer gate protocol. */
+    {
+        unsigned long e0, e1;
+        Bc250DisplayLifecycleReset(&lc);
+        CHECK(lc.TargetDpmsOffMask == 0ul && lc.TargetVisibleMask == 0ul);
+        CHECK(Bc250DisplayTargetIsDpmsOff(&lc, 0ul) == 0 && Bc250DisplayTargetIsDpmsOff(&lc, 1ul) == 0);
+        Bc250DisplayTargetSetDpms(&lc, 0ul, 0);
+        CHECK(Bc250DisplayTargetIsDpmsOff(&lc, 0ul) == 1 && Bc250DisplayTargetIsDpmsOff(&lc, 1ul) == 0);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x3ul, lc.TargetDpmsOffMask, 0ul) == 1);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x1ul, lc.TargetDpmsOffMask, 0ul) == 0);
+        Bc250DisplayTargetSetDpms(&lc, 1ul, 0);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x3ul, lc.TargetDpmsOffMask, 0ul) == 0);
+        Bc250DisplayTargetSetDpms(&lc, 0ul, 1);
+        CHECK(Bc250DisplayTargetIsDpmsOff(&lc, 0ul) == 0 && Bc250DisplayTargetIsDpmsOff(&lc, 1ul) == 1);
+        /* Target 1 (slot 1) running alone on any OTG: ActiveTargetMask == 0x2ul -> DPMS off has no sibling. */
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x2ul, lc.TargetDpmsOffMask, 1ul) == 0);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x2ul, 0ul, 1ul) == 0);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x2ul, 0ul, 0ul) == 1);
+
+        CHECK(Bc250DisplayAllSourcesBlanked(&lc, 0, 1) == 1);
+        Bc250DisplaySetSourceVisible(&lc, 1ul, 1);
+        CHECK(Bc250DisplayAllSourcesBlanked(&lc, 0, 1) == 0);
+        Bc250DisplayClearSourceVisibility(&lc);
+        CHECK(Bc250DisplayAllSourcesBlanked(&lc, 0, 1) == 1);
+        CHECK(Bc250DisplayAllSourcesBlanked(&lc, 1, 1) == 0);
+        CHECK(Bc250DisplayAllSourcesBlanked(&lc, 0, 0) == 0);
+
+        CHECK(Bc250WriterGateAdmits(&lc.WriterGate, 1ul) == 1);
+        e0 = Bc250WriterGateEnsureEpoch(&lc.WriterGate);
+        CHECK(e0 != 0ul && Bc250WriterGateEpochMatches(&lc.WriterGate, e0) == 1);
+        Bc250WriterGateClose(&lc.WriterGate, BC250_WRITER_BARRIER_D3, BC250_WRITER_KIND_BIT(7ul));
+        CHECK(Bc250WriterGateAdmits(&lc.WriterGate, 1ul) == 0);
+        CHECK(Bc250WriterGateAdmits(&lc.WriterGate, 7ul) == 1);
+        Bc250WriterGateClose(&lc.WriterGate, BC250_WRITER_BARRIER_TDR, 0ul);
+        CHECK(Bc250WriterGateAdmits(&lc.WriterGate, 7ul) == 0);
+        e1 = Bc250WriterGateAdvanceEpoch(&lc.WriterGate);
+        CHECK(e1 != e0 && e1 != 0ul && Bc250WriterGateEpochMatches(&lc.WriterGate, e0) == 0 &&
+              Bc250WriterGateEpochMatches(&lc.WriterGate, e1) == 1);
+        CHECK(Bc250WriterGateNextEpoch(0xFFFFFFFFul) == 1ul);
+        Bc250WriterGateOpen(&lc.WriterGate, BC250_WRITER_BARRIER_D3);
+        CHECK(lc.WriterGate.AdmissionClosed == BC250_WRITER_BARRIER_TDR);
+        Bc250WriterGateOpen(&lc.WriterGate, BC250_WRITER_BARRIER_TDR);
+        CHECK(lc.WriterGate.AdmissionClosed == BC250_WRITER_BARRIER_NONE &&
+              lc.WriterGate.ExemptOwnerKind == 0ul &&
+              Bc250WriterGateAdmits(&lc.WriterGate, 1ul) == 1);
+        Bc250WriterGateSetSyncUncertain(&lc.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        CHECK(Bc250WriterGateIsSyncUncertain(&lc.WriterGate) == 1);
+        Bc250WriterGateClearSyncUncertain(&lc.WriterGate);
+        CHECK(Bc250WriterGateIsSyncUncertain(&lc.WriterGate) == 0);
+    }
 
     /* Lifecycle reset clears all state cleanly. */
     Bc250DisplayLifecycleReset(&lc);

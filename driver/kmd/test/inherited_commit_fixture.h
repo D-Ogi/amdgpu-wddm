@@ -15,9 +15,10 @@ static LONG InterlockedIncrement(volatile LONG* value){return ++*value;}
 #ifndef BC250_SCANOUT_SOURCE_UNBOUND
 #define BC250_SCANOUT_SOURCE_UNBOUND 0u
 #endif
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* d,ULONG sourceId,ULONG kind,ULONG* gen)
-{(void)d;(void)sourceId;(void)kind;*gen=0;commitTransactions++;return TRUE;}
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG sourceId,ULONG gen,BOOLEAN invalid)
-{(void)d;(void)sourceId;(void)gen;(void)invalid;return STATUS_SUCCESS;}
-static long ProgramLocked(BC250_DEVICE* d,const BC250_SCALER_PLAN* p,BOOLEAN grow,BOOLEAN* invalid)
-{(void)d;(void)p;(void)grow;*invalid=FALSE;commitPrograms++;return STATUS_NOT_SUPPORTED;}
+#include "../display_lifecycle.h"
+static BOOLEAN WddmPrimaryExclusiveBeginClaim(BC250_DEVICE* d,ULONG sourceId,ULONG kind,BC250_WRITER_CLAIM* claim,BOOLEAN* untouched)
+{(void)d;(void)kind;if(untouched)*untouched=FALSE;if(claim){claim->SourceId=sourceId;claim->Generation=0u;claim->Epoch=1ul;}commitTransactions++;return TRUE;}
+static NTSTATUS WddmPrimaryExclusiveEndClaim(BC250_DEVICE* d,const BC250_WRITER_CLAIM* claim,BOOLEAN invalid)
+{(void)d;(void)claim;(void)invalid;return STATUS_SUCCESS;}
+static long ProgramLocked(BC250_DEVICE* d,const BC250_SCALER_PLAN* p,BOOLEAN grow,const BC250_WRITER_CLAIM* claim,BOOLEAN* invalid)
+{(void)d;(void)p;(void)grow;(void)claim;*invalid=FALSE;commitPrograms++;return STATUS_NOT_SUPPORTED;}

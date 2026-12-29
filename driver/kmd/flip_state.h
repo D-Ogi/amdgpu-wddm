@@ -6,7 +6,7 @@
  * interrupt lock L of this driver's one MSI message (facts M38):
  *   - the flip DDI's transaction (wddm.c, WddmFlipLocked), which runs at DIRQL inside dxgmms2's
  *     DpSynchronizeExecution (facts M904) or inside one DxgkCbSynchronizeExecution section of the low entry;
- *   - a writer's Begin and End (wddm.c, WddmPrimaryExclusiveBegin and WddmPrimaryExclusiveEnd), each one section;
+ *   - a writer's Begin and End (wddm.c, WddmPrimaryExclusiveBeginClaim and WddmPrimaryExclusiveEndClaim), each one section;
  *   - the fault path E5 (wddm.c, WddmFlipFault) and its DPC (WddmFlipFaultDpc), which runs outside L.
  * wddm.c reads the facts (hardware readbacks inside L, software state that only L-held code changes) and acts on the
  * answer. Nothing here reads a register or keeps state, so test/flip_state_test.c drives every edge, and
@@ -143,7 +143,7 @@ static __inline unsigned Bc250WriterEnd(unsigned Deposit, unsigned Owed, int Otg
     return BC250_WRITER_END_PROGRAM;
 }
 
-/* The writer that holds the primary transaction (WddmPrimaryExclusiveBegin's Kind), for the W-u record. */
+/* The writer that holds the primary transaction (WddmPrimaryExclusiveBeginClaim's Kind), for the W-u record. */
 typedef enum _BC250_WRITER_KIND {
     BC250_WRITER_NONE = 0,
     BC250_WRITER_MODESET_COMMIT,        /* modeset.c ModesetCommit */

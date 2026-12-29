@@ -4077,6 +4077,83 @@ static void otg_invalidation_fail_closed_and_recovery(void)
                   "multi-OTG restore / access-lost invalidates both OTG 0 and OTG 1");
         }
     }
+    /* Per-target DPMS vs sibling VSync preservation, invalid child UID rejection, and pre-existing
+     * unsupported active adapter D3 limitation (STATUS_DEVICE_BUSY leaves routing/DPMS/VSync unchanged). */
+    {
+        LONG g0, g1;
+        setup_panel(0x000c0fa0u, 0x00040000u);
+        timing_pair(PASSIVE_LEVEL, 12u);
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        dev.DcnWriteEnabled = TRUE;
+        display.Admitted = TRUE;
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+        g0 = dev.Otg[0].RouteGen;
+        g1 = dev.Otg[1].RouteGen;
+        dev.DisplayLifecycle.VsyncArmedMask = 0x3ul;
+        display.VsyncArmed = 1L;
+        dev.DcnVsyncArmed = 1u;
+        VALUE(OTG0_GLOBAL_SYNC_STATUS) = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN;
+
+        check(PhoenixDcn314SetPowerState(&dev, 0x250099u, PowerDeviceD3, 0) == STATUS_NOT_SUPPORTED &&
+                  dev.DcnVsyncArmed == 1u && dev.DisplayLifecycle.TargetDpmsOffMask == 0ul,
+              "unknown child UID rejected cleanly");
+
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS,
+              "target 0 DPMS off succeeds");
+        check(display.VsyncArmed == 0L && dev.DcnVsyncArmed == 1u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0x2ul &&
+                  dev.DisplayLifecycle.TargetDpmsOffMask == 0x1ul &&
+                  display.MonitorSavedVsyncArmed,
+              "target 0 DPMS off keeps sibling running target VSync armed");
+
+        check(PhoenixDcn314SetPowerState(&dev, DISPLAY_ADAPTER_HW_ID, PowerDeviceD3, 0) == STATUS_DEVICE_BUSY,
+              "unsupported active adapter D3 returns STATUS_DEVICE_BUSY");
+        check(dev.OtgActiveMask == 0x3 && dev.Otg[0].RouteGen == g0 && dev.Otg[1].RouteGen == g1 &&
+                  dev.DisplayLifecycle.TargetDpmsOffMask == 0x1ul &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0x2ul &&
+                  dev.DcnVsyncArmed == 1u && display.Admitted,
+              "unsupported adapter D3 return leaves routing, DPMS, and VSync state unchanged");
+
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0x3ul &&
+                  dev.DisplayLifecycle.TargetDpmsOffMask == 0ul,
+              "target 0 DPMS on restores target 0 VSync cleanly");
+
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 1u);
+        dev.DisplayLifecycle.VsyncArmedMask = 0x1ul;
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+                  display.VsyncArmed == 0L && dev.DcnVsyncArmed == 0u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+                  dev.DisplayLifecycle.TargetDpmsOffMask == 0x1ul,
+              "single-target DPMS off clears adapter DcnVsyncArmed when no sibling runs");
+
+        /* Non-identity OTG-to-target mapping: Target 1 alone on OTG 0 -> slot mask 0x2;
+         * Target 0 alone on OTG 1 (OtgIndex=1 != TargetSlot=0) -> Target 0 DPMS off disarms VSync cleanly. */
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 0u);
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 1u);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID + 1u, 1u);
+        check(Bc250OtgRunningTargetSlotMask(dev.Otg, BC250_DISPLAY_FIRST_UID, BC250_DISPLAY_MAX_TARGETS) == 0x2u &&
+                  Bc250DisplayHasSiblingRunningTarget(
+                      (unsigned long)Bc250OtgRunningTargetSlotMask(dev.Otg, BC250_DISPLAY_FIRST_UID,
+                                                                   BC250_DISPLAY_MAX_TARGETS),
+                      0x2ul, 1ul) == 0,
+              "target 1 alone on OTG 0 maps to child slot 1 with zero siblings");
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 0u);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID, 0u);
+        dev.DisplayLifecycle.VsyncArmedMask = 0x1ul;
+        display.VsyncArmed = 1L;
+        dev.DcnVsyncArmed = 1u;
+        VALUE(OTG0_GLOBAL_SYNC_STATUS) = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN;
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+                  display.VsyncArmed == 0L && dev.DcnVsyncArmed == 0u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+                  dev.DisplayLifecycle.TargetDpmsOffMask == 0x1ul,
+              "target 0 alone on OTG 1 disarms adapter DcnVsyncArmed on DPMS off");
+    }
     reset();
 }
 

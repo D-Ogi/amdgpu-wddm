@@ -88,6 +88,7 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
     NTSTATUS status;
     if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
         Device->SourceVisible=FALSE;
+        Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
         return Device->DisplayBackend==BC250_DISPLAY_BACKEND_NONE ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
     }
     RtlZeroMemory(&post,sizeof(post));
@@ -101,11 +102,13 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
         if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
             PowerHoldFirmwarePipe(Device, status, &post);
             Device->SourceVisible = FALSE;
+            Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
             return STATUS_SUCCESS;
         }
         status = DcnSetVisibility(Device, FALSE);
         if (!NT_SUCCESS(status)) return status;
         Device->SourceVisible = FALSE;
+        Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
         return STATUS_SUCCESS;
     }
     if (ConnectorIsEnabled(Device)) {
@@ -130,6 +133,7 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
             status=DcnSetVisibility(Device,FALSE);
             if (!NT_SUCCESS(status)) return status;
             Device->SourceVisible=FALSE;
+            Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
             return STATUS_SUCCESS;
         }
     }
@@ -138,6 +142,7 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
     if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
         PowerHoldFirmwarePipe(Device, status, &post);
         Device->SourceVisible=FALSE;    // as after every D0: the OS asks for visibility again
+        Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
         return STATUS_SUCCESS;
     }
     if (!NT_SUCCESS(status)) return status;
@@ -152,6 +157,7 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
     status=DcnSetVisibility(Device,FALSE);
     if (!NT_SUCCESS(status)) return status;
     Device->SourceVisible=FALSE;
+    Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
     return STATUS_SUCCESS;
 }
 

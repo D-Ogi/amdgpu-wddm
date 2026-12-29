@@ -269,9 +269,9 @@ static struct {
 #ifndef BC250_SCANOUT_SOURCE_UNBOUND
 #define BC250_SCANOUT_SOURCE_UNBOUND 0u
 #endif
-static NTSTATUS WddmWriterResume(BC250_DEVICE*d,ULONG sourceId)
+static NTSTATUS WddmWriterResumeClaim(BC250_DEVICE*d,const BC250_WRITER_CLAIM*claim)
 {
-    (void)d;(void)sourceId;
+    (void)d;CHECK(claim!=NULL && claim->Epoch!=0ul);
     ++writer.resumes;writer.blank_at_resume=plane_is_blank;writer.requested_at_resume=model.requested;
     writer.writes_at_resume=model.writes;
     return writer.status;
@@ -298,6 +298,7 @@ static void init(BC250_DEVICE*d,ULONG*fb)
 int main(void)
 {
     BC250_DEVICE d;ULONG fb[24],src[8]={1,2,3,4,5,6,7,8};UINT width,height;D3DDDIFORMAT fmt;unsigned writes,restores;
+    const BC250_WRITER_CLAIM claim={BC250_SCANOUT_SOURCE_UNBOUND,0u,1ul};
     init(&d,fb);
     CHECK(Bc250SystemDisplayEnable(&d,BC250_CHILD_UID,NULL,&width,&height,&fmt)==STATUS_SUCCESS);
     CHECK(d.SystemDisplayReady && width==4 && height==3 && fmt==D3DDDIFMT_X8R8G8B8);
@@ -308,7 +309,7 @@ int main(void)
     Bc250SystemDisplayWrite(&d,src,4,2,16,1,1);
     CHECK(fb[9]==1 && fb[10]==2 && fb[11]==3 && fb[17]==5 && fb[18]==6 && fb[19]==7);
     CHECK(fb[8]==0 && fb[12]==0 && fb[20]==0); // preserve pitch padding and clipped right edge
-    writes=model.writes;CHECK(DcnRestorePostDisplay(&d)==STATUS_SUCCESS);CHECK(model.writes==writes);
+    writes=model.writes;CHECK(DcnRestorePostDisplay(&d,&claim)==STATUS_SUCCESS);CHECK(model.writes==writes);
     // BD-247: a rotated path. The OS draws the logical screen (3x4 here), and each block turns onto the 4x3
     // firmware surface counter-clockwise: at 90 degrees logical (x,y) is physical (y, 2-x).
     restores=modeset_restores;
@@ -384,11 +385,11 @@ int main(void)
         d.DcnPlaneFormats=TRUE;d.DcnPlaneFormat=BC250_PLANE_FORMAT_ABGR8888;
         d.DcnFirmwareSurfaceConfig=8;d.DcnFirmwareHubpretControl=0x00E40000ul;d.DcnFirmwareCnvcFormat=8;
         model.scanned=d.DcnFirmwareAddress;model.pitch=7;model.config=8;model.crossbar=0x00B40000ul;model.cnvc=8;
-        CHECK(DcnRestorePostDisplay(&d)==STATUS_SUCCESS);
+        CHECK(DcnRestorePostDisplay(&d,&claim)==STATUS_SUCCESS);
         CHECK(model.crossbar==0x00E40000ul && model.format_writes==3 && d.DcnPlaneFormat==BC250_PLANE_FORMAT_ARGB8888);
         // Already the firmware's surface in the firmware's format: verified by reads, nothing written.
         writes=model.writes;
-        CHECK(DcnRestorePostDisplay(&d)==STATUS_SUCCESS);CHECK(model.writes==writes && model.format_reads>=6);
+        CHECK(DcnRestorePostDisplay(&d,&claim)==STATUS_SUCCESS);CHECK(model.writes==writes && model.format_reads>=6);
     }
     // Changed geometry must never silently fall back to the old GOP mapping.
     init(&d,fb);d.RuntimeDisplayChanged=1;
@@ -412,17 +413,17 @@ int main(void)
     // Authorization must precede writes, with no application address exported to this helper.
     model.blank=OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK|OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK;
     memset(&writer,0,sizeof(writer));model.requested=0x123000;writes=model.writes;
-    CHECK(DcnRuntimeSurface(&d,FALSE)==STATUS_SUCCESS);
+    CHECK(DcnRuntimeSurface(&d,FALSE,&claim)==STATUS_SUCCESS);
     CHECK(plane_unblanks==2 && (model.blank&OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK));
     CHECK(writer.resumes==1 && writer.writes_at_resume==writes && writer.requested_at_resume==0x123000);
     CHECK(model.scanned==0x490000000ull);
     memset(&writer,0,sizeof(writer));
     // Hardware visibility wins over a deliberately stale software cache.
     model.blank=0;d.DcnBlanked=TRUE;model.elapsed=0;model.scanned=0;
-    CHECK(DcnRuntimeSurface(&d,FALSE)==STATUS_SUCCESS);
+    CHECK(DcnRuntimeSurface(&d,FALSE,&claim)==STATUS_SUCCESS);
     CHECK(!d.DcnBlanked && !model.blank && !plane_is_blank);
     model.never_latch=1;model.elapsed=0;model.scanned=0;
-    CHECK(DcnRuntimeSurface(&d,TRUE)==STATUS_IO_TIMEOUT);
+    CHECK(DcnRuntimeSurface(&d,TRUE,&claim)==STATUS_IO_TIMEOUT);
     // The surface poll has its original 50 ms bound; initial and cleanup black
     // each observe a full model frame with one 100 us counter poll.
     CHECK(plane_is_blank && plane_unblanks==4 && model.elapsed==50200);
@@ -460,30 +461,30 @@ int main(void)
         d.RuntimeFramebufferPhysical.QuadPart=0x490000000ll;
         // A stale application snapshot is never a restore candidate, even if its memory range is valid.
         writes=model.writes;
-        CHECK(DcnLinkSurfaceRestore(&d,&saved)==STATUS_DEVICE_NOT_READY && model.writes==writes);
+        CHECK(DcnLinkSurfaceRestore(&d,&saved,&claim)==STATUS_DEVICE_NOT_READY && model.writes==writes);
         saved.Physical=(ULONGLONG)d.RuntimeFramebufferPhysical.QuadPart;
-        CHECK(DcnLinkSurfaceRestore(&d,&saved)==STATUS_SUCCESS);
+        CHECK(DcnLinkSurfaceRestore(&d,&saved,&claim)==STATUS_SUCCESS);
         CHECK(model.scanned==saved.Physical && !model.blank && !plane_is_blank && fb[0]==0x12345678);
         CHECK(!d.RuntimePostValid); // inherited rollback uses explicit reserved geometry, not RuntimePost.
         saved.Visible=0;
-        CHECK(DcnLinkSurfaceRestore(&d,&saved)==STATUS_SUCCESS);
+        CHECK(DcnLinkSurfaceRestore(&d,&saved,&claim)==STATUS_SUCCESS);
         CHECK(d.DcnBlanked && plane_is_blank==0);
         model.never_latch=1;model.elapsed=0;model.scanned=0;saved.Visible=1;
-        CHECK(DcnLinkSurfaceRestore(&d,&saved)==STATUS_IO_TIMEOUT);
+        CHECK(DcnLinkSurfaceRestore(&d,&saved,&claim)==STATUS_IO_TIMEOUT);
         CHECK(d.DcnBlanked && plane_is_blank && fb[0]==0x12345678 && writer.resumes==3);
         // Every normal restore entry must abort before writes if Resume cannot acquire its section.
         model.never_latch=0;writer.status=STATUS_DEVICE_NOT_READY;writes=model.writes;
-        CHECK(DcnLinkSurfaceRestore(&d,&saved)==STATUS_DEVICE_NOT_READY && model.writes==writes);
+        CHECK(DcnLinkSurfaceRestore(&d,&saved,&claim)==STATUS_DEVICE_NOT_READY && model.writes==writes);
         d.RuntimePost=d.Post;d.RuntimePost.PhysicAddress=d.RuntimeFramebufferPhysical;d.RuntimePostValid=1;
-        CHECK(DcnRuntimeSurface(&d,TRUE)==STATUS_DEVICE_NOT_READY && model.writes==writes);
+        CHECK(DcnRuntimeSurface(&d,TRUE,&claim)==STATUS_DEVICE_NOT_READY && model.writes==writes);
         d.RuntimeDisplayChanged=0;
-        CHECK(DcnRestorePostDisplay(&d)==STATUS_DEVICE_NOT_READY && model.writes==writes);
+        CHECK(DcnRestorePostDisplay(&d,&claim)==STATUS_DEVICE_NOT_READY && model.writes==writes);
         // Only the explicit OS-serialized entry bypasses normal writer authorization.
         model.scanned=d.DcnFirmwareAddress;model.pitch=d.DcnFirmwarePitch/4-1;model.flip=0;
         CHECK(DcnRestorePostDisplaySerialized(&d)==STATUS_SUCCESS);
         CHECK(model.scanned==d.DcnFirmwareAddress);
         writer.status=STATUS_SUCCESS;model.elapsed=0;saved.Physical+=4096;writes=model.writes;
-        CHECK(DcnLinkSurfaceRestore(&d,&saved)==STATUS_DEVICE_NOT_READY && model.writes==writes);
+        CHECK(DcnLinkSurfaceRestore(&d,&saved,&claim)==STATUS_DEVICE_NOT_READY && model.writes==writes);
 
     }
     // BD-197 step 2: a runtime mode takes every plane format, so a client flip can leave its plane in R8G8B8A8.
@@ -514,12 +515,12 @@ int main(void)
             d.DcnFirmwareSurfaceConfig=0x308;d.DcnFirmwareHubpretControl=fwCrossbar;d.DcnFirmwareCnvcFormat=8;
             d.DcnPipeConnector=TRUE;d.DcnPipeDetPlane1=0x2A5;
             model.config=0x308;model.cnvc=8;model.crossbar=(restored&~cbcr)|0x00B00000ul;   /* ABGR8888 */
-            if(exit==0)status=DcnRuntimeSurface(&d,TRUE);
-            else if(exit==1)status=DcnRuntimeSurface(&d,FALSE);
+            if(exit==0)status=DcnRuntimeSurface(&d,TRUE,&claim);
+            else if(exit==1)status=DcnRuntimeSurface(&d,FALSE,&claim);
             else if(exit==2)status=DcnRestorePostDisplaySerialized(&d);
             else if(exit<=4)status=Bc250SystemDisplayEnable(&d,BC250_CHILD_UID,NULL,&width,&height,&fmt);
-            else if(exit<=6)status=DcnFlipToFirmwareSurface(&d);
-            else status=DcnRestorePostDisplay(&d);
+            else if(exit<=6)status=DcnFlipToFirmwareSurface(&d,&claim);
+            else status=DcnRestorePostDisplay(&d,&claim);
             CHECK(status==STATUS_SUCCESS);
             CHECK(model.scanned==(runtime?0x490000000ull:d.DcnFirmwareAddress));
             CHECK(model.config==0x308 && model.cnvc==8 && model.crossbar==restored && model.format_writes==3);
@@ -624,7 +625,7 @@ int main(void)
     // Ordinary restore cannot bypass startup blanking, but a validated crash
     // display is an explicit ownership transfer and must remain available.
     init(&d,fb);plane_is_blank=0;d.StartVisibilityPending=1;
-    CHECK(DcnRestorePostDisplay(&d)==STATUS_SUCCESS);
+    CHECK(DcnRestorePostDisplay(&d,&claim)==STATUS_SUCCESS);
     CHECK(d.StartVisibilityPending && d.DcnBlanked);
     CHECK(Bc250SystemDisplayEnable(&d,3,NULL,&width,&height,&fmt)==STATUS_NOT_SUPPORTED);
     CHECK(d.StartVisibilityPending && d.DcnBlanked);

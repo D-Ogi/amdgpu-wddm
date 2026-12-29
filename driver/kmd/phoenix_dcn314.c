@@ -3748,9 +3748,24 @@ PhxDcnVsyncEnableSynchronized(_In_ PVOID Context)
 
     if (!chg->Monitor) {
         chg->Dcn->MonitorSavedVsyncArmed = FALSE;
+        chg->Device->DisplayLifecycle.VsyncArmedMask = chg->On
+            ? Bc250DisplayLifecycleApplyVsyncBit(chg->Device->DisplayLifecycle.VsyncArmedMask, 0ul, 1)
+            : 0ul;
+    } else {
+        chg->Device->DisplayLifecycle.VsyncArmedMask =
+            Bc250DisplayLifecycleApplyVsyncBit(chg->Device->DisplayLifecycle.VsyncArmedMask, 0ul, chg->On ? 1 : 0);
     }
     InterlockedExchange(&chg->Dcn->VsyncArmed, chg->On ? 1L : 0L);
-    InterlockedExchange(&chg->Device->DcnVsyncArmed, chg->On ? 1L : 0L);
+    {
+        const unsigned long activeTargets = (unsigned long)Bc250OtgRunningTargetSlotMask(
+            chg->Device->Otg, BC250_DISPLAY_FIRST_UID, BC250_DISPLAY_MAX_TARGETS);
+        const BOOLEAN siblingActive = (chg->Monitor && !chg->On &&
+            (chg->Device->DisplayLifecycle.VsyncArmedMask != 0ul ||
+             Bc250DisplayHasSiblingRunningTarget(activeTargets,
+                                                 chg->Device->DisplayLifecycle.TargetDpmsOffMask, 0ul) != 0))
+            ? TRUE : FALSE;
+        InterlockedExchange(&chg->Device->DcnVsyncArmed, (chg->On || siblingActive) ? 1L : 0L);
+    }
     chg->Status = STATUS_SUCCESS;
     return TRUE;
 }
@@ -3786,8 +3801,18 @@ PhxDcnDisableVsyncDirect(_Inout_ BC250_DEVICE *Device,
     if ((readBack & BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN) != 0u) {
         return STATUS_DEVICE_DATA_ERROR;
     }
+    Device->DisplayLifecycle.VsyncArmedMask =
+        Bc250DisplayLifecycleApplyVsyncBit(Device->DisplayLifecycle.VsyncArmedMask, 0ul, 0);
     InterlockedExchange(&Dcn->VsyncArmed, 0L);
-    InterlockedExchange(&Device->DcnVsyncArmed, 0L);
+    {
+        const unsigned long activeTargets = (unsigned long)Bc250OtgRunningTargetSlotMask(
+            Device->Otg, BC250_DISPLAY_FIRST_UID, BC250_DISPLAY_MAX_TARGETS);
+        if (Device->DisplayLifecycle.VsyncArmedMask == 0ul &&
+            Bc250DisplayHasSiblingRunningTarget(activeTargets,
+                                                Device->DisplayLifecycle.TargetDpmsOffMask, 0ul) == 0) {
+            InterlockedExchange(&Device->DcnVsyncArmed, 0L);
+        }
+    }
     return STATUS_SUCCESS;
 }
 
@@ -5539,6 +5564,7 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
 
     /* 2. If hardware access is already lost: perform ZERO MMIO. */
     if (dcn->HwAccessLost) {
+        Device->DisplayLifecycle.VsyncArmedMask = 0ul;
         InterlockedExchange(&dcn->VsyncArmed, 0L);
         InterlockedExchange(&Device->DcnVsyncArmed, 0L);
         InterlockedIncrement(&dcn->Generation);
@@ -5547,13 +5573,15 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
         return STATUS_DEVICE_NOT_READY;
     }
 
-    /* 3. Disable & readback-verify VSync IRQ. */
+    /* 3. Disable & readback-verify VSync IRQ (adapter-wide teardown clears VsyncArmedMask). */
     if (!Serialized && KeGetCurrentIrql() <= DISPATCH_LEVEL &&
         Device->Dxgk.DxgkCbSynchronizeExecution != NULL) {
         irqStatus = PhoenixDcn314VsyncEnable(Device, FALSE);
     } else {
         irqStatus = PhxDcnDisableVsyncDirect(Device, kmd, dcn);
     }
+    Device->DisplayLifecycle.VsyncArmedMask = 0ul;
+    InterlockedExchange(&Device->DcnVsyncArmed, 0L);
 
     /* 4. Drain queued DPCs at PASSIVE_LEVEL, then bump Generation & clear latches. */
     if (!Serialized && KeGetCurrentIrql() == PASSIVE_LEVEL) {
@@ -6566,6 +6594,7 @@ PhxDcnSuspendMonitor(_Inout_ BC250_DEVICE *Device,
 {
     UCHAR savedBl;
 
+    Bc250DisplayTargetSetDpms(&Device->DisplayLifecycle, 0ul, 0);
     if (!Dcn->HwAccessLost) {
         (void)PhxDcnSetMonitorBlank(Device, Kmd, Dcn, TRUE);
         if (KeGetCurrentIrql() <= DISPATCH_LEVEL &&
@@ -6611,6 +6640,7 @@ PhxDcnResumeMonitor(_Inout_ BC250_DEVICE *Device,
     BOOLEAN unblanked = FALSE;
     BOOLEAN restoredVsync;
 
+    Bc250DisplayTargetSetDpms(&Device->DisplayLifecycle, 0ul, 1);
     restoreBl = PhxDcnMonitorBacklight(Device, Kmd, Dcn, FALSE);
 
     /* D0 cannot release the first-plane hold, including a redundant D0. */
@@ -6645,6 +6675,7 @@ PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
 {
     PHOENIX_KMD_STATE *kmd;
     PHOENIX_DCN314_STATE *dcn;
+    int targetSlot;
 
     if (Device == NULL) {
         return STATUS_INVALID_PARAMETER;
@@ -6652,15 +6683,28 @@ PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
     kmd = PhxDcnKmdState(Device);
     PhxDcnReportPwmError(kmd);
     dcn = PhxDcnState(Device);
-    if (kmd == NULL || dcn == NULL || !dcn->Initialized || !dcn->Admitted ||
-        dcn->Unwound || !Device->DcnWriteEnabled) {
-        return (DeviceUid == DISPLAY_ADAPTER_HW_ID && DevicePowerState != PowerDeviceD0)
-                   ? STATUS_DEVICE_BUSY
-                   : STATUS_SUCCESS;
+
+    /* Pre-existing unsupported limitation: active adapter D3 is not implemented yet (WDDM SetPowerState expects
+     * NT_SUCCESS; full adapter D3 is deferred to follow-up work). Returning STATUS_DEVICE_BUSY here leaves
+     * routing, DPMS, and VSync state unchanged. */
+    if (DeviceUid == DISPLAY_ADAPTER_HW_ID) {
+        return (DevicePowerState == PowerDeviceD0) ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
     }
 
-    /* Monitor child power state (DPMS / Modern Standby display off/on). */
-    if (DeviceUid == BC250_CHILD_UID) {
+    targetSlot = Bc250DisplayChildIndex(BC250_DISPLAY_BACKEND_DCN_3_1_4, Device->DcnCaps, DeviceUid);
+    if (targetSlot < 0) {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    if (kmd == NULL || dcn == NULL || !dcn->Initialized || !dcn->Admitted ||
+        dcn->Unwound || !Device->DcnWriteEnabled) {
+        Bc250DisplayTargetSetDpms(&Device->DisplayLifecycle, (unsigned long)targetSlot,
+                                  (DevicePowerState == PowerDeviceD0) ? 1 : 0);
+        return STATUS_SUCCESS;
+    }
+
+    /* Monitor child power state (DPMS / Modern Standby display off/on at Adapter D0). */
+    if (targetSlot == 0) {
         /* DxgkDdiSetPowerState runs at PASSIVE_LEVEL. LEN0001 serializes
          * DPG, VSync and PWM under the lifecycle mutex. Reject an invalid
          * caller before changing any of them so a later passive call sees
@@ -6678,12 +6722,10 @@ PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
         return STATUS_SUCCESS;
     }
 
-    /* Adapter D3 suspend/resume is not supported until full GFX/SDMA/MES/PSP D3/D0 lands. */
-    if (DeviceUid == DISPLAY_ADAPTER_HW_ID) {
-        return (DevicePowerState == PowerDeviceD0) ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
-    }
-
-    return STATUS_NOT_SUPPORTED;
+    /* Secondary child DPMS at Adapter D0 updates only that target slot without disturbing target 0 or D3. */
+    Bc250DisplayTargetSetDpms(&Device->DisplayLifecycle, (unsigned long)targetSlot,
+                              (DevicePowerState == PowerDeviceD0) ? 1 : 0);
+    return STATUS_SUCCESS;
 }
 
 #endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */

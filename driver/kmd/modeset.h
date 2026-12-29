@@ -55,7 +55,7 @@ typedef struct _BC250_MODESET {
     BC250_EDID_INFO Info;
     BC250_MODE_LIST Modes;
     // The committed source size. Post's until a commit changes it. Written only while wddm.c's primary transaction
-    // is held (WddmPrimaryExclusiveBegin), so the flip DDI, which holds that transaction itself, reads a stable pair.
+    // is held (WddmPrimaryExclusiveBeginClaim), so the flip DDI, which holds that transaction itself, reads a stable pair.
     volatile LONG SourceWidth, SourceHeight;
     ULONG Scaling;                          // enum bc250_scaling of the committed plan
     BC250_SCALER_PLAN Plan;                 // the committed plan (valid while PipeChanged)

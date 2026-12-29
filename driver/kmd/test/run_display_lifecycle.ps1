@@ -2,22 +2,25 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver/kmd/display_lifecycle.h and real extracted KMD stop, POST handover, zero-MMIO fence, VSync,
 # cursor, and fresh-start reset routines. Compiles and runs under both MSVC (/TC /W4 /WX) and clang-cl
-# (/TC /std:c11 /W4 /WX), and supports six negative mutation controls (-HardcodeChildUid, -DropZeroMmioFence,
-# -Otg0OnlyVsync, -Pipe0OnlyQuiet, -SkipLifecycleReset, -ForeignPostUid, or -Mutation all).
+# (/TC /std:c11 /W4 /WX), and supports eight negative mutation controls (-HardcodeChildUid, -DropZeroMmioFence,
+# -Otg0OnlyVsync, -Pipe0OnlyQuiet, -SkipLifecycleReset, -ForeignPostUid, -DpmsIgnoresSibling,
+# -ResumeIgnoresVisibleMask, or -Mutation all).
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_display_lifecycle.ps1 -Root P:\BC-250 -Out <dir>
 #   pwsh -NoProfile -File driver\kmd\test\run_display_lifecycle.ps1 -Root P:\BC-250 -Out <dir> -Mutation all
 param(
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
     [string]$Out = '',
-    [ValidateSet('', 'all', 'hardcode-child-uid', 'drop-zero-mmio-fence', 'otg0-only-vsync', 'pipe0-only-quiet', 'skip-lifecycle-reset', 'foreign-post-uid')]
+    [ValidateSet('', 'all', 'hardcode-child-uid', 'drop-zero-mmio-fence', 'otg0-only-vsync', 'pipe0-only-quiet', 'skip-lifecycle-reset', 'foreign-post-uid', 'dpms-ignores-sibling', 'resume-ignores-visible-mask')]
     [string]$Mutation = '',
     [switch]$HardcodeChildUid,
     [switch]$DropZeroMmioFence,
     [switch]$Otg0OnlyVsync,
     [switch]$Pipe0OnlyQuiet,
     [switch]$SkipLifecycleReset,
-    [switch]$ForeignPostUid
+    [switch]$ForeignPostUid,
+    [switch]$DpmsIgnoresSibling,
+    [switch]$ResumeIgnoresVisibleMask
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,7 +50,7 @@ function Extract-Struct([string]$File, [string]$StartMarker, [string]$EndMarker)
 }
 
 # Verify Phoenix shutdown StopDone invariant in driver/kmd/pnp.c on positive runs.
-if (-not $Mutation -and -not ($HardcodeChildUid -or $DropZeroMmioFence -or $Otg0OnlyVsync -or $Pipe0OnlyQuiet -or $SkipLifecycleReset -or $ForeignPostUid)) {
+if (-not $Mutation -and -not ($HardcodeChildUid -or $DropZeroMmioFence -or $Otg0OnlyVsync -or $Pipe0OnlyQuiet -or $SkipLifecycleReset -or $ForeignPostUid -or $DpmsIgnoresSibling -or $ResumeIgnoresVisibleMask)) {
     $pnpSrc = (Get-Content -LiteralPath (Join-Path $kmd 'pnp.c') -Raw).Replace("`r`n", "`n")
     $phxStopAnchor = "(void)PhoenixKmdStop(device);`n                device->SystemDisplayReady = FALSE;`n                device->StopDone = TRUE;"
     if (-not $pnpSrc.Contains($phxStopAnchor)) {
@@ -100,6 +103,16 @@ $mutations = [ordered]@{
         find = "    if (Children == 1u) return BC250_DISPLAY_FIRST_UID;`n    if (HardwareVerified != 0 && Bc250DisplayChildIndexForCount(Children, VerifiedTargetId) >= 0)`n        return VerifiedTargetId;"
         with = "    if (Children == 1u) return (VerifiedTargetId >= BC250_DISPLAY_FIRST_UID && VerifiedTargetId != BC250_DISPLAY_TARGET_UNINITIALIZED) ? VerifiedTargetId : BC250_DISPLAY_FIRST_UID;`n    if (((void)HardwareVerified, 1) && VerifiedTargetId >= BC250_DISPLAY_FIRST_UID)`n        return VerifiedTargetId;"
         why  = 'firmware POST trusts foreign previous-owner TargetId or guesses on multi-child without hardware proof'
+    }
+    'dpms-ignores-sibling' = @{
+        find = '    unsigned long siblings = ActiveTargetMask & ~selfBit & ~TargetDpmsOffMask;'
+        with = '    unsigned long siblings = ((void)ActiveTargetMask, (void)selfBit, (void)TargetDpmsOffMask, 0ul);'
+        why  = 'target-0 DPMS ignores running sibling target and clears global VSync'
+    }
+    'resume-ignores-visible-mask' = @{
+        find = '    if (State != 0 && State->TargetVisibleMask != 0ul) return 0;'
+        with = '    if (((void)State, 0)) return 0;'
+        why  = 'retained resume ignores non-zero multi-source TargetVisibleMask'
     }
 }
 
@@ -160,6 +173,8 @@ if ($Otg0OnlyVsync) { $switchMutations += 'otg0-only-vsync' }
 if ($Pipe0OnlyQuiet) { $switchMutations += 'pipe0-only-quiet' }
 if ($SkipLifecycleReset) { $switchMutations += 'skip-lifecycle-reset' }
 if ($ForeignPostUid) { $switchMutations += 'foreign-post-uid' }
+if ($DpmsIgnoresSibling) { $switchMutations += 'dpms-ignores-sibling' }
+if ($ResumeIgnoresVisibleMask) { $switchMutations += 'resume-ignores-visible-mask' }
 
 if (-not $Mutation -and $switchMutations.Count -eq 0) {
     $res = Invoke-DisplayLifecycleBuild (Join-Path $Out 'tree') $header $true

@@ -13,7 +13,8 @@ typedef struct {
     BC250_LATCH_PROBE_RESULT* Result;
     BC250_DISP_IO Io;
     D3DKMDT_VIDEO_SIGNAL_INFO PreflightSignal;
-    ULONG Generation, Width, Height, Pitch, PhaseMs;
+    BC250_WRITER_CLAIM Claim;
+    ULONG Width, Height, Pitch, PhaseMs;
     ULONG PreflightWidth, PreflightHeight, PreflightPitch;
     ULONGLONG Bytes;
     LONGLONG Start, Frequency;
@@ -36,7 +37,7 @@ static NTSTATUS LatchGuard(LATCH_CONTEXT* C)
         InterlockedCompareExchange(&d->RetainedPowerPhase,0,0)!=0 ||
         DisplaySourceWidth(d)!=C->Width || DisplaySourceHeight(d)!=C->Height)
         return STATUS_INVALID_DEVICE_STATE;
-    return WddmLatchProbeCheck(d,BC250_SCANOUT_SOURCE_UNBOUND,C->Generation,FALSE);
+    return WddmLatchProbeCheck(d,&C->Claim,FALSE);
 }
 
 static NTSTATUS LatchSample(LATCH_CONTEXT* C, BC250_LATCH_SAMPLE* Sample)
@@ -285,11 +286,11 @@ long DcnLatchProbe(BC250_DEVICE* Device, unsigned long Arm, BC250_LATCH_PROBE_RE
     if (!Device->Mmio || InterlockedCompareExchange(&Device->RetainedPowerPhase,0,0)) {
         status=STATUS_DEVICE_NOT_READY;goto done;
     }
-    if (!WddmPrimaryExclusiveBegin(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LATCH_PROBE,&c.Generation)) {
+    if (!WddmPrimaryExclusiveBeginClaim(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LATCH_PROBE,&c.Claim,NULL)) {
         status=STATUS_DEVICE_BUSY;goto done;
     }
-    acquired=TRUE;Result->Generation=c.Generation;
-    status=WddmWriterResume(Device,BC250_SCANOUT_SOURCE_UNBOUND);
+    acquired=TRUE;Result->Generation=c.Claim.Generation;
+    status=WddmWriterResumeClaim(Device,&c.Claim);
     if (!NT_SUCCESS(status)) goto cleanup;
     // Preflight was not ownership. Revalidate after the bridge has retired without reacquiring Connector.Operation.
     status=LatchPrepare(&c,TRUE);
@@ -347,9 +348,9 @@ cleanup:
     if (NT_SUCCESS(Result->RestoreStatus))
         Result->RestoreStatus=LatchWait(&c,Result->AddressA,FALSE,FALSE,0,&restore);
     Result->Restored=NT_SUCCESS(Result->RestoreStatus)?1u:0u;
-    if (!Result->Restored) (void)WddmLatchProbeCheck(Device,BC250_SCANOUT_SOURCE_UNBOUND,c.Generation,TRUE);
+    if (!Result->Restored) (void)WddmLatchProbeCheck(Device,&c.Claim,TRUE);
 end_owner:
-    Result->EndStatus=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,c.Generation,FALSE);
+    Result->EndStatus=WddmPrimaryExclusiveEndClaim(Device,&c.Claim,FALSE);
 done:
     Result->Status=status;
     if (!NT_SUCCESS(status)) return status;

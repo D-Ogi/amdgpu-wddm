@@ -1308,7 +1308,8 @@ NTSTATUS DcnSetSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
     return status;
 }
 
-static NTSTATUS DcnRuntimeSurfaceAuthorized(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN Serialized);
+static NTSTATUS DcnRuntimeSurfaceAuthorized(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN Serialized,
+                                            _In_opt_ const BC250_WRITER_CLAIM* Claim);
 static long RuntimeRead(void* Context, unsigned long Offset, unsigned long* Value);
 static long RuntimeWrite(void* Context, unsigned long Offset, unsigned long Value);
 
@@ -1331,12 +1332,13 @@ static NTSTATUS DcnResumeOwnedFetch(_Inout_ BC250_DEVICE* Device)
     return (NTSTATUS)status;
 }
 
-static NTSTATUS DcnFirmwareSurfaceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Unblank, BOOLEAN Serialized)
+static NTSTATUS DcnFirmwareSurfaceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Unblank, BOOLEAN Serialized,
+                                       _In_opt_ const BC250_WRITER_CLAIM* Claim)
 {
     NTSTATUS status;
     ULONG waited=0;
     if (!Serialized) {
-        status = WddmWriterResume(Device, BC250_SCANOUT_SOURCE_UNBOUND);
+        status = WddmWriterResumeClaim(Device, Claim);
         if (!NT_SUCCESS(status)) return status;
     }
     // Captured before any address write, so this also covers a bugcheck midway
@@ -1380,11 +1382,11 @@ static NTSTATUS DcnFirmwareSurfaceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Unb
     return STATUS_SUCCESS;
 }
 
-NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device)
+NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim)
 {
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0))
-        return DcnRuntimeSurface(Device,TRUE);
-    return DcnFirmwareSurfaceCore(Device,TRUE,FALSE);
+        return DcnRuntimeSurface(Device,TRUE,Claim);
+    return DcnFirmwareSurfaceCore(Device,TRUE,FALSE,Claim);
 }
 
 // Only the OS's serialized bugcheck/reset/stop callbacks use this entry. A failed normal writer section never
@@ -1430,18 +1432,18 @@ NTSTATUS DcnRestorePostDisplaySerialized(_Inout_ BC250_DEVICE* Device)
         }
     }
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0))
-        return DcnRuntimeSurfaceAuthorized(Device,TRUE,TRUE);
-    return DcnFirmwareSurfaceCore(Device,TRUE,TRUE);
+        return DcnRuntimeSurfaceAuthorized(Device,TRUE,TRUE,NULL);
+    return DcnFirmwareSurfaceCore(Device,TRUE,TRUE,NULL);
 }
 
 // modeset.c, before the viewport grows: the plane back on the firmware surface, which holds the native size, so that
 // a larger viewport never reads past the end of the smaller surface it scanned. The source's visibility is the
 // OS's business (SetVidPnSourceVisibility) and stays as it is. PASSIVE_LEVEL in practice; same rules as above.
-NTSTATUS DcnFlipToFirmwareSurface(_Inout_ BC250_DEVICE* Device)
+NTSTATUS DcnFlipToFirmwareSurface(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim)
 {
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0))
-        return DcnRuntimeSurface(Device,FALSE);
-    return DcnFirmwareSurfaceCore(Device,FALSE,FALSE);
+        return DcnRuntimeSurface(Device,FALSE,Claim);
+    return DcnFirmwareSurfaceCore(Device,FALSE,FALSE,Claim);
 }
 
 static long RuntimeRead(void* Context, unsigned long Offset, unsigned long* Value)
@@ -1998,7 +2000,7 @@ NTSTATUS DcnWitnessRead(_In_ const BC250_DEVICE* Device, _Out_ BC250_DCN_WITNESS
 // Caller owns the primary writer, or explicitly holds OS bugcheck/stop serialization.
 // No allocation, software lock, logger or floating-point work is reachable.
 static NTSTATUS DcnReservedSurfaceCore(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, ULONG Pitch,
-    BOOLEAN Visible, BOOLEAN PreserveVisibility, BOOLEAN Serialized)
+    BOOLEAN Visible, BOOLEAN PreserveVisibility, BOOLEAN Serialized, _In_opt_ const BC250_WRITER_CLAIM* Claim)
 {
     BC250_DISP_IO io={0};
     BC250_PLANE_REGISTERS format;
@@ -2014,7 +2016,7 @@ static NTSTATUS DcnReservedSurfaceCore(_Inout_ BC250_DEVICE* Device, ULONG Width
         !DcnPlaneFormatRegisters(Device,BC250_PLANE_FORMAT_ARGB8888,&format))
         return STATUS_DEVICE_NOT_READY;
     if (!Serialized) {
-        status = WddmWriterResume(Device, BC250_SCANOUT_SOURCE_UNBOUND);
+        status = WddmWriterResumeClaim(Device, Claim);
         if (!NT_SUCCESS(status)) return status;
     }
     io.Context=Device; io.Read=RuntimeRead; io.Write=RuntimeWrite; io.Stall=RuntimeStall;
@@ -2071,18 +2073,19 @@ failed:
     return status;
 }
 
-static NTSTATUS DcnRuntimeSurfaceAuthorized(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN Serialized)
+static NTSTATUS DcnRuntimeSurfaceAuthorized(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN Serialized,
+                                            _In_opt_ const BC250_WRITER_CLAIM* Claim)
 {
     if (!InterlockedCompareExchange(&Device->RuntimePostValid,0,0) ||
         Device->RuntimePost.PhysicAddress.QuadPart!=Device->RuntimeFramebufferPhysical.QuadPart)
         return STATUS_DEVICE_NOT_READY;
     return DcnReservedSurfaceCore(Device,Device->RuntimePost.Width,Device->RuntimePost.Height,
-        Device->RuntimePost.Pitch,Visible,TRUE,Serialized);
+        Device->RuntimePost.Pitch,Visible,TRUE,Serialized,Claim);
 }
 
-NTSTATUS DcnRuntimeSurface(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
+NTSTATUS DcnRuntimeSurface(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, _In_ const BC250_WRITER_CLAIM* Claim)
 {
-    return DcnRuntimeSurfaceAuthorized(Device,Visible,FALSE);
+    return DcnRuntimeSurfaceAuthorized(Device,Visible,FALSE,Claim);
 }
 
 // Caller holds primary exclusion. No writes or ownership changes occur here.
@@ -2133,7 +2136,8 @@ NTSTATUS DcnLinkSurfaceCapture(BC250_DEVICE* Device, ULONG Width, ULONG Height, 
     *Surface=saved;return STATUS_SUCCESS;
 }
 
-NTSTATUS DcnLinkSurfaceRestore(BC250_DEVICE* Device, const BC250_LINK_SURFACE* Surface)
+NTSTATUS DcnLinkSurfaceRestore(BC250_DEVICE* Device, const BC250_LINK_SURFACE* Surface,
+                               const BC250_WRITER_CLAIM* Claim)
 {
     // Rollback restores the mode and its visibility, not a saved application allocation. The reserved runtime
     // buffer outlives the long writer; the latest saved application primary is selected only by End under L.
@@ -2141,7 +2145,7 @@ NTSTATUS DcnLinkSurfaceRestore(BC250_DEVICE* Device, const BC250_LINK_SURFACE* S
         Surface->Physical!=(ULONGLONG)Device->RuntimeFramebufferPhysical.QuadPart)
         return STATUS_DEVICE_NOT_READY;
     return DcnReservedSurfaceCore(Device,Surface->Width,Surface->Height,Surface->Pitch,
-                                 Surface->Visible != 0 ? TRUE : FALSE,FALSE,FALSE);
+                                 Surface->Visible != 0 ? TRUE : FALSE,FALSE,FALSE,Claim);
 }
 
 NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device)

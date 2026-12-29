@@ -13,6 +13,7 @@ typedef uintptr_t KSPIN_LOCK;
 #define TRUE 1
 #define FALSE 0
 #include "display_backend.h"
+#include "display_lifecycle.h"
 #include "dpaudio.h"
 #include "dpaudio_seq.h"
 #include "regs.generated.h"
@@ -54,9 +55,9 @@ static void GuardLog(const char* fmt,...) {(void)fmt;}
 static NTSTATUS writerStatus;
 static unsigned writerEnds;
 #define BC250_SCANOUT_SOURCE_UNBOUND 0u
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* d,ULONG sourceId,ULONG generation,BOOLEAN changed)
+static NTSTATUS WddmPrimaryExclusiveEndClaim(BC250_DEVICE* d,const BC250_WRITER_CLAIM* claim,BOOLEAN changed)
 {
-    if(!d || sourceId!=BC250_SCANOUT_SOURCE_UNBOUND || generation!=7 || changed || lockDepth)++lockFailures;
+    if(!d || !claim || claim->SourceId!=BC250_SCANOUT_SOURCE_UNBOUND || claim->Generation!=7 || claim->Epoch!=1ul || changed || lockDepth)++lockFailures;
     ++writerEnds;
     return writerStatus;
 }
@@ -94,14 +95,17 @@ int main(void)
             before=lockCalls;
             CHECK(!DpAudioAwaitsModeSet(&device,&monitor));
             CHECK(lockCalls==before+1 && !lockDepth && !lockFailures);
-            writerStatus=-1;
-            CHECK(FinishTakeover(&device,7,TRUE,FALSE) && !device.DpAudio.ModeSetPending);
-            CHECK(FinishTakeover(&device,7,FALSE,FALSE) && !device.DpAudio.ModeSetPending);
-            writerStatus=0;
-            CHECK(!FinishTakeover(&device,7,FALSE,FALSE) && !device.DpAudio.ModeSetPending);
-            CHECK(FinishTakeover(&device,7,TRUE,TRUE) && !device.DpAudio.ModeSetPending);
-            before=lockCalls;
-            CHECK(FinishTakeover(&device,7,TRUE,FALSE));
+            {
+                const BC250_WRITER_CLAIM claim={BC250_SCANOUT_SOURCE_UNBOUND,7u,1ul};
+                writerStatus=-1;
+                CHECK(FinishTakeover(&device,&claim,TRUE,FALSE) && !device.DpAudio.ModeSetPending);
+                CHECK(FinishTakeover(&device,&claim,FALSE,FALSE) && !device.DpAudio.ModeSetPending);
+                writerStatus=0;
+                CHECK(!FinishTakeover(&device,&claim,FALSE,FALSE) && !device.DpAudio.ModeSetPending);
+                CHECK(FinishTakeover(&device,&claim,TRUE,TRUE) && !device.DpAudio.ModeSetPending);
+                before=lockCalls;
+                CHECK(FinishTakeover(&device,&claim,TRUE,FALSE));
+            }
             CHECK(lockCalls==before+1 && !lockDepth && !lockFailures);
             b=device.DpAudio;
             monitor.Sads[0].Byte2=0;before=lockCalls;

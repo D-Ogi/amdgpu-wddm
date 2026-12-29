@@ -1434,6 +1434,26 @@ NTSTATUS Bc250GetChildContainerId(_In_ const PVOID MiniportDeviceContext, _In_ U
     return STATUS_MONITOR_NO_DESCRIPTOR;
 }
 
+static NTSTATUS PnpHandleChildPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid,
+                                         DEVICE_POWER_STATE DevicePowerState, POWER_ACTION ActionType)
+{
+    int targetSlot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, DeviceUid);
+    const int dpmsOn = (DevicePowerState == PowerDeviceD0) ? 1 : 0;
+    const unsigned long activeTargets =
+        (unsigned long)Bc250OtgRunningTargetSlotMask(Device->Otg, BC250_DISPLAY_FIRST_UID, BC250_DISPLAY_MAX_TARGETS);
+    UNREFERENCED_PARAMETER(ActionType);
+    if (targetSlot < 0) return STATUS_NOT_SUPPORTED;
+    Bc250DisplayTargetSetDpms(&Device->DisplayLifecycle, (unsigned long)targetSlot, dpmsOn);
+    if (!dpmsOn &&
+        Bc250DisplayHasSiblingRunningTarget(activeTargets,
+                                            Device->DisplayLifecycle.TargetDpmsOffMask,
+                                            (unsigned long)targetSlot)) {
+        GuardLog("power: child target 0x%X DPMS off at D0; sibling targets stay active (dpms=0x%lX)",
+                 DeviceUid, Device->DisplayLifecycle.TargetDpmsOffMask);
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG DeviceUid,
                             _In_ DEVICE_POWER_STATE DevicePowerState, _In_ POWER_ACTION ActionType)
 {
@@ -1442,7 +1462,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsTargetProfile(device) || device->PhoenixKmd != NULL) {
         if (PhoenixKmdIsLiveWddm(device) && device->Started) {
-            if (DeviceUid == BC250_CHILD_UID) {
+            if (DeviceUid != DISPLAY_ADAPTER_HW_ID) {
                 return PhoenixDcn314SetPowerState(device, DeviceUid, DevicePowerState, ActionType);
             }
             if (DeviceUid == DISPLAY_ADAPTER_HW_ID) {
@@ -1491,10 +1511,14 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
         if (DeviceUid == DISPLAY_ADAPTER_HW_ID && DevicePowerState != PowerDeviceD0) {
             (void)PhoenixKmdStop(device);
         }
-        return STATUS_SUCCESS;
+        return (DeviceUid == DISPLAY_ADAPTER_HW_ID)
+            ? STATUS_SUCCESS
+            : PnpHandleChildPowerState(device, DeviceUid, DevicePowerState, ActionType);
     }
 #endif
-    if (DeviceUid==DISPLAY_ADAPTER_HW_ID) {
+    if (DeviceUid != DISPLAY_ADAPTER_HW_ID)
+        return PnpHandleChildPowerState(device, DeviceUid, DevicePowerState, ActionType);
+    {
         unsigned iommuState;
         int iommuBlocking;
         ExAcquireFastMutex(&device->IommuLock);

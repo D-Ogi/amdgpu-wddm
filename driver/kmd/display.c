@@ -2207,6 +2207,8 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
     if (NT_SUCCESS(status))
     {
         device->SourceVisible = Visibility->Visible;
+        Bc250DisplaySetSourceVisible(&device->DisplayLifecycle, Visibility->VidPnSourceId,
+                                     Visibility->Visible ? 1 : 0);
         // Visibility does not suppress requested VSync signals. A visible source
         // can queue a flip immediately, so ensure its report source is armed.
         WddmSourceVisibility(device, Visibility->Visible);
@@ -2297,8 +2299,8 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
             Result->Outcome != BC250_PATH_INHERITED && device->ModeActive &&
             device->DcnWriteEnabled && device->VidPnFlipEnabled) {
             const BOOLEAN mutated = Result->Outcome == BC250_PATH_PLANE_PLAN;
-            ULONG primary = 0;
-            if (!WddmPrimaryExclusiveBegin(device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &primary)) {
+            BC250_WRITER_CLAIM claim;
+            if (!WddmPrimaryExclusiveBeginClaim(device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &claim, NULL)) {
                 status = STATUS_DEVICE_BUSY;
                 device->ModeActive = FALSE;
                 Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
@@ -2314,7 +2316,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Outcome = BC250_PATH_PLANE_PLAN;
                     Result->Picture = BC250_PATH_PICTURE_DRIVER;
                 }
-                finish = WddmPrimaryExclusiveEnd(device, BC250_SCANOUT_SOURCE_UNBOUND, primary, TRUE);
+                finish = WddmPrimaryExclusiveEndClaim(device, &claim, TRUE);
                 if (!NT_SUCCESS(finish)) {
                     status = finish;
                     device->ModeActive = FALSE;
@@ -2322,7 +2324,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Status = status;
                 }
             } else {
-                (void)WddmPrimaryExclusiveEnd(device, BC250_SCANOUT_SOURCE_UNBOUND, primary, TRUE);
+                (void)WddmPrimaryExclusiveEndClaim(device, &claim, TRUE);
                 device->ModeActive = FALSE;
                 Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                 Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
@@ -2407,15 +2409,15 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                 Result->Outcome != BC250_PATH_INHERITED &&
                 device->DcnWriteEnabled && device->VidPnFlipEnabled) {
                 const BOOLEAN mutated = Result->Outcome == BC250_PATH_PLANE_PLAN;
-                ULONG primary = 0;
-                if (!WddmPrimaryExclusiveBegin(device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &primary)) {
+                BC250_WRITER_CLAIM claim;
+                if (!WddmPrimaryExclusiveBeginClaim(device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &claim, NULL)) {
                     Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                     Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
                     return STATUS_DEVICE_BUSY;
                 }
                 status = DcnSetVisibility(device, FALSE);
                 if (!NT_SUCCESS(status)) {
-                    (void)WddmPrimaryExclusiveEnd(device, BC250_SCANOUT_SOURCE_UNBOUND, primary, TRUE);
+                    (void)WddmPrimaryExclusiveEndClaim(device, &claim, TRUE);
                     Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                     Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
                     return status;
@@ -2425,7 +2427,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Outcome = BC250_PATH_PLANE_PLAN;
                     Result->Picture = BC250_PATH_PICTURE_DRIVER;
                 }
-                status = WddmPrimaryExclusiveEnd(device, BC250_SCANOUT_SOURCE_UNBOUND, primary, TRUE);
+                status = WddmPrimaryExclusiveEndClaim(device, &claim, TRUE);
                 if (!NT_SUCCESS(status)) {
                     Result->Outcome = BC250_PATH_INCOMPLETE;
                     return status;

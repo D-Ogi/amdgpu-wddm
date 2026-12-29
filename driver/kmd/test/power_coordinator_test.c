@@ -10,6 +10,7 @@
 #include "power_loss.h"
 #include "device_profile.h"
 #include "display_backend.h"
+#include "display_lifecycle.h"
 typedef int NTSTATUS,BOOLEAN,DEVICE_POWER_STATE,POWER_ACTION;
 typedef long LONG;
 typedef unsigned long ULONG;
@@ -45,7 +46,7 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
 typedef struct {int Online;BOOLEAN BoardAllowed;} BC250_SMU_MOCK;
 typedef struct _BC250_DEVICE {
     struct { BC250_AUX_PATH Aux0; } Modeset;
-    int Started,FullWddm;const BC250_DEVICE_PROFILE* Profile;BC250_DISPLAY_BACKEND DisplayBackend;const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;void* DisplayBridgeContext;volatile LONG RetainedPowerPhase,RuntimeDisplayChanged;struct {int Enabled;volatile LONG Pending;} Connector;DEVICE_POWER_STATE RetainedDownState;POWER_ACTION RetainedDownAction;ULONG RetainedDownFailed,PowerWitness;BOOLEAN PowerWitnessArmed;BC250_SMU_MOCK Smu;int PassiveClock;void*Mmio;int GfxTlbBootstrap,ModeActive,SourceVisible;DXGK_DISPLAY_INFORMATION Post;unsigned long DisplayStart;volatile LONG FirmwarePipesHeld;struct {void*DeviceHandle;NTSTATUS(*DxgkCbAcquirePostDisplayOwnership)(void*,DXGK_DISPLAY_INFORMATION*);}Dxgk;} BC250_DEVICE;
+    int Started,FullWddm;const BC250_DEVICE_PROFILE* Profile;BC250_DISPLAY_BACKEND DisplayBackend;const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;void* DisplayBridgeContext;volatile LONG RetainedPowerPhase,RuntimeDisplayChanged;struct {int Enabled;volatile LONG Pending;} Connector;DEVICE_POWER_STATE RetainedDownState;POWER_ACTION RetainedDownAction;ULONG RetainedDownFailed,PowerWitness;BOOLEAN PowerWitnessArmed;BC250_SMU_MOCK Smu;int PassiveClock;void*Mmio;int GfxTlbBootstrap,ModeActive,SourceVisible;DXGK_DISPLAY_INFORMATION Post;unsigned long DisplayStart;volatile LONG FirmwarePipesHeld;BC250_DISPLAY_LIFECYCLE DisplayLifecycle;struct {void*DeviceHandle;NTSTATUS(*DxgkCbAcquirePostDisplayOwnership)(void*,DXGK_DISPLAY_INFORMATION*);}Dxgk;} BC250_DEVICE;
 static unsigned checks,failures;static char trace[128];static unsigned pos;static char failAt;static int postMismatch,allocFail,smuStartCalls;static int d0PostSet;static DXGK_DISPLAY_INFORMATION d0Post;
 #define CHECK(x) do{checks++;if(!(x)){failures++;printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static NTSTATUS note(char c){trace[pos++]=c;trace[pos]=0;return c==failAt?-9:0;}
@@ -117,7 +118,7 @@ static NTSTATUS SmuObserveClock(BC250_SMU_MOCK*s,struct bc250_clock_report*r){(v
 static NTSTATUS DcnSetVisibility(BC250_DEVICE*d,int on){CHECK(!on);d->SourceVisible=0;return note('b');}
 static NTSTATUS ModesetValidateInherited(BC250_DEVICE*d){(void)d;return note('v');}
 static int GfxStartupResources(BC250_DEVICE*d,int on){CHECK(on&&!d->GfxTlbBootstrap);return 1;}
-static NTSTATUS WddmResumeRetained(BC250_DEVICE*d){CHECK(!d->SourceVisible);return note('w');}
+static NTSTATUS WddmResumeRetained(BC250_DEVICE*d){CHECK(!d->SourceVisible && d->DisplayLifecycle.TargetVisibleMask==0ul);return note('w');}
 static void StartHealthResumeReady(BC250_DEVICE*d,int mode){CHECK(!d->SourceVisible&&(mode||d->Connector.Pending||!Bc250DisplayBackendAllowsDcn201(d->DisplayBackend)));(void)note('h');}
 static NTSTATUS acquire(void*handle,DXGK_DISPLAY_INFORMATION*p){BC250_DEVICE*d=handle;*p=d0PostSet?d0Post:d->Post;p->Width+=(unsigned)postMismatch;return note('d');}
 /* k: the start blank on a pipe that the firmware lit at D0 (BD-341). */
@@ -148,7 +149,7 @@ static const BC250_DEVICE_PROFILE g_phoenixProfile = {
     BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_TABLE, 44u, 1u
 };
 static void resetTrace(void){pos=0;trace[0]=0;failAt=0;smuStartCalls=0;}
-static void setup(BC250_DEVICE*d){memset(d,0,sizeof(*d));allocFail=0;d->Started=d->FullWddm=d->ModeActive=d->SourceVisible=1;d->Profile=&g_Bc250DeviceProfiles[0];d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Smu.BoardAllowed=TRUE;d->Post.Width=1920;d->Post.Height=1200;d->Post.Pitch=7680;d->Post.PhysicAddress.QuadPart=1234;d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbAcquirePostDisplayOwnership=acquire;postMismatch=0;d0PostSet=0;memset(&d0Post,0,sizeof(d0Post));resetTrace();}
+static void setup(BC250_DEVICE*d){memset(d,0,sizeof(*d));allocFail=0;d->Started=d->FullWddm=d->ModeActive=d->SourceVisible=1;d->DisplayLifecycle.TargetVisibleMask=0x3ul;d->Profile=&g_Bc250DeviceProfiles[0];d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Smu.BoardAllowed=TRUE;d->Post.Width=1920;d->Post.Height=1200;d->Post.Pitch=7680;d->Post.PhysicAddress.QuadPart=1234;d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbAcquirePostDisplayOwnership=acquire;postMismatch=0;d0PostSet=0;memset(&d0Post,0,sizeof(d0Post));resetTrace();}
 int main(void){BC250_DEVICE d;
  setup(&d);
  d.Modeset.Aux0.RestoreFailure=BC250_DISP_STATUS_DEVICE;
