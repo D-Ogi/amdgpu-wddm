@@ -801,11 +801,10 @@ NTSTATUS DriverStateAdapterQuery(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWS
 static ULONG StoredMode(const AMDGPU_STATE_SPEC *spec)
 { return spec->kind==AMDGPU_STATE_SETTING?AMDGPU_STATE_QUERY_OVERRIDE:AMDGPU_STATE_READ_RECORD; }
 
-NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
+static NTSTATUS ReadAdapterNumber(DRIVER_STATE_ADAPTER *adapter,const AMDGPU_STATE_SPEC *spec,BOOLEAN effective,ULONG *out)
 {
-    char path[128],item[128];const AMDGPU_STATE_SPEC *spec;AMDGPU_STATE_VALUE value;ULONG mode;NTSTATUS status;
-    if(!adapter || !out || !Narrow(child,path,128) || !Narrow(name,item,128))return STATUS_INVALID_PARAMETER;
-    *out=0;spec=AmdgpuStateFind(path,item);
+    AMDGPU_STATE_VALUE value;ULONG mode;NTSTATUS status;
+    *out=0;
     if(!spec || spec->type!=AMDGPU_STATE_DWORD)return STATUS_INVALID_PARAMETER;
     if(!Acquire())return STATUS_INVALID_DEVICE_STATE;
     if(adapter!=&PrimaryAdapter && !DriverStateAdapterReady(adapter)){Release();return STATUS_INVALID_DEVICE_STATE;}
@@ -820,6 +819,18 @@ NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCW
     }
     if(!NT_SUCCESS(status))*out=0;
     Release();return status;
+}
+NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
+{
+    char path[128],item[128];
+    if(!adapter || !out || !Narrow(child,path,128) || !Narrow(name,item,128))return STATUS_INVALID_PARAMETER;
+    return ReadAdapterNumber(adapter,AmdgpuStateFind(path,item),effective,out);
+}
+NTSTATUS DriverStateReadDword(const AMDGPU_STATE_SPEC *key,ULONG *out)
+{
+    if(!out) return STATUS_INVALID_PARAMETER;
+    if(!key || key->path[0]) { *out=0;return STATUS_INVALID_PARAMETER; }
+    return ReadAdapterNumber(&PrimaryAdapter,key,TRUE,out);
 }
 NTSTATUS DriverStateNumber(PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
 { return DriverStateAdapterNumber(&PrimaryAdapter,child,name,effective,out); }

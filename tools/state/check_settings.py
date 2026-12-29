@@ -22,9 +22,9 @@ require direct calls so the scanner can check their default arguments. A compute
 and left to the catalog.
 
 The "source" references of the catalog are checked too: each one is a file of this repository, without a line
-number, that names the value as a quoted string. A line number goes stale at the next edit of the file, and the
-catalog identity (AMDGPU_STATE_CATALOG_ID) hashes this field, so a correction of a stale number alone changes the
-state generation. Exit 1 on any failure.
+number, that names the value as a quoted string or a generated DWORD key. A line number goes stale at the next
+edit of the file. The catalog identity (AMDGPU_STATE_CATALOG_ID) hashes this field, so a correction of a stale
+number alone changes the state generation. Exit 1 on any failure.
 """
 import argparse
 import json
@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Function -> (number of arguments, index of the name).
 CALLS = {
     'GuardReadSetting': (2, 0), 'GuardConsumeSetting': (2, 0), 'GuardQuerySetting': (2, 0),
+    'GuardReadDword': (2, 0), 'DriverStateReadDword': (2, 0),
     'GuardStoreSetting': (2, 0), 'GuardDeleteSetting': (1, 0), 'DriverStateNumber': (4, 1),
     'ParameterDword': (3, 1), 'ParameterOrDefaultDword': (4, 1), 'MarkedStore': (5, 0),
 }
@@ -301,7 +302,14 @@ def resolved_calls(text, where, names, tables, failures):
             continue
         scope = next((f for f in scopes if f[0] < pos < f[1]), None)
         resolved = resolve_names(key, names, tables)
-        if fn == 'MarkedStore':
+        if fn in ('GuardReadDword', 'DriverStateReadDword'):
+            if (fn == 'DriverStateReadDword' and where == 'driver/kmd/guard.c' and scope and
+                    scope[2] == 'GuardReadDword' and scope[4] and len(scope[3]) == 2 and
+                    re.fullmatch(r'const\s+AMDGPU_STATE_SPEC\s*\*\s*' + re.escape(key), scope[3][0])):
+                continue  # The wrapper takes its key from the call sites checked below.
+            match = re.fullmatch(r'AmdgpuDword_([A-Za-z0-9]+)', key)
+            resolved = [match[1]] if match else None
+        elif fn == 'MarkedStore':
             values = marked_names(text[scope[0]:pos], args[2], names, tables) if scope else None
             resolved = resolved + values if resolved and values else None
         elif not resolved and scope:
@@ -323,7 +331,7 @@ def resolved_calls(text, where, names, tables, failures):
         if not resolved:
             failures.append(f'{site}: {fn} call not understood: ({", ".join(args)})')
         else:
-            yield fn, line, resolved, args[1] if fn in READS[:2] else None
+            yield fn, line, resolved, args[1] if fn in (*READS[:2], 'GuardReadDword') else None
     for (wrapper, fn, index), (arity, origin) in forwarded.items():
         pattern = re.compile(rf'\b({re.escape(wrapper)})\b')
         seen = False
@@ -426,6 +434,14 @@ def sweep(root):
     return checked, computed, failures
 
 
+def names_dword(text, name):
+    """Match the generated key itself, outside comments and quoted text."""
+    if 'AmdgpuDword_' not in text:
+        return False
+    code = re.sub(r'"(?:\\.|[^"\\])*"', ' ', strip_comments(text))
+    return re.search(r'\bAmdgpuDword_' + re.escape(name) + r'\b', code) is not None
+
+
 def check_sources(root):
     """Every catalog "source" reference: a repository file without a line number that names the value."""
     catalog = json.loads((root / 'driver/state/catalog.json').read_text(encoding='utf-8'))
@@ -443,7 +459,8 @@ def check_sources(root):
             if texts[ref] is None:
                 failures.append(f'catalog {where}: source {ref} is not a file of the repository')
             elif not re.search(r'''(?<![A-Za-z0-9_])L?(["']){}\1'''.format(re.escape(s['name'])), texts[ref]):
-                failures.append(f'catalog {where}: source {ref} does not name the value')
+                if s['path'] or s['type'] != 'dword' or not names_dword(texts[ref], s['name']):
+                    failures.append(f'catalog {where}: source {ref} does not name the value')
     return checked, failures
 
 

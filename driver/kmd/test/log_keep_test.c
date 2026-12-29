@@ -202,7 +202,10 @@ static NTSTATUS ZwWriteFile(HANDLE h, void* e, void* apc, void* context, IO_STAT
 }
 static NTSTATUS ZwFlushBuffersFile(HANDLE h, IO_STATUS_BLOCK* io) { (void)h; (void)io; return Call() ? STATUS_FAILED : STATUS_SUCCESS; }
 static NTSTATUS ZwClose(HANDLE h) { handles--; if (h != DIRECTORY) files[(SIZE_T)h - 1].Open = 0; return STATUS_SUCCESS; }
-static ULONG GuardReadSetting(PCWSTR name, ULONG other_) { (void)name; (void)other_; return 1; }
+#include "../state/dword_keys.generated.h"
+static const AMDGPU_STATE_SPEC keepSpec = {0};
+const AMDGPU_STATE_SPEC *const AmdgpuDword_KeepLog = &keepSpec;
+static ULONG GuardReadDword(const AMDGPU_STATE_SPEC *key, ULONG fallback) { return key == &keepSpec && !fallback; }
 static void KeepStatus(NTSTATUS status) { kept = status; }
 /* ACTUAL_RING */
 /* ACTUAL_KEEP */

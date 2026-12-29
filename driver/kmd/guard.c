@@ -23,6 +23,7 @@
 #include "guard_keep_prune.h"
 #include "hang_recovery.h"
 #include "state_kernel.h"
+#include "../state/dword_keys.generated.h"
 #include "gdi_admission.h"   /* Bc250DesktopKillSwitch (BD-296), Bc250DesktopDxvkAdmitted (BD-223) */
 #include <ntstrsafe.h>
 #include <stdarg.h>
@@ -239,14 +240,27 @@ BC250_STAGE GuardLastStage(void)
 #define BC250_SETTING_FAILURE_LINES 32
 static LONG g_SettingReadFailures;
 
+static ULONG GuardSettingResult(NTSTATUS status,ULONG value,ULONG fallback,PCWSTR legacyName,PCSTR keyName)
+{
+    if(NT_SUCCESS(status))return value;
+    if(status==STATUS_OBJECT_NAME_NOT_FOUND)return fallback;
+    if(Bc250LogFirst(InterlockedIncrement(&g_SettingReadFailures), BC250_SETTING_FAILURE_LINES)) {
+        if(keyName) GuardLog("setting %s: read failed 0x%08X, 0 used instead of the default %lu",keyName,status,fallback);
+        else GuardLog("setting %ws: read failed 0x%08X, 0 used instead of the default %lu",legacyName,status,fallback);
+    }
+    return 0;
+}
+
 ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default)
 {
     ULONG value=0;NTSTATUS status=DriverStateNumber(L"",Name,TRUE,&value);
-    if(NT_SUCCESS(status))return value;
-    if(status==STATUS_OBJECT_NAME_NOT_FOUND)return Default;
-    if(Bc250LogFirst(InterlockedIncrement(&g_SettingReadFailures), BC250_SETTING_FAILURE_LINES))
-        GuardLog("setting %ws: read failed 0x%08X, 0 used instead of the default %lu",Name,status,Default);
-    return 0;
+    return GuardSettingResult(status,value,Default,Name,NULL);
+}
+
+static ULONG GuardReadDword(const AMDGPU_STATE_SPEC *Key, ULONG Default)
+{
+    ULONG value=0;NTSTATUS status=DriverStateReadDword(Key,&value);
+    return GuardSettingResult(status,value,Default,NULL,Key?Key->name:"(missing)");
 }
 
 // A REG_DWORD of the driver's Parameters key, read only and only in DriverEntry. Absent is
@@ -1568,7 +1582,7 @@ static void KeepRing(void)
 void GuardLogKeep(void)
 {
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
-    if (GuardReadSetting(L"KeepLog", 0) == 0) return;
+    if (GuardReadDword(AmdgpuDword_KeepLog, 0) == 0) return;
     KeepRing();
 }
 
@@ -1637,7 +1651,7 @@ NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
 // names the step that never returned. The keep is synchronous file I/O: PASSIVE_LEVEL with special kernel APCs on.
 BOOLEAN GuardKeepActive(void)
 {
-    return KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled() && GuardReadSetting(L"KeepLog", 0) != 0;
+    return KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled() && GuardReadDword(AmdgpuDword_KeepLog, 0) != 0;
 }
 
 static void GuardStartConfirmed(void);

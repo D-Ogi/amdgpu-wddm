@@ -12,6 +12,8 @@ BOOLEAN DriverStateReady(void);
 NTSTATUS DriverStateOpenData(PHANDLE key);
 NTSTATUS DriverStateOpenVolatile(PCWSTR child, BOOLEAN create, PHANDLE key);
 NTSTATUS DriverStateNumber(PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *value);
+// Effective value of a generated root DWORD key in the primary adapter.
+NTSTATUS DriverStateReadDword(const AMDGPU_STATE_SPEC *key,ULONG *out);
 // TRUE only when a setting or a record is certainly not stored; a default does not count. A read that fails is FALSE
 // and closes no group, unlike above: the caller has a safe answer for "not known" (marked_store.h, DpmCurveStored).
 BOOLEAN DriverStateAbsent(PCWSTR name);

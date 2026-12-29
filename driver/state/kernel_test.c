@@ -216,10 +216,11 @@ static NTSTATUS DriverStateFinishAcceptedAt(HANDLE shared,PCWSTR rootSubpath,con
 {(void)shared;(void)rootSubpath;(void)h;return 0;}
 void DriverStateClose(void);
 // Count only the name lookups made by the embedded kernel code.
-static unsigned full_wddm_lookups;
+static unsigned full_wddm_lookups,keep_lookups;
 static const AMDGPU_STATE_SPEC *TestFind(const char *path,const char *name)
 {
     if(!strcmp(path,"") && !strcmp(name,"EnableFullWddm")) ++full_wddm_lookups;
+    if(!strcmp(path,"") && !strcmp(name,"KeepLog")) ++keep_lookups;
     return AmdgpuStateFind(path,name);
 }
 #define AmdgpuStateFind TestFind
@@ -291,6 +292,36 @@ static void TestAbsent(void)
     CHECK(numbers>100 && !DriverStateAbsent(L"NoSuchName"));
     CHECK(!PrimaryAdapter.InvalidGroups);
 }
+static void CheckKeepRead(NTSTATUS expected,ULONG value)
+{
+    ULONG named=99,typed=98;
+    NTSTATUS a=DriverStateNumber(L"",L"KeepLog",TRUE,&named),b;
+    unsigned before=keep_lookups;
+    b=DriverStateReadDword(AmdgpuDword_KeepLog,&typed);
+    CHECK(keep_lookups==before && a==b && named==typed);
+    CHECK(a==expected && named==value);
+}
+
+static void TestKeepKey(void)
+{
+    BYTE good[32]={42};
+    ULONG data,out=1;
+    TestReset();
+    CHECK(DriverStateReadDword(NULL,&out)==STATUS_INVALID_PARAMETER && out==0);
+    CHECK(DriverStateReadDword(AmdgpuDword_KeepLog,NULL)==STATUS_INVALID_PARAMETER);
+    CHECK(AmdgpuDword_KeepLog==AmdgpuStateFind("","KeepLog"));
+    CheckKeepRead(STATUS_INVALID_DEVICE_STATE,0);
+    (void)TestHandoff(AMDGPU_TRANSFER_FRESH);
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0 && DriverStateActivate(good)==0);
+    data=(ULONG)(uintptr_t)PrimaryAdapter.Data;CHECK(data!=0);
+    CheckKeepRead(STATUS_SUCCESS,0);
+    TestNumber(data,L"KeepLog",1);CheckKeepRead(STATUS_SUCCESS,1);
+    TestNumber(data,L"KeepLog",0);CheckKeepRead(STATUS_SUCCESS,0);
+    readDenied=L"KeepLog";CheckKeepRead(STATUS_ACCESS_DENIED,0);readDenied=NULL;
+    DriverStateClose();
+    CheckKeepRead(STATUS_INVALID_DEVICE_STATE,0);
+}
+
 int main(void)
 {
     BYTE good[32]={42},bad[32]={43},zero[32]={0};ULONG number=0;HANDLE key=NULL;BOOLEAN first=FALSE;unsigned root,data;AMDGPU_TRANSFER_HEADER h;BC250_DEVICE device={0};
@@ -460,5 +491,6 @@ int main(void)
             DriverStateAdapterClose(&badAdapter);
         }
     }
+    TestKeepKey();
     TestReset();(void)h;printf("%u kernel bootstrap checks, %u failures\n",checks,failures);return failures?1:0;
 }

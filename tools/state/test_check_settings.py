@@ -245,6 +245,35 @@ class CheckSettingsTests(unittest.TestCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn(reason, out)
 
+    def test_named_dword(self):
+        wrapper = ('_Must_inspect_result_ static ULONG GuardReadDword(const AMDGPU_STATE_SPEC *Key, ULONG Default) '
+                   '{ ULONG v; DriverStateReadDword(Key, &v); return v; }')
+        code, out = run_gate('', extra={'kmd/guard.c': wrapper + '\nvoid f(void){GuardReadDword(AmdgpuDword_Known, 1);}'})
+        self.assertEqual(code, 0, out)
+        self.assertIn('1 accesses match', out)
+        catalog = json.loads(json.dumps(CATALOG))
+        catalog['values'][0]['source'] = ['driver/kmd/sub/probe.c']
+        src = ('static ULONG GuardReadDword(const AMDGPU_STATE_SPEC *Key, ULONG Default);\n'
+               'void f(void) { GuardReadDword(AmdgpuDword_Known, 1); }')
+        code, out = run_gate(src, catalog=catalog)
+        self.assertEqual(code, 0, out)
+        self.assertIn('1 accesses match', out)
+        for key, expected in [('Known', 0), ('Missing', 1), ('Qword', 1)]:
+            code, out = run_gate(f'DriverStateReadDword(AmdgpuDword_{key}, &out);')
+            self.assertEqual(code, expected, out)
+        for key in ['AmdgpuDword_Gone', 'AmdgpuDword_Qword', 'unknown',
+                    'AmdgpuDword_Known.spec', 'AmdgpuDword_Known.other', 'L"Known"', 'AmdgpuDword_Known + 1']:
+            code, out = run_gate(src.replace('AmdgpuDword_Known', key))
+            self.assertEqual(code, 1, out)
+        code, out = run_gate(src.replace('Known, 1', 'Known, 0'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('Known default 0', out)
+        for fake in ['// AmdgpuDword_Known', 'AmdgpuDword_KnownMore',
+                     'const char *s = "AmdgpuDword_Known";']:
+            code, out = run_gate(fake, catalog=catalog)
+            self.assertIn('does not name the value', out)
+            self.assertEqual(code, 1, out)
+
     def test_write_wrappers(self):
         source = (
             'static void Put(PCWSTR Key, ULONG v) { GuardStoreSetting(Key, v); }\n'
