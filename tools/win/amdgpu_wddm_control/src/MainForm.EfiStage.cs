@@ -29,6 +29,7 @@ namespace AmdgpuWddmControl
 
         void ReadEfiStage()
         {
+            if (!EfiStageControl.CanRead(BoardCapabilities.Current)) return;
             if (EfiFixture) { _efiStage = EfiStageControl.Fixture(); return; }
             if (_efiReading || _efiChanging || !IsHandleCreated) return;
             _efiReading = true;
@@ -38,6 +39,7 @@ namespace AmdgpuWddmControl
             {
                 if (IsDisposed || Disposing) return;
                 _efiReading = false;
+                if (!EfiStageControl.CanRead(BoardCapabilities.Current)) return;
                 _efiReadFailed = task.Status != TaskStatus.RanToCompletion || task.Result == null;
                 _efiStage = _efiReadFailed ? null : task.Result;
                 _bootOrderDraft = null;
@@ -106,7 +108,8 @@ namespace AmdgpuWddmControl
             refresh.Enabled = !_efiReading && !_efiChanging;
 
             var repairFiles = Ui.Button(Strings.T("efi.btn.repair-files"), (s, e) => RunEfiStageAction("repair-files", "efi.plan.repair-files", false));
-            repairFiles.Enabled = !busy;
+            bool canUseOptions = !busy && EfiStageControl.CanUseSavedOptions(BoardCapabilities.Current);
+            repairFiles.Enabled = canUseOptions;
 
             bool needsRepair = snap != null && snap.NeedsRouteRepair;
             bool canSwitchRoute = snap != null && snap.StageInstalled && snap.MediaRoute != "mbr-usb";
@@ -116,13 +119,13 @@ namespace AmdgpuWddmControl
             if (needsRepair)
             {
                 var repairRoute = Ui.Button(Strings.T("efi.btn.repair-route"), (s, e) => RunEfiStageAction("repair-boot", "efi.plan.repair-route", true), true);
-                repairRoute.Enabled = !busy;
+                repairRoute.Enabled = canUseOptions;
                 buttons.Controls.Add(repairRoute);
             }
             else if (canSwitchRoute && !stageActive)
             {
                 var enableRoute = Ui.Button(Strings.T("efi.btn.enable-route"), (s, e) => RunEfiStageAction("enable-boot", "efi.plan.enable-route", true));
-                enableRoute.Enabled = !busy;
+                enableRoute.Enabled = canUseOptions;
                 buttons.Controls.Add(enableRoute);
             }
             if (canSwitchRoute && (stageActive || needsRepair))

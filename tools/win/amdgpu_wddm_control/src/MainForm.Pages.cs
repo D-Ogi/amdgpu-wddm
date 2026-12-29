@@ -310,7 +310,7 @@ namespace AmdgpuWddmControl
             repair.Add(noRepair == null ? Ui.Dim(Strings.T("driver.repair.text"), repair.Inner) : Ui.Label(noRepair, null, Theme.Warn, repair.Inner));
             if (noRepair == null) repair.Add(Ui.Button(Strings.T("driver.repair.open"), (s, e) => Navigate("help", "help.repair")));
             p.Controls.Add(repair);
-            p.Controls.Add(BuildEfiStageCard(width));
+            if (EfiStageControl.CanRead(BoardCapabilities.Current)) p.Controls.Add(BuildEfiStageCard(width));
             p.Controls.Add(BuildNagiUsbCard(width));
             return p;
         }

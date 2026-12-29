@@ -70,6 +70,39 @@ namespace AmdgpuWddmControl
     {
         public const string CliSwitch = "--efi-stage";
 
+        // Status also reads the TPM witness to find the volume that started Windows.
+        internal static bool CanRead(BoardCapabilities board)
+        {
+            return board != null && board.HasFunction("efi-stage", 0) && board.HasFunction("tpm", 0);
+        }
+
+        // The window uses the saved options or the default. It never forces unlock off.
+        internal static bool CanUseSavedOptions(BoardCapabilities board)
+        {
+            return CanRead(board) && board.HasFunction("cores", BoardCapabilities.Cpu);
+        }
+
+        internal static int Dispatch(BoardCapabilities board, EfiStageCliRequest request,
+            Func<EfiStageCliRequest, int> run, Action<string> refuse)
+        {
+            if (!CanRead(board))
+            {
+                refuse("EFI stage requires a confirmed BC-250 with EFI stage and TPM support.");
+                return 3;
+            }
+            // These operations can use the saved options or the default (unlock on).
+            // Decide before reading those options from the system partition.
+            string verb = request.Verb;
+            bool usesOptions = verb == "configure" || verb == "repair-files" || verb == "update-files" ||
+                verb == "enable-boot" || verb == "repair-boot";
+            if ((request.CoreUnlock ?? usesOptions) && !CanUseSavedOptions(board))
+            {
+                refuse("Core unlock requires active CPU control and core support on this board.");
+                return 3;
+            }
+            return run(request);
+        }
+
         public static readonly string[] ValidVerbs =
         {
             "status", "repair-files", "update-files", "enable-boot", "promote-boot",

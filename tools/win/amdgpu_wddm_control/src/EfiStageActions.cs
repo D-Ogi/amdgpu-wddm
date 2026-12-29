@@ -127,7 +127,7 @@ namespace AmdgpuWddmControl
         }
 
         // Discovers live FAT32 GPT ESP / MBR USB candidates via MSFT_Disk / MSFT_Partition / MSFT_Volume (Storage WMI).
-        public static List<EspCandidate> DiscoverLiveEspCandidates()
+        static List<EspCandidate> DiscoverLiveEspCandidates()
         {
             var list = new List<EspCandidate>();
             try
@@ -226,6 +226,12 @@ namespace AmdgpuWddmControl
 
         public static EfiStageSnapshot ReadSnapshot(string espOverride = null, int targetDisk = -1)
         {
+            if (!EfiStageControl.CanRead(Kmd.Board().Value)) return null;
+            return ReadAllowedSnapshot(espOverride, targetDisk);
+        }
+
+        static EfiStageSnapshot ReadAllowedSnapshot(string espOverride, int targetDisk)
+        {
             var witness = EfiStage.ReadTpmWitness(new NativeTpmWitnessProvider());
             EspResolution esp;
             if (!string.IsNullOrEmpty(espOverride))
@@ -271,7 +277,7 @@ namespace AmdgpuWddmControl
             return EfiStageControl.BuildSnapshot(esp, files, fw, boot, witness, slotA, slotB, stageLogTail, bootOrder);
         }
 
-        public static BootOrderBackup ReadBootOrderBackup()
+        static BootOrderBackup ReadBootOrderBackup()
         {
             try
             {
@@ -291,7 +297,7 @@ namespace AmdgpuWddmControl
         [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
 
-        public static void WriteBootOrderBackup(BootOrderBackup backup)
+        static void WriteBootOrderBackup(BootOrderBackup backup)
         {
             if (backup == null) return;
             string path = RecoveryProbe.BootOrderBackupPath;
@@ -433,7 +439,7 @@ namespace AmdgpuWddmControl
             catch (Exception) { return null; }
         }
 
-        public static BootOrderSnapshot ReadLiveBootOrder(bool bootedViaNagiEfi)
+        static BootOrderSnapshot ReadLiveBootOrder(bool bootedViaNagiEfi)
         {
             if (!Program.IsElevated())
             {
@@ -541,9 +547,14 @@ namespace AmdgpuWddmControl
                 Console.WriteLine(parseErr);
                 return 2;
             }
+            return EfiStageControl.Dispatch(Kmd.Board().Value, req, RunAllowed, Console.WriteLine);
+        }
+
+        static int RunAllowed(EfiStageCliRequest req)
+        {
             if (req.Verb == "status")
             {
-                var snap = ReadSnapshot(req.EspRoot, req.TargetDisk ?? -1);
+                var snap = ReadAllowedSnapshot(req.EspRoot, req.TargetDisk ?? -1);
                 string text = "efi-stage: " + EfiStageControl.StatusText(snap) + Environment.NewLine;
                 if (!string.IsNullOrEmpty(req.OutFile)) File.WriteAllText(req.OutFile, text, new UTF8Encoding(false));
                 else Console.Write(text);

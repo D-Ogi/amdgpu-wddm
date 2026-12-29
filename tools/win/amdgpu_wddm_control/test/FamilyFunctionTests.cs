@@ -14,6 +14,41 @@ static partial class UnitTests
         Func<string, DriverFamilyManifest> parse = rows => DriverFamilies.ParseManifest(
             "{\"service\":\"test\",\"display_class_guid\":\"{test}\",\"families\":[" + rows + "]}");
         var known = BoardCapabilities.Parse(raw);
+        var noProvider = new byte[BoardCapabilities.Bytes];
+        Array.Copy(raw, noProvider, 20);
+        Array.Copy(BitConverter.GetBytes(1u), 0, noProvider, 28, 4);
+        foreach (string id in new[] { "15BF", "13FC", "FFFF" })
+        {
+            var other = parse(row.Replace("13FE", id).Replace("true", "false"));
+            // Both a refusal and a misplaced positive reply must fail on another adapter.
+            CheckEfiRefusal(BoardCapabilities.Parse(noProvider, other), id);
+            CheckEfiRefusal(BoardCapabilities.Parse(raw, other), id + " with unrelated reply");
+        }
+        CheckEfiRefusal(null, "unavailable driver");
+        CheckEfiRefusal(BoardCapabilities.Parse(noProvider), "no live provider");
+        CheckEfiRefusal(BoardCapabilities.Parse(raw, parse(row.Replace("\"fan\"", "\"efi-stage\""))), "missing TPM");
+        CheckEfiRefusal(BoardCapabilities.Parse(raw, parse(row.Replace("\"fan\"", "\"tpm\""))), "missing EFI");
+        var noCores = BoardCapabilities.Parse(raw, parse(row.Replace("\"fan\",\"clocks\"", "\"efi-stage\",\"tpm\"")));
+        var noCpu = (byte[])raw.Clone();
+        noCpu[24] &= 0xf7;
+        foreach (var gated in new[] { noCores, BoardCapabilities.Parse(noCpu) })
+        {
+            Check(EfiStageControl.CanRead(gated), "EFI status does not unlock cores");
+            Check(!EfiStageControl.CanUseSavedOptions(gated), "disable EFI buttons that can unlock cores");
+            foreach (var verb in new[] { "repair-files", "update-files", "enable-boot", "repair-boot", "configure" })
+            {
+                var request = new EfiStageCliRequest { Verb = verb };
+                CheckEfiDispatch(gated, request, false);
+                request.CoreUnlock = true;
+                CheckEfiDispatch(gated, request, false);
+                request.CoreUnlock = false;
+                CheckEfiDispatch(gated, request, true);
+            }
+        }
+        Check(EfiStageControl.CanRead(known), "confirmed board can show the EFI card");
+        Check(EfiStageControl.CanUseSavedOptions(known), "confirmed board allows the saved EFI options");
+        foreach (var verb in EfiStageControl.ValidVerbs)
+            CheckEfiDispatch(known, new EfiStageCliRequest { Verb = verb }, true);
         foreach (var name in "sensors clocks fan voltage cu-mode cores efi-stage tpm uma".Split(' '))
             Check(known.HasFunction(name, 0), "confirmed board has " + name);
         Check(!known.HasFunction("Fan", BoardCapabilities.Fan) && !known.HasFunction(null, 0), "only exact function names");
@@ -56,5 +91,23 @@ static partial class UnitTests
         var noFan = (byte[])raw.Clone();
         noFan[24] &= 0xfd;
         Check(!BoardCapabilities.Parse(noFan).AllowsAction("fan-auto"), "the driver can withhold the fan");
+    }
+
+    static void CheckEfiRefusal(BoardCapabilities board, string name)
+    {
+        Check(!EfiStageControl.CanRead(board), name + " hides the EFI card");
+        Check(!EfiStageControl.CanUseSavedOptions(board), name + " cannot use saved EFI options");
+        foreach (var verb in EfiStageControl.ValidVerbs)
+            foreach (bool dry in new[] { false, true })
+                CheckEfiDispatch(board, new EfiStageCliRequest { Verb = verb, DryRun = dry }, false);
+    }
+
+    static void CheckEfiDispatch(BoardCapabilities board, EfiStageCliRequest request, bool allowed)
+    {
+        int calls = 0;
+        string refusal = null;
+        int status = EfiStageControl.Dispatch(board, request, r => { calls++; return 0; }, reason => refusal = reason);
+        Check(allowed ? calls == 1 && status == 0 && refusal == null :
+            calls == 0 && status == 3 && !string.IsNullOrEmpty(refusal), "EFI dispatch " + request.Verb);
     }
 }
