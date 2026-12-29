@@ -168,7 +168,7 @@ public:
 };
 
 struct CmdOp {
-    enum Kind { Discard, CopyZero, UseRes, MarkDone } kind;
+    enum Kind { Discard, CopyZero, Alias, UseRes, MarkDone } kind;
     SchedResource* res = nullptr;
     uint64_t offset = 0;
     uint64_t bytes = 0;
@@ -242,7 +242,11 @@ public:
     void STDMETHODCALLTYPE OMSetBlendFactor(const FLOAT[4]) override {}
     void STDMETHODCALLTYPE OMSetStencilRef(UINT) override {}
     void STDMETHODCALLTYPE SetPipelineState(ID3D12PipelineState*) override {}
-    void STDMETHODCALLTYPE ResourceBarrier(UINT, const D3D12_RESOURCE_BARRIER*) override {}
+    void STDMETHODCALLTYPE ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) override {
+        for (UINT i = 0; i < count; ++i)
+            if (barriers[i].Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING)
+                ops.push_back(CmdOp{CmdOp::Alias});
+    }
     void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList*) override {}
     void STDMETHODCALLTYPE SetDescriptorHeaps(UINT, ID3D12DescriptorHeap* const*) override {}
     void STDMETHODCALLTYPE SetComputeRootSignature(ID3D12RootSignature*) override {}
@@ -368,6 +372,7 @@ public:
 struct FakeGpuScheduler {
     std::mutex mu;
     std::vector<SchedQueue*> queues;
+    std::vector<CmdOp> trace;
     std::atomic<uint32_t> internal_queue_creates{0};
     std::atomic<uint32_t> total_discards_executed{0};
     std::atomic<HRESULT> fail_internal_queue_create{S_OK};
@@ -409,6 +414,7 @@ struct FakeGpuScheduler {
                     progress = true;
                 } else if (front.kind == GpuOp::Exec) {
                     for (const CmdOp& cmd : front.cmds) {
+                        trace.push_back(cmd);
                         if (cmd.kind == CmdOp::Discard && cmd.res) {
                             cmd.res->initialized.store(true, std::memory_order_release);
                             cmd.res->discard_count.fetch_add(1, std::memory_order_relaxed);
@@ -2139,6 +2145,28 @@ void test_full_app_queues_then_first_rt() {
     check(app_queues[0] && app_queues[0]->init_waited == 1,
           "full-app-queues: app queue waited on init_fence");
 
+    if (app_queues[0]) {
+        const auto old_id = app_queues[0]->id;
+        const auto old_slot = app_queues[0]->slot;
+        check(destroy_engine_queue(app_queues[0]) == QueueClose::Retired, "replace: retire first");
+        app_queues[0] = nullptr;
+        check(create_engine_queue(env.ctx, &qdesc, &cookies[0], &app_queues[0]) == S_OK, "replace: create");
+        auto* replacement = app_queues[0];
+        if (replacement) {
+            check(replacement->id != old_id && replacement->slot == old_slot &&
+                  replacement->init_waited == 0 && env.ctx->queue_mask == UINT64_MAX,
+                  "replace: fresh id and watermark, same slot, full mask");
+            auto* simulated = static_cast<SchedQueue*>(replacement->queue);
+            for (int n = 0; n < 2; ++n) {
+                check(execute_command_lists_mode(replacement, 1, &clist, false, &ne) == S_OK &&
+                      replacement->init_waited == 1 && simulated->wait_calls.load() == 1,
+                      "replace: exactly one wait through submit %d", n + 1);
+                env.sched.run_to_fixed_point();
+            }
+            check(env.ctx->init_queue.load() == iq && env.sched.internal_queue_creates.load() == 1,
+                  "replace: private queue unchanged");
+        }
+    }
     env.teardown_list(c_rec);
     g_core.pfnDestroyHeapAndResource({env.ctx}, {&h}, {&r});
     bool all_destroyed = true;
@@ -2147,6 +2175,80 @@ void test_full_app_queues_then_first_rt() {
     }
     check(all_destroyed, "full-app-queues: all %u app queues retired cleanly", kMaxAppEngineQueues);
     env.check_clean_teardown("full-app-queues");
+}
+
+// COPY is the first consumer, including after reuse of a dirty slab slot.
+// This tests submission order. UseRes models a read, not a byte copy.
+void test_copy_first(bool slab) {
+    TestEnv env;
+    env.init(slab);
+    int dc = 1, cc = 2;
+    EngineQueue *dq = nullptr, *cq = nullptr;
+    BC250_VKD3D_COMMAND_QUEUE_DESC dd{sizeof(dd), D3D12_COMMAND_LIST_TYPE_DIRECT, 0, 0, 0};
+    BC250_VKD3D_COMMAND_QUEUE_DESC cd{sizeof(cd), D3D12_COMMAND_LIST_TYPE_COPY, 0, 0, 0};
+    check(create_engine_queue(env.ctx, &dd, &dc, &dq) == S_OK && dq, "copy-first: direct queue");
+    check(create_engine_queue(env.ctx, &cd, &cc, &cq) == S_OK && cq, "copy-first: copy queue");
+    if (!cq || !dq) return;
+
+    HeapRecord h[5]{};
+    ResourceRecord r[5]{};
+    const int count = slab ? 4 : 1;
+    for (int i = 0; i < count; ++i)
+        check(env.create_rt(&h[i], &r[i], slab ? 65536 : 131072) == S_OK, "copy-first: create %d", i);
+    auto* f = new SchedFence();
+    for (int round = 0; round < (slab ? 2 : 1); ++round) {
+        const int idx = round ? 4 : 0;
+        const uint64_t value = static_cast<uint64_t>(round + 1);
+        if (round) {
+            const auto off = r[0].offset;
+            g_core.pfnDestroyHeapAndResource({env.ctx}, {&h[0]}, {&r[0]});
+            env.ctx->process_retired();
+            env.ctx->process_retired();
+            check(env.create_rt(&h[4], &r[4]) == S_OK && r[4].slab_alloc &&
+                  r[4].offset == off && r[4].slab_needs_zero && r[4].init_needs_discard,
+                  "copy-first: recycled dirty render target");
+        }
+        auto* rt = static_cast<SchedResource*>(r[idx].h.engine);
+        if (!rt) return;
+        env.sched.trace.clear();
+        check(dq->queue->Wait(f, value) == S_OK, "copy-first: block DIRECT");
+        SchedCmdList *cl = nullptr, *dl = nullptr;
+        CommandListRecord cr{}, dr{};
+        env.init_list(&cr, D3D12_COMMAND_LIST_TYPE_COPY, &cl);
+        env.init_list(&dr, D3D12_COMMAND_LIST_TYPE_DIRECT, &dl);
+        std::atomic<bool> done{false};
+        cl->record_use(rt);
+        dl->record_mark_done(&done);
+        D3D12DDI_HCOMMANDLIST cp{&cr}, direct{&dr};
+        bool ne = false;
+        check(execute_command_lists_mode(cq, 1, &cp, false, &ne) == S_OK && !ne &&
+              cq->init_waited == value, "copy-first: COPY starts batch and waits");
+        check(cq->queue->Signal(f, value) == S_OK, "copy-first: unblock DIRECT after COPY");
+        check(execute_command_lists_mode(dq, 1, &direct, false, &ne) == S_OK && !ne,
+              "copy-first: submit DIRECT");
+        env.sched.run_to_fixed_point();
+        check(done.load() && rt->initialized.load() && !rt->used_before_init.load() &&
+              rt->use_count.load() == 1 && env.sched.internal_queue_creates.load() == 1,
+              "copy-first: progress with a single private queue and one initialized read");
+        if (round) {
+            const auto& t = env.sched.trace;
+            check(t.size() == 5 && t[0].kind == CmdOp::CopyZero && t[0].offset == r[idx].offset &&
+                  t[0].bytes == 65536 && t[1].kind == CmdOp::Alias &&
+                  t[2].kind == CmdOp::Discard && t[2].res == rt &&
+                  t[3].kind == CmdOp::UseRes && t[3].res == rt && t[4].kind == CmdOp::MarkDone,
+                  "copy-first: zero range, alias, discard, COPY use, DIRECT completion (events %zu)", t.size());
+        }
+        env.teardown_list(cr);
+        env.teardown_list(dr);
+        env.ctx->process_retired();
+        env.ctx->process_retired();
+    }
+    for (int i = slab ? 1 : 0; i < (slab ? 5 : 1); ++i)
+        g_core.pfnDestroyHeapAndResource({env.ctx}, {&h[i]}, {&r[i]});
+    f->Release();
+    check(destroy_engine_queue(cq) == QueueClose::Retired, "copy-first: retire COPY");
+    check(destroy_engine_queue(dq) == QueueClose::Retired, "copy-first: retire DIRECT");
+    env.check_clean_teardown("copy-first");
 }
 
 } // namespace
@@ -2167,6 +2269,8 @@ int main() {
     test_failure_injection();
     test_deferred_evict_failure_recovery();
     test_full_app_queues_then_first_rt();
+    test_copy_first(false);
+    test_copy_first(true);
     std::printf("%s  init-queue-test (%d failures)\n", g_failures ? "FAILED" : "PASSED", g_failures);
     return g_failures ? 1 : 0;
 }
