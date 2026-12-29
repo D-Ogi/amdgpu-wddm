@@ -16,6 +16,7 @@
 372	compute/hip/runtime/hip_error.cpp	compute/hip/runtime/hip_error.cpp	1 span (largest 372 tokens, L72-L140)
 471	compute/hip/runtime/hip_error.cpp	driver/umd/d3d12/engine-ddi/caps.cpp	2+1 spans (largest 169+133 tokens, L75-L103 ~ L419-L441)
 251	compute/hip/runtime/hip_perf.cpp	compute/hip/runtime/hip_perf.cpp	1 span (largest 251 tokens, L65-L97)
+376	driver/contract/nagi_telemetry.h	driver/kmd/dcn_scale.h	1+1 spans (largest 235+141 tokens, L67-L141 ~ L126-L168)	Unrelated frozen wire/gate enums colliding under $ID = $NUM normalization
 250	driver/kmd/connector.c	driver/kmd/connector.c	2 spans (largest 125 tokens, L673-L688)
 324	driver/kmd/connector.c	driver/kmd/dcn.c	1+1 spans (largest 162+162 tokens, L80-L102 ~ L1424-L1444)
 902	driver/kmd/connector_link.c	driver/kmd/connector_link.c	6 spans (largest 183 tokens, L1196-L1214)
