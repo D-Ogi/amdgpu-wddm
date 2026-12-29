@@ -82,6 +82,7 @@ static long mock_exchange(volatile long *word, long value)
 }
 #define InterlockedExchange(p, v) mock_exchange((volatile long *)(p), (v))
 #include "otg_vsync.h"
+#include "display_lifecycle.h"
 typedef struct {
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;
     unsigned DcnLockTimeouts;
@@ -97,6 +98,7 @@ typedef struct {
     BOOLEAN DcnWriteEnabled, TargetProfile;
     BOOLEAN SourceVisible, DcnBlanked;
     ULONG DisplayStart, DisplayBackend, StartVisibilityPending;
+    const BC250_DCN_CAPS *DcnCaps;
     struct {
         NTSTATUS (*DxgkCbSynchronizeExecution)(void *, BOOLEAN (*)(void *), void *, ULONG, BOOLEAN *);
         void *DeviceHandle;
@@ -104,6 +106,8 @@ typedef struct {
     long long DcnQpcFrequency;
     ULONG CommitBlankPending;
     void *PhysicalDeviceObject;
+    volatile LONG RetainedPowerPhase;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
 } BC250_DEVICE;
 #include "phoenix_dcn314_refresh_actual.inc"
 typedef struct {
@@ -447,8 +451,8 @@ static BOOLEAN PhoenixKmdIsTargetProfile(const BC250_DEVICE *d) { return d == &d
 typedef unsigned DEVICE_POWER_STATE, POWER_ACTION;
 enum {
     PowerDeviceD0 = 1, PowerDeviceD3 = 4, DISPATCH_LEVEL = 2,
-    BC250_CHILD_UID = 1, DISPLAY_ADAPTER_HW_ID = 2,
-    BC250_DISPLAY_BACKEND_DCN_3_1_4 = 3, BC250_DISPLAY_START_NO_POST = 2
+    BC250_CHILD_UID = BC250_DISPLAY_FIRST_UID, DISPLAY_ADAPTER_HW_ID = 2,
+    BC250_DISPLAY_START_NO_POST = 2
 };
 #define WddmCommitBlankClear(d) ((void)((d)->CommitBlankPending = 0u))
 typedef struct _TEST_WDDM_OTG_EPOCH {
@@ -477,6 +481,12 @@ static BOOLEAN WddmOtgInvalidateEpoch(BC250_DEVICE *Device, ULONG OtgIndex)
     return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
                                                               TestWddmOtgInvalidateEpochLocked, &req, 0u, &returned)) &&
             returned) ? TRUE : FALSE;
+}
+static void WddmOtgInvalidateAllEpochs(BC250_DEVICE *Device)
+{
+    ULONG k;
+    for (k = 0u; k < BC250_OTG_COUNT; ++k)
+        (void)WddmOtgInvalidateEpoch(Device, k);
 }
 NTSTATUS PhoenixDcn314VsyncEnable(BC250_DEVICE *d, BOOLEAN enable);
 static void timing_pair(ULONG irql, ULONG position);
@@ -4021,6 +4031,51 @@ static void otg_invalidation_fail_closed_and_recovery(void)
                   display.VsyncArmed == 1u && dev.DcnVsyncArmed == 1u &&
                   (registers[irqReg] & enabled) == enabled,
               "recovery PhoenixDcn314VsyncEnable(TRUE) flushes under L then arms VSync");
+    }
+    /* PhxDcnRestoreCore (normal & HwAccessLost, serialized & non-serialized) and
+     * PhoenixDcn314MarkAccessLost invalidate BOTH OTG 0 and OTG 1, and MarkAccessLost raises
+     * BC250_DISPLAY_FENCE_ACCESS_LOST so Bc250SystemDisplayEnable fails with zero MMIO. */
+    {
+        unsigned mode;
+        for (mode = 0u; mode < 4u; ++mode) {
+            LONG g0, g1;
+            setup_post();
+            verifyPanelLock = 0u;
+            scanMock.irql = PASSIVE_LEVEL;
+            dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
+            syncResult = STATUS_SUCCESS;
+            Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, 0x250001u, 0u);
+            Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, 0x250002u, 1u);
+            g0 = dev.Otg[0].RouteGen;
+            g1 = dev.Otg[1].RouteGen;
+            dev.Otg[0].PendingAckGen = g0;
+            dev.Otg[0].LatchedGenToken = 5u;
+            dev.Otg[1].PendingAckGen = g1;
+            dev.Otg[1].LatchedGenToken = 7u;
+            if (mode == 0u) {
+                (void)PhxDcnRestoreCore(&dev, FALSE);
+            } else if (mode == 1u) {
+                (void)PhxDcnRestoreCore(&dev, TRUE);
+            } else if (mode == 2u) {
+                display.HwAccessLost = TRUE;
+                check(PhxDcnRestoreCore(&dev, TRUE) == STATUS_DEVICE_NOT_READY,
+                      "serialized HwAccessLost restore fails closed");
+            } else {
+                UINT w = 1u, h = 1u;
+                D3DDDIFORMAT fmt = 1u;
+                PhoenixDcn314MarkAccessLost(&dev);
+                check((dev.DisplayLifecycle.AccessLostFence & BC250_DISPLAY_FENCE_ACCESS_LOST) != 0ul,
+                      "PhoenixDcn314MarkAccessLost sets BC250_DISPLAY_FENCE_ACCESS_LOST");
+                memset(attempts, 0, sizeof(attempts));
+                memset(reads, 0, sizeof(reads));
+                check(Bc250SystemDisplayEnable(&dev, BC250_CHILD_UID, NULL, &w, &h, &fmt) == STATUS_DEVICE_NOT_READY &&
+                          w == 0u && h == 0u && fmt == 0u && !attempts[SURFACE] && !reads[SURFACE],
+                      "Bc250SystemDisplayEnable refuses access-lost Phoenix with zero MMIO");
+            }
+            check(dev.Otg[0].RouteGen != g0 && dev.Otg[0].PendingAckGen == 0 && dev.Otg[0].LatchedGenToken == 0u &&
+                      dev.Otg[1].RouteGen != g1 && dev.Otg[1].PendingAckGen == 0 && dev.Otg[1].LatchedGenToken == 0u,
+                  "multi-OTG restore / access-lost invalidates both OTG 0 and OTG 1");
+        }
     }
     reset();
 }

@@ -1397,17 +1397,37 @@ NTSTATUS DcnRestorePostDisplaySerialized(_Inout_ BC250_DEVICE* Device)
     }
 #endif
     if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    if (Bc250DisplayZeroMmioBlocked(InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0),
+                                    Device->DisplayLifecycle.AccessLostFence, 0))
+        return STATUS_DEVICE_NOT_READY;
     if (InterlockedExchange(&Device->CommittedVrrActive, 0) != 0 &&
         Device->Mmio != NULL && Device->DcnWriteEnabled)
     {
-        ULONG vt = 0;
-        if (NT_SUCCESS(MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL, &vt)))
+        const ULONG pipeMask = Bc250DisplayLifecycleActivePipeMask(
+            (ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0), BC250_OTG_COUNT);
+        ULONG k;
+        for (k = 0u; k < BC250_OTG_COUNT; k++)
         {
-            vt &= OTG0_OTG_V_TOTAL__OTG_V_TOTAL_MASK;
-            (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MAX, vt, TRUE);
-            (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MIN, vt, TRUE);
+            ULONG regTotal = BC250_REG_DMU_OTG0_OTG_V_TOTAL;
+            ULONG regMax = BC250_REG_DMU_OTG0_OTG_V_TOTAL_MAX;
+            ULONG regMin = BC250_REG_DMU_OTG0_OTG_V_TOTAL_MIN;
+            ULONG regCtrl = BC250_REG_DMU_OTG0_OTG_V_TOTAL_CONTROL;
+            ULONG vt = 0;
+            if ((pipeMask & (1ul << k)) == 0ul) continue;
+#ifdef BC250_TEST_OTG_VRR_REGS
+            if (!BC250_TEST_OTG_VRR_REGS(k, &regTotal, &regMax, &regMin, &regCtrl)) continue;
+#else
+            /* DCN 2.01 hardware currently allowlists pipe 0 only; extra pipes enable when multi-pipe MMIO allowlist lands. */
+            if (k != 0u) continue;
+#endif
+            if (NT_SUCCESS(MmioDcnRead(Device, regTotal, &vt)))
+            {
+                vt &= OTG0_OTG_V_TOTAL__OTG_V_TOTAL_MASK;
+                (void)MmioDcnWriteEx(Device, regMax, vt, TRUE);
+                (void)MmioDcnWriteEx(Device, regMin, vt, TRUE);
+            }
+            (void)MmioDcnWriteEx(Device, regCtrl, 0, TRUE);
         }
-        (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_CONTROL, 0, TRUE);
     }
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0))
         return DcnRuntimeSurfaceAuthorized(Device,TRUE,TRUE);
@@ -2428,6 +2448,7 @@ static ULONG DcnRuntimeBridgePitch(_In_ BC250_DEVICE* Device)
 // stays as it is, so presents and the system display paths stay refused until a commit applies a mode.
 void DcnLinkSurfaceAdopt(BC250_DEVICE* Device)
 {
+    BC250_POST_TARGET rec;
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0) || !Device->RuntimeFramebuffer ||
         !Device->RuntimeFramebufferLength) return;
     Device->RuntimePost = Device->Post;
@@ -2436,7 +2457,19 @@ void DcnLinkSurfaceAdopt(BC250_DEVICE* Device)
     Device->RuntimePost.Pitch = DcnRuntimeBridgePitch(Device);
     Device->RuntimePost.PhysicAddress = Device->RuntimeFramebufferPhysical;
     Device->RuntimePost.ColorFormat = D3DDDIFMT_A8R8G8B8;
-    Device->RuntimePost.TargetId = BC250_CHILD_UID;
+    Device->RuntimePost.TargetId = Bc250PostTargetNormalizeRuntimeUid(
+        Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Children,
+        Device->DisplayLifecycle.PostTarget.TargetId);
+    RtlZeroMemory(&rec, sizeof(rec));
+    rec.Flags = BC250_POST_TARGET_FLAG_RUNTIME | BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+    rec.TargetId = Device->RuntimePost.TargetId;
+    rec.Width = Device->RuntimePost.Width;
+    rec.Height = Device->RuntimePost.Height;
+    rec.Pitch = Device->RuntimePost.Pitch;
+    rec.ColorFormat = (ULONG)Device->RuntimePost.ColorFormat;
+    rec.PhysicalAddress = (ULONGLONG)Device->RuntimePost.PhysicAddress.QuadPart;
+    rec.CpuLength = (ULONGLONG)Device->RuntimeFramebufferLength;
+    (void)Bc250PostTargetRecord(&Device->DisplayLifecycle.PostTarget, &rec);
 }
 
 // WriterActive and the odd generation are published under L before this call. The old application allocation
@@ -2719,18 +2752,63 @@ typedef struct _BC250_DCN_VSYNC_CHANGE {
 // WDDM lock here: callers may already hold it while preserving arm/stop order.
 static BOOLEAN DcnVsyncEnableSynchronized(_In_ PVOID Context)
 {
-    BC250_DCN_VSYNC_CHANGE* change=(BC250_DCN_VSYNC_CHANGE*)Context;
-    ULONG value;
-    if (change->On) Bc250OtgFlushPendingLocked(change->Device->Otg);
-    change->Status=MmioDcnRead(change->Device,BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS,&value);
-    if (!NT_SUCCESS(change->Status)) return FALSE;
-    if (change->On) value|=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK;
-    else value&=~OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK;
-    change->Status=MmioDcnWriteEx(change->Device,BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS,
-                                DcnVsyncAckValue(value),TRUE);
-    if (NT_SUCCESS(change->Status))
-        InterlockedExchange(&change->Device->DcnVsyncArmed,change->On?1:0);
-    return NT_SUCCESS(change->Status);
+    BC250_DCN_VSYNC_CHANGE* change = (BC250_DCN_VSYNC_CHANGE*)Context;
+    BC250_DEVICE* device = change->Device;
+    const ULONG onBit = OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK;
+    const int onFlag = (change->On != FALSE);
+    const ULONG setBit = Bc250DisplayLifecycleVsyncBitVal(onBit, onFlag);
+    const ULONG mask = Bc250DisplayLifecycleVsyncMask(
+        (ULONG)InterlockedCompareExchange(&device->OtgActiveMask, 0, 0),
+        device->DisplayLifecycle.VsyncArmedMask, BC250_OTG_COUNT, onFlag);
+    ULONG armedMask = Bc250DisplayLifecycleInitialArmedMask(
+        device->DisplayLifecycle.VsyncArmedMask,
+        InterlockedCompareExchange(&device->DcnVsyncArmed, 0, 0) != 0, onFlag);
+    ULONG newlyArmed = 0ul;
+    ULONG rbMask;
+    NTSTATUS firstErr = STATUS_SUCCESS;
+    ULONG k;
+
+    if (onFlag) Bc250OtgFlushPendingLocked(device->Otg);
+    for (k = 0u; k < BC250_OTG_COUNT; k++) {
+        ULONG reg = BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS;
+        ULONG value = 0;
+        NTSTATUS st;
+#ifdef BC250_TEST_OTG_GLOBAL_SYNC_REG
+        reg = BC250_TEST_OTG_GLOBAL_SYNC_REG(k);
+        if ((mask & (1ul << k)) == 0ul || reg == 0xFFFFFFFFu) continue;
+#else
+        /* DCN 2.01 hardware currently allowlists pipe 0 only; extra pipes enable when multi-pipe MMIO allowlist lands. */
+        if ((mask & (1ul << k)) == 0ul || k != 0u) continue;
+#endif
+        st = MmioDcnRead(device, reg, &value);
+        if (NT_SUCCESS(st))
+            st = MmioDcnWriteEx(device, reg, DcnVsyncAckValue((value & ~onBit) | setBit), TRUE);
+        if (NT_SUCCESS(st)) {
+            newlyArmed = Bc250DisplayLifecycleTrackNewVsyncBit(newlyArmed, armedMask, k, onFlag);
+            armedMask = Bc250DisplayLifecycleApplyVsyncBit(armedMask, k, onFlag);
+            continue;
+        }
+        firstErr = (NTSTATUS)Bc250DisplayLifecycleFirstError((long)firstErr, (long)st);
+        if (onFlag) break;
+    }
+    rbMask = Bc250DisplayLifecycleRollbackMask(onFlag, (long)firstErr, newlyArmed);
+    for (k = 0u; rbMask != 0ul && k < BC250_OTG_COUNT; k++) {
+        ULONG reg = BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS;
+        ULONG value = 0;
+        if ((rbMask & (1ul << k)) == 0ul) continue;
+#ifdef BC250_TEST_OTG_GLOBAL_SYNC_REG
+        reg = BC250_TEST_OTG_GLOBAL_SYNC_REG(k);
+#endif
+        if (NT_SUCCESS(MmioDcnRead(device, reg, &value)) &&
+            NT_SUCCESS(MmioDcnWriteEx(device, reg, DcnVsyncAckValue(value & ~onBit), TRUE)))
+            armedMask = Bc250DisplayLifecycleApplyVsyncBit(armedMask, k, 0);
+    }
+    if (onFlag && NT_SUCCESS(firstErr) && armedMask == 0ul)
+        firstErr = STATUS_NOT_SUPPORTED;
+    device->DisplayLifecycle.VsyncArmedMask = armedMask;
+    change->Status = firstErr;
+    InterlockedExchange(&device->DcnVsyncArmed, (LONG)(armedMask != 0ul));
+    return NT_SUCCESS(firstErr);
 }
 
 NTSTATUS DcnVsyncEnable(_Inout_ BC250_DEVICE* Device, BOOLEAN On)

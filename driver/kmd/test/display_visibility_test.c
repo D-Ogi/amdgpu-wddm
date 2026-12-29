@@ -8,6 +8,7 @@
 #include "dcn_2_0_1_sh_mask.h"
 #include "display_start.h"
 #include "display_backend.h"
+#include "display_lifecycle.h"
 #include "log_rate.h"
 typedef unsigned long ULONG;
 typedef long LONG;
@@ -68,6 +69,7 @@ typedef struct {
     volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks;
     volatile LONG OtgActiveMask;
     BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     volatile LONG64 DcnVsyncEntryTime,DcnVsyncAckTime;
     volatile LONG DcnVsyncNoMmio,DcnVsyncFlipDisabled,DcnVsyncUnarmed;
     volatile LONG DcnVsyncNoEvent,DcnVsyncReadFailed,DcnVsyncAckFailed,DcnVsyncLastStatus;

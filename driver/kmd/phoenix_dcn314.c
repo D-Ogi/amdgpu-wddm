@@ -5542,8 +5542,8 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
         InterlockedExchange(&dcn->VsyncArmed, 0L);
         InterlockedExchange(&Device->DcnVsyncArmed, 0L);
         InterlockedIncrement(&dcn->Generation);
-        if (!Serialized) (void)WddmOtgInvalidateEpoch(Device, 0u);
-        else Bc250OtgInvalidateEpoch(Device->Otg, 0u);
+        if (!Serialized) WddmOtgInvalidateAllEpochs(Device);
+        else Bc250OtgInvalidateAll(Device->Otg);
         return STATUS_DEVICE_NOT_READY;
     }
 
@@ -5560,8 +5560,8 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
         KeFlushQueuedDpcs();
     }
     InterlockedIncrement(&dcn->Generation);
-    if (!Serialized) (void)WddmOtgInvalidateEpoch(Device, 0u);
-    else Bc250OtgInvalidateEpoch(Device->Otg, 0u);
+    if (!Serialized) WddmOtgInvalidateAllEpochs(Device);
+    else Bc250OtgInvalidateAll(Device->Otg);
 
     /* 5. Restore the firmware scanout, timing and backlight independently. */
     status = PhxDcnRestoreGopSurface(Device, kmd, dcn);
@@ -5657,10 +5657,11 @@ PhoenixDcn314MarkAccessLost(_Inout_ BC250_DEVICE *Device)
     dcn->HwAccessLost = TRUE;
     dcn->Admitted = FALSE;
     Device->VidPnFlipEnabled = FALSE;
+    Bc250DisplayLifecycleSetFence(&Device->DisplayLifecycle, BC250_DISPLAY_FENCE_ACCESS_LOST);
     InterlockedExchange(&dcn->VsyncArmed, 0L);
     InterlockedExchange(&Device->DcnVsyncArmed, 0L);
     InterlockedIncrement(&dcn->Generation);
-    (void)WddmOtgInvalidateEpoch(Device, 0u);
+    WddmOtgInvalidateAllEpochs(Device);
 }
 
 BOOLEAN

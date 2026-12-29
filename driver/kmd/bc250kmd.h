@@ -218,12 +218,13 @@ typedef struct _BC250_DCN_IMMEDIATE_RECORD {
 } BC250_DCN_IMMEDIATE_RECORD;
 
 #include "otg_vsync.h"
+#include "display_lifecycle.h"
 
 typedef struct _BC250_CONNECTION_CHANGE_STATE {
     KSPIN_LOCK Lock;               // leaf lock: protects Queue, Reporting and PathState
     volatile LONG ModelActive;     // latched 1 by first ENABLEHPD of this start; cleared at start
     BOOLEAN Reporting;             // 1 between ENABLEHPD and DISABLEHPD
-    ULONG PathState;               // 0 unknown, 1 inactive, 2 active (last settled SetTimingsFromVidPn)
+    ULONG PathState[BC250_DISPLAY_MAX_TARGETS]; // 0 unknown, 1 inactive, 2 active per target slot
     volatile LONG FirstSetTimingsLogged;
     volatile LONG CallsSetTimings;
     volatile LONG CallsDetectControl;
@@ -360,6 +361,7 @@ typedef struct _BC250_DEVICE {
     DXGK_DISPLAY_INFORMATION RuntimePost;
     volatile LONG RuntimePostValid;
     volatile LONG RuntimeDisplayChanged;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     BOOLEAN SystemDisplayReady;        // bugcheck CPU writes only after verified scanout restore
     BOOLEAN PostDisplayStopAttempted;  // WddmStop restores before freeing scanout objects
     NTSTATUS PostDisplayStopStatus;    // separate from the ordinary StopDevice completion result
@@ -1896,9 +1898,13 @@ ULONG ConnectionChangeMonitorCount(_In_ BC250_DEVICE* Device);
 int ConnectionChangeApplyTargetState(_Inout_ BC250_DEVICE* Device, ULONG TargetId, ULONG Request,
                                      _In_ const struct _WDDM_TIMING_OUTCOME* Outcome,
                                      _Out_ WDDM_CONNECTION_CHANGE* State);
+BOOLEAN ConnectionChangePathActiveForTarget(_In_ BC250_DEVICE* Device, ULONG TargetId);
+void ConnectionChangePathSetActiveForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Active);
+void ConnectionChangePathForgetForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId);
 BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device);
 void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active);
 void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device);
+void DisplayLifecycleStartReset(_Inout_ BC250_DEVICE* Device);
 NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
                                    _In_ CONST DXGKARG_DISPLAYDETECTCONTROL* Control);
 NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
@@ -1992,6 +1998,7 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
 // Direct Bc250OtgInvalidateEpoch / Bc250OtgFlushPendingLocked / Bc250OtgSetRunning calls are permitted only
 // while holding L (or strictly before interrupts / after KeFlushQueuedDpcs teardown).
 BOOLEAN WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex);
+void WddmOtgInvalidateAllEpochs(_Inout_ BC250_DEVICE* Device);
 BOOLEAN WddmOtgFlushPendingInvalidations(_Inout_ BC250_DEVICE* Device);
 void WddmGpuFence(_Inout_ BC250_DEVICE* Device);    // stage C: has the packet in flight finished? <= DISPATCH_LEVEL
 // ADR 0008 stage D: node 1's own twin of WddmGpuFence above, same call sites, same IRQL bound - see pnp.c's

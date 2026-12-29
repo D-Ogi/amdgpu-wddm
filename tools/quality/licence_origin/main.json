@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5962,
+  "ours": 5965,
   "mixed": 79,
   "foreign": 120
  },
@@ -3120,6 +3120,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/display_lifecycle.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/display_modes.h": {
    "state": "tracked",
    "class": "ours",
@@ -4510,6 +4515,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/display_lifecycle_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/display_modes_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5647,6 +5657,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_display_timing.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_display_lifecycle.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

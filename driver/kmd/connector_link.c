@@ -1698,6 +1698,7 @@ NTSTATUS ConnectorLinkDisable(BC250_DEVICE* Device,ULONG Generation)
     KeReleaseSpinLock(&Device->Connector.CecLock,irql);
     InterlockedExchange(&Device->RuntimeDisplayChanged,1);
     InterlockedExchange(&Device->RuntimePostValid,0);
+    Bc250PostTargetInvalidateRuntime(&Device->DisplayLifecycle.PostTarget, 1);
     finish=WddmPrimaryExclusiveEnd(Device,BC250_SCANOUT_SOURCE_UNBOUND,primary,TRUE);
     if(!NT_SUCCESS(finish))status=finish;
     return status;
@@ -1979,7 +1980,42 @@ static NTSTATUS ApplyPicture(CONNECTOR_LINK* c,const LINK_MODE* m,const BC250_LI
     const LONG runtime=Restore && m->Inherited?0:1;
     d->RuntimePost=d->Post;d->RuntimePost.Width=m->Timing.HActive;d->RuntimePost.Height=m->Timing.VActive;
     d->RuntimePost.Pitch=m->Pitch;d->RuntimePost.ColorFormat=D3DDDIFMT_A8R8G8B8;
-    d->RuntimePost.PhysicAddress=d->RuntimeFramebufferPhysical;d->RuntimePost.TargetId=BC250_CHILD_UID;
+    d->RuntimePost.PhysicAddress=d->RuntimeFramebufferPhysical;
+    d->RuntimePost.TargetId=Bc250PostTargetNormalizeRuntimeUid(
+        Bc250DisplayStartInventory(d->DisplayBackend, d->DcnCaps).Children,
+        d->DisplayLifecycle.PostTarget.TargetId);
+    if (runtime != 0) {
+        BC250_POST_TARGET rec;
+        RtlZeroMemory(&rec, sizeof(rec));
+        rec.Flags = BC250_POST_TARGET_FLAG_RUNTIME |
+            (d->RuntimeFramebuffer != NULL ? BC250_POST_TARGET_FLAG_CPU_VERIFIED : 0ul);
+        rec.TargetId = d->RuntimePost.TargetId;
+        rec.Width = d->RuntimePost.Width;
+        rec.Height = d->RuntimePost.Height;
+        rec.Pitch = d->RuntimePost.Pitch;
+        rec.ColorFormat = (ULONG)d->RuntimePost.ColorFormat;
+        rec.PhysicalAddress = (ULONGLONG)d->RuntimePost.PhysicAddress.QuadPart;
+        rec.CpuLength = (ULONGLONG)d->RuntimeFramebufferLength;
+        (void)Bc250PostTargetRecord(&d->DisplayLifecycle.PostTarget, &rec);
+    } else {
+        Bc250PostTargetInvalidateRuntime(&d->DisplayLifecycle.PostTarget, 0);
+        if (d->Post.Width != 0 && d->Post.Height != 0 && d->Post.Pitch != 0 &&
+            d->Post.PhysicAddress.QuadPart != 0) {
+            BC250_POST_TARGET fw;
+            RtlZeroMemory(&fw, sizeof(fw));
+            fw.Flags = (d->Framebuffer != NULL ? BC250_POST_TARGET_FLAG_CPU_VERIFIED : 0ul);
+            fw.TargetId = Bc250PostTargetResolveFirmwareUid(
+                Bc250DisplayStartInventory(d->DisplayBackend, d->DcnCaps).Children,
+                0ul, 0);
+            fw.Width = d->Post.Width;
+            fw.Height = d->Post.Height;
+            fw.Pitch = d->Post.Pitch;
+            fw.ColorFormat = (ULONG)d->Post.ColorFormat;
+            fw.PhysicalAddress = (ULONGLONG)d->Post.PhysicAddress.QuadPart;
+            fw.CpuLength = (ULONGLONG)d->FramebufferLength;
+            (void)Bc250PostTargetRecord(&d->DisplayLifecycle.PostTarget, &fw);
+        }
+    }
     // The reserved buffer was cleared at allocation. Do not erase old pixels
     // during a transaction that may have to return to this same surface.
     InterlockedExchange(&d->RuntimePostValid,runtime);
@@ -2286,6 +2322,7 @@ static NTSTATUS CommitSwitch(CONNECTOR_LINK* c,const LINK_REQUEST* r)
     LinkStep(c,BC250_LINK_HDMI_HANDOFF,FALSE);
     if(!HdmiLinkStopOwned(d))return STATUS_DEVICE_DATA_ERROR;
     InterlockedExchange(&d->RuntimeDisplayChanged,1);InterlockedExchange(&d->RuntimePostValid,0);
+    Bc250PostTargetInvalidateRuntime(&d->DisplayLifecycle.PostTarget, 1);
     status=DisableOwned(c);
     if(!NT_SUCCESS(status))return status;
     if(r->Timing) {
@@ -2348,6 +2385,7 @@ static void CommitRecover(CONNECTOR_LINK* c,ULONG Generation,NTSTATUS Status,con
     } else {
         Begin(c,Generation,TRUE);(void)Bc250Dcn201PlaneBlank(&c->Io,1);
         InterlockedExchange(&d->RuntimePostValid,0);
+        Bc250PostTargetInvalidateRuntime(&d->DisplayLifecycle.PostTarget, 1);
         WireReset(d);SourceOff(d);c->Active=FALSE;
         PathAnswer(Out,BC250_PATH_DARK,BC250_PATH_PICTURE_OFF,0);
     }
@@ -2707,6 +2745,7 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
         return NT_SUCCESS(finish)?status:finish;
     }
     InterlockedExchange(&Device->RuntimePostValid,0);
+    Bc250PostTargetInvalidateRuntime(&Device->DisplayLifecycle.PostTarget, 1);
     status=DisableOwned(c);if(NT_SUCCESS(status))status=Apply(c,&c->Next,c->Caps,NULL,FALSE);
     if(NT_SUCCESS(status)) {
         // WddmResumeRetained requires a blank output. Windows restores source
@@ -2721,6 +2760,7 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
         Begin(c,Generation,TRUE);(void)DisableOwned(c);
         c->Active=FALSE;Device->SourceVisible=FALSE;
         InterlockedExchange(&Device->RuntimePostValid,0);
+        Bc250PostTargetInvalidateRuntime(&Device->DisplayLifecycle.PostTarget, 1);
         WireReset(Device);
         KeAcquireSpinLock(&Device->Connector.CecLock,&cecIrql);
         Bc250DpCecResumeChanged(&Device->Connector.Cec);

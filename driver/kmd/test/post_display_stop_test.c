@@ -11,17 +11,48 @@
 #include "gdi_render.h"
 #include "device_profile.h"
 #include "display_backend.h"
+#include "display_lifecycle.h"
+#include "display_rotation.h"
 #include "gpu_clock.h"
 #include "wddm29_iommu_bridge.h"
 typedef int32_t NTSTATUS;
+typedef long LONG;
 typedef unsigned long ULONG;
 typedef unsigned UINT;
 typedef unsigned long long ULONGLONG;
+typedef size_t SIZE_T;
 typedef int BOOLEAN;
 typedef void* PVOID;
 typedef int KIRQL;
 typedef struct {int64_t QuadPart;} LARGE_INTEGER;
 typedef unsigned D3DDDI_VIDEO_PRESENT_TARGET_ID;
+typedef unsigned D3DDDIFORMAT;
+typedef struct {unsigned Flags;} DXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS, *PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS;
+#ifndef _In_
+#define _In_
+#endif
+#ifndef _Out_
+#define _Out_
+#endif
+#ifndef _Inout_
+#define _Inout_
+#endif
+#define TRUE 1
+#define FALSE 0
+#define D3DDDIFMT_UNKNOWN 0u
+#define D3DDDIFMT_A8R8G8B8 21u
+#define D3DDDIFMT_X8R8G8B8 22u
+#define D3DKMDT_VPPR_IDENTITY 1u
+#define PAGE_READWRITE 0x04u
+#define PAGE_NOCACHE 0x200u
+#define PAGE_WRITECOMBINE 0x400u
+#define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000Du)
+#define STATUS_INSUFFICIENT_RESOURCES ((NTSTATUS)0xC000009Au)
+#define STATUS_GRAPHICS_INVALID_PIXELFORMAT ((NTSTATUS)0xC01E0300u)
+#define STATUS_GRAPHICS_INVALID_STRIDE ((NTSTATUS)0xC01E0301u)
+static LONG InterlockedExchange(volatile LONG*p,LONG v);
+LONG InterlockedCompareExchange(volatile LONG*p,LONG v,LONG c);
+#include "otg_vsync.h"
 typedef struct {unsigned Width,Height,Pitch,ColorFormat,TargetId;LARGE_INTEGER PhysicAddress;} DXGK_DISPLAY_INFORMATION,*PDXGK_DISPLAY_INFORMATION;
 typedef struct LIST_ENTRY {struct LIST_ENTRY *Flink,*Blink;} LIST_ENTRY;
 typedef struct BC250_PAGING_JOB {struct BC250_PAGING_JOB*Next;} BC250_PAGING_JOB;
@@ -89,9 +120,23 @@ typedef struct _BC250_DEVICE {
     void* PhoenixCaps;
     void *Framebuffer;
     size_t FramebufferLength;
+    ULONG FramebufferCacheProtect;
     DXGK_DISPLAY_INFORMATION Post;
     DXGK_DISPLAY_INFORMATION RuntimePost;
     volatile long RuntimePostValid, RuntimeDisplayChanged;
+    volatile long RetainedPowerPhase;
+    BOOLEAN VidPnFlipEnabled;
+    ULONG Rotation;
+    volatile long OtgActiveMask;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
+    ULONG TargetColor[BC250_DISPLAY_MAX_TARGETS];
+    ULONG CommittedSourceFormat, CommittedSourceWidth, CommittedSourceHeight;
+    volatile long CommittedWireBpc, CommittedHdr10, CommittedVrrActive;
+    volatile long CommittedVrrMinVTotal, CommittedVrrMaxVTotal;
+    volatile long LastProgrammedVTotalMin, LastProgrammedVTotalMax;
+    ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
+    ULONG CommittedVrrRange, CommittedVrrTiming;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     unsigned long DisplayStart;      /* BD-341: display_start.h */
     void* RuntimeFramebuffer;
     size_t RuntimeFramebufferLength;
@@ -103,8 +148,6 @@ typedef struct _BC250_DEVICE {
 } BC250_DEVICE;
 #include "connector_handoff.h"
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
-#define TRUE 1
-#define FALSE 0
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3u)
 #define STATUS_IO_TIMEOUT ((NTSTATUS)0xC00000B5u)
@@ -150,10 +193,16 @@ static void ExAcquireFastMutex(int*l){CHECK(*l==0);*l=1;}
 static void ExReleaseFastMutex(int*l){CHECK(*l==1);*l=0;}
 static void KeCancelTimer(int*t){(void)t;}
 static void KeRemoveQueueDpc(int*d){(void)d;}
-static long InterlockedExchange(volatile long*p,long v){long old=*p;*p=v;return old;}
+static LONG InterlockedExchange(volatile LONG*p,LONG v){LONG old=*p;*p=v;return old;}
 /* Not static: the release of 8869edf5 (the base peel) calls none of these, and a static one it never calls would not
    build under /W4 /WX. */
-long InterlockedCompareExchange(volatile long*p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
+LONG InterlockedCompareExchange(volatile LONG*p,LONG v,LONG c){LONG old=*p;if(old==c)*p=v;return old;}
+static unsigned char mappedFb[128];
+static PVOID MmMapIoSpaceEx(LARGE_INTEGER phys, SIZE_T len, ULONG prot)
+{ (void)phys;(void)len;(void)prot;return mappedFb; }
+static void DcnCursorOffQuiet(BC250_DEVICE*d){(void)d;}
+static NTSTATUS DcnRestorePostDisplaySerialized(BC250_DEVICE*d){(void)d;return STATUS_SUCCESS;}
+static void ModesetRestoreQuiet(BC250_DEVICE*d){(void)d;}
 static unsigned healthLocks;
 void StartHealthEnter(BC250_DEVICE*d){(void)d;CHECK(!healthLocks);healthLocks++;}
 void StartHealthLeave(BC250_DEVICE*d){(void)d;CHECK(healthLocks==1);healthLocks--;}
@@ -181,7 +230,8 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE*d,BC250_LINK_HANDOFF*h)
         h->Detached=1;h->Width=1920;h->Height=1200;h->PixelKhz=154000;
     }
     if(h->Action==BC250_LINK_HANDOFF_ENABLED) {
-        d->RuntimePost=d->Post;d->RuntimePost.Pitch=7680;d->RuntimePost.PhysicAddress=d->RuntimeFramebufferPhysical;
+        d->RuntimePost=d->Post;d->RuntimePost.Width=h->Width;d->RuntimePost.Height=h->Height;
+        d->RuntimePost.Pitch=7680;d->RuntimePost.PhysicAddress=d->RuntimeFramebufferPhysical;
         d->RuntimePostValid=1;d->RuntimeDisplayChanged=1;
     }
     return h->Status;
@@ -499,6 +549,116 @@ int main(void)
               d.Iommu.DomainEpoch == 1ULL && d.Iommu.BeginCount == 1ULL &&
               d.IommuExclusiveBlocking == 1 && d.IommuLock == 0);
         CHECK(logged("stop: IOMMU exclusive state 2 (started 0) handled on stop (rc -4)"));
+    }
+    /* Verified target-1 POST handover (0x250002), inherited restore format check, and post-stop fence. */
+    {
+        BC250_POST_TARGET rec, fw;
+        init(&d,&w,&o);
+        memset(&rec,0,sizeof(rec));
+        rec.Flags=BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+        rec.TargetId=0x250002ul;
+        rec.SourceId=1ul;
+        rec.OtgIndex=1ul;
+        rec.Width=d.Post.Width;
+        rec.Height=d.Post.Height;
+        rec.Pitch=d.Post.Pitch;
+        rec.PhysicalAddress=(ULONGLONG)d.Post.PhysicAddress.QuadPart;
+        rec.CpuLength=(ULONGLONG)d.Post.Pitch*(ULONGLONG)d.Post.Height;
+        CHECK(Bc250PostTargetRecord(&d.DisplayLifecycle.PostTarget,&rec)==1);
+        CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d,0x250002u,&info)==STATUS_SUCCESS);
+        CHECK(info.TargetId==0x250002u && d.StopDone &&
+              (d.DisplayLifecycle.AccessLostFence & BC250_DISPLAY_FENCE_STOPPED)!=0ul);
+        /* UNINITIALIZED resolves to verified target 1 (0x250002). */
+        init(&d,&w,&o);
+        CHECK(Bc250PostTargetRecord(&d.DisplayLifecycle.PostTarget,&rec)==1);
+        CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d,D3DDDI_ID_UNINITIALIZED,&info)==STATUS_SUCCESS);
+        CHECK(info.TargetId==0x250002u && d.StopDone &&
+              (d.DisplayLifecycle.AccessLostFence & BC250_DISPLAY_FENCE_STOPPED)!=0ul);
+        /* Requesting target 0 when target 1 owns POST fails cleanly with zeroed info while completing stop. */
+        init(&d,&w,&o);
+        CHECK(Bc250PostTargetRecord(&d.DisplayLifecycle.PostTarget,&rec)==1);
+        memset(&info,0xcc,sizeof(info));
+        CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d,BC250_CHILD_UID,&info)==STATUS_NOT_SUPPORTED);
+        CHECK(info.Width==0 && info.Height==0 && info.Pitch==0 && info.TargetId==0 && info.PhysicAddress.QuadPart==0);
+        CHECK(d.StopDone && (d.DisplayLifecycle.AccessLostFence & BC250_DISPLAY_FENCE_STOPPED)!=0ul);
+        CHECK(logged("post-display release: handed back nothing, status C00000BB: the requested target does not own POST"));
+        /* GOP X8R8G8B8 -> runtime A8R8G8B8 -> restore inherited (invalidate runtime + re-record GOP) -> handover succeeds with X8R8G8B8. */
+        init(&d,&w,&o);
+        d.Post.ColorFormat=22u; /* X8R8G8B8 */
+        memset(&rec,0,sizeof(rec));
+        rec.Flags=BC250_POST_TARGET_FLAG_RUNTIME;
+        rec.TargetId=BC250_CHILD_UID;
+        rec.Width=1280ul;rec.Height=720ul;rec.Pitch=5120ul;rec.ColorFormat=21u; /* A8R8G8B8 */
+        rec.PhysicalAddress=(ULONGLONG)d.RuntimeFramebufferPhysical.QuadPart;
+        CHECK(Bc250PostTargetRecord(&d.DisplayLifecycle.PostTarget,&rec)==1);
+        Bc250PostTargetInvalidateRuntime(&d.DisplayLifecycle.PostTarget,0);
+        memset(&fw,0,sizeof(fw));
+        fw.Flags=BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+        fw.TargetId=BC250_CHILD_UID;
+        fw.Width=d.Post.Width;fw.Height=d.Post.Height;fw.Pitch=d.Post.Pitch;fw.ColorFormat=22u;
+        fw.PhysicalAddress=(ULONGLONG)d.Post.PhysicAddress.QuadPart;
+        fw.CpuLength=(ULONGLONG)d.Post.Pitch*(ULONGLONG)d.Post.Height;
+        CHECK(Bc250PostTargetRecord(&d.DisplayLifecycle.PostTarget,&fw)==1);
+        CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d,BC250_CHILD_UID,&info)==STATUS_SUCCESS);
+        CHECK(info.ColorFormat==22u && info.TargetId==BC250_CHILD_UID && d.StopDone);
+    }
+    /* End-to-end single-child previous-owner firmware TargetId mapping through real DisplayLifecycleStartReset ->
+       DisplayMapFramebuffer -> Bc250SystemDisplayEnable -> Bc250StopDeviceAndReleasePostDisplayOwnership, plus
+       restart/takeover from another driver on both DCN 2.01 and DCN 3.1.4. */
+    {
+        static const ULONG foreignTargets[] = {
+            0u, 1u, 0x250000u, 0x250001u, 0x250002u, 0x250005u, 0x450000u, D3DDDI_ID_UNINITIALIZED
+        };
+        unsigned b, t;
+        for (b = 0u; b < 2u; b++) {
+            const BC250_DISPLAY_BACKEND backend = (b == 0u) ? BC250_DISPLAY_BACKEND_DCN_2_01 : BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            const BC250_DCN_CAPS* caps = (b == 0u) ? &Bc250DcnCaps201 : NULL;
+            for (t = 0u; t < sizeof(foreignTargets) / sizeof(foreignTargets[0]); t++) {
+                UINT sysW = 0u, sysH = 0u;
+                D3DDDIFORMAT sysFmt = D3DDDIFMT_UNKNOWN;
+                DXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS sysFlags = {0};
+
+                init(&d, &w, &o);
+                d.DisplayBackend = backend;
+                d.DcnCaps = caps;
+                d.VidPnFlipEnabled = FALSE;
+                DisplayLifecycleStartReset(&d);
+                d.Post.Width = 4u;
+                d.Post.Height = 4u;
+                d.Post.Pitch = 16u;
+                d.Post.ColorFormat = D3DDDIFMT_X8R8G8B8;
+                d.Post.PhysicAddress.QuadPart = 0x470000000ll;
+                d.Post.TargetId = foreignTargets[t];
+                CHECK(DisplayMapFramebuffer(&d) == STATUS_SUCCESS);
+                CHECK(d.DisplayLifecycle.PostTarget.TargetId == BC250_CHILD_UID);
+                CHECK(Bc250SystemDisplayEnable(&d, BC250_CHILD_UID, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
+                CHECK(sysW == 4u && sysH == 4u && sysFmt == D3DDDIFMT_X8R8G8B8 && d.SystemDisplayReady);
+                CHECK(Bc250SystemDisplayEnable(&d, D3DDDI_ID_UNINITIALIZED, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
+                CHECK(Bc250SystemDisplayEnable(&d, 0x250002u, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_NOT_SUPPORTED);
+                memset(&info, 0xcc, sizeof(info));
+                CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d, BC250_CHILD_UID, &info) == STATUS_SUCCESS);
+                CHECK(info.TargetId == BC250_CHILD_UID && info.Width == 4u && info.Height == 4u && info.ColorFormat == D3DDDIFMT_X8R8G8B8);
+
+                /* Second start cycle taking over from another driver with a different foreign TargetId, releasing via UNINITIALIZED. */
+                init(&d, &w, &o);
+                d.DisplayBackend = backend;
+                d.DcnCaps = caps;
+                d.VidPnFlipEnabled = FALSE;
+                DisplayLifecycleStartReset(&d);
+                d.Post.Width = 4u;
+                d.Post.Height = 4u;
+                d.Post.Pitch = 16u;
+                d.Post.ColorFormat = D3DDDIFMT_X8R8G8B8;
+                d.Post.PhysicAddress.QuadPart = 0x470000000ll;
+                d.Post.TargetId = foreignTargets[(t + 3u) % (sizeof(foreignTargets) / sizeof(foreignTargets[0]))];
+                CHECK(DisplayMapFramebuffer(&d) == STATUS_SUCCESS);
+                CHECK(d.DisplayLifecycle.PostTarget.TargetId == BC250_CHILD_UID);
+                CHECK(Bc250SystemDisplayEnable(&d, BC250_CHILD_UID, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
+                memset(&info, 0xcc, sizeof(info));
+                CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d, D3DDDI_ID_UNINITIALIZED, &info) == STATUS_SUCCESS);
+                CHECK(info.TargetId == BC250_CHILD_UID && info.Width == 4u && info.Height == 4u);
+            }
+        }
     }
     printf("post display stop: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

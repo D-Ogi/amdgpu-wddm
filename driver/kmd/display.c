@@ -68,7 +68,51 @@ NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device)
         Device->FramebufferCacheProtect = 0;
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+    {
+        BC250_POST_TARGET rec;
+        RtlZeroMemory(&rec, sizeof(rec));
+        rec.Flags = BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+        rec.TargetId = Bc250PostTargetResolveFirmwareUid(
+            Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Children,
+            0ul, 0);
+        rec.Width = Device->Post.Width;
+        rec.Height = Device->Post.Height;
+        rec.Pitch = Device->Post.Pitch;
+        rec.ColorFormat = (ULONG)Device->Post.ColorFormat;
+        rec.PhysicalAddress = (ULONGLONG)Device->Post.PhysicAddress.QuadPart;
+        rec.CpuLength = (ULONGLONG)Device->FramebufferLength;
+        (void)Bc250PostTargetRecord(&Device->DisplayLifecycle.PostTarget, &rec);
+    }
     return STATUS_SUCCESS;
+}
+
+void DisplayLifecycleStartReset(_Inout_ BC250_DEVICE* Device)
+{
+    ULONG k;
+
+    if (Device == NULL) return;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+        Bc250OtgUnbind(Device->Otg, &Device->OtgActiveMask, k);
+    InterlockedExchange(&Device->OtgActiveMask, 0);
+    RtlZeroMemory(Device->TargetColor, sizeof(Device->TargetColor));
+    Device->CommittedSourceFormat = 0;
+    Device->CommittedSourceWidth = 0;
+    Device->CommittedSourceHeight = 0;
+    InterlockedExchange(&Device->CommittedWireBpc, 0);
+    InterlockedExchange(&Device->CommittedHdr10, 0);
+    InterlockedExchange(&Device->CommittedVrrActive, 0);
+    InterlockedExchange(&Device->CommittedVrrMinVTotal, 0);
+    InterlockedExchange(&Device->CommittedVrrMaxVTotal, 0);
+    InterlockedExchange(&Device->LastProgrammedVTotalMin, 0);
+    InterlockedExchange(&Device->LastProgrammedVTotalMax, 0);
+    Device->PendingVrrVTotalMin = 0;
+    Device->PendingVrrVTotalMax = 0;
+    RtlZeroMemory(&Device->CommittedVrrRange, sizeof(Device->CommittedVrrRange));
+    RtlZeroMemory(&Device->CommittedVrrTiming, sizeof(Device->CommittedVrrTiming));
+    Device->SystemDisplayReady = FALSE;
+    Device->Rotation = D3DKMDT_VPPR_IDENTITY;
+    InterlockedExchange(&Device->DcnVsyncArmed, 0);
+    Bc250DisplayLifecycleReset(&Device->DisplayLifecycle);
 }
 
 // What the CPU can see in the firmware framebuffer at device start. M117 read the BAR0 mapping as zeros and
@@ -230,6 +274,7 @@ void DisplayUnmapFramebuffer(_Inout_ BC250_DEVICE* Device)
     Device->Framebuffer = NULL;
     Device->FramebufferLength = 0;
     Device->FramebufferCacheProtect = 0;
+    Bc250PostTargetDropCpuMap(&Device->DisplayLifecycle.PostTarget);
     if (mapping != NULL) MmUnmapIoSpace(mapping, length);
 }
 
@@ -2787,7 +2832,17 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
         return STATUS_DEVICE_NOT_READY;
     // A dynamic target must retain its current-size handoff surface. Boot's GOP
     // tuple is used only until a runtime timing has been committed.
-    if (TargetId!=BC250_CHILD_UID && TargetId!=D3DDDI_ID_UNINITIALIZED) return STATUS_NOT_SUPPORTED;
+    {
+        unsigned long verifiedTarget = 0ul;
+        const int admit = Bc250PostTargetAdmitSystemDisplay(
+            &device->DisplayLifecycle,
+            InterlockedCompareExchange(&device->RetainedPowerPhase, 0, 0),
+            (unsigned long)TargetId,
+            Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps),
+            &verifiedTarget);
+        if (admit == BC250_POST_HANDOVER_FENCED) return STATUS_DEVICE_NOT_READY;
+        if (admit != BC250_POST_HANDOVER_OK) return STATUS_NOT_SUPPORTED;
+    }
     if (!framebuffer || !IsPostFormatSupported(post->ColorFormat) ||
         !post->Width || !post->Height ||
         (ULONGLONG)post->Width*4>post->Pitch ||

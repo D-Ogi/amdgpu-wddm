@@ -849,6 +849,16 @@
         "host"
       ]
     },
+    "display-lifecycle": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "display-lifecycle-mutations": {
+      "inputs": [
+        "host"
+      ]
+    },
     "driver-version": {
       "inputs": [
         "host"

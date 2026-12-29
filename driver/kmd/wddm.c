@@ -4388,7 +4388,10 @@ static void WddmSummaryMpo3(_In_ const BC250_WDDM* Wddm)
 
 static BOOLEAN WddmPrimaryRetireOwed(_In_ const BC250_WDDM* Wddm)
 {
-    return (BOOLEAN)(Wddm->SourceCount > 0u && Wddm->Source[0].RetireOwed);
+    ULONG s, count = WddmActiveSources(Wddm);
+    for (s = 0u; s < count; s++)
+        if (Wddm->Source[s].RetireOwed) return TRUE;
+    return FALSE;
 }
 
 static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
@@ -5284,6 +5287,11 @@ static void WddmOtgInvalidateAll(_Inout_ BC250_DEVICE* Device)
     ULONG k;
     for (k = 0u; k < BC250_OTG_COUNT; k++)
         (void)WddmOtgInvalidateEpoch(Device, k);
+}
+
+void WddmOtgInvalidateAllEpochs(_Inout_ BC250_DEVICE* Device)
+{
+    WddmOtgInvalidateAll(Device);
 }
 
 static void WddmBindInitialOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm)

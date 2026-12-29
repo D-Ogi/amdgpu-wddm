@@ -6397,6 +6397,21 @@ int main(void)
         CHECK(Bc250WddmControlInterrupt2(&rd, ctrl) == STATUS_SUCCESS);
         CHECK(Bc250WddmControlInterrupt2(NULL, ctrl) == STATUS_SUCCESS && arms == 0);
     }
+    /* Bc250OtgInvalidateAll invalidates all OTG slots 0..BC250_OTG_COUNT-1. */
+    {
+        BC250_OTG_VSYNC otgs[BC250_OTG_COUNT];
+        volatile LONG mask = 0;
+        LONG g0, g1;
+        memset(otgs, 0, sizeof(otgs));
+        Bc250OtgBind(otgs, &mask, 0u, 0x250001u, 0u);
+        Bc250OtgBind(otgs, &mask, 1u, 0x250002u, 1u);
+        g0 = otgs[0].RouteGen; g1 = otgs[1].RouteGen;
+        otgs[0].PendingAckGen = g0; otgs[0].LatchedGenToken = 5u;
+        otgs[1].PendingAckGen = g1; otgs[1].LatchedGenToken = 7u;
+        Bc250OtgInvalidateAll(otgs);
+        CHECK(otgs[0].RouteGen != g0 && otgs[0].PendingAckGen == 0 && otgs[0].LatchedGenToken == 0u);
+        CHECK(otgs[1].RouteGen != g1 && otgs[1].PendingAckGen == 0 && otgs[1].LatchedGenToken == 0u);
+    }
     CHECK(!in_lock);
     printf("vidpn publication: %u checks, %u failures\n",checks,fails);
     return fails?1:0;

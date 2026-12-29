@@ -1567,6 +1567,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='retained-power-drain-none';s='driver\kmd\test\run_retained_power.ps1';a=@('-Root',$Workspace,'-DrainNone');Fails=$true}
   @{n='retained-power-drain-watchdog';s='driver\kmd\test\run_retained_power.ps1';a=@('-Root',$Workspace,'-DrainWatchdog');Fails=$true}
   @{n='retained-power-drain-step-count';s='driver\kmd\test\run_retained_power.ps1';a=@('-Root',$Workspace,'-DrainStepCount');Fails=$true}
+  @{n='retained-power-retire-source0-only';s='driver\kmd\test\run_retained_power.ps1';a=@('-Root',$Workspace,'-RetireSource0Only');Fails=$true}
   @{n='submit-watchdog-CountUnchangedAsActivity';s='driver\kmd\test\run_submit_watchdog.ps1';a=@('-Root',$Workspace,'-CountUnchangedAsActivity');Fails=$true}
   @{n='submit-watchdog-CountPrimeAsActivity';s='driver\kmd\test\run_submit_watchdog.ps1';a=@('-Root',$Workspace,'-CountPrimeAsActivity');Fails=$true}
   @{n='submit-watchdog-CountGapAsActivity';s='driver\kmd\test\run_submit_watchdog.ps1';a=@('-Root',$Workspace,'-CountGapAsActivity');Fails=$true}
@@ -1724,6 +1725,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
 @{n='hwmon-store-undone-always';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-undone-always');Fails=$true}
   @{n='smu-metrics';s='driver\shim\test\run_smu_metrics.ps1';a=@('-Kits',$Kits)}
   @{n='telemetry-escape';s='driver\kmd\test\run_telemetry_escape.ps1';a=@('-Root',$Workspace)}
+  @{n='display-lifecycle';s='driver\kmd\test\run_display_lifecycle.ps1';a=@('-Root',$Workspace)}
+  @{n='display-lifecycle-mutations';s='driver\kmd\test\run_display_lifecycle.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
   @{n='contract-caps';s='driver\contract\test\run.ps1';a=@('-Kits',$Kits,'-Mesa',"$Workspace\ref\mesa")}
   @{n='nagi-telemetry';s='driver\contract\test\run_nagi_telemetry.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   # Volume identity (GPT and MBR): pure parser, record bytes and Windows volume round trip.

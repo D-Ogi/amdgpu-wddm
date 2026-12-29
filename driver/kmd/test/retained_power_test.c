@@ -316,6 +316,21 @@ int main(void){
   setup(&d,&w);w.SourceCount=2u;w.Source[0].StoppedRouteEpoch=13u;w.Source[1].StoppedRouteEpoch=15u;
   syncReturnFalse=1;
   CHECK(WddmSuspendRetained(&d)==0 && w.Source[0].StoppedRouteEpoch==0u && w.Source[1].StoppedRouteEpoch==0u && logs==1);
+  }
+ /* WddmPrimaryRetireOwed scans all active sources 0..SourceCount-1. */
+ {
+  setup(&d,&w);
+  w.SourceCount=2u;
+  w.Source[0].RetireOwed=FALSE;
+  w.Source[1].RetireOwed=TRUE;
+  CHECK(WddmPrimaryRetireOwed(&w)==TRUE);
+  w.Source[1].RetireOwed=FALSE;
+  CHECK(WddmPrimaryRetireOwed(&w)==FALSE);
+  w.SourceCount=1u;
+  w.Source[1].RetireOwed=TRUE;
+  CHECK(WddmPrimaryRetireOwed(&w)==FALSE);
+  w.Source[0].RetireOwed=TRUE;
+  CHECK(WddmPrimaryRetireOwed(&w)==TRUE);
  }
  printf("Retained WDDM power: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -304,6 +304,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     device->FirmwarePipesHeld=0;
     ConnectorChildBegin(device);   // BD-341: before dxgkrnl can ask for the child relations of this start
     ConnectionChangeStartReset(device);
+    DisplayLifecycleStartReset(device);
 
     StartHealthBegin(device,WddmFullTableSelected());
     CuModeBegin(device);
@@ -819,6 +820,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
             device->PostDisplayStopAttempted = TRUE;
         }
         DisplayUnmapFramebuffer(device);
+        Bc250DisplayLifecycleSetFence(&device->DisplayLifecycle, BC250_DISPLAY_FENCE_STOPPED);
         RtlZeroMemory(&device->WddmAperture, sizeof(device->WddmAperture));
         device->WddmApertureRequest = 0;
         device->VramEnabled = FALSE;
@@ -923,6 +925,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     ConnectorBufferRelease(device);
     MmioStop(device);
     DisplayUnmapFramebuffer(device);
+    Bc250DisplayLifecycleSetFence(&device->DisplayLifecycle, BC250_DISPLAY_FENCE_STOPPED);
     device->StopDone=TRUE;
     // BD-090: an orderly stop of a start that completed gives its boot-guard count back in a boot that was once
     // confirmed healthy (guard.c). A start that failed calls this function with Started still FALSE: it keeps it.
@@ -945,6 +948,7 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
                                                                       "no-target","enabled","enable-failed"};
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
     BC250_LINK_HANDOFF handoff;
+    ULONG defaultChild;
     NTSTATUS status;
 
     // TargetId: one active output; the actual id is returned below.
@@ -956,6 +960,7 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
         GuardLogKeep();
         return STATUS_NOT_SUPPORTED;
     }
+    defaultChild = Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps);
     // BD-090: the release's own lines, in the ring and so in the stop's kept file. After a pnputil restart that
     // leaves a black screen, the first question is whether dxgkrnl called this function at all.
     GuardLog("post-display release: target %lu started %u runtime changed %ld valid %ld", (ULONG)TargetId,
@@ -998,24 +1003,40 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
     status=Bc250StopDevice(MiniportDeviceContext);
     if (NT_SUCCESS(status) && handoff.Action==BC250_LINK_HANDOFF_NO_SINK) status=STATUS_NOT_SUPPORTED;
     else if (NT_SUCCESS(status)) status=device->PostDisplayStopStatus;
-    // BD-341: a start without a firmware display has no firmware mode to hand back, and without a runtime mode
-    // nothing else is on screen. Zeros with success would be a display of 0x0; the next owner gets no display instead.
-    if (NT_SUCCESS(status) && device->DisplayStart==BC250_DISPLAY_START_NO_POST && !device->RuntimePostValid)
-        status=STATUS_NOT_SUPPORTED;
-    if (NT_SUCCESS(status)) {
-        *DisplayInfo = device->RuntimePostValid ? device->RuntimePost : device->Post;
-        DisplayInfo->TargetId = BC250_CHILD_UID;
-        // BD-090, the self-check: what Windows keeps for the next owner. The next start logs the same numbers as
-        // "post display acquired", or zeros when Windows kept nothing.
-        GuardLog("post-display release: handed back %s %ux%u pitch %u address %llX target %u",
-                 device->RuntimePostValid?"runtime":"firmware",DisplayInfo->Width,DisplayInfo->Height,
-                 DisplayInfo->Pitch,(ULONGLONG)DisplayInfo->PhysicAddress.QuadPart,DisplayInfo->TargetId);
+    {
+        const BOOLEAN useRuntime = device->RuntimePostValid != 0;
+        const DXGK_DISPLAY_INFORMATION* srcPost = useRuntime ? &device->RuntimePost : &device->Post;
+        BC250_POST_HANDOVER_QUERY query;
+        unsigned long verifiedTarget = 0ul;
+        int handover = BC250_POST_HANDOVER_OK;
+
+        RtlZeroMemory(&query, sizeof(query));
+        query.RequestedTargetId = (ULONG)TargetId;
+        query.FallbackTargetId = defaultChild;
+        query.HasFirmwarePost = (device->DisplayStart != BC250_DISPLAY_START_NO_POST) ? 1 : 0;
+        query.RuntimePostValid = useRuntime ? 1 : 0;
+        query.Width = srcPost->Width;
+        query.Height = srcPost->Height;
+        query.Pitch = srcPost->Pitch;
+        query.ColorFormat = (ULONG)srcPost->ColorFormat;
+        query.PhysicalAddress = (ULONGLONG)srcPost->PhysicAddress.QuadPart;
+        if (NT_SUCCESS(status)) {
+            handover = Bc250PostTargetResolveHandover(&device->DisplayLifecycle.PostTarget, &query, &verifiedTarget);
+            if (handover != BC250_POST_HANDOVER_OK) status = STATUS_NOT_SUPPORTED;
+        }
+        if (NT_SUCCESS(status)) {
+            *DisplayInfo = *srcPost;
+            DisplayInfo->TargetId = verifiedTarget;
+            GuardLog("post-display release: handed back %s %ux%u pitch %u address %llX target %u",
+                     useRuntime ? "runtime" : "firmware", DisplayInfo->Width, DisplayInfo->Height,
+                     DisplayInfo->Pitch, (ULONGLONG)DisplayInfo->PhysicAddress.QuadPart, DisplayInfo->TargetId);
+        } else {
+            GuardLog("post-display release: handed back nothing, status %08lX: %s", (ULONG)status,
+                     Bc250PostHandoverFailureText(handoff.Action, BC250_LINK_HANDOFF_NO_SINK,
+                                                  BC250_LINK_HANDOFF_FAILED, handover,
+                                                  device->DisplayStart == BC250_DISPLAY_START_NO_POST ? 1 : 0));
+        }
     }
-    else GuardLog("post-display release: handed back nothing, status %08lX: %s",(ULONG)status,
-                  handoff.Action==BC250_LINK_HANDOFF_NO_SINK?"no display connected":
-                  handoff.Action==BC250_LINK_HANDOFF_FAILED?"the target enable failed":
-                  device->DisplayStart==BC250_DISPLAY_START_NO_POST?"the start had no firmware display":
-                  "the display restore failed, see stop: display handoff");
     // A second keep of the same stop episode: it appends these lines to the file that the stop above wrote.
     GuardLogKeep();
     return status;
@@ -1038,7 +1059,9 @@ void Bc250ResetDevice(_In_ const PVOID MiniportDeviceContext)
         return;
     }
 #endif
-    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) &&
+        !Bc250DisplayZeroMmioBlocked(InterlockedCompareExchange(&device->RetainedPowerPhase, 0, 0),
+                                     device->DisplayLifecycle.AccessLostFence, 0)) {
         DcnCursorOffQuiet(device);      // the hardware pointer is ours too: register writes only (dcn_cursor.c)
         if (device->Modeset.PipeChanged || device->RuntimeDisplayChanged)
         {
@@ -1446,6 +1469,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
                 InteropStop(device);
                 (void)PhoenixDcn314Stop(device);
                 DisplayUnmapFramebuffer(device);
+                Bc250DisplayLifecycleSetFence(&device->DisplayLifecycle, BC250_DISPLAY_FENCE_STOPPED);
                 {
                     int iommuRc;
                     ExAcquireFastMutex(&device->IommuLock);
@@ -1459,6 +1483,8 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
                     ExReleaseFastMutex(&device->IommuLock);
                 }
                 (void)PhoenixKmdStop(device);
+                device->SystemDisplayReady = FALSE;
+                device->StopDone = TRUE;
                 return STATUS_SUCCESS;
             }
         }

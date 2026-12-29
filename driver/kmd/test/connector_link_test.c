@@ -74,6 +74,7 @@ typedef union {
 #include "../dcn_cursor_shape.h"
 #include "../device_profile.h"
 #include "../display_backend.h"
+#include "../display_lifecycle.h"
 #include "device_rows.h"
 #define _NTDDK_ 1
 typedef void* PVOID;
@@ -116,11 +117,14 @@ typedef struct _BC250_DEVICE {
     unsigned PspSessionLock;
     BOOLEAN MmioPspEnabled,GpuStopUnconfirmed;
     BOOLEAN DcnPrimary64;       /* BD-407: the start plans the 64-bit class (dcn.c DcnCaptureFirmwareFormat) */
+    void* Framebuffer;
+    SIZE_T FramebufferLength;
     unsigned char* RuntimeFramebuffer;
     ULONGLONG RuntimeFramebufferLength;
     LARGE_INTEGER RuntimeFramebufferPhysical;
     TEST_POST Post, RuntimePost;
     volatile LONG RuntimePostValid, RuntimeDisplayChanged;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     struct { volatile LONG SourceWidth, SourceHeight; ULONG Scaling,InheritedSupport;NTSTATUS InheritedPipeStatus;BC250_INHERITED_PIPE InheritedPipe; BC250_AUX_PATH Aux0; } Modeset;
     BC250_CONNECTOR Connector;
     struct { unsigned DxgkCbSynchronizeExecution; } Dxgk;

@@ -29,6 +29,11 @@ static void KeReleaseSpinLock(KSPIN_LOCK* lock, KIRQL oldIrql) { (void)oldIrql; 
 #define StageStopEnter 1
 #define StageStopDone 2
 #define BC250_DISPLAY_BACKEND_NONE 0
+#define BC250_DISPLAY_FENCE_STOPPED 0x04ul
+typedef struct { unsigned long AccessLostFence; } MOCK_DISPLAY_LIFECYCLE;
+static void Bc250DisplayLifecycleSetFence(MOCK_DISPLAY_LIFECYCLE* state, unsigned long bits) {
+ if (state != NULL) state->AccessLostFence |= bits;
+}
 static LONG touches, allocations, frees, failAllocation, retained, checks, failures, stopCalls, bootMarks;
 static HANDLE releaseGate, enteredGate;
 static LONG connectorStopResult;
@@ -63,6 +68,7 @@ typedef struct _BC250_DEVICE {
  volatile LONG CommitBlankPending;
  int ModeActive,SourceVisible,CommitSeen,PresentSeen,FullWddm;
  int ConnectorInitialized,ConnectorDrained,ConnectorBufferFreed,ConnectorDestroyed;
+ MOCK_DISPLAY_LIFECYCLE DisplayLifecycle;
 } BC250_DEVICE;
 #define CHECK(x) do { InterlockedIncrement(&checks); if(!(x)){InterlockedIncrement(&failures);printf("FAIL CHECK %u\n",(unsigned)__LINE__);fflush(stdout);ExitProcess(1);} } while(0)
 static void touch(void) { InterlockedIncrement(&touches); }

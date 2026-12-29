@@ -52,6 +52,7 @@ typedef struct {
 /* Modeset.PipeChanged: a committed scaled display mode (modeset.c); the escape refuses while it is set.
    M15.14: the plane format state DcnCaptureFirmwareFormat fills and DcnPlaneFormatRegisters reads. */
 #include "display_backend.h"
+#include "display_lifecycle.h"
 typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     BC250_DISPLAY_BACKEND DisplayBackend;
     const BC250_DCN_CAPS* DcnCaps;
@@ -65,6 +66,7 @@ typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
     ULONGLONG RuntimeFramebufferLength;
     LARGE_INTEGER RuntimeFramebufferPhysical;
     volatile LONG RuntimeDisplayChanged, RuntimePostValid;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     LARGE_INTEGER VramPhysical;
     ULONGLONG VramMcBase, VramLength, FramebufferLength, DcnFirmwareAddress, DcnCurrentAddress;
     ULONG DcnFirmwarePitch, DcnCurrentPitch;
@@ -978,6 +980,9 @@ static void WriterBridgeAfterDetach(void)
     CHECK(d.RuntimePost.Width==64 && d.RuntimePost.Height==16 && d.RuntimePost.Pitch==256);
     CHECK(d.RuntimePost.PhysicAddress.QuadPart==0x202000 && d.RuntimePost.ColorFormat==D3DDDIFMT_A8R8G8B8);
     CHECK(d.RuntimePost.TargetId==BC250_CHILD_UID && !d.RuntimePostValid && model.reads==0 && model.writes==0);
+    CHECK((d.DisplayLifecycle.PostTarget.Flags & (BC250_POST_TARGET_FLAG_VALID | BC250_POST_TARGET_FLAG_RUNTIME)) ==
+          (BC250_POST_TARGET_FLAG_VALID | BC250_POST_TARGET_FLAG_RUNTIME) &&
+          d.DisplayLifecycle.PostTarget.ColorFormat == D3DDDIFMT_A8R8G8B8);
     d.RuntimeDisplayChanged=1;model.latched=0x202000;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS);
     CHECK(!wrote && bridge.Retired && bridge.Physical==0x202000 && bridge.Pitch==256 && model.writes==0);

@@ -58,6 +58,10 @@ typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 #include "dcn_scale.h"
 #include "dcn_cursor_shape.h"
 #include "display_start.h"
+#include "display_lifecycle.h"
+#ifndef BC250_OTG_COUNT
+#define BC250_OTG_COUNT 4u
+#endif
 #include "memory_limits.h"
 #include "display_backend.h"
 
@@ -80,6 +84,9 @@ typedef struct _BC250_DEVICE {
     volatile LONG DcnSurfaceSequence;
     BC250_SCALER_PLAN DcnPlaneShape;
     ULONG Rotation;
+    volatile LONG RetainedPowerPhase;
+    volatile LONG OtgActiveMask;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     struct { BOOLEAN PipeChanged; BC250_SCALER_PLAN Plan; } Modeset;
     struct { void (*DxgkCbQueueDpc)(void*); void* DeviceHandle; } Dxgk;
 } BC250_DEVICE;

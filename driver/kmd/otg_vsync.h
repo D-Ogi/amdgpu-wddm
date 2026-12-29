@@ -224,6 +224,16 @@ static __inline void Bc250OtgInvalidateEpoch(BC250_OTG_VSYNC* Otgs, ULONG OtgInd
 }
 
 /* Caller must hold interrupt lock L (or run strictly before interrupts / after DPC teardown). */
+static __inline void Bc250OtgInvalidateAll(BC250_OTG_VSYNC* Otgs)
+{
+    ULONG k;
+
+    if (Otgs == NULL) return;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+        Bc250OtgInvalidateEpoch(Otgs, k);
+}
+
+/* Caller must hold interrupt lock L (or run strictly before interrupts / after DPC teardown). */
 static __inline void Bc250OtgFlushPendingLocked(BC250_OTG_VSYNC* Otgs)
 {
     ULONG k;

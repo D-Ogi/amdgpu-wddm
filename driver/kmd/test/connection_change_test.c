@@ -17,6 +17,7 @@
 #include "connection_change.h"
 #include "set_timings.h"
 #include "display_backend.h"
+#include "display_lifecycle.h"
 #include "log_rate.h"
 
 #define CHECK(x) do { checks++; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)
@@ -75,7 +76,7 @@ typedef struct {
     int Lock;
     WDDM_CONNECTION_QUEUE Queue;
     BOOLEAN Reporting;
-    ULONG PathState;
+    ULONG PathState[BC250_DISPLAY_MAX_TARGETS];
     volatile LONG ModelActive;
     volatile LONG FirstSetTimingsLogged;
     volatile LONG CallsSetTimings;
@@ -361,6 +362,24 @@ int main(void)
     CHECK(all_rising(&q, &last, &popped) && popped == 2);
 
     test_detect_control_enablehpd();
+    /* Per-target PathState[] isolation and fresh-start reset. */
+    {
+        BC250_DEVICE dev;
+        memset(&dev, 0, sizeof(dev));
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+        dev.DcnCaps = &Bc250DcnCaps201;
+        ConnectionChangeInitialize(&dev);
+        CHECK(!ConnectionChangePathActive(&dev));
+        ConnectionChangePathSetActive(&dev, TRUE);
+        CHECK(ConnectionChangePathActive(&dev));
+        CHECK(dev.ConnectionChange.PathState[0] == 2ul && dev.ConnectionChange.PathState[1] == 0ul);
+        dev.ConnectionChange.PathState[1] = 2ul;
+        dev.ConnectionChange.PathState[2] = 1ul;
+        ConnectionChangeStartReset(&dev);
+        CHECK(!ConnectionChangePathActive(&dev));
+        CHECK(dev.ConnectionChange.PathState[0] == 0ul && dev.ConnectionChange.PathState[1] == 0ul &&
+              dev.ConnectionChange.PathState[2] == 0ul && dev.ConnectionChange.PathState[3] == 0ul);
+    }
     printf("connection_change: %lu checks, %lu failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -21,6 +21,10 @@ typedef struct _BC250_DCN_REG_INFO { const char* Name; unsigned long Offset; } B
 #include "display_rotation.h"
 #include "dcn_scale.h"      /* BD-223: BC250_SCALER_PLAN, the shape argument of the write sequence */
 #include "display_backend.h"
+#include "display_lifecycle.h"
+#ifndef BC250_OTG_COUNT
+#define BC250_OTG_COUNT 4u
+#endif
 typedef int32_t NTSTATUS;
 typedef unsigned long ULONG;
 typedef long LONG;
@@ -62,7 +66,11 @@ typedef struct _BC250_DEVICE {
     volatile long CommittedVrrActive;
     ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
     BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     BOOLEAN VidPnFlipEnabled;
+    volatile LONG RetainedPowerPhase;
+    volatile LONG OtgActiveMask;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
 } BC250_DEVICE;
 #include "connector_surface.h"
 #define TRUE 1
@@ -283,7 +291,7 @@ static void init(BC250_DEVICE*d,ULONG*fb)
     d->Mmio=&model;d->Framebuffer=fb;d->FramebufferLength=96;
     d->VramEnabled=TRUE;d->VramPhysical.QuadPart=0x400000000ll;d->VramLength=0x100000000ull;
     d->Post.Width=4;d->Post.Height=3;d->Post.Pitch=32;d->Post.ColorFormat=D3DDDIFMT_X8R8G8B8;
-    d->DcnWriteEnabled=1;d->DcnFirmwareKnown=1;d->DcnFirmwarePitch=32;d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+    d->DcnWriteEnabled=1;d->DcnFirmwareKnown=1;d->DcnFirmwarePitch=32;d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->DcnCaps=&Bc250DcnCaps201;
     d->DcnFirmwareAddress=0x470000000ull;d->DcnCurrentAddress=0x480000000ull;d->DcnDiverged=1;
     model.scanned=d->DcnCurrentAddress;model.pitch=15;model.latch_delay=300;
 }

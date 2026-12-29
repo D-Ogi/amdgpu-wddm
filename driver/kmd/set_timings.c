@@ -139,8 +139,8 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
         input.SourceId = 0;
         input.TargetId = BC250_CHILD_UID;
         (void)DisplayPathCommit(device, SetTimings->hFunctionalVidPn, &input, 1, &pathRes);
-        if (pathRes.Outcome == BC250_PATH_INCOMPLETE) ConnectionChangePathForget(device);
-        else ConnectionChangePathSetActive(device, FALSE);
+        if (pathRes.Outcome == BC250_PATH_INCOMPLETE) ConnectionChangePathForgetForTarget(device, input.TargetId);
+        else ConnectionChangePathSetActiveForTarget(device, input.TargetId, FALSE);
         SetTimings->pResultsFlags->ConnectionStatusChanges =
             ConnectionChangeMonitorCount(device) != monitorBefore ? 1u : 0u;
         if (Bc250LogFirst(call, 16))
@@ -160,7 +160,7 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
     RtlZeroMemory(&state, sizeof(state));
 
     request = WddmTimingRequest((ULONG)p->Input.VidPnPathUpdates, p->Input.Active ? 1 : 0,
-                                ConnectionChangePathActive(device) ? 1 : 0,
+                                ConnectionChangePathActiveForTarget(device, p->VidPnTargetId) ? 1 : 0,
                                 p->Input.PreserveInherited ? 1 : 0);
 
     if (request == WDDM_TIMING_REQUEST_NONE) {
@@ -190,11 +190,11 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
         (void)DisplayPathCommit(device, SetTimings->hFunctionalVidPn, &input, 1, &pathRes);
         SetTimingsMapResult(request, p->Input.Active ? TRUE : FALSE, &pathRes, &outcome);
         if (outcome.Result == WDDM_TIMING_INCOMPLETE) {
-            ConnectionChangePathForget(device);
+            ConnectionChangePathForgetForTarget(device, p->VidPnTargetId);
         } else if (request == WDDM_TIMING_REQUEST_DETACH || outcome.Result == WDDM_TIMING_FAILED_OFF) {
-            ConnectionChangePathSetActive(device, FALSE);
+            ConnectionChangePathSetActiveForTarget(device, p->VidPnTargetId, FALSE);
         } else if (outcome.Result == WDDM_TIMING_NO_WRITE || outcome.Result == WDDM_TIMING_WRITTEN) {
-            ConnectionChangePathSetActive(device, p->Input.Active ? TRUE : FALSE);
+            ConnectionChangePathSetActiveForTarget(device, p->VidPnTargetId, p->Input.Active ? TRUE : FALSE);
         }
     }
 

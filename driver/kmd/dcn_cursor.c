@@ -483,10 +483,27 @@ void DcnCursorRelease(_Inout_ BC250_DEVICE* Device)
 void DcnCursorOffQuiet(_Inout_ BC250_DEVICE* Device)
 {
     const DCN_CURSOR* c = CursorOf(Device);
+    ULONG pipeMask, k;
     if (!c || Device->Mmio == NULL || !CursorExitWrites(Device, c)) return;
+    if (Bc250DisplayZeroMmioBlocked(InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0),
+                                    Device->DisplayLifecycle.AccessLostFence, 0))
+        return;
+    pipeMask = Bc250DisplayLifecycleActivePipeMask(
+        (ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0), BC250_OTG_COUNT);
     (void)CursorLock(Device, FALSE);
-    (void)CursorUpdate(Device, BC250_REG_DMU_CURSOR0_0_CURSOR_CONTROL, CURSOR0_0_CURSOR_CONTROL__CURSOR_ENABLE_MASK, 0);
-    (void)CursorUpdate(Device, BC250_REG_DMU_CNVC_CUR0_CURSOR0_CONTROL, CNVC_CUR0_CURSOR0_CONTROL__CUR0_ENABLE_MASK, 0);
+    for (k = 0u; k < BC250_OTG_COUNT; k++) {
+        ULONG regHubp = BC250_REG_DMU_CURSOR0_0_CURSOR_CONTROL;
+        ULONG regCnvc = BC250_REG_DMU_CNVC_CUR0_CURSOR0_CONTROL;
+        if ((pipeMask & (1ul << k)) == 0ul) continue;
+#ifdef BC250_TEST_CURSOR_PIPE_REGS
+        if (!BC250_TEST_CURSOR_PIPE_REGS(k, &regHubp, &regCnvc)) continue;
+#else
+        /* DCN 2.01 hardware currently allowlists pipe 0 only; extra pipes enable when multi-pipe MMIO allowlist lands. */
+        if (k != 0u) continue;
+#endif
+        (void)CursorUpdate(Device, regHubp, CURSOR0_0_CURSOR_CONTROL__CURSOR_ENABLE_MASK, 0);
+        (void)CursorUpdate(Device, regCnvc, CNVC_CUR0_CURSOR0_CONTROL__CUR0_ENABLE_MASK, 0);
+    }
 }
 
 // ---- the pipe (connector_link.c, modeset.c, display.c) ---------------------------------------------------------------

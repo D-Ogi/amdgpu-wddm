@@ -10,5 +10,5 @@ def between(first,last):
  start=s.index(first);return s[start:s.index(last)]
 body='\n'.join([
  between('typedef struct _BC250_WDDM_OTG_EPOCH {','static ULONG WddmInitialSourceCount('),
- *(function(sig) for sig in ['static void WddmOtgInvalidateAll(', 'static ULONG WddmActiveSources(', 'static BOOLEAN WddmHasOwedFlip(', 'static BOOLEAN WddmAnyOwedFlip(', 'static void WddmRingTimerCancelLocked(', 'static ULONG WddmPowerBusyLocked(', 'static BOOLEAN WddmClearStoppedRoutesLocked(', 'static void WddmClearStoppedRoutes(', 'static void WddmRetainedPauseTail(', 'NTSTATUS WddmSuspendRetained(', 'void WddmPauseForPowerLoss(', 'NTSTATUS WddmResumeRetained('])])
+ *(function(sig) for sig in ['static void WddmOtgInvalidateAll(', 'static ULONG WddmActiveSources(', 'static BOOLEAN WddmPrimaryRetireOwed(', 'static BOOLEAN WddmHasOwedFlip(', 'static BOOLEAN WddmAnyOwedFlip(', 'static void WddmRingTimerCancelLocked(', 'static ULONG WddmPowerBusyLocked(', 'static BOOLEAN WddmClearStoppedRoutesLocked(', 'static void WddmClearStoppedRoutes(', 'static void WddmRetainedPauseTail(', 'NTSTATUS WddmSuspendRetained(', 'void WddmPauseForPowerLoss(', 'NTSTATUS WddmResumeRetained('])])
 a.out.write_text(Path(__file__).with_name('retained_power_test.c').read_text().replace('/* ACTUAL_SOURCE */',body))

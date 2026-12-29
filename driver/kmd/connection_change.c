@@ -38,7 +38,7 @@ void ConnectionChangeStartReset(_Inout_ BC250_DEVICE* Device)
     KeAcquireSpinLock(&s->Lock, &irql);
     WddmConnectionStartReset(&s->Queue);
     s->Reporting = FALSE;
-    s->PathState = 0;
+    Bc250DisplayPathStateReset(s->PathState, BC250_DISPLAY_MAX_TARGETS);
     KeReleaseSpinLock(&s->Lock, irql);
     InterlockedExchange(&s->ModelActive, 0);
     InterlockedExchange(&s->FirstSetTimingsLogged, 0);
@@ -121,33 +121,51 @@ int ConnectionChangeApplyTargetState(_Inout_ BC250_DEVICE* Device, ULONG TargetI
     return result;
 }
 
-BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device)
+BOOLEAN ConnectionChangePathActiveForTarget(_In_ BC250_DEVICE* Device, ULONG TargetId)
 {
     BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
+    const int slot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, TargetId);
     KIRQL irql;
     BOOLEAN active;
     KeAcquireSpinLock(&s->Lock, &irql);
-    active = (s->PathState == 2u) ? TRUE : FALSE;
+    active = (Bc250DisplayPathStateGet(s->PathState, BC250_DISPLAY_MAX_TARGETS, slot) == 2ul) ? TRUE : FALSE;
     KeReleaseSpinLock(&s->Lock, irql);
     return active;
 }
 
-void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active)
+void ConnectionChangePathSetActiveForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Active)
 {
     BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
+    const int slot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, TargetId);
     KIRQL irql;
     KeAcquireSpinLock(&s->Lock, &irql);
-    s->PathState = Active ? 2u : 1u;
+    Bc250DisplayPathStateSet(s->PathState, BC250_DISPLAY_MAX_TARGETS, slot, Active ? 2ul : 1ul);
     KeReleaseSpinLock(&s->Lock, irql);
+}
+
+void ConnectionChangePathForgetForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId)
+{
+    BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
+    const int slot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, TargetId);
+    KIRQL irql;
+    KeAcquireSpinLock(&s->Lock, &irql);
+    Bc250DisplayPathStateSet(s->PathState, BC250_DISPLAY_MAX_TARGETS, slot, 0ul);
+    KeReleaseSpinLock(&s->Lock, irql);
+}
+
+BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device)
+{
+    return ConnectionChangePathActiveForTarget(Device, BC250_CHILD_UID);
+}
+
+void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active)
+{
+    ConnectionChangePathSetActiveForTarget(Device, BC250_CHILD_UID, Active);
 }
 
 void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device)
 {
-    BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
-    KIRQL irql;
-    KeAcquireSpinLock(&s->Lock, &irql);
-    s->PathState = 0u;
-    KeReleaseSpinLock(&s->Lock, irql);
+    ConnectionChangePathForgetForTarget(Device, BC250_CHILD_UID);
 }
 
 NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
