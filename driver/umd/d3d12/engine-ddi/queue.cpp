@@ -64,11 +64,11 @@ HRESULT complete_submit_locked(EngineQueue* q, uint64_t signalled, uint64_t* out
 }
 
 // Submits lists on q followed by retirement tracking. The caller holds q->submit_lock.
-HRESULT submit_locked(EngineQueue* q, UINT count, ID3D12CommandList* const* lists) noexcept {
+HRESULT submit_locked(EngineQueue* q, UINT count, ID3D12CommandList* const* lists, uint64_t* out_value) noexcept {
     // From here until retirement tracking succeeds, the queue has work that no signal covers (state bit 0).
     const uint64_t signalled = q->state.fetch_or(1) >> 1;
     if (count) q->queue->ExecuteCommandLists(count, lists);
-    return complete_submit_locked(q, signalled);
+    return complete_submit_locked(q, signalled, out_value);
 }
 
 // ---- Initialization of committed render targets and depth-stencil resources ------------------------------------
@@ -100,8 +100,8 @@ void unlink(DeviceContext* c, ResourceRecord* r, uint32_t state) noexcept {
 // The caller holds init_lock and the submit_lock of the queue that will run the list. A list whose last batch has
 // not completed is never reset and never waited for on the CPU: a batch can sit behind a queue Wait that only the
 // application's later work satisfies. Another list is made instead.
-HRESULT record_batch(DeviceContext* c, D3D12_COMMAND_LIST_TYPE target_type, size_t* index,
-                     PendingRelease** init_pins) noexcept {
+HRESULT record_batch(DeviceContext* c, EngineQueue* target, size_t* index, PendingRelease** init_pins) noexcept {
+    const auto target_type = target->type;
     if (init_pins) *init_pins = nullptr;
     HRESULT hr = S_OK;
     if (!c->init_fence) {
@@ -109,10 +109,16 @@ HRESULT record_batch(DeviceContext* c, D3D12_COMMAND_LIST_TYPE target_type, size
                                     reinterpret_cast<void**>(&c->init_fence));
         if (FAILED(hr)) return hr;
     }
-    const uint64_t completed = c->init_fence->GetCompletedValue();
+    // The shared fence orders readers. A signal on a different queue cannot retire this allocator.
+    if (c->init_fence->GetCompletedValue() == kFenceRemoved) return DXGI_ERROR_DEVICE_REMOVED;
+    const uint64_t completed = observed_value(target);
     if (completed == kFenceRemoved) return DXGI_ERROR_DEVICE_REMOVED;
     size_t i = 0;
-    while (i < c->init_lists.size() && (c->init_lists[i].type != target_type || c->init_lists[i].value > completed)) ++i;
+    for (; i < c->init_lists.size(); ++i) {
+        const auto& pair = c->init_lists[i];
+        if (pair.type != target_type) continue;
+        if (!pair.owner_id || (pair.owner_id == target->id && pair.value <= completed)) break;
+    }
     if (i < c->init_lists.size()) {
         DeviceContext::InitList& idle = c->init_lists[i];
         hr = idle.allocator->Reset();
@@ -305,16 +311,18 @@ HRESULT flush_initializations(DeviceContext* c, EngineQueue* q, uint64_t* value,
         }
         if (target) {
             size_t index = 0;
-            HRESULT hr = record_batch(c, target->type, &index, &batch_pins);
+            uint64_t retirement = 0;
+            HRESULT hr = record_batch(c, target, &index, &batch_pins);
             if (SUCCEEDED(hr)) {
                 ID3D12CommandList* list = c->init_lists[index].list;
                 batch_submitted = true;
-                hr = submit_locked(target, 1, &list);
+                hr = submit_locked(target, 1, &list, &retirement);
             }
             if (SUCCEEDED(hr)) hr = target->queue->Signal(c->init_fence, current_value + 1);
             if (SUCCEEDED(hr)) {
                 ++current_value;
-                c->init_lists[index].value = current_value;
+                c->init_lists[index].owner_id = target->id;
+                c->init_lists[index].value = retirement;
                 c->init_value.store(current_value, std::memory_order_release);
                 target->init_waited = current_value;
             } else {
@@ -424,6 +432,11 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
         delete q;
     };
 
+    q->id = c->next_id.fetch_add(1);
+    if (!q->id) {
+        unreserve();
+        return E_UNEXPECTED;
+    }
     ID3D12CommandQueue* queue = nullptr;
     HRESULT hr = c->funcs.CreateCommandQueue(c->device, desc, cookie, __uuidof(ID3D12CommandQueue),
                                              reinterpret_cast<void**>(&queue));
@@ -460,7 +473,6 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
     q->queue = queue;
     q->fence = fence;
     q->vk_timeline = vk_timeline;
-    q->id = c->next_id.fetch_add(1);
     q->slot = slot;
     q->type = static_cast<D3D12_COMMAND_LIST_TYPE>(desc->Type);
     q->state.store(initial_value << 1);
@@ -499,7 +511,17 @@ QueueClose destroy_engine_queue(EngineQueue* q) noexcept {
     c->queue_mask &= ~(uint64_t{1} << q->slot);
     c->queues[q->slot] = nullptr;
     ReleaseSRWLockExclusive(&c->lock);
-    if (!clean)
+    // Drop the context lock before taking init_lock. A replacement can already own this slot.
+    if (clean) {
+        AcquireSRWLockExclusive(&c->init_lock);
+        for (auto& pair : c->init_lists) {
+            if (pair.owner_id == q->id && pair.value <= done) {
+                pair.owner_id = 0;
+                pair.value = 0;
+            }
+        }
+        ReleaseSRWLockExclusive(&c->init_lock);
+    } else
         log_line("queue %llu destroyed without proven retirement (fence %llu, signalled %llu, unsignalled work %d): "
                  "later releases stay pending",
                  static_cast<unsigned long long>(q->id), static_cast<unsigned long long>(done),

@@ -150,7 +150,8 @@ struct FakeAllocator final : ID3D12CommandAllocator {
         if (out) *out = nullptr;
         return E_NOTIMPL;
     }
-    HRESULT STDMETHODCALLTYPE Reset() override { return S_OK; }
+    unsigned resets = 0;
+    HRESULT STDMETHODCALLTYPE Reset() override { ++resets; return S_OK; }
 };
 
 struct FakeFence final : ID3D12Fence {
@@ -611,6 +612,7 @@ struct FakeEngine {
     VkSemaphore timeline_sem = (VkSemaphore)(uint64_t{0x1'0000'7001ull});
     uint64_t timeline_submitted = 0;
     uint64_t timeline_completed = 0;
+    VkResult timeline_read_result = VK_SUCCESS;
     HRESULT timeline_query_hr = S_OK;
     bool timeline_query_override = false;
     uint64_t timeline_query_value = 0;
@@ -806,6 +808,7 @@ HRESULT APIENTRY fake_query_queue_state(void*, UINT64* out_val) {
 }
 VkResult VKAPI_CALL fake_vk_get_sem_val(VkDevice, VkSemaphore sem, uint64_t* pValue) {
     if (!g_eng || sem != g_eng->timeline_sem || !pValue) return VK_ERROR_DEVICE_LOST;
+    if (g_eng->timeline_read_result != VK_SUCCESS) return g_eng->timeline_read_result;
     *pValue = g_eng->timeline_completed;
     return VK_SUCCESS;
 }
@@ -1274,6 +1277,96 @@ void test_execute_command_lists_mode_init_paths() {
     }
 }
 
+void test_abi16_init_retirement() {
+    // Fail the timeline read at close or before reset. Also test a clean close and a short timeline.
+    for (unsigned mode = 0; mode < 5; ++mode) {
+        TestRig rig(true, 50);
+        auto* q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        if (!q) continue;
+        const uint64_t id = q->id;
+        const uint32_t slot = q->slot;
+        auto& lists = rig.ctx->init_lists;
+        auto resets = [&](size_t i) { return static_cast<FakeAllocator*>(lists[i].allocator)->resets; };
+        FakeResource resources[4];
+        engine_ddi::ResourceRecord targets[4]{};
+        auto submit = [&](unsigned i) {
+            auto& rt = targets[i];
+            rt.h.tag = engine_ddi::Tag::Resource;
+            rt.h.device = rig.ctx;
+            rt.h.engine = &resources[i];
+            rt.desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            engine_ddi::queue_initialization(rig.ctx, &rt);
+            return engine_ddi::execute_command_lists(q, 0, nullptr);
+        };
+
+        // The first batch ends at 53. Its shared initialization fence already reads 1.
+        rig.eng.timeline_auto_complete = false;
+        rig.eng.timeline_query_override = true;
+        rig.eng.timeline_query_value = 53;
+        check(submit(0) == S_OK && lists.size() == 1 && lists[0].owner_id == id && lists[0].value == 53 &&
+                  rig.ctx->init_fence && rig.ctx->init_fence->GetCompletedValue() == 1,
+              "init %u: record the final timeline value of the first batch", mode);
+        rig.eng.timeline_query_override = false;
+        if (mode == 4) {
+            // A wait-only submit can advance the engine timeline before the shell queries it again.
+            rig.eng.timeline_submitted = rig.eng.timeline_completed = 54;
+            check((q->state.load() >> 1) == 53 && submit(1) == S_OK && lists.size() == 1 &&
+                      lists[0].owner_id == id && lists[0].value == 55 && resets(0) == 1 &&
+                      rig.ctx->init_failure == S_OK && !rig.eng.device_errors && !rig.eng.timeline_wait_calls,
+                  "init: progress beyond the shell snapshot allows reuse without a device error");
+            rig.eng.timeline_completed = rig.eng.timeline_submitted;
+            engine_ddi::destroy_engine_queue(q);
+            continue;
+        }
+        rig.eng.timeline_submitted = 53;
+        rig.eng.timeline_completed = 52;
+        check(submit(1) == S_OK && lists.size() == 2 && lists[0].value == 53 && lists[1].value == 54 && !resets(0),
+              "init %u: at 52 leave the first allocator untouched", mode);
+        rig.eng.timeline_completed = 53;
+        check(submit(2) == S_OK && lists.size() == 2 && lists[0].value == 55 && lists[1].value == 54 &&
+                  resets(0) == 1 && !rig.eng.timeline_wait_calls,
+              "init %u: at 53 reuse the first allocator without waiting", mode);
+
+        if (mode == 3) {
+            rig.eng.timeline_completed = 55;
+            rig.eng.timeline_read_result = VK_ERROR_DEVICE_LOST;
+            check(submit(3) == DXGI_ERROR_DEVICE_REMOVED && rig.ctx->init_failure == DXGI_ERROR_DEVICE_REMOVED &&
+                      rig.eng.device_errors == 1 && rig.eng.submits.size() == 3 && lists.size() == 2 &&
+                      resets(0) == 1 && !resets(1) && !rig.ctx->init_pending && !rig.ctx->init_head,
+                  "init: a failed timeline read prevents reset and submission");
+            check(engine_ddi::destroy_engine_queue(q) == engine_ddi::QueueClose::NotRetired,
+                  "init: the failed timeline read leaves retirement unproven");
+            continue;
+        }
+
+        const bool clean = mode == 0;
+        rig.eng.timeline_completed = mode == 1 ? 54 : 55;
+        if (mode == 2) rig.eng.timeline_read_result = VK_ERROR_DEVICE_LOST;
+        const auto closed = engine_ddi::destroy_engine_queue(q);
+        const uint64_t owner = clean ? 0 : id;
+        check(closed == (clean ? engine_ddi::QueueClose::Retired : engine_ddi::QueueClose::NotRetired) &&
+                  rig.ctx->retirement_lost != clean && lists.size() == 2 &&
+                  lists[0].owner_id == owner && lists[1].owner_id == owner,
+              "init %u: only a clean close clears the owner of both lists", mode);
+
+        // A new queue can reuse the slot. Its progress cannot prove that the old work finished.
+        rig.eng.timeline_read_result = VK_SUCCESS;
+        rig.eng.timeline_auto_complete = true;
+        rig.eng.timeline_submitted = rig.eng.timeline_completed = 100;
+        q = rig.make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        if (!q) continue;
+        check(q->slot == slot && q->id != id, "init %u: new queue in the old slot", mode);
+        const unsigned used = clean ? 0u : 2u;
+        check(submit(3) == S_OK && lists.size() == (clean ? 2u : 3u) &&
+                  lists[used].owner_id == q->id && lists[used].value == 101 &&
+                  resets(0) == (clean ? 2u : 1u) && !resets(1) && !rig.eng.timeline_wait_calls,
+              "init %u: reuse an allocator from the previous queue only after a clean close", mode);
+        check(engine_ddi::destroy_engine_queue(q) == engine_ddi::QueueClose::Retired &&
+                  lists.size() >= 2 && lists[0].owner_id == owner && lists[1].owner_id == owner,
+              "init %u: closing the new queue preserves any unproven owner", mode);
+    }
+}
+
 void test_abi16_timeline_fusion_and_history_wait() {
     const auto full = D3D12DDI_COMMAND_LIST_FLAG_0010_ENABLE_FULLPIPELINE_MARKERS;
 
@@ -1531,6 +1624,7 @@ int main() {
     test_execute_bundle_enabled_repeated_and_disabled();
     test_copy_compute_and_high_word_split();
     test_execute_command_lists_mode_init_paths();
+    test_abi16_init_retirement();
     test_abi16_timeline_fusion_and_history_wait();
     test_fast_guard_lifecycle_transitions();
     if (g_failures) {

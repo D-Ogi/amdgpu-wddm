@@ -253,7 +253,8 @@ uint64_t observed_value(EngineQueue* queue) noexcept;
 // The caller holds submit_lock and has already set state bit 0 before invoking the engine submission.
 HRESULT complete_submit_locked(EngineQueue* queue, uint64_t signalled, uint64_t* out_value = nullptr) noexcept;
 // Submits lists on the queue followed by retirement tracking (queue.cpp). The caller holds submit_lock.
-HRESULT submit_locked(EngineQueue* queue, UINT count, ID3D12CommandList* const* lists) noexcept;
+HRESULT submit_locked(EngineQueue* queue, UINT count, ID3D12CommandList* const* lists,
+                      uint64_t* out_value = nullptr) noexcept;
 
 struct ResourceRecord;
 struct Replay;                                  // replay.h: deferred command-list replay
@@ -453,10 +454,11 @@ public:
     struct InitList {
         ID3D12CommandAllocator* allocator;
         ID3D12GraphicsCommandList* list;
-        uint64_t value;                         // the init_fence value after its last batch: idle once reached
+        uint64_t value;                         // retirement mark of the last batch on owner_id
         D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT; // DIRECT (default), or COMPUTE/COPY when no DIRECT queue exists
+        uint64_t owner_id = 0;                  // zero until first use or after the sender retires at close
     };
-    std::vector<InitList> init_lists;           // grows only while every list still has a batch in flight
+    std::vector<InitList> init_lists;           // protected by init_lock
     ID3D12Fence* init_fence = nullptr;          // signalled after each batch, on the queue that ran it
     std::atomic<bool> init_pending{false};      // lock-free fast-check: true while init_head is non-empty or flushing
     std::atomic<uint64_t> init_value{0};        // the last value signalled on init_fence

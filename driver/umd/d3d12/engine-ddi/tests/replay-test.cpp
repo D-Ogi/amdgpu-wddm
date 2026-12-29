@@ -1413,6 +1413,7 @@ public:
     uint32_t update_tile_mappings_calls = 0;
     ID3D12Heap* last_tile_heap = nullptr;
     HRESULT signal_failure = E_FAIL;
+    bool delay_signals = false;
     void STDMETHODCALLTYPE UpdateTileMappings(ID3D12Resource*, UINT, const D3D12_TILED_RESOURCE_COORDINATE*,
                                               const D3D12_TILE_REGION_SIZE*, ID3D12Heap* heap, UINT,
                                               const D3D12_TILE_RANGE_FLAGS*, const UINT*, const UINT*,
@@ -1434,7 +1435,7 @@ public:
     void STDMETHODCALLTYPE EndEvent() override {}
     HRESULT STDMETHODCALLTYPE Signal(ID3D12Fence* fence, UINT64 value) override {
         if (++signal_calls == fail_signal_at) return signal_failure;
-        return fence->Signal(value);
+        return delay_signals ? S_OK : fence->Signal(value);
     }
     uint32_t wait_calls = 0;
     HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence*, UINT64) override { ++wait_calls; return S_OK; }
@@ -3243,7 +3244,7 @@ int main() {
         q.context = &f.context; q.queue = &queue; q.fence = &fence;
         q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         f.context.queues[0] = &q; f.context.queue_mask = 1;
-        f.context.init_fence = &init_fence;
+        q.id = 1; f.context.init_fence = &init_fence;
         f.context.init_lists.push_back({&allocator, &init_list, 0});
         ListBox& application = f.list();
         f.reset(application); f.close(application);
@@ -3279,6 +3280,58 @@ int main() {
         f.context.queues[0] = nullptr; f.context.queue_mask = 0;
     }
 
+    // Two DIRECT queues can finish initialization in reverse order. A global signal of 2 does not
+    // prove that the allocator of the first batch is idle. No wait on A may be added to queue B.
+    {
+        Fixture f;
+        Objects objects(&f.context), more(&f.context);
+        FakeQueue a, b;
+        FakeFence first, second, init;
+        FakeAllocator alloc1, alloc2;
+        FakeList list1, list2;
+        list1.caller = list2.caller = self;
+        EngineQueue q1{}, q2{};
+        q1.context = q2.context = &f.context;
+        q1.type = q2.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        q1.id = 41; q1.queue = &a; q1.fence = &first;
+        q2.id = 42; q2.queue = &b; q2.fence = &second; q2.slot = 1;
+        f.context.queues[0] = &q1;
+        f.context.queues[1] = &q2;
+        f.context.queue_mask = 3;
+        f.context.init_fence = &init;
+        f.context.init_lists.push_back({&alloc1, &list1, 0});
+        f.context.init_lists.push_back({&alloc2, &list2, 0});
+        a.delay_signals = true;
+        queue_initialization(&f.context, &objects.texture);
+        check(execute_command_lists(&q1, 0, nullptr) == S_OK && init.value == 0 && first.value == 0 &&
+                  a.execute_calls == 1 && alloc1.calls_at_reset == 0 && alloc2.calls_at_reset == UINT64_MAX,
+              "reverse completion: A has a pending batch");
+        queue_initialization(&f.context, &objects.texture2);
+        check(execute_command_lists(&q2, 0, nullptr) == S_OK && init.value == 2 && first.value == 0 &&
+                  b.execute_calls == 1 && alloc2.calls_at_reset == 0,
+              "reverse completion: B signals 2 before A signals 1");
+        alloc1.calls_at_reset = alloc2.calls_at_reset = UINT64_MAX;
+        queue_initialization(&f.context, &more.texture);
+        const HRESULT hr = execute_command_lists(&q2, 0, nullptr);
+        check(hr == S_OK && alloc1.calls_at_reset == UINT64_MAX && alloc2.calls_at_reset == 0 &&
+                  !b.wait_calls && b.execute_calls == 2 && f.context.init_lists.size() == 2,
+              "reverse completion: B reuses only its own pair (A reset %u, B reset %u)",
+              unsigned(alloc1.calls_at_reset != UINT64_MAX), unsigned(alloc2.calls_at_reset != UINT64_MAX));
+        first.Signal(q1.state.load() >> 1);
+        init.Signal(1);
+        a.delay_signals = false;
+        alloc1.calls_at_reset = UINT64_MAX;
+        queue_initialization(&f.context, &more.texture2);
+        check(execute_command_lists(&q1, 0, nullptr) == S_OK && alloc1.calls_at_reset == 0 &&
+                  f.context.init_lists.size() == 2 && !a.wait_calls,
+              "reverse completion: A reuses its own completed pair");
+        release_initialization(&f.context);
+        check(!alloc1.refs && !alloc2.refs && !list1.refs && !list2.refs && !init.refs,
+              "reverse completion: released both pairs and the shared fence");
+        f.context.queues[0] = f.context.queues[1] = nullptr;
+        f.context.queue_mask = 0;
+    }
+
     // A removed device gives no proof that the previous batch has finished.
     {
         Fixture f;
@@ -3292,7 +3345,7 @@ int main() {
         q.context = &f.context; q.queue = &queue; q.fence = &fence;
         q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         f.context.queues[0] = &q; f.context.queue_mask = 1;
-        f.context.init_fence = &init_fence;
+        q.id = 1; f.context.init_fence = &init_fence;
         f.context.init_lists.push_back({&allocator, &init_list, 1});
         f.context.init_value = 1;
         init_fence.value = kFenceRemoved;
@@ -8686,7 +8739,7 @@ int main() {
             q.context = &f.context; q.queue = &queue; q.fence = &fence;
             q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
             f.context.queues[0] = &q; f.context.queue_mask = 1;
-            f.context.init_fence = &init_fence;
+            q.id = 1; f.context.init_fence = &init_fence;
             f.context.init_lists.push_back({&allocator, &init_list, 0});
             ListBox& application = f.list();
             f.reset(application); f.close(application);
