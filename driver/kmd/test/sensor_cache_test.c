@@ -437,6 +437,126 @@ static void test_full_table_session(void)
     CHECK(session.HasFullTable == 0u && session.FullTable.power_mw[0] == 0u);
 }
 
+static void test_full_table_copy_all_46_fields(void)
+{
+    NagiPhxSmuMetricsFull src;
+    struct nagi_phx_telemetry_table dst;
+    unsigned int i;
+
+    memset(&src, 0, sizeof(src));
+    memset(&dst, 0xA5, sizeof(dst));
+
+    /* Populate every scalar element across all 46 fields with a distinct unique value
+     * so swapping any two same-size fields or array lanes fails immediately. */
+    src.gfxclk_mhz = 1001u;
+    src.socclk_mhz = 1002u;
+    src.vclk_mhz = 1003u;
+    src.dclk_mhz = 1004u;
+    src.memclk_mhz = 1005u;
+    src.spare = 1006u;
+    src.gfx_activity_centi = 1007u;
+    src.uvd_activity_centi = 1008u;
+    for (i = 0u; i < 2u; i++) {
+        src.voltage_mv[i] = (uint16_t)(1010u + i);
+        src.current_ma[i] = (uint16_t)(1020u + i);
+        src.power_mw[i] = (uint16_t)(1030u + i);
+    }
+    for (i = 0u; i < 8u; i++) {
+        src.core_frequency_mhz[i] = (uint16_t)(1100u + i);
+        src.core_power_mw[i] = (uint16_t)(1200u + i);
+        src.core_temperature_centi_c[i] = (uint16_t)(1300u + i);
+        src.avg_core_c0_residency[i] = (uint16_t)(1400u + i);
+    }
+    src.l3_frequency_mhz = 1501u;
+    src.l3_temperature_centi_c = 1502u;
+    src.gfx_temp_centi_c = 1503u;
+    src.soc_temp_centi_c = 1504u;
+    src.throttler_status = 1505u;
+    src.current_socket_power_mw = 1506u;
+    src.stapm_opn_limit_w = 1507u;
+    src.stapm_current_limit_w = 1508u;
+    src.apu_power_mw = 0x20010001u;
+    src.dgpu_power_mw = 0x20020002u;
+    src.vdd_tdc_value_ma = 1509u;
+    src.soc_tdc_value_ma = 1510u;
+    src.vdd_edc_value_ma = 1511u;
+    src.soc_edc_value_ma = 1512u;
+    src.infra_cpu_max_freq_mhz = 1513u;
+    src.infra_gfx_max_freq_mhz = 1514u;
+    src.skin_temp_centi_c = 1515u;
+    src.device_state = 1516u;
+    src.cur_temp_centi_c = 1517u;
+    src.filter_alpha_value = 1518u;
+    src.avg_gfxclk_mhz = 1519u;
+    src.avg_fclk_mhz = 1520u;
+    src.avg_gfx_activity_centi = 1521u;
+    src.avg_socclk_mhz = 1522u;
+    src.avg_vclk_mhz = 1523u;
+    src.avg_vcn_activity_centi = 1524u;
+    src.avg_dram_reads = 1525u;
+    src.avg_dram_writes = 1526u;
+    src.avg_socket_power_mw = 1527u;
+    src.avg_core_power_mw = 1528u;
+    src.metrics_counter = 0x20030003u;
+
+    /* NULL guard does not fault or overwrite dst. */
+    Bc250PhxSensorsCopyFullTable(NULL, &dst);
+    Bc250PhxSensorsCopyFullTable(&src, NULL);
+    CHECK(dst.gfxclk_mhz == 0xA5A5u);
+
+    Bc250PhxSensorsCopyFullTable(&src, &dst);
+    CHECK(dst.gfxclk_mhz == 1001u);
+    CHECK(dst.socclk_mhz == 1002u);
+    CHECK(dst.vclk_mhz == 1003u);
+    CHECK(dst.dclk_mhz == 1004u);
+    CHECK(dst.memclk_mhz == 1005u);
+    CHECK(dst.spare == 1006u);
+    CHECK(dst.gfx_activity_centi == 1007u);
+    CHECK(dst.uvd_activity_centi == 1008u);
+    for (i = 0u; i < 2u; i++) {
+        CHECK(dst.voltage_mv[i] == (uint16_t)(1010u + i));
+        CHECK(dst.current_ma[i] == (uint16_t)(1020u + i));
+        CHECK(dst.power_mw[i] == (uint16_t)(1030u + i));
+    }
+    for (i = 0u; i < 8u; i++) {
+        CHECK(dst.core_frequency_mhz[i] == (uint16_t)(1100u + i));
+        CHECK(dst.core_power_mw[i] == (uint16_t)(1200u + i));
+        CHECK(dst.core_temperature_centi_c[i] == (uint16_t)(1300u + i));
+        CHECK(dst.avg_core_c0_residency[i] == (uint16_t)(1400u + i));
+    }
+    CHECK(dst.l3_frequency_mhz == 1501u);
+    CHECK(dst.l3_temperature_centi_c == 1502u);
+    CHECK(dst.gfx_temp_centi_c == 1503u);
+    CHECK(dst.soc_temp_centi_c == 1504u);
+    CHECK(dst.throttler_status == 1505u);
+    CHECK(dst.current_socket_power_mw == 1506u);
+    CHECK(dst.stapm_opn_limit_w == 1507u);
+    CHECK(dst.stapm_current_limit_w == 1508u);
+    CHECK(dst.apu_power_mw == 0x20010001u);
+    CHECK(dst.dgpu_power_mw == 0x20020002u);
+    CHECK(dst.vdd_tdc_value_ma == 1509u);
+    CHECK(dst.soc_tdc_value_ma == 1510u);
+    CHECK(dst.vdd_edc_value_ma == 1511u);
+    CHECK(dst.soc_edc_value_ma == 1512u);
+    CHECK(dst.infra_cpu_max_freq_mhz == 1513u);
+    CHECK(dst.infra_gfx_max_freq_mhz == 1514u);
+    CHECK(dst.skin_temp_centi_c == 1515u);
+    CHECK(dst.device_state == 1516u);
+    CHECK(dst.cur_temp_centi_c == 1517u);
+    CHECK(dst.filter_alpha_value == 1518u);
+    CHECK(dst.avg_gfxclk_mhz == 1519u);
+    CHECK(dst.avg_fclk_mhz == 1520u);
+    CHECK(dst.avg_gfx_activity_centi == 1521u);
+    CHECK(dst.avg_socclk_mhz == 1522u);
+    CHECK(dst.avg_vclk_mhz == 1523u);
+    CHECK(dst.avg_vcn_activity_centi == 1524u);
+    CHECK(dst.avg_dram_reads == 1525u);
+    CHECK(dst.avg_dram_writes == 1526u);
+    CHECK(dst.avg_socket_power_mw == 1527u);
+    CHECK(dst.avg_core_power_mw == 1528u);
+    CHECK(dst.metrics_counter == 0x20030003u);
+}
+
 int main(void)
 {
     test_phoenix();
@@ -448,6 +568,7 @@ int main(void)
     test_overlapping_resets();
     test_reset_across_close();
     test_full_table_session();
+    test_full_table_copy_all_46_fields();
     printf("Sensor cache checks %u, failures %u\n", checks, failures);
     return failures ? 1 : 0;
 }

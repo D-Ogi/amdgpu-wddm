@@ -16,61 +16,50 @@ static __inline void Bc250PhxSensorsClearFullTable(BC250_PHX_SENSOR_SESSION *ses
     session->FullTable = emptyTable;
 }
 
+#define BC250_PHX_TBL_FIELD_MATCH(f) \
+    (offsetof(NagiPhxSmuMetricsFull, f) == offsetof(struct nagi_phx_telemetry_table, f) && \
+     sizeof(((const NagiPhxSmuMetricsFull *)0)->f) == sizeof(((const struct nagi_phx_telemetry_table *)0)->f))
+
+typedef char bc250_phx_full_table_layout_check[
+    (sizeof(NagiPhxSmuMetricsFull) == 160u && sizeof(struct nagi_phx_telemetry_table) == 160u &&
+     BC250_PHX_TBL_FIELD_MATCH(gfxclk_mhz) && BC250_PHX_TBL_FIELD_MATCH(socclk_mhz) &&
+     BC250_PHX_TBL_FIELD_MATCH(vclk_mhz) && BC250_PHX_TBL_FIELD_MATCH(dclk_mhz) &&
+     BC250_PHX_TBL_FIELD_MATCH(memclk_mhz) && BC250_PHX_TBL_FIELD_MATCH(spare) &&
+     BC250_PHX_TBL_FIELD_MATCH(gfx_activity_centi) && BC250_PHX_TBL_FIELD_MATCH(uvd_activity_centi) &&
+     BC250_PHX_TBL_FIELD_MATCH(voltage_mv) && BC250_PHX_TBL_FIELD_MATCH(current_ma) &&
+     BC250_PHX_TBL_FIELD_MATCH(power_mw) && BC250_PHX_TBL_FIELD_MATCH(core_frequency_mhz) &&
+     BC250_PHX_TBL_FIELD_MATCH(core_power_mw) && BC250_PHX_TBL_FIELD_MATCH(core_temperature_centi_c) &&
+     BC250_PHX_TBL_FIELD_MATCH(l3_frequency_mhz) && BC250_PHX_TBL_FIELD_MATCH(l3_temperature_centi_c) &&
+     BC250_PHX_TBL_FIELD_MATCH(gfx_temp_centi_c) && BC250_PHX_TBL_FIELD_MATCH(soc_temp_centi_c) &&
+     BC250_PHX_TBL_FIELD_MATCH(throttler_status) && BC250_PHX_TBL_FIELD_MATCH(current_socket_power_mw) &&
+     BC250_PHX_TBL_FIELD_MATCH(stapm_opn_limit_w) && BC250_PHX_TBL_FIELD_MATCH(stapm_current_limit_w) &&
+     BC250_PHX_TBL_FIELD_MATCH(apu_power_mw) && BC250_PHX_TBL_FIELD_MATCH(dgpu_power_mw) &&
+     BC250_PHX_TBL_FIELD_MATCH(vdd_tdc_value_ma) && BC250_PHX_TBL_FIELD_MATCH(soc_tdc_value_ma) &&
+     BC250_PHX_TBL_FIELD_MATCH(vdd_edc_value_ma) && BC250_PHX_TBL_FIELD_MATCH(soc_edc_value_ma) &&
+     BC250_PHX_TBL_FIELD_MATCH(infra_cpu_max_freq_mhz) && BC250_PHX_TBL_FIELD_MATCH(infra_gfx_max_freq_mhz) &&
+     BC250_PHX_TBL_FIELD_MATCH(skin_temp_centi_c) && BC250_PHX_TBL_FIELD_MATCH(device_state) &&
+     BC250_PHX_TBL_FIELD_MATCH(cur_temp_centi_c) && BC250_PHX_TBL_FIELD_MATCH(filter_alpha_value) &&
+     BC250_PHX_TBL_FIELD_MATCH(avg_gfxclk_mhz) && BC250_PHX_TBL_FIELD_MATCH(avg_fclk_mhz) &&
+     BC250_PHX_TBL_FIELD_MATCH(avg_gfx_activity_centi) && BC250_PHX_TBL_FIELD_MATCH(avg_socclk_mhz) &&
+     BC250_PHX_TBL_FIELD_MATCH(avg_vclk_mhz) && BC250_PHX_TBL_FIELD_MATCH(avg_vcn_activity_centi) &&
+     BC250_PHX_TBL_FIELD_MATCH(avg_dram_reads) && BC250_PHX_TBL_FIELD_MATCH(avg_dram_writes) &&
+     BC250_PHX_TBL_FIELD_MATCH(avg_socket_power_mw) && BC250_PHX_TBL_FIELD_MATCH(avg_core_power_mw) &&
+     BC250_PHX_TBL_FIELD_MATCH(avg_core_c0_residency) && BC250_PHX_TBL_FIELD_MATCH(metrics_counter))
+    ? 1 : -1];
+
+#undef BC250_PHX_TBL_FIELD_MATCH
+
 static __inline void Bc250PhxSensorsCopyFullTable(const NagiPhxSmuMetricsFull *src,
                                                   struct nagi_phx_telemetry_table *dst)
 {
-    unsigned int i;
+    const unsigned char *s = (const unsigned char *)src;
+    unsigned char *d = (unsigned char *)dst;
+    size_t i;
 
-    dst->gfxclk_mhz = src->gfxclk_mhz;
-    dst->socclk_mhz = src->socclk_mhz;
-    dst->vclk_mhz = src->vclk_mhz;
-    dst->dclk_mhz = src->dclk_mhz;
-    dst->memclk_mhz = src->memclk_mhz;
-    dst->spare = src->spare;
-    dst->gfx_activity_centi = src->gfx_activity_centi;
-    dst->uvd_activity_centi = src->uvd_activity_centi;
-    for (i = 0u; i < 2u; i++) {
-        dst->voltage_mv[i] = src->voltage_mv[i];
-        dst->current_ma[i] = src->current_ma[i];
-        dst->power_mw[i] = src->power_mw[i];
+    if (src == NULL || dst == NULL) return;
+    for (i = 0u; i < sizeof(*dst); i++) {
+        d[i] = s[i];
     }
-    for (i = 0u; i < 8u; i++) {
-        dst->core_frequency_mhz[i] = src->core_frequency_mhz[i];
-        dst->core_power_mw[i] = src->core_power_mw[i];
-        dst->core_temperature_centi_c[i] = src->core_temperature_centi_c[i];
-        dst->avg_core_c0_residency[i] = src->avg_core_c0_residency[i];
-    }
-    dst->l3_frequency_mhz = src->l3_frequency_mhz;
-    dst->l3_temperature_centi_c = src->l3_temperature_centi_c;
-    dst->gfx_temp_centi_c = src->gfx_temp_centi_c;
-    dst->soc_temp_centi_c = src->soc_temp_centi_c;
-    dst->throttler_status = src->throttler_status;
-    dst->current_socket_power_mw = src->current_socket_power_mw;
-    dst->stapm_opn_limit_w = src->stapm_opn_limit_w;
-    dst->stapm_current_limit_w = src->stapm_current_limit_w;
-    dst->apu_power_mw = src->apu_power_mw;
-    dst->dgpu_power_mw = src->dgpu_power_mw;
-    dst->vdd_tdc_value_ma = src->vdd_tdc_value_ma;
-    dst->soc_tdc_value_ma = src->soc_tdc_value_ma;
-    dst->vdd_edc_value_ma = src->vdd_edc_value_ma;
-    dst->soc_edc_value_ma = src->soc_edc_value_ma;
-    dst->infra_cpu_max_freq_mhz = src->infra_cpu_max_freq_mhz;
-    dst->infra_gfx_max_freq_mhz = src->infra_gfx_max_freq_mhz;
-    dst->skin_temp_centi_c = src->skin_temp_centi_c;
-    dst->device_state = src->device_state;
-    dst->cur_temp_centi_c = src->cur_temp_centi_c;
-    dst->filter_alpha_value = src->filter_alpha_value;
-    dst->avg_gfxclk_mhz = src->avg_gfxclk_mhz;
-    dst->avg_fclk_mhz = src->avg_fclk_mhz;
-    dst->avg_gfx_activity_centi = src->avg_gfx_activity_centi;
-    dst->avg_socclk_mhz = src->avg_socclk_mhz;
-    dst->avg_vclk_mhz = src->avg_vclk_mhz;
-    dst->avg_vcn_activity_centi = src->avg_vcn_activity_centi;
-    dst->avg_dram_reads = src->avg_dram_reads;
-    dst->avg_dram_writes = src->avg_dram_writes;
-    dst->avg_socket_power_mw = src->avg_socket_power_mw;
-    dst->avg_core_power_mw = src->avg_core_power_mw;
-    dst->metrics_counter = src->metrics_counter;
 }
 
 static __inline void Bc250PhxSensorsOpen(BC250_PHX_SENSOR_SESSION *session, uint64_t luid, uint64_t now)
