@@ -33,14 +33,20 @@ def main():
     p.add_argument("--inherited-class-in-current", action="store_true")
     p.add_argument("--gate-dp-stream-blank", action="store_true")
     p.add_argument("--gate-tx-disable", action="store_true")
+    p.add_argument("--adopt-without-vrr", action="store_true")
+    p.add_argument("--adopt-without-sound", action="store_true")
+    p.add_argument("--offer-without-fallback", action="store_true")
+    p.add_argument("--offer-without-end", action="store_true")
+    p.add_argument("--aux-open-leave", action="store_true")
+    p.add_argument("--offer-retains-failure", action="store_true")
     args = p.parse_args()
     source = Path(__file__).resolve().parents[1] / "connector_link.c"
     data = source.read_text(encoding="utf-8")
     types = data[data.index("#define LINK_TAG"):data.index("static ULONGLONG LinkNow")]
     names = (
-        "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall DpInfoRead DpInfoWrite DpInfoStall HdmiInfoOwned HdmiInfoRead HdmiInfoWrite HdmiInfoDelay DpInfoUpdateLocked DpVrrPacketUpdateLocked HdmiVrrPacketUpdateLocked HdmiVrrStopActiveSlotsLocked DpMsaIgnore ClearDeviceVrrState WireReset SourceOff AudioSinkForget ConnectorLinkDisarmVrrLocked Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay PlanWire Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
+        "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall DpInfoRead DpInfoWrite DpInfoStall HdmiInfoOwned HdmiInfoRead HdmiInfoWrite HdmiInfoDelay DpInfoUpdateLocked DpVrrPacketUpdateLocked HdmiVrrPacketUpdateLocked HdmiVrrStopActiveSlotsLocked DpMsaIgnore ClearDeviceVrrState WireReset SourceOff AudioSinkForget ConnectorLinkDisarmVrrLocked Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay PlanWire Plan LogPlanRefusal PlanClasses CloseAux OpenAuxIfClosed LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
         "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable PconCurrent PconRead PconWrite PconDelay PconIoInit PconLowerCeilingLocked ForgetPconLocked ConnectorLinkDisarmPconLocked DscRead DscWrite DscIoInit ConnectorLinkDisarmDscLocked CecRead CecWrite CecDelay CecIoInit CecSnapshotBeginLocked CecCommitDeltaLocked CecSuspendLocked CecResumeReapplyAuxLocked CecResumeReapplyLocked CecDisableOnReleaseLocked "
-        "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable ConnectorLinkCheck TrainingResult MeasureDto WireDepth ApplyPipe PconFailed ApplyPconFrl ApplyPconColor ApplyTraining ApplySink ApplyDp ApplyHdmiStream ApplyTmds ApplyPicture ApplyVrr ApplyCommitted Apply PathAnswer CommitBridge SameWire TimingOnWire AdmitTiming AdmitDetach CommitAdmit CommitBlank CapturePrevious CommitSwitch CommitRecover CommitChange CommitLink ConnectorLinkCommitResult ConnectorLinkCommit "
+        "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable ConnectorLinkCheck TrainingResult MeasureDto WireDepth ApplyPipe PconFailed ApplyPconFrl ApplyPconColor ApplyTraining ApplySink ApplyDp ApplyHdmiStream ApplyTmds ApplyPicture ApplyVrr ApplyCommitted Apply PathAnswer CommitBridge SameWire TimingOnWire InheritedPictureLacks PreserveTiming KeepPicture AdmitTiming AdmitDetach CommitGuard CommitAdmit CommitBlank CapturePrevious CommitSwitch SaveFailedChange CommitRecover CommitChange CommitWrite CanKeepPicture CommitKept CommitLink ConnectorLinkCommitResult ConnectorLinkCommit "
         "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkUsesDsc SuspendStreamLocked SuspendLink ConnectorLinkSuspend ConnectorLinkSuspendLocal ConnectorLinkResume ConnectorLinkResumeChanged "
         "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease ConnectorLinkGetLimits ConnectorLinkGetPconLimits ConnectorLinkUpdateHdrMeta ConnectorLinkUpdateVrrState CecFillReplyFromState ConnectorCecRequest"
     ).split()
@@ -178,11 +184,31 @@ def main():
             if body.count(needle) != 1:
                 raise SystemExit("TX disable mutation anchor changed")
             body = body.replace(needle, "if(c->NeedsDisable)")
-        if args.omit_first_failure and name in ("CommitRecover", "CommitLink"):
-            needle = "RetainFailure(d,&c->Failure);"
-            if body.count(needle) != 1:
-                raise SystemExit("Original failure mutation anchors changed")
-            body = body.replace(needle, "(void)c->Failure;")
+        # Keep each negative control tied to one statement of the live transaction.
+        for enabled, target, needle, change in (
+            (args.adopt_without_vrr, "InheritedPictureLacks",
+                "BC250_VRR_OPTC2_MAX_VTOTAL,&range))return TRUE;", "BC250_VRR_OPTC2_MAX_VTOTAL,&range) && !r->Timing)return TRUE;"),
+            (args.adopt_without_sound, "InheritedPictureLacks",
+                "DpAudioAwaitsModeSet(c->Device,&sink->Info)", "DpAudioAwaitsModeSet(c->Device,&sink->Info) && !r->Timing"),
+            (args.offer_without_fallback, "CommitLink",
+                "&& CanKeepPicture(c,r,Out)", "&& CanKeepPicture(c,r,Out) && !r->Timing"),
+            (args.offer_without_end, "InheritedPictureLacks",
+                "c->Current.Inherited!=LINK_INHERITED_MODE", "c->Current.Inherited==LINK_DRIVER_MODE"),
+            (args.aux_open_leave, "OpenAuxIfClosed",
+                "!held && c->Aux.Open", "!held && NT_SUCCESS(status) && c->Aux.Open"),
+            (args.offer_retains_failure, "CommitLink",
+                "status=CommitKept(c,r,Out,&back,&finish);", "RetainFailure(d,&back.Original);status=CommitKept(c,r,Out,&back,&finish);"),
+        ):
+            if enabled and name == target:
+                if body.count(needle) != 1:
+                    raise SystemExit(f"Connector mutation anchor changed in {target}")
+                body = body.replace(needle, change)
+        if args.omit_first_failure and name == "CommitLink":
+            for value in ("&c->Failure", "&back.Original"):
+                needle = f"RetainFailure(d,{value});"
+                if body.count(needle) != 1:
+                    raise SystemExit("Original failure mutation anchors changed")
+                body = body.replace(needle, "(void)d;")
         chunks.append(f'#line {data.count(chr(10), 0, start)+1} "connector_link.c"\n{body}\n')
     args.out.mkdir(parents=True, exist_ok=True)
     psp_source=source.with_name("psp.c")

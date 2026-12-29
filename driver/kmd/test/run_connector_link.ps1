@@ -3,6 +3,7 @@
 param([Parameter(Mandatory)][string]$Out,[Parameter(Mandatory)][string]$Kits,
       [switch]$OmitGeneration,[switch]$OmitOpenCleanup,[switch]$OmitColdRecovery,[switch]$OmitPrepareCleanup,
       [switch]$OmitFirstFailure,[switch]$NestedHdmiStop,[switch]$OmitDiagnosticReplay,[switch]$WriteRequestedValue,[switch]$WrongRecoveryTarget,[switch]$OmitSurfaceAdopt,[switch]$OmitDetachedMode,[switch]$DropOptcTerm,[switch]$OmitRateLimit,[switch]$OmitDtoCheck,[switch]$OmitInheritedTarget,[switch]$KeepResumeSuspended,[switch]$KeepDisableGeneration,[switch]$GateDpStreamBlank,[switch]$GateTxDisable,
+      [switch]$AdoptWithoutVrr,[switch]$AdoptWithoutSound,[switch]$OfferWithoutFallback,[switch]$OfferWithoutEnd,[switch]$AuxOpenLeave,[switch]$OfferRetainsFailure,
       [ValidateSet('','IgnoresStart','IndexUncompacted','PitchScaled','InheritedInCurrent')][string]$PlanClassMutation='',
       [switch]$ExpectFailure,[switch]$LabOnly,
       [ValidatePattern('^([0-9]+[.][0-9]+[.][0-9]+)?$')][string]$MsvcToolsVersion='')
@@ -36,6 +37,12 @@ try {
     $classFlags=@{IgnoresStart='--class-ignores-start';IndexUncompacted='--class-index-uncompacted'
         PitchScaled='--class-pitch-scaled';InheritedInCurrent='--inherited-class-in-current'}
     if($PlanClassMutation){$extract+=$classFlags[$PlanClassMutation]}
+    if($AdoptWithoutVrr){$extract+='--adopt-without-vrr'}
+    if($AdoptWithoutSound){$extract+='--adopt-without-sound'}
+    if($OfferWithoutFallback){$extract+='--offer-without-fallback'}
+    if($OfferWithoutEnd){$extract+='--offer-without-end'}
+    if($AuxOpenLeave){$extract+='--aux-open-leave'}
+    if($OfferRetainsFailure){$extract+='--offer-retains-failure'}
     & python @extract
     if($LASTEXITCODE){throw 'Connector transaction extraction failed'}
     $vs=& "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -property installationPath
@@ -48,7 +55,7 @@ try {
     $sdk="$Kits/microsoft.windows.sdk.cpp/c/Include/10.0.26100.0"
     $lib="$Kits/microsoft.windows.sdk.cpp.x64/c"
     $extra=@()
-    if($LabOnly){$extra+='/DAMDGPU_WDDM_LAB_FLAVOUR'}
+    if($LabOnly -or $AdoptWithoutVrr){$extra+='/DAMDGPU_WDDM_LAB_FLAVOUR'}
     & $cl @extra /nologo /TC /W4 /WX /O2 /MT "/I$($msvc.FullName)/include" "/I$sdk/ucrt" "/I$repo/third_party/linux-amdgpu" "/I$Out" `
         "/Fo$Out/" "/Fe$Out/connector_link_test.exe" "$PSScriptRoot/connector_link_test.c" "$repo/driver/kmd/edid.c" "$PSScriptRoot/connector_dp_rules.c" "$repo/driver/shim/bc250_dp_cec.c" /link `
         "/LIBPATH:$($msvc.FullName)/lib/x64" "/LIBPATH:$lib/ucrt/x64" "/LIBPATH:$lib/um/x64"
@@ -58,7 +65,7 @@ try {
     $result | Set-Content -Encoding UTF8 "$Out/result.log"
     $result | Write-Output
     if($ExpectFailure) {
-        if((!$OmitGeneration -and !$OmitOpenCleanup -and !$OmitColdRecovery -and !$OmitPrepareCleanup -and !$OmitFirstFailure -and !$NestedHdmiStop -and !$OmitDiagnosticReplay -and !$WriteRequestedValue -and !$WrongRecoveryTarget -and !$OmitSurfaceAdopt -and !$OmitDetachedMode -and !$DropOptcTerm -and !$OmitRateLimit -and !$OmitDtoCheck -and !$OmitInheritedTarget -and !$KeepResumeSuspended -and !$KeepDisableGeneration -and !$GateDpStreamBlank -and !$GateTxDisable -and !$PlanClassMutation) -or $code -ne 1 -or !($result -match '^FAIL line ')){throw 'Negative control did not execute an assertion failure'}
+        if((!$OmitGeneration -and !$OmitOpenCleanup -and !$OmitColdRecovery -and !$OmitPrepareCleanup -and !$OmitFirstFailure -and !$NestedHdmiStop -and !$OmitDiagnosticReplay -and !$WriteRequestedValue -and !$WrongRecoveryTarget -and !$OmitSurfaceAdopt -and !$OmitDetachedMode -and !$DropOptcTerm -and !$OmitRateLimit -and !$OmitDtoCheck -and !$OmitInheritedTarget -and !$KeepResumeSuspended -and !$KeepDisableGeneration -and !$GateDpStreamBlank -and !$GateTxDisable -and !$AdoptWithoutVrr -and !$AdoptWithoutSound -and !$OfferWithoutFallback -and !$OfferWithoutEnd -and !$AuxOpenLeave -and !$OfferRetainsFailure -and !$PlanClassMutation) -or $code -ne 1 -or !($result -match '^FAIL line ')){throw 'Negative control did not execute an assertion failure'}
         Write-Output 'Connector transaction negative control: expected assertion failure'
     } elseif($code){throw 'Connector transaction assertions failed'}
     if(!$ExpectFailure -and !$LabOnly) {

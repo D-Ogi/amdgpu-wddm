@@ -74,6 +74,13 @@ typedef struct LINK_PLAN_REFUSAL {
     ULONG VStartup, VBlank;     // what the OPTC gate compared; VStartup is 0 when DML produced none
 } LINK_PLAN_REFUSAL;
 
+// Both inherited states use the firmware clocks. Only the first can offer a mode set.
+typedef enum LINK_INHERITANCE {
+    LINK_DRIVER_MODE,
+    LINK_INHERITED_MODE,
+    LINK_RESTORED_MODE
+} LINK_INHERITANCE;
+
 typedef struct LINK_MODE {
     BC250_TARGET_TIMING Timing;
     BC250_DML201_PLAN Dml;
@@ -85,7 +92,8 @@ typedef struct LINK_MODE {
     ULONG WireBpc;              // 0 or 8 = RGB 8 bpc; 10 = RGB 10 bpc (Wave D1c)
     ULONG CursorWidth;          // the cursor the DML plan budgeted (dcn_cursor.c): 256, or 0 for no hardware pointer
     ULONG Class;                // BD-407: the plan class of Dml, BC250_SOURCE_PLAN_32 or _64 (display_modes.h)
-    BOOLEAN Valid, Inherited, Hdr10, VrrEligible;
+    LINK_INHERITANCE Inherited;
+    BOOLEAN Valid, Hdr10, VrrEligible;
     BC250_VRR_RANGE VrrRange;
     BC250_PCON_PLAN PconPlan;
     BC250_DSC_PLAN DscPlan;
@@ -102,7 +110,7 @@ typedef struct CONNECTOR_LINK {
     PKTHREAD Owner;
     ULONG Generation, Protocol, PixelKhz, Lanes, Rate, TxKhz;
     unsigned CrystalKhz;
-    ULONG Attempts, Completed, Refused, Phase, Step, AtomValid;
+    ULONG Attempts, Completed, Refused, KeptOffers, Phase, Step, AtomValid;
     ULONG IoOffset, IoAccess;
     // BD-139: what this attachment of the sink admits, 0 for no limit. A failed training at a rate above HBR lowers
     // RateLimit (DPCD LINK_BW_SET), a disagreeing refresh measurement above the DTO reference sets PixelLimitKhz.
@@ -121,7 +129,7 @@ typedef struct CONNECTOR_LINK {
     BC250_CONNECTOR_ATOM_WRITE_DIAG AtomWriteDiag;
     BOOLEAN RecoveryVisible, RecoveryModeActive;
     ULONGLONG Deadline;
-    BOOLEAN Cleanup, Active, Inherited, Suspended, NeedsDisable, ClockSession;
+    BOOLEAN Cleanup, Active, Suspended, NeedsDisable, ClockSession;
     ULONG TrainBpc;             // active DP training wire depth (8 or 10)
     BOOLEAN UsedHdr10;          // sticky once 10 bpc or HDR10 programmed on this link (ensures clean 8-bit reset)
     BOOLEAN UsedDpHdrPackets;   // TRUE once DP GSP VSC/DRM packets were armed on this link
@@ -164,8 +172,18 @@ typedef struct LINK_REQUEST {
 typedef enum LINK_ACTION {
     LINK_ACTION_NONE,             // nothing: the answer is complete
     LINK_ACTION_BLANK,            // the mode stays, and the output is black until the OS flips a plane
+    LINK_ACTION_OFFER,            // a mode set that the current picture can do without
     LINK_ACTION_CHANGE            // the link goes off, and Next goes on when the request has a timing
 } LINK_ACTION;
+
+// Publish these diagnostics only if the failed change is the answer to the request.
+typedef struct LINK_ROLLBACK {
+    BC250_CONNECTOR_FAILURE_DIAG Original;
+    BC250_CONNECTOR_TARGET_DIAG Target;
+    NTSTATUS Status;
+    BOOLEAN Replay;
+    BOOLEAN AudioStopFailed;
+} LINK_ROLLBACK;
 
 // A boundary records the original error before any cleanup can change Last.
 #define LINK_CALL(c,step,expression) do { LinkStep(c,step,FALSE); \
@@ -177,6 +195,7 @@ typedef enum LINK_ACTION {
 static ULONG Protocol(const BC250_SINK* Sink);
 static void CursorPipe(CONNECTOR_LINK* c,const LINK_MODE* m,BOOLEAN WriteTtu);
 static NTSTATUS CloseAux(CONNECTOR_LINK* c);
+static NTSTATUS OpenAuxIfClosed(CONNECTOR_LINK* c,BOOLEAN* Opened);
 static ULONGLONG LinkNow(void) { return KeQueryInterruptTime()/10ull; }
 static int LinkOwned(void* Context)
 {
@@ -343,6 +362,15 @@ static NTSTATUS CloseAux(CONNECTOR_LINK* c)
     status=Bc250AuxClose(&c->Aux);
     c->Cleanup=cleanup;c->Deadline=deadline;
     c->Io.StalledUs=stalled;c->Io.BudgetUs=budget;
+    return status;
+}
+// A failed open can leave the controller open when its own cleanup fails.
+// Close only a session opened by this step, including that case.
+static NTSTATUS OpenAuxIfClosed(CONNECTOR_LINK* c,BOOLEAN* Opened)
+{
+    const BOOLEAN held=(BOOLEAN)(c->Aux.Open!=0);
+    NTSTATUS status=held?STATUS_SUCCESS:Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+    *Opened=(BOOLEAN)(!held && c->Aux.Open);
     return status;
 }
 static int AtomAllowed(void* Context,uint32_t Dword,int Write)
@@ -968,7 +996,7 @@ static NTSTATUS OpenContext(BC250_DEVICE* Device,ULONG Generation,CONNECTOR_LINK
         return OpenResult(Device,Generation,BC250_OPEN_SIGNAL,STATUS_NOT_SUPPORTED,reason);
     c=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*c),LINK_TAG);
     if(!c)return OpenResult(Device,Generation,step,status,reason);
-    c->Device=Device;c->Inherited=TRUE;
+    c->Device=Device;c->Current.Inherited=LINK_INHERITED_MODE;
     step=BC250_OPEN_ATOM_POOL;
     c->AtomWorkspace=ExAllocatePool2(POOL_FLAG_NON_PAGED,Bc250AtomContextSize(),LINK_WORK_TAG);
     if(!c->AtomWorkspace)goto failed;
@@ -1118,6 +1146,8 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
         {
             LINK_PLAN_REFUSAL refusal;
             status=Plan(c,Sink,&inherited,BC250_SOURCE_PLAN_32,&c->Current,&refusal);
+            // Plan initializes the mode. The firmware still owns the clocks on refusal.
+            c->Current.Inherited=LINK_INHERITED_MODE;
             if(!NT_SUCCESS(status)) {LogPlanRefusal(LINK_SITE_INHERITED,&inherited,status,&refusal);goto done;}
         }
         i=Sink->TargetCount;
@@ -1129,7 +1159,6 @@ NTSTATUS ConnectorLinkPrepare(BC250_DEVICE* Device,BC250_SINK* Sink,ULONG Genera
             Sink->TargetPlans[i]=(UCHAR)BC250_SOURCE_PLAN_32;
             if(Device->DcnPrimary64) {c->Next=c->Current;Sink->TargetPlans[i]=(UCHAR)PlanClasses(c,&c->Next,&class64);}
         }
-        c->Current.Inherited=TRUE;
         c->Protocol=Protocol(Sink);c->PixelKhz=(ULONG)(Device->InheritedSignal.PixelRate/1000);
         c->Lanes=4;c->Signal=Device->InheritedSignal;
         if(c->Protocol==BC250_LINK_DP) {
@@ -1244,12 +1273,7 @@ static void ConnectorLinkDisarmPconLocked(CONNECTOR_LINK* c)
         BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
         ULONG savedStep=c->Step;
         BOOLEAN openedHere=FALSE;
-        NTSTATUS auxSt=STATUS_SUCCESS;
-        if(!c->Aux.Open) {
-            auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
-            if(NT_SUCCESS(auxSt)) openedHere=TRUE;
-        }
-        if(NT_SUCCESS(auxSt)) {
+        if(NT_SUCCESS(OpenAuxIfClosed(c,&openedHere))) {
             BC250_DP_PCON_IO pconIo;
             PconIoInit(c,&pconIo);
             (void)Bc250DpPconReset(&pconIo,c->UsedPconFrl?1:0,c->UsedPconColorConv?1:0);
@@ -1284,7 +1308,7 @@ static NTSTATUS ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
 {
     BC250_CONNECTOR_FAILURE_DIAG savedFailure;
     ULONG savedStep;
-    BOOLEAN wasOpen;
+    BOOLEAN openedHere;
     NTSTATUS status=STATUS_SUCCESS;
     if(!c->UsedDsc)return STATUS_SUCCESS;
     // Do not mistake a power drain for a new receiver. Retire a stale
@@ -1296,8 +1320,7 @@ static NTSTATUS ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
         return STATUS_SUCCESS;
     }
     savedFailure=c->Failure;savedStep=c->Step;
-    wasOpen=c->Aux.Open?TRUE:FALSE;
-    if(!wasOpen)status=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
+    status=OpenAuxIfClosed(c,&openedHere);
     if(NT_SUCCESS(status)) {
         BC250_DP_DSC_IO dscIo;
         DscIoInit(c,&dscIo);
@@ -1305,7 +1328,7 @@ static NTSTATUS ConnectorLinkDisarmDscLocked(CONNECTOR_LINK* c)
         else if(Bc250DpDscSetRxEnable(&dscIo,BC250_DP_DSC_RX_DISABLE)!=BC250_DP_DSC_OK)
             status=PconCurrent(c)?STATUS_IO_DEVICE_ERROR:STATUS_RETRY;
     }
-    if(!wasOpen && c->Aux.Open) {
+    if(openedHere) {
         NTSTATUS close=CloseAux(c);
         if(NT_SUCCESS(status))status=close;
     }
@@ -1406,12 +1429,7 @@ static void CecSuspendLocked(CONNECTOR_LINK* c,BOOLEAN HardwareAccess)
         BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
         ULONG savedStep=c->Step;
         BOOLEAN openedHere=FALSE;
-        NTSTATUS auxSt=STATUS_SUCCESS;
-        if(!c->Aux.Open) {
-            auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
-            if(NT_SUCCESS(auxSt)) openedHere=TRUE;
-        }
-        if(NT_SUCCESS(auxSt)) {
+        if(NT_SUCCESS(OpenAuxIfClosed(c,&openedHere))) {
             BC250_DP_CEC_IO cecIo;
             CecIoInit(c,&cecIo);
             (void)Bc250DpCecSuspend(&cecIo,&c->CecWork);
@@ -1437,12 +1455,7 @@ static void CecResumeReapplyAuxLocked(CONNECTOR_LINK* c,ULONG Generation)
         BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
         ULONG savedStep=c->Step;
         BOOLEAN openedHere=FALSE;
-        NTSTATUS auxSt=STATUS_SUCCESS;
-        if(!c->Aux.Open) {
-            auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
-            if(NT_SUCCESS(auxSt)) openedHere=TRUE;
-        }
-        if(NT_SUCCESS(auxSt)) {
+        if(NT_SUCCESS(OpenAuxIfClosed(c,&openedHere))) {
             BC250_DP_CEC_IO cecIo;
             CecIoInit(c,&cecIo);
             (void)Bc250DpCecResume(&cecIo,&c->CecWork,Generation);
@@ -1478,12 +1491,7 @@ static void CecDisableOnReleaseLocked(CONNECTOR_LINK* c)
         BC250_CONNECTOR_FAILURE_DIAG savedFailure=c->Failure;
         ULONG savedStep=c->Step;
         BOOLEAN openedHere=FALSE;
-        NTSTATUS auxSt=STATUS_SUCCESS;
-        if(!c->Aux.Open) {
-            auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
-            if(NT_SUCCESS(auxSt)) openedHere=TRUE;
-        }
-        if(NT_SUCCESS(auxSt)) {
+        if(NT_SUCCESS(OpenAuxIfClosed(c,&openedHere))) {
             BC250_DP_CEC_IO cecIo;
             CecIoInit(c,&cecIo);
             (void)Bc250DpCecSetConfig(&cecIo,&c->CecWork,0,0,0u);
@@ -2033,7 +2041,7 @@ static void ApplyCommitted(CONNECTOR_LINK* c,const LINK_MODE* m,const UCHAR* Cap
     BOOLEAN BlankUntilPlane)
 {
     BC250_DEVICE* d=c->Device;
-    c->Phase=6;c->Active=TRUE;c->Inherited=m->Inherited;c->Current=*m;
+    c->Phase=6;c->Active=TRUE;c->Current=*m;
     if(!m->Hdr10)c->HdrMetaValid=FALSE;
     ConnectorResetHdrMetaCache(d);
     InterlockedExchange(&d->CommittedWireBpc,(LONG)WireDepth(m));
@@ -2138,6 +2146,36 @@ static BOOLEAN TimingOnWire(const CONNECTOR_LINK* c,const BC250_TARGET_TIMING* t
         (c->Current.Inherited && c->AdoptedTiming.HActive!=0 && Bc250TargetTimingEqual(t,&c->AdoptedTiming));
 }
 
+// A start can inherit an HDMI stream that its DVI takeover could not use for sound.
+// Check the same refresh capability and timing as PlanWire.
+static BOOLEAN InheritedPictureLacks(CONNECTOR_LINK* c,const LINK_REQUEST* r)
+{
+    const BC250_SINK* sink=&r->Snapshot->Sink;
+    BC250_VRR_RANGE range;
+    if(c->Current.Inherited!=LINK_INHERITED_MODE)return FALSE;
+    if(Bc250DcnCapsVrr(c->Device->DcnCaps) &&
+       Bc250VrrComputeRange(sink,r->Timing,BC250_VRR_OPTC2_MAX_VTOTAL,&range))return TRUE;
+    return (BOOLEAN)(sink->Kind==BC250_SINK_HDMI && DpAudioAwaitsModeSet(c->Device,&sink->Info));
+}
+
+static BOOLEAN PreserveTiming(const CONNECTOR_LINK* c,const LINK_REQUEST* r)
+{
+    return (BOOLEAN)((r->PathFlags & BC250_PATH_PRESERVE_INHERITED) && c->Current.Inherited &&
+        TimingMatchesInherited(r->Timing,&c->Current.Timing));
+}
+
+// Answer from the current picture. Only a request for blanking can need the writer here.
+static void KeepPicture(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RESULT* Out,LINK_ACTION* Action)
+{
+    *Action=LINK_ACTION_NONE;
+    if(PreserveTiming(c,r)) {
+        c->AdoptedTiming=*r->Timing;
+        PathAnswer(Out,BC250_PATH_INHERITED,BC250_PATH_PICTURE_KEPT,1);
+    } else if((r->PathFlags & BC250_PATH_BLANK_UNTIL_PLANE) && c->Device->VidPnFlipEnabled) {
+        *Action=LINK_ACTION_BLANK;
+    } else PathAnswer(Out,BC250_PATH_UNCHANGED,BC250_PATH_PICTURE_KEPT,1);
+}
+
 static NTSTATUS AdmitTiming(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RESULT* Out,LINK_ACTION* Action)
 {
     const BC250_SINK* sink=&r->Snapshot->Sink;
@@ -2149,23 +2187,18 @@ static NTSTATUS AdmitTiming(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_R
        (hdr10 && wireBpc!=10u))return STATUS_GRAPHICS_INVALID_VIDPN;
     for(i=0;i<sink->TargetCount;++i)if(Bc250TargetTimingEqual(t,&sink->Targets[i]))break;
     if(i==sink->TargetCount)return STATUS_GRAPHICS_INVALID_VIDPN;
-    if(c->Active && c->Current.Valid && SameWire(c,r,wireBpc,hdr10)) {
-        if((r->PathFlags & BC250_PATH_PRESERVE_INHERITED) && c->Current.Inherited &&
-           TimingMatchesInherited(t,&c->Current.Timing)) {
-            c->AdoptedTiming=*t;
-            PathAnswer(Out,BC250_PATH_INHERITED,BC250_PATH_PICTURE_KEPT,1);
+    if(c->Active && c->Current.Valid && SameWire(c,r,wireBpc,hdr10) &&
+       (PreserveTiming(c,r) || TimingOnWire(c,t))) {
+        if(!InheritedPictureLacks(c,r)) {
+            KeepPicture(c,r,Out,Action);
             return STATUS_SUCCESS;
         }
-        if(TimingOnWire(c,t)) {
-            if((r->PathFlags & BC250_PATH_BLANK_UNTIL_PLANE) && c->Device->VidPnFlipEnabled)*Action=LINK_ACTION_BLANK;
-            else PathAnswer(Out,BC250_PATH_UNCHANGED,BC250_PATH_PICTURE_KEPT,1);
-            return STATUS_SUCCESS;
-        }
+        *Action=LINK_ACTION_OFFER;
     }
     LinkStep(c,BC250_LINK_PLAN,FALSE);
     status=PlanWire(c,sink,t,BC250_SOURCE_PLAN_32,wireBpc,hdr10,&c->Next,&refusal);
-    if(NT_SUCCESS(status))*Action=LINK_ACTION_CHANGE;
-    else LogPlanRefusal(LINK_SITE_COMMIT,t,status,&refusal);
+    if(!NT_SUCCESS(status))LogPlanRefusal(LINK_SITE_COMMIT,t,status,&refusal);
+    else if(*Action!=LINK_ACTION_OFFER)*Action=LINK_ACTION_CHANGE;
     return status;
 }
 
@@ -2184,14 +2217,20 @@ static NTSTATUS AdmitDetach(CONNECTOR_LINK* c,BC250_PATH_RESULT* Out,LINK_ACTION
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS CommitAdmit(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RESULT* Out,LINK_ACTION* Action)
+static NTSTATUS CommitGuard(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RESULT* Out)
 {
-    NTSTATUS status;
     LinkStep(c,BC250_LINK_GENERATION,FALSE);
     if(!LinkOwned(c)) {
         Out->SinkChanged=!ConnectorGenerationCurrent(c->Device,r->Snapshot->Generation);
         return STATUS_RETRY;
     }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS CommitAdmit(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RESULT* Out,LINK_ACTION* Action)
+{
+    NTSTATUS status=CommitGuard(c,r,Out);
+    if(!NT_SUCCESS(status))return status;
     status=r->Timing?AdmitTiming(c,r,Out,Action):AdmitDetach(c,Out,Action);
     // An active old link must have a complete recovery plan before mutating it.
     if(NT_SUCCESS(status) && *Action==LINK_ACTION_CHANGE && c->Active && !c->Current.Valid)return STATUS_NOT_SUPPORTED;
@@ -2261,18 +2300,22 @@ static NTSTATUS CommitSwitch(CONNECTOR_LINK* c,const LINK_REQUEST* r)
     return STATUS_SUCCESS;
 }
 
+// Save the requested mode before the first step of recovery replaces its diagnostics.
+static void SaveFailedChange(CONNECTOR_LINK* c,NTSTATUS Status,LINK_ROLLBACK* Back)
+{
+    SaveFailure(c,Status);
+    LogFailure(&c->Failure,"original");
+    Back->Original=c->Failure;
+    PreviousTargetRecord(c,&Back->Target);
+}
+
 // The change failed with Status. The previous mode comes back with its Surface, or the link is dark.
 static void CommitRecover(CONNECTOR_LINK* c,ULONG Generation,NTSTATUS Status,const BC250_LINK_SURFACE* Surface,
-    BOOLEAN BlankUntilPlane,BC250_PATH_RESULT* Out)
+    BOOLEAN BlankUntilPlane,BC250_PATH_RESULT* Out,LINK_ROLLBACK* Back)
 {
     BC250_DEVICE* d=c->Device;
-    BC250_CONNECTOR_FAILURE_DIAG original;
-    BC250_CONNECTOR_TARGET_DIAG previousTarget;
-    BOOLEAN replay=FALSE;NTSTATUS status;
-    SaveFailure(c,Status);
-    RetainFailure(d,&c->Failure);
-    LogFailure(&c->Failure,"original");original=c->Failure;
-    PreviousTargetRecord(c,&previousTarget);
+    NTSTATUS status;
+    SaveFailedChange(c,Status,Back);
     RtlZeroMemory(&c->Failure,sizeof(c->Failure));
     Begin(c,Generation,TRUE);
     // A partial inherited-journal restore still belongs to the old mode.
@@ -2283,11 +2326,11 @@ static void CommitRecover(CONNECTOR_LINK* c,ULONG Generation,NTSTATUS Status,con
     if(!NT_SUCCESS(status))SaveFailure(c,status);
     else status=DisableOwned(c);
     if(NT_SUCCESS(status)) {
-        replay=c->Previous.Valid && ConnectorGenerationCurrent(d,Generation);
-        if(replay) {
+        Back->Replay=c->Previous.Valid && ConnectorGenerationCurrent(d,Generation);
+        if(Back->Replay) {
             // The original failure retains the failed requested mode. Label
             // callbacks below with the actual prior plan passed to Apply.
-            c->Target=previousTarget;
+            c->Target=Back->Target;
             Begin(c,Generation,FALSE);status=Apply(c,&c->Previous,c->Caps,Surface,BlankUntilPlane);
         } else {
             GuardLog("link: recovery unavailable attempt %lu previous %u generation-current %u",
@@ -2304,12 +2347,12 @@ static void CommitRecover(CONNECTOR_LINK* c,ULONG Generation,NTSTATUS Status,con
         WireReset(d);SourceOff(d);c->Active=FALSE;
         PathAnswer(Out,BC250_PATH_DARK,BC250_PATH_PICTURE_OFF,0);
     }
-    RetainRecovery(c,&original,&previousTarget,replay,status);
+    Back->Status=status;
     GuardLog("link: attempt %lu original %08lX recovery %08lX active %u",
         c->Attempts,(ULONG)Status,(ULONG)status,c->Active);
 }
 
-static NTSTATUS CommitChange(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RESULT* Out)
+static NTSTATUS CommitChange(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RESULT* Out,LINK_ROLLBACK* Back)
 {
     BC250_DEVICE* d=c->Device;
     BC250_LINK_SURFACE previous={0};
@@ -2325,11 +2368,76 @@ static NTSTATUS CommitChange(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_
     LinkStep(c,BC250_LINK_AUDIO,FALSE);
     status=ClockSessionEnter(c);if(!NT_SUCCESS(status))return status;
     DpAudioStop(d);
-    if(!DpAudioQuiesced(d))return STATUS_DEVICE_NOT_READY;
+    if(!DpAudioQuiesced(d)) {
+        Back->AudioStopFailed=TRUE;
+        return STATUS_DEVICE_NOT_READY;
+    }
     status=CommitSwitch(c,r);
-    if(!NT_SUCCESS(status))CommitRecover(c,r->Snapshot->Generation,status,&previous,blankPending && !previous.Visible,Out);
+    if(!NT_SUCCESS(status))CommitRecover(c,r->Snapshot->Generation,status,&previous,blankPending && !previous.Visible,Out,Back);
     else if(r->Timing)PathAnswer(Out,BC250_PATH_TIMING,BC250_PATH_PICTURE_SYNC_LOST,1);
     else PathAnswer(Out,BC250_PATH_OFF,BC250_PATH_PICTURE_OFF,0);
+    return status;
+}
+
+static NTSTATUS CommitWrite(CONNECTOR_LINK* c,const LINK_REQUEST* r,LINK_ACTION Action,
+    BC250_PATH_RESULT* Out,LINK_ROLLBACK* Back,NTSTATUS* Finish)
+{
+    BC250_DEVICE* d=c->Device;
+    ULONG primary=0;NTSTATUS status;
+    BOOLEAN untouched;
+    if(!WddmPrimaryExclusiveBeginChecked(d,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_COMMIT,&primary,&untouched)) {
+        // Only a refused optional change may use the kept-picture pass.
+        // A requested blank must still acquire the writer and complete.
+        if(!untouched)Out->Picture=BC250_PATH_PICTURE_UNKNOWN;
+        return STATUS_DEVICE_BUSY;
+    }
+    status=Action==LINK_ACTION_BLANK?CommitBlank(c,Out):CommitChange(c,r,Out,Back);
+    if(!NT_SUCCESS(status) && Out->Outcome==BC250_PATH_REFUSED)SaveFailure(c,status);
+    ClockSessionLeave(c);
+    // Only End can select the latest application surface under the interrupt lock.
+    *Finish=WddmPrimaryExclusiveEnd(d,BC250_SCANOUT_SOURCE_UNBOUND,primary,
+        Out->Outcome!=BC250_PATH_REFUSED && Out->Outcome!=BC250_PATH_RECOVERED);
+    if(NT_SUCCESS(*Finish))return status;
+    if(NT_SUCCESS(status))Out->Outcome=BC250_PATH_INCOMPLETE;
+    else if(Out->Outcome==BC250_PATH_REFUSED)Out->Picture=BC250_PATH_PICTURE_UNKNOWN;
+    return *Finish;
+}
+
+static BOOLEAN CanKeepPicture(CONNECTOR_LINK* c,const LINK_REQUEST* r,const BC250_PATH_RESULT* Out)
+{
+    // An expired deadline can end the offer. The monitor and register access must still be there.
+    return (BOOLEAN)(((Out->Outcome==BC250_PATH_REFUSED && Out->Picture==BC250_PATH_PICTURE_KEPT) ||
+        (Out->Outcome==BC250_PATH_RECOVERED && Out->Picture==BC250_PATH_PICTURE_SYNC_LOST)) &&
+        c->Active && c->Current.Valid && c->Device->Mmio && c->Device->DcnWriteEnabled &&
+        ConnectorGenerationCurrent(c->Device,r->Snapshot->Generation));
+}
+
+// ConnectorOperation is still held. Never plan or program another mode here.
+static NTSTATUS CommitKept(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RESULT* Out,
+    LINK_ROLLBACK* Back,NTSTATUS* Finish)
+{
+    LINK_ACTION action;
+    NTSTATUS status=STATUS_SUCCESS;
+    const BOOLEAN restored=(BOOLEAN)(Out->Outcome==BC250_PATH_RECOVERED);
+    // Keep the replay result until a later operation changes the picture.
+    if(restored)c->Current.Inherited=LINK_RESTORED_MODE;
+    RtlZeroMemory(&c->Failure,sizeof(c->Failure));
+    Begin(c,r->Snapshot->Generation,FALSE);
+    status=CommitGuard(c,r,Out);
+    if(!NT_SUCCESS(status)) {
+        if(restored)PathAnswer(Out,BC250_PATH_REFUSED,BC250_PATH_PICTURE_UNKNOWN,0);
+        return status;
+    }
+    KeepPicture(c,r,Out,&action);
+    if(action==LINK_ACTION_BLANK)status=CommitWrite(c,r,action,Out,Back,Finish);
+    if(restored) {
+        if(NT_SUCCESS(status))PathAnswer(Out,BC250_PATH_TIMING,BC250_PATH_PICTURE_SYNC_LOST,1);
+        else {
+            // A refused writer can leave the replay intact. A failed write cannot prove that.
+            if(Out->Picture==BC250_PATH_PICTURE_UNKNOWN)PathAnswer(Out,BC250_PATH_REFUSED,BC250_PATH_PICTURE_UNKNOWN,0);
+            SaveFailure(c,status);
+        }
+    }
     return status;
 }
 
@@ -2337,39 +2445,36 @@ static NTSTATUS CommitLink(CONNECTOR_LINK* c,const LINK_REQUEST* r,BC250_PATH_RE
 {
     BC250_DEVICE* d=c->Device;
     LINK_ACTION action=LINK_ACTION_NONE;
-    ULONG primary=0;BOOLEAN writer=FALSE;NTSTATUS status,finish=STATUS_SUCCESS;
+    LINK_ROLLBACK back={0};
+    NTSTATUS status,finish=STATUS_SUCCESS;
     Begin(c,r->Snapshot->Generation,FALSE);++c->Attempts;c->Phase=0;
     RtlZeroMemory(&c->Failure,sizeof(c->Failure));RtlZeroMemory(&c->ScalerResult,sizeof(c->ScalerResult));
     RtlZeroMemory(&c->TrainingCleanup,sizeof(c->TrainingCleanup));
     TargetRecord(c,r->Snapshot,r->Timing,r->SourceWidth,r->SourceHeight,(ULONG)r->Scaling);
     status=CommitAdmit(c,r,Out,&action);
-    if(NT_SUCCESS(status) && action!=LINK_ACTION_NONE) {
-        writer=WddmPrimaryExclusiveBegin(d,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_LINK_COMMIT,&primary);
-        if(writer)status=action==LINK_ACTION_BLANK?CommitBlank(c,Out):CommitChange(c,r,Out);
-        else {Out->Picture=BC250_PATH_PICTURE_UNKNOWN;status=STATUS_DEVICE_BUSY;}
+    if(NT_SUCCESS(status) && action!=LINK_ACTION_NONE)status=CommitWrite(c,r,action,Out,&back,&finish);
+    if(action==LINK_ACTION_OFFER && !NT_SUCCESS(status) && !back.AudioStopFailed && NT_SUCCESS(finish) && CanKeepPicture(c,r,Out)) {
+        GuardLog("connector-link: the kept picture stays, optional mode set failed %08lX",(ULONG)status);
+        status=CommitKept(c,r,Out,&back,&finish);
+        if(NT_SUCCESS(status))++c->KeptOffers;
     }
     if(!NT_SUCCESS(status) && Out->Outcome==BC250_PATH_REFUSED) {
         SaveFailure(c,status);
         RetainFailure(d,&c->Failure);
         LogFailure(&c->Failure,"admission");
-    }
-    ClockSessionLeave(c);
-    if(writer) {
-        // Rollback restored the reserved bridge. Only End may select the latest
-        // application surface, under the interrupt lock that also accepts deposits.
-        finish=WddmPrimaryExclusiveEnd(d,BC250_SCANOUT_SOURCE_UNBOUND,primary,
-            Out->Outcome!=BC250_PATH_REFUSED && Out->Outcome!=BC250_PATH_RECOVERED);
-        if(!NT_SUCCESS(finish)) {
-            if(NT_SUCCESS(status))Out->Outcome=BC250_PATH_INCOMPLETE;
-            else if(Out->Outcome==BC250_PATH_REFUSED)Out->Picture=BC250_PATH_PICTURE_UNKNOWN;
-            status=finish;
-        }
+        if(back.Replay)RetainRecovery(c,&back.Original,&back.Target,back.Replay,back.Status);
+    } else if(Out->Outcome==BC250_PATH_RECOVERED || Out->Outcome==BC250_PATH_DARK ||
+              (Out->Outcome==BC250_PATH_INCOMPLETE && back.Replay)) {
+        RetainFailure(d,&back.Original);
+        RetainRecovery(c,&back.Original,&back.Target,back.Replay,back.Status);
     }
     if(NT_SUCCESS(status))++c->Completed;else ++c->Refused;
-    GuardLog("connector-link: commit generation %lu attempts %lu completed %lu refused %lu active %u status %08lX",
-        r->Snapshot->Generation,c->Attempts,c->Completed,c->Refused,c->Active,(ULONG)status);
+    GuardLog("connector-link: commit generation %lu attempts %lu completed %lu refused %lu kept %lu active %u status %08lX",
+        r->Snapshot->Generation,c->Attempts,c->Completed,c->Refused,c->KeptOffers,c->Active,(ULONG)status);
     End(c);
-    if(NT_SUCCESS(finish) && (Out->Outcome==BC250_PATH_TIMING || Out->Outcome==BC250_PATH_RECOVERED))DpAudioStart(d);
+    // A second admission can lose the monitor or register access after a replay.
+    if(NT_SUCCESS(finish) && (Out->Outcome==BC250_PATH_TIMING || Out->Outcome==BC250_PATH_RECOVERED))
+        DpAudioStart(d);
     return status;
 }
 
@@ -2558,7 +2663,7 @@ static NTSTATUS SuspendLink(BC250_DEVICE* Device,BOOLEAN LocalOnly)
     if(!NT_SUCCESS(status))c->Current.Valid=FALSE;
     CecSuspendLocked(c,(BOOLEAN)!LocalOnly);
     End(c);
-    if(NT_SUCCESS(status))status=c->Inherited?DcnRestorePostDisplay(Device):DcnRuntimeSurface(Device,FALSE);
+    if(NT_SUCCESS(status))status=c->Current.Inherited!=LINK_DRIVER_MODE?DcnRestorePostDisplay(Device):DcnRuntimeSurface(Device,FALSE);
     if(NT_SUCCESS(status))status=DcnSetVisibility(Device,FALSE);
     if(NT_SUCCESS(status))Device->SourceVisible=FALSE;
     if(NT_SUCCESS(status))c->Suspended=TRUE;
@@ -2580,7 +2685,7 @@ NTSTATUS ConnectorLinkResume(BC250_DEVICE* Device,ULONG Generation)
 {
     CONNECTOR_LINK* c=Device->ConnectorLink;ULONG primary;NTSTATUS status,finish;
     if(!c)return STATUS_DEVICE_NOT_READY;
-    if(c->Inherited) {
+    if(c->Current.Inherited!=LINK_DRIVER_MODE) {
         c->Suspended=FALSE;
         // The firmware's pipe again: its cursor TTU and the pointer back (D3 may have lost both).
         if(c->Active && c->Current.Valid)CursorPipe(c,&c->Current,TRUE);
@@ -3097,8 +3202,7 @@ void ConnectorCecRequest(BC250_DEVICE* Device,BC250_ESCAPE_CEC* Data,BOOLEAN Adm
                 auxSt=CloseAux(c);
             }
             if(NT_SUCCESS(auxSt)) {
-                auxSt=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
-                if(NT_SUCCESS(auxSt)) openedHere=TRUE;
+                auxSt=OpenAuxIfClosed(c,&openedHere);
             }
             if(NT_SUCCESS(auxSt)) {
                 BC250_DP_CEC_IO cecIo;

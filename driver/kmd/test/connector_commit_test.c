@@ -148,10 +148,6 @@ typedef struct {
     struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
         unsigned char TargetPlans[BC250_EDID_MAX_MODES]; } Sink;
 } BC250_CONNECTOR_SNAPSHOT;
-#define BC250_VRR_OPTC2_MAX_VTOTAL 32768u
-typedef struct { unsigned Protocol; } BC250_VRR_RANGE;
-static int Bc250VrrComputeRange(const void* s, const BC250_TARGET_TIMING* t, unsigned cap, BC250_VRR_RANGE* out)
-{ (void)s; (void)t; (void)cap; if (out) out->Protocol = 0u; return 0; }
 
 static unsigned checks,failures,unexpected;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL CHECK line %u: %s\n",__LINE__,#x); } } while (0)
