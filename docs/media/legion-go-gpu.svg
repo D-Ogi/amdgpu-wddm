@@ -28,6 +28,7 @@
   <text x="755" y="205" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">35.8</text>
   <text x="852" y="205" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">37.0</text>
   <text x="28" y="250" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
+  <text x="92" y="250" text-anchor="start" fill="#91ACD5" font-size="15" font-weight="400">not tuned now</text>
   <rect x="221.14" y="234" width="98.86" height="18" fill="#FFB47A"/>
   <text x="655" y="250" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-9.0%</text>
   <text x="755" y="250" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">35.3</text>
@@ -49,6 +50,7 @@
   <text x="755" y="382" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">71.5</text>
   <text x="852" y="382" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">71.5</text>
   <text x="28" y="427" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
+  <text x="92" y="427" text-anchor="start" fill="#91ACD5" font-size="15" font-weight="400">not tuned now</text>
   <rect x="240.27" y="411" width="79.73" height="18" fill="#FFB47A"/>
   <text x="655" y="427" text-anchor="end" fill="#FFB47A" font-size="20" font-weight="700">-7.2%</text>
   <text x="755" y="427" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">69.0</text>
