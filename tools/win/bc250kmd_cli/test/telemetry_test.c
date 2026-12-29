@@ -890,6 +890,99 @@ static void TestNagiTelemetry(void)
         FormatTelemetryName(999u, 0u, name, sizeof(name)); CHECK(!strcmp(name, "#999"));
         FormatTelemetryName(999u, 2u, name, sizeof(name)); CHECK(!strcmp(name, "#999[2]"));
 
+        /* Exhaustive 58-ID telemetry descriptor & formatting verification. */
+        {
+            static const struct { nagi_telemetry_u16 id; int indexed; const char *name; } expected[58] = {
+                { NAGI_TELEMETRY_GFX_TEMP, 0, "gfx_temp" },
+                { NAGI_TELEMETRY_SOC_TEMP, 0, "soc_temp" },
+                { NAGI_TELEMETRY_EDGE_TEMP, 0, "edge_temp" },
+                { NAGI_TELEMETRY_SKIN_TEMP, 0, "skin_temp" },
+                { NAGI_TELEMETRY_TCTL_TEMP, 0, "tctl_temp" },
+                { NAGI_TELEMETRY_CPU_TEMP, 0, "cpu_temp" },
+                { NAGI_TELEMETRY_CORE_TEMP, 1, "core_temp" },
+                { NAGI_TELEMETRY_L3_TEMP, 1, "l3_temp" },
+                { NAGI_TELEMETRY_BOARD_TEMP, 1, "board_temp" },
+                { NAGI_TELEMETRY_GFX_CLK_DIRECT, 0, "gfx_clk_direct" },
+                { NAGI_TELEMETRY_GFX_CLK_TABLE, 0, "gfx_clk_table" },
+                { NAGI_TELEMETRY_GFX_CLK_AVG, 0, "gfx_clk_avg" },
+                { NAGI_TELEMETRY_GFX_CLK_LIMIT, 0, "gfx_clk_limit" },
+                { NAGI_TELEMETRY_FCLK_DIRECT, 0, "fclk_direct" },
+                { NAGI_TELEMETRY_FCLK_AVG, 0, "fclk_avg" },
+                { NAGI_TELEMETRY_SOC_CLK, 0, "soc_clk" },
+                { NAGI_TELEMETRY_MEM_CLK, 0, "mem_clk" },
+                { NAGI_TELEMETRY_VCLK, 0, "vclk" },
+                { NAGI_TELEMETRY_DCLK, 0, "dclk" },
+                { NAGI_TELEMETRY_CPU_CLK, 0, "cpu_clk" },
+                { NAGI_TELEMETRY_CPU_CLK_LIMIT, 0, "cpu_clk_limit" },
+                { NAGI_TELEMETRY_CORE_CLK, 1, "core_clk" },
+                { NAGI_TELEMETRY_L3_CLK, 1, "l3_clk" },
+                { NAGI_TELEMETRY_SOC_CLK_AVG, 0, "soc_clk_avg" },
+                { NAGI_TELEMETRY_VCLK_AVG, 0, "vclk_avg" },
+                { NAGI_TELEMETRY_SOCKET_POWER, 0, "socket_power" },
+                { NAGI_TELEMETRY_SOCKET_POWER_AVG, 0, "socket_power_avg" },
+                { NAGI_TELEMETRY_APU_POWER, 0, "apu_power" },
+                { NAGI_TELEMETRY_STAPM_OPN_LIMIT, 0, "stapm_opn_limit" },
+                { NAGI_TELEMETRY_STAPM_CURRENT_LIMIT, 0, "stapm_current_limit" },
+                { NAGI_TELEMETRY_GFX_RAIL_POWER, 0, "gfx_rail_power" },
+                { NAGI_TELEMETRY_GFX_RAIL_VOLTAGE, 0, "gfx_rail_voltage" },
+                { NAGI_TELEMETRY_GFX_RAIL_CURRENT, 0, "gfx_rail_current" },
+                { NAGI_TELEMETRY_SOC_RAIL_POWER, 0, "soc_rail_power" },
+                { NAGI_TELEMETRY_SOC_RAIL_VOLTAGE, 0, "soc_rail_voltage" },
+                { NAGI_TELEMETRY_SOC_RAIL_CURRENT, 0, "soc_rail_current" },
+                { NAGI_TELEMETRY_CORE_POWER, 1, "core_power" },
+                { NAGI_TELEMETRY_CPU_POWER_AVG, 0, "cpu_power_avg" },
+                { NAGI_TELEMETRY_VDD_TDC_CURRENT, 0, "vdd_tdc_current" },
+                { NAGI_TELEMETRY_SOC_TDC_CURRENT, 0, "soc_tdc_current" },
+                { NAGI_TELEMETRY_VDD_EDC_CURRENT, 0, "vdd_edc_current" },
+                { NAGI_TELEMETRY_SOC_EDC_CURRENT, 0, "soc_edc_current" },
+                { NAGI_TELEMETRY_GFX_ACTIVITY, 0, "gfx_activity" },
+                { NAGI_TELEMETRY_CPU_C0_AVG, 0, "cpu_c0_avg" },
+                { NAGI_TELEMETRY_CORE_C0, 1, "core_c0" },
+                { NAGI_TELEMETRY_SDMA_ACTIVITY, 0, "sdma_activity" },
+                { NAGI_TELEMETRY_SUBMIT_ACTIVITY, 0, "submit_activity" },
+                { NAGI_TELEMETRY_VCN_ACTIVITY, 0, "vcn_activity" },
+                { NAGI_TELEMETRY_VCN_ACTIVITY_AVG, 0, "vcn_activity_avg" },
+                { NAGI_TELEMETRY_GFX_ACTIVITY_AVG, 0, "gfx_activity_avg" },
+                { NAGI_TELEMETRY_FAN_RPM, 1, "fan_rpm" },
+                { NAGI_TELEMETRY_FAN_DUTY, 1, "fan_duty" },
+                { NAGI_TELEMETRY_VRAM_TOTAL, 0, "vram_total" },
+                { NAGI_TELEMETRY_VRAM_USED, 0, "vram_used" },
+                { NAGI_TELEMETRY_GTT_TOTAL, 0, "gtt_total" },
+                { NAGI_TELEMETRY_GTT_USED, 0, "gtt_used" },
+                { NAGI_TELEMETRY_THROTTLER_STATUS, 0, "throttler_status" },
+                { NAGI_TELEMETRY_METRICS_COUNTER, 0, "metrics_counter" },
+            };
+            const size_t tableCount = sizeof(g_TelemetryNames) / sizeof(g_TelemetryNames[0]);
+            size_t i, j;
+            char want0[64], want3[64];
+            CHECK(tableCount == 58u);
+            for (i = 0u; i < tableCount; i++) {
+                CHECK(g_TelemetryNames[i].name != NULL && g_TelemetryNames[i].name[0] != '\0');
+                for (j = i + 1u; j < tableCount; j++) {
+                    CHECK(g_TelemetryNames[i].id != g_TelemetryNames[j].id);
+                    CHECK(strcmp(g_TelemetryNames[i].name, g_TelemetryNames[j].name) != 0);
+                }
+            }
+            for (i = 0u; i < 58u; i++) {
+                size_t matches = 0u;
+                for (j = 0u; j < tableCount; j++) {
+                    if (g_TelemetryNames[j].id == expected[i].id) {
+                        matches++;
+                        CHECK((int)g_TelemetryNames[j].indexed == expected[i].indexed);
+                        CHECK(strcmp(g_TelemetryNames[j].name, expected[i].name) == 0);
+                    }
+                }
+                CHECK(matches == 1u);
+                if (expected[i].indexed) snprintf(want0, sizeof(want0), "%s[0]", expected[i].name);
+                else snprintf(want0, sizeof(want0), "%s", expected[i].name);
+                snprintf(want3, sizeof(want3), "%s[3]", expected[i].name);
+                FormatTelemetryName(expected[i].id, 0u, name, sizeof(name));
+                CHECK(strcmp(name, want0) == 0);
+                FormatTelemetryName(expected[i].id, 3u, name, sizeof(name));
+                CHECK(strcmp(name, want3) == 0);
+            }
+        }
+
         memset(&e, 0, sizeof(e));
         e.unit = NAGI_TELEMETRY_UNIT_CENTI_C; e.flags = 0u; e.value = 6750;
         FormatTelemetryValue(&e, val, sizeof(val)); CHECK(!strcmp(val, "unavailable"));

@@ -1625,71 +1625,85 @@ BC250_CONTROL_API LONG WINAPI NagiGetTelemetry(struct nagi_telemetry_header *dat
     return 0;
 }
 
+typedef struct _NAGI_TELEMETRY_NAME_DESC {
+    nagi_telemetry_u16 id;
+    unsigned char indexed;
+    const char *name;
+} NAGI_TELEMETRY_NAME_DESC;
+
+static const NAGI_TELEMETRY_NAME_DESC g_TelemetryNames[] = {
+    { NAGI_TELEMETRY_GFX_TEMP, 0u, "gfx_temp" },
+    { NAGI_TELEMETRY_SOC_TEMP, 0u, "soc_temp" },
+    { NAGI_TELEMETRY_EDGE_TEMP, 0u, "edge_temp" },
+    { NAGI_TELEMETRY_SKIN_TEMP, 0u, "skin_temp" },
+    { NAGI_TELEMETRY_TCTL_TEMP, 0u, "tctl_temp" },
+    { NAGI_TELEMETRY_CPU_TEMP, 0u, "cpu_temp" },
+    { NAGI_TELEMETRY_CORE_TEMP, 1u, "core_temp" },
+    { NAGI_TELEMETRY_L3_TEMP, 1u, "l3_temp" },
+    { NAGI_TELEMETRY_BOARD_TEMP, 1u, "board_temp" },
+    { NAGI_TELEMETRY_GFX_CLK_DIRECT, 0u, "gfx_clk_direct" },
+    { NAGI_TELEMETRY_GFX_CLK_TABLE, 0u, "gfx_clk_table" },
+    { NAGI_TELEMETRY_GFX_CLK_AVG, 0u, "gfx_clk_avg" },
+    { NAGI_TELEMETRY_GFX_CLK_LIMIT, 0u, "gfx_clk_limit" },
+    { NAGI_TELEMETRY_FCLK_DIRECT, 0u, "fclk_direct" },
+    { NAGI_TELEMETRY_FCLK_AVG, 0u, "fclk_avg" },
+    { NAGI_TELEMETRY_SOC_CLK, 0u, "soc_clk" },
+    { NAGI_TELEMETRY_MEM_CLK, 0u, "mem_clk" },
+    { NAGI_TELEMETRY_VCLK, 0u, "vclk" },
+    { NAGI_TELEMETRY_DCLK, 0u, "dclk" },
+    { NAGI_TELEMETRY_CPU_CLK, 0u, "cpu_clk" },
+    { NAGI_TELEMETRY_CPU_CLK_LIMIT, 0u, "cpu_clk_limit" },
+    { NAGI_TELEMETRY_CORE_CLK, 1u, "core_clk" },
+    { NAGI_TELEMETRY_L3_CLK, 1u, "l3_clk" },
+    { NAGI_TELEMETRY_SOC_CLK_AVG, 0u, "soc_clk_avg" },
+    { NAGI_TELEMETRY_VCLK_AVG, 0u, "vclk_avg" },
+    { NAGI_TELEMETRY_SOCKET_POWER, 0u, "socket_power" },
+    { NAGI_TELEMETRY_SOCKET_POWER_AVG, 0u, "socket_power_avg" },
+    { NAGI_TELEMETRY_APU_POWER, 0u, "apu_power" },
+    { NAGI_TELEMETRY_STAPM_OPN_LIMIT, 0u, "stapm_opn_limit" },
+    { NAGI_TELEMETRY_STAPM_CURRENT_LIMIT, 0u, "stapm_current_limit" },
+    { NAGI_TELEMETRY_GFX_RAIL_POWER, 0u, "gfx_rail_power" },
+    { NAGI_TELEMETRY_GFX_RAIL_VOLTAGE, 0u, "gfx_rail_voltage" },
+    { NAGI_TELEMETRY_GFX_RAIL_CURRENT, 0u, "gfx_rail_current" },
+    { NAGI_TELEMETRY_SOC_RAIL_POWER, 0u, "soc_rail_power" },
+    { NAGI_TELEMETRY_SOC_RAIL_VOLTAGE, 0u, "soc_rail_voltage" },
+    { NAGI_TELEMETRY_SOC_RAIL_CURRENT, 0u, "soc_rail_current" },
+    { NAGI_TELEMETRY_CORE_POWER, 1u, "core_power" },
+    { NAGI_TELEMETRY_CPU_POWER_AVG, 0u, "cpu_power_avg" },
+    { NAGI_TELEMETRY_VDD_TDC_CURRENT, 0u, "vdd_tdc_current" },
+    { NAGI_TELEMETRY_SOC_TDC_CURRENT, 0u, "soc_tdc_current" },
+    { NAGI_TELEMETRY_VDD_EDC_CURRENT, 0u, "vdd_edc_current" },
+    { NAGI_TELEMETRY_SOC_EDC_CURRENT, 0u, "soc_edc_current" },
+    { NAGI_TELEMETRY_GFX_ACTIVITY, 0u, "gfx_activity" },
+    { NAGI_TELEMETRY_CPU_C0_AVG, 0u, "cpu_c0_avg" },
+    { NAGI_TELEMETRY_CORE_C0, 1u, "core_c0" },
+    { NAGI_TELEMETRY_SDMA_ACTIVITY, 0u, "sdma_activity" },
+    { NAGI_TELEMETRY_SUBMIT_ACTIVITY, 0u, "submit_activity" },
+    { NAGI_TELEMETRY_VCN_ACTIVITY, 0u, "vcn_activity" },
+    { NAGI_TELEMETRY_VCN_ACTIVITY_AVG, 0u, "vcn_activity_avg" },
+    { NAGI_TELEMETRY_GFX_ACTIVITY_AVG, 0u, "gfx_activity_avg" },
+    { NAGI_TELEMETRY_FAN_RPM, 1u, "fan_rpm" },
+    { NAGI_TELEMETRY_FAN_DUTY, 1u, "fan_duty" },
+    { NAGI_TELEMETRY_VRAM_TOTAL, 0u, "vram_total" },
+    { NAGI_TELEMETRY_VRAM_USED, 0u, "vram_used" },
+    { NAGI_TELEMETRY_GTT_TOTAL, 0u, "gtt_total" },
+    { NAGI_TELEMETRY_GTT_USED, 0u, "gtt_used" },
+    { NAGI_TELEMETRY_THROTTLER_STATUS, 0u, "throttler_status" },
+    { NAGI_TELEMETRY_METRICS_COUNTER, 0u, "metrics_counter" },
+};
+
 static void FormatTelemetryName(nagi_telemetry_u16 id, nagi_telemetry_u16 index, char *out, size_t bytes)
 {
     const char *name = NULL;
     int indexed = 0;
+    size_t i;
     if (!out || !bytes) return;
-    switch ((unsigned)id) {
-    case NAGI_TELEMETRY_GFX_TEMP: name = "gfx_temp"; break;
-    case NAGI_TELEMETRY_SOC_TEMP: name = "soc_temp"; break;
-    case NAGI_TELEMETRY_EDGE_TEMP: name = "edge_temp"; break;
-    case NAGI_TELEMETRY_SKIN_TEMP: name = "skin_temp"; break;
-    case NAGI_TELEMETRY_TCTL_TEMP: name = "tctl_temp"; break;
-    case NAGI_TELEMETRY_CPU_TEMP: name = "cpu_temp"; break;
-    case NAGI_TELEMETRY_CORE_TEMP: name = "core_temp"; indexed = 1; break;
-    case NAGI_TELEMETRY_L3_TEMP: name = "l3_temp"; indexed = 1; break;
-    case NAGI_TELEMETRY_BOARD_TEMP: name = "board_temp"; indexed = 1; break;
-    case NAGI_TELEMETRY_GFX_CLK_DIRECT: name = "gfx_clk_direct"; break;
-    case NAGI_TELEMETRY_GFX_CLK_TABLE: name = "gfx_clk_table"; break;
-    case NAGI_TELEMETRY_GFX_CLK_AVG: name = "gfx_clk_avg"; break;
-    case NAGI_TELEMETRY_GFX_CLK_LIMIT: name = "gfx_clk_limit"; break;
-    case NAGI_TELEMETRY_FCLK_DIRECT: name = "fclk_direct"; break;
-    case NAGI_TELEMETRY_FCLK_AVG: name = "fclk_avg"; break;
-    case NAGI_TELEMETRY_SOC_CLK: name = "soc_clk"; break;
-    case NAGI_TELEMETRY_MEM_CLK: name = "mem_clk"; break;
-    case NAGI_TELEMETRY_VCLK: name = "vclk"; break;
-    case NAGI_TELEMETRY_DCLK: name = "dclk"; break;
-    case NAGI_TELEMETRY_CPU_CLK: name = "cpu_clk"; break;
-    case NAGI_TELEMETRY_CPU_CLK_LIMIT: name = "cpu_clk_limit"; break;
-    case NAGI_TELEMETRY_CORE_CLK: name = "core_clk"; indexed = 1; break;
-    case NAGI_TELEMETRY_L3_CLK: name = "l3_clk"; indexed = 1; break;
-    case NAGI_TELEMETRY_SOC_CLK_AVG: name = "soc_clk_avg"; break;
-    case NAGI_TELEMETRY_VCLK_AVG: name = "vclk_avg"; break;
-    case NAGI_TELEMETRY_SOCKET_POWER: name = "socket_power"; break;
-    case NAGI_TELEMETRY_SOCKET_POWER_AVG: name = "socket_power_avg"; break;
-    case NAGI_TELEMETRY_APU_POWER: name = "apu_power"; break;
-    case NAGI_TELEMETRY_STAPM_OPN_LIMIT: name = "stapm_opn_limit"; break;
-    case NAGI_TELEMETRY_STAPM_CURRENT_LIMIT: name = "stapm_current_limit"; break;
-    case NAGI_TELEMETRY_GFX_RAIL_POWER: name = "gfx_rail_power"; break;
-    case NAGI_TELEMETRY_GFX_RAIL_VOLTAGE: name = "gfx_rail_voltage"; break;
-    case NAGI_TELEMETRY_GFX_RAIL_CURRENT: name = "gfx_rail_current"; break;
-    case NAGI_TELEMETRY_SOC_RAIL_POWER: name = "soc_rail_power"; break;
-    case NAGI_TELEMETRY_SOC_RAIL_VOLTAGE: name = "soc_rail_voltage"; break;
-    case NAGI_TELEMETRY_SOC_RAIL_CURRENT: name = "soc_rail_current"; break;
-    case NAGI_TELEMETRY_CORE_POWER: name = "core_power"; indexed = 1; break;
-    case NAGI_TELEMETRY_CPU_POWER_AVG: name = "cpu_power_avg"; break;
-    case NAGI_TELEMETRY_VDD_TDC_CURRENT: name = "vdd_tdc_current"; break;
-    case NAGI_TELEMETRY_SOC_TDC_CURRENT: name = "soc_tdc_current"; break;
-    case NAGI_TELEMETRY_VDD_EDC_CURRENT: name = "vdd_edc_current"; break;
-    case NAGI_TELEMETRY_SOC_EDC_CURRENT: name = "soc_edc_current"; break;
-    case NAGI_TELEMETRY_GFX_ACTIVITY: name = "gfx_activity"; break;
-    case NAGI_TELEMETRY_CPU_C0_AVG: name = "cpu_c0_avg"; break;
-    case NAGI_TELEMETRY_CORE_C0: name = "core_c0"; indexed = 1; break;
-    case NAGI_TELEMETRY_SDMA_ACTIVITY: name = "sdma_activity"; break;
-    case NAGI_TELEMETRY_SUBMIT_ACTIVITY: name = "submit_activity"; break;
-    case NAGI_TELEMETRY_VCN_ACTIVITY: name = "vcn_activity"; break;
-    case NAGI_TELEMETRY_VCN_ACTIVITY_AVG: name = "vcn_activity_avg"; break;
-    case NAGI_TELEMETRY_GFX_ACTIVITY_AVG: name = "gfx_activity_avg"; break;
-    case NAGI_TELEMETRY_FAN_RPM: name = "fan_rpm"; indexed = 1; break;
-    case NAGI_TELEMETRY_FAN_DUTY: name = "fan_duty"; indexed = 1; break;
-    case NAGI_TELEMETRY_VRAM_TOTAL: name = "vram_total"; break;
-    case NAGI_TELEMETRY_VRAM_USED: name = "vram_used"; break;
-    case NAGI_TELEMETRY_GTT_TOTAL: name = "gtt_total"; break;
-    case NAGI_TELEMETRY_GTT_USED: name = "gtt_used"; break;
-    case NAGI_TELEMETRY_THROTTLER_STATUS: name = "throttler_status"; break;
-    case NAGI_TELEMETRY_METRICS_COUNTER: name = "metrics_counter"; break;
-    default: break;
+    for (i = 0u; i < sizeof(g_TelemetryNames) / sizeof(g_TelemetryNames[0]); i++) {
+        if (g_TelemetryNames[i].id == id) {
+            name = g_TelemetryNames[i].name;
+            indexed = (int)g_TelemetryNames[i].indexed;
+            break;
+        }
     }
     if (name) {
         if (indexed || index != 0u) snprintf(out, bytes, "%s[%u]", name, (unsigned)index);
