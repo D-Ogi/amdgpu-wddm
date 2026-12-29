@@ -106,6 +106,7 @@ struct FrameDecoder::Impl {
     // the context is still alive.
     gpu::Decoder gpu;
     PictureDecoder syntax;
+    DecodedPicture picture; // One size per decoder. Release the storage with this instance.
     uint16_t widthMbs = 0, heightMbs = 0;
     unsigned surfaces = 0;
     SliceForm form = SliceForm::shortForm;
@@ -265,7 +266,7 @@ bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &pl
         const auto &m = d.motion[r.surface];
         refMotion.bySurface[r.surface] = m;
     }
-    DecodedPicture pic;
+    DecodedPicture &pic = d.picture;
     result.status = d.syntax.Decode(pp, scaling, refMotion, nals.data(), nals.size(), pic);
     result.reason = d.syntax.LastReason();
     result.concealedMbs = pic.concealedMbs;
@@ -291,7 +292,8 @@ bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &pl
 
     // The surface now holds this picture. Its motion records serve later pictures only when it is a
     // reference picture.
-    if (pp.refPic) d.motion[d.current] = std::move(pic.motion);
+    // Only now can the next decode reuse the old motion buffer of this surface.
+    if (pp.refPic) d.motion[d.current].swap(pic.motion);
     else d.motion[d.current].clear();
     return true;
 }

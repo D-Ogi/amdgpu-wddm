@@ -1009,14 +1009,24 @@ PictureStatus PictureDecoder::Decode(const PictureParams &pp, const ScalingLists
                                      const SliceNal *slices, size_t count, DecodedPicture &out) {
     m_reason = "";
     m_unimplemented = false;
-    out = DecodedPicture{};
     const bool validSize = pp.widthMbs && pp.heightMbs && pp.MbCount() <= 36864;
     if (!validSize || !pp.ValidReferenceCounts() || !ValidLog2Limits(pp) || (count && !slices)) {
+        out = DecodedPicture{};
         m_reason = !validSize ? "picture size"
                  : !pp.ValidReferenceCounts() ? "reference index count"
                  : !ValidLog2Limits(pp) ? "log2 frame or POC limit"
                  : "slice array";
         return PictureStatus::invalid;
+    }
+    if (out.widthMbs != pp.widthMbs || out.heightMbs != pp.heightMbs) {
+        out = DecodedPicture{};
+    } else {
+        // The assignments below replace every macroblock and motion record.
+        out.coeffs.clear();
+        out.pcm.clear();
+        out.slices.clear();
+        out.implicitWeights.clear();
+        out.concealedMbs = out.decodedSlices = out.failedSlices = out.skippedSlices = 0;
     }
     out.widthMbs = pp.widthMbs;
     out.heightMbs = pp.heightMbs;
