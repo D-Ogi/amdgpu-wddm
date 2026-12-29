@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5881,
+  "ours": 5883,
   "mixed": 79,
   "foreign": 120
  },
@@ -10630,6 +10630,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/d3d12/lookup-test.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/d3d12/memory-policy-test.cpp": {
    "state": "tracked",
    "class": "ours",
@@ -10706,6 +10711,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/present-copy.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/present-entry-test.cpp": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

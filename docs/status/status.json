@@ -3888,7 +3888,7 @@
       {
        "name": "pfnCalcPrivateCommandQueueSize",
        "function": "native_queue_size",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:28",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:32",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -3900,7 +3900,7 @@
       {
        "name": "pfnCreateCommandQueue",
        "function": "native_queue_create",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:31",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:35",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -3912,7 +3912,7 @@
       {
        "name": "pfnDestroyCommandQueue",
        "function": "native_queue_destroy",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:46",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:50",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6307,7 +6307,7 @@
       {
        "name": "pfnExecuteCommandLists",
        "function": "native_execute",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:60",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:64",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6319,7 +6319,7 @@
       {
        "name": "pfnUpdateTileMappings",
        "function": "native_update_tiles",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:157",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:161",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6331,7 +6331,7 @@
       {
        "name": "pfnCopyTileMappings",
        "function": "native_copy_tiles",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:170",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:174",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6343,7 +6343,7 @@
       {
        "name": "pfnSignalFence",
        "function": "native_signal",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:100",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:104",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6355,7 +6355,7 @@
       {
        "name": "pfnWaitForFence",
        "function": "native_wait",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:139",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:143",
        "done": true,
        "reason": "does work",
        "applicability": {
