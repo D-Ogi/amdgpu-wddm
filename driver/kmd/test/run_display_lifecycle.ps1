@@ -52,7 +52,7 @@ function Extract-Struct([string]$File, [string]$StartMarker, [string]$EndMarker)
 # Verify Phoenix shutdown StopDone invariant in driver/kmd/pnp.c on positive runs.
 if (-not $Mutation -and -not ($HardcodeChildUid -or $DropZeroMmioFence -or $Otg0OnlyVsync -or $Pipe0OnlyQuiet -or $SkipLifecycleReset -or $ForeignPostUid -or $DpmsIgnoresSibling -or $ResumeIgnoresVisibleMask)) {
     $pnpSrc = (Get-Content -LiteralPath (Join-Path $kmd 'pnp.c') -Raw).Replace("`r`n", "`n")
-    $phxStopAnchor = "(void)PhoenixKmdStop(device);`n                device->SystemDisplayReady = FALSE;`n                device->StopDone = TRUE;"
+    $phxStopAnchor = "(void)PhoenixKmdStop(Device);`n    Device->SystemDisplayReady = FALSE;`n    Device->StopDone = TRUE;"
     if (-not $pnpSrc.Contains($phxStopAnchor)) {
         throw 'pnp.c Phoenix live-WDDM shutdown path must set StopDone = TRUE after PhoenixKmdStop'
     }

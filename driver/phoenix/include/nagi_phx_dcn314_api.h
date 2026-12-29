@@ -283,6 +283,12 @@ typedef struct NagiPhxDmlRqDlgTtu {
     uint32_t qos_level_fixed_cur0;
     uint32_t qos_ramp_disable_cur0;
     uint32_t refcyc_per_req_delivery_pre_cur1;
+
+    /* OTG global-sync parameters (optc1_program_global_sync). */
+    uint32_t vstartup_start;
+    uint32_t vupdate_offset;
+    uint32_t vupdate_width;
+    uint32_t vready_offset;
 } NagiPhxDmlRqDlgTtu;
 
 int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmubWindowInfo *out_info);

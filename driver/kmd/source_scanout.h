@@ -59,7 +59,30 @@ typedef struct _BC250_SOURCE_SCANOUT {
      * pointer: a refused programming restores the earlier value, and that object can be freed by then. A serial is
      * never used again, so DestroyAllocation can only match the object that the plane reads. */
     volatile LONG64 ScanoutObject;
+
+    /* Per-source committed mode dimensions (0 = unset; falls back to adapter display dimensions). */
+    ULONG ModeWidth;
+    ULONG ModeHeight;
 } BC250_SOURCE_SCANOUT;
+
+/* Pick the post_width/post_height published in bc250_scanout_caps. When exactly one source is active and has
+ * recorded per-source mode dimensions, publish that source's dimensions instead of source 0's global fallback. */
+static __inline void Bc250ScanoutSourceDimensions(
+    const BC250_SOURCE_SCANOUT* Sources, ULONG SourceCount, ULONG ActiveSources, ULONG SingleActiveSource,
+    ULONG FallbackWidth, ULONG FallbackHeight, unsigned int* OutWidth, unsigned int* OutHeight)
+{
+    ULONG width = FallbackWidth;
+    ULONG height = FallbackHeight;
+    if (Sources != 0 && ActiveSources == 1u &&
+        SingleActiveSource < SourceCount && SingleActiveSource < BC250_SCANOUT_SOURCES &&
+        Sources[SingleActiveSource].ModeWidth != 0u && Sources[SingleActiveSource].ModeHeight != 0u)
+    {
+        width = Sources[SingleActiveSource].ModeWidth;
+        height = Sources[SingleActiveSource].ModeHeight;
+    }
+    if (OutWidth != 0) *OutWidth = (unsigned int)width;
+    if (OutHeight != 0) *OutHeight = (unsigned int)height;
+}
 
 #endif /* BC250_SCANOUT_SOURCES_ONLY */
 

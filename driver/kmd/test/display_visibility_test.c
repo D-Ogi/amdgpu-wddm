@@ -53,6 +53,7 @@ typedef struct {struct {unsigned PathPowerTransition,PathPoweredOff;} Flags;} DX
 typedef struct {
     BC250_WDDM* Wddm;
     BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     void *Mmio,*Framebuffer;size_t FramebufferLength;
     BOOLEAN DcnWriteEnabled,DcnBlanked,SourceVisible,VidPnFlipEnabled;
     volatile LONG StartVisibilityPending;
@@ -223,7 +224,7 @@ int main(void)
     BC250_DEVICE d={0};BC250_WDDM w={0};DXGKARG_SETVIDPNSOURCEVISIBILITY visible={0};
     ULONG fb[16],before[16];unsigned i,writes,arms;
     const ULONG other=OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_INT_EN_MASK|OTG0_OTG_GLOBAL_SYNC_STATUS__VREADY_INT_EN_MASK;
-    d.Wddm=&w;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.Mmio=&model;d.Framebuffer=fb;d.FramebufferLength=sizeof(fb);d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.SourceVisible=TRUE;
+    d.Wddm=&w;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.DcnCaps=&Bc250DcnCaps201;d.Mmio=&model;d.Framebuffer=fb;d.FramebufferLength=sizeof(fb);d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.SourceVisible=TRUE;
     Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0u,0u);
     d.Dxgk.DxgkCbSynchronizeExecution=MockSync;d.Dxgk.DxgkCbQueueDpc=MockQueue;
     model.sync=other|ALL_CLEAR;

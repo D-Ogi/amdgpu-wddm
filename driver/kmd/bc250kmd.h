@@ -681,6 +681,7 @@ typedef struct _BC250_DEVICE {
     BC250_PHX_SENSOR_SESSION Sensors;
     EX_RUNDOWN_REF PhoenixKmdRundown;   // guards NoAdapterSynchronization readers of PhoenixKmd across Stop->Start replacement
     PVOID PhoenixKmd;                   // PHOENIX_KMD_STATE* (phoenix_kmd.h), NULL on all non-Phoenix adapters
+    volatile LONG PhxExtFaultTeardownLogged; // per-adapter log-once latch for tolerated faulted unbound external teardown
 #endif
 } BC250_DEVICE;
 
@@ -1255,6 +1256,17 @@ NTSTATUS DcnFlipSourceAddress(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddres
 // written inside the same OTG lock as the address, and only when it differs from the one on the pipe.
 NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddress, ULONG Pitch,
     ULONG PlaneFormat, ULONGLONG AllocationBytes, BOOLEAN Immediate, _In_opt_ const BC250_SCALER_PLAN* Shape,
+    _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote);
+typedef struct _BC250_FLIP_REQ {
+    ULONGLONG CardAddress;
+    ULONGLONG AllocationBytes;
+    const BC250_SCALER_PLAN* Shape;
+    ULONG Pitch;
+    ULONG PlaneFormat;
+    BOOLEAN Immediate;
+} BC250_FLIP_REQ;
+// Multi-source flip dispatch: routes SourceId to every bound OTG/pipe (single-pipe Pipe 0, Pipe 1, or clone).
+NTSTATUS DcnFlipSourceAddressForSource(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _In_ const BC250_FLIP_REQ* Req,
     _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote);
 // Lift a commit-time blank (BC250_PATH_BLANK_UNTIL_PLANE) from inside L after an OS plane flip succeeds.
 void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device);
@@ -1931,6 +1943,7 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data);
 void WddmLevelStart(_Inout_ BC250_DEVICE* Device);  // StartDevice: the WDDMVersion of this start (WddmVersionCap)
 NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device);   // required resources fail before paging DDIs begin
 void WddmSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);   // display.c's SetVidPnSourceVisibility
+void WddmSourceSetMode(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Width, ULONG Height);
 void WddmStop(_Inout_ BC250_DEVICE* Device);
 // BD-296 part (b): display.c's BC250_ESCAPE_SET_DESKTOP_COMPOSITOR. Compositor: the caller's token user is a Window
 // Manager account (display.c checks it). Software state of the device only, any escape flags, PASSIVE_LEVEL.
@@ -2024,6 +2037,11 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
 // Direct Bc250OtgInvalidateEpoch / Bc250OtgFlushPendingLocked / Bc250OtgSetRunning calls are permitted only
 // while holding L (or strictly before interrupts / after KeFlushQueuedDpcs teardown).
 void WddmOtgBind(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
+void WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
+NTSTATUS WddmRunSection(_Inout_ BC250_DEVICE* Device, _In_ PKSYNCHRONIZE_ROUTINE Routine, _In_ PVOID Context);
+NTSTATUS WddmOtgSetRunningChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, BOOLEAN Running, _Out_opt_ BOOLEAN* CallbackRan);
+NTSTATUS WddmOtgPauseForRecommitChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _Out_opt_ BOOLEAN* CallbackRan);
+NTSTATUS WddmOtgResumeAfterRecommitChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _Out_opt_ BOOLEAN* CallbackRan);
 BOOLEAN WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex);
 void WddmOtgInvalidateAllEpochs(_Inout_ BC250_DEVICE* Device);
 BOOLEAN WddmOtgFlushPendingInvalidations(_Inout_ BC250_DEVICE* Device);

@@ -102,7 +102,9 @@ static inline BC250_DISPLAY_INVENTORY Bc250DisplayInventoryForCaps(
 static inline BC250_DISPLAY_INVENTORY Bc250DisplayStartInventory(
     BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps)
 {
-    /* Only the first route has a complete Windows implementation. */
+    if (Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
+        return Bc250DisplayInventoryForCaps(Backend, Caps, 2u, 2u);
+    /* DCN 2.01 keeps the single-route Windows inventory. */
     return Bc250DisplayInventoryForCaps(Backend, Caps, 1u, 1u);
 }
 

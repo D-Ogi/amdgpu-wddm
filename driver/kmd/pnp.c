@@ -1178,30 +1178,35 @@ NTSTATUS Bc250QueryChildRelations(_In_ const PVOID MiniportDeviceContext,
                                   _In_ ULONG ChildRelationsSize)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
-    ULONG hpd, child, required;
+    ULONG hpd, children, required, i;
     if (!device || !ChildRelations) return STATUS_INVALID_PARAMETER;
-    child = Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps);
+    children = Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Children;
     // Write only the advertised entries and one zero terminator, even for a reused buffer.
-    required = (child ? 2u : 1u) * (ULONG)sizeof(*ChildRelations);
+    required = (children + 1u) * (ULONG)sizeof(*ChildRelations);
     if (ChildRelationsSize < required) return STATUS_BUFFER_TOO_SMALL;
     RtlZeroMemory(ChildRelations, required);
-    if (!child) return STATUS_SUCCESS;
-    ChildRelations[0].ChildDeviceType = TypeVideoOutput;
-    // BD-341: the connector owns the answer (ConnectorChildHpd, display_start.h). It is what this start delivers:
-    // interrupts only with HPD armed, and a start without a firmware display reports a polled child, never "always
-    // connected" for a display that is not there.
+    if (!children) return STATUS_SUCCESS;
     hpd = ConnectorChildHpd((BC250_DEVICE*)MiniportDeviceContext);
-    ChildRelations[0].ChildCapabilities.HpdAwareness =
-        hpd == BC250_CHILD_HPD_INTERRUPTIBLE ? HpdAwarenessInterruptible :
-        hpd == BC250_CHILD_HPD_POLLED ? HpdAwarenessPolled : HpdAwarenessAlwaysConnected;
-    ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = ConnectorChildTechnology(device);
-    ChildRelations[0].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
-    ChildRelations[0].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
-    ChildRelations[0].AcpiUid = 0;
-    ChildRelations[0].ChildUid = child;
+    for (i = 0u; i < children; i++) {
+        ChildRelations[i].ChildDeviceType = TypeVideoOutput;
+        ChildRelations[i].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
+        ChildRelations[i].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
+        ChildRelations[i].AcpiUid = i;
+        ChildRelations[i].ChildUid = BC250_DISPLAY_FIRST_UID + i;
+        if (i == 0u) {
+            // The connector owns the answer (ConnectorChildHpd, display_start.h).
+            ChildRelations[i].ChildCapabilities.HpdAwareness =
+                hpd == BC250_CHILD_HPD_INTERRUPTIBLE ? HpdAwarenessInterruptible :
+                hpd == BC250_CHILD_HPD_POLLED ? HpdAwarenessPolled : HpdAwarenessAlwaysConnected;
+            ChildRelations[i].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = ConnectorChildTechnology(device);
+        } else {
+            ChildRelations[i].ChildCapabilities.HpdAwareness = HpdAwarenessInterruptible;
+            ChildRelations[i].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
+        }
+    }
     if (((BC250_DEVICE*)MiniportDeviceContext)->Modeset.InheritedFixed)
-        GuardLog("display: inherited child reported uid %lu hpd %u interface %u",
-            ChildRelations[0].ChildUid,(UINT)ChildRelations[0].ChildCapabilities.HpdAwareness,
+        GuardLog("display: inherited child reported uid %lu count %lu hpd %u interface %u",
+            ChildRelations[0].ChildUid, children, (UINT)ChildRelations[0].ChildCapabilities.HpdAwareness,
             (UINT)ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology);
     ConnectorChildRecord((BC250_DEVICE*)MiniportDeviceContext, BC250_CHILD_EVENT_RELATIONS, FALSE, (LONG)hpd,
         STATUS_SUCCESS);
@@ -1227,7 +1232,16 @@ NTSTATUS Bc250QueryChildStatus(_In_ const PVOID MiniportDeviceContext, _Inout_ P
     case StatusConnection:
     {
         // Computed into a local and written once: see the size rule above.
-        const BOOLEAN connected = ConnectorChildConnected((BC250_DEVICE*)MiniportDeviceContext);
+        BOOLEAN connected;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (ChildStatus->ChildUid == (BC250_DISPLAY_FIRST_UID + 1u) &&
+            device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+            connected = PhoenixDcn314ExternalConnected(device);
+        } else
+#endif
+        {
+            connected = ConnectorChildConnected((BC250_DEVICE*)MiniportDeviceContext);
+        }
         ChildStatus->HotPlug.Connected = connected;
         // BD-341: kept and logged, because "Windows has no monitor" starts with this answer.
         ConnectorChildRecord((BC250_DEVICE*)MiniportDeviceContext, BC250_CHILD_EVENT_STATUS, connected, -1,
@@ -1350,10 +1364,11 @@ NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_
         ULONG length = DeviceDescriptor->DescriptorLength;
         NTSTATUS edidStatus;
         if (!DeviceDescriptor->DescriptorBuffer || !length) return STATUS_INVALID_PARAMETER;
-        edidStatus = PhoenixDcn314QueryEdid(device, offset, (PUCHAR)DeviceDescriptor->DescriptorBuffer, length);
+        edidStatus = PhoenixDcn314QueryEdid(device, ChildUid, offset, (PUCHAR)DeviceDescriptor->DescriptorBuffer, length);
         if (edidStatus != STATUS_MONITOR_NO_DESCRIPTOR) {
             return edidStatus;
         }
+        if (ChildUid != BC250_DISPLAY_FIRST_UID) return STATUS_MONITOR_NO_DESCRIPTOR;
         if (offset >= BC250_EDID_BLOCK) return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
         if (Bc250BuildInheritedGopEdid(device->Post.Width, device->Post.Height, (USHORT)(device->PciId & 0xFFFFu),
                                        gopEdid)) {
@@ -1444,15 +1459,76 @@ static NTSTATUS PnpHandleChildPowerState(_Inout_ BC250_DEVICE* Device, ULONG Dev
     UNREFERENCED_PARAMETER(ActionType);
     if (targetSlot < 0) return STATUS_NOT_SUPPORTED;
     Bc250DisplayTargetSetDpms(&Device->DisplayLifecycle, (unsigned long)targetSlot, dpmsOn);
-    if (!dpmsOn &&
-        Bc250DisplayHasSiblingRunningTarget(activeTargets,
-                                            Device->DisplayLifecycle.TargetDpmsOffMask,
-                                            (unsigned long)targetSlot)) {
-        GuardLog("power: child target 0x%X DPMS off at D0; sibling targets stay active (dpms=0x%lX)",
-                 DeviceUid, Device->DisplayLifecycle.TargetDpmsOffMask);
+    if (!dpmsOn) {
+        const unsigned long dpmsOffMask = Bc250DisplayTargetDpmsOffMask(&Device->DisplayLifecycle);
+        if (Bc250DisplayHasSiblingRunningTarget(activeTargets, dpmsOffMask, (unsigned long)targetSlot)) {
+            GuardLog("power: child target 0x%X DPMS off at D0; sibling targets stay active (dpms=0x%lX)",
+                     DeviceUid, dpmsOffMask);
+        }
     }
     return STATUS_SUCCESS;
 }
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void PnpPhoenixPowerTeardown(_Inout_ BC250_DEVICE* Device)
+{
+    PhoenixKmdSensorsStop(Device);
+    PhoenixPanelDrainDevice(Device);
+    InterlockedExchange(&Device->StartVisibilityPending, 0);
+    InterlockedExchange(&Device->CommitBlankPending, 0);
+    Device->InheritedSignalValid = FALSE;
+    Device->Started = FALSE;
+    Device->ModeActive = FALSE;
+    Device->SourceVisible = FALSE;
+    if (PhoenixKmdIsLiveWddm(Device) || Device->Wddm != NULL) {
+        PhoenixPagingStop(Device);
+        WddmStop(Device);
+        PagingJournalDetachAdapter(Device);
+        InteropStop(Device);
+    }
+    (void)PhoenixDcn314Stop(Device);
+    DisplayUnmapFramebuffer(Device);
+    Bc250DisplayLifecycleSetFence(&Device->DisplayLifecycle, BC250_DISPLAY_FENCE_STOPPED);
+    IommuAdapterStop(Device);
+    (void)PhoenixKmdStop(Device);
+    Device->SystemDisplayReady = FALSE;
+    Device->StopDone = TRUE;
+}
+
+static NTSTATUS PnpPhoenixSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid,
+                                        DEVICE_POWER_STATE DevicePowerState, POWER_ACTION ActionType)
+{
+    const BOOLEAN liveStarted = (PhoenixKmdIsLiveWddm(Device) && Device->Started) ? TRUE : FALSE;
+    const BOOLEAN isShutdown =
+        (ActionType == PowerActionShutdown ||
+         ActionType == PowerActionShutdownReset ||
+         ActionType == PowerActionShutdownOff) ? TRUE : FALSE;
+
+    if (DeviceUid != DISPLAY_ADAPTER_HW_ID) {
+        if (liveStarted) {
+            return PhoenixDcn314SetPowerState(Device, DeviceUid, DevicePowerState, ActionType);
+        }
+        return PnpHandleChildPowerState(Device, DeviceUid, DevicePowerState, ActionType);
+    }
+    if (DevicePowerState == PowerDeviceD0) {
+        return STATUS_SUCCESS;
+    }
+    if (liveStarted && !isShutdown) {
+        GuardLog("power: phoenix live WDDM adapter D%u (action %u) refused (STATUS_DEVICE_BUSY)",
+                 (ULONG)DevicePowerState, (ULONG)ActionType);
+        return STATUS_DEVICE_BUSY;
+    }
+    if (liveStarted || (!Device->StopDone && (Device->Started || Device->Wddm != NULL))) {
+        GuardLog("power: phoenix %s teardown state %u action %u live=%u",
+                 isShutdown ? "shutdown" : "post-fault D3",
+                 (ULONG)DevicePowerState, (ULONG)ActionType, liveStarted ? 1u : 0u);
+        PnpPhoenixPowerTeardown(Device);
+        return STATUS_SUCCESS;
+    }
+    (void)PhoenixKmdStop(Device);
+    return STATUS_SUCCESS;
+}
+#endif
 
 NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG DeviceUid,
                             _In_ DEVICE_POWER_STATE DevicePowerState, _In_ POWER_ACTION ActionType)
@@ -1461,59 +1537,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
     if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_DEVICE_NOT_READY;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsTargetProfile(device) || device->PhoenixKmd != NULL) {
-        if (PhoenixKmdIsLiveWddm(device) && device->Started) {
-            if (DeviceUid != DISPLAY_ADAPTER_HW_ID) {
-                return PhoenixDcn314SetPowerState(device, DeviceUid, DevicePowerState, ActionType);
-            }
-            if (DeviceUid == DISPLAY_ADAPTER_HW_ID) {
-                const BOOLEAN isShutdown =
-                    (ActionType == PowerActionShutdown ||
-                     ActionType == PowerActionShutdownReset ||
-                     ActionType == PowerActionShutdownOff);
-                if (DevicePowerState == PowerDeviceD0) {
-                    return STATUS_SUCCESS;
-                }
-                if (!isShutdown) {
-                    GuardLog("power: phoenix live WDDM adapter D%u (action %u) refused (STATUS_DEVICE_BUSY)",
-                             (ULONG)DevicePowerState, (ULONG)ActionType);
-                    return STATUS_DEVICE_BUSY;
-                }
-                GuardLog("power: phoenix live WDDM shutdown teardown state %u action %u",
-                         (ULONG)DevicePowerState, (ULONG)ActionType);
-                PhoenixKmdSensorsStop(device);
-                PhoenixPanelDrainDevice(device);
-                device->Started = FALSE;
-                PhoenixPagingStop(device);
-                WddmStop(device);
-                PagingJournalDetachAdapter(device);
-                InteropStop(device);
-                (void)PhoenixDcn314Stop(device);
-                DisplayUnmapFramebuffer(device);
-                Bc250DisplayLifecycleSetFence(&device->DisplayLifecycle, BC250_DISPLAY_FENCE_STOPPED);
-                {
-                    int iommuRc;
-                    ExAcquireFastMutex(&device->IommuLock);
-                    iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 0u);
-                    if (iommuRc != BC250_WDDM29_OK) {
-                        (void)Bc250Wddm29ForceStopAdapter(&device->Iommu,
-                                                          Bc250DeviceProfileDmaAddressBits(device->Profile));
-                    }
-                    InterlockedExchange(&device->IommuExclusiveBlocking,
-                                        Bc250Wddm29ExclusiveBlocking(&device->Iommu));
-                    ExReleaseFastMutex(&device->IommuLock);
-                }
-                (void)PhoenixKmdStop(device);
-                device->SystemDisplayReady = FALSE;
-                device->StopDone = TRUE;
-                return STATUS_SUCCESS;
-            }
-        }
-        if (DeviceUid == DISPLAY_ADAPTER_HW_ID && DevicePowerState != PowerDeviceD0) {
-            (void)PhoenixKmdStop(device);
-        }
-        return (DeviceUid == DISPLAY_ADAPTER_HW_ID)
-            ? STATUS_SUCCESS
-            : PnpHandleChildPowerState(device, DeviceUid, DevicePowerState, ActionType);
+        return PnpPhoenixSetPowerState(device, DeviceUid, DevicePowerState, ActionType);
     }
 #endif
     if (DeviceUid != DISPLAY_ADAPTER_HW_ID)

@@ -497,6 +497,10 @@ static void phx_dml314_copy_regs(const display_rq_regs_st *rq,
     out_regs->qos_level_fixed_cur0 = ttu->qos_level_fixed_cur0;
     out_regs->qos_ramp_disable_cur0 = ttu->qos_ramp_disable_cur0;
     out_regs->refcyc_per_req_delivery_pre_cur1 = ttu->refcyc_per_req_delivery_pre_cur1;
+    out_regs->vstartup_start = vstartup;
+    out_regs->vupdate_offset = vupdate_off;
+    out_regs->vupdate_width = vupdate_w;
+    out_regs->vready_offset = vready_off;
 }
 
 static int phx_dml314_run_pipes(void *workspace, size_t workspace_bytes,

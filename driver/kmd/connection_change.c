@@ -10,6 +10,9 @@
 #include "bc250kmd.h"
 #include "set_timings.h"
 #include "log_rate.h"
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#include "phoenix_dcn314.h"
+#endif
 
 #ifndef STATUS_ALREADY_COMPLETE
 #define STATUS_ALREADY_COMPLETE ((NTSTATUS)0x000000FFL)
@@ -176,12 +179,13 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
     KIRQL irql;
     LONG call;
     BOOLEAN reporting;
-    ULONG child;
+    ULONG children, child;
 
     if (device == NULL || Control == NULL) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    child = Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps);
-    if (!child) return STATUS_NOT_SUPPORTED;
+    children = Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Children;
+    if (!children) return STATUS_NOT_SUPPORTED;
+    child = BC250_DISPLAY_FIRST_UID;
     s = &device->ConnectionChange;
     call = InterlockedIncrement(&s->CallsDetectControl);
 
@@ -200,6 +204,17 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
             tech = ConnectorSnapshotLinkType(device);
             indStatus = ConnectionChangeReportMonitorInternal(device, child, TRUE, tech, &notified);
         }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (children > 1u && device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+            PhoenixDcn314SetExternalHpdIrq(device, TRUE);
+            if (PhoenixDcn314ExternalConnected(device)) {
+                BOOLEAN extNotified = FALSE;
+                (void)ConnectionChangeReportMonitorInternal(device, BC250_DISPLAY_FIRST_UID + 1u,
+                                                            TRUE, (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL, &extNotified);
+                if (extNotified) notified = TRUE;
+            }
+        }
+#endif
         if (!notified) {
             KeAcquireSpinLock(&s->Lock, &irql);
             pending = s->Reporting && s->Queue.Count > 0;
@@ -214,10 +229,16 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         KeAcquireSpinLock(&s->Lock, &irql);
         s->Reporting = FALSE;
         KeReleaseSpinLock(&s->Lock, irql);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (children > 1u && device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+            PhoenixDcn314SetExternalHpdIrq(device, FALSE);
+        }
+#endif
         GuardLog("connchange: detect %ld DISABLEHPD target %lX", call, (ULONG)Control->TargetId);
         return STATUS_SUCCESS;
     case WDDM_DDCT_POLLONE:
-        if (Control->TargetId != child) return STATUS_INVALID_PARAMETER;
+        if (!Bc250DisplayHasChild(device->DisplayBackend, device->DcnCaps, Control->TargetId))
+            return STATUS_INVALID_PARAMETER;
         KeAcquireSpinLock(&s->Lock, &irql);
         reporting = s->Reporting;
         KeReleaseSpinLock(&s->Lock, irql);
@@ -254,7 +275,8 @@ NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
 
     if (device == NULL || Query == NULL) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    if (!Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps)) return STATUS_NOT_SUPPORTED;
+    if (!Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Children)
+        return STATUS_NOT_SUPPORTED;
     s = &device->ConnectionChange;
     call = InterlockedIncrement(&s->CallsQueryChange);
 

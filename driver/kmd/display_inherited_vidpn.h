@@ -11,7 +11,79 @@ static NTSTATUS DisplayInheritedRefreshResult(NTSTATUS Status, BC250_PATH_RESULT
     }
     return Status;
 }
+
+#include "display_phoenix_multipath.h"
 #endif
+
+typedef struct _BC250_IVPN_LOG {
+    const DXGKARG_ENUMVIDPNCOFUNCMODALITY* Enum;
+    const D3DKMDT_VIDPN_PRESENT_PATH* Path;
+    const D3DKMDT_VIDPN_PRESENT_PATH* Update;
+    const D3DKMDT_VIDPN_SOURCE_MODE* Source;
+    const D3DKMDT_VIDEO_SIGNAL_INFO* Target;
+    const char* Reason;
+    LONG Call;
+    NTSTATUS Status;
+    SIZE_T Paths;
+    ULONG Scaling;
+    ULONG Rotation;
+    char Op;
+    BOOLEAN Supported;
+    BOOLEAN Changed;
+    BOOLEAN SourcePinned;
+    BOOLEAN TargetPinned;
+} BC250_IVPN_LOG;
+
+static void DisplayInheritedLog(_In_ const BC250_IVPN_LOG* L)
+{
+    GuardLog("ivpn %c%ld pivot %lu:%lu/%lu paths %lu",
+        L->Op, L->Call, L->Enum ? (ULONG)L->Enum->EnumPivotType : MAXULONG,
+        L->Enum ? L->Enum->EnumPivot.VidPnSourceId : MAXULONG,
+        L->Enum ? L->Enum->EnumPivot.VidPnTargetId : MAXULONG, (ULONG)L->Paths);
+    GuardLog("ivpn %c%ld status %08lX supported %u why %s", L->Op, L->Call, (ULONG)L->Status, L->Supported, L->Reason);
+    if (!L->Path) return;
+    GuardLog("ivpn %c%ld path %lu/%lu scale %lu->%lu rot %lu update %u",
+        L->Op, L->Call, L->Path->VidPnSourceId, L->Path->VidPnTargetId, L->Scaling,
+        (ULONG)L->Update->ContentTransformation.Scaling, L->Rotation, L->Changed);
+    GuardLog("ivpn %c%ld support I%u C%u S%u A%u X%u rot I%u R%u%u%u O%u", L->Op, L->Call,
+        L->Update->ContentTransformation.ScalingSupport.Identity, L->Update->ContentTransformation.ScalingSupport.Centered,
+        L->Update->ContentTransformation.ScalingSupport.Stretched, L->Update->ContentTransformation.ScalingSupport.AspectRatioCenteredMax,
+        L->Update->ContentTransformation.ScalingSupport.Custom,
+        L->Update->ContentTransformation.RotationSupport.Identity, L->Update->ContentTransformation.RotationSupport.Rotate90,
+        L->Update->ContentTransformation.RotationSupport.Rotate180, L->Update->ContentTransformation.RotationSupport.Rotate270,
+        L->Update->ContentTransformation.RotationSupport.Offset0);
+    GuardLog("ivpn %c%ld source pinned %u type %u size %lux%lu",
+        L->Op, L->Call, L->SourcePinned, L->Source->Type, L->Source->Format.Graphics.PrimSurfSize.cx,
+        L->Source->Format.Graphics.PrimSurfSize.cy);
+    GuardLog("ivpn %c%ld source visible %lux%lu fmt %u pitch %lu", L->Op, L->Call, L->Source->Format.Graphics.VisibleRegionSize.cx,
+        L->Source->Format.Graphics.VisibleRegionSize.cy, L->Source->Format.Graphics.PixelFormat, L->Source->Format.Graphics.Stride);
+    GuardLog("ivpn %c%ld target pinned %u active %lux%lu total %lux%lu",
+        L->Op, L->Call, L->TargetPinned, L->Target->ActiveSize.cx, L->Target->ActiveSize.cy, L->Target->TotalSize.cx, L->Target->TotalSize.cy);
+    GuardLog("ivpn %c%ld target pixel %Iu scan %u v %u/%u h %u/%u", L->Op, L->Call,
+        L->Target->PixelRate, L->Target->ScanLineOrdering, L->Target->VSyncFreq.Numerator, L->Target->VSyncFreq.Denominator,
+        L->Target->HSyncFreq.Numerator, L->Target->HSyncFreq.Denominator);
+}
+
+static NTSTATUS DisplayInheritedEmpty(BC250_DEVICE* Device, BOOLEAN Commit, BOOLEAN* Supported,
+    BC250_PATH_RESULT* Result)
+{
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Commit && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        NTSTATUS st = PhxMultiTeardownAllPaths(Device);
+        if (NT_SUCCESS(st)) {
+            PhxMultiMarkResult(Result, BC250_PATH_OFF, BC250_PATH_PICTURE_OFF, 0u, STATUS_SUCCESS);
+            *Supported = TRUE;
+        } else {
+            PhxMultiMarkResult(Result, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, st);
+        }
+        return st;
+    }
+#endif
+    if (Commit) Device->ModeActive = FALSE;
+    *Supported = TRUE;
+    if (Result) Result->Outcome = BC250_PATH_UNCHANGED;
+    return STATUS_SUCCESS;
+}
 
 // Included by display.c after the mode-set helpers. The inherited route offers
 // one immutable tuple. Enumerating it never programs the display engine.
@@ -45,10 +117,8 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
         Result->Outcome = BC250_PATH_REFUSED;
         Result->Picture = BC250_PATH_PICTURE_KEPT;
     }
-    if (Commit) Device->ModeActive = FALSE;
     if (!Handle) {
-        *Supported = TRUE;
-        if (Result) Result->Outcome = BC250_PATH_UNCHANGED;
+        status = DisplayInheritedEmpty(Device, Commit, Supported, Result);
         goto done;
     }
     reason = "query-interface";
@@ -61,15 +131,29 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     status = topology->pfnGetNumPaths(hTopology, &paths);
     if (!NT_SUCCESS(status)) goto done;
     if (!paths) {
-        *Supported = TRUE; reason = "empty";
-        if (Result) Result->Outcome = BC250_PATH_UNCHANGED;
+        reason = "empty";
+        status = DisplayInheritedEmpty(Device, Commit, Supported, Result);
         goto done;
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && paths == 2u) {
+        BC250_PHX_VIDPN_REQ mreq = { Handle, Enum, NULL, Result ? 1u : 0u, PathFlags, Result, Commit };
+        return DisplayInheritedPhoenixMultiPath(Device, &mreq, Supported);
+    }
+#endif
     if (paths != 1) { status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED; goto done; }
     reason = "acquire-path";
     status = topology->pfnAcquireFirstPathInfo(hTopology, &path);
     if (!NT_SUCCESS(status)) goto done;
     if (!path) { status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED; goto done; }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && (path->VidPnSourceId != 0 || path->VidPnTargetId != BC250_CHILD_UID)) {
+        BC250_PHX_VIDPN_REQ mreq = { Handle, Enum, NULL, Result ? 1u : 0u, PathFlags, Result, Commit };
+        topology->pfnReleasePathInfo(hTopology, path);
+        return DisplayInheritedPhoenixMultiPath(Device, &mreq, Supported);
+    }
+#endif
+    if (Commit) Device->ModeActive = FALSE;
     update = *path;
     scaling = path->ContentTransformation.Scaling;
     rotation = path->ContentTransformation.Rotation;
@@ -123,6 +207,8 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
             status = DisplayInheritedRefreshResult(PhoenixDcn314CommitRefreshMode(Device, &target), Result);
             if (!NT_SUCCESS(status)) goto done;
         }
+        status = PhxInheritedOnSingleCommit(Device, source.Format.Graphics.PrimSurfSize.cx, source.Format.Graphics.PrimSurfSize.cy);
+        if (!NT_SUCCESS(status)) goto done;
 #endif
         if (Result && (PathFlags & BC250_PATH_PRESERVE_INHERITED) != 0 && Result->Outcome == BC250_PATH_UNCHANGED)
             Result->Outcome = BC250_PATH_INHERITED;
@@ -175,33 +261,9 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     reason = "ok";
 done:
     if (log) {
-        GuardLog("ivpn %c%ld pivot %lu:%lu/%lu paths %lu",
-            op, call, Enum ? (ULONG)Enum->EnumPivotType : MAXULONG,
-            Enum ? Enum->EnumPivot.VidPnSourceId : MAXULONG,
-            Enum ? Enum->EnumPivot.VidPnTargetId : MAXULONG, (ULONG)paths);
-        GuardLog("ivpn %c%ld status %08lX supported %u why %s", op, call, (ULONG)status, *Supported, reason);
-        if (path) {
-            GuardLog("ivpn %c%ld path %lu/%lu scale %lu->%lu rot %lu update %u",
-                op, call, path->VidPnSourceId, path->VidPnTargetId, scaling,
-                (ULONG)update.ContentTransformation.Scaling, rotation, changed);
-            GuardLog("ivpn %c%ld support I%u C%u S%u A%u X%u rot I%u R%u%u%u O%u", op, call,
-                update.ContentTransformation.ScalingSupport.Identity, update.ContentTransformation.ScalingSupport.Centered,
-                update.ContentTransformation.ScalingSupport.Stretched, update.ContentTransformation.ScalingSupport.AspectRatioCenteredMax,
-                update.ContentTransformation.ScalingSupport.Custom,
-                update.ContentTransformation.RotationSupport.Identity, update.ContentTransformation.RotationSupport.Rotate90,
-                update.ContentTransformation.RotationSupport.Rotate180, update.ContentTransformation.RotationSupport.Rotate270,
-                update.ContentTransformation.RotationSupport.Offset0);
-            GuardLog("ivpn %c%ld source pinned %u type %u size %lux%lu",
-                op, call, sourcePinned, source.Type, source.Format.Graphics.PrimSurfSize.cx,
-                source.Format.Graphics.PrimSurfSize.cy);
-            GuardLog("ivpn %c%ld source visible %lux%lu fmt %u pitch %lu", op, call, source.Format.Graphics.VisibleRegionSize.cx,
-                source.Format.Graphics.VisibleRegionSize.cy, source.Format.Graphics.PixelFormat, source.Format.Graphics.Stride);
-            GuardLog("ivpn %c%ld target pinned %u active %lux%lu total %lux%lu",
-                op, call, targetPinned, target.ActiveSize.cx, target.ActiveSize.cy, target.TotalSize.cx, target.TotalSize.cy);
-            GuardLog("ivpn %c%ld target pixel %Iu scan %u v %u/%u h %u/%u", op, call,
-                target.PixelRate, target.ScanLineOrdering, target.VSyncFreq.Numerator, target.VSyncFreq.Denominator,
-                target.HSyncFreq.Numerator, target.HSyncFreq.Denominator);
-        }
+        const BC250_IVPN_LOG l = { Enum, path, &update, &source, &target, reason, call, status, paths,
+            scaling, rotation, op, *Supported, changed, sourcePinned, targetPinned };
+        DisplayInheritedLog(&l);
     }
     if (path) topology->pfnReleasePathInfo(hTopology, path);
     if (Result) Result->Status = status;

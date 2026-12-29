@@ -10,6 +10,23 @@
 #include "power_phase.h"
 #include "display_backend.h"
 
+#if defined(_MSC_VER) && !defined(_WDMDDK_)
+#if defined(__cplusplus)
+extern "C" {
+#endif
+long _InterlockedOr(long volatile* Destination, long Value);
+long _InterlockedAnd(long volatile* Destination, long Value);
+long _InterlockedExchange(long volatile* Target, long Value);
+long _InterlockedCompareExchange(long volatile* Destination, long Exchange, long Comparand);
+#pragma intrinsic(_InterlockedOr)
+#pragma intrinsic(_InterlockedAnd)
+#pragma intrinsic(_InterlockedExchange)
+#pragma intrinsic(_InterlockedCompareExchange)
+#if defined(__cplusplus)
+}
+#endif
+#endif
+
 #ifndef BC250_SCANOUT_SOURCES
 #define BC250_SCANOUT_SOURCES 4u
 #endif
@@ -107,7 +124,7 @@ typedef struct _BC250_DISPLAY_LIFECYCLE {
     BC250_POST_TARGET PostTarget;   /* verified firmware or runtime POST handover record */
     unsigned long AccessLostFence;  /* BC250_DISPLAY_FENCE_* bitmask */
     unsigned long VsyncArmedMask;   /* bit k = hardware VSync currently armed on OTG k */
-    unsigned long TargetDpmsOffMask;/* bit i = child target i currently in DPMS off at Adapter D0 */
+    volatile long TargetDpmsOffMask;/* bit i = child target i currently in DPMS off at Adapter D0 (atomic) */
     unsigned long TargetVisibleMask;/* bit s = VidPn source s currently visible */
     BC250_WRITER_GATE WriterGate;   /* WddmSection writer admission, epoch, and sync-certainty gate */
     volatile long ReadyGateBlockedState;
@@ -318,21 +335,36 @@ static __inline int Bc250DisplayReadyPictureAllowed(const BC250_DISPLAY_LIFECYCL
             !Bc250WriterGateIsSyncUncertain(&State->WriterGate)) ? 1 : 0;
 }
 
+static __inline unsigned long Bc250DisplayTargetDpmsOffMask(const BC250_DISPLAY_LIFECYCLE* State)
+{
+    if (State == 0) return 0ul;
+#if defined(_MSC_VER)
+    return (unsigned long)_InterlockedCompareExchange((volatile long*)&State->TargetDpmsOffMask, 0L, 0L);
+#else
+    return (unsigned long)__atomic_load_n(&State->TargetDpmsOffMask, __ATOMIC_SEQ_CST);
+#endif
+}
+
 static __inline void Bc250DisplayTargetSetDpms(BC250_DISPLAY_LIFECYCLE* State, unsigned long TargetIndex, int On)
 {
-    unsigned long bit;
-    if (State == 0 || TargetIndex >= (unsigned long)BC250_DISPLAY_MAX_TARGETS || TargetIndex >= 32ul)
+    long bit;
+    if (State == 0 || TargetIndex >= (unsigned long)BC250_DISPLAY_MAX_TARGETS || TargetIndex >= 31ul)
         return;
-    bit = 1ul << TargetIndex;
-    if (On != 0) State->TargetDpmsOffMask &= ~bit;
-    else State->TargetDpmsOffMask |= bit;
+    bit = (long)(1ul << TargetIndex);
+#if defined(_MSC_VER)
+    if (On != 0) (void)_InterlockedAnd(&State->TargetDpmsOffMask, ~bit);
+    else (void)_InterlockedOr(&State->TargetDpmsOffMask, bit);
+#else
+    if (On != 0) (void)__atomic_fetch_and(&State->TargetDpmsOffMask, ~bit, __ATOMIC_SEQ_CST);
+    else (void)__atomic_fetch_or(&State->TargetDpmsOffMask, bit, __ATOMIC_SEQ_CST);
+#endif
 }
 
 static __inline int Bc250DisplayTargetIsDpmsOff(const BC250_DISPLAY_LIFECYCLE* State, unsigned long TargetIndex)
 {
-    if (State == 0 || TargetIndex >= (unsigned long)BC250_DISPLAY_MAX_TARGETS || TargetIndex >= 32ul)
+    if (State == 0 || TargetIndex >= (unsigned long)BC250_DISPLAY_MAX_TARGETS || TargetIndex >= 31ul)
         return 0;
-    return ((State->TargetDpmsOffMask & (1ul << TargetIndex)) != 0ul) ? 1 : 0;
+    return ((Bc250DisplayTargetDpmsOffMask(State) & (1ul << TargetIndex)) != 0ul) ? 1 : 0;
 }
 
 static __inline int Bc250DisplayHasSiblingRunningTarget(unsigned long ActiveTargetMask,
@@ -375,7 +407,11 @@ static __inline void Bc250DisplayLifecycleReset(BC250_DISPLAY_LIFECYCLE* State)
     Bc250PostTargetClear(&State->PostTarget);
     State->AccessLostFence = BC250_DISPLAY_FENCE_NONE;
     State->VsyncArmedMask = 0ul;
-    State->TargetDpmsOffMask = 0ul;
+#if defined(_MSC_VER)
+    (void)_InterlockedExchange(&State->TargetDpmsOffMask, 0L);
+#else
+    __atomic_store_n(&State->TargetDpmsOffMask, 0L, __ATOMIC_SEQ_CST);
+#endif
     State->TargetVisibleMask = 0ul;
     State->WriterGate.AdmissionClosed = BC250_WRITER_BARRIER_NONE;
     State->WriterGate.ExemptOwnerKind = 0ul;

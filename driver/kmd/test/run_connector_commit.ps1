@@ -13,7 +13,7 @@ $code=''
 $names=@('ScalingFromPath','ScalingPinned','DisplaySourcePlanned','SourceModeIsPinned','TargetModeIsPinned',
     'DisplayRecordRotation','ConnectorSignal','ConnectorPathValid','ConnectorTargetPlanned','ConnectorSourceMatches','ConnectorSignalMatches',
     'ConnectorFindTiming','DisplayReadTopology','ConnectorCommitDetach','ConnectorVidPn','DisplayRetainCommitPower',
-    'DisplayStaticRouteStatus','DisplayScalingForSource','DisplayStaticModeStatus','DisplayAcquireStaticPath','DisplayPathCommitLocked','DisplayPathCommit',
+    'DisplayStaticRouteStatus','DisplayScalingForSource','DisplayStaticModeStatus','DisplayAcquireStaticPath','DisplayPathCommitLocked','DisplayPathValidateInputs','DisplayPathCommit',
     'DisplayCheckCommitTarget','DisplayCheckCommitTopology','Bc250CommitVidPn')
 foreach($name in $names) {
     $found=[regex]::Matches($source,'(?m)^(static [^\r\n]*\b|NTSTATUS )'+$name+'\(')

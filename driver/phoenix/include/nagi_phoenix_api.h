@@ -96,12 +96,16 @@ extern "C" {
 
 /* IH client / IRQ source IDs verified at compile time against Linux v7.3 headers
  * (soc15_ih_clientid.h & ivsrcid/gfx/irqsrcs_gfx_11_0_0.h). */
+#define NAGI_PHX_IH_CLIENTID_DCN       0x04u /* SOC21_IH_CLIENTID_DCN (DCN 3.1.4 HPD/VSync) */
 #define NAGI_PHX_IH_CLIENTID_GFX       0x0Au /* SOC21_IH_CLIENTID_GFX (UTCL2 + SDMA6) */
 #define NAGI_PHX_IH_CLIENTID_VCN       0x10u /* SOC15_IH_CLIENTID_VCN (VCN 4.0.2 unified) */
 #define NAGI_PHX_IH_CLIENTID_VMC       0x12u /* SOC21_IH_CLIENTID_VMC (MMHUB VM fault) */
 #define NAGI_PHX_IH_CLIENTID_GRBM_CP   0x14u /* SOC21_IH_CLIENTID_GRBM_CP (CP EOP & CP faults) */
 #define NAGI_PHX_IH_CLIENTID_DF        0x17u /* SOC21_IH_CLIENTID_DF (DF fault) */
 #define NAGI_PHX_IRQSRC_VM_FAULT       0u    /* UTCL2 / VMC / DF fault src_id */
+#define NAGI_PHX_IRQSRC_DCN_HPD        0x09u /* DCN_1_0__SRCID__DC_HPD1_INT (ctx 0..4 long, 6..10 RX) */
+#define NAGI_PHX_IRQSRC_DCN_VUPDATE_FIRST 0x57u /* OTG0..3 VUPDATE_NO_LOCK (single-owner DIRQL) */
+#define NAGI_PHX_IRQSRC_DCN_VUPDATE_LAST  0x5Au
 #define NAGI_PHX_IRQSRC_SDMA_TRAP      49u   /* GFX_11_0_0__SRCID__SDMA_TRAP (0x31) */
 #define NAGI_PHX_IRQSRC_SDMA_FENCE     67u   /* GFX_11_0_0__SRCID__SDMA_FENCE (0x43) */
 #define NAGI_PHX_IRQSRC_VCN_UNIFIED    119u  /* VCN_4_0__SRCID__UVD_ENC_GENERAL_PURPOSE (0x77) */
@@ -593,6 +597,8 @@ typedef struct NagiPhxIrqDrainStats {
     uint32_t mmhub_vm_fault_count;
     uint32_t df_fault_count;
     uint32_t vcn_unified_count;
+    uint32_t dcn_hpd_long_mask;
+    uint32_t dcn_hpd_rx_mask;
     uint32_t unhandled_count;
     uint32_t sdma_trap_recorded;
     uint32_t sdma_trap_rejected;

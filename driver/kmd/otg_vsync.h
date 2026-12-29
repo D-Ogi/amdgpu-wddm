@@ -132,14 +132,25 @@ static __inline BOOLEAN Bc250OtgAllRunningLatched(const BC250_OTG_VSYNC* Otgs, U
     return count > 0u ? TRUE : FALSE;
 }
 
-static __inline void Bc250OtgBind(BC250_OTG_VSYNC* Otgs, volatile LONG* ActiveMask, ULONG OtgIndex,
-                                  D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+static __inline void Bc250OtgSetActiveBit(volatile LONG* ActiveMask, ULONG OtgIndex)
+{
+    LONG cur, next;
+    do {
+        cur = InterlockedCompareExchange(ActiveMask, 0, 0);
+        next = (LONG)((ULONG)cur | (1u << OtgIndex));
+    } while (InterlockedCompareExchange(ActiveMask, next, cur) != cur);
+}
+
+/* Caller must hold interrupt lock L (or run strictly before interrupts / after DPC teardown)
+ * because this mutates OTG state/epoch and clears sibling LatchedGenToken entries. */
+static __inline void Bc250OtgBindWithState(BC250_OTG_VSYNC* Otgs, volatile LONG* ActiveMask, ULONG OtgIndex,
+                                           D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                           BOOLEAN Running)
 {
     BC250_OTG_VSYNC* otg;
     BOOLEAN wasBound;
     ULONG oldSourceId;
     LONG nextGen;
-    ULONG mask;
 
     if (Otgs == NULL || ActiveMask == NULL || OtgIndex >= BC250_OTG_COUNT) return;
     otg = &Otgs[OtgIndex];
@@ -153,12 +164,17 @@ static __inline void Bc250OtgBind(BC250_OTG_VSYNC* Otgs, volatile LONG* ActiveMa
     InterlockedExchange(&otg->EpochInvalidationPending, 0);
     otg->LatchedGenToken = 0u;
     otg->SoftwareLastQpc.QuadPart = 0;
-    otg->State = BC250_OTG_RUNNING;
-    mask = (ULONG)InterlockedCompareExchange(ActiveMask, 0, 0) | (1u << OtgIndex);
-    InterlockedExchange(ActiveMask, (LONG)mask);
+    otg->State = Running ? BC250_OTG_RUNNING : BC250_OTG_STOPPED;
+    Bc250OtgSetActiveBit(ActiveMask, OtgIndex);
     Bc250OtgClearSourceLatches(Otgs, SourceId);
     if (wasBound && oldSourceId != SourceId)
         Bc250OtgClearSourceLatches(Otgs, oldSourceId);
+}
+
+static __inline void Bc250OtgBind(BC250_OTG_VSYNC* Otgs, volatile LONG* ActiveMask, ULONG OtgIndex,
+                                  D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+{
+    Bc250OtgBindWithState(Otgs, ActiveMask, OtgIndex, TargetId, SourceId, TRUE);
 }
 
 /* Caller must hold interrupt lock L (or run strictly before interrupts / after DPC teardown).

@@ -3043,12 +3043,15 @@ NTSTATUS PhoenixPanelBeginStartup(_Inout_ BC250_DEVICE *Device, _Out_ BOOLEAN *T
         if (*Touched) return status;
         GuardLog("display: phoenix dcn314 start-blank refused without hw touch; falling back to Phase 1");
         (void)PhoenixDcn314Stop(Device);
+    } else {
+        PhoenixDcn314HpdOpen(Device);
     }
     return STATUS_SUCCESS;
 }
 
 void PhoenixPanelDrainDevice(_Inout_ BC250_DEVICE *Device)
 {
+    PhoenixDcn314HpdClose(Device);
     if (Device->PhoenixKmd != NULL) {
         PhoenixPanelQueueDrain((PHOENIX_KMD_STATE *)Device->PhoenixKmd);
     }
@@ -3092,6 +3095,15 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     KeInitializeMutex(&state->VcnSubmitMutex, 0u);
     KeInitializeMutex(&state->VcnPowerMutex, 0u);
     KeInitializeMutex(&state->StablePowerMutex, 0u);
+    ExInitializeFastMutex(&state->Dcn314.BacklightLock);
+    ExInitializeFastMutex(&state->Dcn314.SmuLock);
+    state->Dcn314.SmuLockInitialized = TRUE;
+    KeInitializeMutex(&state->Dcn314.ExtPipeLock, 0u);
+    KeInitializeSpinLock(&state->Dcn314.HpdQueueLock);
+    KeInitializeEvent(&state->Dcn314.HpdIdleEvent, NotificationEvent, TRUE);
+    state->Dcn314.HpdWorkState = (LONG)PhxHpdWorkClosed;
+    InterlockedExchange(&state->Dcn314.HpdClosing, 1L);
+    PhxDualPipeInit(&state->Dcn314.ExtPipe);
     PhoenixGfxOffHysteresisInit(state);
     PhoenixPanelQueueInit(state);
     KeInitializeEvent(&state->WorkDrainedEvent, NotificationEvent, TRUE);
@@ -3531,6 +3543,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
     PhoenixKmdSensorsStop(Device);
     PhoenixPanelQueueDrain(state);
+    PhoenixDcn314HpdClose(Device);
     phase = PhoenixGetPhase(state);
     switch (phase) {
     case PHOENIX_PHASE_STOPPING:
@@ -3764,6 +3777,7 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
     /* Defense-in-depth: stop paging worker/VMID state and unwind DCN 3.1.4
      * before PhoenixKmdStop unmaps BAR5. */
     PhoenixPagingStop(Device);
+    PhoenixDcn314HpdClose(Device);
     (void)PhoenixDcn314Stop(Device);
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
     (void)PhoenixKmdStop(Device);
@@ -3866,6 +3880,8 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
         totalStats.sdma_trap_count += passStats.sdma_trap_count;
         totalStats.sdma_fence_count += passStats.sdma_fence_count;
         totalStats.vcn_unified_count += passStats.vcn_unified_count;
+        totalStats.dcn_hpd_long_mask |= passStats.dcn_hpd_long_mask;
+        totalStats.dcn_hpd_rx_mask |= passStats.dcn_hpd_rx_mask;
         totalStats.gfxhub_vm_fault_count += passStats.gfxhub_vm_fault_count;
         totalStats.mmhub_vm_fault_count += passStats.mmhub_vm_fault_count;
         totalStats.df_fault_count += passStats.df_fault_count;
@@ -3888,6 +3904,9 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
     if (anyOk && totalStats.cp_eop_count > 0u) {
         (void)InterlockedExchangeAdd(&state->CpEopCount, (LONG)totalStats.cp_eop_count);
         (void)KeSetEvent(&state->CpEopEvent, IO_NO_INCREMENT, FALSE);
+    }
+    if (anyOk && (totalStats.dcn_hpd_long_mask != 0u || totalStats.dcn_hpd_rx_mask != 0u)) {
+        PhoenixDcn314QueueHpdWork(Device, totalStats.dcn_hpd_long_mask, totalStats.dcn_hpd_rx_mask);
     }
 
     if (!liveWddm) {
@@ -4182,6 +4201,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
 
     PhoenixKmdSensorsStop(Device);
     PhoenixPanelQueueDrain(state);
+    PhoenixDcn314HpdClose(Device);
     /* A plane accepted before reset no longer proves scanout readiness. */
     (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
     PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_GFX, "tdr-reset");
@@ -4264,6 +4284,30 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
              (ULONG)(st.same_boot_rebind_forbidden ? 1u : 0u),
              jr.unwind_failed_mask);
     return FALSE;
+}
+
+static BOOLEAN
+PhoenixWddmRestartDcn(_Inout_ BC250_DEVICE *Device,
+                      _Inout_ PHOENIX_KMD_STATE *State)
+{
+    BOOLEAN hpdReporting;
+    KIRQL irql;
+
+    if (!PhoenixDcn314IsActive(Device)) {
+        return TRUE;
+    }
+    (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
+    if (!PhoenixPanelQueueOpen(State)) {
+        return FALSE;
+    }
+    PhoenixDcn314HpdOpen(Device);
+    KeAcquireSpinLock(&Device->ConnectionChange.Lock, &irql);
+    hpdReporting = Device->ConnectionChange.Reporting;
+    KeReleaseSpinLock(&Device->ConnectionChange.Lock, irql);
+    if (hpdReporting) {
+        PhoenixDcn314SetExternalHpdIrq(Device, TRUE);
+    }
+    return TRUE;
 }
 
 BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
@@ -4427,12 +4471,9 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
-    if (PhoenixDcn314IsActive(Device)) {
-        (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
-        if (!PhoenixPanelQueueOpen(state)) {
-            rc = NAGI_PHX_ERR_IO;
-            goto fail;
-        }
+    if (!PhoenixWddmRestartDcn(Device, state)) {
+        rc = NAGI_PHX_ERR_IO;
+        goto fail;
     }
     PhoenixKmdSensorsStart(Device);
     GuardLog("phx: RestartFromTimeout succeeded (live recovery)");

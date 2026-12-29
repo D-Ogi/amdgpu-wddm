@@ -512,12 +512,14 @@ typedef struct {
     BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
 } BC250_DEVICE;
 static ULONG ReadULongNoFence(const volatile ULONG* p) { return *p; }
+static unsigned pipe0_writes;
 static unsigned hdr_meta_calls;
 static BOOLEAN hdr_meta_active;
 static BC250_HDR10_METADATA hdr_meta_last;
 static void ConnectorQueueHdrMeta(BC250_DEVICE* d, BOOLEAN active, const BC250_HDR10_METADATA* meta)
 {
     (void)d;
+    ++pipe0_writes;
     hdr_meta_calls++;
     hdr_meta_active = active;
     if (meta) hdr_meta_last = *meta;
@@ -525,9 +527,9 @@ static void ConnectorQueueHdrMeta(BC250_DEVICE* d, BOOLEAN active, const BC250_H
 }
 static ULONG vrr_state;             /* the last state that the flip path gave to the monitor packet */
 static void ConnectorQueueVrrState(BC250_DEVICE* d, ULONG state, ULONG fixedHz)
-{ (void)d; (void)fixedHz; vrr_state = state; }
+{ (void)d; (void)fixedHz; ++pipe0_writes; vrr_state = state; }
 static NTSTATUS DcnUpdateVrrDrr(BC250_DEVICE* d, ULONG vMin, ULONG vMax)
-{ (void)d; (void)vMin; (void)vMax; return STATUS_SUCCESS; }
+{ (void)d; (void)vMin; (void)vMax; ++pipe0_writes; return STATUS_SUCCESS; }
 /* Display modes (bc250kmd.h): the source size is the committed mode when one is set, else the inherited mode.
  * This fixture commits no mode, so the source size is always the inherited one. */
 static ULONG DisplaySourceWidth(const BC250_DEVICE *d){return d->Post.Width;}
@@ -841,6 +843,7 @@ static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG
     CHECK(bytes==(ULONGLONG)pitch*d->Post.Height);
     qpc_at_program=qpc;
     hardware++;
+    ++pipe0_writes;
     /* The generation is odd while the plane is written: the lock-free completion read refuses it, and a vblank DPC on
      * another processor reports nothing and never waits for L. Its stamp is put back, so this check is no vblank. */
     {
@@ -889,16 +892,128 @@ static NTSTATUS DcnFlipSourceAddressShaped(BC250_DEVICE *d,ULONGLONG address,ULO
     if(NT_SUCCESS(status)){shape_on=1;shape_now=*shape;++shaped_writes;}
     return status;
 }
-static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG address,ULONG pitch,ULONG format,ULONGLONG bytes,
-    BOOLEAN immediate,ULONGLONG *out,BOOLEAN *wrote)
+typedef struct _BC250_FLIP_REQ {
+    ULONGLONG CardAddress;
+    ULONGLONG AllocationBytes;
+    const BC250_SCALER_PLAN *Shape;
+    ULONG Pitch;
+    ULONG PlaneFormat;
+    BOOLEAN Immediate;
+} BC250_FLIP_REQ;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS PhoenixDcn314FlipPipe1Ex(BC250_DEVICE *d, const BC250_FLIP_REQ *req,
+    ULONGLONG *physicalOut, BOOLEAN *wrote);
+#endif
+static NTSTATUS DcnFlipSourceAddressForSource(BC250_DEVICE *d,ULONG sourceId,const BC250_FLIP_REQ *req,
+    ULONGLONG *out,BOOLEAN *wrote)
 {
-    return DcnFlipSourceAddressShaped(d,address,pitch,format,bytes,immediate,NULL,out,wrote);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (d != NULL && d->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        const BOOLEAN hit0 = (BOOLEAN)(Bc250OtgIsRunning(&d->Otg[0]) && d->Otg[0].SourceId == sourceId);
+        const BOOLEAN hit1 = (BOOLEAN)(Bc250OtgIsRunning(&d->Otg[1]) && d->Otg[1].SourceId == sourceId);
+        NTSTATUS st0 = STATUS_SUCCESS, st1 = STATUS_SUCCESS;
+        BOOLEAN w0 = FALSE, w1 = FALSE;
+        *wrote = FALSE;
+        if (!hit0 && !hit1) {
+            if (sourceId == 0u &&
+                InterlockedCompareExchange(&d->Otg[0].RouteGen, 0, 0) == 0 &&
+                !Bc250OtgIsBound(&d->Otg[1])) {
+                return DcnFlipSourceAddressShaped(d, req->CardAddress, req->Pitch, req->PlaneFormat,
+                                                  req->AllocationBytes, req->Immediate, req->Shape, out, wrote);
+            }
+            return STATUS_NOT_SUPPORTED;
+        }
+        if (hit0) {
+            st0 = DcnFlipSourceAddressShaped(d, req->CardAddress, req->Pitch, req->PlaneFormat,
+                                             req->AllocationBytes, req->Immediate, req->Shape, out, &w0);
+        }
+        if (hit1 && NT_SUCCESS(st0)) {
+            st1 = PhoenixDcn314FlipPipe1Ex(d, req, hit0 ? NULL : out, &w1);
+        }
+        *wrote = (BOOLEAN)(w0 || w1);
+        return NT_SUCCESS(st0) ? st1 : st0;
+    }
+#endif
+    (void)sourceId;
+    return DcnFlipSourceAddressShaped(d,req->CardAddress,req->Pitch,req->PlaneFormat,req->AllocationBytes,
+                                      req->Immediate,req->Shape,out,wrote);
 }
+static unsigned run_section_hits;
+static BOOLEAN TestRunSectionRoutine(PVOID ctx)
+{
+    CHECK(in_lock && ctx != NULL);
+    ++run_section_hits;
+    return TRUE;
+}
+static void BeforeSectionClearSource1Primary(BC250_DEVICE *d)
+{
+    if (d != NULL && d->Wddm != NULL) {
+        d->Wddm->Source[1].PrimaryAddress.QuadPart = 0;
+        d->Wddm->Source[1].ScanoutObject = 0;
+        d->Wddm->Source[1].PrimaryNeedsRestore = TRUE;
+    }
+}
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static unsigned phx_pipe1_flips, phx_drain_calls, phx_drain_end_in_lock, phx_drain_aborts;
+static unsigned phx_drain_while_writer_active, phx_drain_armed;
+static LONGLONG phx_pipe1_card;
+static NTSTATUS phx_pipe1_result = STATUS_SUCCESS;
+static BOOLEAN phx_pipe1_wrote_on_fail = FALSE;
+static NTSTATUS phx_drain_result = STATUS_SUCCESS;
+static BOOLEAN PhoenixKmdIsLiveWddm(const BC250_DEVICE *d)
+{
+    return (d != NULL && d->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) ? TRUE : FALSE;
+}
+static BOOLEAN PhoenixDcn314FlipIsAddressOnly(const BC250_DEVICE *d, const BC250_SCALER_PLAN *shape,
+    ULONG pitch, ULONG format)
+{
+    if (d == NULL || shape != NULL) return FALSE;
+    return (d->DcnCurrentPitch != 0u && pitch == d->DcnCurrentPitch && format == d->DcnPlaneFormat) ? TRUE : FALSE;
+}
+static NTSTATUS PhoenixDcn314FlipPipe1Ex(BC250_DEVICE *d, const BC250_FLIP_REQ *req,
+    ULONGLONG *physicalOut, BOOLEAN *wrote)
+{
+    (void)d;
+    CHECK(in_lock);
+    ++phx_pipe1_flips;
+    *wrote = (BOOLEAN)(NT_SUCCESS(phx_pipe1_result) || phx_pipe1_wrote_on_fail);
+    if (!NT_SUCCESS(phx_pipe1_result)) return phx_pipe1_result;
+    if (physicalOut) *physicalOut = req->CardAddress;
+    phx_pipe1_card = (LONGLONG)req->CardAddress;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS PhoenixDcn314DrainPipe1ForDestroy(BC250_DEVICE *d, BOOLEAN *drainArmed)
+{
+    CHECK(!in_lock);
+    ++phx_drain_calls;
+    if (drainArmed != NULL) *drainArmed = FALSE;
+    if (d != NULL && d->Wddm != NULL && d->Wddm->Source[0].WriterActive)
+        ++phx_drain_while_writer_active;
+    if (!NT_SUCCESS(phx_drain_result)) return phx_drain_result;
+    phx_drain_armed = 1u;
+    if (drainArmed != NULL) *drainArmed = TRUE;
+    return STATUS_SUCCESS;
+}
+static void PhoenixDcn314EndPipe1DrainLocked(BC250_DEVICE *d)
+{
+    (void)d;
+    CHECK(in_lock && phx_drain_armed != 0u);
+    ++phx_drain_end_in_lock;
+    phx_drain_armed = 0u;
+}
+static void PhoenixDcn314AbortPipe1Drain(BC250_DEVICE *d)
+{
+    (void)d;
+    CHECK(!in_lock && phx_drain_armed != 0u);
+    ++phx_drain_aborts;
+    phx_drain_armed = 0u;
+}
+#endif
 static unsigned commit_blank_lifts;
 static void DcnCommitBlankLift(BC250_DEVICE *d)
 {
     CHECK(in_lock);
-    if(d->CommitBlankPending){++commit_blank_lifts;d->CommitBlankPending=0;}
+    if(d->CommitBlankPending){++commit_blank_lifts;++pipe0_writes;d->CommitBlankPending=0;}
 }
 /* The report's call (wddm.c WddmNotifyCall): the shipping flavour passes the data on as it is. */
 static void WddmNotifyCall(BC250_DEVICE *d,DXGKARGCB_NOTIFY_INTERRUPT_DATA *data)
@@ -932,7 +1047,7 @@ static void DcnWitnessArm(const BC250_DEVICE *d,BOOLEAN immediate,BC250_DCN_WITN
     CHECK(in_lock);
     memset(arm,0,sizeof(*arm));arm->Status=STATUS_NOT_SUPPORTED;
     if(!immediate)return;
-    ++witness_arms;witness_observed=observed;witness_results=Results(d->Wddm);witness_hardware=hardware;
+    ++witness_arms;++pipe0_writes;witness_observed=observed;witness_results=Results(d->Wddm);witness_hardware=hardware;
     arm->Status=STATUS_SUCCESS;arm->InterruptBefore=0x101;arm->InterruptCleared=witness_fresh?0:0x100;
     arm->PendingBefore=witness_pending_before;arm->PendingAfter=witness_pending_after;
     arm->Fresh=witness_fresh && !witness_pending_before && !witness_pending_after?TRUE:FALSE;
@@ -1009,7 +1124,7 @@ static int DcnPlaneBlankedForOtg(const BC250_DEVICE *d, ULONG otg)
     return otg_plane_blanked[otg];
 }
 static int DcnOtgRunning(const BC250_DEVICE *d){(void)d;CHECK(in_lock);++otg_reads;return otg_state;}
-static NTSTATUS DcnFaultBlank(BC250_DEVICE *d){(void)d;CHECK(in_lock);++fault_blanks;return fault_blank_status;}
+static NTSTATUS DcnFaultBlank(BC250_DEVICE *d){(void)d;CHECK(in_lock);++fault_blanks;++pipe0_writes;return fault_blank_status;}
 /* Programming is not retirement. The separate actual-DCN suite measures full-frame EARLIEST lag. This boundary
  * leaves the old displayed surface until the PASSIVE retirement operation; the hook injects OS work meanwhile. */
 static BC250_SOURCE_SCANOUT* FindWriterSource(BC250_DEVICE *d,volatile LONG *generation)
@@ -1025,7 +1140,7 @@ static NTSTATUS DcnWriterBridge(BC250_DEVICE *d,volatile LONG *generation,ULONG 
     BC250_SOURCE_SCANOUT *src=FindWriterSource(d,generation);
     CHECK(in_lock && src!=NULL && (ULONG)*generation==expected && (expected&1));
     CHECK(src!=NULL && src->WriterActive && !src->WriterReady);
-    ++bridge_writes;*wrote=NT_SUCCESS(bridge_result) || bridge_wrote;
+    ++bridge_writes;++pipe0_writes;*wrote=NT_SUCCESS(bridge_result) || bridge_wrote;
     memset(bridge,0,sizeof(*bridge));bridge->Physical=BRIDGE_CARD;
     if(NT_SUCCESS(bridge_result)){plane_card=(LONGLONG)BRIDGE_CARD;pending=0;}
     return bridge_result;
@@ -1147,8 +1262,11 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     hardware_wrote=pending=inject_update=inject_fallback_update=0;
     plane_card=displayed=0x1000;programmed_pitch=programmed_format=0;expect_record=0;record_checked=0;
     hubp_state=1;otg_state=1;hubp_reads=hubp_drain_after=otg_reads=fault_blanks=0;fault_blank_status=STATUS_SUCCESS;
-    bridge_writes=0;bridge_result=STATUS_SUCCESS;bridge_wrote=FALSE;
+    bridge_writes=0;pipe0_writes=0;bridge_result=STATUS_SUCCESS;bridge_wrote=FALSE;
     bridge_retire_result=STATUS_SUCCESS;bridge_retires=0;retire_hook=NULL;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    phx_pipe1_flips=0u;phx_pipe1_card=0;phx_pipe1_result=STATUS_SUCCESS;phx_pipe1_wrote_on_fail=FALSE;
+#endif
     immediate_writes=observed=pending_samples=0;programmed_immediate=0;
     observe_outcome=BC250_DCN_IMMEDIATE_DONE;observed_flags=0;observed_address=0;
     ringGapVsyncs=0;begin_kind=BC250_WRITER_MODESET_COMMIT;
@@ -6712,6 +6830,61 @@ int main(void)
                   reports == 0 && mpo_reports == 0);
         }
 
+        /* 2e-bis. With VSyncEnabled == 1, detaching the last OTG carrying an owed flip emits
+         *         exactly one retiring CRTC_VSYNC (extended) or MPO3 (2-OTG clone) notification,
+         *         pairs the VSync report, queues one DPC, and stays idempotent on repeat detach. */
+        {
+            LONG flushes0, owedRep0, owedRet0, vsyncRep0;
+            Setup(&dd, &dw, 0);
+            dw.SourceCount = 2u;
+            dw.VSyncEnabled = 1;
+            WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+            WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 1u);
+            dw.Source[1].PrimaryAddress.QuadPart = 0x48000;
+            dw.Source[1].DesiredOwed = TRUE;
+            reports = 0; mpo_reports = 0; dpcs = 0; pairedVsyncReports = 0;
+            reported = 0; reported_target = 0;
+            flushes0 = dw.FlipFlushes;
+            owedRep0 = dw.OwedReported;
+            owedRet0 = dw.OwedRetired;
+            vsyncRep0 = dw.VSyncReports;
+            CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && retired);
+            CHECK(reports == 1u && mpo_reports == 0u && reported == 0x48000 &&
+                  reported_target == BC250_CHILD_UID + 1u &&
+                  dpcs == 1u && pairedVsyncReports == 1u &&
+                  dw.OwedReported == owedRep0 + 1 && dw.OwedRetired == owedRet0 + 1 &&
+                  dw.VSyncReports == vsyncRep0 + 1 && dw.FlipFlushes == flushes0 + 1 &&
+                  !dw.Source[1].DesiredOwed && dw.Source[1].PrimaryAddress.QuadPart == 0);
+            /* Repeat detach must be strictly idempotent (0 extra reports or DPCs). */
+            CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && !retired);
+            CHECK(reports == 1u && mpo_reports == 0u && dpcs == 1u && pairedVsyncReports == 1u);
+        }
+        {
+            ULONG retiredMask = 0ul;
+            LONG flushes0;
+            Setup(&dd, &dw, 0);
+            dw.SourceCount = 2u;
+            dw.VSyncEnabled = 1;
+            WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
+            WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 0u);
+            dw.Source[0].PrimaryAddress.QuadPart = 0x47000;
+            dw.Source[0].DesiredOwed = TRUE;
+            Bc250Mpo3Flipped(&dw.Source[0].Mpo3, 0x47000, 60ull, 0u);
+            flushes0 = dw.FlipFlushes;
+            reports = 0; mpo_reports = 0; dpcs = 0; pairedVsyncReports = 0;
+            mpo_id = 0ull; mpo_target = 0u;
+            CHECK(WddmDetachOtgMaskChecked(&dd, 0x3ul, &ran, &retiredMask) == STATUS_SUCCESS &&
+                  ran && retiredMask == 0x1ul && dw.FlipFlushes == flushes0 + 1);
+            CHECK(mpo_reports == 1u && reports == 0u && mpo_id == 60ull &&
+                  mpo_target == BC250_CHILD_UID &&
+                  dpcs == 1u && pairedVsyncReports == 1u &&
+                  dw.OwedReported == 1 && dw.OwedRetired == 1 && dw.VSyncReports == 1 &&
+                  !dw.Source[0].DesiredOwed && !dw.Source[0].Mpo3.PendingValid &&
+                  dw.Source[0].PrimaryAddress.QuadPart == 0);
+            CHECK(WddmDetachOtgMaskChecked(&dd, 0x3ul, &ran, &retiredMask) == STATUS_SUCCESS &&
+                  ran && retiredMask == 0ul && mpo_reports == 1u && dpcs == 1u);
+        }
+
         /* 2f. Detaching sibling clone OTG 1 preserves surviving OTG 0 LatchedGenToken (11 -> 11). */
         Setup(&dd, &dw, 0);
         dw.SourceCount = 2u;
@@ -7406,6 +7579,546 @@ int main(void)
         after_section = NULL;
         after_section_routine = NULL;
         sync_refusals = 0;
+    }
+
+    /* Section 6 pre-hardware invariants: WddmOtgSetRunningChecked (RUNNING->STOPPED DPC re-queue +
+     * non-bracketed STOPPED->RUNNING primary restore) and per-source bc250_scanout_caps dimensions. */
+    {
+        BC250_DEVICE sd;
+        BC250_WDDM sw;
+        BOOLEAN cbRan = FALSE;
+        unsigned dpcBefore, hwBefore, pipe0Before, bridgeBefore;
+        LONGLONG planeBefore;
+        unsigned int outW = 0u, outH = 0u;
+
+        /* 1. RUNNING -> STOPPED on last running clone with owed flip arms StoppedRouteEpoch & queues DPC. */
+        Setup(&sd, &sw, 0);
+        sw.SourceCount = 2u;
+        WddmOtgBind(&sd, 0u, 0x250001u, 0u);
+        WddmOtgBind(&sd, 1u, 0x250002u, 1u);
+        Bc250OtgSetRunning(sd.Otg, 0u, 1);
+        Bc250OtgSetRunning(sd.Otg, 1u, 1);
+        sw.Source[1].PrimaryAddress.QuadPart = 0x71000;
+        sw.Source[1].PrimaryPitch = 5632;
+        sw.Source[1].PrimaryBytes = 5632ull * 768;
+        sw.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        sw.Source[1].PrimarySequence = 6;
+        sw.Source[1].DesiredOwed = TRUE;
+        sw.Source[1].StoppedRouteEpoch = 0u;
+        dpcBefore = dpcs; pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, FALSE, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && Bc250OtgIsRunning(&sd.Otg[0]));
+        CHECK(sw.Source[1].StoppedRouteEpoch == 7u && dpcs == dpcBefore + 1u);
+
+        /* 2a. Non-bracketed STOPPED -> RUNNING refuses Running=TRUE when DcnFlipSourceAddress fails. */
+        sw.Source[1].PrimaryNeedsRestore = TRUE;
+        sw.Source[1].DesiredOwed = FALSE;
+        sw.Source[1].StoppedRouteEpoch = 0u;
+        hardware_result = STATUS_DEVICE_HARDWARE_ERROR;
+        hwBefore = hardware;
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, TRUE, &cbRan) == STATUS_DEVICE_HARDWARE_ERROR);
+        CHECK(hardware == hwBefore + 1u && !Bc250OtgIsRunning(&sd.Otg[1]) &&
+              sw.Source[1].PrimaryNeedsRestore && !sw.Source[1].WriterActive &&
+              sw.Source[1].PrimaryAddress.QuadPart == 0x71000);
+
+        /* 2b. Non-bracketed STOPPED -> RUNNING programs primary once, sets RUNNING, clears PrimaryNeedsRestore. */
+        hardware_result = STATUS_SUCCESS;
+        hwBefore = hardware;
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(hardware == hwBefore + 1u && plane_card == 0x71000 &&
+              Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[1].PrimaryNeedsRestore &&
+              !sw.Source[1].WriterActive);
+
+        /* 3. Per-source bc250_scanout_caps dimensions follow singleActiveSource. */
+        sw.Source[0].ModeWidth = 1600u; sw.Source[0].ModeHeight = 2560u;
+        sw.Source[1].ModeWidth = 2560u; sw.Source[1].ModeHeight = 1440u;
+        Bc250ScanoutSourceDimensions(sw.Source, sw.SourceCount, 1u, 1u, 1600u, 2560u, &outW, &outH);
+        CHECK(outW == 2560u && outH == 1440u);
+        Bc250ScanoutSourceDimensions(sw.Source, sw.SourceCount, 2u, 0u, 1600u, 2560u, &outW, &outH);
+        CHECK(outW == 1600u && outH == 2560u);
+        sw.Source[1].ModeWidth = 0u; sw.Source[1].ModeHeight = 0u;
+        Bc250ScanoutSourceDimensions(sw.Source, sw.SourceCount, 1u, 1u, 1600u, 2560u, &outW, &outH);
+        CHECK(outW == 1600u && outH == 2560u);
+
+        /* 4. WddmRunSection: validates arguments, runs inside L, and propagates sync refusal. */
+        {
+            const unsigned syncsBefore = syncs;
+            run_section_hits = 0u;
+            CHECK(WddmRunSection(NULL, TestRunSectionRoutine, &sd) == STATUS_INVALID_PARAMETER);
+            CHECK(WddmRunSection(&sd, NULL, &sd) == STATUS_INVALID_PARAMETER);
+            CHECK(WddmRunSection(&sd, TestRunSectionRoutine, &sd) == STATUS_SUCCESS);
+            CHECK(run_section_hits == 1u && syncs == syncsBefore + 1u);
+            sync_refusals = 1u;
+            CHECK(!NT_SUCCESS(WddmRunSection(&sd, TestRunSectionRoutine, &sd)));
+            CHECK(run_section_hits == 1u);
+        }
+
+        /* 5. WddmSourceSetMode executes inside WddmSection and fails closed on sync refusal. */
+        {
+            const unsigned syncsBefore = syncs;
+            WddmSourceSetMode(&sd, 1u, 1920u, 1080u);
+            CHECK(syncs == syncsBefore + 1u && sw.Source[1].ModeWidth == 1920u &&
+                  sw.Source[1].ModeHeight == 1080u);
+            sync_refuse_routine = WddmSourceSetModeLocked;
+            WddmSourceSetMode(&sd, 1u, 3840u, 2160u);
+            CHECK(sw.Source[1].ModeWidth == 1920u && sw.Source[1].ModeHeight == 1080u &&
+                  (WddmSyncUncertainBits(&sd) & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0ul);
+            CHECK(WddmRecoverTransientSync(&sd) && !WddmSyncUncertainAny(&sd));
+            /* Fallback direct execution when sync callback is not yet wired. */
+            sd.Dxgk.DxgkCbSynchronizeExecution = NULL;
+            WddmSourceSetMode(&sd, 1u, 1280u, 720u);
+            CHECK(sw.Source[1].ModeWidth == 1280u && sw.Source[1].ModeHeight == 720u);
+            sd.Dxgk.DxgkCbSynchronizeExecution = TestSync;
+        }
+
+        /* 6. WddmOtgPauseForRecommitChecked / WddmOtgResumeAfterRecommitChecked:
+         *    preserves static desktop primary on Extended, skips flip when concurrent Destroy
+         *    clears PrimaryAddress before FinishLocked, and preserves normal SetRunningChecked. */
+        Setup(&sd, &sw, 0);
+        sw.SourceCount = 2u;
+        WddmOtgBind(&sd, 0u, 0x250001u, 0u);
+        WddmOtgBind(&sd, 1u, 0x250002u, 1u);
+        sw.Source[1].PrimaryAddress.QuadPart = 0x72000;
+        sw.Source[1].PrimaryPitch = 5632;
+        sw.Source[1].PrimaryBytes = 5632ull * 768;
+        sw.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        sw.Source[1].PrimaryNeedsRestore = FALSE;
+        pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, FALSE, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(!sw.Source[1].PrimaryNeedsRestore && !Bc250OtgIsRunning(&sd.Otg[1]) &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(Bc250OtgIsRunning(&sd.Otg[1]) &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+        /* Recommit pause arms PrimaryNeedsRestore on a static desktop; resume restores primary. */
+        CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+        hwBefore = hardware;
+        plane_card = 0x1000;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(hardware == hwBefore + 1u && plane_card == 0x72000 &&
+              Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[1].PrimaryNeedsRestore &&
+              !sw.Source[1].WriterActive);
+        /* Concurrent DestroyAllocation clearing PrimaryAddress before FinishLocked skips flip. */
+        pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+        CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+        retire_hook = BeforeSectionClearSource1Primary;
+        hwBefore = hardware;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(hardware == hwBefore && Bc250OtgIsRunning(&sd.Otg[1]) &&
+              sw.Source[1].PrimaryAddress.QuadPart == 0 && sw.Source[1].PrimaryNeedsRestore &&
+              !sw.Source[1].WriterActive);
+
+        /* 6b. Shared-source PrimaryNeedsRestore ownership invariant (all flavours):
+         *     - Pausing one clone OTG while sibling still runs must not pollute PrimaryNeedsRestore.
+         *     - Resuming OTG0, flipping, or closing a writer while sibling OTG1 is STOPPED must
+         *       not clear PrimaryNeedsRestore until all bound OTGs on the source are serviced. */
+        {
+            DXGKARG_SETVIDPNSOURCEADDRESS cloneFlip = {0};
+            BC250_WRITER_CLAIM cloneClaim;
+            BOOLEAN untouched = FALSE;
+
+            Setup(&sd, &sw, 0);
+            sw.SourceCount = 2u;
+            WddmOtgBind(&sd, 0u, 0x250001u, 0u);
+            WddmOtgBind(&sd, 1u, 0x250002u, 0u);
+            sw.Source[0].PrimaryAddress.QuadPart = 0x72400;
+            sw.Source[0].PrimaryPitch = 5632;
+            sw.Source[0].PrimaryBytes = 5632ull * 768;
+            sw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+            sw.Source[0].PrimaryNeedsRestore = FALSE;
+            plane_card = 0x72400;
+            pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+            CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && Bc250OtgIsRunning(&sd.Otg[0]) &&
+                  !sw.Source[0].PrimaryNeedsRestore &&
+                  pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+
+            /* Both OTG0 and OTG1 bound to Source 0 and STOPPED: OTG0 resume leaves PrimaryNeedsRestore TRUE. */
+            CHECK(WddmOtgSetRunningChecked(&sd, 0u, FALSE, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(!Bc250OtgIsRunning(&sd.Otg[0]) && !Bc250OtgIsRunning(&sd.Otg[1]));
+            sw.Source[0].PrimaryAddress.QuadPart = 0x72500;
+            sw.Source[0].PrimaryNeedsRestore = TRUE;
+            CHECK(WddmOtgSetRunningChecked(&sd, 0u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(Bc250OtgIsRunning(&sd.Otg[0]) && !Bc250OtgIsRunning(&sd.Otg[1]) &&
+                  plane_card == 0x72500 && sw.Source[0].PrimaryNeedsRestore);
+
+            /* OS flip and writer End on Source 0 while OTG1 is STOPPED preserve PrimaryNeedsRestore. */
+            cloneFlip.VidPnSourceId = 0u;
+            cloneFlip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+            cloneFlip.PrimaryAddress.QuadPart = 0x72600;
+            cloneFlip.Flags.FlipOnNextVSync = 1;
+            CHECK(Flip(&sd, &cloneFlip) == STATUS_SUCCESS && sw.Source[0].PrimaryNeedsRestore);
+            CHECK(WddmPrimaryExclusiveBeginClaim(&sd, 0u, BC250_WRITER_MODESET_COMMIT, &cloneClaim, &untouched));
+            CHECK(WddmPrimaryExclusiveEndClaim(&sd, &cloneClaim, FALSE) == STATUS_SUCCESS &&
+                  sw.Source[0].PrimaryNeedsRestore);
+
+            /* Once OTG1 is RUNNING too, a joint flip or OTG0 resume services all bound OTGs and clears it. */
+            CHECK(TestOtgSetRunning(&sd, 1u, TRUE) && Bc250OtgIsRunning(&sd.Otg[1]));
+            cloneFlip.PrimaryAddress.QuadPart = 0x72700;
+            CHECK(Flip(&sd, &cloneFlip) == STATUS_SUCCESS && !sw.Source[0].PrimaryNeedsRestore);
+            CHECK(WddmOtgSetRunningChecked(&sd, 0u, FALSE, &cbRan) == STATUS_SUCCESS && cbRan);
+            sw.Source[0].PrimaryNeedsRestore = TRUE;
+            CHECK(WddmOtgSetRunningChecked(&sd, 0u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(Bc250OtgIsRunning(&sd.Otg[0]) && Bc250OtgIsRunning(&sd.Otg[1]) &&
+                  !sw.Source[0].PrimaryNeedsRestore);
+        }
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        /* 7a. DCN 3.1.4 Extended mode OTG1 stop/resume, recommit, flip, concurrent destroy, and
+         *     ready-picture gate: strictly zero Pipe 0 writes (no GOP writer bridge, plane_card untouched). */
+        {
+            DXGKARG_SETVIDPNSOURCEADDRESS extFlip = {0};
+
+            Setup(&sd, &sw, 0);
+            sd.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            sw.SourceCount = 2u;
+            WddmOtgBind(&sd, 0u, 0x250001u, 0u);
+            WddmOtgBind(&sd, 1u, 0x250002u, 1u);
+            sw.Source[0].PrimaryAddress.QuadPart = 0x70000;
+            sw.Source[1].PrimaryAddress.QuadPart = 0x72000;
+            sw.Source[1].PrimaryPitch = 5632;
+            sw.Source[1].PrimaryBytes = 5632ull * 768;
+            sw.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+            sw.Source[1].PrimaryNeedsRestore = FALSE;
+            plane_card = 0x70000;
+
+            /* Normal stop/resume with PrimaryNeedsRestore == FALSE: zero HW writes on Pipe 0 and Pipe 1. */
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            hwBefore = hardware; pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+            CHECK(WddmOtgSetRunningChecked(&sd, 1u, FALSE, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[1].PrimaryNeedsRestore &&
+                  pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == planeBefore && hardware == hwBefore && phx_pipe1_flips == 0u);
+            CHECK(WddmOtgSetRunningChecked(&sd, 1u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[1].PrimaryNeedsRestore &&
+                  pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == planeBefore && hardware == hwBefore && phx_pipe1_flips == 0u);
+
+            /* Recommit pause + resume: flips ONLY Pipe 1, zero Pipe 0 / bridge writes, clears Source[1] restore. */
+            CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && Bc250OtgIsRunning(&sd.Otg[0]) &&
+                  sw.Source[1].PrimaryNeedsRestore &&
+                  pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+            CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == 0x70000 && hardware == hwBefore &&
+                  phx_pipe1_flips == 1u && phx_pipe1_card == 0x72000 &&
+                  Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[1].PrimaryNeedsRestore &&
+                  !sw.Source[1].WriterActive);
+
+            /* Non-recommit SetRunningChecked(1, TRUE) with PrimaryNeedsRestore == TRUE restores Pipe 1 directly. */
+            CHECK(WddmOtgSetRunningChecked(&sd, 1u, FALSE, &cbRan) == STATUS_SUCCESS && cbRan);
+            sw.Source[1].PrimaryNeedsRestore = TRUE;
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            CHECK(WddmOtgSetRunningChecked(&sd, 1u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == 0x70000 && hardware == hwBefore &&
+                  phx_pipe1_flips == 1u && phx_pipe1_card == 0x72000 &&
+                  Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[1].PrimaryNeedsRestore);
+
+            /* Extended OTG1 OS flip on Source 1: zero Pipe 0 writes and does not lift Pipe 0 CommitBlankPending. */
+            sd.CommitBlankPending = 1;
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            extFlip.VidPnSourceId = 1u;
+            extFlip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+            extFlip.PrimaryAddress.QuadPart = 0x72100;
+            extFlip.Flags.FlipOnNextVSync = 1;
+            CHECK(Flip(&sd, &extFlip) == STATUS_SUCCESS);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == 0x70000 && hardware == hwBefore &&
+                  sd.CommitBlankPending == 1 &&
+                  phx_pipe1_flips == 1u && phx_pipe1_card == 0x72100);
+            sd.CommitBlankPending = 0;
+
+            /* Ready-picture gate blocked during Extended OTG1 recommit keeps PrimaryNeedsRestore == TRUE. */
+            CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            Bc250WriterGateSetSyncUncertain(&sd.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == 0x70000 && hardware == hwBefore &&
+                  phx_pipe1_flips == 1u && phx_pipe1_card == 0x72100 &&
+                  Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore);
+            CHECK(WddmRecoverTransientSync(&sd) && !WddmSyncUncertainAny(&sd));
+
+            /* Concurrent destroy clearing Source[1].PrimaryAddress = 0 before resume skips Pipe 1 flip. */
+            CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            sw.Source[1].PrimaryAddress.QuadPart = 0;
+            sw.Source[1].ScanoutObject = 0;
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == 0x70000 && hardware == hwBefore && phx_pipe1_flips == 0u &&
+                  Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore);
+        }
+
+        /* 7b. DCN 3.1.4 External-only mode (OTG0 unbound, OTG1 on Source 0): zero Pipe 0 writes,
+         *     clears Source[0].PrimaryNeedsRestore because OTG1 is the sole bound OTG on Source 0. */
+        {
+            DXGKARG_SETVIDPNSOURCEADDRESS extOnlyFlip = {0};
+
+            Setup(&sd, &sw, 0);
+            sd.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            sw.SourceCount = 2u;
+            CHECK(WddmDetachOtgChecked(&sd, 0u, NULL, NULL) == STATUS_SUCCESS);
+            CHECK(!Bc250OtgIsBound(&sd.Otg[0]));
+            WddmOtgBind(&sd, 1u, 0x250002u, 0u);
+            sw.Source[0].PrimaryAddress.QuadPart = 0x72800;
+            sw.Source[0].PrimaryPitch = 5632;
+            sw.Source[0].PrimaryBytes = 5632ull * 768;
+            sw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+            sw.Source[0].PrimaryNeedsRestore = FALSE;
+            plane_card = 0x70000;
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            hwBefore = hardware; pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+
+            CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[0].PrimaryNeedsRestore &&
+                  pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+            CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == 0x70000 && hardware == hwBefore &&
+                  phx_pipe1_flips == 1u && phx_pipe1_card == 0x72800 &&
+                  Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[0].PrimaryNeedsRestore &&
+                  !sw.Source[0].WriterActive);
+
+            /* External-only OTG1 OS flip on Source 0: zero Pipe 0 writes. */
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            extOnlyFlip.VidPnSourceId = 0u;
+            extOnlyFlip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+            extOnlyFlip.PrimaryAddress.QuadPart = 0x72900;
+            extOnlyFlip.Flags.FlipOnNextVSync = 1;
+            CHECK(Flip(&sd, &extOnlyFlip) == STATUS_SUCCESS);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == 0x70000 && hardware == hwBefore &&
+                  phx_pipe1_flips == 1u && phx_pipe1_card == 0x72900);
+        }
+
+        /* 7c. DCN 3.1.4 Clone mode OTG1 recommit: strictly zero Pipe 0 / bridge writes, never pollutes
+         *     Source[0].PrimaryNeedsRestore while OTG0 runs, never clears PrimaryNeedsRestore owed to
+         *     OTG0, and refuses with STATUS_DEVICE_BUSY while Source[0].WriterActive is set. */
+        Setup(&sd, &sw, 0);
+        sd.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        sw.SourceCount = 2u;
+        WddmOtgBind(&sd, 0u, 0x250001u, 0u);
+        WddmOtgBind(&sd, 1u, 0x250002u, 0u);
+        sw.Source[0].PrimaryAddress.QuadPart = 0x73000;
+        sw.Source[0].PrimaryPitch = 5632;
+        sw.Source[0].PrimaryBytes = 5632ull * 768;
+        sw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        sw.Source[0].PrimaryNeedsRestore = FALSE;
+        plane_card = 0x73000;
+        hwBefore = hardware; pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+        CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && Bc250OtgIsRunning(&sd.Otg[0]) &&
+              !sw.Source[0].PrimaryNeedsRestore &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+        phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x73000 && hardware == hwBefore &&
+              phx_pipe1_flips == 1u && phx_pipe1_card == 0x73000 &&
+              Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[0].PrimaryNeedsRestore &&
+              !sw.Source[0].WriterActive);
+
+        /* Pre-existing Source[0].PrimaryNeedsRestore == TRUE (owed to OTG0) must survive OTG1 recommit. */
+        sw.Source[0].PrimaryNeedsRestore = TRUE;
+        phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+        CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[0].PrimaryNeedsRestore &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x73000 && hardware == hwBefore &&
+              phx_pipe1_flips == 1u && phx_pipe1_card == 0x73000 &&
+              Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[0].PrimaryNeedsRestore &&
+              !sw.Source[0].WriterActive);
+
+        /* Concurrent WriterActive on shared Source 0 refuses OTG1 recommit cleanly with zero HW writes. */
+        CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        sw.Source[0].WriterActive = TRUE;
+        sw.Source[0].PrimarySequence |= 1;
+        phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_DEVICE_BUSY && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && phx_pipe1_flips == 0u &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x73000 && hardware == hwBefore);
+        sw.Source[0].WriterActive = FALSE;
+        sw.Source[0].PrimarySequence &= ~1;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(Bc250OtgIsRunning(&sd.Otg[1]) && phx_pipe1_flips == 1u && phx_pipe1_card == 0x73000 &&
+              sw.Source[0].PrimaryNeedsRestore &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x73000 && hardware == hwBefore);
+
+        /* 7d. DCN 3.1.4 Clone mode: OTG0 resumes while OTG1 is STOPPED -> keeps PrimaryNeedsRestore TRUE
+         *     until all bound OTGs are serviced; subsequent OTG1 resume writes Pipe 1 only; joint flip clears it. */
+        {
+            DXGKARG_SETVIDPNSOURCEADDRESS jointFlip = {0};
+
+            Setup(&sd, &sw, 0);
+            sd.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            sw.SourceCount = 2u;
+            WddmOtgBindStopped(&sd, 0u, 0x250001u, 0u);
+            WddmOtgBindStopped(&sd, 1u, 0x250002u, 0u);
+            sw.Source[0].PrimaryAddress.QuadPart = 0x73500;
+            sw.Source[0].PrimaryPitch = 5632;
+            sw.Source[0].PrimaryBytes = 5632ull * 768;
+            sw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+            sw.Source[0].PrimaryNeedsRestore = TRUE;
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            CHECK(WddmOtgSetRunningChecked(&sd, 0u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(Bc250OtgIsRunning(&sd.Otg[0]) && !Bc250OtgIsRunning(&sd.Otg[1]) &&
+                  plane_card == 0x73500 && phx_pipe1_flips == 0u &&
+                  sw.Source[0].PrimaryNeedsRestore);
+
+            /* OTG1 resumes via preserved PrimaryNeedsRestore: flips ONLY Pipe 1, zero Pipe 0 writes. */
+            hwBefore = hardware; pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+            CHECK(WddmOtgSetRunningChecked(&sd, 1u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+                  plane_card == 0x73500 && hardware == hwBefore &&
+                  phx_pipe1_flips == 1u && phx_pipe1_card == 0x73500 &&
+                  Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[0].PrimaryNeedsRestore);
+
+            /* Joint Clone flip services both running OTGs and clears PrimaryNeedsRestore. */
+            jointFlip.VidPnSourceId = 0u;
+            jointFlip.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+            jointFlip.PrimaryAddress.QuadPart = 0x73600;
+            jointFlip.Flags.FlipOnNextVSync = 1;
+            phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+            CHECK(Flip(&sd, &jointFlip) == STATUS_SUCCESS);
+            CHECK(plane_card == 0x73600 && phx_pipe1_flips == 1u && phx_pipe1_card == 0x73600 &&
+                  !sw.Source[0].PrimaryNeedsRestore);
+        }
+
+        /* 7e. DCN 3.1.4 OTG1 recommit failure paths: hardware error, busy (Pipe1Draining), and FAULTING
+         *     keep OTG1 STOPPED, preserve PrimaryNeedsRestore, and execute zero Pipe 0 / bridge writes. */
+        Setup(&sd, &sw, 0);
+        sd.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        sw.SourceCount = 2u;
+        WddmOtgBind(&sd, 0u, 0x250001u, 0u);
+        WddmOtgBind(&sd, 1u, 0x250002u, 1u);
+        sw.Source[0].PrimaryAddress.QuadPart = 0x70000;
+        sw.Source[1].PrimaryAddress.QuadPart = 0x73800;
+        sw.Source[1].PrimaryPitch = 5632;
+        sw.Source[1].PrimaryBytes = 5632ull * 768;
+        sw.Source[1].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+        sw.Source[1].PrimaryNeedsRestore = FALSE;
+        plane_card = 0x70000;
+        hwBefore = hardware; pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+        CHECK(WddmOtgPauseForRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore);
+
+        phx_pipe1_flips = 0u; phx_pipe1_card = 0;
+        phx_pipe1_result = STATUS_DEVICE_HARDWARE_ERROR;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_DEVICE_HARDWARE_ERROR && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore &&
+              phx_pipe1_flips == 1u && phx_pipe1_card == 0 &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x70000 && hardware == hwBefore);
+
+        phx_pipe1_flips = 0u;
+        phx_pipe1_result = STATUS_DEVICE_BUSY;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_DEVICE_BUSY && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore &&
+              phx_pipe1_flips == 1u &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x70000 && hardware == hwBefore);
+
+        phx_pipe1_flips = 0u;
+        phx_pipe1_result = STATUS_SUCCESS;
+        sw.Faulting = 1;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_DEVICE_HARDWARE_ERROR && cbRan);
+        CHECK(!Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore &&
+              phx_pipe1_flips == 0u &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x70000 && hardware == hwBefore);
+
+        sw.Faulting = 0;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(Bc250OtgIsRunning(&sd.Otg[1]) && !sw.Source[1].PrimaryNeedsRestore &&
+              phx_pipe1_flips == 1u && phx_pipe1_card == 0x73800 &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x70000 && hardware == hwBefore);
+
+        /* 8. Pipe 1 destroy atomic drain + clear, lock-order DAG, and error unwind. */
+        {
+            BC250_WDDM_OBJECT obj1 = {0}, objClone = {0};
+            BOOLEAN ran = FALSE;
+            Setup(&sd, &sw, 0);
+            sd.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            sw.SourceCount = 2u;
+            WddmOtgBind(&sd, 0u, 0x250001u, 0u);
+            WddmOtgBind(&sd, 1u, 0x250002u, 1u);
+            obj1.Magic = BC250_WDDM_MAGIC_ALLOCATION;
+            obj1.Serial = 901ull;
+            sw.Source[1].ScanoutObject = (LONGLONG)obj1.Serial;
+            sw.Source[1].PrimaryAddress.QuadPart = 0x74000;
+            plane_card = 0x70000;
+            phx_drain_result = STATUS_SUCCESS;
+            phx_drain_calls = phx_drain_end_in_lock = phx_drain_aborts = phx_drain_armed = 0u;
+            pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+            CHECK(Destroy(&sd, &obj1) == STATUS_SUCCESS);
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore &&
+                  phx_drain_calls == 1u && phx_drain_end_in_lock == 1u &&
+                  phx_drain_aborts == 0u && phx_drain_armed == 0u &&
+                  sw.Source[1].PrimaryAddress.QuadPart == 0 && sw.Source[1].ScanoutObject == 0);
+
+            /* 8b. Pipe1-only destroy aborts Pipe 1 drain if ClearPipe1Locked section fails. */
+            sw.Source[1].ScanoutObject = (LONGLONG)obj1.Serial;
+            sw.Source[1].PrimaryAddress.QuadPart = 0x74100;
+            phx_drain_calls = phx_drain_end_in_lock = phx_drain_aborts = phx_drain_armed = 0u;
+            sync_refuse_routine = WddmDestroyClearPipe1Locked;
+            pipe0Before = pipe0_writes; bridgeBefore = bridge_writes; planeBefore = plane_card;
+            CHECK(!NT_SUCCESS(Destroy(&sd, &obj1)));
+            CHECK(pipe0_writes == pipe0Before && bridge_writes == bridgeBefore && plane_card == planeBefore &&
+                  phx_drain_calls == 1u && phx_drain_end_in_lock == 0u &&
+                  phx_drain_aborts == 1u && phx_drain_armed == 0u && sw.WriterRecovery == 1);
+            sw.WriterRecovery = 0;
+
+            /* 8c. Clone destroy drains Pipe 1 BEFORE BeginClaim and ends drain inside L. */
+            WddmOtgBind(&sd, 1u, 0x250002u, 0u);
+            objClone.Magic = BC250_WDDM_MAGIC_ALLOCATION;
+            objClone.Serial = 902ull;
+            sw.Source[0].ScanoutObject = (LONGLONG)objClone.Serial;
+            sw.Source[0].PrimaryAddress.QuadPart = 0x75000;
+            phx_drain_calls = phx_drain_end_in_lock = phx_drain_aborts = 0u;
+            phx_drain_while_writer_active = phx_drain_armed = 0u;
+            CHECK(Destroy(&sd, &objClone) == STATUS_SUCCESS);
+            CHECK(phx_drain_calls == 1u && phx_drain_while_writer_active == 0u &&
+                  phx_drain_end_in_lock == 1u && phx_drain_aborts == 0u &&
+                  phx_drain_armed == 0u && sw.Source[0].PrimaryAddress.QuadPart == 0);
+
+            /* 8d. Clone destroy aborts Pipe 1 drain when BeginClaim is refused (closed barrier). */
+            sw.Source[0].ScanoutObject = (LONGLONG)objClone.Serial;
+            sw.Source[0].PrimaryAddress.QuadPart = 0x75100;
+            CHECK(WddmWriterGatePause(&sd, BC250_WRITER_BARRIER_D3, 0ul, FALSE, &ran) && ran);
+            phx_drain_calls = phx_drain_end_in_lock = phx_drain_aborts = phx_drain_armed = 0u;
+            CHECK(Destroy(&sd, &objClone) == STATUS_DEVICE_BUSY);
+            CHECK(phx_drain_calls == 1u && phx_drain_end_in_lock == 0u &&
+                  phx_drain_aborts == 1u && phx_drain_armed == 0u);
+            CHECK(WddmWriterGateResume(&sd, BC250_WRITER_BARRIER_D3, &ran) && ran);
+
+            /* 8e. Clone destroy aborts Pipe 1 drain when post-BeginClaim TakeLocked fails. */
+            sw.Source[0].ScanoutObject = (LONGLONG)objClone.Serial;
+            sw.Source[0].PrimaryAddress.QuadPart = 0x75200;
+            phx_drain_calls = phx_drain_end_in_lock = phx_drain_aborts = phx_drain_armed = 0u;
+            after_section_routine = WddmWriterRetiredLocked;
+            after_section = TestArmNextSyncRefusal;
+            CHECK(!NT_SUCCESS(Destroy(&sd, &objClone)));
+            CHECK(phx_drain_calls == 1u && phx_drain_end_in_lock == 0u &&
+                  phx_drain_aborts == 1u && phx_drain_armed == 0u && sw.WriterRecovery == 1);
+            after_section = NULL;
+            after_section_routine = NULL;
+            sync_refusals = 0;
+        }
+#endif
     }
     CHECK(!in_lock);
     printf("vidpn publication: %u checks, %u failures\n",checks,fails);

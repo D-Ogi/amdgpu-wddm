@@ -2464,6 +2464,15 @@
     "phoenix-e2e-integration": {
       "timeout": 900
     },
+    "phoenix-dmub-smu": {
+      "timeout": 900
+    },
+    "phoenix-dual-real-wiring": {
+      "timeout": 900
+    },
+    "phoenix-dual-kmd": {
+      "timeout": 900
+    },
     "wddm29-iommu-wiring": {
       "inputs": ["host", "clang-host"]
     },

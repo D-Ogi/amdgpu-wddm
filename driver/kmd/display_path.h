@@ -25,6 +25,8 @@
 
 // Only the CommitVidPn adapter requests a connectivity check.
 #define BC250_PATH_CHECK_MONITOR       0x40u
+// CommitVidPn commits the whole functional VidPN topology (not a partial target list).
+#define BC250_PATH_WHOLE_TOPOLOGY      0x80u
 
 // Classify a complete topology before choosing a timing. A detach has no
 // monitor requirement. The single-target limit applies to both adapters.

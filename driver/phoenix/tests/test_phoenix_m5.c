@@ -6413,12 +6413,29 @@ static void test_m5_phoenix_vcn_v1a(void)
         /* Inject VCN unified IH vector (client 0x10, src 119 = 0x77) and verify DPC dispatch. */
         EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", packed_vcn_iv, 0u, NULL) == NAGI_PHX_OK,
                "VCN_V1A_INJECT_IH_0x10_0x77");
+        /* Also inject DCN HPD1 long (ctx 1), HPD1 short RX (ctx 7), and OTG0/1 VSync (0x57/0x58). */
+        {
+            uint32_t packed_hpd = (uint32_t)NAGI_PHX_IH_CLIENTID_DCN |
+                                  ((uint32_t)NAGI_PHX_IRQSRC_DCN_HPD << 8);
+            uint32_t packed_vup0 = (uint32_t)NAGI_PHX_IH_CLIENTID_DCN |
+                                   ((uint32_t)NAGI_PHX_IRQSRC_DCN_VUPDATE_FIRST << 8);
+            uint32_t packed_vup1 = (uint32_t)NAGI_PHX_IH_CLIENTID_DCN |
+                                   (((uint32_t)NAGI_PHX_IRQSRC_DCN_VUPDATE_FIRST + 1u) << 8);
+            EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", packed_hpd, 1u, NULL) == NAGI_PHX_OK &&
+                   nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", packed_hpd, 7u, NULL) == NAGI_PHX_OK &&
+                   nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", packed_vup0, 0u, NULL) == NAGI_PHX_OK &&
+                   nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", packed_vup1, 0u, NULL) == NAGI_PHX_OK,
+                   "DCN_IH6_INJECT_HPD_AND_VUPDATE");
+        }
         h->irql = NAGI_PHX_IRQL_DISPATCH;
         memset(&dstats, 0, sizeof(dstats));
         EXPECT(nagi_phx_irq_drain_dpc(a, 16u, &dstats) == NAGI_PHX_OK &&
                dstats.vcn_unified_count == 1u &&
+               dstats.dcn_hpd_long_mask == 0x02u &&
+               dstats.dcn_hpd_rx_mask == 0x02u &&
+               dstats.unhandled_count == 0u &&
                h->trap_calls == 0u,
-               "VCN_V1A_IH_0x10_0x77_DECODED_AT_DISPATCH");
+               "VCN_V1A_AND_DCN_HPD_IH6_DECODED_AT_DISPATCH");
         h->irql = NAGI_PHX_IRQL_PASSIVE;
 
         /* Clean stop: vcn_v4_0_stop() -> PowerDownVcn(0x06) strictly BEFORE SMU unload & PSP destroy. */

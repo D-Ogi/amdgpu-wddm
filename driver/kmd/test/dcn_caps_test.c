@@ -26,7 +26,7 @@ static void CheckDisplayInventory(void)
     CHECK(inv.Sources == 1u && inv.Children == 1u);
     inv = Bc250DisplayStartInventory(phx, 0);
     CHECK(inv.Pipes == 4u && inv.TimingGenerators == 4u);
-    CHECK(inv.Sources == 1u && inv.Children == 1u);
+    CHECK(inv.Sources == 2u && inv.Children == 2u);
     inv = Bc250DisplayStartInventory(Bc250DisplayBackendSelectForProfile(0u, BC250_DCN_3_1_4, 0), 0);
     CHECK(!inv.Pipes && !inv.TimingGenerators && !inv.Sources && !inv.Children);
     inv = Bc250DisplayStartInventory(Bc250DisplayBackendSelectForProfile(1u, 999u, 0), 0);

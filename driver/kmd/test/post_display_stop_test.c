@@ -602,25 +602,67 @@ int main(void)
         CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d,BC250_CHILD_UID,&info)==STATUS_SUCCESS);
         CHECK(info.ColorFormat==22u && info.TargetId==BC250_CHILD_UID && d.StopDone);
     }
-    /* End-to-end single-child previous-owner firmware TargetId mapping through real DisplayLifecycleStartReset ->
-       DisplayMapFramebuffer -> Bc250SystemDisplayEnable -> Bc250StopDeviceAndReleasePostDisplayOwnership, plus
-       restart/takeover from another driver on both DCN 2.01 and DCN 3.1.4. */
+    /* End-to-end previous-owner firmware TargetId mapping through real DisplayLifecycleStartReset ->
+       DisplayMapFramebuffer -> Bc250SystemDisplayEnable -> Bc250StopDeviceAndReleasePostDisplayOwnership.
+       Single-child DCN 2.01 maps any foreign TargetId automatically; multi-child DCN 3.1.4 refuses to
+       guess a target until hardware admission records the verified OTG0 child UID. */
     {
         static const ULONG foreignTargets[] = {
             0u, 1u, 0x250000u, 0x250001u, 0x250002u, 0x250005u, 0x450000u, D3DDDI_ID_UNINITIALIZED
         };
-        unsigned b, t;
-        for (b = 0u; b < 2u; b++) {
-            const BC250_DISPLAY_BACKEND backend = (b == 0u) ? BC250_DISPLAY_BACKEND_DCN_2_01 : BC250_DISPLAY_BACKEND_DCN_3_1_4;
-            const BC250_DCN_CAPS* caps = (b == 0u) ? &Bc250DcnCaps201 : NULL;
-            for (t = 0u; t < sizeof(foreignTargets) / sizeof(foreignTargets[0]); t++) {
-                UINT sysW = 0u, sysH = 0u;
-                D3DDDIFORMAT sysFmt = D3DDDIFMT_UNKNOWN;
-                DXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS sysFlags = {0};
+        unsigned t;
+        for (t = 0u; t < sizeof(foreignTargets) / sizeof(foreignTargets[0]); t++) {
+            UINT sysW = 0u, sysH = 0u;
+            D3DDDIFORMAT sysFmt = D3DDDIFMT_UNKNOWN;
+            DXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS sysFlags = {0};
 
+            init(&d, &w, &o);
+            d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+            d.DcnCaps = &Bc250DcnCaps201;
+            d.VidPnFlipEnabled = FALSE;
+            DisplayLifecycleStartReset(&d);
+            d.Post.Width = 4u;
+            d.Post.Height = 4u;
+            d.Post.Pitch = 16u;
+            d.Post.ColorFormat = D3DDDIFMT_X8R8G8B8;
+            d.Post.PhysicAddress.QuadPart = 0x470000000ll;
+            d.Post.TargetId = foreignTargets[t];
+            CHECK(DisplayMapFramebuffer(&d) == STATUS_SUCCESS);
+            CHECK(d.DisplayLifecycle.PostTarget.TargetId == BC250_CHILD_UID);
+            CHECK(Bc250SystemDisplayEnable(&d, BC250_CHILD_UID, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
+            CHECK(sysW == 4u && sysH == 4u && sysFmt == D3DDDIFMT_X8R8G8B8 && d.SystemDisplayReady);
+            CHECK(Bc250SystemDisplayEnable(&d, D3DDDI_ID_UNINITIALIZED, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
+            CHECK(Bc250SystemDisplayEnable(&d, 0x250002u, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_NOT_SUPPORTED);
+            memset(&info, 0xcc, sizeof(info));
+            CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d, BC250_CHILD_UID, &info) == STATUS_SUCCESS);
+            CHECK(info.TargetId == BC250_CHILD_UID && info.Width == 4u && info.Height == 4u && info.ColorFormat == D3DDDIFMT_X8R8G8B8);
+
+            /* Second start cycle taking over from another driver with a different foreign TargetId, releasing via UNINITIALIZED. */
+            init(&d, &w, &o);
+            d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+            d.DcnCaps = &Bc250DcnCaps201;
+            d.VidPnFlipEnabled = FALSE;
+            DisplayLifecycleStartReset(&d);
+            d.Post.Width = 4u;
+            d.Post.Height = 4u;
+            d.Post.Pitch = 16u;
+            d.Post.ColorFormat = D3DDDIFMT_X8R8G8B8;
+            d.Post.PhysicAddress.QuadPart = 0x470000000ll;
+            d.Post.TargetId = foreignTargets[(t + 3u) % (sizeof(foreignTargets) / sizeof(foreignTargets[0]))];
+            CHECK(DisplayMapFramebuffer(&d) == STATUS_SUCCESS);
+            CHECK(d.DisplayLifecycle.PostTarget.TargetId == BC250_CHILD_UID);
+            CHECK(Bc250SystemDisplayEnable(&d, BC250_CHILD_UID, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
+            memset(&info, 0xcc, sizeof(info));
+            CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d, D3DDDI_ID_UNINITIALIZED, &info) == STATUS_SUCCESS);
+            CHECK(info.TargetId == BC250_CHILD_UID && info.Width == 4u && info.Height == 4u);
+
+            /* Multi-child DCN 3.1.4: foreign TargetId is NOT guessed by DisplayMapFramebuffer alone;
+               once hardware admission records verified OTG0 child UID, system display and stop handover succeed. */
+            {
+                BC250_POST_TARGET hwRec;
                 init(&d, &w, &o);
-                d.DisplayBackend = backend;
-                d.DcnCaps = caps;
+                d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+                d.DcnCaps = NULL;
                 d.VidPnFlipEnabled = FALSE;
                 DisplayLifecycleStartReset(&d);
                 d.Post.Width = 4u;
@@ -630,30 +672,19 @@ int main(void)
                 d.Post.PhysicAddress.QuadPart = 0x470000000ll;
                 d.Post.TargetId = foreignTargets[t];
                 CHECK(DisplayMapFramebuffer(&d) == STATUS_SUCCESS);
-                CHECK(d.DisplayLifecycle.PostTarget.TargetId == BC250_CHILD_UID);
+                CHECK(d.DisplayLifecycle.PostTarget.TargetId == 0u);
+                memset(&hwRec, 0, sizeof(hwRec));
+                hwRec.Flags = BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+                hwRec.TargetId = BC250_CHILD_UID;
+                hwRec.Width = d.Post.Width;
+                hwRec.Height = d.Post.Height;
+                hwRec.Pitch = d.Post.Pitch;
+                hwRec.ColorFormat = (unsigned long)d.Post.ColorFormat;
+                hwRec.PhysicalAddress = (ULONGLONG)d.Post.PhysicAddress.QuadPart;
+                hwRec.CpuLength = (ULONGLONG)d.Post.Pitch * (ULONGLONG)d.Post.Height;
+                CHECK(Bc250PostTargetRecord(&d.DisplayLifecycle.PostTarget, &hwRec) == 1);
                 CHECK(Bc250SystemDisplayEnable(&d, BC250_CHILD_UID, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
                 CHECK(sysW == 4u && sysH == 4u && sysFmt == D3DDDIFMT_X8R8G8B8 && d.SystemDisplayReady);
-                CHECK(Bc250SystemDisplayEnable(&d, D3DDDI_ID_UNINITIALIZED, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
-                CHECK(Bc250SystemDisplayEnable(&d, 0x250002u, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_NOT_SUPPORTED);
-                memset(&info, 0xcc, sizeof(info));
-                CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d, BC250_CHILD_UID, &info) == STATUS_SUCCESS);
-                CHECK(info.TargetId == BC250_CHILD_UID && info.Width == 4u && info.Height == 4u && info.ColorFormat == D3DDDIFMT_X8R8G8B8);
-
-                /* Second start cycle taking over from another driver with a different foreign TargetId, releasing via UNINITIALIZED. */
-                init(&d, &w, &o);
-                d.DisplayBackend = backend;
-                d.DcnCaps = caps;
-                d.VidPnFlipEnabled = FALSE;
-                DisplayLifecycleStartReset(&d);
-                d.Post.Width = 4u;
-                d.Post.Height = 4u;
-                d.Post.Pitch = 16u;
-                d.Post.ColorFormat = D3DDDIFMT_X8R8G8B8;
-                d.Post.PhysicAddress.QuadPart = 0x470000000ll;
-                d.Post.TargetId = foreignTargets[(t + 3u) % (sizeof(foreignTargets) / sizeof(foreignTargets[0]))];
-                CHECK(DisplayMapFramebuffer(&d) == STATUS_SUCCESS);
-                CHECK(d.DisplayLifecycle.PostTarget.TargetId == BC250_CHILD_UID);
-                CHECK(Bc250SystemDisplayEnable(&d, BC250_CHILD_UID, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
                 memset(&info, 0xcc, sizeof(info));
                 CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d, D3DDDI_ID_UNINITIALIZED, &info) == STATUS_SUCCESS);
                 CHECK(info.TargetId == BC250_CHILD_UID && info.Width == 4u && info.Height == 4u);

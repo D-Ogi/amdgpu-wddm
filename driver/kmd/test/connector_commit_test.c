@@ -95,6 +95,7 @@ typedef struct { D3DKMDT_HVIDPN hConstrainingVidPn; UINT EnumPivotType;
 #define D3DKMDT_MCC_IGNORE 1
 #define D3DKMDT_MCC_ENFORCE 2
 #define STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY (-32L)
+#define STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET ((NTSTATUS)0x401E0302L)
 typedef struct { D3DKMDT_HVIDPN hFunctionalVidPn; ULONG AffectedVidPnSourceId,MonitorConnectivityChecks;
     struct { unsigned PathPowerTransition,PathPoweredOff; } Flags; } DXGKARG_COMMITVIDPN;
 typedef struct {
@@ -108,6 +109,7 @@ typedef struct {
 typedef struct {
     NTSTATUS (*pfnGetNumPaths)(void*,SIZE_T*);
     NTSTATUS (*pfnAcquireFirstPathInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH**);
+    NTSTATUS (*pfnAcquireNextPathInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH*,const D3DKMDT_VIDPN_PRESENT_PATH**);
     NTSTATUS (*pfnReleasePathInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH*);
     NTSTATUS (*pfnUpdatePathSupportInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH*);
 } DXGK_VIDPNTOPOLOGY_INTERFACE;
@@ -337,9 +339,11 @@ static NTSTATUS VpNumPaths(void* h,SIZE_T* count){(void)h;*count=vpPaths;return 
 static NTSTATUS VpFirstPath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH** p)
 {(void)h;*p=NULL;if(vpFail==4)return STATUS_ACCESS_DENIED;if(vpNoPath)return 0;
     vpBorrowed=vpPath;*p=&vpBorrowed;vpPathRefs++;return 0;}
+static NTSTATUS VpNextPath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* cur,const D3DKMDT_VIDPN_PRESENT_PATH** next)
+{(void)h;(void)cur;*next=NULL;return STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET;}
 static NTSTATUS VpReleasePath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* p){(void)h;(void)p;vpPathRefs--;return 0;}
 static NTSTATUS VpUpdatePath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* p){(void)h;(void)p;unexpected++;return 0;}
-static const DXGK_VIDPNTOPOLOGY_INTERFACE vpTopology={VpNumPaths,VpFirstPath,VpReleasePath,VpUpdatePath};
+static const DXGK_VIDPNTOPOLOGY_INTERFACE vpTopology={VpNumPaths,VpFirstPath,VpNextPath,VpReleasePath,VpUpdatePath};
 static NTSTATUS VpPinnedSource(void* h,const D3DKMDT_VIDPN_SOURCE_MODE** m)
 {(void)h;*m=vpSourcePinned?&vpSource:NULL;if(*m)vpSourceInfoRefs++;return vpSourcePinned?0:STATUS_GRAPHICS_MODE_NOT_PINNED;}
 static NTSTATUS VpReleaseSourceInfo(void* h,const D3DKMDT_VIDPN_SOURCE_MODE* m){(void)h;(void)m;vpSourceInfoRefs--;return 0;}

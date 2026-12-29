@@ -345,10 +345,11 @@ static void test_post_target_record_and_mutators(void)
         static const unsigned long prevIds[] = {
             0ul, 1ul, 0x250000ul, 0x250001ul, 0x250002ul, 0x250005ul, 0x450000ul, BC250_DISPLAY_TARGET_UNINITIALIZED
         };
-        const unsigned long own = Bc250DisplayChildUid(BC250_DISPLAY_BACKEND_DCN_3_1_4, NULL);
+        const unsigned long own = Bc250DisplayChildUid(BC250_DISPLAY_BACKEND_DCN_2_01, &Bc250DcnCaps201);
         unsigned k;
 
         CHECK(own == BC250_DISPLAY_FIRST_UID);
+        CHECK(Bc250DisplayChildUid(BC250_DISPLAY_BACKEND_DCN_3_1_4, NULL) == 0ul);
         for (k = 0u; k < sizeof(prevIds) / sizeof(prevIds[0]); k++) {
             BC250_DISPLAY_LIFECYCLE lc;
             BC250_POST_HANDOVER_QUERY q;
@@ -515,18 +516,21 @@ static void test_masks_reset_and_path_state(void)
     {
         unsigned long e0, e1;
         Bc250DisplayLifecycleReset(&lc);
-        CHECK(lc.TargetDpmsOffMask == 0ul && lc.TargetVisibleMask == 0ul);
+        CHECK(Bc250DisplayTargetDpmsOffMask(&lc) == 0ul && lc.TargetVisibleMask == 0ul);
         CHECK(Bc250DisplayTargetIsDpmsOff(&lc, 0ul) == 0 && Bc250DisplayTargetIsDpmsOff(&lc, 1ul) == 0);
         Bc250DisplayTargetSetDpms(&lc, 0ul, 0);
+        CHECK(Bc250DisplayTargetDpmsOffMask(&lc) == 0x1ul);
         CHECK(Bc250DisplayTargetIsDpmsOff(&lc, 0ul) == 1 && Bc250DisplayTargetIsDpmsOff(&lc, 1ul) == 0);
-        CHECK(Bc250DisplayHasSiblingRunningTarget(0x3ul, lc.TargetDpmsOffMask, 0ul) == 1);
-        CHECK(Bc250DisplayHasSiblingRunningTarget(0x1ul, lc.TargetDpmsOffMask, 0ul) == 0);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x3ul, Bc250DisplayTargetDpmsOffMask(&lc), 0ul) == 1);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x1ul, Bc250DisplayTargetDpmsOffMask(&lc), 0ul) == 0);
         Bc250DisplayTargetSetDpms(&lc, 1ul, 0);
-        CHECK(Bc250DisplayHasSiblingRunningTarget(0x3ul, lc.TargetDpmsOffMask, 0ul) == 0);
+        CHECK(Bc250DisplayTargetDpmsOffMask(&lc) == 0x3ul);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x3ul, Bc250DisplayTargetDpmsOffMask(&lc), 0ul) == 0);
         Bc250DisplayTargetSetDpms(&lc, 0ul, 1);
+        CHECK(Bc250DisplayTargetDpmsOffMask(&lc) == 0x2ul);
         CHECK(Bc250DisplayTargetIsDpmsOff(&lc, 0ul) == 0 && Bc250DisplayTargetIsDpmsOff(&lc, 1ul) == 1);
         /* Target 1 (slot 1) running alone on any OTG: ActiveTargetMask == 0x2ul -> DPMS off has no sibling. */
-        CHECK(Bc250DisplayHasSiblingRunningTarget(0x2ul, lc.TargetDpmsOffMask, 1ul) == 0);
+        CHECK(Bc250DisplayHasSiblingRunningTarget(0x2ul, Bc250DisplayTargetDpmsOffMask(&lc), 1ul) == 0);
         CHECK(Bc250DisplayHasSiblingRunningTarget(0x2ul, 0ul, 1ul) == 0);
         CHECK(Bc250DisplayHasSiblingRunningTarget(0x2ul, 0ul, 0ul) == 1);
 

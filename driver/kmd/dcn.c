@@ -1902,7 +1902,13 @@ int DcnPlaneBlanked(_In_ const BC250_DEVICE* Device)
 
 int DcnPlaneBlankedForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex)
 {
-    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT || OtgIndex != 0u) return -1;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return -1;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (OtgIndex == 1u && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        return PhoenixDcn314PlaneBlankedPipe1(Device);
+    }
+#endif
+    if (OtgIndex != 0u) return -1;
     return DcnPlaneBlanked(Device);
 }
 
@@ -2404,6 +2410,59 @@ NTSTATUS DcnFlipSourceAddress(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddres
                                       Wrote);
 }
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS DcnFlipPhoenixForSource(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _In_ const BC250_FLIP_REQ* Req,
+    _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote)
+{
+    const BOOLEAN hit0 = (BOOLEAN)(Bc250OtgIsRunning(&Device->Otg[0]) && Device->Otg[0].SourceId == SourceId);
+    const BOOLEAN hit1 = (BOOLEAN)(Bc250OtgIsRunning(&Device->Otg[1]) && Device->Otg[1].SourceId == SourceId);
+    NTSTATUS st0 = STATUS_SUCCESS;
+    NTSTATUS st1 = STATUS_SUCCESS;
+    BOOLEAN w0 = FALSE, w1 = FALSE;
+
+    if (!hit0 && !hit1) {
+        if (SourceId == 0u &&
+            InterlockedCompareExchange(&Device->Otg[0].RouteGen, 0, 0) == 0 &&
+            !Bc250OtgIsBound(&Device->Otg[1])) {
+            return PhoenixDcn314FlipSourceAddressShaped(Device, Req->CardAddress, Req->Pitch, Req->PlaneFormat,
+                                                        Req->AllocationBytes, Req->Immediate, Req->Shape,
+                                                        PhysicalOut, Wrote);
+        }
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (hit0 && hit1 && !PhoenixDcn314Pipe1CanAcceptFlip(Device, Req)) {
+        InterlockedIncrement(&Device->DcnFlipRefused);
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (hit0) {
+        st0 = PhoenixDcn314FlipSourceAddressShaped(Device, Req->CardAddress, Req->Pitch, Req->PlaneFormat,
+                                                   Req->AllocationBytes, Req->Immediate, Req->Shape,
+                                                   PhysicalOut, &w0);
+    }
+    if (hit1 && NT_SUCCESS(st0)) {
+        st1 = PhoenixDcn314FlipPipe1Ex(Device, Req, hit0 ? NULL : PhysicalOut, &w1);
+    }
+    *Wrote = (BOOLEAN)(w0 || w1);
+    return NT_SUCCESS(st0) ? st1 : st0;
+}
+#endif
+
+NTSTATUS DcnFlipSourceAddressForSource(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _In_ const BC250_FLIP_REQ* Req,
+    _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote)
+{
+    *Wrote = FALSE;
+    if (Req == NULL) return STATUS_INVALID_PARAMETER;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        return DcnFlipPhoenixForSource(Device, SourceId, Req, PhysicalOut, Wrote);
+    }
+#else
+    UNREFERENCED_PARAMETER(SourceId);
+#endif
+    return DcnFlipSourceAddressShaped(Device, Req->CardAddress, Req->Pitch, Req->PlaneFormat, Req->AllocationBytes,
+                                      Req->Immediate, Req->Shape, PhysicalOut, Wrote);
+}
+
 // Lift a commit-time blank (BC250_PATH_BLANK_UNTIL_PLANE) only on an OS plane flip inside L, never on an
 // internal restore or bridge flip and never bypassing StartVisibilityPending or an explicit OS Visible=FALSE.
 void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device)
@@ -2675,6 +2734,11 @@ NTSTATUS DcnReadScanoutAddressForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgI
     if (CardAddress == NULL) return STATUS_INVALID_PARAMETER;
     *CardAddress = 0;
     if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (OtgIndex == 1u && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        return PhoenixDcn314ReadScanoutAddressPipe1(Device, CardAddress);
+    }
+#endif
     if (OtgIndex != 0u) return STATUS_NOT_SUPPORTED;
     return DcnReadScanoutAddress(Device, CardAddress);
 }
@@ -2698,7 +2762,13 @@ BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddre
 
 BOOLEAN DcnFlipPendingForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, ULONGLONG RequestedAddress)
 {
-    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT || OtgIndex != 0u) return TRUE;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return TRUE;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (OtgIndex == 1u && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        return PhoenixDcn314FlipPendingPipe1(Device, RequestedAddress);
+    }
+#endif
+    if (OtgIndex != 0u) return TRUE;
     return DcnFlipPending(Device, RequestedAddress);
 }
 
@@ -2712,6 +2782,11 @@ NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, 
     NTSTATUS status;
 
     if (OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (OtgIndex == 1u && Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        return PhoenixDcn314ReadScanLinePipe1(Device, InBlank, ScanLine);
+    }
+#endif
     if (OtgIndex != 0u) return STATUS_NOT_SUPPORTED;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {

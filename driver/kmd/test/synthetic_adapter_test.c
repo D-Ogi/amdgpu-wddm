@@ -171,13 +171,15 @@ static BC250_DISPLAY_INVENTORY legacy_start_inventory(
     if (Backend == BC250_DISPLAY_BACKEND_DCN_2_01 && Caps && Caps->Version == BC250_DCN_2_01) {
         result.Pipes = Caps->Pipes;
         result.TimingGenerators = Caps->TimingGenerators;
+        if (result.Pipes && result.TimingGenerators) {
+            result.Sources = 1u;
+            result.Children = 1u;
+        }
     } else if (Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         result.Pipes = BC250_PHX_DCN314_HUBP_COUNT;
         result.TimingGenerators = BC250_PHX_DCN314_OTG_COUNT;
-    }
-    if (result.Pipes && result.TimingGenerators) {
-        result.Sources = 1u;
-        result.Children = 1u;
+        result.Sources = 2u;
+        result.Children = 2u;
     }
     return result;
 }
@@ -236,13 +238,13 @@ static void test_inventory_and_real_hw_invariant(void)
     BC250_DISPLAY_INVENTORY inv;
     unsigned ci;
 
-    /* Real hardware Bc250DisplayStartInventory must stay strictly 0/1 even at cap=12. */
+    /* Real hardware Bc250DisplayStartInventory exposes 1 source/child on DCN 2.01 and 2 on DCN 3.1.4. */
     inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_NONE, &dcn201);
     CHECK(inv.Sources == 0u && inv.Children == 0u);
     inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_DCN_2_01, &dcn201);
     CHECK(inv.Sources == 1u && inv.Children == 1u);
     inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_DCN_3_1_4, 0);
-    CHECK(inv.Pipes == 4u && inv.TimingGenerators == 4u && inv.Sources == 1u && inv.Children == 1u);
+    CHECK(inv.Pipes == 4u && inv.TimingGenerators == 4u && inv.Sources == 2u && inv.Children == 2u);
 
     /* Multi-output DCN 3.1.4 backend scales cleanly when limits are lifted (e.g. 4 sources, 3 children). */
     inv = Bc250DisplayInventoryForCaps(BC250_DISPLAY_BACKEND_DCN_3_1_4, 0, BC250_SCANOUT_SOURCES, 3u);
