@@ -68,7 +68,7 @@ param(
                  'clone-retire-on-first-otg', 'clone-stopped-blocks-retire',
                  'clone-stopped-emits-vsync', 'clone-sw-timer-emits-stopped',
                  'clone-vsync-off-leaks-held', 'clone-mpo3-retires-early',
-                 'clone-no-previous-fallback', 'clone-stale-prev-same-addr',
+                 'clone-no-previous-fallback', 'clone-owed-return-keeps-previous', 'clone-stale-prev-same-addr',
                  'clone-retire-keeps-latches', 'clone-heldback-retires-owed',
                  'clone-set-running-keeps-latches', 'clone-set-running-no-epoch',
                  'clone-pending-ignores-otg', 'clone-scanout-ignores-otg', 'clone-blank-ignores-otg',
@@ -350,9 +350,12 @@ $mutations = [ordered]@{
     'clone-no-previous-fallback' = @{ find = 'if (source->PreviousPrimaryAddress.QuadPart != 0 &&'
         with = 'if (0 && source->PreviousPrimaryAddress.QuadPart != 0 &&'
         why = 'WddmNotifyCloneGateLocked suppresses partial clone VSync instead of reporting PreviousPrimaryAddress' }
-    'clone-stale-prev-same-addr' = @{ find = 'else if (!Source->DesiredOwed) Source->PreviousPrimaryAddress.QuadPart = (prev != 0 && prev != next) ? prev : 0;'
-        with = 'else if (!Source->DesiredOwed) { if (prev != 0 && prev != next) Source->PreviousPrimaryAddress.QuadPart = prev; }'
+    'clone-stale-prev-same-addr' = @{ find = 'else if (!owed) Source->PreviousPrimaryAddress.QuadPart = (prev != 0 && prev != next) ? prev : 0;'
+        with = 'else if (!owed) { if (prev != 0 && prev != next) Source->PreviousPrimaryAddress.QuadPart = prev; }'
         why = 'WddmFlipPublish keeps stale PreviousPrimaryAddress across a same-address flip' }
+    'clone-owed-return-keeps-previous' = @{ find = 'if (Immediate || (owed && Source->PreviousPrimaryAddress.QuadPart == next))'
+        with = 'if (Immediate)'
+        why = 'WddmFlipPublish keeps the previous address when an owed flip goes back to that address' }
     'clone-retire-keeps-latches' = @{ find = 'if (retired && notify->Otg != NULL) Bc250OtgClearSourceLatches(notify->Device->Otg, notify->Otg->SourceId);'
         with = '(void)0;'
         why = 'WddmNotifyRetireOwedLocked leaves LatchedGenToken set after flip retirement' }

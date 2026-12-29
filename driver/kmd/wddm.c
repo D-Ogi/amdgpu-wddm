@@ -14185,10 +14185,12 @@ static void WddmFlipPublish(_Inout_ BC250_SOURCE_SCANOUT* Source, _In_ const DXG
 {
     const LONGLONG prev = Source->PrimaryAddress.QuadPart;
     const LONGLONG next = Args->PrimaryAddress.QuadPart;
+    const BOOLEAN owed = Source->DesiredOwed;
 
-    if (Immediate) Source->PreviousPrimaryAddress.QuadPart = 0;
-    else if (!Source->DesiredOwed) Source->PreviousPrimaryAddress.QuadPart = (prev != 0 && prev != next) ? prev : 0;
-    else if (Source->PreviousPrimaryAddress.QuadPart == next) Source->PreviousPrimaryAddress.QuadPart = 0;
+    // While a success is owed the earlier address stays, until the new request asks for that address again.
+    if (Immediate || (owed && Source->PreviousPrimaryAddress.QuadPart == next))
+        Source->PreviousPrimaryAddress.QuadPart = 0;
+    else if (!owed) Source->PreviousPrimaryAddress.QuadPart = (prev != 0 && prev != next) ? prev : 0;
     InterlockedExchange64(&Source->PrimaryAddress.QuadPart, next);
     Source->PrimarySegment = Args->PrimarySegment;
     Source->PrimaryPitch = Surface->Pitch;

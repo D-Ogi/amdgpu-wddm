@@ -5433,6 +5433,14 @@ static void CloneCompletion5b(void)
     r0 = reports; CloneVsync(&d, 0u);
     CHECK(reports == r0 && w.Source[0].DesiredOwed);
     CloneVsync(&d, 1u); CHECK(reports == r0 + 1u && reported == 0xB110 && !w.Source[0].DesiredOwed);
+    /* An owed flip that goes back to the earlier address leaves no previous address: that address is Desired now. */
+    req.PrimaryAddress.QuadPart = 0xB120; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    CHECK(w.Source[0].DesiredOwed && w.Source[0].PreviousPrimaryAddress.QuadPart == 0xB110);
+    req.PrimaryAddress.QuadPart = 0xB110; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
+    CHECK(w.Source[0].DesiredOwed && w.Source[0].PreviousPrimaryAddress.QuadPart == 0);
+    SetOtgScan(0u, 0xB110, 0, 0); SetOtgScan(1u, 0xB110, 0, 0);
+    CloneVsync(&d, 0u); CloneVsync(&d, 1u);
+    CHECK(!w.Source[0].DesiredOwed);
     /* Immediate flip clears PreviousPrimaryAddress so later same-address flip suppresses instead of leaking stale A. */
     req.PrimaryAddress.QuadPart = 0xB120; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
     req.Flags.Value = 0; req.Flags.FlipImmediate = 1; req.PrimaryAddress.QuadPart = 0xB130;
