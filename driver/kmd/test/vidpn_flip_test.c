@@ -2250,6 +2250,7 @@ static void WriterPictureRefusals(void)
     Setup(&d,&w,0);w.Faulting=1;untouched=TRUE;
     CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
     CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && !bridge_writes);
+    CHECK(w.WriterRefusedStatus==STATUS_DEVICE_HARDWARE_ERROR);
 
     Setup(&d,&w,0);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;untouched=FALSE;
     CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));

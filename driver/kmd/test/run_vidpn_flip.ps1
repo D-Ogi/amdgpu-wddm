@@ -33,7 +33,7 @@ param(
                  'section-result-ignored', 'begin-without-bridge', 'begin-ignores-bridge-failure',
                  'begin-refusal-faults', 'retirement-failure-ignored', 'retirement-ready-too-soon', 'destroy-before-retirement',
                  'resume-unlocked-fallback', 'recovery-without-section', 'recovery-request-dropped',
-                 'writer-untouched-after-write', 'writer-untouched-section', 'writer-touched-retry', 'writer-touched-irql',
+                 'writer-untouched-after-write', 'writer-untouched-section', 'writer-touched-retry', 'writer-touched-irql', 'writer-fault-status',
                  'exclusive-refused-success', 'writer-refusal-uncounted', 'writer-wait-no-delay', 'writer-wait-qpc-ignored', 'writer-wait-backward-qpc',
                  'unsafe-next-vsync-deposit', 'unsafe-immediate-deposit',
                  'shape-not-a-change', 'null-drops-shape', 'shape-without-allocation',
@@ -439,6 +439,10 @@ if ($Lab) {
     $flavour += '/DAMDGPU_WDDM_LAB_FLAVOUR=1'
     $mutations = $labMutations
 }
+$mutations['writer-fault-status'] = @{
+    find = 'NT_SUCCESS(W->Status) ? STATUS_DEVICE_HARDWARE_ERROR : W->Status);'
+    with = 'W->Status);'
+    why = 'an existing fault records success when the display writer refuses entry' }
 $mutations['writer-untouched-after-write'] = @{
     find = '*Untouched = (BOOLEAN)(W->Answer == BC250_WRITER_BEGIN_REFUSED && !W->Wrote);'
     with = '*Untouched = TRUE;'

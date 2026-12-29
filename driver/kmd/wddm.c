@@ -13542,7 +13542,9 @@ static BOOLEAN WddmWriterRejectClaim(_In_ const BC250_WDDM_WRITER* W, _Out_ BOOL
     }
     if (W->Answer == BC250_WRITER_BEGIN_FAULTING) {
         InterlockedIncrement(&wddm->WriterFaulting);
-        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_FAULTING, W->Status);
+        // An existing fault refused entry before the bridge supplied a status.
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_FAULTING,
+                          NT_SUCCESS(W->Status) ? STATUS_DEVICE_HARDWARE_ERROR : W->Status);
         return FALSE;
     }
     WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_SECTION, STATUS_INVALID_DEVICE_STATE);
