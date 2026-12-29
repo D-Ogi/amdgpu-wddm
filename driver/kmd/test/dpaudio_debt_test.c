@@ -12,19 +12,45 @@ typedef unsigned char BOOLEAN;
 typedef uintptr_t KSPIN_LOCK;
 #define TRUE 1
 #define FALSE 0
+#include "display_backend.h"
 #include "dpaudio.h"
 #include "dpaudio_seq.h"
+#include "regs.generated.h"
+#define DPAUDIO_SETTING_CONTAINER L"EnableDpAudioContainerId"
+#define RtlZeroMemory(p, n) memset((p), 0, (n))
 typedef struct TEST_RUN {unsigned Wrote,StreamWrote;} TEST_RUN;
-typedef struct _BC250_DEVICE {BC250_DPAUDIO DpAudio;} BC250_DEVICE;
+typedef struct _BC250_DEVICE {
+    BC250_DPAUDIO DpAudio;
+    BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
+    volatile ULONG* Mmio;
+} BC250_DEVICE;
 typedef unsigned KIRQL;
 static unsigned lockDepth,lockCalls,lockFailures;
+static unsigned azReads,azWrites,settingCalls;
+static ULONG settingValue=1;
+static unsigned long azIndex;
+static unsigned long azRegs[256];
 static void KeAcquireSpinLock(KSPIN_LOCK* lock,KIRQL* old)
 {(void)lock;if(lockDepth)++lockFailures;*old=0;lockDepth=1;++lockCalls;}
 static void KeReleaseSpinLock(KSPIN_LOCK* lock,KIRQL old)
 {(void)lock;if(lockDepth!=1 || old!=0)++lockFailures;lockDepth=0;}
+static ULONG GuardReadSetting(const wchar_t* Name,ULONG DefaultValue)
+{(void)Name;(void)DefaultValue;++settingCalls;return settingValue;}
+static long AzRead(void* Context,unsigned long Offset,unsigned long* Value)
+{(void)Context;(void)Offset;++azReads;*Value=azIndex<256u?azRegs[azIndex]:0ul;return 0;}
+static long AzWrite(void* Context,unsigned long Offset,unsigned long Value)
+{
+    (void)Context;++azWrites;
+    if(Offset==BC250_REG_DMU_AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_INDEX)azIndex=Value;
+    else if(azIndex<256u)azRegs[azIndex]=Value;
+    return 0;
+}
+static void IoOpen(BC250_DEVICE* Device,BC250_AZ_IO* Io)
+{memset(Io,0,sizeof(*Io));Io->Context=Device;Io->Read=AzRead;Io->Write=AzWrite;}
 typedef LONG NTSTATUS;
 #define NT_SUCCESS(s) ((s)>=0)
-#define GuardLog(...) ((void)0)
+static void GuardLog(const char* fmt,...) {(void)fmt;}
 static NTSTATUS writerStatus;
 static unsigned writerEnds;
 #define BC250_SCANOUT_SOURCE_UNBOUND 0u
@@ -118,6 +144,65 @@ int main(void)
         CHECK(a.Written==(BOOLEAN)run.Wrote&&a.StreamWritten==(BOOLEAN)run.StreamWrote&&a.TmdsMode);
         b=a;CHECK(BeginStartLocked(&a,FALSE,1,1,1,1)==(flags==0));
         if(flags)CHECK(!memcmp(&a,&b,sizeof(a)));
+    }
+    /* Container-ID slot gate: only display child slot 0 binds DP audio. */
+    CHECK(DpAudioContainerAdmitSlot(0));
+    CHECK(!DpAudioContainerAdmitSlot(-1));
+    CHECK(!DpAudioContainerAdmitSlot(1));
+    CHECK(!DpAudioContainerAdmitSlot(2));
+    CHECK(!DpAudioContainerAdmitSlot(3));
+    {
+        volatile ULONG dummyMmio=0;
+        const ULONGLONG port0=0x1122334455667788ull;
+        const ULONG badUids[]={BC250_DISPLAY_FIRST_UID+1u,0ul,BC250_DISPLAY_FIRST_UID-1u,0xFFFFFFFFul};
+        unsigned i;
+
+        memset(&device,0,sizeof(device));
+        memset(azRegs,0,sizeof(azRegs));
+        azIndex=0;azReads=azWrites=settingCalls=0;settingValue=1;
+        device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+        device.DcnCaps=&Bc250DcnCaps201;
+        device.Mmio=&dummyMmio;
+        device.DpAudio.Written=TRUE;
+        device.DpAudio.State=BC250_DPAUDIO_STATE_ENABLED;
+        before=lockCalls;
+        DpAudioContainerId(&device,port0,0x1234u,0x5678u,BC250_DISPLAY_FIRST_UID);
+        CHECK(settingCalls==1);
+        CHECK(lockCalls==before+1 && !lockDepth && !lockFailures);
+        CHECK(device.DpAudio.ContainerCalls==1);
+        CHECK(device.DpAudio.SwitchContainerId==1);
+        CHECK(device.DpAudio.PortId==port0);
+        CHECK(device.DpAudio.PortIdInEld==port0);
+        CHECK(device.DpAudio.OsManufacturer==0x1234u);
+        CHECK(device.DpAudio.OsProduct==0x5678u);
+        CHECK(device.DpAudio.PortIdWrites==1);
+        CHECK(device.DpAudio.PortIdCycles==1);
+        CHECK(device.DpAudio.PortIdStatus==0);
+        CHECK(device.DpAudio.Failures==0);
+        CHECK(azReads>0 && azWrites>0);
+
+        for(i=0;i<sizeof(badUids)/sizeof(badUids[0]);++i) {
+            b=device.DpAudio;before=lockCalls;azReads=azWrites=settingCalls=0;
+            DpAudioContainerId(&device,0xAABBCCDDEEFF0011ull,0x9999u,0x8888u,badUids[i]);
+            CHECK(!memcmp(&b,&device.DpAudio,sizeof(b)));
+            CHECK(lockCalls==before && !lockDepth && !lockFailures);
+            CHECK(azReads==0 && azWrites==0 && settingCalls==0);
+        }
+
+        device.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
+        b=device.DpAudio;before=lockCalls;azReads=azWrites=settingCalls=0;
+        DpAudioContainerId(&device,0xAABBCCDDEEFF0011ull,0x9999u,0x8888u,BC250_DISPLAY_FIRST_UID);
+        CHECK(!memcmp(&b,&device.DpAudio,sizeof(b)));
+        CHECK(lockCalls==before && !lockDepth && !lockFailures);
+        CHECK(azReads==0 && azWrites==0 && settingCalls==0);
+
+        device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+        device.DcnCaps=NULL;
+        b=device.DpAudio;before=lockCalls;azReads=azWrites=settingCalls=0;
+        DpAudioContainerId(&device,0xAABBCCDDEEFF0011ull,0x9999u,0x8888u,BC250_DISPLAY_FIRST_UID);
+        CHECK(!memcmp(&b,&device.DpAudio,sizeof(b)));
+        CHECK(lockCalls==before && !lockDepth && !lockFailures);
+        CHECK(azReads==0 && azWrites==0 && settingCalls==0);
     }
     printf("audio debt: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

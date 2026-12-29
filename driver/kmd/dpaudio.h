@@ -56,7 +56,8 @@ BOOLEAN DpAudioAwaitsModeSet(struct _BC250_DEVICE* Device, const struct _BC250_E
 void DpAudioPathPower(struct _BC250_DEVICE* Device, BOOLEAN On);        // CommitVidPn path power transition
 // Step 4's container ID: DxgkDdiGetChildContainerId (pnp.c) hands over the port ID and identity the operating
 // system made for the child, after DxgkDdiStartDevice has returned. PASSIVE_LEVEL.
-void DpAudioContainerId(struct _BC250_DEVICE* Device, ULONGLONG PortId, USHORT Manufacturer, USHORT Product);
+void DpAudioContainerId(struct _BC250_DEVICE* Device, ULONGLONG PortId, USHORT Manufacturer, USHORT Product,
+                        ULONG ChildUid);
 // Size: BC250_DPAUDIO_ABI1_SIZE or sizeof(BC250_ESCAPE_DPAUDIO), checked by display.c; nothing past it is touched.
 void DpAudioRequest(struct _BC250_DEVICE* Device, struct _BC250_ESCAPE_DPAUDIO* Data, ULONG Size, BOOLEAN Admin,
                     ULONG EscapeFlags);

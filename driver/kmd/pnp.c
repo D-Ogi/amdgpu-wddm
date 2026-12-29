@@ -1403,7 +1403,8 @@ NTSTATUS Bc250GetChildContainerId(_In_ const PVOID MiniportDeviceContext, _In_ U
         return STATUS_INVALID_PARAMETER;
     if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
         DpAudioContainerId(device, ContainerId->EldInfo.PortId,
-                           ContainerId->EldInfo.ManufacturerName, ContainerId->EldInfo.ProductCode);
+                           ContainerId->EldInfo.ManufacturerName, ContainerId->EldInfo.ProductCode,
+                           ChildUid);
     }
     return STATUS_MONITOR_NO_DESCRIPTOR;
 }

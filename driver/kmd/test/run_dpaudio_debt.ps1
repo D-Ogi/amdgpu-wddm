@@ -28,8 +28,12 @@ try {
     if(!$entry.Success){throw 'Actual HDMI start entry not found'}
     $pending=[regex]::Match($body,'(?s)void DpAudioSetModeSetPending.*?\r?\n}').Value
     $awaits=[regex]::Match($body,'(?s)BOOLEAN DpAudioAwaitsModeSet.*?\r?\n}').Value
+    $ioClose=[regex]::Match($body,'(?s)static void IoClose\([^)]*\)\r?\n\{.*?\r?\n\}').Value
+    $admitSlot=[regex]::Match($body,'(?s)static BOOLEAN DpAudioContainerAdmitSlot\([^)]*\)\r?\n\{.*?\r?\n\}').Value
+    $containerId=[regex]::Match($body,'(?s)void DpAudioContainerId\([^)]*\)\r?\n\{.*?\r?\n\}').Value
     if(!$pending -or !$quiesced -or !$awaits){throw 'Actual quiescence or mode set query not found'}
-    $text=$begin+"`nstatic void RecordDebtActual(BC250_DPAUDIO* audio,const TEST_RUN* run,BOOLEAN tmds){`n"+$debt+"`n}`n"+$quiesced+"`n"+$pending+"`n"+$awaits+"`n"+$finish+"`n"
+    if(!$ioClose -or !$admitSlot -or !$containerId){throw 'Actual container ID gating or IoClose not found'}
+    $text=$begin+"`nstatic void RecordDebtActual(BC250_DPAUDIO* audio,const TEST_RUN* run,BOOLEAN tmds){`n"+$debt+"`n}`n"+$quiesced+"`n"+$pending+"`n"+$awaits+"`n"+$ioClose+"`n"+$admitSlot+"`n"+$containerId+"`n"+$finish+"`n"
     $text+="static void EnterHdmiStart(BC250_DEVICE *Device){(void)Device;"+$entry.Groups['code'].Value+"`n}`n"
     [IO.File]::WriteAllText((Join-Path $Out 'dpaudio_debt_actual.inc'),$text)
     $kmd="$repo/driver/kmd"
@@ -50,7 +54,10 @@ try {
         @('mode-set-any-state','untried=audio->ModeSetPending;','untried=TRUE;'),
         @('prior-start','untried=audio->ModeSetPending;','untried=audio->State==BC250_DPAUDIO_STATE_IDLE;'),
         @('repeat-offer','audio->ModeSetPending=FALSE;',''),
-        @('ignore-debt','Pending && !audio->Written && !audio->StreamWritten','Pending')
+        @('ignore-debt','Pending && !audio->Written && !audio->StreamWritten','Pending'),
+        @('container-slot-gate','if (!DpAudioContainerAdmitSlot(slot)) {','if (!DpAudioContainerAdmitSlot(slot) && slot == -999) {'),
+        @('container-slot-nonneg','return Slot == 0;','return Slot >= 0;'),
+        @('container-uid-hardcoded','Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, ChildUid)','Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, BC250_DISPLAY_FIRST_UID)')
     )
     try {
         foreach($mutation in $mutations) {

@@ -601,17 +601,30 @@ void DpAudioPathPower(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
 // read first, written only when it differs, and bracketed by a presence cycle so that the HD Audio class driver
 // reads the ELD again (dpaudio_seq.c Bc250DpAudioPortIdRefresh says why). A refusal or a failure never touches
 // the endpoint's audio: the stream and AUDIO_ENABLED stay as the start left them.
-void DpAudioContainerId(_Inout_ BC250_DEVICE* Device, ULONGLONG PortId, USHORT Manufacturer, USHORT Product)
+static BOOLEAN DpAudioContainerAdmitSlot(int Slot)
+{
+    return Slot == 0;
+}
+
+void DpAudioContainerId(_Inout_ BC250_DEVICE* Device, ULONGLONG PortId, USHORT Manufacturer, USHORT Product,
+                        ULONG ChildUid)
 {
     BC250_DPAUDIO* audio = &Device->DpAudio;
     BC250_DPAUDIO_PORTID refresh;
     BC250_AZ_IO io;
-    ULONG containerSwitch = GuardReadSetting(DPAUDIO_SETTING_CONTAINER, 1);
+    const int slot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, ChildUid);
+    ULONG containerSwitch;
     ULONG endpoint, calls;
     BOOLEAN ran = FALSE, enabled;
     long status = 0;
     KIRQL irql;
 
+    if (!DpAudioContainerAdmitSlot(slot)) {
+        GuardLog("dpaudio: container id ignored for child 0x%lX (slot %d): audio binds child 0 only",
+                 ChildUid, slot);
+        return;
+    }
+    containerSwitch = GuardReadSetting(DPAUDIO_SETTING_CONTAINER, 1);
     RtlZeroMemory(&refresh, sizeof(refresh));
     IoOpen(Device, &io);
     KeAcquireSpinLock(&audio->Lock, &irql);

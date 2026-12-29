@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\power-loss",[switch]$NoPowerLostRule,[switch]$FenceAdvanceAtResume,[switch]$IhQuietAlways,[switch]$RepairAfterUnsaved,[switch]$NoProfilePowerGuard,[switch]$NoDisplayBackendPowerGuard,[switch]$NoContainerUid,[switch]$NoContainerBackend)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\power-loss",[switch]$NoPowerLostRule,[switch]$FenceAdvanceAtResume,[switch]$IhQuietAlways,[switch]$RepairAfterUnsaved,[switch]$NoProfilePowerGuard,[switch]$NoDisplayBackendPowerGuard,[switch]$NoContainerUid,[switch]$NoContainerBackend,[switch]$NoContainerChildUid)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -17,6 +17,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 #   -NoProfilePowerGuard         pnp.c Bc250SetPowerState pauses HangDetector / Interop before refusing non-GC10.1.3 profiles.
 #   -NoContainerUid              The ELD path accepts an unknown UID.
 #   -NoContainerBackend          The ELD write is no longer specific to DCN 2.01.
+#   -NoContainerChildUid         The ELD call hardcodes slot 0 instead of forwarding ChildUid.
 #   -NoDisplayBackendPowerGuard  pnp.c Bc250SetPowerState calls DCN 2.01 ModesetPowerUp without checking DisplayBackend.
 Write-Output 'test-start: source checks'
 $wddm=Get-Content "$repo\driver\kmd\wddm.c" -Raw
@@ -123,11 +124,15 @@ $uid='!Bc250DisplayHasChild(device->DisplayBackend, device->DcnCaps, ChildUid)'
 $backend='Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)'
 if($NoContainerUid){$childBody=$childBody.Replace($uid,'FALSE')}
 if($NoContainerBackend){$childBody=$childBody.Replace($backend,'TRUE')}
-# Require both checks in order. Only the classic display engine consumes the ELD.
+if($NoContainerChildUid){
+    if(!$childBody.Contains('ChildUid);')){throw 'negative control: the ChildUid argument of DpAudioContainerId moved'}
+    $childBody=$childBody.Replace('ChildUid);','BC250_DISPLAY_FIRST_UID);')
+}
+# Require both checks in order and ChildUid forwarding. Only the classic display engine consumes the ELD.
 $guard='if\s*\(\s*!device\s*\|\|\s*!ContainerId\s*\|\|\s*'+[regex]::Escape($uid)+
     '\s*\)\s*return STATUS_INVALID_PARAMETER;\s*if\s*\(\s*'+[regex]::Escape($backend)+
-    '\s*\)\s*\{\s*DpAudioContainerId\(device,\s*ContainerId->EldInfo\.PortId,'
-if($childBody -cnotmatch $guard){Fail 'Bc250GetChildContainerId lacks the child UID or DCN 2.01 guard before ELD (pnp.c)'}
+    '\s*\)\s*\{\s*DpAudioContainerId\(device,\s*ContainerId->EldInfo\.PortId,\s*ContainerId->EldInfo\.ManufacturerName,\s*ContainerId->EldInfo\.ProductCode,\s*ChildUid\);'
+if($childBody -cnotmatch $guard){Fail 'Bc250GetChildContainerId lacks the child UID, DCN 2.01 guard, or ChildUid forwarding before ELD (pnp.c)'}
 Write-Output 'test-end: source checks exit 0'
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
