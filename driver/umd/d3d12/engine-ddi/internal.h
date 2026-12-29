@@ -1416,7 +1416,7 @@ uint32_t harness_live_objects(DeviceContext* context) noexcept;
 uint32_t harness_pending_initializations(DeviceContext* context) noexcept;
 bool harness_retirement_lost(DeviceContext* context) noexcept;
 // Castable formats: when set, the next copy_castable with a list fails with E_OUTOFMEMORY. The counts are the
-// engine sizing queries since the process started (the legacy GetResourceAllocationInfo, GetResourceAllocationInfo3)
+// engine sizing queries since the process started (GetResourceAllocationInfo2, GetResourceAllocationInfo3)
 // and the record copies not freed yet.
 void harness_fail_next_castable_copy() noexcept;
 uint64_t harness_legacy_sizing_calls() noexcept;

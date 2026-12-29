@@ -153,13 +153,20 @@ D3D12_RESOURCE_DESC to_desc0(const D3D12_RESOURCE_DESC1& d) noexcept {
             d.Layout, d.Flags};
 }
 
+bool is_sampler_feedback_desc(const D3D12_RESOURCE_DESC1& d) noexcept {
+    return d.Format == DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE ||
+           d.Format == DXGI_FORMAT_SAMPLER_FEEDBACK_MIP_REGION_USED_OPAQUE ||
+           d.SamplerFeedbackMipRegion.Width != 0 || d.SamplerFeedbackMipRegion.Height != 0 ||
+           d.SamplerFeedbackMipRegion.Depth != 0;
+}
+
 // The engine's size and alignment for desc at the given alignment, with the castable formats of the create. A
 // compressed image with unordered access is valid only with an uncompressed castable format (RelaxedFormatCasting,
-// which the runtime reports from DDI 0094 on). The engine's GetResourceAllocationInfo takes no castable formats and
-// refuses such an image, and Unreal Engine 5 then reports that video memory is exhausted. GetResourceAllocationInfo3
-// takes them. Only a description without castable formats goes to the older query: it cannot carry a list, so a list
-// without an ID3D12Device12 (or a count without a list) is refused with UINT64_MAX at the default alignment, the
-// engine's own refusal shape, and each caller handles it as it handles an engine refusal.
+// which the runtime reports from DDI 0094 on). GetResourceAllocationInfo3 takes castable formats; a list without
+// an ID3D12Device12 (or a count without a list) is refused with UINT64_MAX at the default alignment, the engine's
+// own refusal shape, and each caller handles it as it handles an engine refusal. Every description without castable
+// formats goes through ID3D12Device8::GetResourceAllocationInfo2 so D3D12_RESOURCE_DESC1 fields such as
+// SamplerFeedbackMipRegion reach the engine intact without a lossy conversion through D3D12_RESOURCE_DESC.
 namespace {
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
 std::atomic<uint64_t> legacy_sizing_calls{0}, castable_sizing_calls{0};
@@ -189,12 +196,13 @@ D3D12_RESOURCE_ALLOCATION_INFO engine_allocation_info(DeviceContext* c, const D3
         const UINT32 count = castable_count;
         result = c->device12->GetResourceAllocationInfo3(0, 1, &d1, &count, &castable, nullptr);
     } else {
+        if (!c->device8) return {UINT64_MAX, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
-    legacy_sizing_calls.fetch_add(1, std::memory_order_relaxed);
+        legacy_sizing_calls.fetch_add(1, std::memory_order_relaxed);
 #endif
-    D3D12_RESOURCE_DESC d0 = to_desc0(desc);
-    d0.Alignment = tight_alignment ? 0 : alignment;
-    result = c->device->GetResourceAllocationInfo(0, 1, &d0);
+        D3D12_RESOURCE_DESC1 d1 = desc;
+        d1.Alignment = tight_alignment ? 0 : alignment;
+        result = c->device8->GetResourceAllocationInfo2(0, 1, &d1, nullptr);
     }
     if (!tight::normalize(desc, alignment, result)) return {UINT64_MAX, 0};
     return result;
@@ -312,15 +320,15 @@ HRESULT place(DeviceContext* c, Backing* b, uint64_t offset, D3D12_RESOURCE_DESC
     *out = nullptr;
     if (alloc_size) *alloc_size = 0;
     if (!(b->desc.Flags & category_of(desc))) return E_INVALIDARG;
-    D3D12_RESOURCE_DESC d0 = to_desc0(desc);
     D3D12_RESOURCE_ALLOCATION_INFO info{UINT64_MAX, 0};
-    const uint64_t requested = d0.Alignment;
+    const uint64_t requested = desc.Alignment;
+    uint64_t chosen = requested;
     const uint64_t candidates[] = {requested, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
                                    D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT};
     bool fits = false;
     for (const uint64_t alignment : candidates) {
         if (alignment && requested && alignment != requested) break;  // an explicit alignment is the only one
-        d0.Alignment = alignment;
+        chosen = alignment;
         info = engine_allocation_info(c, desc, alignment, castable_count, castable);
         if (info.SizeInBytes == UINT64_MAX || !info.Alignment || offset % info.Alignment) continue;
         if (alignment && !tight::enabled(desc) && info.Alignment != alignment) continue; // exact legacy alignment
@@ -329,7 +337,7 @@ HRESULT place(DeviceContext* c, Backing* b, uint64_t offset, D3D12_RESOURCE_DESC
         break;
     }
     if (!fits) return E_INVALIDARG;
-    desc.Alignment = d0.Alignment;
+    desc.Alignment = chosen;
     D3D12_RESOURCE_DESC1 engine_desc = desc;
     if (tight::enabled(desc)) engine_desc.Alignment = 0; // The DDI floor is checked above; engine owns its alignment.
     // Cross-adapter tier 1: the placed buffer's cross-adapter property is its heap's kernel allocation (cross-adapter.h).
@@ -1025,21 +1033,21 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         } else {
             // A heap alignment below the default is the small placement alignment the resource was granted: its
             // size is the one for that alignment (a 16 KB texture in a 16 KB heap), and place() picks it again.
-            D3D12_RESOURCE_DESC d0 = to_desc0(desc);
+            uint64_t query_align = desc.Alignment;
             if (sized.Alignment && sized.Alignment < D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)
-                d0.Alignment = sized.Alignment;
+                query_align = sized.Alignment;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
             const bool implicit_tight = tight::enabled(desc) && (sized.Flags & D3D12DDI_HEAP_FLAG_0115_IMPLICIT);
-            if (implicit_tight) d0.Alignment = std::max<UINT64>(d0.Alignment, 4096);
+            if (implicit_tight) query_align = std::max<UINT64>(query_align, 4096);
 #endif
             D3D12_RESOURCE_ALLOCATION_INFO info = engine_allocation_info(
-                c, desc, d0.Alignment, res_desc->NumCastableFormats, res_desc->pCastableFormats);
-            if (info.SizeInBytes == UINT64_MAX && d0.Alignment && !tight::enabled(desc)) {
-                d0.Alignment = 0;
+                c, desc, query_align, res_desc->NumCastableFormats, res_desc->pCastableFormats);
+            if (info.SizeInBytes == UINT64_MAX && query_align && !tight::enabled(desc)) {
+                query_align = 0;
                 info = engine_allocation_info(c, desc, 0, res_desc->NumCastableFormats, res_desc->pCastableFormats);
             }
             if (info.SizeInBytes == UINT64_MAX || !info.SizeInBytes) return E_INVALIDARG;
-            desc.Alignment = d0.Alignment;              // the image is placed with the alignment its memory has
+            desc.Alignment = query_align;               // the image is placed with the alignment its memory has
             need = info.SizeInBytes;
             align = info.Alignment;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
@@ -2427,8 +2435,9 @@ HRESULT allocation_info(DeviceContext* c, D3D12_RESOURCE_DESC1 desc, D3D12DDI_RE
         out->Layout = D3D12DDI_TL_ROW_MAJOR;
     } else {
         out->Layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(desc.Layout);
-        if (!castable_count && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && desc.SampleDesc.Count <= 1 &&
-            (c->funcs.QueryImagePlanes || c->funcs.QueryImageSurface) && !c->surface_layouts.empty()) {
+        if (!castable_count && !is_sampler_feedback_desc(desc) && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+            desc.SampleDesc.Count <= 1 && (c->funcs.QueryImagePlanes || c->funcs.QueryImageSurface) &&
+            !c->surface_layouts.empty()) {
             BC250_VKD3D_IMAGE_SURFACE planes[BC250_VKD3D_SURFACE_MAX_PLANES]{};
             uint32_t plane_count = 0;
             D3D12DDI_TEXTURE_LAYOUT resolved = D3D12DDI_TL_UNDEFINED;
@@ -2603,7 +2612,7 @@ void APIENTRY check_subresource_info(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE
         out->DepthStride = uint64_t{r->linear_row_pitch} * r->desc.Height;
         return;
     }
-    if (!r->castable_count && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+    if (!r->castable_count && !is_sampler_feedback_desc(r->desc) && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
         r->desc.SampleDesc.Count <= 1 && (c->funcs.QueryImagePlanes || c->funcs.QueryImageSurface) &&
         !c->surface_layouts.empty()) {
         BC250_VKD3D_IMAGE_SURFACE planes[BC250_VKD3D_SURFACE_MAX_PLANES]{};

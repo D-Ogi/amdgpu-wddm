@@ -354,8 +354,14 @@ public:
     uint64_t next_size = 65536;
     uint64_t next_align = 65536;
     uint32_t alloc_info_calls = 0;
+    uint32_t alloc_info2_calls = 0;
     uint64_t override_size_after_first = 0;
     D3D12_RESOURCE_STATES last_buffer_state = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_MIP_REGION last_sf_region{};
+    static bool is_sf_format(DXGI_FORMAT fmt) noexcept {
+        return fmt == DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE ||
+               fmt == DXGI_FORMAT_SAMPLER_FEEDBACK_MIP_REGION_USED_OPAQUE;
+    }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12Device) ||
@@ -413,6 +419,7 @@ public:
                                                  D3D12_DESCRIPTOR_HEAP_TYPE) override {}
     D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC* descs) override {
         if (!descs) return {UINT64_MAX, 0};
+        if (is_sf_format(descs[0].Format)) return {UINT64_MAX, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
         if (descs[0].Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
             const uint64_t sz = (descs[0].Width + 65535ull) & ~65535ull;
             return {sz, 65536};
@@ -520,19 +527,57 @@ public:
                                                           HANDLE, BOOL*) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE AddToStateObject(const D3D12_STATE_OBJECT_DESC*, ID3D12StateObject*, REFIID, void**) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE CreateProtectedResourceSession1(const D3D12_PROTECTED_RESOURCE_SESSION_DESC1*, REFIID, void**) override { return E_NOTIMPL; }
-    D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo2(UINT, UINT n, const D3D12_RESOURCE_DESC1*,
+    D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo2(UINT, UINT n, const D3D12_RESOURCE_DESC1* descs,
                                                                                 D3D12_RESOURCE_ALLOCATION_INFO1* info1) override {
         if (info1 && n) std::memset(info1, 0, sizeof(*info1) * n);
-        return {};
+        if (!descs || !n) return {UINT64_MAX, 0};
+        ++alloc_info2_calls;
+        const D3D12_RESOURCE_DESC1& d = descs[0];
+        const bool has_sf_region =
+            d.SamplerFeedbackMipRegion.Width != 0 || d.SamplerFeedbackMipRegion.Height != 0 ||
+            d.SamplerFeedbackMipRegion.Depth != 0;
+        if (is_sf_format(d.Format)) {
+            if (d.SamplerFeedbackMipRegion.Width >= 4 && d.SamplerFeedbackMipRegion.Height >= 4 &&
+                d.SamplerFeedbackMipRegion.Depth <= 1) {
+                return {65536, 65536};
+            }
+            return {UINT64_MAX, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
+        }
+        if (has_sf_region) return {UINT64_MAX, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
+        if (d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+            const uint64_t sz = (d.Width + 65535ull) & ~65535ull;
+            return {sz, 65536};
+        }
+        const uint64_t a = d.Alignment ? d.Alignment : next_align;
+        const uint32_t call = ++alloc_info_calls;
+        const uint64_t sz = (override_size_after_first && call > 1) ? override_size_after_first : next_size;
+        return {sz, a};
     }
     HRESULT STDMETHODCALLTYPE CreateCommittedResource2(const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS,
                                                        const D3D12_RESOURCE_DESC1*, D3D12_RESOURCE_STATES,
                                                        const D3D12_CLEAR_VALUE*, ID3D12ProtectedResourceSession*,
                                                        REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT validate_placed_desc1(const D3D12_RESOURCE_DESC1* d) noexcept {
+        if (!d) return E_INVALIDARG;
+        last_sf_region = d->SamplerFeedbackMipRegion;
+        const bool has_sf_region =
+            d->SamplerFeedbackMipRegion.Width != 0 || d->SamplerFeedbackMipRegion.Height != 0 ||
+            d->SamplerFeedbackMipRegion.Depth != 0;
+        if (is_sf_format(d->Format)) {
+            if (d->SamplerFeedbackMipRegion.Width < 4 || d->SamplerFeedbackMipRegion.Height < 4 ||
+                d->SamplerFeedbackMipRegion.Depth > 1)
+                return E_INVALIDARG;
+        } else if (has_sf_region) {
+            return E_INVALIDARG;
+        }
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE CreatePlacedResource1(ID3D12Heap* h, UINT64 off, const D3D12_RESOURCE_DESC1* d,
                                                     D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE*, REFIID,
                                                     void** out) override {
         if (!d || !out) return E_INVALIDARG;
+        const HRESULT vhr = validate_placed_desc1(d);
+        if (FAILED(vhr)) return vhr;
         if (d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) last_buffer_state = st;
         D3D12_RESOURCE_DESC d0{d->Dimension, d->Alignment, d->Width, d->Height, d->DepthOrArraySize, d->MipLevels,
                                d->Format, d->SampleDesc, d->Layout, d->Flags};
@@ -558,6 +603,9 @@ public:
     HRESULT STDMETHODCALLTYPE CreatePlacedResource2(ID3D12Heap* h, UINT64 off, const D3D12_RESOURCE_DESC1* d,
                                                     D3D12_BARRIER_LAYOUT, const D3D12_CLEAR_VALUE*, UINT32,
                                                     const DXGI_FORMAT*, REFIID, void** out) override {
+        if (!d || !out) return E_INVALIDARG;
+        const HRESULT vhr = validate_placed_desc1(d);
+        if (FAILED(vhr)) return vhr;
         D3D12_RESOURCE_DESC d0{d->Dimension, d->Alignment, d->Width, d->Height, d->DepthOrArraySize, d->MipLevels,
                                d->Format, d->SampleDesc, d->Layout, d->Flags};
         *out = new FakeResource(d0, h, off, &live_resources);
@@ -1878,6 +1926,223 @@ void test_residency_threads() {
     check(errs.load() == 0 && zero, "threads: two threads over shared slabs lose no count (%u refusals)", errs.load());
 }
 
+uint32_t g_sf_query_planes_calls = 0;
+HRESULT APIENTRY stub_sf_query_image_planes(void*, const D3D12_RESOURCE_DESC1* desc, UINT32 capacity,
+                                            UINT32* plane_count, BC250_VKD3D_IMAGE_SURFACE* planes) {
+    if (!desc || !plane_count || !planes || capacity == 0) return E_INVALIDARG;
+    ++g_sf_query_planes_calls;
+    *plane_count = 1u;
+    BC250_VKD3D_IMAGE_SURFACE& s = planes[0];
+    s.SwizzleMode = 27;
+    s.ResourceType = 1;
+    s.ElementBytes = 4;
+    s.ElementWidth = 1;
+    s.ElementHeight = 1;
+    s.EquationIndex = 0;
+    s.TileSwizzle = 0;
+    s.BlockWidth = 128;
+    s.BlockHeight = 128;
+    s.BlockSlices = 1;
+    s.FirstMipInTail = 1;
+    s.LevelCount = 1;
+    s.SliceCount = 1;
+    s.SliceSize = 0x10000;
+    s.Levels[0].MacroBlockOffset = 0;
+    s.Levels[0].Pitch = 256;
+    s.Levels[0].Height = 256;
+    s.Levels[0].Depth = 1;
+    return S_OK;
+}
+
+// BD-639: Sampler Feedback Tier 0.9 sizing, committed creation, existing-resource sizing, and opaque layout guard.
+// Exercises only the real DDI entry points: CheckResourceAllocationInfo, CreateHeapAndResource, and
+// CheckExistingResourceAllocationInfo.
+void test_sampler_feedback_allocation_info() {
+    TestEnv env;
+    env.init();
+    if (!env.ctx) return;
+
+    BC250_VKD3D_SURFACE_EQUATION eq{};
+    eq.NumBits = 16;
+    for (UINT32 b = 0; b < 16; ++b)
+        eq.Terms[0][b] = {1, static_cast<UINT8>(b < 8 ? 0 : 1), static_cast<UINT8>(b < 8 ? b : b - 8), 0};
+    check(env.ctx->surface_layouts.build(&eq, 1), "sf: surface_layouts table built for layout-guard test");
+    env.ctx->funcs.AbiVersion = (1u << 16) | 14u;
+    env.ctx->funcs.QueryImagePlanes = stub_sf_query_image_planes;
+    g_sf_query_planes_calls = 0;
+
+    auto make_desc = [](DXGI_FORMAT fmt, UINT w, UINT h, UINT d) {
+        D3D12DDIARG_CREATERESOURCE_0088 rd{};
+        rd.ResourceType = D3D12DDI_RT_TEXTURE2D;
+        rd.Width = 256;
+        rd.Height = 256;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels = 1;
+        rd.Format = fmt;
+        rd.SampleDesc = {1, 0};
+        rd.Layout = D3D12DDI_TL_UNDEFINED;
+        rd.Flags = static_cast<D3D12DDI_RESOURCE_FLAGS_0003>(
+            D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE | D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS);
+        rd.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_COMMON;
+        rd.SamplerFeedbackMipRegion = {w, h, d};
+        return rd;
+    };
+    auto make_committed_heap = []() {
+        D3D12DDIARG_CREATEHEAP_0001 hd{};
+        hd.ByteSize = UINT64_MAX;
+        hd.Alignment = 0;
+        hd.MemoryPool = D3D12DDI_MEMORY_POOL_L1;
+        hd.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+        hd.Flags = D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES;
+        hd.CreationNodeMask = 1;
+        hd.VisibleNodeMask = 1;
+        return hd;
+    };
+
+    // Active-hook control: ordinary RGBA8 texture resolves a device-dependent swizzle via QueryImagePlanes.
+    {
+        const D3D12DDIARG_CREATERESOURCE_0088 rgba = make_desc(DXGI_FORMAT_R8G8B8A8_UNORM, 0, 0, 0);
+        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 info{};
+        const uint32_t planes_before = g_sf_query_planes_calls;
+        const uint32_t info2_before = env.dev.alloc_info2_calls;
+        g_core.pfnCheckResourceAllocationInfo({env.ctx}, &rgba, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &info);
+        check(info.ResourceDataSize == 65536 && info.ResourceDataAlignment == 65536 &&
+                  info.Layout == D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 &&
+                  g_sf_query_planes_calls == planes_before + 1 && env.dev.alloc_info2_calls > info2_before,
+              "sf control: RGBA8 uses GetResourceAllocationInfo2 (%u) and resolves swizzle layout 0x%x (planes %u)",
+              env.dev.alloc_info2_calls - info2_before, static_cast<unsigned>(info.Layout),
+              g_sf_query_planes_calls - planes_before);
+    }
+
+    const DXGI_FORMAT sf_formats[] = {
+        DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE,
+        DXGI_FORMAT_SAMPLER_FEEDBACK_MIP_REGION_USED_OPAQUE,
+    };
+    for (DXGI_FORMAT fmt : sf_formats) {
+        const D3D12DDIARG_CREATERESOURCE_0088 valid = make_desc(fmt, 16, 16, 1);
+
+        // 1. CheckResourceAllocationInfo: preserves SamplerFeedbackMipRegion and skips QueryImagePlanes.
+        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 info{};
+        const uint32_t info2_before = env.dev.alloc_info2_calls;
+        const uint32_t planes_before = g_sf_query_planes_calls;
+        g_core.pfnCheckResourceAllocationInfo({env.ctx}, &valid, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &info);
+        check(info.ResourceDataSize == 65536 && info.ResourceDataAlignment == 65536 &&
+                  info.Layout == D3D12DDI_TL_UNDEFINED && env.dev.alloc_info2_calls > info2_before &&
+                  g_sf_query_planes_calls == planes_before,
+              "sf fmt %u CheckResourceAllocationInfo: size=%llu align=%u layout=0x%x info2=%u planes=%u",
+              static_cast<unsigned>(fmt), static_cast<unsigned long long>(info.ResourceDataSize),
+              info.ResourceDataAlignment, static_cast<unsigned>(info.Layout),
+              env.dev.alloc_info2_calls - info2_before, g_sf_query_planes_calls - planes_before);
+
+        // 2. CreateHeapAndResource (committed NON_RT_DS_TEXTURES): sizes via Info2 and places with {16, 16, 1}.
+        D3D12DDIARG_CREATEHEAP_0001 hd = make_committed_heap();
+        HeapRecord h_sf{};
+        ResourceRecord r_sf{};
+        env.dev.last_sf_region = {};
+        const uint32_t info2_create = env.dev.alloc_info2_calls;
+        const HRESULT hr = g_core.pfnCreateHeapAndResource({env.ctx}, &hd, {&h_sf}, {&r_sf}, &valid, nullptr,
+                                                           {nullptr}, {&r_sf});
+        check(hr == S_OK && env.dev.alloc_info2_calls > info2_create &&
+                  env.dev.last_sf_region.Width == 16 && env.dev.last_sf_region.Height == 16 &&
+                  env.dev.last_sf_region.Depth == 1,
+              "sf fmt %u CreateHeapAndResource: hr=%08lx info2=%u region={%u,%u,%u}",
+              static_cast<unsigned>(fmt), static_cast<unsigned long>(hr),
+              env.dev.alloc_info2_calls - info2_create, env.dev.last_sf_region.Width,
+              env.dev.last_sf_region.Height, env.dev.last_sf_region.Depth);
+
+        // 2b. Legacy initial state (CreatePlacedResource1): also forwards SamplerFeedbackMipRegion {16, 16, 1}.
+        D3D12DDIARG_CREATERESOURCE_0088 valid_legacy = valid;
+        valid_legacy.InitialBarrierLayout = D3D12DDI_BARRIER_LAYOUT_LEGACY_SHADER_RESOURCE;
+        HeapRecord h_sf_leg{};
+        ResourceRecord r_sf_leg{};
+        env.dev.last_sf_region = {};
+        const HRESULT hr_leg = g_core.pfnCreateHeapAndResource({env.ctx}, &hd, {&h_sf_leg}, {&r_sf_leg}, &valid_legacy,
+                                                               nullptr, {nullptr}, {&r_sf_leg});
+        check(hr_leg == S_OK && env.dev.last_sf_region.Width == 16 && env.dev.last_sf_region.Height == 16 &&
+                  env.dev.last_sf_region.Depth == 1,
+              "sf fmt %u CreateHeapAndResource (legacy CreatePlacedResource1): hr=%08lx region={%u,%u,%u}",
+              static_cast<unsigned>(fmt), static_cast<unsigned long>(hr_leg), env.dev.last_sf_region.Width,
+              env.dev.last_sf_region.Height, env.dev.last_sf_region.Depth);
+        if (hr_leg == S_OK) g_core.pfnDestroyHeapAndResource({env.ctx}, {&h_sf_leg}, {&r_sf_leg});
+
+        // 3. CheckExistingResourceAllocationInfo: preserves region and keeps D3D12DDI_TL_UNDEFINED.
+        if (hr == S_OK) {
+            D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 existing{};
+            const uint32_t info2_ex = env.dev.alloc_info2_calls;
+            const uint32_t planes_ex = g_sf_query_planes_calls;
+            g_core.pfnCheckExistingResourceAllocationInfo({env.ctx}, {&r_sf}, &existing);
+            check(existing.ResourceDataSize == 65536 && existing.ResourceDataAlignment == 65536 &&
+                      existing.Layout == D3D12DDI_TL_UNDEFINED && env.dev.alloc_info2_calls > info2_ex &&
+                      g_sf_query_planes_calls == planes_ex,
+                  "sf fmt %u CheckExistingResourceAllocationInfo: size=%llu align=%u layout=0x%x info2=%u planes=%u",
+                  static_cast<unsigned>(fmt), static_cast<unsigned long long>(existing.ResourceDataSize),
+                  existing.ResourceDataAlignment, static_cast<unsigned>(existing.Layout),
+                  env.dev.alloc_info2_calls - info2_ex, g_sf_query_planes_calls - planes_ex);
+
+            // 3b. CheckSubresourceInfo: opaque SF texture skips QueryImagePlanes and returns zeroed info cleanly.
+            D3D12DDI_SUBRESOURCE_INFO sub_info{};
+            const uint32_t planes_sub = g_sf_query_planes_calls;
+            const uint32_t errs_sub = env.shell.errors.load();
+            g_core.pfnCheckSubresourceInfo({env.ctx}, {&r_sf}, 0, &sub_info);
+            check(g_sf_query_planes_calls == planes_sub && sub_info.Offset == 0 && sub_info.RowStride == 0 &&
+                      sub_info.DepthStride == 0 && env.shell.errors.load() == errs_sub,
+                  "sf fmt %u CheckSubresourceInfo: skips QueryImagePlanes (planes=%u, row_stride=%llu, errs=%u)",
+                  static_cast<unsigned>(fmt), g_sf_query_planes_calls - planes_sub,
+                  static_cast<unsigned long long>(sub_info.RowStride), env.shell.errors.load() - errs_sub);
+
+            g_core.pfnDestroyHeapAndResource({env.ctx}, {&h_sf}, {&r_sf});
+        }
+
+        // 4. Negative control: zero SamplerFeedbackMipRegion {0, 0, 0} -> UINT64_MAX and E_OUTOFMEMORY (0x8007000E).
+        const D3D12DDIARG_CREATERESOURCE_0088 zero_region = make_desc(fmt, 0, 0, 0);
+        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 bad_info{};
+        const uint32_t info2_bad = env.dev.alloc_info2_calls;
+        g_core.pfnCheckResourceAllocationInfo({env.ctx}, &zero_region, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1,
+                                              &bad_info);
+        check(bad_info.ResourceDataSize == UINT64_MAX && env.dev.alloc_info2_calls > info2_bad,
+              "sf fmt %u zero-region CheckResourceAllocationInfo: UINT64_MAX (%llu) via Info2 (%u)",
+              static_cast<unsigned>(fmt), static_cast<unsigned long long>(bad_info.ResourceDataSize),
+              env.dev.alloc_info2_calls - info2_bad);
+
+        HeapRecord h_bad{};
+        ResourceRecord r_bad{};
+        const HRESULT bad_hr = g_core.pfnCreateHeapAndResource({env.ctx}, &hd, {&h_bad}, {&r_bad}, &zero_region,
+                                                               nullptr, {nullptr}, {&r_bad});
+        check(bad_hr == E_OUTOFMEMORY,
+              "sf fmt %u zero-region CreateHeapAndResource: fails E_OUTOFMEMORY (hr=%08lx)",
+              static_cast<unsigned>(fmt), static_cast<unsigned long>(bad_hr));
+        if (bad_hr == S_OK) g_core.pfnDestroyHeapAndResource({env.ctx}, {&h_bad}, {&r_bad});
+    }
+
+    // 5. Negative control: non-SF format with non-zero SamplerFeedbackMipRegion routes through Info2 and fails cleanly
+    //    (does not silently drop SamplerFeedbackMipRegion via to_desc0).
+    {
+        const D3D12DDIARG_CREATERESOURCE_0088 bogus = make_desc(DXGI_FORMAT_R8G8B8A8_UNORM, 16, 16, 1);
+        D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 info{};
+        const uint32_t info2_before = env.dev.alloc_info2_calls;
+        const uint32_t planes_before = g_sf_query_planes_calls;
+        g_core.pfnCheckResourceAllocationInfo({env.ctx}, &bogus, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &info);
+        check(info.ResourceDataSize == UINT64_MAX && env.dev.alloc_info2_calls > info2_before &&
+                  g_sf_query_planes_calls == planes_before,
+              "sf negative: RGBA8 with non-zero region fails UINT64_MAX (%llu) via Info2 (%u) without planes (%u)",
+              static_cast<unsigned long long>(info.ResourceDataSize), env.dev.alloc_info2_calls - info2_before,
+              g_sf_query_planes_calls - planes_before);
+
+        D3D12DDIARG_CREATEHEAP_0001 hd = make_committed_heap();
+        HeapRecord h_bad{};
+        ResourceRecord r_bad{};
+        const HRESULT hr = g_core.pfnCreateHeapAndResource({env.ctx}, &hd, {&h_bad}, {&r_bad}, &bogus, nullptr,
+                                                           {nullptr}, {&r_bad});
+        check(hr == E_OUTOFMEMORY,
+              "sf negative: RGBA8 with non-zero region CreateHeapAndResource fails E_OUTOFMEMORY (hr=%08lx)",
+              static_cast<unsigned long>(hr));
+        if (hr == S_OK) g_core.pfnDestroyHeapAndResource({env.ctx}, {&h_bad}, {&r_bad});
+    }
+
+    uint32_t live = 99;
+    check(destroy_device_context(env.ctx, &live) == S_OK && live == 0, "sf: teardown live==0");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1893,6 +2158,7 @@ int main(int argc, char** argv) {
     test_compute_only_dirty_zero();
     test_concurrent_stress();
     test_audit_regressions();
+    test_sampler_feedback_allocation_info();
     if (g_failures) {
         std::printf("FAIL slab-pool-test: %d failure(s)\n", g_failures);
         return 1;
