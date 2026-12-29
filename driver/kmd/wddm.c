@@ -13465,7 +13465,8 @@ static void WddmWriterRefused(_Inout_ BC250_WDDM* Wddm, _In_ const BC250_WDDM_WR
 }
 
 static BOOLEAN WddmWriterBeginSetup(_Out_ BC250_WDDM_WRITER* W, _Inout_ BC250_DEVICE* Device,
-                                    _Inout_ BC250_WDDM* Wddm, ULONG SourceId, ULONG Kind)
+                                    _Inout_ BC250_WDDM* Wddm, ULONG SourceId, ULONG Kind,
+                                    _Inout_ BOOLEAN* Untouched)
 {
     RtlZeroMemory(W, sizeof(*W));
     W->Device = Device;
@@ -13478,75 +13479,104 @@ static BOOLEAN WddmWriterBeginSetup(_Out_ BC250_WDDM_WRITER* W, _Inout_ BC250_DE
     }
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
         InterlockedIncrement(&Wddm->WriterHigh);
+        *Untouched = TRUE;
         WddmWriterRefused(Wddm, W, BC250_WRITER_REFUSED_IRQL, STATUS_INVALID_DEVICE_STATE);
         return FALSE;
     }
     return TRUE;
 }
 
+static BOOLEAN WddmWriterTryClaim(_Inout_ BC250_WDDM_WRITER* W)
+{
+    BC250_DEVICE* Device = W->Device;
+    BC250_WDDM* wddm = W->Wddm;
+    NTSTATUS status;
+
+    W->Answer = 0;
+    W->Claimed = FALSE;
+    W->Wrote = FALSE;
+    W->Status = STATUS_SUCCESS;
+    status = WddmSection(Device, WddmWriterBeginLocked, W);
+    if (NT_SUCCESS(status)) return TRUE;
+    // Without a claim or write, a failed section needs no recovery.
+    if (W->Claimed) WddmWriterSectionFailure(Device, wddm, status);
+    else InterlockedIncrement(&wddm->WriterSyncFailed);
+    WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_SECTION, status);
+    return FALSE;
+}
+
+static BOOLEAN WddmWriterFinishClaim(_Inout_ BC250_WDDM_WRITER* W, _Out_ ULONG* Generation)
+{
+    BC250_DEVICE* Device = W->Device;
+    BC250_WDDM* wddm = W->Wddm;
+    NTSTATUS status;
+    if (Device->VidPnFlipEnabled)
+        W->Status = DcnWriterBridgeRetire(Device, &W->Source->PrimarySequence, W->Generation + 1u, &W->Bridge);
+    status = WddmSection(Device, WddmWriterRetiredLocked, W);
+    if (!NT_SUCCESS(status)) {
+        WddmWriterSectionFailure(Device, wddm, status);
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_SECTION, status);
+        return FALSE;
+    }
+    if (!NT_SUCCESS(W->Status)) {
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_RETIRE, W->Status);
+        return FALSE;
+    }
+    // BD-195: the lab line that says a link writer went on without a bridge write (DcnWriterBridge). Link
+    // writers are rare (a plug, a commit, a power transition), so every one is logged.
+    if (W->Bridge.NoApplicationSource)
+        GuardLog("wddm: writer kind %lu bridge without a write: link changed, no runtime mode applied",
+                 W->Kind);
+    *Generation = W->Generation;
+    return TRUE;
+}
+
+static BOOLEAN WddmWriterRejectClaim(_In_ const BC250_WDDM_WRITER* W, _Out_ BOOLEAN* Untouched)
+{
+    BC250_WDDM* wddm = W->Wddm;
+    // A fault can follow a bridge write. Only a clean refusal preserves the picture.
+    *Untouched = (BOOLEAN)(W->Answer == BC250_WRITER_BEGIN_REFUSED && !W->Wrote);
+    if (W->Answer == BC250_WRITER_BEGIN_REFUSED) {
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_BRIDGE, W->Status);
+        return FALSE;
+    }
+    if (W->Answer == BC250_WRITER_BEGIN_FAULTING) {
+        InterlockedIncrement(&wddm->WriterFaulting);
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_FAULTING, W->Status);
+        return FALSE;
+    }
+    WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_SECTION, STATUS_INVALID_DEVICE_STATE);
+    return FALSE;
+}
+
 BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation)
+{
+    BOOLEAN untouched;
+    return WddmPrimaryExclusiveBeginChecked(Device, SourceId, Kind, Generation, &untouched);
+}
+
+// Local to this call. On refusal only, prove that the writer did not
+// change the picture. Another writer can update the diagnostic slot.
+BOOLEAN WddmPrimaryExclusiveBeginChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation,
+    _Out_ BOOLEAN* Untouched)
 {
     BC250_WDDM* wddm = WddmOf(Device);
     BC250_WDDM_WRITER w;
-    NTSTATUS status;
     LARGE_INTEGER startQpc;
     ULONG fastTries = 0;
     ULONG delayTries = 0;
 
+    *Untouched = FALSE;
     *Generation = 0;
     if (wddm == NULL) return TRUE;
-    if (!WddmWriterBeginSetup(&w, Device, wddm, SourceId, Kind)) return FALSE;
+    if (!WddmWriterBeginSetup(&w, Device, wddm, SourceId, Kind, Untouched)) return FALSE;
     const LONGLONG qpcFrequency = Device->DcnQpcFrequency;
     startQpc.QuadPart = 0;
     for (;;)
     {
-        w.Answer = 0;
-        w.Claimed = FALSE;
-        w.Wrote = FALSE;
-        w.Status = STATUS_SUCCESS;
-        status = WddmSection(Device, WddmWriterBeginLocked, &w);
-        if (!NT_SUCCESS(status))
-        {
-            // No acquired owner and no write: ordinary BEGIN_REFUSED, no E5.
-            if (w.Claimed) WddmWriterSectionFailure(Device, wddm, status);
-            else InterlockedIncrement(&wddm->WriterSyncFailed);
-            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_SECTION, status);
-            return FALSE;
-        }
-        if (w.Answer == BC250_WRITER_BEGIN_TAKE) {
-            if (Device->VidPnFlipEnabled)
-                w.Status = DcnWriterBridgeRetire(Device, &w.Source->PrimarySequence, w.Generation + 1u, &w.Bridge);
-            status = WddmSection(Device, WddmWriterRetiredLocked, &w);
-            if (!NT_SUCCESS(status)) {
-                WddmWriterSectionFailure(Device, wddm, status);
-                WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_SECTION, status);
-                return FALSE;
-            }
-            if (!NT_SUCCESS(w.Status)) {
-                WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETIRE, w.Status);
-                return FALSE;
-            }
-            // BD-195: the lab line that says a link writer went on without a bridge write (DcnWriterBridge). Link
-            // writers are rare (a plug, a commit, a power transition), so every one is logged.
-            if (w.Bridge.NoApplicationSource)
-                GuardLog("wddm: writer kind %lu bridge without a write: link changed, no runtime mode applied",
-                         w.Kind);
-            *Generation = w.Generation;
-            return TRUE;
-        }
-        if (w.Answer == BC250_WRITER_BEGIN_REFUSED) {
-            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_BRIDGE, w.Status);
-            return FALSE;
-        }
-        if (w.Answer == BC250_WRITER_BEGIN_FAULTING) {
-            InterlockedIncrement(&wddm->WriterFaulting);
-            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_FAULTING, w.Status);
-            return FALSE;
-        }
-        if (w.Answer != BC250_WRITER_BEGIN_RETRY) {
-            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_SECTION, STATUS_INVALID_DEVICE_STATE);
-            return FALSE;
-        }
+        if (!WddmWriterTryClaim(&w)) return FALSE;
+        if (w.Answer == BC250_WRITER_BEGIN_TAKE) return WddmWriterFinishClaim(&w, Generation);
+        if (w.Answer != BC250_WRITER_BEGIN_RETRY) return WddmWriterRejectClaim(&w, Untouched);
         if (fastTries < BC250_WDDM_EXCLUSIVE_FAST_TRIES) {
             if (fastTries == 0 && qpcFrequency > 0) startQpc = KeQueryPerformanceCounter(NULL);
             fastTries++;
@@ -13565,6 +13595,7 @@ BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG SourceId, 
             (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
         }
     }
+    *Untouched = TRUE;
     WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY, STATUS_DEVICE_BUSY);
     return FALSE;
 }

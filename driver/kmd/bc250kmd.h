@@ -1915,6 +1915,8 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
 #include "flip_state.h"
 #include "source_scanout.h"
 BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation);
+BOOLEAN WddmPrimaryExclusiveBeginChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind, _Out_ ULONG* Generation,
+    _Out_ BOOLEAN* Untouched);
 NTSTATUS WddmPrimaryExclusiveEnd(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Generation, BOOLEAN Invalidate);
 // Resume authorizes only reserved-buffer writes. An error prohibits those writes as well. Bugcheck/stop callbacks
 // use a distinct, explicitly OS-serialized entry; IRQL or a failed section never selects that entry implicitly.

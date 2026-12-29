@@ -653,6 +653,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddress(const HANDLE,const DXGKARG_SETVID
 void WddmDcnVsync(BC250_DEVICE*);
 void WddmFlipFaultDpc(BC250_DEVICE*);
 BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE*,ULONG,ULONG,ULONG*);
+BOOLEAN WddmPrimaryExclusiveBeginChecked(BC250_DEVICE*,ULONG,ULONG,ULONG*,BOOLEAN*);
 NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE*,ULONG,ULONG,BOOLEAN);
 NTSTATUS WddmWriterResume(BC250_DEVICE*,ULONG);
 void WddmFlipFlushed(BC250_DEVICE*);
@@ -2216,6 +2217,48 @@ static void WriterRetirement(int level)
     Setup(&d,&w,level);CHECK(Flip(&d,&request)==STATUS_SUCCESS);displayed=0x62000;
     bridge_retire_result=STATUS_IO_TIMEOUT;
     CHECK(!NT_SUCCESS(Destroy(&d,&game)) && freed==0 && bridge_retires==1 && w.Faulting);
+}
+
+/* Start with the opposite answer. A refusal must set the output for this call. */
+static void WriterPictureRefusals(void)
+{
+    BC250_WDDM w;BC250_DEVICE d;
+    ULONG generation;
+    BOOLEAN untouched;
+    const ULONG kind=BC250_WRITER_LINK_DISABLE;
+
+    Setup(&d,&w,0);bridge_result=STATUS_ACCESS_DENIED;untouched=FALSE;
+    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_BRIDGE && !w.Faulting);
+
+    Setup(&d,&w,0);bridge_result=STATUS_IO_TIMEOUT;bridge_wrote=TRUE;untouched=TRUE;
+    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && w.WriterBridgePrograms==1);
+
+    Setup(&d,&w,0);sync_refusals=1;untouched=TRUE;
+    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_SECTION && !w.WriterRecovery);
+
+    Setup(&d,&w,0);sync_refuse_routine=WddmWriterRetiredLocked;untouched=TRUE;
+    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_SECTION && w.WriterRecovery);
+
+    Setup(&d,&w,0);bridge_retire_result=STATUS_IO_TIMEOUT;untouched=TRUE;
+    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETIRE && w.Faulting);
+
+    Setup(&d,&w,0);w.Faulting=1;untouched=TRUE;
+    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(!untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_FAULTING && !bridge_writes);
+
+    Setup(&d,&w,0);w.Source[0].PrimarySequence=5;w.Source[0].WriterActive=TRUE;untouched=FALSE;
+    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_RETRY && !bridge_writes);
+
+    Setup(&d,&w,0);irq=TEST_DIRQL;untouched=FALSE;
+    CHECK(!WddmPrimaryExclusiveBeginChecked(&d,BC250_SCANOUT_SOURCE_UNBOUND,kind,&generation,&untouched));
+    CHECK(untouched && w.WriterRefusedSite==BC250_WRITER_REFUSED_IRQL && !syncs);
+    irq=0;
 }
 
 static void WriterSynchronizationRefusals(void)
@@ -4458,6 +4501,7 @@ int main(void)
     PlaneFormatFlips();
     FaultDpcs();
     DestroyWriter();
+    WriterPictureRefusals();
     WriterSynchronizationRefusals();
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     LatchProbeOwner();

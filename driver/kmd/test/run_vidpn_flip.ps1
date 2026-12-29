@@ -33,6 +33,7 @@ param(
                  'section-result-ignored', 'begin-without-bridge', 'begin-ignores-bridge-failure',
                  'begin-refusal-faults', 'retirement-failure-ignored', 'retirement-ready-too-soon', 'destroy-before-retirement',
                  'resume-unlocked-fallback', 'recovery-without-section', 'recovery-request-dropped',
+                 'writer-untouched-after-write', 'writer-untouched-section', 'writer-touched-retry', 'writer-touched-irql',
                  'exclusive-refused-success', 'writer-refusal-uncounted', 'writer-wait-no-delay', 'writer-wait-qpc-ignored', 'writer-wait-backward-qpc',
                  'unsafe-next-vsync-deposit', 'unsafe-immediate-deposit',
                  'shape-not-a-change', 'null-drops-shape', 'shape-without-allocation',
@@ -159,8 +160,8 @@ $mutations = [ordered]@{
     'begin-ignores-bridge-failure' = @{ find = "if (!NT_SUCCESS(w->Status)) {`n        if (w->Wrote)"
         with = "if (!NT_SUCCESS(w->Status) && NT_SUCCESS(w->Status)) {`n        if (w->Wrote)"
         why = 'Begin grants a writer after the bridge refused or failed its proof' }
-    'begin-refusal-faults' = @{ find = 'if (w.Claimed) WddmWriterSectionFailure(Device, wddm, status);'
-        with = 'if (!w.Claimed || w.Claimed) WddmWriterSectionFailure(Device, wddm, status);'
+    'begin-refusal-faults' = @{ find = 'if (W->Claimed) WddmWriterSectionFailure(Device, wddm, status);'
+        with = 'if (!W->Claimed || W->Claimed) WddmWriterSectionFailure(Device, wddm, status);'
         why = 'a refused Begin before any write enters E5 on the next DPC' }
     'retirement-failure-ignored' = @{ find = 'else if (!NT_SUCCESS(w->Status)) {'
         with = 'else if (!NT_SUCCESS(w->Status) && NT_SUCCESS(w->Status)) {'
@@ -183,8 +184,8 @@ $mutations = [ordered]@{
     'exclusive-refused-success' = @{ find = "&wddm->ExclusiveRefused : &wddm->ExclusiveFailed);`n    return Status;"
         with = "&wddm->ExclusiveRefused : &wddm->ExclusiveFailed);`n    return Flip->Args->Flags.IndependentFlipExclusive && Flip->EffectiveImmediate ? STATUS_SUCCESS : Status;"
         why = 'an immediate refusal acknowledges a surface that the writer never accepted' }
-    'writer-refusal-uncounted' = @{ find = "        if (w.Answer == BC250_WRITER_BEGIN_REFUSED) {`n            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_BRIDGE, w.Status);"
-        with = "        if (w.Answer == BC250_WRITER_BEGIN_REFUSED) {`n            (void)BC250_WRITER_REFUSED_BRIDGE;"
+    'writer-refusal-uncounted' = @{ find = "    if (W->Answer == BC250_WRITER_BEGIN_REFUSED) {`n        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_BRIDGE, W->Status);"
+        with = "    if (W->Answer == BC250_WRITER_BEGIN_REFUSED) {`n        (void)BC250_WRITER_REFUSED_BRIDGE;"
         why = 'a refused bridge admission (BD-195) leaves no count and no line, only the caller''s BUSY' }
     'writer-wait-no-delay' = @{ find = '        if (delayTries >= BC250_WDDM_EXCLUSIVE_DELAY_TRIES) break;'
         with = '        if (delayTries == 0 || delayTries >= BC250_WDDM_EXCLUSIVE_DELAY_TRIES) break;'
@@ -438,6 +439,22 @@ if ($Lab) {
     $flavour += '/DAMDGPU_WDDM_LAB_FLAVOUR=1'
     $mutations = $labMutations
 }
+$mutations['writer-untouched-after-write'] = @{
+    find = '*Untouched = (BOOLEAN)(W->Answer == BC250_WRITER_BEGIN_REFUSED && !W->Wrote);'
+    with = '*Untouched = TRUE;'
+    why = 'a bridge failure after a write reports an unchanged picture' }
+$mutations['writer-untouched-section'] = @{
+    find = "    *Untouched = FALSE;`n    *Generation = 0;"
+    with = "    *Untouched = TRUE;`n    *Generation = 0;"
+    why = 'a failed section claims the picture is intact' }
+$mutations['writer-touched-retry'] = @{
+    find = "    *Untouched = TRUE;`n    WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY"
+    with = "    *Untouched = FALSE;`n    WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY"
+    why = 'a busy writer invalidates the unchanged picture' }
+$mutations['writer-touched-irql'] = @{
+    find = "        *Untouched = TRUE;`n        WddmWriterRefused(Wddm, W, BC250_WRITER_REFUSED_IRQL"
+    with = "        *Untouched = FALSE;`n        WddmWriterRefused(Wddm, W, BC250_WRITER_REFUSED_IRQL"
+    why = 'a refusal above passive level invalidates the picture' }
 foreach ($name in $planeMutations.Keys) { $mutations[$name] = $planeMutations[$name] }
 
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
