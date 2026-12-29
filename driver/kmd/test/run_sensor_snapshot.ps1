@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Out,
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $inputs = @($PSCommandPath, "$PSScriptRoot\..\sensor_snapshot.h", "$PSScriptRoot\..\sensor_cache.h",
+            "$PSScriptRoot\..\nagi_telemetry_phoenix.h", "$repo\driver\contract\nagi_telemetry.h",
             "$PSScriptRoot\sensor_layout_test.c", "$PSScriptRoot\sensor_cache_test.c",
             "$PSScriptRoot\..\phoenix_sensors.h", "$PSScriptRoot\..\phoenix_power_bridge.h",
             "$repo\driver\phoenix\include\nagi_phoenix_api.h")

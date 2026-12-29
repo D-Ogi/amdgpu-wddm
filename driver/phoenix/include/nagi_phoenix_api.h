@@ -664,6 +664,58 @@ typedef struct NagiPhxSmuMetrics {
     uint32_t metrics_counter;
 } NagiPhxSmuMetrics;
 
+/* Full 160-byte SMU 13.0.4 metrics table mirror (SmuMetrics_t, TABLE_SMU_METRICS = 7, PASSIVE_LEVEL).
+ * Zero implicit padding; matches Linux v7.3 smu13_driver_if_v13_0_4.h:163-216 field for field.
+ * Indices [0] = VDDCR_VDD (GFX rail), [1] = VDDCR_SOC (SOC rail). */
+typedef struct NagiPhxSmuMetricsFull {
+    uint16_t gfxclk_mhz;
+    uint16_t socclk_mhz;
+    uint16_t vclk_mhz;
+    uint16_t dclk_mhz;
+    uint16_t memclk_mhz;
+    uint16_t spare;
+    uint16_t gfx_activity_centi;
+    uint16_t uvd_activity_centi;
+    uint16_t voltage_mv[2];
+    uint16_t current_ma[2];
+    uint16_t power_mw[2];
+    uint16_t core_frequency_mhz[8];
+    uint16_t core_power_mw[8];
+    uint16_t core_temperature_centi_c[8];
+    uint16_t l3_frequency_mhz;
+    uint16_t l3_temperature_centi_c;
+    uint16_t gfx_temp_centi_c;
+    uint16_t soc_temp_centi_c;
+    uint16_t throttler_status;
+    uint16_t current_socket_power_mw;
+    uint16_t stapm_opn_limit_w;
+    uint16_t stapm_current_limit_w;
+    uint32_t apu_power_mw;
+    uint32_t dgpu_power_mw;
+    uint16_t vdd_tdc_value_ma;
+    uint16_t soc_tdc_value_ma;
+    uint16_t vdd_edc_value_ma;
+    uint16_t soc_edc_value_ma;
+    uint16_t infra_cpu_max_freq_mhz;
+    uint16_t infra_gfx_max_freq_mhz;
+    uint16_t skin_temp_centi_c;
+    uint16_t device_state;
+    uint16_t cur_temp_centi_c;
+    uint16_t filter_alpha_value;
+    uint16_t avg_gfxclk_mhz;
+    uint16_t avg_fclk_mhz;
+    uint16_t avg_gfx_activity_centi;
+    uint16_t avg_socclk_mhz;
+    uint16_t avg_vclk_mhz;
+    uint16_t avg_vcn_activity_centi;
+    uint16_t avg_dram_reads;
+    uint16_t avg_dram_writes;
+    uint16_t avg_socket_power_mw;
+    uint16_t avg_core_power_mw;
+    uint16_t avg_core_c0_residency[8];
+    uint32_t metrics_counter;
+} NagiPhxSmuMetricsFull;
+
 /* SMU 13.0.4 AUTO DPM frequency range unlock result (PASSIVE_LEVEL). */
 #define NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK (1u << 0)
 #define NAGI_PHX_SMU_DPM_UNLOCK_FCLK   (1u << 1)
@@ -690,6 +742,9 @@ int    nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
 int    nagi_phx_smu_read_clocks_fast(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
 int    nagi_phx_smu_read_dpm_clocks(NagiPhxAdapter *adapter, NagiPhxSmuDpmClocks *out);
 int    nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out);
+int    nagi_phx_smu_read_metrics_full(NagiPhxAdapter *adapter,
+                                      NagiPhxSmuMetrics *out_basic,
+                                      NagiPhxSmuMetricsFull *out_full);
 int    nagi_phx_smu_unlock_auto_dpm(NagiPhxAdapter *adapter, NagiPhxSmuDpmUnlockResult *out);
 int    nagi_phx_smu_set_workload_3d(NagiPhxAdapter *adapter, bool enable);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);

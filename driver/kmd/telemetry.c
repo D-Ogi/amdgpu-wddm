@@ -6,6 +6,10 @@
 // Release and Lab flavours with NoAdapterSynchronization alone.
 #include "bc250kmd.h"
 #include "nagi_telemetry_bc250.h"
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#include "phoenix_kmd.h"
+#include "nagi_telemetry_phoenix.h"
+#endif
 
 C_ASSERT(NAGI_BC250_TELEM_FAN_SLOTS == BC250_HWMON_FAN_MAX);
 C_ASSERT(NAGI_BC250_TELEM_TEMP_SLOTS == BC250_HWMON_TEMP_MAX);
@@ -78,35 +82,34 @@ static void TelemetryCollectHwmon(BC250_DEVICE* Device, struct nagi_bc250_teleme
     }
 }
 
-NTSTATUS TelemetryEscapeDispatch(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_ESCAPE* Escape)
+static BOOLEAN TelemetryEnterReader(BC250_DEVICE* Device, const DXGKARG_ESCAPE* Escape, unsigned int Cap)
 {
     D3DDDI_ESCAPEFLAGS expectedFlags = {0};
-    struct nagi_bc250_telemetry_input in;
-    unsigned int cap = 0u;
-
-    if (Device == NULL || Escape == NULL || Escape->pPrivateDriverData == NULL)
-        return STATUS_INVALID_PARAMETER;
-    if (!nagi_telemetry_buffer_capacity(Escape->PrivateDriverDataSize, &cap))
-        return STATUS_INVALID_PARAMETER;
-    if (Device->Profile == NULL || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {
-        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, cap, STATUS_NOT_SUPPORTED);
-        return STATUS_NOT_SUPPORTED;
-    }
-
     expectedFlags.NoAdapterSynchronization = 1;
     if (Escape->Flags.Value != expectedFlags.Value) {
-        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, cap, STATUS_INVALID_PARAMETER);
-        return STATUS_SUCCESS;
+        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_INVALID_PARAMETER);
+        return FALSE;
     }
     if (!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
-        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, cap, STATUS_DELETE_PENDING);
-        return STATUS_SUCCESS;
+        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_DELETE_PENDING);
+        return FALSE;
     }
     if (!Device->Started || InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0) != 0) {
         ExReleaseRundownProtection(&Device->StartHealth.Readers);
-        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, cap, STATUS_DEVICE_NOT_READY);
-        return STATUS_SUCCESS;
+        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_DEVICE_NOT_READY);
+        return FALSE;
     }
+    return TRUE;
+}
+
+static __declspec(noinline) NTSTATUS TelemetryDispatchBc250(_In_ BC250_DEVICE* Device,
+                                                            _In_ const DXGKARG_ESCAPE* Escape,
+                                                            unsigned int Cap)
+{
+    struct nagi_bc250_telemetry_input in;
+
+    if (!TelemetryEnterReader(Device, Escape, Cap))
+        return STATUS_SUCCESS;
 
     RtlZeroMemory(&in, sizeof(in));
     in.escape_magic = BC250_ESCAPE_MAGIC;
@@ -123,8 +126,139 @@ NTSTATUS TelemetryEscapeDispatch(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_E
     ExReleaseRundownProtection(&Device->StartHealth.Readers);
 
     if (!nagi_bc250_telemetry_serialize(&in, Escape->pPrivateDriverData, Escape->PrivateDriverDataSize)) {
-        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, cap, STATUS_INVALID_PARAMETER);
+        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     }
     return STATUS_SUCCESS;
+}
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+C_ASSERT(NAGI_PHX_TELEM_TTL_100NS == BC250_SENSOR_TTL_100NS);
+C_ASSERT(NAGI_PHX_ESCAPE_STATUS_DONE == BC250_ESCAPE_STATUS_DONE);
+C_ASSERT(sizeof(NagiPhxSmuMetricsFull) == sizeof(struct nagi_phx_telemetry_table));
+
+static void TelemetryPopulatePhoenixInput(BC250_DEVICE* Device,
+                                          ULONGLONG Luid,
+                                          ULONGLONG Now,
+                                          const BC250_SENSOR_SNAPSHOT* Snap,
+                                          const struct nagi_phx_telemetry_table* FullTable,
+                                          ULONG HasFullTable,
+                                          struct nagi_phx_telemetry_input* In)
+{
+    RtlZeroMemory(In, sizeof(*In));
+    In->escape_magic = BC250_ESCAPE_MAGIC;
+    In->adapter_luid = Luid;
+    In->epoch = Device->StartHealth.Generation;
+    In->sequence = (ULONGLONG)InterlockedIncrement64(&Device->TelemetrySequence);
+    In->now_100ns = Now;
+    In->vram_enabled = Device->VramEnabled ? 1 : 0;
+    In->vram_length = Device->VramLength;
+    In->verified_features = NAGI_PHX_FEAT_LEGION_GO_PHASE1;
+    In->clock_time_100ns = Snap->ClockTime;
+    if ((Snap->Valid & BC250_SENSOR_BIT(GfxMHz)) != 0u) {
+        In->clock_valid_mask |= NAGI_PHX_TELEM_CLK_GFX_VALID;
+        In->gfxclk_direct_mhz = Snap->GfxMHz;
+    }
+    if ((Snap->Valid & BC250_SENSOR_BIT(FclkMHz)) != 0u) {
+        In->clock_valid_mask |= NAGI_PHX_TELEM_CLK_FCLK_VALID;
+        In->fclk_direct_mhz = Snap->FclkMHz;
+    }
+    In->table_time_100ns = Snap->TableTime;
+    In->table_stale = Snap->TableStale ? 1 : 0;
+    if (HasFullTable &&
+        (Snap->Valid & BC250_SENSOR_BIT(MetricsCounter)) != 0u &&
+        Snap->TableTime != 0ULL &&
+        !Snap->TableStale)
+    {
+        In->has_table = 1;
+        In->table = *FullTable;
+    }
+}
+
+static __declspec(noinline) NTSTATUS TelemetryDispatchPhoenix(_In_ BC250_DEVICE* Device,
+                                                              _In_ const DXGKARG_ESCAPE* Escape,
+                                                              unsigned int Cap)
+{
+    struct nagi_phx_telemetry_input in;
+    BC250_SENSOR_CACHE cacheCopy;
+    BC250_SENSOR_SNAPSHOT snap;
+    struct nagi_phx_telemetry_table fullCopy;
+    PHOENIX_KMD_STATE* state;
+    ULONGLONG luid;
+    ULONGLONG now;
+    ULONGLONG lastAttempt = 0ULL;
+    ULONG hasFullCopy = 0u;
+    KIRQL irql;
+    int active;
+
+    if (!TelemetryEnterReader(Device, Escape, Cap))
+        return STATUS_SUCCESS;
+
+    if (!ExAcquireRundownProtection(&Device->PhoenixKmdRundown)) {
+        ExReleaseRundownProtection(&Device->StartHealth.Readers);
+        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_DEVICE_NOT_READY);
+        return STATUS_SUCCESS;
+    }
+
+    luid = ((ULONGLONG)(ULONG)Device->StartInfo.AdapterLuid.HighPart << 32) |
+           (ULONG)Device->StartInfo.AdapterLuid.LowPart;
+    state = (PHOENIX_KMD_STATE*)Device->PhoenixKmd;
+    if (state != NULL) {
+        LONGLONG prevTicks = InterlockedCompareExchange64(&state->SmuLastSampleTicks, 0LL, 0LL);
+        if (prevTicks > 0LL)
+            lastAttempt = (ULONGLONG)prevTicks;
+    }
+
+    RtlZeroMemory(&fullCopy, sizeof(fullCopy));
+    KeAcquireSpinLock(&Device->SensorLock, &irql);
+    cacheCopy = Device->Sensors.Cache;
+    hasFullCopy = Device->Sensors.HasFullTable;
+    if (hasFullCopy)
+        fullCopy = Device->Sensors.FullTable;
+    KeReleaseSpinLock(&Device->SensorLock, irql);
+
+    now = KeQueryInterruptTime();
+    active = Bc250SensorCopy(&cacheCopy, luid, now, &snap);
+    if (!active) {
+        ExReleaseRundownProtection(&Device->PhoenixKmdRundown);
+        ExReleaseRundownProtection(&Device->StartHealth.Readers);
+        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_DEVICE_NOT_READY);
+        return STATUS_SUCCESS;
+    }
+
+    if (state != NULL && Bc250PhxSensorRefreshDue(&cacheCopy, luid, 1, now, lastAttempt))
+        PhoenixKmdQueueSmuSampleAsync(state);
+
+    ExReleaseRundownProtection(&Device->PhoenixKmdRundown);
+    TelemetryPopulatePhoenixInput(Device, luid, now, &snap, &fullCopy, hasFullCopy, &in);
+    ExReleaseRundownProtection(&Device->StartHealth.Readers);
+
+    if (!nagi_phx_telemetry_serialize(&in, Escape->pPrivateDriverData, Escape->PrivateDriverDataSize)) {
+        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_INVALID_PARAMETER);
+        return STATUS_INVALID_PARAMETER;
+    }
+    return STATUS_SUCCESS;
+}
+#endif
+
+NTSTATUS TelemetryEscapeDispatch(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_ESCAPE* Escape)
+{
+    unsigned int cap = 0u;
+    BC250_START_PROCEDURE proc;
+
+    if (Device == NULL || Escape == NULL || Escape->pPrivateDriverData == NULL)
+        return STATUS_INVALID_PARAMETER;
+    if (!nagi_telemetry_buffer_capacity(Escape->PrivateDriverDataSize, &cap))
+        return STATUS_INVALID_PARAMETER;
+
+    proc = Bc250StartProcedureOf(Device->Profile);
+    if (proc == BC250_PROCEDURE_GC_10_1_3)
+        return TelemetryDispatchBc250(Device, Escape, cap);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (proc == BC250_PROCEDURE_GC_11_0_1)
+        return TelemetryDispatchPhoenix(Device, Escape, cap);
+#endif
+
+    TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, cap, STATUS_NOT_SUPPORTED);
+    return STATUS_NOT_SUPPORTED;
 }

@@ -1380,6 +1380,8 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
     adapter->mode2_reset_halted_gc = false;
     adapter->smu_metrics_log_count = 0u;
     adapter->smu_dpm_clocks_logged = 0u;
+    adapter->smu_raw_dump_last_ns = 0ULL;
+    adapter->smu_raw_dump_seq = 0u;
     adapter->smu.smc_fw_state = SMU_FW_INIT;
     memset(&blk, 0, sizeof(blk));
     blk.adev = &adapter->adev;
@@ -2403,8 +2405,10 @@ int nagi_phx_smu_read_clocks_fast(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out
 
 _Static_assert(sizeof(DpmClocks_t) <= 4096u && (sizeof(DpmClocks_t) & 3u) == 0u,
                "SMU 13.0.4 DpmClocks_t must fit 4 KiB and be 4-byte aligned");
-_Static_assert(sizeof(SmuMetrics_t) <= 4096u && (sizeof(SmuMetrics_t) & 3u) == 0u,
-               "SMU 13.0.4 SmuMetrics_t must fit 4 KiB and be 4-byte aligned");
+_Static_assert(sizeof(SmuMetrics_t) == 160u,
+               "SMU 13.0.4 SmuMetrics_t must be exactly 160 bytes (40 dwords)");
+_Static_assert(sizeof(NagiPhxSmuMetricsFull) == 160u,
+               "NagiPhxSmuMetricsFull must be exactly 160 bytes (40 dwords)");
 
 /* Read-only SMU 13.0.4 driver-table DMA transfer helper (PASSIVE_LEVEL, fail-soft):
  * allocates a single 4 KiB VRAM bounce BO lazily via NagiPhxHostOps (matching Linux
@@ -2669,42 +2673,186 @@ int nagi_phx_smu_read_dpm_clocks(NagiPhxAdapter *adapter, NagiPhxSmuDpmClocks *o
     return NAGI_PHX_OK;
 }
 
-int nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out)
+#define NAGI_PHX_SMU_RAW_DUMP_PERIOD_NS 5000000000ULL
+
+static void smu_fmt_hex8(char *dst, uint32_t v)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    uint32_t i;
+
+    for (i = 0u; i < 8u; i++) {
+        dst[7u - i] = hex[v & 0xFu];
+        v >>= 4;
+    }
+}
+
+/* Lab-only rate-limited 5-second raw 160-byte (40-dword) SmuMetrics_t hex dump via
+ * nagi_phx_log (1 header + 5 lines x 8 LE32 dwords, <= 95 chars/line) so live hardware
+ * runs record every unverified offset and unit directly from firmware DMA output. */
+static void smu_log_raw_metrics_160(NagiPhxAdapter *adapter, const SmuMetrics_t *raw)
+{
+    uint32_t words[40];
+    uint64_t now_ns;
+    uint32_t seq;
+    uint32_t line;
+    char msg[96];
+
+    if (!adapter->ops.monotonic_ns || !adapter->ops.log_msg) {
+        return;
+    }
+    now_ns = adapter->ops.monotonic_ns(adapter->ops.ctx);
+    if (adapter->smu_raw_dump_seq != 0u &&
+        now_ns >= adapter->smu_raw_dump_last_ns &&
+        (now_ns - adapter->smu_raw_dump_last_ns) < NAGI_PHX_SMU_RAW_DUMP_PERIOD_NS)
+    {
+        return;
+    }
+    adapter->smu_raw_dump_last_ns = now_ns;
+    seq = ++adapter->smu_raw_dump_seq;
+
+    memcpy(words, raw, sizeof(words));
+    (void)snprintf(msg, sizeof(msg),
+                   "smu raw160 #%u: cnt=0x%X gfx=%u sock=%u apu=%u throt=0x%X",
+                   (unsigned)seq,
+                   (unsigned)raw->MetricsCounter,
+                   (unsigned)raw->GfxclkFrequency,
+                   (unsigned)raw->CurrentSocketPower,
+                   (unsigned)raw->ApuPower,
+                   (unsigned)raw->ThrottlerStatus);
+    nagi_phx_log(adapter, 1u, msg);
+    for (line = 0u; line < 5u; line++) {
+        uint32_t off = line * 32u;
+        uint32_t idx = line * 8u;
+        uint32_t j;
+        size_t pos = 0u;
+
+        msg[pos++] = 's';
+        msg[pos++] = 'm';
+        msg[pos++] = 'u';
+        msg[pos++] = ' ';
+        msg[pos++] = 'r';
+        msg[pos++] = '+';
+        msg[pos++] = (char)('0' + (off / 100u));
+        msg[pos++] = (char)('0' + ((off / 10u) % 10u));
+        msg[pos++] = (char)('0' + (off % 10u));
+        msg[pos++] = ':';
+        for (j = 0u; j < 8u; j++) {
+            msg[pos++] = ' ';
+            smu_fmt_hex8(msg + pos, words[idx + j]);
+            pos += 8u;
+        }
+        msg[pos] = '\0';
+        nagi_phx_log(adapter, 1u, msg);
+    }
+}
+
+static void smu_copy_metrics_full(const SmuMetrics_t *raw, NagiPhxSmuMetricsFull *out)
+{
+    uint32_t i;
+
+    out->gfxclk_mhz = raw->GfxclkFrequency;
+    out->socclk_mhz = raw->SocclkFrequency;
+    out->vclk_mhz = raw->VclkFrequency;
+    out->dclk_mhz = raw->DclkFrequency;
+    out->memclk_mhz = raw->MemclkFrequency;
+    out->spare = raw->spare;
+    out->gfx_activity_centi = raw->GfxActivity;
+    out->uvd_activity_centi = raw->UvdActivity;
+    for (i = 0u; i < 2u; i++) {
+        out->voltage_mv[i] = raw->Voltage[i];
+        out->current_ma[i] = raw->Current[i];
+        out->power_mw[i] = raw->Power[i];
+    }
+    for (i = 0u; i < 8u; i++) {
+        out->core_frequency_mhz[i] = raw->CoreFrequency[i];
+        out->core_power_mw[i] = raw->CorePower[i];
+        out->core_temperature_centi_c[i] = raw->CoreTemperature[i];
+        out->avg_core_c0_residency[i] = raw->AverageCoreC0Residency[i];
+    }
+    out->l3_frequency_mhz = raw->L3Frequency;
+    out->l3_temperature_centi_c = raw->L3Temperature;
+    out->gfx_temp_centi_c = raw->GfxTemperature;
+    out->soc_temp_centi_c = raw->SocTemperature;
+    out->throttler_status = raw->ThrottlerStatus;
+    out->current_socket_power_mw = raw->CurrentSocketPower;
+    out->stapm_opn_limit_w = raw->StapmOpnLimit;
+    out->stapm_current_limit_w = raw->StapmCurrentLimit;
+    out->apu_power_mw = raw->ApuPower;
+    out->dgpu_power_mw = raw->dGpuPower;
+    out->vdd_tdc_value_ma = raw->VddTdcValue;
+    out->soc_tdc_value_ma = raw->SocTdcValue;
+    out->vdd_edc_value_ma = raw->VddEdcValue;
+    out->soc_edc_value_ma = raw->SocEdcValue;
+    out->infra_cpu_max_freq_mhz = raw->InfrastructureCpuMaxFreq;
+    out->infra_gfx_max_freq_mhz = raw->InfrastructureGfxMaxFreq;
+    out->skin_temp_centi_c = raw->SkinTemp;
+    out->device_state = raw->DeviceState;
+    out->cur_temp_centi_c = raw->CurTemp;
+    out->filter_alpha_value = raw->FilterAlphaValue;
+    out->avg_gfxclk_mhz = raw->AverageGfxclkFrequency;
+    out->avg_fclk_mhz = raw->AverageFclkFrequency;
+    out->avg_gfx_activity_centi = raw->AverageGfxActivity;
+    out->avg_socclk_mhz = raw->AverageSocclkFrequency;
+    out->avg_vclk_mhz = raw->AverageVclkFrequency;
+    out->avg_vcn_activity_centi = raw->AverageVcnActivity;
+    out->avg_dram_reads = raw->AverageDRAMReads;
+    out->avg_dram_writes = raw->AverageDRAMWrites;
+    out->avg_socket_power_mw = raw->AverageSocketPower;
+    out->avg_core_power_mw = raw->AverageCorePower;
+    out->metrics_counter = raw->MetricsCounter;
+}
+
+static int smu_read_metrics_impl(NagiPhxAdapter *adapter,
+                                 NagiPhxSmuMetrics *out_basic,
+                                 NagiPhxSmuMetricsFull *out_full,
+                                 const char *sym)
 {
     SmuMetrics_t raw;
     int rc;
 
-    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || !out) {
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || (!out_basic && !out_full)) {
         return NAGI_PHX_ERR_INVALID;
     }
-    memset(out, 0, sizeof(*out));
+    if (out_basic) {
+        memset(out_basic, 0, sizeof(*out_basic));
+    }
+    if (out_full) {
+        memset(out_full, 0, sizeof(*out_full));
+    }
     rc = smu_transfer_table_to_dram(adapter,
                                     (uint32_t)TABLE_SMU_METRICS,
                                     &raw,
                                     sizeof(raw),
-                                    "nagi_phx_smu_read_metrics");
+                                    sym);
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
 
-    out->gfxclk_mhz = raw.GfxclkFrequency;
-    out->avg_gfxclk_mhz = raw.AverageGfxclkFrequency;
-    out->avg_fclk_mhz = raw.AverageFclkFrequency;
-    out->socclk_mhz = raw.SocclkFrequency;
-    out->memclk_mhz = raw.MemclkFrequency;
-    out->gfx_activity_centi = raw.GfxActivity;
-    out->gfx_temp_centi_c = raw.GfxTemperature;
-    out->soc_temp_centi_c = raw.SocTemperature;
-    out->throttler_status = raw.ThrottlerStatus;
-    out->current_socket_power_mw = raw.CurrentSocketPower;
-    out->average_socket_power_mw = raw.AverageSocketPower;
-    out->stapm_opn_limit_w = raw.StapmOpnLimit;
-    out->stapm_current_limit_w = raw.StapmCurrentLimit;
-    out->infra_gfx_max_freq_mhz = raw.InfrastructureGfxMaxFreq;
-    out->infra_cpu_max_freq_mhz = raw.InfrastructureCpuMaxFreq;
-    out->skin_temp_centi_c = raw.SkinTemp;
-    out->apu_power_mw = raw.ApuPower;
-    out->metrics_counter = raw.MetricsCounter;
+    if (out_basic) {
+        out_basic->gfxclk_mhz = raw.GfxclkFrequency;
+        out_basic->avg_gfxclk_mhz = raw.AverageGfxclkFrequency;
+        out_basic->avg_fclk_mhz = raw.AverageFclkFrequency;
+        out_basic->socclk_mhz = raw.SocclkFrequency;
+        out_basic->memclk_mhz = raw.MemclkFrequency;
+        out_basic->gfx_activity_centi = raw.GfxActivity;
+        out_basic->gfx_temp_centi_c = raw.GfxTemperature;
+        out_basic->soc_temp_centi_c = raw.SocTemperature;
+        out_basic->throttler_status = raw.ThrottlerStatus;
+        out_basic->current_socket_power_mw = raw.CurrentSocketPower;
+        out_basic->average_socket_power_mw = raw.AverageSocketPower;
+        out_basic->stapm_opn_limit_w = raw.StapmOpnLimit;
+        out_basic->stapm_current_limit_w = raw.StapmCurrentLimit;
+        out_basic->infra_gfx_max_freq_mhz = raw.InfrastructureGfxMaxFreq;
+        out_basic->infra_cpu_max_freq_mhz = raw.InfrastructureCpuMaxFreq;
+        out_basic->skin_temp_centi_c = raw.SkinTemp;
+        out_basic->apu_power_mw = raw.ApuPower;
+        out_basic->metrics_counter = raw.MetricsCounter;
+    }
+    if (out_full) {
+        smu_copy_metrics_full(&raw, out_full);
+    }
+
+    smu_log_raw_metrics_160(adapter, &raw);
 
     /* Log read-only Power[0..1] (VDDCR_VDD/VDDCR_SOC mW) and VCN clocks/activity on boot and
      * every 16th metrics transfer without altering NagiPhxSmuMetrics layout. */
@@ -2723,6 +2871,18 @@ int nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out)
         }
     }
     return NAGI_PHX_OK;
+}
+
+int nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out)
+{
+    return smu_read_metrics_impl(adapter, out, NULL, "nagi_phx_smu_read_metrics");
+}
+
+int nagi_phx_smu_read_metrics_full(NagiPhxAdapter *adapter,
+                                   NagiPhxSmuMetrics *out_basic,
+                                   NagiPhxSmuMetricsFull *out_full)
+{
+    return smu_read_metrics_impl(adapter, out_basic, out_full, "nagi_phx_smu_read_metrics_full");
 }
 
 /* Unlock SMU 13.0.4 AUTO DPM frequency ranges (GFXCLK, FCLK, SOCCLK) using strictly

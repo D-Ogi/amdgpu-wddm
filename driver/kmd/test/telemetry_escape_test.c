@@ -80,6 +80,13 @@ typedef struct _DXGK_START_INFO {
 #include "device_profile.h"
 #include "../shim/include/bc250_smu_metrics.h"
 #include "../shim/include/bc250_hwmon.h"
+#include "nagi_telemetry_phoenix.h"
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#include "phoenix_sensors.h"
+#endif
+
+typedef UCHAR KIRQL;
+typedef ULONG KSPIN_LOCK;
 
 #define BC250_HWMON_FRESH_MS 3000u
 
@@ -122,6 +129,12 @@ typedef struct _BC250_START_HEALTH_STATE {
     LONG Readers;
 } BC250_START_HEALTH_STATE;
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+typedef struct _PHOENIX_KMD_STATE {
+    volatile LONG64 SmuLastSampleTicks;
+} PHOENIX_KMD_STATE;
+#endif
+
 typedef struct _BC250_DEVICE {
     const BC250_DEVICE_PROFILE* Profile;
     DXGK_START_INFO StartInfo;
@@ -135,10 +148,24 @@ typedef struct _BC250_DEVICE {
     BC250_DPM_SNAP MockDpmSnap;
     BC250_HWMON_SNAP MockHwmonSnap;
     ULONGLONG MockClockAdvanceOnDpmCollect;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    KSPIN_LOCK SensorLock;
+    BC250_PHX_SENSOR_SESSION Sensors;
+    LONG PhoenixKmdRundown;
+    PVOID PhoenixKmd;
+    ULONGLONG MockClockAdvanceOnSensorLock;
+#endif
 } BC250_DEVICE;
 
 static ULONGLONG g_MockNow100Ns = 100000000ull; /* 10 s */
 static int g_MockRundownBalance = 0;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static int g_MockPhxRundownBalance = 0;
+static int g_MockSensorLockBalance = 0;
+static int g_MockPhoenixQueueAsyncCalls = 0;
+static int g_MockSyncSmuCalls = 0;
+static BC250_DEVICE* g_MockLockOwnerDevice = NULL;
+#endif
 
 static ULONGLONG KeQueryInterruptTime(void) { return g_MockNow100Ns; }
 static LONG InterlockedCompareExchange(volatile LONG* Target, LONG Exch, LONG Comp)
@@ -147,18 +174,64 @@ static LONG InterlockedCompareExchange(volatile LONG* Target, LONG Exch, LONG Co
     if (old == Comp) *Target = Exch;
     return old;
 }
+static LONGLONG InterlockedCompareExchange64(volatile LONG64* Target, LONGLONG Exch, LONGLONG Comp)
+{
+    LONGLONG old = *Target;
+    if (old == Comp) *Target = Exch;
+    return old;
+}
 static LONG64 InterlockedIncrement64(volatile LONG64* Addend) { return ++(*Addend); }
 static BOOLEAN ExAcquireRundownProtection(LONG* Rundown)
 {
     if (*Rundown <= 0) return FALSE;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (g_MockLockOwnerDevice != NULL && Rundown == &g_MockLockOwnerDevice->PhoenixKmdRundown) {
+        g_MockPhxRundownBalance++;
+        return TRUE;
+    }
+#endif
     g_MockRundownBalance++;
     return TRUE;
 }
 static void ExReleaseRundownProtection(LONG* Rundown)
 {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (g_MockLockOwnerDevice != NULL && Rundown == &g_MockLockOwnerDevice->PhoenixKmdRundown) {
+        g_MockPhxRundownBalance--;
+        return;
+    }
+#else
     (void)Rundown;
+#endif
     g_MockRundownBalance--;
 }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void KeAcquireSpinLock(KSPIN_LOCK* Lock, KIRQL* OldIrql)
+{
+    (void)Lock;
+    *OldIrql = 0;
+    g_MockSensorLockBalance++;
+    if (g_MockLockOwnerDevice != NULL && g_MockLockOwnerDevice->MockClockAdvanceOnSensorLock != 0ull) {
+        ULONGLONG adv = g_MockLockOwnerDevice->MockClockAdvanceOnSensorLock;
+        g_MockNow100Ns += adv;
+        if (g_MockLockOwnerDevice->Sensors.Cache.Last.ClockTime != 0ull)
+            g_MockLockOwnerDevice->Sensors.Cache.Last.ClockTime = g_MockNow100Ns;
+        if (g_MockLockOwnerDevice->Sensors.Cache.Last.TableTime != 0ull)
+            g_MockLockOwnerDevice->Sensors.Cache.Last.TableTime = g_MockNow100Ns;
+    }
+}
+static void KeReleaseSpinLock(KSPIN_LOCK* Lock, KIRQL NewIrql)
+{
+    (void)Lock;
+    (void)NewIrql;
+    g_MockSensorLockBalance--;
+}
+static void PhoenixKmdQueueSmuSampleAsync(PHOENIX_KMD_STATE* State)
+{
+    (void)State;
+    g_MockPhoenixQueueAsyncCalls++;
+}
+#endif
 static void SmuMetricsReadSnap(BC250_DEVICE* Device, BC250_SMU_METRICS_SNAP* Out)
 {
     *Out = Device->MockSmuSnap;
@@ -694,11 +767,15 @@ static void test_kmd_dispatch_gates(void)
     CHECK(h->status == BC250_ESCAPE_STATUS_REFUSED && h->nt_status == (ULONG)STATUS_DELETE_PENDING);
     dev.StartHealth.Readers = 1;
 
-    /* 5. Phoenix adapter returns STATUS_NOT_SUPPORTED. */
+    /* 5. Phoenix adapter returns STATUS_NOT_SUPPORTED when Phoenix KMD is not compiled in. */
+#if !(defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD))
     dev.Profile = &phx_profile;
     CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_NOT_SUPPORTED);
     CHECK(h->status == BC250_ESCAPE_STATUS_REFUSED && h->nt_status == (ULONG)STATUS_NOT_SUPPORTED);
     dev.Profile = &g_Bc250DeviceProfiles[0];
+#else
+    (void)phx_profile;
+#endif
 
     /* 6. Valid BC-250 calls succeed with monotonic sequence, LUID, epoch, and balanced rundown. */
     CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
@@ -727,6 +804,511 @@ static void test_kmd_dispatch_gates(void)
     }
 }
 
+/* ---- Test 7: Phoenix pkg154-vcn1-stop.log T1 fixture (23 entries, 0 T2, rail polarity, STAPM W->mW) ---- */
+static void init_phoenix_pkg154_boot(struct nagi_phx_telemetry_input* in)
+{
+    unsigned int i;
+    memset(in, 0, sizeof(*in));
+    in->escape_magic = BC250_ESCAPE_MAGIC;
+    in->adapter_luid = 0x0000000300015BF0ull;
+    in->epoch = 14ull;
+    in->sequence = 5ull;
+    in->now_100ns = 200000000ull; /* 20,000 ms */
+    in->vram_enabled = 1;
+    in->vram_length = 0xC0000000ull; /* 3 GiB Legion Go UMA */
+    in->verified_features = NAGI_PHX_FEAT_LEGION_GO_PHASE1;
+
+    /* Real Legion Go pkg154-vcn1-stop.log boot sample (#1, t=1.414 s). */
+    in->clock_valid_mask = NAGI_PHX_TELEM_CLK_GFX_VALID | NAGI_PHX_TELEM_CLK_FCLK_VALID;
+    in->gfxclk_direct_mhz = 800u;
+    in->fclk_direct_mhz = 1200u;
+    in->clock_time_100ns = in->now_100ns - 1200000ull; /* 120 ms ago */
+
+    in->has_table = 1;
+    in->table_stale = 0;
+    in->table_time_100ns = in->now_100ns - 3400000ull; /* 340 ms ago */
+    in->table.gfxclk_mhz = 800u;
+    in->table.socclk_mhz = 400u;
+    in->table.vclk_mhz = 800u;
+    in->table.dclk_mhz = 800u;
+    in->table.memclk_mhz = 800u;
+    in->table.gfx_activity_centi = 45u;
+    in->table.uvd_activity_centi = 0u;
+    /* Reversed rail polarity vs BC-250: [0]=VDDCR_VDD (GFX), [1]=VDDCR_SOC (SOC). */
+    in->table.power_mw[0] = 6041u;
+    in->table.power_mw[1] = 1199u;
+    in->table.gfx_temp_centi_c = 5312u;
+    in->table.throttler_status = 0x0600u;
+    in->table.current_socket_power_mw = 10961u;
+    in->table.stapm_opn_limit_w = 30u;     /* W -> 30000 mW */
+    in->table.stapm_current_limit_w = 20u; /* W -> 20000 mW */
+    in->table.apu_power_mw = 18541u;
+    in->table.infra_gfx_max_freq_mhz = 2700u;
+    in->table.avg_gfxclk_mhz = 800u;
+    in->table.avg_fclk_mhz = 754u;
+    in->table.avg_socket_power_mw = 18541u;
+    in->table.metrics_counter = 0x1D7u;
+
+    /* Populate non-zero T2 fields to prove Phase 1 emits 0 unverified T2 entries. */
+    in->table.voltage_mv[0] = 910u;
+    in->table.voltage_mv[1] = 850u;
+    in->table.current_ma[0] = 7000u;
+    in->table.current_ma[1] = 1500u;
+    for (i = 0; i < 8u; i++) {
+        in->table.core_frequency_mhz[i] = 3300u;
+        in->table.core_power_mw[i] = 1200u;
+        in->table.core_temperature_centi_c[i] = 5600u;
+        in->table.avg_core_c0_residency[i] = 50u;
+    }
+    in->table.l3_frequency_mhz = 3300u;
+    in->table.l3_temperature_centi_c = 5500u;
+    in->table.soc_temp_centi_c = 5100u;
+    in->table.skin_temp_centi_c = 4200u;
+    in->table.cur_temp_centi_c = 5400u;
+    in->table.vdd_tdc_value_ma = 25000u;
+    in->table.soc_tdc_value_ma = 12000u;
+    in->table.vdd_edc_value_ma = 40000u;
+    in->table.soc_edc_value_ma = 18000u;
+    in->table.infra_cpu_max_freq_mhz = 5100u;
+    in->table.avg_socclk_mhz = 400u;
+    in->table.avg_vclk_mhz = 800u;
+    in->table.avg_gfx_activity_centi = 50u;
+    in->table.avg_vcn_activity_centi = 10u;
+    in->table.avg_core_power_mw = 9000u;
+}
+
+static void check_phx_entry(const unsigned char* buf,
+                            nagi_telemetry_u16 id,
+                            nagi_telemetry_u16 unit,
+                            nagi_telemetry_i64 value,
+                            nagi_telemetry_u32 age_ms)
+{
+    const struct nagi_telemetry_entry* e = find_entry(buf, id, 0u);
+    CHECK(e != NULL);
+    if (e != NULL) {
+        CHECK(e->unit == unit);
+        CHECK((e->flags & NAGI_TELEMETRY_VALID) != 0u);
+        CHECK((e->flags & NAGI_TELEMETRY_STALE) == 0u);
+        CHECK(e->value == value);
+        CHECK(e->age_ms == age_ms);
+    }
+}
+
+static void test_phoenix_pkg154_t1_fixture(void)
+{
+    static const nagi_telemetry_u16 t2_ids[] = {
+        NAGI_TELEMETRY_GFX_RAIL_VOLTAGE, NAGI_TELEMETRY_GFX_RAIL_CURRENT,
+        NAGI_TELEMETRY_SOC_RAIL_VOLTAGE, NAGI_TELEMETRY_SOC_RAIL_CURRENT,
+        NAGI_TELEMETRY_SOC_TEMP, NAGI_TELEMETRY_SKIN_TEMP, NAGI_TELEMETRY_EDGE_TEMP,
+        NAGI_TELEMETRY_TCTL_TEMP, NAGI_TELEMETRY_CPU_TEMP, NAGI_TELEMETRY_CORE_TEMP,
+        NAGI_TELEMETRY_L3_TEMP, NAGI_TELEMETRY_CPU_CLK, NAGI_TELEMETRY_CPU_CLK_LIMIT,
+        NAGI_TELEMETRY_CORE_CLK, NAGI_TELEMETRY_L3_CLK, NAGI_TELEMETRY_SOC_CLK_AVG,
+        NAGI_TELEMETRY_VCLK_AVG, NAGI_TELEMETRY_CORE_POWER, NAGI_TELEMETRY_CPU_POWER_AVG,
+        NAGI_TELEMETRY_VDD_TDC_CURRENT, NAGI_TELEMETRY_SOC_TDC_CURRENT,
+        NAGI_TELEMETRY_VDD_EDC_CURRENT, NAGI_TELEMETRY_SOC_EDC_CURRENT,
+        NAGI_TELEMETRY_CPU_C0_AVG, NAGI_TELEMETRY_CORE_C0,
+        NAGI_TELEMETRY_GFX_ACTIVITY_AVG, NAGI_TELEMETRY_VCN_ACTIVITY_AVG
+    };
+    struct nagi_phx_telemetry_input in;
+    unsigned char out[NAGI_TELEMETRY_DEFAULT_BYTES];
+    const struct nagi_telemetry_header* h;
+    size_t i;
+
+    init_phoenix_pkg154_boot(&in);
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    h = (const struct nagi_telemetry_header*)out;
+    CHECK(h->magic == BC250_ESCAPE_MAGIC && h->command == NAGI_ESCAPE_GET_TELEMETRY);
+    CHECK(h->status == BC250_ESCAPE_STATUS_DONE && h->nt_status == 0u);
+    CHECK(h->flags == 0u && h->count == 23u && h->total_count == 23u);
+    CHECK(h->adapter_luid == in.adapter_luid && h->epoch == 14ull && h->sequence == 5ull);
+
+    /* All 23 Phase 1 T1 silicon-verified entries. */
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_CLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 800, 120u);
+    check_phx_entry(out, NAGI_TELEMETRY_FCLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 1200, 120u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_CLK_TABLE, NAGI_TELEMETRY_UNIT_MHZ, 800, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_SOC_CLK, NAGI_TELEMETRY_UNIT_MHZ, 400, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_VCLK, NAGI_TELEMETRY_UNIT_MHZ, 800, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_DCLK, NAGI_TELEMETRY_UNIT_MHZ, 800, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_MEM_CLK, NAGI_TELEMETRY_UNIT_MHZ, 800, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_ACTIVITY, NAGI_TELEMETRY_UNIT_CENTI_PCT, 45, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_VCN_ACTIVITY, NAGI_TELEMETRY_UNIT_CENTI_PCT, 0, 340u);
+    /* Phoenix rail polarity: Power[0] -> GFX_RAIL_POWER, Power[1] -> SOC_RAIL_POWER. */
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_RAIL_POWER, NAGI_TELEMETRY_UNIT_MW, 6041, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_SOC_RAIL_POWER, NAGI_TELEMETRY_UNIT_MW, 1199, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_TEMP, NAGI_TELEMETRY_UNIT_CENTI_C, 5312, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_THROTTLER_STATUS, NAGI_TELEMETRY_UNIT_BITMASK, 0x0600, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_SOCKET_POWER, NAGI_TELEMETRY_UNIT_MW, 10961, 340u);
+    /* STAPM limits converted from W to mW (* 1000). */
+    check_phx_entry(out, NAGI_TELEMETRY_STAPM_OPN_LIMIT, NAGI_TELEMETRY_UNIT_MW, 30000, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_STAPM_CURRENT_LIMIT, NAGI_TELEMETRY_UNIT_MW, 20000, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_APU_POWER, NAGI_TELEMETRY_UNIT_MW, 18541, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_CLK_LIMIT, NAGI_TELEMETRY_UNIT_MHZ, 2700, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_CLK_AVG, NAGI_TELEMETRY_UNIT_MHZ, 800, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_FCLK_AVG, NAGI_TELEMETRY_UNIT_MHZ, 754, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_SOCKET_POWER_AVG, NAGI_TELEMETRY_UNIT_MW, 18541, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_METRICS_COUNTER, NAGI_TELEMETRY_UNIT_COUNT, 0x1D7, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_VRAM_TOTAL, NAGI_TELEMETRY_UNIT_BYTES, (nagi_telemetry_i64)0xC0000000ull, 0u);
+
+    /* Zero T2 entries emitted in Phase 1. */
+    for (i = 0; i < sizeof(t2_ids) / sizeof(t2_ids[0]); i++) {
+        CHECK(find_entry(out, t2_ids[i], 0u) == NULL);
+    }
+
+    /* Real Legion Go pkg154-vcn1-stop.log peak-load sample (#7, t=16.280 s). */
+    in.gfxclk_direct_mhz = 2371u;
+    in.fclk_direct_mhz = 937u;
+    in.table.gfxclk_mhz = 2371u;
+    in.table.avg_gfxclk_mhz = 2236u;
+    in.table.avg_fclk_mhz = 953u;
+    in.table.memclk_mhz = 937u;
+    in.table.socclk_mhz = 800u;
+    in.table.gfx_activity_centi = 8518u;
+    in.table.gfx_temp_centi_c = 6250u;
+    in.table.infra_gfx_max_freq_mhz = 2371u;
+    in.table.throttler_status = 0x0602u;
+    in.table.current_socket_power_mw = 18465u;
+    in.table.apu_power_mw = 33397u;
+    in.table.avg_socket_power_mw = 33397u;
+    in.table.metrics_counter = 0x101u; /* lower than 0x1D7: non-monotonic counter accepted */
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_CLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 2371, 120u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_ACTIVITY, NAGI_TELEMETRY_UNIT_CENTI_PCT, 8518, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_TEMP, NAGI_TELEMETRY_UNIT_CENTI_C, 6250, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_APU_POWER, NAGI_TELEMETRY_UNIT_MW, 33397, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_METRICS_COUNTER, NAGI_TELEMETRY_UNIT_COUNT, 0x101, 340u);
+}
+
+/* ---- Test 8: Phoenix fail-closed range bounds & feature-mask gating ---- */
+static void test_phoenix_range_fail_closed(void)
+{
+    struct nagi_phx_telemetry_input in;
+    unsigned char out[NAGI_TELEMETRY_DEFAULT_BYTES];
+    const struct nagi_telemetry_header* h;
+    const struct nagi_telemetry_entry* e;
+
+    init_phoenix_pkg154_boot(&in);
+    /* Boundary values that MUST remain valid. */
+    in.table.gfx_activity_centi = 10000u;
+    in.table.uvd_activity_centi = 10000u;
+    in.table.gfx_temp_centi_c = 15000u;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_ACTIVITY, NAGI_TELEMETRY_UNIT_CENTI_PCT, 10000, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_VCN_ACTIVITY, NAGI_TELEMETRY_UNIT_CENTI_PCT, 10000, 340u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_TEMP, NAGI_TELEMETRY_UNIT_CENTI_C, 15000, 340u);
+
+    /* Out-of-range values MUST fail closed (VALID=0, value=0). */
+    in.table.gfx_activity_centi = 10001u;
+    in.table.uvd_activity_centi = 10001u;
+    in.table.gfx_temp_centi_c = 0u;
+    in.gfxclk_direct_mhz = 0xFFFFFFFFu;
+    in.fclk_direct_mhz = 0xFFFFFFFFu;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    e = find_entry(out, NAGI_TELEMETRY_GFX_ACTIVITY, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && e->value == 0);
+    e = find_entry(out, NAGI_TELEMETRY_VCN_ACTIVITY, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && e->value == 0);
+    e = find_entry(out, NAGI_TELEMETRY_GFX_TEMP, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && e->value == 0);
+    e = find_entry(out, NAGI_TELEMETRY_GFX_CLK_DIRECT, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && e->value == 0);
+    e = find_entry(out, NAGI_TELEMETRY_FCLK_DIRECT, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && e->value == 0);
+
+    in.table.gfx_temp_centi_c = 15001u;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    e = find_entry(out, NAGI_TELEMETRY_GFX_TEMP, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && e->value == 0);
+
+    /* VRAM fail-closed on either vram_enabled==0 or vram_length==0. */
+    in.vram_enabled = 0;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    e = find_entry(out, NAGI_TELEMETRY_VRAM_TOTAL, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && e->value == 0 && e->age_ms == NAGI_TELEMETRY_AGE_UNKNOWN);
+    in.vram_enabled = 1;
+    in.vram_length = 0ull;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    e = find_entry(out, NAGI_TELEMETRY_VRAM_TOTAL, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && e->value == 0 && e->age_ms == NAGI_TELEMETRY_AGE_UNKNOWN);
+
+    /* Feature mask == 0 emits only VRAM_TOTAL (1 entry). */
+    in.verified_features = 0u;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    h = (const struct nagi_telemetry_header*)out;
+    CHECK(h->count == 1u && h->total_count == 1u);
+}
+
+/* ---- Test 9: Independent 4000 ms clock vs table TTL and TableStale / AwaitingChange ---- */
+static void test_phoenix_independent_ttl_and_stale(void)
+{
+    struct nagi_phx_telemetry_input in;
+    unsigned char out[NAGI_TELEMETRY_DEFAULT_BYTES];
+    const struct nagi_telemetry_header* h;
+    const struct nagi_telemetry_entry* e;
+
+    /* At 3999.9999 ms (39,999,999 100ns): both fresh. */
+    init_phoenix_pkg154_boot(&in);
+    in.clock_time_100ns = in.now_100ns - 39999999ull;
+    in.table_time_100ns = in.now_100ns - 39999999ull;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    h = (const struct nagi_telemetry_header*)out;
+    CHECK((h->flags & NAGI_TELEMETRY_HDR_TABLE_STALE) == 0u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_CLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 800, 3999u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_RAIL_POWER, NAGI_TELEMETRY_UNIT_MW, 6041, 3999u);
+
+    /* Clock expired (4000 ms) while table stays fresh (200 ms): HDR_TABLE_STALE stays 0! */
+    in.clock_time_100ns = in.now_100ns - 40000000ull;
+    in.table_time_100ns = in.now_100ns - 2000000ull;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    CHECK((h->flags & NAGI_TELEMETRY_HDR_TABLE_STALE) == 0u);
+    e = find_entry(out, NAGI_TELEMETRY_GFX_CLK_DIRECT, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) != 0u && e->value == 0 && e->age_ms == 4000u);
+    e = find_entry(out, NAGI_TELEMETRY_FCLK_DIRECT, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) != 0u && e->value == 0 && e->age_ms == 4000u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_RAIL_POWER, NAGI_TELEMETRY_UNIT_MW, 6041, 200u);
+
+    /* Table expired (4000 ms) while clock stays fresh (150 ms): HDR_TABLE_STALE set, clocks stay valid! */
+    in.clock_time_100ns = in.now_100ns - 1500000ull;
+    in.table_time_100ns = in.now_100ns - 40000000ull;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    CHECK((h->flags & NAGI_TELEMETRY_HDR_TABLE_STALE) != 0u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_CLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 800, 150u);
+    check_phx_entry(out, NAGI_TELEMETRY_FCLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 1200, 150u);
+    e = find_entry(out, NAGI_TELEMETRY_GFX_RAIL_POWER, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) != 0u && e->value == 0 && e->age_ms == 4000u);
+    e = find_entry(out, NAGI_TELEMETRY_STAPM_OPN_LIMIT, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) != 0u && e->value == 0);
+
+    /* AwaitingChange post-sleep timeout (table_stale=1, has_table=0, table_time=0) while clocks fresh. */
+    in.has_table = 0;
+    in.table_stale = 1;
+    in.table_time_100ns = 0ull;
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    CHECK((h->flags & NAGI_TELEMETRY_HDR_TABLE_STALE) != 0u);
+    check_phx_entry(out, NAGI_TELEMETRY_GFX_CLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 800, 150u);
+    e = find_entry(out, NAGI_TELEMETRY_SOCKET_POWER, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) != 0u &&
+          e->value == 0 && e->age_ms == NAGI_TELEMETRY_AGE_UNKNOWN);
+
+    /* Negative clock-skew guard: now_100ns < clock_time_100ns and now_100ns < table_time_100ns
+     * MUST NOT underflow unsigned subtraction; must emit AGE_UNKNOWN, VALID=0, STALE=0, value=0. */
+    init_phoenix_pkg154_boot(&in);
+    in.clock_time_100ns = in.now_100ns + 500000ull; /* +50 ms in the future */
+    in.table_time_100ns = in.now_100ns + 900000ull; /* +90 ms in the future */
+    CHECK(nagi_phx_telemetry_serialize(&in, out, sizeof(out)));
+    CHECK((h->flags & NAGI_TELEMETRY_HDR_TABLE_STALE) == 0u);
+    e = find_entry(out, NAGI_TELEMETRY_GFX_CLK_DIRECT, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) == 0u &&
+          e->value == 0 && e->age_ms == NAGI_TELEMETRY_AGE_UNKNOWN);
+    e = find_entry(out, NAGI_TELEMETRY_FCLK_DIRECT, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) == 0u &&
+          e->value == 0 && e->age_ms == NAGI_TELEMETRY_AGE_UNKNOWN);
+    e = find_entry(out, NAGI_TELEMETRY_GFX_RAIL_POWER, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) == 0u &&
+          e->value == 0 && e->age_ms == NAGI_TELEMETRY_AGE_UNKNOWN);
+    e = find_entry(out, NAGI_TELEMETRY_SOCKET_POWER, 0u);
+    CHECK(e != NULL && (e->flags & NAGI_TELEMETRY_VALID) == 0u && (e->flags & NAGI_TELEMETRY_STALE) == 0u &&
+          e->value == 0 && e->age_ms == NAGI_TELEMETRY_AGE_UNKNOWN);
+}
+
+/* ---- Test 10: Phoenix buffer boundary canaries (0 / 1 / 22 / 23 / 96) ---- */
+static void test_phoenix_buffer_boundaries(void)
+{
+    static const unsigned int caps[] = { 0u, 1u, 22u, 23u, 96u };
+    struct nagi_phx_telemetry_input in;
+    unsigned char raw[NAGI_TELEMETRY_DEFAULT_BYTES + 32u];
+    const struct nagi_telemetry_header* h = (const struct nagi_telemetry_header*)raw;
+    size_t i;
+
+    init_phoenix_pkg154_boot(&in);
+    CHECK(!nagi_phx_telemetry_serialize(&in, raw, 79u));
+    CHECK(!nagi_phx_telemetry_serialize(&in, raw, NAGI_TELEMETRY_HEADER_BYTES + 12u));
+
+    for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        unsigned int cap = caps[i];
+        unsigned int bytes = NAGI_TELEMETRY_HEADER_BYTES + cap * NAGI_TELEMETRY_ENTRY_BYTES;
+        unsigned int expect_written = (cap < 23u) ? cap : 23u;
+        unsigned int written_end = NAGI_TELEMETRY_HEADER_BYTES + expect_written * NAGI_TELEMETRY_ENTRY_BYTES;
+        memset(raw, 0xA5, sizeof(raw));
+        CHECK(nagi_phx_telemetry_serialize(&in, raw, bytes));
+        CHECK(h->capacity == cap && h->count == expect_written && h->total_count == 23u);
+        CHECK(all_bytes_eq(raw + written_end, sizeof(raw) - written_end, 0xA5u));
+    }
+}
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+/* ---- Test 11: Spliced KMD TelemetryEscapeDispatch Phoenix path (Lab + Phoenix KMD) ---- */
+static void test_kmd_phoenix_dispatch(void)
+{
+    static const BC250_DEVICE_PROFILE phx_profile = {
+        BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", NULL,
+        BC250_IP_VERSION(11, 0, 1), BC250_IP_VERSION(6, 0, 1), BC250_DCN_3_1_4,
+        1u, 2u, 3u, 12u, 12u,
+        BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_DIRECT_DCN,
+        BC250_BUDGET_DISCRETE_SPLIT, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul,
+        BC250_MATCH_SUBSYSTEM | BC250_MATCH_REVISION, 0x381217AAu, 0x04u,
+        BC250_INVENTORY_TABLE, 44u, 1u, 0u
+    };
+    BC250_DEVICE dev;
+    PHOENIX_KMD_STATE phxState;
+    DXGKARG_ESCAPE esc;
+    unsigned char buf[NAGI_TELEMETRY_DEFAULT_BYTES];
+    struct nagi_telemetry_header* h = (struct nagi_telemetry_header*)buf;
+    NagiPhxSmuClocks clk;
+    NagiPhxSmuMetrics basic;
+    NagiPhxSmuMetricsFull full;
+    BC250_SENSOR_SNAPSHOT sample;
+    uint64_t luid = 0x0000000412345678ull;
+    uint64_t epoch;
+    uint64_t pauseTok;
+
+    memset(&dev, 0, sizeof(dev));
+    memset(&phxState, 0, sizeof(phxState));
+    dev.Profile = &phx_profile;
+    dev.StartInfo.AdapterLuid.LowPart = 0x12345678u;
+    dev.StartInfo.AdapterLuid.HighPart = 0x00000004;
+    dev.StartHealth.Generation = 55ull;
+    dev.StartHealth.Readers = 1;
+    dev.Started = TRUE;
+    dev.RetainedPowerPhase = 0;
+    dev.VramEnabled = TRUE;
+    dev.VramLength = 0xC0000000ull;
+    dev.PhoenixKmdRundown = 1;
+    dev.PhoenixKmd = &phxState;
+
+    memset(&esc, 0, sizeof(esc));
+    esc.pPrivateDriverData = buf;
+    esc.PrivateDriverDataSize = sizeof(buf);
+    esc.Flags.NoAdapterSynchronization = 1;
+
+    g_MockNow100Ns = 500000000ull; /* 50 s */
+    g_MockPhxRundownBalance = 0;
+    g_MockSensorLockBalance = 0;
+    g_MockPhoenixQueueAsyncCalls = 0;
+    g_MockSyncSmuCalls = 0;
+    g_MockLockOwnerDevice = &dev;
+
+    /* Before SensorsOpen: inactive -> STATUS_DEVICE_NOT_READY, entries zeroed, 0 refresh queues, balanced rundowns. */
+    memset(buf, 0xEE, sizeof(buf));
+    CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
+    CHECK(h->status == BC250_ESCAPE_STATUS_REFUSED && h->nt_status == (ULONG)STATUS_DEVICE_NOT_READY);
+    CHECK(all_bytes_eq(buf + NAGI_TELEMETRY_HEADER_BYTES, sizeof(buf) - NAGI_TELEMETRY_HEADER_BYTES, 0u));
+    CHECK(g_MockPhxRundownBalance == 0 && g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0 && g_MockPhoenixQueueAsyncCalls == 0);
+
+    /* Open sensor session and publish real pkg154 boot sample. */
+    Bc250PhxSensorsOpen(&dev.Sensors, luid, g_MockNow100Ns - 5000000ull);
+    epoch = dev.Sensors.Cache.Last.Epoch;
+    memset(&clk, 0, sizeof(clk));
+    memset(&basic, 0, sizeof(basic));
+    memset(&full, 0, sizeof(full));
+    clk.valid_mask = NAGI_PHX_SMU_CLK_GFXCLK_VALID | NAGI_PHX_SMU_CLK_FCLK_VALID;
+    clk.gfxclk_mhz = 800u;
+    clk.fclk_mhz = 1200u;
+    basic.metrics_counter = 0x1D7u;
+    full.gfxclk_mhz = 800u;
+    full.socclk_mhz = 400u;
+    full.vclk_mhz = 800u;
+    full.dclk_mhz = 800u;
+    full.memclk_mhz = 800u;
+    full.gfx_activity_centi = 45u;
+    full.uvd_activity_centi = 0u;
+    full.power_mw[0] = 6041u;
+    full.power_mw[1] = 1199u;
+    full.gfx_temp_centi_c = 5312u;
+    full.throttler_status = 0x0600u;
+    full.current_socket_power_mw = 10961u;
+    full.stapm_opn_limit_w = 30u;
+    full.stapm_current_limit_w = 20u;
+    full.apu_power_mw = 18541u;
+    full.infra_gfx_max_freq_mhz = 2700u;
+    full.avg_gfxclk_mhz = 800u;
+    full.avg_fclk_mhz = 754u;
+    full.avg_socket_power_mw = 18541u;
+    full.metrics_counter = 0x1D7u;
+
+    Bc250PhxSensorSample(&sample, luid, epoch,
+                         BC250_SENSOR_CLOCK_BITS | BC250_SENSOR_BIT(MetricsCounter),
+                         &clk, &basic);
+    CHECK(Bc250PhxSensorsPublish(&dev.Sensors, &sample, &full,
+                                 g_MockNow100Ns - 1000000ull, g_MockNow100Ns - 2000000ull));
+
+    /* Last sample was 500 ms ago (< 2000 ms) -> active succeeds, 23 entries, 0 async queues. */
+    phxState.SmuLastSampleTicks = (LONG64)(g_MockNow100Ns - 5000000ull);
+    CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
+    CHECK(h->status == BC250_ESCAPE_STATUS_DONE && h->nt_status == 0u);
+    CHECK(h->count == 23u && h->total_count == 23u && h->flags == 0u);
+    CHECK(h->adapter_luid == luid && h->epoch == 55ull && h->sequence == 1ull);
+    CHECK(g_MockPhxRundownBalance == 0 && g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0);
+    CHECK(g_MockPhoenixQueueAsyncCalls == 0 && g_MockSyncSmuCalls == 0);
+    check_phx_entry(buf, NAGI_TELEMETRY_GFX_CLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 800, 100u);
+    check_phx_entry(buf, NAGI_TELEMETRY_GFX_RAIL_POWER, NAGI_TELEMETRY_UNIT_MW, 6041, 200u);
+    check_phx_entry(buf, NAGI_TELEMETRY_SOC_RAIL_POWER, NAGI_TELEMETRY_UNIT_MW, 1199, 200u);
+    check_phx_entry(buf, NAGI_TELEMETRY_STAPM_OPN_LIMIT, NAGI_TELEMETRY_UNIT_MW, 30000, 200u);
+    check_phx_entry(buf, NAGI_TELEMETRY_STAPM_CURRENT_LIMIT, NAGI_TELEMETRY_UNIT_MW, 20000, 200u);
+
+    /* Idle refresh due (>= 2000 ms since SmuLastSampleTicks) -> queues PhoenixKmdQueueSmuSampleAsync ONCE. */
+    phxState.SmuLastSampleTicks = (LONG64)(g_MockNow100Ns - 25000000ull);
+    CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
+    CHECK(h->status == BC250_ESCAPE_STATUS_DONE && h->sequence == 2ull);
+    CHECK(g_MockPhoenixQueueAsyncCalls == 1 && g_MockSyncSmuCalls == 0);
+    CHECK(g_MockPhxRundownBalance == 0 && g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0);
+
+    /* PhoenixKmdRundown closed (simulates PhoenixKmdRemove during Stop->Start replacement):
+     * MUST NOT dereference Device->PhoenixKmd (poisoned sentinel pointer would fault if read!),
+     * MUST NOT call PhoenixKmdQueueSmuSampleAsync, and MUST refuse with STATUS_DEVICE_NOT_READY. */
+    {
+        PVOID savedState = dev.PhoenixKmd;
+        dev.PhoenixKmdRundown = 0;
+        dev.PhoenixKmd = (PVOID)(uintptr_t)0xDEADBEEFull;
+        memset(buf, 0xEE, sizeof(buf));
+        CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
+        CHECK(h->status == BC250_ESCAPE_STATUS_REFUSED && h->nt_status == (ULONG)STATUS_DEVICE_NOT_READY);
+        CHECK(all_bytes_eq(buf + NAGI_TELEMETRY_HEADER_BYTES, sizeof(buf) - NAGI_TELEMETRY_HEADER_BYTES, 0u));
+        CHECK(g_MockPhoenixQueueAsyncCalls == 1 && g_MockPhxRundownBalance == 0 &&
+              g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0);
+        dev.PhoenixKmd = savedState;
+        dev.PhoenixKmdRundown = 1;
+    }
+
+    /* Clock-race +25 ms inside SensorLock MUST NOT drop healthy source to AGE_UNKNOWN. */
+    {
+        const ULONGLONG before = g_MockNow100Ns;
+        phxState.SmuLastSampleTicks = (LONG64)g_MockNow100Ns;
+        dev.MockClockAdvanceOnSensorLock = 250000ull;
+        CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
+        dev.MockClockAdvanceOnSensorLock = 0ull;
+        CHECK(h->status == BC250_ESCAPE_STATUS_DONE && h->sequence == 3ull);
+        CHECK(h->copy_time_100ns == before + 250000ull);
+        CHECK(g_MockPhxRundownBalance == 0 && g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0);
+        check_phx_entry(buf, NAGI_TELEMETRY_GFX_CLK_DIRECT, NAGI_TELEMETRY_UNIT_MHZ, 800, 0u);
+        check_phx_entry(buf, NAGI_TELEMETRY_GFX_RAIL_POWER, NAGI_TELEMETRY_UNIT_MW, 6041, 0u);
+    }
+
+    /* Paused for engine reset -> STATUS_DEVICE_NOT_READY, entries zeroed, no async queue! */
+    pauseTok = Bc250PhxSensorsPause(&dev.Sensors);
+    CHECK(pauseTok != 0ull);
+    phxState.SmuLastSampleTicks = (LONG64)(g_MockNow100Ns - 50000000ull);
+    memset(buf, 0xEE, sizeof(buf));
+    CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
+    CHECK(h->status == BC250_ESCAPE_STATUS_REFUSED && h->nt_status == (ULONG)STATUS_DEVICE_NOT_READY);
+    CHECK(all_bytes_eq(buf + NAGI_TELEMETRY_HEADER_BYTES, sizeof(buf) - NAGI_TELEMETRY_HEADER_BYTES, 0u));
+    CHECK(g_MockPhoenixQueueAsyncCalls == 1 && g_MockPhxRundownBalance == 0 &&
+          g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0);
+
+    /* Resume after engine reset: AwaitingChange for >= 4000 ms sets HDR_TABLE_STALE without leaking old FullTable. */
+    Bc250PhxSensorsResume(&dev.Sensors, luid, pauseTok, g_MockNow100Ns);
+    g_MockNow100Ns += 45000000ull; /* +4500 ms without counter advancing */
+    phxState.SmuLastSampleTicks = (LONG64)g_MockNow100Ns;
+    CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
+    CHECK(h->status == BC250_ESCAPE_STATUS_DONE && (h->flags & NAGI_TELEMETRY_HDR_TABLE_STALE) != 0u);
+    CHECK(find_entry(buf, NAGI_TELEMETRY_GFX_RAIL_POWER, 0u)->value == 0);
+    CHECK((find_entry(buf, NAGI_TELEMETRY_GFX_RAIL_POWER, 0u)->flags & NAGI_TELEMETRY_VALID) == 0u);
+    CHECK((find_entry(buf, NAGI_TELEMETRY_GFX_RAIL_POWER, 0u)->flags & NAGI_TELEMETRY_STALE) != 0u);
+    CHECK(g_MockPhxRundownBalance == 0 && g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0 && g_MockSyncSmuCalls == 0);
+
+    g_MockLockOwnerDevice = NULL;
+}
+#endif
+
 int main(void)
 {
     test_6core_stock_emission();
@@ -735,6 +1317,13 @@ int main(void)
     test_ttl_expiry_and_stale();
     test_buffer_boundaries();
     test_kmd_dispatch_gates();
+    test_phoenix_pkg154_t1_fixture();
+    test_phoenix_range_fail_closed();
+    test_phoenix_independent_ttl_and_stale();
+    test_phoenix_buffer_boundaries();
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    test_kmd_phoenix_dispatch();
+#endif
     printf("telemetry_escape: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

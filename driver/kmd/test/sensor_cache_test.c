@@ -375,6 +375,68 @@ static void test_phoenix(void)
     CHECK(!Bc250PhxSensorRefreshDue(&c, luid, 1, tick + 1, start));
 }
 
+static void test_full_table_session(void)
+{
+    BC250_PHX_SENSOR_SESSION session = {0};
+    BC250_SENSOR_SNAPSHOT sample = {0};
+    NagiPhxSmuMetricsFull full = {0};
+    uint64_t epoch, tok;
+
+    Bc250PhxSensorsOpen(&session, luid, start);
+    CHECK(session.HasFullTable == 0u && session.FullTable.power_mw[0] == 0u);
+    epoch = session.Cache.Last.Epoch;
+
+    sample.AdapterLuid = luid;
+    sample.Epoch = epoch;
+    sample.Valid = GFX_BIT | COUNTER_BIT;
+    sample.GfxMHz = 800u;
+    sample.MetricsCounter = 0x1D7u;
+    full.power_mw[0] = 6041u;
+    full.power_mw[1] = 1199u;
+    full.metrics_counter = 0x1D7u;
+    CHECK(Bc250PhxSensorsPublish(&session, &sample, &full, start, start));
+    CHECK(session.HasFullTable == 1u && session.FullTable.power_mw[0] == 6041u && session.FullTable.power_mw[1] == 1199u);
+
+    /* Repeated counter keeps prior FullTable without overwriting it. */
+    full.power_mw[0] = 9999u;
+    CHECK(Bc250PhxSensorsPublish(&session, &sample, &full, start + 10, start + 10));
+    CHECK(session.HasFullTable == 1u && session.FullTable.power_mw[0] == 6041u);
+
+    /* New counter updates FullTable atomically. */
+    sample.MetricsCounter = 0x1D6u;
+    full.power_mw[0] = 7500u;
+    full.metrics_counter = 0x1D6u;
+    CHECK(Bc250PhxSensorsPublish(&session, &sample, &full, start + 20, start + 20));
+    CHECK(session.HasFullTable == 1u && session.FullTable.power_mw[0] == 7500u);
+
+    /* Missing table clears FullTable. */
+    sample.Valid = GFX_BIT;
+    CHECK(Bc250PhxSensorsPublish(&session, &sample, NULL, start + 30, start + 30));
+    CHECK(session.HasFullTable == 0u && session.FullTable.power_mw[0] == 0u);
+
+    /* Re-publish with new counter, then pause clears FullTable. */
+    sample.Valid = GFX_BIT | COUNTER_BIT;
+    sample.MetricsCounter = 0x200u;
+    full.power_mw[0] = 8100u;
+    CHECK(Bc250PhxSensorsPublish(&session, &sample, &full, start + 40, start + 40));
+    CHECK(session.HasFullTable == 1u && session.FullTable.power_mw[0] == 8100u);
+    tok = Bc250PhxSensorsPause(&session);
+    CHECK(tok != 0u && session.HasFullTable == 0u && session.FullTable.power_mw[0] == 0u);
+    Bc250PhxSensorsResume(&session, luid, tok, start + 50);
+    CHECK(session.HasFullTable == 0u && session.FullTable.power_mw[0] == 0u);
+    /* Post-resume same counter stays cleared while AwaitingChange. */
+    sample.Epoch = session.Cache.Last.Epoch;
+    CHECK(Bc250PhxSensorsPublish(&session, &sample, &full, start + 60, start + 60));
+    CHECK(session.HasFullTable == 0u && session.FullTable.power_mw[0] == 0u);
+    /* Advancing counter restores FullTable. */
+    sample.MetricsCounter = 0x201u;
+    CHECK(Bc250PhxSensorsPublish(&session, &sample, &full, start + 70, start + 70));
+    CHECK(session.HasFullTable == 1u && session.FullTable.power_mw[0] == 8100u);
+    /* Close clears FullTable. */
+    Bc250PhxSensorsClose(&session);
+    CHECK(session.HasFullTable == 0u && session.FullTable.power_mw[0] == 0u);
+}
+
 int main(void)
 {
     test_phoenix();
@@ -385,6 +447,7 @@ int main(void)
     test_sleep();
     test_overlapping_resets();
     test_reset_across_close();
+    test_full_table_session();
     printf("Sensor cache checks %u, failures %u\n", checks, failures);
     return failures ? 1 : 0;
 }

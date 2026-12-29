@@ -439,6 +439,11 @@ typedef struct M5Host {
     char      last_dpm_socv_log[128];
     char      last_dpm_disp_log[128];
     char      last_dpm_dpp_log[128];
+    uint32_t  smu_raw160_hdr_count;
+    uint32_t  smu_raw160_line_count;
+    bool      saw_overlong_raw160_log;
+    char      last_smu_raw160_hdr[128];
+    char      last_smu_raw160_lines[5][128];
     bool      smu_mock_dpm_oob_counts;
     bool      smu_mock_dpm_zero_counts;
     uint32_t  athub_zero_base_accesses;
@@ -1517,15 +1522,27 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
                     wr32_le(dst + 4u,   (uint32_t)600u  | ((uint32_t)400u  << 16)); /* VclkFrequency, DclkFrequency */
                     wr32_le(dst + 8u,   (uint32_t)3200u);
                     wr32_le(dst + 12u,  (uint32_t)9850u | ((uint32_t)250u  << 16)); /* GfxActivity, UvdActivity */
+                    wr32_le(dst + 16u,  (uint32_t)910u  | ((uint32_t)850u  << 16)); /* Voltage[0..1] */
+                    wr32_le(dst + 20u,  (uint32_t)13500u | ((uint32_t)5100u << 16)); /* Current[0..1] */
                     wr32_le(dst + 24u,  (uint32_t)12345u | ((uint32_t)4321u << 16)); /* Power[0]=VDDGFX, Power[1]=VDDSOC */
+                    wr32_le(dst + 28u,  (uint32_t)3400u | ((uint32_t)3500u << 16)); /* CoreFrequency[0..1] */
+                    wr32_le(dst + 44u,  (uint32_t)1800u | ((uint32_t)1900u << 16)); /* CorePower[0..1] */
+                    wr32_le(dst + 60u,  (uint32_t)6100u | ((uint32_t)6200u << 16)); /* CoreTemperature[0..1] */
+                    wr32_le(dst + 76u,  (uint32_t)3300u | ((uint32_t)5900u << 16)); /* L3Frequency, L3Temperature */
                     wr32_le(dst + 80u,  (uint32_t)h->smu_mock_gfx_temp_centi | ((uint32_t)6800u << 16));
                     wr32_le(dst + 84u,  (uint32_t)h->smu_mock_throttler_status | ((uint32_t)h->smu_mock_sock_power_mw << 16));
                     wr32_le(dst + 88u,  (uint32_t)h->smu_mock_stapm_opn_w | ((uint32_t)h->smu_mock_stapm_cur_w << 16));
                     wr32_le(dst + 92u,  h->smu_mock_apu_power_mw);
+                    wr32_le(dst + 100u, (uint32_t)25000u | ((uint32_t)12000u << 16)); /* VddTdcValue, SocTdcValue */
+                    wr32_le(dst + 104u, (uint32_t)40000u | ((uint32_t)18000u << 16)); /* VddEdcValue, SocEdcValue */
                     wr32_le(dst + 108u, (uint32_t)5100u | ((uint32_t)h->smu_mock_infra_gfx_max_mhz << 16));
                     wr32_le(dst + 112u, (uint32_t)4100u);
+                    wr32_le(dst + 116u, (uint32_t)6700u | ((uint32_t)128u << 16)); /* CurTemp, FilterAlphaValue */
                     wr32_le(dst + 120u, (uint32_t)2430u | ((uint32_t)1800u << 16));
-                    wr32_le(dst + 136u, (uint32_t)29500u);
+                    wr32_le(dst + 124u, (uint32_t)9000u | ((uint32_t)1150u << 16)); /* AvgGfxActivity, AvgSocclk */
+                    wr32_le(dst + 128u, (uint32_t)580u  | ((uint32_t)210u  << 16)); /* AvgVclk, AvgVcnActivity */
+                    wr32_le(dst + 136u, (uint32_t)29500u | ((uint32_t)14000u << 16)); /* AvgSocketPower, AvgCorePower */
+                    wr32_le(dst + 140u, (uint32_t)85u   | ((uint32_t)90u   << 16)); /* AvgCoreC0Residency[0..1] */
                     wr32_le(dst + 156u, 1000u);
                 }
             }
@@ -1846,6 +1863,19 @@ static void m5_log_msg(void *ctx, uint32_t level, const char *msg)
         h->vcn_saw_hotswap_log = true;
     } else if (strcmp(msg, "vcn: ib test enc_rc=0 dec_rc=0") == 0) {
         h->vcn_saw_ib_test_pass_log = true;
+    } else if (strncmp(msg, "smu raw160 #", 12u) == 0) {
+        h->smu_raw160_hdr_count++;
+        if (strlen(msg) > 95u) {
+            h->saw_overlong_raw160_log = true;
+        }
+        snprintf(h->last_smu_raw160_hdr, sizeof(h->last_smu_raw160_hdr), "%s", msg);
+    } else if (strncmp(msg, "smu r+", 6u) == 0) {
+        uint32_t idx = h->smu_raw160_line_count % 5u;
+        h->smu_raw160_line_count++;
+        if (strlen(msg) > 95u) {
+            h->saw_overlong_raw160_log = true;
+        }
+        snprintf(h->last_smu_raw160_lines[idx], sizeof(h->last_smu_raw160_lines[idx]), "%s", msg);
     } else if (strstr(msg, "pwr_vdd=12345") != NULL &&
                strstr(msg, "pwr_soc=4321") != NULL &&
                strstr(msg, "vclk=600") != NULL &&
@@ -4950,8 +4980,86 @@ static void test_m5_wave1_submit_elision_and_smu_clocks(void)
             EXPECT(nagi_phx_smu_read_dpm_clocks(a, NULL) == NAGI_PHX_ERR_INVALID &&
                    nagi_phx_smu_read_dpm_clocks(NULL, &dpm) == NAGI_PHX_ERR_INVALID &&
                    nagi_phx_smu_read_metrics(a, NULL) == NAGI_PHX_ERR_INVALID &&
-                   nagi_phx_smu_read_metrics(NULL, &met) == NAGI_PHX_ERR_INVALID,
+                   nagi_phx_smu_read_metrics(NULL, &met) == NAGI_PHX_ERR_INVALID &&
+                   nagi_phx_smu_read_metrics_full(a, NULL, NULL) == NAGI_PHX_ERR_INVALID &&
+                   nagi_phx_smu_read_metrics_full(NULL, &met, NULL) == NAGI_PHX_ERR_INVALID,
                    "W3B_SMU_TABLES_NULL_REJECTED");
+
+            /* Full 160-byte metrics read (both, full-only, basic-only) + 5 s raw 160 B hex dump gate. */
+            {
+                NagiPhxSmuMetrics met2;
+                NagiPhxSmuMetricsFull full;
+                uint32_t s2d_before = h->smu_transfer_s2d_count;
+                uint32_t hdr_before = h->smu_raw160_hdr_count;
+                uint32_t line_before = h->smu_raw160_line_count;
+
+                /* Already dumped #1 on the earlier read_metrics (< 5 s ago): immediate full read MUST NOT re-dump. */
+                EXPECT(hdr_before == 1u && line_before == 5u && !h->saw_overlong_raw160_log &&
+                       strncmp(h->last_smu_raw160_hdr, "smu raw160 #1:", 14u) == 0 &&
+                       strncmp(h->last_smu_raw160_lines[0], "smu r+000: 04B00991 01900258", 28u) == 0 &&
+                       strncmp(h->last_smu_raw160_lines[1], "smu r+032:", 10u) == 0 &&
+                       strncmp(h->last_smu_raw160_lines[2], "smu r+064:", 10u) == 0 &&
+                       strncmp(h->last_smu_raw160_lines[3], "smu r+096:", 10u) == 0 &&
+                       strncmp(h->last_smu_raw160_lines[4], "smu r+128:", 10u) == 0 &&
+                       strstr(h->last_smu_raw160_lines[4], "000003E8") != NULL,
+                       "PHX_3C_RAW160_INITIAL_DUMP_FORMAT_OK");
+
+                /* Both outputs populated in ONE DMA transfer; rate limit suppresses dump < 5 s. */
+                EXPECT(nagi_phx_smu_read_metrics_full(a, &met2, &full) == NAGI_PHX_OK &&
+                       h->smu_transfer_s2d_count == s2d_before + 1u &&
+                       h->smu_raw160_hdr_count == 1u &&
+                       h->smu_raw160_line_count == 5u &&
+                       met2.gfxclk_mhz == 2449u &&
+                       met2.metrics_counter == 1000u &&
+                       full.gfxclk_mhz == 2449u &&
+                       full.socclk_mhz == 1200u &&
+                       full.vclk_mhz == 600u &&
+                       full.dclk_mhz == 400u &&
+                       full.memclk_mhz == 3200u &&
+                       full.gfx_activity_centi == 9850u &&
+                       full.uvd_activity_centi == 250u &&
+                       full.voltage_mv[0] == 910u && full.voltage_mv[1] == 850u &&
+                       full.current_ma[0] == 13500u && full.current_ma[1] == 5100u &&
+                       full.power_mw[0] == 12345u && full.power_mw[1] == 4321u &&
+                       full.core_frequency_mhz[0] == 3400u && full.core_frequency_mhz[1] == 3500u &&
+                       full.core_power_mw[0] == 1800u && full.core_power_mw[1] == 1900u &&
+                       full.core_temperature_centi_c[0] == 6100u && full.core_temperature_centi_c[1] == 6200u &&
+                       full.l3_frequency_mhz == 3300u && full.l3_temperature_centi_c == 5900u &&
+                       full.gfx_temp_centi_c == 7425u && full.soc_temp_centi_c == 6800u &&
+                       full.throttler_status == 0x0005u && full.current_socket_power_mw == 30150u &&
+                       full.stapm_opn_limit_w == 30u && full.stapm_current_limit_w == 25u &&
+                       full.apu_power_mw == 28900u &&
+                       full.vdd_tdc_value_ma == 25000u && full.soc_tdc_value_ma == 12000u &&
+                       full.vdd_edc_value_ma == 40000u && full.soc_edc_value_ma == 18000u &&
+                       full.infra_cpu_max_freq_mhz == 5100u && full.infra_gfx_max_freq_mhz == 2700u &&
+                       full.skin_temp_centi_c == 4100u && full.cur_temp_centi_c == 6700u &&
+                       full.filter_alpha_value == 128u &&
+                       full.avg_gfxclk_mhz == 2430u && full.avg_fclk_mhz == 1800u &&
+                       full.avg_gfx_activity_centi == 9000u && full.avg_socclk_mhz == 1150u &&
+                       full.avg_vclk_mhz == 580u && full.avg_vcn_activity_centi == 210u &&
+                       full.avg_socket_power_mw == 29500u && full.avg_core_power_mw == 14000u &&
+                       full.avg_core_c0_residency[0] == 85u && full.avg_core_c0_residency[1] == 90u &&
+                       full.metrics_counter == 1000u &&
+                       h->trap_calls == 0u,
+                       "PHX_3C_SMU_READ_METRICS_FULL_BOTH_AND_RATELIMIT");
+
+                /* Advance monotonic clock by >= 5 s: full-only call emits raw160 #2 (1 header + 5 lines). */
+                h->fake_ns += 5000000000ULL;
+                EXPECT(nagi_phx_smu_read_metrics_full(a, NULL, &full) == NAGI_PHX_OK &&
+                       full.power_mw[0] == 12345u && full.power_mw[1] == 4321u &&
+                       h->smu_raw160_hdr_count == 2u &&
+                       h->smu_raw160_line_count == 10u &&
+                       !h->saw_overlong_raw160_log &&
+                       strncmp(h->last_smu_raw160_hdr, "smu raw160 #2:", 14u) == 0,
+                       "PHX_3C_SMU_READ_METRICS_FULL_ONLY_AND_5S_DUMP2");
+
+                /* Basic-only call succeeds and stays rate-limited (< 5 s since #2). */
+                EXPECT(nagi_phx_smu_read_metrics_full(a, &met2, NULL) == NAGI_PHX_OK &&
+                       met2.gfxclk_mhz == 2449u &&
+                       h->smu_raw160_hdr_count == 2u &&
+                       h->smu_raw160_line_count == 10u,
+                       "PHX_3C_SMU_READ_METRICS_BASIC_ONLY_RATELIMITED");
+            }
         }
 
         /* Invalid parameter & IRQL guard. */
@@ -5663,6 +5771,22 @@ static void test_m5_phoenix_cg_pg_parity(void)
 
         EXPECT(nagi_phx_get_status(a, &st) == NAGI_PHX_OK && st.gfxoff_refcount == 0u,
                "CGPG_GFXOFF_REFCOUNT_ZERO_AFTER_STOP");
+
+        /* Restarting via nagi_phx_order_start MUST reset smu_raw_dump_seq and smu_raw_dump_last_ns
+         * so the first metrics read in the new start immediately dumps raw160 #1 even < 5 s later. */
+        {
+            NagiPhxSmuMetricsFull full_re;
+            uint32_t hdr_before = h->smu_raw160_hdr_count;
+            uint32_t line_before = h->smu_raw160_line_count;
+            EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+                   nagi_phx_smu_read_metrics_full(a, NULL, &full_re) == NAGI_PHX_OK &&
+                   h->smu_raw160_hdr_count == hdr_before + 1u &&
+                   h->smu_raw160_line_count == line_before + 5u &&
+                   strncmp(h->last_smu_raw160_hdr, "smu raw160 #1:", 14u) == 0 &&
+                   !h->saw_overlong_raw160_log &&
+                   nagi_phx_order_stop(a) == NAGI_PHX_OK,
+                   "PHX_3C_RAW160_RESET_ON_ORDER_START");
+        }
         nagi_phx_adapter_destroy(a);
         EXPECT(host_has_zero_leaks(h), "CGPG_ZERO_HOST_LEAKS");
         free(h);

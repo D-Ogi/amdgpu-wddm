@@ -86,6 +86,8 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     KeInitializeSpinLock(&device->GfxAccessLock);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     KeInitializeSpinLock(&device->SensorLock);
+    ExInitializeRundownProtection(&device->PhoenixKmdRundown);
+    ExWaitForRundownProtectionRelease(&device->PhoenixKmdRundown);
 #endif
     KeInitializeEvent(&device->GfxAccessDrained, NotificationEvent, TRUE);
     // KMD196: unsignalled, because nothing is held yet; a waiter clears it before every wait anyway.

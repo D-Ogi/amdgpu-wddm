@@ -2358,8 +2358,10 @@ static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLE
     NagiPhxAdapter *adapter;
     NagiPhxSmuClocks clk;
     NagiPhxSmuMetrics metrics;
+    NagiPhxSmuMetricsFull fullMetrics;
     const NagiPhxSmuClocks *sampled = NULL;
     const NagiPhxSmuMetrics *table = NULL;
+    const NagiPhxSmuMetricsFull *fullTable = NULL;
     uint64_t epoch = 0, luid = 0, clockTime = 0, tableTime = 0;
     KIRQL irql;
     char samplePhase;
@@ -2410,9 +2412,11 @@ static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLE
     }
     if (State->SmuTableReady) {
         RtlZeroMemory(&metrics, sizeof(metrics));
-        if (nagi_phx_smu_read_metrics(adapter, &metrics) == NAGI_PHX_OK) {
+        RtlZeroMemory(&fullMetrics, sizeof(fullMetrics));
+        if (nagi_phx_smu_read_metrics_full(adapter, &metrics, &fullMetrics) == NAGI_PHX_OK) {
             tableTime = KeQueryInterruptTime();
             table = &metrics;
+            fullTable = &fullMetrics;
             PhoenixRecordSmuMetricsSample(State, &metrics, sampled, samplePhase);
         }
     }
@@ -2425,7 +2429,7 @@ static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLE
                              BC250_SENSOR_CLOCK_BITS | BC250_SENSOR_BIT(MetricsCounter),
                              sampled, table);
         KeAcquireSpinLock(&State->Device->SensorLock, &irql);
-        (void)Bc250SensorPublish(&State->Device->Sensors.Cache, &sample, clockTime, tableTime);
+        (void)Bc250PhxSensorsPublish(&State->Device->Sensors, &sample, fullTable, clockTime, tableTime);
         KeReleaseSpinLock(&State->Device->SensorLock, irql);
         (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
     }
@@ -3133,7 +3137,8 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     state->VcnPresent = vcnFound;
 
     PhoenixSetPhase(state, PHOENIX_PHASE_CAPTURED);
-    Device->PhoenixKmd = state;
+    (void)InterlockedExchangePointer(&Device->PhoenixKmd, state);
+    ExReInitializeRundownProtection(&Device->PhoenixKmdRundown);
 
     GuardLog("phx: captured blocks=%u vram=%u MiB vcn402=%u ver=0x%08X harv=%u",
              state->CapturedTable.Count, state->VramMib,
@@ -3753,6 +3758,9 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
     if (Device == NULL || Device->PhoenixKmd == NULL) {
         return;
     }
+    /* Block new NoAdapterSynchronization readers (Escape 41) and drain any in-flight
+     * reader BEFORE stopping, clearing Device->PhoenixKmd, and freeing state/workitem. */
+    ExWaitForRundownProtectionRelease(&Device->PhoenixKmdRundown);
     /* Defense-in-depth: stop paging worker/VMID state and unwind DCN 3.1.4
      * before PhoenixKmdStop unmaps BAR5. */
     PhoenixPagingStop(Device);
@@ -3761,11 +3769,11 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
     (void)PhoenixKmdStop(Device);
     PhoenixPanelQueueFree(state);
     PhoenixGfxOffHysteresisFree(state);
+    (void)InterlockedExchangePointer(&Device->PhoenixKmd, NULL);
     if (state->SmuSampleWorkItem != NULL) {
         IoFreeWorkItem(state->SmuSampleWorkItem);
         state->SmuSampleWorkItem = NULL;
     }
-    Device->PhoenixKmd = NULL;
     ExFreePoolWithTag(state, PHOENIX_KMD_TAG);
 }
 

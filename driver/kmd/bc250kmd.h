@@ -677,6 +677,7 @@ typedef struct _BC250_DEVICE {
     /* Keep the epoch and counter across replacement of PhoenixKmd. */
     KSPIN_LOCK SensorLock;
     BC250_PHX_SENSOR_SESSION Sensors;
+    EX_RUNDOWN_REF PhoenixKmdRundown;   // guards NoAdapterSynchronization readers of PhoenixKmd across Stop->Start replacement
     PVOID PhoenixKmd;                   // PHOENIX_KMD_STATE* (phoenix_kmd.h), NULL on all non-Phoenix adapters
 #endif
 } BC250_DEVICE;

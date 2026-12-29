@@ -5,6 +5,7 @@
 #define BC250_SENSOR_CACHE_H
 
 #include "sensor_snapshot.h"
+#include "nagi_telemetry_phoenix.h"
 
 #define BC250_SENSOR_TTL_100NS 40000000ULL
 #define BC250_SENSOR_CLOCK_BITS (BC250_SENSOR_BIT(GfxMHz) | BC250_SENSOR_BIT(FclkMHz))
@@ -24,6 +25,8 @@ typedef struct _BC250_PHX_SENSOR_SESSION {
     BC250_SENSOR_CACHE Cache;
     uint64_t Luid;
     uint32_t Paused;
+    uint32_t HasFullTable;
+    struct nagi_phx_telemetry_table FullTable;
 } BC250_PHX_SENSOR_SESSION;
 
 static __inline void Bc250SensorStop(BC250_SENSOR_CACHE *cache)
