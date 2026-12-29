@@ -218,8 +218,8 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
     }
     if (a->adev.ip_blocks[6].status.sw && mes_v11_0_ip_block.funcs && mes_v11_0_ip_block.funcs->sw_fini) {
         (void)mes_v11_0_ip_block.funcs->sw_fini(&blk);
-        a->adev.mes.mqd_backup[0] = NULL;
-        a->adev.mes.mqd_backup[1] = NULL;
+        /* It frees the queue backups and keeps the pointers. */
+        memset(a->adev.mes.mqd_backup, 0, sizeof(a->adev.mes.mqd_backup));
         a->adev.ip_blocks[6].status.sw = false;
     }
     if (a->adev.ip_blocks[5].status.sw && gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->sw_fini) {
@@ -230,6 +230,11 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
     amdgpu_gfx_cleaner_shader_sw_fini(&a->adev);
     amdgpu_gfx_mqd_sw_fini(&a->adev, 0);
     amdgpu_mes_fini(&a->adev);
+    /* Partial mes_v11_0_sw_init(): only its complete sw_fini() releases the queue backups. */
+    for (uint32_t pipe = 0u; pipe < AMDGPU_MAX_MES_PIPES; pipe++) {
+        kfree(a->adev.mes.mqd_backup[pipe]);
+        a->adev.mes.mqd_backup[pipe] = NULL;
+    }
     /* Release any microcode blobs loaded during early_init or a partially failed sw_init. */
     amdgpu_ucode_release(&a->adev.mes.fw[AMDGPU_MES_SCHED_PIPE]);
     amdgpu_ucode_release(&a->adev.mes.fw[AMDGPU_MES_KIQ_PIPE]);

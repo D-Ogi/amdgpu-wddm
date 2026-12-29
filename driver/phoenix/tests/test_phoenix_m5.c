@@ -7167,6 +7167,72 @@ static void test_m5_phoenix_vcn_v1a(void)
     }
 }
 
+/* Refuse every DMA buffer allocation of a full start once. Cleanup of partial
+ * init must release all pool blocks (including MES queue backups) with zero
+ * leaks and zero double-frees on a subsequent failed start of the same adapter. */
+static void test_m5_start_dma_refusal_zero_leaks(void)
+{
+    uint32_t buffers = 0u;
+
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+
+        EXPECT(h != NULL, "M5_DMA_REFUSAL_COUNT_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 273u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "M5_DMA_REFUSAL_COUNT_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "M5_DMA_REFUSAL_COUNT_START");
+        buffers = h->dma_alloc_count;
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "M5_DMA_REFUSAL_COUNT_STOP");
+        /* A second start failing at buffer 1 must not double-free backups cleared on stop. */
+        h->fail_dma_alloc_at = h->dma_alloc_count + 1u;
+        EXPECT(nagi_phx_order_start(a) != NAGI_PHX_OK, "M5_DMA_REFUSAL_AFTER_STOP_FAIL");
+        (void)nagi_phx_confirm_gpu_halt(a);
+        nagi_phx_adapter_destroy(a);
+        EXPECT(h->trap_calls == 0u && host_has_zero_leaks(h), "M5_DMA_REFUSAL_COUNT_ZERO_LEAKS");
+        free(h);
+    }
+
+    EXPECT(buffers > 3u, "M5_DMA_REFUSAL_BUFFER_COUNT");
+
+    for (uint32_t at = 1u; at <= buffers; at++) {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+
+        EXPECT(h != NULL, "M5_DMA_REFUSAL_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 273u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        h->fail_dma_alloc_at = at;
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "M5_DMA_REFUSAL_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) != NAGI_PHX_OK, "M5_DMA_REFUSAL_ENDS_START");
+        EXPECT(h->dma_alloc_count == at - 1u, "M5_DMA_REFUSAL_IS_LAST");
+        (void)nagi_phx_confirm_gpu_halt(a);
+        /* Next start stops one buffer earlier: cleanup must not free again what the first freed. */
+        h->fail_dma_alloc_at = h->dma_alloc_count + (at > 1u ? at - 1u : 1u);
+        EXPECT(nagi_phx_order_start(a) != NAGI_PHX_OK, "M5_DMA_REFUSAL_SECOND_START");
+        (void)nagi_phx_confirm_gpu_halt(a);
+        nagi_phx_adapter_destroy(a);
+        EXPECT(h->trap_calls == 0u && host_has_zero_leaks(h), "M5_DMA_REFUSAL_ZERO_LEAKS");
+        free(h);
+    }
+    printf("M5 DMA refusal sweep: %u buffers tested\n", buffers);
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -7185,6 +7251,7 @@ int main(void)
     test_m5_phoenix_cg_pg_parity();
     test_m5_phoenix_dpm_table_boot_logs();
     test_m5_phoenix_vcn_v1a();
+    test_m5_start_dma_refusal_zero_leaks();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;
