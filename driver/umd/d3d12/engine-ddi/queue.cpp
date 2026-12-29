@@ -110,6 +110,7 @@ HRESULT record_batch(DeviceContext* c, D3D12_COMMAND_LIST_TYPE target_type, size
         if (FAILED(hr)) return hr;
     }
     const uint64_t completed = c->init_fence->GetCompletedValue();
+    if (completed == kFenceRemoved) return DXGI_ERROR_DEVICE_REMOVED;
     size_t i = 0;
     while (i < c->init_lists.size() && (c->init_lists[i].type != target_type || c->init_lists[i].value > completed)) ++i;
     if (i < c->init_lists.size()) {

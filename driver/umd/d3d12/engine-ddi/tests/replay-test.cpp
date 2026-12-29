@@ -1436,7 +1436,8 @@ public:
         if (++signal_calls == fail_signal_at) return signal_failure;
         return fence->Signal(value);
     }
-    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence*, UINT64) override { return S_OK; }
+    uint32_t wait_calls = 0;
+    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence*, UINT64) override { ++wait_calls; return S_OK; }
     HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64* frequency) override {
         *frequency = 1;
         return S_OK;
@@ -3275,6 +3276,43 @@ int main() {
         release_initialization(&f.context);
         check(init_list.refs == 0 && allocator.refs == 0 && init_fence.refs == 0,
               "initialization mode %u: fixture-owned internal objects released once", mode);
+        f.context.queues[0] = nullptr; f.context.queue_mask = 0;
+    }
+
+    // A removed device gives no proof that the previous batch has finished.
+    {
+        Fixture f;
+        Objects objects(&f.context);
+        FakeQueue queue;
+        FakeFence fence, init_fence;
+        FakeAllocator allocator;
+        FakeList init_list;
+        init_list.caller = self;
+        EngineQueue q{};
+        q.context = &f.context; q.queue = &queue; q.fence = &fence;
+        q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        f.context.queues[0] = &q; f.context.queue_mask = 1;
+        f.context.init_fence = &init_fence;
+        f.context.init_lists.push_back({&allocator, &init_list, 1});
+        f.context.init_value = 1;
+        init_fence.value = kFenceRemoved;
+        ListBox& application = f.list();
+        f.reset(application); f.close(application);
+        queue_initialization(&f.context, &objects.texture);
+        check(f.context.init_pending && f.context.init_head == &objects.texture,
+              "removed device: a resource needs initialization");
+        const HRESULT hr = execute_command_lists(&q, 1, &application.h);
+        check(hr == DXGI_ERROR_DEVICE_REMOVED && f.context.init_failure == hr &&
+                  f.shell.device_errors == 1 && f.shell.device_error == hr && f.shell.error_thread == self,
+              "removed device: report the initialization error once on the calling thread");
+        check(allocator.calls_at_reset == UINT64_MAX && !init_list.calls &&
+                  !queue.execute_calls && !queue.signal_calls && !queue.wait_calls,
+              "removed device: leave the allocator, list and queue untouched");
+        check(!f.context.init_pending && !f.context.init_head && objects.texture.init_state == kInitNone,
+              "removed device: remove the resource from the pending batch");
+        release_initialization(&f.context);
+        check(init_list.refs == 0 && allocator.refs == 0 && init_fence.refs == 0,
+              "removed device: release each internal object once");
         f.context.queues[0] = nullptr; f.context.queue_mask = 0;
     }
 
