@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5987,
+  "ours": 5990,
   "mixed": 79,
   "foreign": 120
  },
@@ -49,10 +49,24 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "tools/quality/scratch-input-guard.ps1": {"state": "tracked", "class": "ours", "reason": "no sign of content of another author (reviewed by hand)"},
-  "tools/quality/test-scratch-input-guard.ps1": {"state": "tracked", "class": "ours", "reason": "no sign of content of another author (reviewed by hand)"},
-  "tools/efi/tpm/gen-libtpms-headers.ps1": {"state": "tracked", "class": "ours", "reason": "the script writes the libtpms header that the upstream configure step writes, from the template of libtpms; it holds the names of the three version tokens only (reviewed by hand)"},
-    "BENCHMARKS.md": {"class": "ours"},
+  "tools/quality/scratch-input-guard.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author (reviewed by hand)"
+  },
+  "tools/quality/test-scratch-input-guard.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author (reviewed by hand)"
+  },
+  "tools/efi/tpm/gen-libtpms-headers.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "the script writes the libtpms header that the upstream configure step writes, from the template of libtpms; it holds the names of the three version tokens only (reviewed by hand)"
+  },
+  "BENCHMARKS.md": {
+   "class": "ours"
+  },
   ".editorconfig": {
    "state": "tracked",
    "class": "ours",
@@ -31026,6 +31040,21 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/h264/h264_tables.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_route_alloc.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_route_alloc_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_route_alloc.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

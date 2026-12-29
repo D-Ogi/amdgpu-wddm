@@ -427,8 +427,10 @@ static void test_rx_panel(void *ws, size_t size, uint32_t vtotal, uint32_t vstar
     mode.rotation_deg = 90u;
     mode.pitch_pixels = 2560u;
     rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &out, &regs);
+    printf("  INFO: rx_90 (vtotal=%u): disp=%u dcf=%u dpp=%u\n",
+           vtotal, out.dispclk_khz, out.dcfclk_khz, out.dppclk_khz);
     CHECK(rc == 0 && out.supported && regs.min_ttu_vblank, "DML314_RX_90");
-    CHECK(out.dispclk_khz == 715600u && out.dppclk_khz == 708515u &&
+    CHECK(out.dispclk_khz == 738462u && out.dppclk_khz == 709502u &&
           out.dcfclk_khz == 400000u, "DML314_RX_CLOCKS");
     rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &check, NULL);
     CHECK(rc == 0 && !memcmp(&out, &check, sizeof(out)), "DML314_RX_VALIDATE");
@@ -523,6 +525,11 @@ static void test_dml314_modes_and_isolation(void)
     printf("  INFO: 144Hz (1820x2690@704990kHz): sup=%u vl=%u disp=%u dcf=%u dpp=%u margin=%uus\n",
            out_144.supported, out_144.voltage_level, out_144.dispclk_khz,
            out_144.dcfclk_khz, out_144.dppclk_khz, out_144.vactive_margin_us);
+    /* DFS-rounded calculated clocks for 704990 kHz at VCO 2400 MHz:
+     * DISPCLK_calculated = 9600 / floor(9600 / (704.99 * 1.005 * 1.01)) = 738462 kHz,
+     * DPPCLK_calculated  = 738461.538 * ceil(708.51495 * 255 / 738.461538) / 255 = 709502 kHz. */
+    CHECK(out_144.dispclk_khz >= 738462u && out_144.dppclk_khz >= 709502u,
+          "DML314_1PIPE_144HZ_EXPORTS_CALC_CLOCKS");
 
     /* L1 Regression: zero blank_start/blank_end triggers OTG fallback and matches explicit OTG mode. */
     m_144_fallback = m_144;
@@ -554,6 +561,10 @@ static void test_dml314_modes_and_isolation(void)
     printf("  INFO:  60Hz (1968x2850@336530kHz): sup=%u vl=%u disp=%u dcf=%u dpp=%u margin=%uus\n",
            out_60_edid.supported, out_60_edid.voltage_level, out_60_edid.dispclk_khz,
            out_60_edid.dcfclk_khz, out_60_edid.dppclk_khz, out_60_edid.vactive_margin_us);
+    /* DFS-rounded calculated clocks for 336530 kHz at VCO 2400 MHz:
+     * DISPCLK_calculated = 9600 / 28 = 342857 kHz, DPPCLK_calculated = 338824 kHz. */
+    CHECK(out_60_edid.dispclk_khz >= 342857u && out_60_edid.dppclk_khz >= 338824u,
+          "DML314_1PIPE_60HZ_EDID_EXPORTS_CALC_CLOCKS");
 
     /* Negative: undersized pitch (< h_active). */
     m_bad = m_144;
@@ -766,6 +777,157 @@ static void test_dml314_modes_and_isolation(void)
             CHECK(nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_bad, 24000u,
                                                   &out_mode_bad, &regs_bad) < 0,
                   "DML314_VBLANK_START_GT_VTOTAL_REJECTED");
+        }
+
+        /* 2-pipe DCN 3.1.4 validation & RQ/DLG/TTU: Legion Go eDP + 2560x1440@60 external DP
+         * across fixed DET0 = 3 (192 KiB), DET0 = 5 (320 KiB), and DET0 = 6 (384 KiB). */
+        {
+            static const uint32_t det_cases[3] = { 192u, 320u, 384u };
+            NagiPhxDmlModeIn ext_2560 = {0};
+            NagiPhxDmlPipesIn pin;
+            NagiPhxDmlPipesOut pout, pout_val, pout_bad;
+            NagiPhxDmlRqDlgTtu regs2[NAGI_PHX_DML_MAX_PIPES];
+            uint32_t k;
+
+            ext_2560.h_active = 2560u;
+            ext_2560.v_active = 1440u;
+            ext_2560.h_total = 2720u;
+            ext_2560.v_total = 1481u;
+            ext_2560.h_blank_end = 112u;
+            ext_2560.h_blank_start = 2672u;
+            ext_2560.v_blank_end = 38u;
+            ext_2560.v_blank_start = 1478u;
+            ext_2560.h_sync_width = 32u;
+            ext_2560.v_sync_width = 5u;
+            ext_2560.pixel_clock_khz = 241500u;
+            ext_2560.pitch_pixels = 2560u;
+            ext_2560.bpp = 32u;
+            ext_2560.rotation_deg = 0u;
+            ext_2560.dram_channels = 4u;
+            ext_2560.dram_width_bits = 32u;
+            ext_2560.output_type = NAGI_PHX_DML_OUT_DP;
+
+            /* 1-pipe pipes API: exported DISPCLK/DPPCLK match DFS-rounded calculated clocks. */
+            memset(&pin, 0, sizeof(pin));
+            pin.modes[0] = m_144;
+            pin.modes[0].output_type = NAGI_PHX_DML_OUT_EDP;
+            pin.pipe_count = 1u;
+            pin.det_size_kb = 192u;
+            rc = nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout);
+            printf("  INFO: 1-pipe 144Hz DET=192KiB: sup=%u vl=%u disp=%u dcf=%u dpp=%u(p0=%u) phy=%u\n",
+                   pout.supported, pout.voltage_level, pout.dispclk_khz, pout.dcfclk_khz,
+                   pout.dppclk_khz, pout.pipe_dppclk_khz[0], pout.phyclk_khz);
+            CHECK(rc == 0 && pout.supported == 1u &&
+                  pout.dispclk_khz >= 738462u &&
+                  pout.dppclk_khz >= pout.pipe_dppclk_khz[0] &&
+                  pout.pipe_dppclk_khz[0] >= 709502u,
+                  "DML314_1PIPE_PIPES_API_EXPORTS_CALC_CLOCKS");
+
+            /* Pair A: 1600x2560@144 eDP + 2560x1440@60 DP at DET0 = 192, 320, 384 KiB. */
+            for (k = 0u; k < 3u; k++) {
+                uint32_t det_kb = det_cases[k];
+                memset(&pin, 0, sizeof(pin));
+                pin.modes[0] = m_144;
+                pin.modes[0].output_type = NAGI_PHX_DML_OUT_EDP;
+                pin.modes[1] = ext_2560;
+                pin.pipe_count = 2u;
+                pin.det_size_kb = det_kb;
+
+                rc = nagi_phx_dml314_calc_rq_dlg_ttu_pipes(ws_a, ws_size, &pin, 24000u, &pout, regs2);
+                printf("  INFO: 2-pipe 144Hz+1440p60 DET=%uKiB: sup=%u vl=%u disp=%u dcf=%u dpp=%u(p0=%u,p1=%u) phy=%u det=(%u+%u) compbuf=%u unb=%u margin=%uus\n",
+                       det_kb, pout.supported, pout.voltage_level, pout.dispclk_khz, pout.dcfclk_khz,
+                       pout.dppclk_khz, pout.pipe_dppclk_khz[0], pout.pipe_dppclk_khz[1],
+                       pout.phyclk_khz, pout.det_size_kb[0], pout.det_size_kb[1],
+                       pout.compbuf_size_kb, pout.unbounded_req_mode, pout.vactive_margin_us);
+                CHECK(rc == 0 && pout.supported == 1u && pout.pipe_count == 2u &&
+                      pout.unbounded_req_mode == 0u &&
+                      pout.det_size_kb[0] == det_kb && pout.det_size_kb[1] == det_kb &&
+                      pout.compbuf_size_kb >= NAGI_PHX_DML_MIN_COMPBUF_KB &&
+                      (pout.det_size_kb[0] + pout.det_size_kb[1] + pout.compbuf_size_kb) <= NAGI_PHX_DML_CRB_TOTAL_KB &&
+                      pout.pipe_dppclk_khz[0] > 650000u &&
+                      pout.pipe_dppclk_khz[1] > 200000u && pout.pipe_dppclk_khz[1] < 350000u &&
+                      pout.pipe_dppclk_khz[1] < pout.pipe_dppclk_khz[0] &&
+                      regs2[0].ref_freq_to_pix_freq > 0u && regs2[0].min_ttu_vblank > 0u &&
+                      regs2[1].ref_freq_to_pix_freq > 0u && regs2[1].min_ttu_vblank > 0u &&
+                      regs2[0].ref_freq_to_pix_freq != regs2[1].ref_freq_to_pix_freq,
+                      "DML314_2PIPE_144HZ_1440P60_FIXED_DET_PASS");
+                CHECK(pout.dispclk_khz >= 738462u &&
+                      pout.dppclk_khz >= pout.pipe_dppclk_khz[0] &&
+                      pout.dppclk_khz >= pout.pipe_dppclk_khz[1] &&
+                      pout.pipe_dppclk_khz[0] >= 709502u &&
+                      pout.pipe_dppclk_khz[1] >= 243258u,
+                      "DML314_2PIPE_144HZ_1440P60_EXPORTS_CALC_CLOCKS");
+
+                rc = nagi_phx_dml314_validate_pipes(ws_b, ws_size, &pin, &pout_val);
+                CHECK(rc == 0 && memcmp(&pout_val, &pout, sizeof(pout)) == 0,
+                      "DML314_2PIPE_VALIDATE_MATCHES_CALC");
+            }
+
+            /* Default det_size_kb == 0 uses 384 KiB (DCN3_14_DEFAULT_DET_SIZE). */
+            memset(&pin, 0, sizeof(pin));
+            pin.modes[0] = m_60_edid;
+            pin.modes[0].output_type = NAGI_PHX_DML_OUT_EDP;
+            pin.modes[1] = ext_2560;
+            pin.pipe_count = 2u;
+            pin.det_size_kb = 0u;
+            rc = nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout);
+            printf("  INFO: 2-pipe 60Hz+1440p60 DET=384KiB: sup=%u vl=%u disp=%u dcf=%u dpp=%u(p0=%u,p1=%u) phy=%u\n",
+                   pout.supported, pout.voltage_level, pout.dispclk_khz, pout.dcfclk_khz,
+                   pout.dppclk_khz, pout.pipe_dppclk_khz[0], pout.pipe_dppclk_khz[1], pout.phyclk_khz);
+            CHECK(rc == 0 && pout.supported == 1u &&
+                  pout.det_size_kb[0] == 384u && pout.det_size_kb[1] == 384u &&
+                  pout.unbounded_req_mode == 0u,
+                  "DML314_2PIPE_DEFAULT_DET_384KB");
+            CHECK(pout.dispclk_khz >= 342857u &&
+                  pout.dppclk_khz >= pout.pipe_dppclk_khz[0] &&
+                  pout.dppclk_khz >= pout.pipe_dppclk_khz[1] &&
+                  pout.pipe_dppclk_khz[0] >= 338824u,
+                  "DML314_2PIPE_60HZ_1440P60_EXPORTS_CALC_CLOCKS");
+
+            /* Negative controls: bad pipe_count, NULL regs, invalid det_size_kb, invalid output_type. */
+            pin.pipe_count = 0u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_COUNT_ZERO_REJECTED");
+            pin.pipe_count = 3u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_COUNT_GT2_REJECTED");
+            pin.pipe_count = 2u;
+            CHECK(nagi_phx_dml314_calc_rq_dlg_ttu_pipes(ws_a, ws_size, &pin, 24000u, &pout_bad, NULL) < 0,
+                  "DML314_2PIPE_NULL_REGS_REJECTED");
+
+            pin.det_size_kb = 63u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_DET_63_REJECTED");
+            pin.det_size_kb = 448u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_DET_448_REJECTED");
+            pin.det_size_kb = 512u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_DET_512_REJECTED");
+            pin.det_size_kb = 192u;
+
+            pin.modes[1].output_type = 99u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_BAD_OUTPUT_TYPE_REJECTED");
+
+            /* Multi-DPP / ODM combine external mode (5120x2160@120, 1408 MHz) rejected cleanly. */
+            memset(&pin, 0, sizeof(pin));
+            pin.modes[0] = m_60_edid;
+            pin.modes[1] = ext_2560;
+            pin.modes[1].h_active = 5120u;
+            pin.modes[1].v_active = 2160u;
+            pin.modes[1].h_total = 5280u;
+            pin.modes[1].v_total = 2222u;
+            pin.modes[1].h_blank_end = 112u;
+            pin.modes[1].h_blank_start = 5232u;
+            pin.modes[1].v_blank_end = 40u;
+            pin.modes[1].v_blank_start = 2200u;
+            pin.modes[1].pixel_clock_khz = 1408000u;
+            pin.modes[1].pitch_pixels = 5120u;
+            pin.pipe_count = 2u;
+            pin.det_size_kb = 192u;
+            rc = nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad);
+            CHECK(rc == 0 && pout_bad.supported == 0u, "DML314_2PIPE_MULTI_DPP_ODM_REJECTED");
         }
     }
 

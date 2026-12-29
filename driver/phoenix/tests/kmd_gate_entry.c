@@ -197,7 +197,9 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_dmub_clk_mgr_notify_clocks,
     (const void *)nagi_phx_dml314_workspace_size,
     (const void *)nagi_phx_dml314_validate_mode,
-    (const void *)nagi_phx_dml314_calc_rq_dlg_ttu
+    (const void *)nagi_phx_dml314_calc_rq_dlg_ttu,
+    (const void *)nagi_phx_dml314_validate_pipes,
+    (const void *)nagi_phx_dml314_calc_rq_dlg_ttu_pipes
 };
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
