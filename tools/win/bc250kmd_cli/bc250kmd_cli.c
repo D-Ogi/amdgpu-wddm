@@ -1039,6 +1039,31 @@ typedef struct _BC250_FAN_REQUEST {
     ULONGLONG ExpectedGeneration;           // every operation but READ
 } BC250_FAN_REQUEST; // 104 bytes on Windows
 
+// Only the inputs of the selected operation go to the governor. All changes last for this start.
+typedef struct _BC250_DPM_TUNE_REQUEST {
+    ULONG Size, Op;
+    ULONG UpPermille, TargetPermille, DownPermille, DownHoldMs;
+    ULONG FloorMHz;
+    ULONG HotStepMs, SoftReleaseDeltaMc, SoftReleaseStepMs;
+    ULONG ZoneDeltaMc, ZoneStepMs, ZoneLeadMs;
+    ULONG PowerCapW;
+    ULONG Reserved[2];             // zero
+    ULONGLONG ExpectedGeneration;  // every operation except READ
+} BC250_DPM_TUNE_REQUEST;
+
+typedef char DpmTuneLayoutCheck[
+    (sizeof(BC250_DPM_TUNE_REQUEST) == 72 &&
+     offsetof(BC250_DPM_TUNE_REQUEST, UpPermille) == 8 &&
+     offsetof(BC250_DPM_TUNE_REQUEST, FloorMHz) == 24 &&
+     offsetof(BC250_DPM_TUNE_REQUEST, HotStepMs) == 28 &&
+     offsetof(BC250_DPM_TUNE_REQUEST, ZoneDeltaMc) == 40 &&
+     offsetof(BC250_DPM_TUNE_REQUEST, PowerCapW) == 52 &&
+     offsetof(BC250_DPM_TUNE_REQUEST, ExpectedGeneration) == 64 &&
+     sizeof(BC250_ESCAPE_DPM_TUNE) == 200 &&
+     offsetof(BC250_ESCAPE_DPM_TUNE, HotStepMs) == BC250_DPM_TUNE_ABI1_SIZE &&
+     offsetof(BC250_ESCAPE_DPM_TUNE, ZoneDeltaMc) == BC250_DPM_TUNE_ABI2_SIZE &&
+     offsetof(BC250_ESCAPE_DPM_TUNE, PowerCapW) == BC250_DPM_TUNE_ABI3_SIZE) ? 1 : -1];
+
 typedef struct _BC250_CONTROL_BOARD_MEMORY_REQUEST {
     ULONG Size, Op, TargetMiB, Reserved;
     unsigned char ExpectedBlock[28];
@@ -1504,7 +1529,7 @@ BC250_CONTROL_API LONG WINAPI Bc250Hwmon(BC250_ESCAPE_HWMON *data, ULONG bytes)
     return 0;
 }
 
-// FAN, CU_MODE, DPM_CURVE and CPU acquire one action for each nonzero
+// FAN, CU_MODE, DPM_TUNE, DPM_CURVE and CPU acquire one action for each nonzero
 // operation. Release it after the last attempt, including a failed transport.
 // Each caller checks its own command, ABI and operation on a successful reply.
 static NTSTATUS FinishBoardAction(ULONG op, NTSTATUS transport, ULONG result, ULONG ntStatus)
@@ -1515,6 +1540,84 @@ static NTSTATUS FinishBoardAction(ULONG op, NTSTATUS transport, ULONG result, UL
     if (result != BC250_ESCAPE_STATUS_DONE || ntStatus != 0)
         return ntStatus ? (LONG)ntStatus : (LONG)0xC00000A3;
     return 0;
+}
+
+static unsigned TuneAbiSize(unsigned long abi)
+{
+    if (abi == BC250_DPM_TUNE_ABI) return (unsigned)sizeof(BC250_ESCAPE_DPM_TUNE);
+    if (abi == BC250_DPM_TUNE_ABI_3) return BC250_DPM_TUNE_ABI3_SIZE;
+    return abi == BC250_DPM_TUNE_ABI_2 ? BC250_DPM_TUNE_ABI2_SIZE : BC250_DPM_TUNE_ABI1_SIZE;
+}
+
+// The oldest layout that carries the whole operation. In particular a THERMAL request
+// with zone settings must not turn into a partial write on an ABI 2 driver.
+static ULONG TuneInputs(const BC250_DPM_TUNE_REQUEST *r, BC250_ESCAPE_DPM_TUNE *t)
+{
+    if (r->Op != BC250_DPM_TUNE_OP_READ) t->ExpectedGeneration = r->ExpectedGeneration;
+    switch (r->Op) {
+    case BC250_DPM_TUNE_OP_THRESHOLDS:
+        t->UpPermille = r->UpPermille;
+        t->TargetPermille = r->TargetPermille;
+        t->DownPermille = r->DownPermille;
+        t->DownHoldMs = r->DownHoldMs;
+        break;
+    case BC250_DPM_TUNE_OP_FLOOR:
+        t->FloorMHz = r->FloorMHz;
+        break;
+    case BC250_DPM_TUNE_OP_THERMAL:
+        t->HotStepMs = r->HotStepMs;
+        t->SoftReleaseDeltaMc = r->SoftReleaseDeltaMc;
+        t->SoftReleaseStepMs = r->SoftReleaseStepMs;
+        t->ZoneDeltaMc = r->ZoneDeltaMc;
+        t->ZoneStepMs = r->ZoneStepMs;
+        t->ZoneLeadMs = r->ZoneLeadMs;
+        return (r->ZoneDeltaMc || r->ZoneStepMs || r->ZoneLeadMs) ? BC250_DPM_TUNE_ABI_3 : BC250_DPM_TUNE_ABI_2;
+    case BC250_DPM_TUNE_OP_POWER_CAP:
+        t->PowerCapW = r->PowerCapW;
+        return BC250_DPM_TUNE_ABI;
+    }
+    return BC250_DPM_TUNE_ABI_1;
+}
+
+// Command 26 uses NoAdapterSynchronization for both reads and writes. Only a transport
+// rejection of the size permits a shorter request. A reply is final, even on a refusal.
+BC250_CONTROL_API LONG WINAPI Bc250DpmTune(const BC250_DPM_TUNE_REQUEST *request,
+                                          BC250_ESCAPE_DPM_TUNE *data, ULONG bytes)
+{
+    BC250_ESCAPE_DPM_TUNE input = { 0 };
+    ULONG abi, minimum, op;
+    NTSTATUS status;
+    if (!request || !data || bytes != sizeof(*data) || request->Size != sizeof(*request) ||
+        request->Op > BC250_DPM_TUNE_OP_POWER_CAP || request->Reserved[0] || request->Reserved[1])
+        return (LONG)0xC000000D;
+    op = request->Op;
+    minimum = TuneInputs(request, &input);
+    input.Magic = BC250_ESCAPE_MAGIC;
+    input.Command = BC250_ESCAPE_RUN_DPM_TUNE;
+    input.Status = BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;
+    input.Op = op;
+    memset(data, 0, sizeof(*data));
+    if (op != BC250_DPM_TUNE_OP_READ) {
+        status = BeginBoardAction(BC250_BOARD_CAPS_GPU);
+        if (!NT_SUCCESS(status)) return status == (NTSTATUS)0xC00000BB ? (LONG)0xC00000A3 : status;
+    }
+    for (abi = BC250_DPM_TUNE_ABI; ; --abi) {
+        *data = input;
+        data->AbiVersion = abi;
+        status = TelemetryEscape(data, TuneAbiSize(abi));
+        if (status != (NTSTATUS)0xC000000D) break;
+        if (abi == minimum) {
+            if (minimum > BC250_DPM_TUNE_ABI_1) status = (NTSTATUS)0xC00000BB;
+            break;
+        }
+    }
+    if (NT_SUCCESS(status) && data->Status != BC250_ESCAPE_STATUS_UNKNOWN_COMMAND &&
+        (data->Magic != BC250_ESCAPE_MAGIC || data->Command != BC250_ESCAPE_RUN_DPM_TUNE ||
+         data->AbiVersion != abi || data->Op != op))
+        status = (NTSTATUS)0xC000000D;
+    // Error describes a refusal only if the driver returned a complete reply.
+    if (!NT_SUCCESS(status)) memset(data, 0, sizeof(*data));
+    return FinishBoardAction(op, status, data->Status, data->NtStatus);
 }
 
 // The case fan control (BC250_ESCAPE_RUN_FAN, docs/archive/design/fan.md Part B): READ for anybody, and BOARD, CURVE,
@@ -3940,13 +4043,6 @@ static const char *const g_TuneError[] = { "none", "range", "order", "lowering-i
 // The ABI the driver answered, stepped down 4 -> 3 -> 2 -> 1 as it refuses a size. The numbers are consecutive by
 // construction, so one decrement is the next-older layout.
 static unsigned long g_TuneAbi = BC250_DPM_TUNE_ABI;
-
-static unsigned TuneAbiSize(unsigned long abi)
-{
-    if (abi == BC250_DPM_TUNE_ABI) return (unsigned)sizeof(BC250_ESCAPE_DPM_TUNE);
-    if (abi == BC250_DPM_TUNE_ABI_3) return BC250_DPM_TUNE_ABI3_SIZE;
-    return abi == BC250_DPM_TUNE_ABI_2 ? BC250_DPM_TUNE_ABI2_SIZE : BC250_DPM_TUNE_ABI1_SIZE;
-}
 
 // One RUN_DPM_TUNE round trip. 0 when the driver answered (whatever Status says), 1 after reporting why not.
 static int TuneQuery(BC250_ESCAPE_DPM_TUNE *t, unsigned long op, unsigned long long generation, int quiet)

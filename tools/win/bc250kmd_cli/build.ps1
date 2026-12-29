@@ -49,7 +49,8 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 # Host tests of the exports bc250control.dll gives the monitor, with the D3DKMT calls replaced: no adapter is
 # opened and no escape is sent. Each throws on a failure, so no DLL is built past one.
 foreach ($test in 'test-start-health.ps1', 'test-confirm.ps1', 'test-telemetry.ps1') {
-    & (Join-Path $here $test) -Root $workspace -Compiler $Compiler -MsvcReason $MsvcReason -VsInstall $VsInstall `
+    $targetArgs = if ($test -eq 'test-telemetry.ps1') { @{ Arch = $Arch } } else { @{} }
+    & (Join-Path $here $test) @targetArgs -Root $workspace -Compiler $Compiler -MsvcReason $MsvcReason -VsInstall $VsInstall `
         -Out (Join-Path $Out ('tests\' + [IO.Path]::GetFileNameWithoutExtension($test)))
 }
 

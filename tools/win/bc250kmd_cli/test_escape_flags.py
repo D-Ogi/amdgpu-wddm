@@ -134,10 +134,14 @@ def dpm_tune_problems(display_source, cli_source):
         found.append("bc250kmd_cli.c: TuneQuery not found")
     elif not re.search(r"SendEscapeFlags\(BC250_DEFAULT_HWID,\s*t,\s*size,\s*1,", query):
         found.append("bc250kmd_cli.c: TuneQuery does not send with NoAdapterSynchronization alone (softwareOnly 1)")
-    # Exactly one request is built, in TuneQuery: no other path can send it with other flags.
-    builders = re.findall(r"Command\s*=\s*BC250_ESCAPE_RUN_DPM_TUNE\s*;", cli_source)
-    if len(builders) != 1 or (query is not None and not re.search(r"Command\s*=\s*BC250_ESCAPE_RUN_DPM_TUNE\s*;", query)):
-        found.append(f"bc250kmd_cli.c: {len(builders)} RUN_DPM_TUNE requests built, expected one, in TuneQuery")
+    export = function_body(cli_source, "Bc250DpmTune") or ""
+    calls = re.findall(r"\b(TelemetryEscape\w*)\s*\(", export)
+    if calls != ["TelemetryEscape"] or not re.search(r"TelemetryEscape\(data,\s*TuneAbiSize\(abi\)\)", export):
+        found.append("bc250kmd_cli.c: Bc250DpmTune must use the software escape with the negotiated size")
+    # One builder in the CLI and one in the DLL. No third path can choose its own flags.
+    builder = r"Command\s*=\s*BC250_ESCAPE_RUN_DPM_TUNE\s*;"
+    if [len(re.findall(builder, body)) for body in (cli_source, query or "", export)] != [2, 1, 1]:
+        found.append("bc250kmd_cli.c: expected one RUN_DPM_TUNE request each in TuneQuery and Bc250DpmTune")
     return found
 
 
@@ -268,6 +272,11 @@ class DpmTuneFlagsTest(unittest.TestCase):
             # The CLI sends with HardwareAccess.
             (display, cli.replace("SendEscapeFlags(BC250_DEFAULT_HWID, t, size, 1,",
                                   "SendEscapeFlags(BC250_DEFAULT_HWID, t, size, 0,", 1)),
+            (display, cli.replace("TelemetryEscape(data, TuneAbiSize(abi))",
+                                  "TelemetryEscapeFlags(data, TuneAbiSize(abi), 1)", 1)),
+            (display, cli.replace("TelemetryEscape(data, TuneAbiSize(abi))",
+                                  "TelemetryEscape(data, sizeof(*data))", 1)),
+            (display, cli + "\nother.Command = BC250_ESCAPE_RUN_DPM_TUNE;\n"),
             # The dispatch admitting any size.
             (display.replace("Escape->PrivateDriverDataSize != BC250_DPM_TUNE_ABI1_SIZE)",
                              "Escape->PrivateDriverDataSize < BC250_DPM_TUNE_ABI1_SIZE)", 1), cli),

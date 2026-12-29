@@ -1,7 +1,8 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\telemetry-client-tests", [switch]$BypassBoardAdmission,
-      [ValidateSet('clang-cl','msvc')][string]$Compiler='clang-cl',[string]$MsvcReason='',[string]$VsInstall='')
+      [ValidateSet('clang-cl','msvc')][string]$Compiler='clang-cl',[string]$MsvcReason='',[string]$VsInstall='',
+      [ValidateSet('x64','x86')][string]$Arch='x64')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path;$env:TEMP=Join-Path $Out 'tmp';$env:TMP=$env:TEMP
 # The directory must exist: cl given a TEMP that does not reports D8018 or D8050 and names no path at all.
@@ -24,9 +25,9 @@ Copy-Item "$repo\driver\kmd\bc250kmd_escape.h" "$Out\bc250kmd_escape.h" -Force
 . "$repo\tools\build\umd-compiler.ps1"
 $saved=$env:INCLUDE,$env:LIB,$env:PATH
 try {
-  $tool=Set-Bc250ToolEnvironment "$Root\toolchain\nuget" 'x64' '10.0.26100.0' $VsInstall
-  $cc=Resolve-Bc250UmdCompiler $Root $Compiler $MsvcReason $Out 'x64' $tool.Cl
-  $flags=Get-Bc250ToolFlags $Compiler @('/nologo','/TC','/W4','/WX','/O2','/MT') 'x64' @($repo)
+  $tool=Set-Bc250ToolEnvironment "$Root\toolchain\nuget" $Arch '10.0.26100.0' $VsInstall
+  $cc=Resolve-Bc250UmdCompiler $Root $Compiler $MsvcReason $Out $Arch $tool.Cl
+  $flags=Get-Bc250ToolFlags $Compiler @('/nologo','/TC','/W4','/WX','/O2','/MT') $Arch @($repo)
   Invoke-Bc250UmdCompiler $cc @flags "/Fo$Out\" "/Fe$Out\telemetry_test.exe" "$Out\test.c"
   if($LASTEXITCODE -ne 0){throw 'Telemetry client test build failed'}
 } finally { $env:INCLUDE,$env:LIB,$env:PATH=$saved }

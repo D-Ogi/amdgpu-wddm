@@ -24,9 +24,10 @@
 #pragma clang diagnostic ignored "-Wunused-const-variable"
 #pragma clang diagnostic ignored "-Wunneeded-internal-declaration"
 #endif
-static int keepLegacy;
-#define BeginBoardAction BoardCapabilityRequired
-#define EndControlAction() ((void)0)
+static int keepLegacy, actionEnds;
+static ULONG actionFlag;
+#define BeginBoardAction(flag) BoardCapabilityRequired((actionFlag = (flag)))
+#define EndControlAction() ((void)++actionEnds)
 // ACTUAL_TELEMETRY
 #ifdef __clang__
 #pragma clang diagnostic pop
@@ -38,6 +39,7 @@ static BC250_ESCAPE_DPM sent;
 static BC250_ESCAPE_DPM_CURVE sentCurve;
 static BC250_ESCAPE_CPU sentCpu;
 static BC250_ESCAPE_FAN sentFan;
+static NTSTATUS TelemetryTune(BC250_ESCAPE_DPM_TUNE *t, unsigned size);
 static int fanMode;
 static BC250_ESCAPE_BOARD_CAPS boardFixture;
 static int boardMode, boardCalls;
@@ -223,6 +225,7 @@ static NTSTATUS TelemetryEscapeFlags(void *data, unsigned size, int hardware)
     }
     escapeHardware = hardware;
     escapeCalls++; escapeSize = size;
+    if (head->Command == BC250_ESCAPE_RUN_DPM_TUNE) return TelemetryTune(data, size);
     if (head->Command == BC250_ESCAPE_RUN_DPM_CURVE) return TelemetryCurve(data);
     if (head->Command == BC250_ESCAPE_RUN_CPU) return TelemetryCpu(data);
     if (head->Command == BC250_ESCAPE_RUN_FAN) return TelemetryFan(data);
@@ -282,6 +285,185 @@ static NTSTATUS TelemetryStatistics(D3DKMT_QUERYSTATISTICS *query)
 static int checks, failures;
 static void Check(int ok, int line, const char *text) { checks++; if (!ok) { failures++; printf("FAIL line %d: %s\n", line, text); } }
 #define CHECK(x) Check((x), __LINE__, #x)
+
+// Each transport refusal spoils the buffer. A retry must build a clean request from the caller's fields.
+static const unsigned tuneSizes[] = {200, 184, 152, 120};
+static unsigned tuneCalls, tuneLimit;
+static BC250_ESCAPE_DPM_TUNE tuneInput;
+static enum TuneReply {
+    TuneOk, TuneUnknown, TuneTransportDenied, TuneDenied, TuneStale, TuneStopped, TuneBadFloor, TuneBadCap,
+    TuneBadZone, TuneBadMagic, TuneBadCommand, TuneBadOp, TuneBadAbi
+} tuneReply;
+
+static NTSTATUS TelemetryTune(BC250_ESCAPE_DPM_TUNE *t, unsigned size)
+{
+    unsigned index = tuneCalls++;
+    CHECK(index < 4 && size == tuneSizes[index]);
+    if (index >= 4 || size != tuneSizes[index]) return (NTSTATUS)0xC00000A3;
+    CHECK(escapeHardware == 0 && actionEnds == 0);
+    CHECK(boardCalls == (tuneInput.Op != BC250_DPM_TUNE_OP_READ));
+    tuneInput.AbiVersion = 4 - index;
+    CHECK(memcmp(t, &tuneInput, size) == 0);
+    if (size > tuneLimit) {
+        memset(t, 0xCC, size);
+        return (NTSTATUS)0xC000000D;
+    }
+    if (tuneReply == TuneTransportDenied) return (NTSTATUS)0xC0000022;
+    if (tuneReply == TuneUnknown) return 0;
+    t->Status = BC250_ESCAPE_STATUS_DONE;
+    t->Version = 0x000700D8u;
+    t->Generation = 0x100000042ull;
+    switch (tuneReply) {
+    case TuneDenied: t->Status = BC250_ESCAPE_STATUS_NOT_ADMIN; t->NtStatus = 0xC0000022u; break;
+    case TuneStale: t->Status = BC250_ESCAPE_STATUS_REFUSED; t->NtStatus = 0xC000022Du; break;
+    case TuneStopped: t->Status = BC250_ESCAPE_STATUS_REFUSED; t->NtStatus = 0xC0000184u; break;
+    case TuneBadFloor: t->Status = BC250_ESCAPE_STATUS_REFUSED; t->NtStatus = 0xC000000Du; t->Error = 6; break;
+    case TuneBadCap: t->Status = BC250_ESCAPE_STATUS_REFUSED; t->NtStatus = 0xC000000Du; t->Error = 9; break;
+    case TuneBadZone: t->Status = BC250_ESCAPE_STATUS_REFUSED; t->NtStatus = 0xC000000Du; t->Error = 8; break;
+    case TuneBadMagic: t->Magic = 0; break;
+    case TuneBadCommand: t->Command = 21; break;
+    case TuneBadOp: t->Op ^= 1; break;
+    case TuneBadAbi: ++t->AbiVersion; break;
+    default: break;
+    }
+    return 0;
+}
+
+static LONG TryTune(const BC250_DPM_TUNE_REQUEST *r, unsigned limit, enum TuneReply reply, unsigned attempts)
+{
+    BC250_ESCAPE_DPM_TUNE out;
+    LONG status;
+    int write = r->Op != BC250_DPM_TUNE_OP_READ;
+    memset(&tuneInput, 0, sizeof(tuneInput));
+    tuneInput.Magic = BC250_ESCAPE_MAGIC;
+    tuneInput.Command = 26;
+    tuneInput.Status = BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;
+    tuneInput.Op = r->Op;
+    if (write) tuneInput.ExpectedGeneration = r->ExpectedGeneration;
+    switch (r->Op) {
+    case BC250_DPM_TUNE_OP_THRESHOLDS:
+        tuneInput.UpPermille = r->UpPermille; tuneInput.TargetPermille = r->TargetPermille;
+        tuneInput.DownPermille = r->DownPermille; tuneInput.DownHoldMs = r->DownHoldMs;
+        break;
+    case BC250_DPM_TUNE_OP_FLOOR: tuneInput.FloorMHz = r->FloorMHz; break;
+    case BC250_DPM_TUNE_OP_THERMAL:
+        tuneInput.HotStepMs = r->HotStepMs; tuneInput.SoftReleaseDeltaMc = r->SoftReleaseDeltaMc;
+        tuneInput.SoftReleaseStepMs = r->SoftReleaseStepMs;
+        tuneInput.ZoneDeltaMc = r->ZoneDeltaMc; tuneInput.ZoneStepMs = r->ZoneStepMs;
+        tuneInput.ZoneLeadMs = r->ZoneLeadMs;
+        break;
+    case BC250_DPM_TUNE_OP_POWER_CAP: tuneInput.PowerCapW = r->PowerCapW; break;
+    }
+    tuneLimit = limit; tuneReply = reply; tuneCalls = 0;
+    boardCalls = escapeCalls = actionEnds = 0; actionFlag = 0;
+    memset(&out, 0xA5, sizeof(out));
+    status = Bc250DpmTune(r, &out, sizeof(out));
+    CHECK(tuneCalls == attempts && escapeCalls == (int)attempts);
+    CHECK(boardCalls == write && actionFlag == (write ? BC250_BOARD_CAPS_GPU : 0));
+    CHECK(actionEnds == (write && attempts != 0));
+    if (reply == TuneBadFloor) CHECK(out.Error == 6);
+    if (reply == TuneBadCap) CHECK(out.Error == 9);
+    if (reply == TuneBadZone) CHECK(out.Error == 8);
+    if (!attempts || reply == TuneTransportDenied || reply >= TuneBadMagic ||
+        (reply == TuneOk && attempts <= 4 && tuneSizes[attempts - 1] > limit)) {
+        BC250_ESCAPE_DPM_TUNE empty = { 0 };
+        CHECK(memcmp(&out, &empty, sizeof(out)) == 0);
+    }
+    if (status == 0 && attempts && attempts <= 4) {
+        unsigned size = tuneSizes[attempts - 1];
+        CHECK(out.Generation == 0x100000042ull && out.AbiVersion == 5 - attempts);
+        CHECK(memcmp((unsigned char *)&out + size, (unsigned char *)&tuneInput + size, sizeof(out) - size) == 0);
+    }
+    return status;
+}
+
+static void TestDpmTune(void)
+{
+    const LONG invalid = (LONG)0xC000000D, unsupported = (LONG)0xC00000BB;
+    BC250_DPM_TUNE_REQUEST r = {0};
+    BC250_ESCAPE_DPM_TUNE out;
+    unsigned i;
+    CHECK(sizeof(r) == 72 && sizeof(out) == 200);
+    CHECK(offsetof(BC250_DPM_TUNE_REQUEST, Size) == 0 && offsetof(BC250_DPM_TUNE_REQUEST, Op) == 4);
+    CHECK(offsetof(BC250_DPM_TUNE_REQUEST, UpPermille) == 8 && offsetof(BC250_DPM_TUNE_REQUEST, TargetPermille) == 12);
+    CHECK(offsetof(BC250_DPM_TUNE_REQUEST, DownPermille) == 16 && offsetof(BC250_DPM_TUNE_REQUEST, DownHoldMs) == 20);
+    CHECK(offsetof(BC250_DPM_TUNE_REQUEST, FloorMHz) == 24 && offsetof(BC250_DPM_TUNE_REQUEST, HotStepMs) == 28);
+    CHECK(offsetof(BC250_DPM_TUNE_REQUEST, SoftReleaseDeltaMc) == 32 && offsetof(BC250_DPM_TUNE_REQUEST, SoftReleaseStepMs) == 36);
+    CHECK(offsetof(BC250_DPM_TUNE_REQUEST, ZoneDeltaMc) == 40 && offsetof(BC250_DPM_TUNE_REQUEST, ZoneStepMs) == 44);
+    CHECK(offsetof(BC250_DPM_TUNE_REQUEST, ZoneLeadMs) == 48 && offsetof(BC250_DPM_TUNE_REQUEST, PowerCapW) == 52);
+    CHECK(offsetof(BC250_DPM_TUNE_REQUEST, Reserved) == 56 && offsetof(BC250_DPM_TUNE_REQUEST, ExpectedGeneration) == 64);
+    CHECK(offsetof(BC250_ESCAPE_DPM_TUNE, Error) == 52 && offsetof(BC250_ESCAPE_DPM_TUNE, ExpectedGeneration) == 104);
+    CHECK(offsetof(BC250_ESCAPE_DPM_TUNE, HotStepMs) == 120 && offsetof(BC250_ESCAPE_DPM_TUNE, ZoneDeltaMc) == 152);
+    CHECK(offsetof(BC250_ESCAPE_DPM_TUNE, PowerCapW) == 184);
+
+    boardMode = boardCalls = escapeCalls = actionEnds = 0;
+    r.Size = sizeof(r); r.Op = BC250_DPM_TUNE_OP_RESET;
+    CHECK(Bc250DpmTune(NULL, &out, sizeof(out)) == invalid);
+    CHECK(Bc250DpmTune(&r, NULL, sizeof(out)) == invalid);
+    CHECK(Bc250DpmTune(&r, &out, 184) == invalid);
+    CHECK(Bc250DpmTune(&r, &out, 201) == invalid);
+    r.Size = 71; CHECK(Bc250DpmTune(&r, &out, sizeof(out)) == invalid);
+    r.Size = 73; CHECK(Bc250DpmTune(&r, &out, sizeof(out)) == invalid);
+    r.Size = sizeof(r);
+    for (i = 0; i < 2; ++i) {
+        r.Reserved[i] = 1; CHECK(Bc250DpmTune(&r, &out, sizeof(out)) == invalid);
+        r.Reserved[i] = 0;
+    }
+    r.Op = 6; CHECK(Bc250DpmTune(&r, &out, sizeof(out)) == invalid);
+    CHECK(!boardCalls && !escapeCalls && !actionEnds);
+
+    // Nonzero values in every group expose any field copied for the wrong operation.
+    r.ExpectedGeneration = 0x1234567887654321ull;
+    r.UpPermille = 900; r.TargetPermille = 800; r.DownPermille = 650; r.DownHoldMs = 200;
+    r.FloorMHz = 1200; r.HotStepMs = 250; r.SoftReleaseDeltaMc = 4000; r.SoftReleaseStepMs = 2000;
+    r.ZoneDeltaMc = 1000; r.ZoneStepMs = 750; r.ZoneLeadMs = 15000; r.PowerCapW = 95;
+    boardMode = 2;
+    r.Op = BC250_DPM_TUNE_OP_READ;
+    CHECK(TryTune(&r, 200, TuneOk, 1) == 0);
+    for (r.Op = BC250_DPM_TUNE_OP_THRESHOLDS; r.Op <= BC250_DPM_TUNE_OP_POWER_CAP; ++r.Op)
+        CHECK(TryTune(&r, 200, TuneOk, 0) == (LONG)0xC00000A3);
+    boardMode = 0;
+    r.Op = BC250_DPM_TUNE_OP_READ;
+    for (i = 0; i < 4; ++i) CHECK(TryTune(&r, tuneSizes[i], TuneOk, i + 1) == 0);
+    CHECK(TryTune(&r, 0, TuneOk, 4) == invalid);
+    r.Op = BC250_DPM_TUNE_OP_THRESHOLDS;
+    CHECK(TryTune(&r, 200, TuneOk, 1) == 0);
+    r.Op = BC250_DPM_TUNE_OP_RESET;
+    CHECK(TryTune(&r, 200, TuneOk, 1) == 0);
+    r.Op = BC250_DPM_TUNE_OP_FLOOR;
+    CHECK(TryTune(&r, 120, TuneOk, 4) == 0);
+    CHECK(TryTune(&r, 200, TuneUnknown, 1) == unsupported);
+    CHECK(TryTune(&r, 184, TuneTransportDenied, 2) == (LONG)0xC0000022);
+    CHECK(TryTune(&r, 200, TuneDenied, 1) == (LONG)0xC0000022);
+    CHECK(TryTune(&r, 200, TuneStale, 1) == (LONG)0xC000022D);
+    CHECK(TryTune(&r, 200, TuneStopped, 1) == (LONG)0xC0000184);
+    CHECK(TryTune(&r, 200, TuneBadMagic, 1) == invalid);
+    CHECK(TryTune(&r, 200, TuneBadCommand, 1) == invalid);
+    CHECK(TryTune(&r, 200, TuneBadOp, 1) == invalid);
+    CHECK(TryTune(&r, 184, TuneBadAbi, 2) == invalid);
+    // The transport accepted 184 bytes. A refusal in the reply must not send a third request.
+    r.FloorMHz = 900; CHECK(TryTune(&r, 184, TuneBadFloor, 2) == invalid);
+    r.Op = BC250_DPM_TUNE_OP_POWER_CAP;
+    CHECK(TryTune(&r, 200, TuneOk, 1) == 0);
+    CHECK(TryTune(&r, 184, TuneOk, 1) == unsupported);
+    r.PowerCapW = 151; CHECK(TryTune(&r, 200, TuneBadCap, 1) == invalid);
+    r.PowerCapW = 0; CHECK(TryTune(&r, 200, TuneOk, 1) == 0);
+    r.Op = BC250_DPM_TUNE_OP_THERMAL;
+    CHECK(TryTune(&r, 200, TuneOk, 1) == 0);
+    CHECK(TryTune(&r, 184, TuneOk, 2) == 0);
+    r.ZoneStepMs = r.ZoneLeadMs = 0;
+    CHECK(TryTune(&r, 152, TuneOk, 2) == unsupported);
+    r.ZoneDeltaMc = 0; r.ZoneStepMs = 200;
+    CHECK(TryTune(&r, 152, TuneOk, 2) == unsupported);
+    r.ZoneStepMs = 0; r.ZoneLeadMs = 50;
+    CHECK(TryTune(&r, 152, TuneOk, 2) == unsupported);
+    r.ZoneLeadMs = 0;
+    // ABI 3 and 4 require a valid zone step, even when the zone is off.
+    CHECK(TryTune(&r, 200, TuneBadZone, 1) == invalid);
+    CHECK(TryTune(&r, 152, TuneOk, 3) == 0);
+    CHECK(TryTune(&r, 120, TuneOk, 3) == unsupported);
+}
+
 int main(int argc, char **argv)
 {
     BC250_ESCAPE_DPM d;
@@ -665,6 +847,7 @@ int main(int argc, char **argv)
         umaMode=5;CHECK(Bc250BoardMemoryProbe(&p,sizeof(p))==(LONG)0xC00000BB);
         umaMode=6;CHECK(Bc250BoardMemoryProbe(&p,sizeof(p))==(LONG)0xC000000D);
     }
+    TestDpmTune();
     printf("Telemetry exports: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
