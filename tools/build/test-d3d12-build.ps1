@@ -72,7 +72,19 @@ try {
         Assert-BuildFailure { Remove-Bc250BuildObjects $dir ($items + $badName) $start } 'Unexpected intermediate'
         Assert-BuildResult (Test-Path -LiteralPath $items[0]) 'Removed part of an invalid list'
     }
-    Remove-Bc250BuildObjects $dir ($items + 'stale.obj' + 'absent.pdb') $start
+    # A reader without delete sharing must not prevent cleanup of later files.
+    $busy = Join-Path $dir 'a-busy.obj'
+    $reader = [IO.File]::Open($busy, 'CreateNew', 'ReadWrite', 'Read')
+    try {
+        $warnings = @(Remove-Bc250BuildObjects $dir ($items + 'a-busy.obj' + 'stale.obj' + 'absent.pdb') $start 3>&1)
+        Assert-BuildResult ($warnings.Count -eq 1 -and $warnings[0] -is [Management.Automation.WarningRecord] -and
+            $warnings[0].Message.Contains($busy)) 'Expected one warning with the busy file name'
+        Assert-BuildResult (Test-Path -LiteralPath $busy) 'Lost the busy file'
+    } finally {
+        $reader.Dispose()
+    }
+    Remove-Bc250BuildObjects $dir @('a-busy.obj') $start
+    Assert-BuildResult (!(Test-Path -LiteralPath $busy)) 'Still present after closing the reader'
     foreach ($name in $items) { Assert-BuildResult (!(Test-Path -LiteralPath $name)) "Still present: $name" }
     foreach ($name in $keep) { Assert-BuildResult (Test-Path -LiteralPath $name) "Lost: $name" }
     'PASS D3D12 intermediate file selection and removal'

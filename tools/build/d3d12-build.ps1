@@ -32,7 +32,13 @@ function Remove-Bc250BuildObjects([string]$Directory, [string[]]$Files, [datetim
         $file.FullName
     }
     foreach ($path in ($remove | Sort-Object -Unique)) {
-        Remove-Item -LiteralPath $path -ErrorAction Stop
+        try {
+            Remove-Item -LiteralPath $path -ErrorAction Stop
+        } catch [IO.IOException] {
+            # Only sharing and lock violations can leave a busy file after a successful build.
+            if ($_.Exception.HResult -notin 0x80070020, 0x80070021) { throw }
+            Write-Warning "Kept busy build file: $path"
+        }
     }
 }
 
