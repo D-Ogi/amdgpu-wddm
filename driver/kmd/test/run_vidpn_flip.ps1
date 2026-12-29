@@ -82,7 +82,8 @@ param(
                  'detach-retires-clone-source',
                  'writer-skip-admission-gate',
                  'writer-skip-stale-epoch-end',
-                 'otg-bind-skips-last-target')][string]$Mutation = '',
+                 'otg-bind-skips-last-target',
+                 'destroy-skip-section-failure')][string]$Mutation = '',
     [switch]$Lab,
     [ValidateRange(0, 32)][int]$MaxParallel = 0
 )
@@ -430,6 +431,10 @@ $mutations = [ordered]@{
     'otg-bind-skips-last-target' = @{ find = "    if (SourceId < count && TargetId != 0u && TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)`n        wddm->Source[SourceId].LastTargetId = TargetId;"
         with = '    (void)count;'
         why = 'WddmOtgBind fails to seed Source[SourceId].LastTargetId on route acceptance' }
+    'destroy-skip-section-failure' = @{
+        find = "        status = WddmSection(Device, WddmDestroyTakeLocked, &d);`n        if (!NT_SUCCESS(status)) {`n            WddmWriterSectionFailure(Device, Wddm, status);`n            return status;`n        }"
+        with = "        status = WddmSection(Device, WddmDestroyTakeLocked, &d);`n        if (!NT_SUCCESS(status)) {`n            return status;`n        }"
+        why = 'WddmDestroyRestoreSource skips WddmWriterSectionFailure recovery handoff after successful BeginClaim' }
 }
 
 # The lab flavour's controls (-Lab): the witnesses read after the shipping decision and never change it.

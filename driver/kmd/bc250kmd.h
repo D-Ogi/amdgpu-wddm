@@ -1947,6 +1947,8 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
 // Invalidate keeps the reserved surface unless a new deposit must be programmed. No application address escapes L.
 #include "flip_state.h"
 #include "source_scanout.h"
+// After a successful BeginClaim, a caller must execute either EndClaim with the same claim or
+// WddmWriterSectionFailure handoff, never both and never neither.
 BOOLEAN WddmPrimaryExclusiveBeginClaim(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind,
                                        _Out_ BC250_WRITER_CLAIM* Claim, _Out_opt_ BOOLEAN* Untouched);
 NTSTATUS WddmWriterResumeClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim);

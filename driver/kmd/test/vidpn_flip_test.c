@@ -6334,6 +6334,12 @@ static void TestInterposeEpochAdvance(BC250_DEVICE *d)
     (void)WddmWriterGatePause(d, BC250_WRITER_BARRIER_NONE, 0ul, TRUE, NULL);
 }
 
+static void TestArmNextSyncRefusal(BC250_DEVICE *d)
+{
+    (void)d;
+    sync_refusals = 1u;
+}
+
 static void TestInterposeD3BetweenSources(BC250_DEVICE *d)
 {
     (void)WddmWriterGatePause(d, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, NULL);
@@ -6951,6 +6957,80 @@ int main(void)
         CHECK(claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && !gw.Source[1].WriterActive &&
               (gw.Source[0].PrimarySequence & 1) == 0 && (gw.Source[1].PrimarySequence & 1) == 0 &&
               hardware == hwBefore && gw.Faulting == 0 && gw.WriterRecovery == 0);
+    }
+    /* Post-BeginClaim section failure handoff in WddmDestroyRestoreSource:
+     * Point 1 (immediately after failed Destroy), Point 2 (after fault DPC),
+     * Point 3 (after adapter reset with new epoch and late stale EndClaim). */
+    {
+        BC250_DEVICE gd;
+        BC250_WDDM gw;
+        BC250_WDDM_OBJECT obj = {0};
+        BC250_WRITER_CLAIM oldClaim = {0};
+        BC250_WRITER_CLAIM claimB = {0};
+        BOOLEAN untouched = FALSE;
+        BOOLEAN ran = FALSE;
+        unsigned hwBefore, dpcsBefore;
+
+        Setup(&gd, &gw, 0);
+        obj.Magic = BC250_WDDM_MAGIC_ALLOCATION;
+        obj.Serial = 77ull;
+        obj.UmdAlloc = 1;
+        obj.ScanoutRequested = 1;
+        obj.Scannable = 1;
+        obj.ScanoutWidth = 1366;
+        obj.ScanoutHeight = 768;
+        obj.ScanoutPitch = 5632;
+        obj.ScanoutFormat = D3DDDIFMT_A8R8G8B8;
+        obj.UmdBytes = 5632ull * 768;
+        gw.Source[0].ScanoutObject = (LONGLONG)obj.Serial;
+        gw.Source[0].PrimaryAddress.QuadPart = 0x58000;
+        gw.Source[0].PrimaryPitch = 5632;
+        gw.Source[0].PrimaryBytes = 5632ull * 768;
+        gw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
+
+        after_section_routine = WddmWriterRetiredLocked;
+        after_section = TestArmNextSyncRefusal;
+        hwBefore = hardware;
+        dpcsBefore = dpcs;
+        CHECK(!NT_SUCCESS(Destroy(&gd, &obj)));
+
+        /* Point 1: claim abandoned into recovery handoff, DPC queued, zero extra HW writes. */
+        CHECK(gw.Source[0].WriterActive && (gw.Source[0].PrimarySequence & 1) == 1);
+        CHECK(gw.WriterRecovery == 1 && gw.Faulting == 0);
+        CHECK(dpcs == dpcsBefore + 1u && hardware == hwBefore);
+        oldClaim.SourceId = 0u;
+        oldClaim.Generation = (ULONG)gw.Source[0].PrimarySequence - 1u;
+        oldClaim.Epoch = gw.Source[0].WriterEpoch;
+        CHECK(oldClaim.Epoch != 0ul);
+
+        /* Point 2: fault DPC moves device to Faulting and blocks new BeginClaim. */
+        FaultDpc(&gd);
+        CHECK(gw.WriterRecovery == 0 && gw.Faulting == 1);
+        CheckFault(BC250_FLIP_FAULT_SECTION, BC250_WDDM_NODE_3D);
+        CHECK(!WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_MODESET_COMMIT, &claimB, &untouched) &&
+              gw.WriterFaulting != 0 && hardware == hwBefore);
+
+        /* Point 3: adapter reset advances epoch, clears abandoned writer, new claim succeeds,
+         * and late EndClaim with oldClaim is rejected without touching claimB or hardware. */
+        gw.Faulting = 0;
+        gw.WriterRecovery = 0;
+        gw.FaultNotify = 0;
+        CHECK(WddmWriterGatePause(&gd, BC250_WRITER_BARRIER_TDR, 0ul, TRUE, &ran) && ran);
+        CHECK(!gw.Source[0].WriterActive && (gw.Source[0].PrimarySequence & 1) == 0 &&
+              gw.Source[0].PrimaryNeedsRestore);
+        CHECK(WddmWriterGateResume(&gd, BC250_WRITER_BARRIER_TDR, &ran) && ran);
+        CHECK(WddmPrimaryExclusiveBeginClaim(&gd, 0u, BC250_WRITER_MODESET_COMMIT, &claimB, &untouched));
+        CHECK(claimB.Epoch != oldClaim.Epoch && gw.Source[0].WriterActive);
+        hwBefore = hardware;
+        CHECK(WddmPrimaryExclusiveEndClaim(&gd, &oldClaim, TRUE) == STATUS_INVALID_DEVICE_STATE);
+        CHECK(gw.Source[0].WriterActive && gw.Source[0].WriterEpoch == claimB.Epoch &&
+              hardware == hwBefore && gw.Faulting == 0 && gw.WriterRecovery == 0);
+        CHECK(WddmPrimaryExclusiveEndClaim(&gd, &claimB, FALSE) == STATUS_SUCCESS &&
+              !gw.Source[0].WriterActive);
+
+        after_section = NULL;
+        after_section_routine = NULL;
+        sync_refusals = 0;
     }
     CHECK(!in_lock);
     printf("vidpn publication: %u checks, %u failures\n",checks,fails);
