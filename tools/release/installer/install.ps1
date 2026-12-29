@@ -277,11 +277,17 @@ function Invoke-Preflight {
     elseif ($dev.Count -gt 1) { Add-Check 'BC-250 GPU' 'fail' "$($dev.Count) matching devices; exactly one is supported" 'gpu.several' }
     else {
         $script:Device = $dev[0]
-        $script:BoardFeaturesAllowed = $script:EfiBoardDecision.Allowed
+        $script:BoardFeaturesAllowed = [bool](Test-Bc250BoardIdentity -Board $board -Bios $bios -DeviceId ([string]$dev[0].DeviceID))
         $svc = Get-DeviceServiceName -InstanceId $dev[0].DeviceID
         $script:DeviceService = $svc
         Add-Check 'BC-250 GPU' 'ok' "found ($boardText), current driver service: $(if ($svc) { $svc } else { 'none' })" 'gpu.ok'
         $script:DriverOwner = Read-DeviceDriverOwner -InstanceId $dev[0].DeviceID
+    }
+    # A family can restrict the functions of a confirmed board. Only a dry run can simulate a missing device.
+    $script:BoardFunctions = @()
+    if ($script:BoardFeaturesAllowed) {
+        $id = if ($dev.Count -eq 1) { [string]$dev[0].DeviceID } else { $script:HardwareIdPrefix }
+        $script:BoardFunctions = @((Get-DriverFamilyEntryForDeviceId -DeviceId $id).functions)
     }
 
     # The detail names the source that decided; a firmware without Secure Boot reads "off (not built into the firmware)".
@@ -738,6 +744,8 @@ function Invoke-Verify {
         $n = (Remove-OldCopies -Directory $InstallRoot -Recurse) + (Remove-OldCopies -Directory (Join-Path $env:windir 'System32') -Filter 'bc250umd.dll.old-*') + (Remove-OldCopies -Directory (Join-Path $env:windir 'SysWOW64') -Filter 'bc250umd.dll.old-*')
         if ($n) { Write-Info "removed $n old copies of replaced files" }
     }
+    # Verification after a restart skips Invoke-Preflight. Do not reuse its decision.
+    $script:BoardFunctions = @()
     $dev = @(Get-Bc250Device)
     if ($dev.Count -ne 1) {
         Add-Result 'device' $false 'BC-250 GPU not found'
@@ -752,6 +760,9 @@ function Invoke-Verify {
     try { $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction Stop) } catch { $board = @() }
     try { $bios = @(Get-CimInstance Win32_BIOS -ErrorAction Stop) } catch { $bios = @() }
     $script:EfiBoardDecision = Get-EfiBoardDecision -Devices $dev -Board $board -Bios $bios
+    if ($script:EfiBoardDecision.Allowed -or $script:EfiBoardDecision.Reason -eq 'disabled') {
+        $script:BoardFunctions = @((Get-DriverFamilyEntryForDeviceId -DeviceId $id).functions)
+    }
     $svc = Get-DeviceServiceName -InstanceId $id
     $pnp = Get-PnpDevice -InstanceId $id
     $owner = Read-DeviceDriverOwner -InstanceId $id
@@ -1126,7 +1137,9 @@ function Invoke-Verify {
             else { Add-Warning 'H.264 encoder' "the registration is not right: $($mftState.detail). $mftWhere. Remedy: run install.cmd -Repair, and send the support report if it stays. The driver itself is not affected." }
         }
     } catch { Add-Info 'H.264 encoder' "not checked: $($_.Exception.Message)" }
-    if ($state -and (($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) -or ($state.PSObject.Properties['tpm_servicer'] -and $state.tpm_servicer))) {
+    if ($script:BoardFunctions -ccontains 'tpm' -and $state -and
+        (($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) -or
+         ($state.PSObject.Properties['tpm_servicer'] -and $state.tpm_servicer))) {
         if ($PreSettings) {
             Add-Info 'TPM servicer' 'skipped: installation stopped before the settings/finish stages because the driver did not start'
         } else {
@@ -1335,12 +1348,15 @@ $script:EfiStagePlan = [pscustomobject]@{ selected = $false; stage_in_phase2 = $
 $script:EfiDiskChoices = @()
 $script:EfiSelectedDisk = $EfiTargetDisk
 $script:EfiStageProbeEspRoot = ''
+# EFI status uses the TPM witness to identify the target volume. Check both
+# functions before discovery or a takeover that can revert a pending stage.
+$canStageEfi = $script:BoardFunctions -ccontains 'efi-stage' -and $script:BoardFunctions -ccontains 'tpm'
 try {
     if (-not $efiRecovery.Valid) {
         Write-Warn2 $efiRecovery.Warning
     } elseif ($efiRecovery.Action) {
         Write-Info "EFI recovery pending ($($efiRecovery.Action)). Do not replace the stage."
-    } elseif ($script:BoardFeaturesAllowed) {
+    } elseif ($canStageEfi) {
         $script:EfiStagePayload = Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest
         if ($script:EfiStagePayload) {
             $script:HasFullCksKit = [bool]($script:EfiStagePayload.PkEslPath -and $script:EfiStagePayload.KekEslPath -and
@@ -1407,7 +1423,7 @@ try {
             }
         }
     } else {
-        Write-Log '   EFI stage discovery skipped: board features require positive BC-250 board identification'
+        Write-Log '   EFI stage discovery skipped: the board identity or family does not allow EFI staging'
     }
 } catch { Write-Log "   EFI stage discovery skipped: $($_.Exception.Message)" }
 $restarts = 0
@@ -1871,7 +1887,8 @@ if ($state.phase -in @('new', 'recovered-for-uninstall')) {
             $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } else { 'enforce' }
             $resolvedSbWindows = Resolve-EfiSbWindowsValue -ExplicitSbWindows $EfiSbWindows -EfiEnableBoot $true `
                 -HasFullSbKit $true -SecureBoot ([string]$script:SecureBoot) -State $state -EspRoot $script:EfiStageProbeEspRoot
-            $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
+            $efiOpts = New-EfiStageOptions -CoreUnlock ($script:BoardFunctions -ccontains 'cores' -and -not [bool]$DisableCoreUnlock) `
+                -PreOsTpm ($script:BoardFunctions -ccontains 'tpm' -and -not [bool]$DisablePreOsTpm) `
                 -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
             $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
             Initialize-Closure
@@ -2071,11 +2088,11 @@ Invoke-Change "add the release test certificate $($cert.Thumbprint) to LocalMach
 
 # Files. Each payload directory goes to the same name under the install root; wow64 holds the x86 builds (BD-064).
 # One decision, in one tested function (Get-InstallPayloadDirs, BD-183): a one-element list must stay a list.
-$hasTpmPayload = ($script:BoardFeaturesAllowed -and (Test-TpmServicerPayload -PackageRoot $package))
+$hasTpmPayload = ($script:BoardFunctions -ccontains 'tpm' -and (Test-TpmServicerPayload -PackageRoot $package))
 $dirs = Get-InstallPayloadDirs -DriverStoreUmd $driverStoreUmd `
     -HasSystemTuning (Test-Path -LiteralPath (Join-Path $package 'payload\system-tuning')) `
     -HasControl (-not $NoControlApp -and (Test-Path -LiteralPath (Join-Path $package 'payload\control'))) `
-    -HasEfi ($script:BoardFeaturesAllowed -and (Test-Path -LiteralPath (Join-Path $package 'payload\efi'))) `
+    -HasEfi ($canStageEfi -and (Test-Path -LiteralPath (Join-Path $package 'payload\efi'))) `
     -HasTpm $hasTpmPayload
 # The H.264 encoder Media Foundation transform (M15.11, driver/umd/mft-h264/INSTALL.md): the release decides whether
 # it is installed at all (manifest.json "mft_h264"). The decision is taken here, before the first change of this
@@ -3076,7 +3093,7 @@ try {
     }
 } catch { Write-Warn2 "the temporary files of earlier versions were not removed ($($_.Exception.Message)); this changes nothing of this installation" }
 Invoke-SelectedSystemTuning -Selected ([bool]$ApplySystemTuning) -Action ApplyRecommended -PackageRoot $package
-if ($hasTpmPayload -and $script:BoardFeaturesAllowed) {
+if ($hasTpmPayload -and $script:BoardFunctions -ccontains 'tpm') {
     $tpmInstallDesc = "install Windows TPM 2.0 runtime servicer ($InstallRoot\tpm\driver\tpmserv.inf and Bc250TpmCore service)"
     $tpmRes = $null
     if ($script:DryRunMode) {
@@ -3119,10 +3136,10 @@ $prevEfiGuid = if ($prevEfiStage -is [Collections.IDictionary]) {
 } else { $null }
 $phase2EfiRes = $null
 $phase2SbWindows = ''
-if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage -and -not $script:EfiStagePhase2) {
+if ($canStageEfi -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage -and -not $script:EfiStagePhase2) {
     Write-Info "EFI stage: skipped ($($script:EfiStagePlan.reason)); current Windows boot trust route stays unchanged"
 }
-if ($script:BoardFeaturesAllowed -and $script:EfiStagePhase2 -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
+if ($canStageEfi -and $script:EfiStagePhase2 -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
     $efiPayload = $(if ($script:EfiStagePayload) { $script:EfiStagePayload } else { Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest })
     $alreadyStagedInPhase1 = (-not $Repair -and $efiPayload -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
         [string]$state.efi_stage.version -eq [string]$efiPayload.Version -and [bool]$state.efi_stage.cks_policy_staged -and
@@ -3158,7 +3175,8 @@ if ($script:BoardFeaturesAllowed -and $script:EfiStagePhase2 -and -not $SkipEfiS
         $resolvedSbWindows = Resolve-EfiSbWindowsValue -ExplicitSbWindows $EfiSbWindows -EfiEnableBoot $efiEnableBoot `
             -HasFullSbKit $hasFullSbKit -SecureBoot ([string]$script:SecureBoot) -State $state -EspRoot $phase2EspRoot
         $phase2SbWindows = [string]$resolvedSbWindows
-        $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
+        $efiOpts = New-EfiStageOptions -CoreUnlock ($script:BoardFunctions -ccontains 'cores' -and -not [bool]$DisableCoreUnlock) `
+            -PreOsTpm ($script:BoardFunctions -ccontains 'tpm' -and -not [bool]$DisablePreOsTpm) `
             -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
         $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
         $efiDesc = "manage EFI stage bc250-stage.efi on ESP (Layer 1 files; boot entry=$efiEnableBoot, cks=$efiInstallCks, disk=$EfiTargetDisk, keys=$([bool]$EnrollSecureBootKeys))"
@@ -3235,7 +3253,7 @@ if ($efiRecovery.Valid -and -not $efiRecovery.Action -and $state.PSObject.Proper
     } else {
         $efiSt.PSObject.Properties['boot_entry_permanent'] -and [bool]$efiSt.boot_entry_permanent
     }
-    if ($script:BoardFeaturesAllowed -and $efiStRoute -ne 'mbr-usb' -and -not $efiAlreadyPerm -and $prevEfiUnpromoted) {
+    if ($canStageEfi -and $efiStRoute -ne 'mbr-usb' -and -not $efiAlreadyPerm -and $prevEfiUnpromoted) {
         if ($efiSt -is [Collections.IDictionary]) {
             $efiSt['boot_entry_pending'] = $true
         } else {

@@ -14,7 +14,8 @@ namespace AmdgpuWddmControl
         public const uint Fan = 2, Gpu = 4, Cpu = 8, Memory = 16;
         public const uint WideGpu = 1, WideCpu = 2, WidePowerCap = 4;
         readonly uint[] words;
-        BoardCapabilities(uint[] value) { words = value; }
+        readonly DriverFamilyPciEntry board;
+        BoardCapabilities(uint[] value, DriverFamilyPciEntry entry = null) { words = value; board = entry; }
         // The board in force for the whole process. A decision reads several of its values, so it changes only between two
         // decisions: on the thread of the window (MainForm.Apply), or before the work of a run without a window.
         // Other threads (the support report) can read it at that time: one read of Current for each decision there, or Decide.
@@ -33,7 +34,32 @@ namespace AmdgpuWddmControl
         }
         public static void Replace(BoardCapabilities value) { current = value ?? new BoardCapabilities(new uint[328]); }
         public uint this[int i] { get { return words[i]; } }
-        public bool Allows(uint permission) { return words[5] == 1 && words[7] == 0 && (words[6] & (1 | permission)) == (1 | permission); }
+        // Only the KMD can confirm BC250_BOARD_MEMORY_PROVIDER_BC250_ABL (1).
+        // Its active interface flags and the manifest must both allow the operation.
+        bool Active(uint permission) { return words[5] == 1 && words[7] == 0 && (words[6] & (1 | permission)) == (1 | permission); }
+        internal bool HasFunction(string name, uint permission)
+        {
+            return Active(permission) && board != null && board.Functions.Contains(name);
+        }
+        public bool Allows(uint permission)
+        {
+            return Active(permission) && board != null &&
+                ((permission & Fan) == 0 || board.Functions.Contains("fan")) &&
+                ((permission & Memory) == 0 || board.Functions.Contains("uma")) &&
+                ((permission & (Gpu | Cpu)) == 0 || (board.Functions.Contains("clocks") && board.Functions.Contains("voltage"))) &&
+                ((permission & Cpu) == 0 || board.Functions.Contains("cores"));
+        }
+
+        internal bool AllowsAction(string action)
+        {
+            uint permission = ActionPermission(action ?? "");
+            if (permission == 0) return true;
+            // These actions share a GPU interface but each uses only one function.
+            if (action == "enable-dpm" || action == "set-clocks") return HasFunction("clocks", permission);
+            if (action.StartsWith("cu-", StringComparison.Ordinal)) return HasFunction("cu-mode", permission);
+            if (action == "undo" || action == "reset-defaults") return Allows(permission) && HasFunction("cu-mode", Gpu);
+            return Allows(permission);
+        }
         public bool WideGpuActive { get { return words[4] >= 5 && (words[326] & WideGpu) != 0; } }
         public bool WideCpuActive { get { return words[4] >= 5 && (words[326] & WideCpu) != 0; } }
         public bool PowerCapActive { get { return words[4] >= 5 && (words[326] & WidePowerCap) != 0; } }
@@ -80,6 +106,11 @@ namespace AmdgpuWddmControl
         // SettingsSearch.AllowedHere answers it for the board in force.
         static void Require(bool condition) { if (!condition) throw new FormatException("Invalid board capabilities"); }
         public static BoardCapabilities Parse(byte[] b)
+        {
+            return Parse(b, DriverFamilies.Manifest);
+        }
+
+        internal static BoardCapabilities Parse(byte[] b, DriverFamilyManifest manifest)
         {
             Require(b != null && (b.Length == Bytes || b.Length == Abi4Bytes || b.Length == Abi3Bytes));
             int nWords = b.Length / 4;
@@ -129,7 +160,7 @@ namespace AmdgpuWddmControl
                     if (i != 0) Require(w[o] > w[o-2] && w[o+1] >= w[o-1]);
                 }
             }
-            return new BoardCapabilities(w);
+            return new BoardCapabilities(w, manifest.Bc250);
         }
 
         // ABI 4 fine GPU clock grid (words 192..319): FineGpuStepMHz, FineGpuPointCount, FineOcPointCount,

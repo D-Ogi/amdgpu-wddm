@@ -72,8 +72,8 @@ static partial class UnitTests
         Check(wql.StartsWith("(") && wql.EndsWith(")") && wql.Contains("DEV_13FE") && !wql.Contains("DEV_15BF"), "WQL filter is parenthesized and carries declared release IDs only");
         var parsedLab = DriverFamilies.ParseReleaseEntries(
             "{\"schema\":1,\"service\":\"bc250kmd\",\"display_class_guid\":\"{4d36e968-e325-11ce-bfc1-08002be10318}\",\"families\":[" +
-            "{\"id\":\"a\",\"status\":\"release\",\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"13FE\",\"audio_device\":\"13FF\",\"board_features\":true}]}," +
-            "{\"id\":\"b\",\"status\":\"lab-only\",\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"15BF\",\"board_features\":false}]}]}");
+            "{\"id\":\"a\",\"status\":\"release\",\"functions\":[\"fan\"],\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"13FE\",\"audio_device\":\"13FF\",\"board_features\":true}]}," +
+            "{\"id\":\"b\",\"status\":\"lab-only\",\"functions\":[],\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"15BF\",\"board_features\":false}]}]}");
         Equal(1, parsedLab.Length, "ParseReleaseEntries excludes lab-only families");
         Check(parsedLab[0].BoardFeatures, "ParseReleaseEntries keeps board_features flag");
         bool badHexThrew = false;
@@ -81,7 +81,7 @@ static partial class UnitTests
         {
             DriverFamilies.ParseManifest(
                 "{\"schema\":1,\"service\":\"bc250kmd\",\"display_class_guid\":\"{4d36e968-e325-11ce-bfc1-08002be10318}\",\"families\":[" +
-                "{\"id\":\"a\",\"status\":\"release\",\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"ZZZZ\",\"board_features\":false}]}]}");
+                "{\"id\":\"a\",\"status\":\"release\",\"functions\":[],\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"ZZZZ\",\"board_features\":false}]}]}");
         }
         catch (InvalidOperationException) { badHexThrew = true; }
         Check(badHexThrew, "ParseManifest rejects non-hex PCI device ID");

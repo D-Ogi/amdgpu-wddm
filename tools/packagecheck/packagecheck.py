@@ -49,6 +49,12 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from family_functions import function_errors
+finally:
+    sys.path.pop(0)
+
 TOOL_VERSION = "1.0"
 
 REPO = Path(__file__).resolve().parents[2]          # ...\bc250-win
@@ -79,7 +85,12 @@ def resolve_families_manifest(manifest_path=None, package_dir=None):
     raise FileNotFoundError("driver family manifest (families.json) not found")
 
 
-def load_families_manifest(manifest_path=None, package_dir=None):
+def _board_rows(families):
+    return {(fam["id"], fam["board_provider"], row["vendor"].upper(), row["device"].upper())
+            for fam in families for row in fam["pci_ids"] if row["board_features"]}
+
+
+def load_families_manifest(manifest_path=None, package_dir=None, board_caps=None):
     path = resolve_families_manifest(manifest_path=manifest_path, package_dir=package_dir)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -93,7 +104,23 @@ def load_families_manifest(manifest_path=None, package_dir=None):
         raise OSError("invalid display_class_guid in %s" % path)
     by_inf = {}
     all_ids = []
-    for fam in data.get("families", []):
+    families = data.get("families")
+    try:
+        problems = function_errors(families, Path(board_caps).read_bytes() if board_caps is not None else None)
+    except ValueError as exc:
+        raise OSError("invalid BOARD_CAPS for %s: %s" % (path, exc)) from exc
+    if problems:
+        raise OSError("invalid family in %s: %s" % (path, problems[0]))
+    # A packaged manifest must keep the board assignment checked against device_profile.h.
+    source = REPO / "driver" / "families.json"
+    if source.is_file() and source.resolve() != path.resolve():
+        try:
+            reference = json.loads(source.read_text(encoding="utf-8"))["families"]
+            if function_errors(reference) or _board_rows(reference) != _board_rows(families):
+                raise OSError("board functions differ from %s in %s" % (source, path))
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise OSError("invalid board functions in %s: %s" % (source, exc))
+    for fam in families:
         if fam.get("status") != "release":
             continue
         inf_name = Path(str(fam.get("inf", ""))).name.lower()
@@ -710,7 +737,7 @@ def catalog_member_names(path):
 
 class PackageCheck:
     def __init__(self, directory, model=None, expect_version=None, expect_commit=None,
-                 kits=None, use_tools=True, tmp=None, load=False, families_manifest=None):
+                 kits=None, use_tools=True, tmp=None, load=False, families_manifest=None, board_caps=None):
         self.dir = Path(directory).resolve()
         self.model = model
         self.expect_version = expect_version
@@ -720,6 +747,7 @@ class PackageCheck:
         self.tmp = tmp
         self.load = load
         self.families_manifest_path = Path(families_manifest) if families_manifest else None
+        self.board_caps = board_caps
         self.families = None
         self.report = Report()
         self.inf = None
@@ -740,7 +768,7 @@ class PackageCheck:
             r.error("package", "PKG001", "not a directory: %s" % self.dir)
             return r
         self.families = load_families_manifest(
-            manifest_path=self.families_manifest_path, package_dir=self.dir
+            manifest_path=self.families_manifest_path, package_dir=self.dir, board_caps=self.board_caps
         )
         self.collect_files()
         if not self.find_inf():
@@ -1901,6 +1929,8 @@ def build_parser():
                    help="write a SHA-256 manifest of the package: hash, size, name per file")
     p.add_argument("--families-manifest", metavar="FILE",
                    help="path to driver/families.json (default: package/installer fallback or repo driver/families.json)")
+    p.add_argument("--board-caps", metavar="FILE", type=Path,
+                   help="compare package functions with the active ABI 5 reply from the board provider host test")
     p.add_argument("-v", "--verbose", action="store_true", help="also print the checks that passed")
     return p
 
@@ -1910,7 +1940,7 @@ def main(argv=None):
     check = PackageCheck(args.package, model=args.model, expect_version=args.expect_version,
                          expect_commit=args.expect_commit, kits=args.kits,
                          use_tools=not args.no_tools, tmp=args.tmp, load=args.load,
-                         families_manifest=args.families_manifest)
+                         families_manifest=args.families_manifest, board_caps=args.board_caps)
     try:
         check.run_all()
     except OSError as exc:

@@ -9,6 +9,7 @@
       "inf": "driver/kmd/bc250kmd.inf",
       "status": "release",
       "board_provider": "asrock-bc250",
+      "functions": ["sensors", "clocks", "fan", "voltage", "cu-mode", "cores", "efi-stage", "tpm", "uma"],
       "board_smbios": {
         "manufacturer": "ASRock",
         "product": "AMD BC-250",
@@ -72,6 +73,7 @@
       "inf": "driver/phoenix/inf/bc250kmd_phoenix.inf",
       "status": "lab-only",
       "board_provider": "none",
+      "functions": [],
       "pci_ids": [
         {
           "vendor": "1002",

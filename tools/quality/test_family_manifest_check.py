@@ -40,6 +40,83 @@ class FamilyManifestCheckTest(unittest.TestCase):
     def test_repo_passes(self) -> None:
         self.assertEqual(fmc.check_repo(self.tmp), [])
 
+    def test_function_list_is_a_set_and_matches_the_provider(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        cyan, phoenix = data["families"]
+        supported = ["sensors", "clocks", "fan", "voltage", "cu-mode", "cores", "efi-stage", "tpm", "uma"]
+        self.assertCountEqual(cyan["functions"], supported)
+        self.assertEqual(phoenix["functions"], [])
+        def check() -> list[str]:
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            return fmc.check_repo(self.tmp, check_hardcoded=False)
+        cyan["functions"] = supported[::-1]
+        self.assertEqual(check(), [])
+        for bad in (None, {}, "fan", [None], [True], [[]], ["Fan"], ["other"], supported + ["fan"],
+                    *(supported[:i] + supported[i+1:] for i in range(len(supported)))):
+            with self.subTest(bad=bad):
+                cyan["functions"] = bad
+                self.assertTrue(any("functions" in e for e in check()))
+        del cyan["functions"]
+        self.assertTrue(any("functions" in e for e in check()))
+        cyan["functions"] = supported
+        for name in supported:
+            phoenix["functions"] = [name]
+            self.assertTrue(any("functions" in e for e in check()))
+        phoenix["functions"] = []
+        phoenix["board_provider"] = cyan["board_provider"]
+        phoenix["functions"] = supported
+        self.assertTrue(any("functions" in e for e in check()))
+        phoenix["board_provider"] = "none"
+        phoenix["functions"] = []
+        cyan["pci_ids"][1]["board_features"] = True
+        self.assertTrue(any("board_features" in e for e in check()))
+
+    def test_board_features_cannot_move_to_another_pci_id(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        rows = {r["device"]: r for r in data["families"][0]["pci_ids"]}
+        rows["13FE"]["board_features"] = False
+        rows["13FC"]["board_features"] = True
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        errors = fmc.check_repo(self.tmp, check_hardcoded=False)
+        for device in ("13FE", "13FC"):
+            self.assertTrue(any(f"1002:{device} board_features disagrees with device_profile.h" in e
+                                for e in errors), errors)
+
+    def test_platform_kind_matches_board_features_in_every_profile(self) -> None:
+        header = self.tmp / "driver/kmd/device_profile.h"
+        original = header.read_text(encoding="utf-8")
+        for device, platform, route, replacement in (
+            ("13FE", "BC250", "DIRECT_DCN", "GENERIC_AMD"),
+            ("13FC", "PS5_OBERON", "EXTERNAL_BRIDGE", "BC250"),
+            ("15BF", "GENERIC_AMD", "DIRECT_DCN", "BC250"),
+            ("15BF", "GENERIC_AMD", "NONE", "BC250"),
+        ):
+            with self.subTest(device=device, route=route):
+                old = f"BC250_PLATFORM_{platform}, BC250_DISPLAY_{route}"
+                new = f"BC250_PLATFORM_{replacement}, BC250_DISPLAY_{route}"
+                changed = original.replace(old, new, 1)
+                self.assertNotEqual(changed, original)
+                header.write_text(changed, encoding="utf-8")
+                errors = fmc.check_repo(self.tmp, check_hardcoded=False)
+                self.assertTrue(any(f"1002:{device} board_features disagrees with device_profile.h" in e
+                                    for e in errors), errors)
+
+    def test_driver_reply_must_agree_with_the_manifest(self) -> None:
+        import struct
+        path = self.tmp / "caps.bin"
+        def check(flags: int, provider: int = 1, abi: int = 5, size: int = 1312) -> list[str]:
+            path.write_bytes(struct.pack("<8I", 0x30353242, 33, 0, 0, abi, provider, flags, 0).ljust(size, b"\0"))
+            return fmc.check_repo(self.tmp, check_hardcoded=False, board_caps=path)
+        self.assertEqual(check(31), [])
+        for bit in (1, 2, 4, 8, 16, 32):
+            self.assertTrue(check(31 ^ bit))
+        self.assertTrue(check(31, provider=0))
+        self.assertTrue(check(31, abi=4))
+        self.assertTrue(check(31, size=1280))
+        self.assertTrue(check(31, size=1313))
+
     def test_boolean_schema_true_fails(self) -> None:
         manifest = self.tmp / "driver/families.json"
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -116,6 +193,7 @@ class FamilyManifestCheckTest(unittest.TestCase):
                 "inf": "driver/kmd/nagiphx.inf",
                 "status": "release",
                 "board_provider": "none",
+                "functions": [],
                 "pci_ids": [
                     {
                         "vendor": "1002",
@@ -141,6 +219,7 @@ class FamilyManifestCheckTest(unittest.TestCase):
                 "inf": "driver/kmd/bc250kmd.inf",
                 "status": "lab-only",
                 "board_provider": "none",
+                "functions": [],
                 "pci_ids": [
                     {
                         "vendor": "1002",
@@ -238,6 +317,7 @@ class FamilyManifestCheckTest(unittest.TestCase):
                 "inf": "driver/kmd/bc250kmd-test-phoenix.inf",
                 "status": "lab-only",
                 "board_provider": "none",
+                "functions": [],
                 "pci_ids": [
                     {
                         "vendor": "1002",

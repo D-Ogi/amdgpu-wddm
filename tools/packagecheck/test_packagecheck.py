@@ -484,12 +484,16 @@ class NegativeTests(TempCaseMixin, unittest.TestCase):
             "families": [
                 {
                     "id": "cyan-skillfish",
+                    "board_provider": "asrock-bc250",
+                    "functions": ["sensors", "clocks", "fan", "voltage", "cu-mode", "cores", "efi-stage", "tpm", "uma"],
                     "inf": "driver/kmd/bc250kmd.inf",
                     "status": "release",
                     "pci_ids": [{"vendor": "1002", "device": "13FE", "board_features": True}],
                 },
                 {
                     "id": "phoenix",
+                    "board_provider": "none",
+                    "functions": [],
                     "inf": "driver/kmd/nagiphx.inf",
                     "status": "release",
                     "pci_ids": [{"vendor": "1002", "device": "15BF", "board_features": False}],
@@ -499,6 +503,66 @@ class NegativeTests(TempCaseMixin, unittest.TestCase):
         report = fixture.check(model="full", families_manifest=manifest)
         self.assertTrue(report.failed)
         self.assertIn("HW006", codes(report, pc.ERROR))
+
+    def test_package_board_reply(self):
+        fixture = PackageFixture(self.tmp / "package-reply")
+        path = self.tmp / "board-caps.bin"
+
+        def reply(flags):
+            return struct.pack("<8I", 0x30353242, 33, 0, 0, 5, 1, flags, 0).ljust(1312, b"\0")
+
+        path.write_bytes(reply(31))
+        report = fixture.check(model="full", board_caps=path)
+        self.assertFalse(report.failed)
+        for bad in (reply(29), reply(31)[:-1], reply(31) + b"\0", reply(63), bytes(1312)):
+            path.write_bytes(bad)
+            with self.assertRaisesRegex(OSError, "BOARD_CAPS"):
+                fixture.check(model="full", board_caps=path)
+
+    def test_board_provider_must_belong_to_a_release_family(self):
+        import json
+        families = json.loads(pc.resolve_families_manifest().read_text(encoding="utf-8"))["families"]
+        owner = next(f for f in families if f["board_provider"] != "none")
+        self.assertEqual(pc.function_errors(families), [])
+        for status in ("lab-only", None, "Release"):
+            with self.subTest(status=status):
+                owner["status"] = status
+                errors = pc.function_errors(families)
+                self.assertTrue(any("release" in e for e in errors), errors)
+
+    def test_function_rules_apply_before_release_filter(self):
+        import json
+        path = self.tmp / "functions.json"
+        data = json.loads(pc.resolve_families_manifest().read_text(encoding="utf-8"))
+        cyan, phoenix = data["families"]
+        supported = cyan["functions"]
+
+        def reject():
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(OSError, "functions"):
+                pc.load_families_manifest(path)
+
+        del cyan["functions"]
+        reject()
+        for value in (None, {}, "fan", [None], supported + ["fan"], supported[1:]):
+            with self.subTest(value=value):
+                cyan["functions"] = value
+                reject()
+        cyan["functions"] = supported
+        cyan["pci_ids"][1]["board_features"] = True
+        reject()
+        cyan["pci_ids"][0]["board_features"] = False
+        reject()
+        cyan["pci_ids"][0]["board_features"] = True
+        cyan["pci_ids"][1]["board_features"] = False
+        phoenix["functions"] = ["fan"]
+        reject()
+        phoenix["functions"] = []
+        phoenix["board_provider"] = cyan["board_provider"]
+        phoenix["functions"] = supported
+        reject()
+        phoenix["pci_ids"][0]["board_features"] = True
+        reject()
 
     def test_missing_or_corrupt_explicit_families_manifest_fails_closed(self):
         fixture = PackageFixture(self.tmp / "neg-bad-manifest")

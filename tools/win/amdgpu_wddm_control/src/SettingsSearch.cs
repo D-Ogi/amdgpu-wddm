@@ -15,6 +15,7 @@ namespace AmdgpuWddmControl
     {
         public string Id, Page;
         public uint Needs;         // what the board must allow for this setting to exist at all; 0: nothing
+        internal string Function;  // a setting that uses only one function of the interface
         public bool ComingLater;
         public string Name { get { return Strings.T("search." + Id); } }
     }
@@ -33,7 +34,8 @@ namespace AmdgpuWddmControl
 
         public static readonly SearchEntry[] Index =
         {
-            E("graphics.clock-auto", "graphics", Gpu), E("graphics.clock-ceiling", "graphics", Gpu), E("graphics.cores", "graphics", Gpu), E("graphics.reset", "graphics"),
+            E("graphics.clock-auto", "graphics", Gpu, "clocks"), E("graphics.clock-ceiling", "graphics", Gpu, "clocks"),
+            E("graphics.cores", "graphics", Gpu, "cu-mode"), E("graphics.reset", "graphics"),
             // The cooler profile of these cards sets the envelope of the graphics chip and of the processor, so both
             // interfaces must be there.
             E("graphics.cpu-speed", "graphics", Gpu | Cpu), E("graphics.cpu-limit", "graphics", Gpu | Cpu),
@@ -77,7 +79,10 @@ namespace AmdgpuWddmControl
             L("later.power", "performance"), L("later.cache-clear", "performance"),
         };
 
-        static SearchEntry E(string id, string page, uint needs = 0) { return new SearchEntry { Id = id, Page = page, Needs = needs }; }
+        static SearchEntry E(string id, string page, uint needs = 0, string function = null)
+        {
+            return new SearchEntry { Id = id, Page = page, Needs = needs, Function = function };
+        }
         static SearchEntry L(string id, string page) { return new SearchEntry { Id = id, Page = page, ComingLater = true }; }
 
         // Whether this board has what a setting needs. The card, the search and the keyboard or pad stop ask this one
@@ -86,7 +91,9 @@ namespace AmdgpuWddmControl
         public static bool AllowedHere(string id)
         {
             var e = Index.FirstOrDefault(x => x.Id == id);
-            return e == null || e.Needs == 0 || BoardCapabilities.Current.Allows(e.Needs);
+            if (e == null || e.Needs == 0) return true;
+            var board = BoardCapabilities.Current;
+            return e.Function == null ? board.Allows(e.Needs) : board.HasFunction(e.Function, e.Needs);
         }
 
         public static string Normalize(string text)

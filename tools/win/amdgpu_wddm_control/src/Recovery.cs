@@ -1410,8 +1410,7 @@ namespace AmdgpuWddmControl
         static ActionPlan PlanForBoard(string action, RecoverySnapshot s, uint? mode, uint? ceiling, IEnumerable<BackupRecord> backups, bool operatorAccepted, PlanArgs more)
         {
             var p = new ActionPlan { Action = action, Board = OcUnlock.Board };
-            uint permission = BoardCapabilities.ActionPermission(action ?? "");
-            if (permission != 0 && !BoardCapabilities.Current.Allows(permission))
+            if (!BoardCapabilities.Current.AllowsAction(action))
                 return Refuse(p, Strings.T("board.unsupported"));
             if (action == OperatorEscape)
             {

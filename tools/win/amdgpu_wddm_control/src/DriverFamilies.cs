@@ -21,13 +21,15 @@ namespace AmdgpuWddmControl
         public readonly string AudioDevice;
         public readonly string Name;
         public readonly bool BoardFeatures;
+        public readonly string BoardProvider;
+        public readonly IList<string> Functions;
         public readonly string HardwareIdPrefix;
         public readonly string HardwareIdPrefixLower;
         public readonly string AudioIdPrefix;
         public readonly string AudioSubKeyToken;
 
         public DriverFamilyPciEntry(string familyId, string status, string vendor, string device,
-            string audioDevice, string name, bool boardFeatures)
+            string audioDevice, string name, bool boardFeatures, string boardProvider = "", string[] functions = null)
         {
             FamilyId = familyId ?? "";
             Status = status ?? "";
@@ -36,6 +38,8 @@ namespace AmdgpuWddmControl
             AudioDevice = audioDevice ?? "";
             Name = name ?? "";
             BoardFeatures = boardFeatures;
+            BoardProvider = boardProvider;
+            Functions = Array.AsReadOnly(functions == null ? new string[0] : (string[])functions.Clone());
             HardwareIdPrefix = @"PCI\VEN_" + Vendor + "&DEV_" + Device;
             HardwareIdPrefixLower = HardwareIdPrefix.ToLowerInvariant();
             AudioIdPrefix = string.IsNullOrEmpty(AudioDevice) ? "" : (@"PCI\VEN_" + Vendor + "&DEV_" + AudioDevice);
@@ -48,6 +52,7 @@ namespace AmdgpuWddmControl
         public readonly string Service;
         public readonly string DisplayClassGuid;
         public readonly IList<DriverFamilyPciEntry> ReleaseEntries;
+        internal readonly DriverFamilyPciEntry Bc250;
         internal readonly IList<string> OwnerOnlyPrefixes;
         public readonly IList<string> ReleaseAudioPrefixes;
         public readonly IList<string> ReleaseAudioSubKeyTokens;
@@ -58,6 +63,10 @@ namespace AmdgpuWddmControl
             Service = service ?? "";
             DisplayClassGuid = displayClassGuid ?? "";
             ReleaseEntries = Array.AsReadOnly(entries ?? new DriverFamilyPciEntry[0]);
+            // The capability reply identifies a provider. It does not identify a PCI row.
+            // Do not guess if two rows claim the same provider.
+            var boards = ReleaseEntries.Where(e => e.BoardFeatures && e.BoardProvider == "asrock-bc250").ToArray();
+            if (boards.Length == 1) Bc250 = boards[0];
             OwnerOnlyPrefixes = Array.AsReadOnly(ownerOnly ?? new string[0]);
             ReleaseAudioPrefixes = Array.AsReadOnly(audioPrefixes ?? new string[0]);
             ReleaseAudioSubKeyTokens = Array.AsReadOnly(audioTokens ?? new string[0]);
@@ -67,7 +76,7 @@ namespace AmdgpuWddmControl
     public static class DriverFamilies
     {
         const string ResourceName = "families.json";
-        static readonly DriverFamilyManifest Manifest = LoadManifest();
+        internal static readonly DriverFamilyManifest Manifest = LoadManifest();
 
         public static string ServiceName { get { return Manifest.Service; } }
         public static string DisplayClassGuid { get { return Manifest.DisplayClassGuid; } }
@@ -189,6 +198,23 @@ namespace AmdgpuWddmControl
             return ParseManifest(json).ReleaseEntries.ToArray();
         }
 
+        static string[] ReadFunctions(IDictionary<string, object> family)
+        {
+            object value;
+            if (family == null || !family.TryGetValue("functions", out value) || !(value is object[]))
+                throw new InvalidOperationException("Expected a functions array in families.json.");
+            var known = new[] { "sensors", "clocks", "fan", "voltage", "cu-mode", "cores", "efi-stage", "tpm", "uma" };
+            var names = new List<string>();
+            foreach (object item in (object[])value)
+            {
+                string name = item as string;
+                if (!known.Contains(name) || names.Contains(name))
+                    throw new InvalidOperationException("Unknown or repeated function in families.json.");
+                names.Add(name);
+            }
+            return names.ToArray();
+        }
+
         public static DriverFamilyManifest ParseManifest(string json)
         {
             var root = new JavaScriptSerializer { MaxJsonLength = 4 << 20 }.DeserializeObject(json ?? "") as IDictionary<string, object>;
@@ -211,7 +237,8 @@ namespace AmdgpuWddmControl
             foreach (object famObj in families)
             {
                 var fam = famObj as IDictionary<string, object>;
-                if (fam == null) continue;
+                var functions = ReadFunctions(fam);
+                string provider = fam.ContainsKey("board_provider") ? fam["board_provider"] as string : null;
                 string status = fam.ContainsKey("status") ? Convert.ToString(fam["status"]) : "";
                 if (status != "release" && status != "lab-only") continue;
                 string fid = fam.ContainsKey("id") ? Convert.ToString(fam["id"]) : "";
@@ -248,7 +275,7 @@ namespace AmdgpuWddmControl
                     var entry = new DriverFamilyPciEntry(
                         fid, status, ven, dev, aud,
                         pci.ContainsKey("name") ? Convert.ToString(pci["name"]) : "",
-                        bf);
+                        bf, provider, functions);
                     list.Add(entry);
                     if (!string.IsNullOrEmpty(entry.AudioIdPrefix))
                     {

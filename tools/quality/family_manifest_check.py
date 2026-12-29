@@ -22,8 +22,15 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packagecheck"))
+try:
+    from family_functions import function_errors
+finally:
+    sys.path.pop(0)
+
 TOOL_FILES_EXPLICIT = (
     "tools/packagecheck/packagecheck.py",
+    "tools/packagecheck/family_functions.py",
     "tools/release/installer/common.ps1",
     "tools/release/installer/diagnostics.ps1",
     "tools/release/installer/efi-stage.ps1",
@@ -301,14 +308,16 @@ def parse_inf_models(inf_path: Path) -> tuple[list[tuple[str, str]], list[str]]:
     return details["hwids"], errors
 
 
-def parse_device_profiles(header_path: Path) -> tuple[dict[tuple[str, str], bool], list[str]]:
-    """Return map of (VENDOR, DEVICE) -> has_nonzero_gc_version from g_Bc250DeviceProfiles[]."""
+def parse_device_profiles(header_path: Path) -> tuple[
+    dict[tuple[str, str], bool], dict[tuple[str, str], set[bool]], list[str]
+]:
+    """Return release GC availability and board eligibility across all profile variants."""
     if not header_path.is_file():
-        return {}, [f"missing device profile header: {header_path}"]
+        return {}, {}, [f"missing device profile header: {header_path}"]
     text = header_path.read_text(encoding="utf-8", errors="replace")
     m = re.search(r"g_Bc250DeviceProfiles\s*\[\s*\]\s*=\s*\{(.*?)\n\};", text, re.DOTALL)
     if not m:
-        return {}, [f"{header_path}: could not locate g_Bc250DeviceProfiles[]"]
+        return {}, {}, [f"{header_path}: could not locate g_Bc250DeviceProfiles[]"]
     body = m.group(1)
     body = re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL)
     body = re.sub(r"//[^\n]*", "", body)
@@ -350,8 +359,16 @@ def parse_device_profiles(header_path: Path) -> tuple[dict[tuple[str, str], bool
             continue
         if all(arm[1] for arm in pp_stack):
             filtered_lines.append(line)
-    body = "\n".join(filtered_lines)
-    profiles: dict[tuple[str, str], bool] = {}
+    release_gc = {pair: _gc_token_is_nonzero(fields[4]) for pair, fields in _profile_rows("\n".join(filtered_lines))}
+    # One PCI ID can have different rows in different lab builds. Check PlatformKind
+    # in every row, including inventory-only rows with a zero GC version.
+    eligibility: dict[tuple[str, str], set[bool]] = {}
+    for pair, fields in _profile_rows(body):
+        eligibility.setdefault(pair, set()).add(len(fields) > 12 and fields[12] == "BC250_PLATFORM_BC250")
+    return release_gc, eligibility, []
+
+
+def _profile_rows(body: str):
     for row_match in re.finditer(r"\{([^{}]+)\}", body):
         fields = _split_c_fields(row_match.group(1))
         if len(fields) < 5:
@@ -368,8 +385,7 @@ def parse_device_profiles(header_path: Path) -> tuple[dict[tuple[str, str], bool
         if not dm:
             continue
         dev = dm.group(1).upper()
-        profiles[(ven, dev)] = _gc_token_is_nonzero(fields[4])
-    return profiles, []
+        yield (ven, dev), fields
 
 
 def _collect_tool_files(root: Path) -> list[str]:
@@ -402,11 +418,18 @@ def _build_hardcoded_pci_regex(data: dict) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![0-9A-Fa-f])(0x|DEV_)?(?:{alt})(?![0-9A-Fa-f])", re.IGNORECASE)
 
 
-def check_repo(root: Path, check_hardcoded: bool = True) -> list[str]:
+def check_repo(root: Path, check_hardcoded: bool = True, board_caps: Path | None = None) -> list[str]:
     manifest_path = root / "driver" / "families.json"
     data, errors = load_manifest(manifest_path)
     if data is None or errors:
         return errors
+
+    # The provider host test passes the binary reply produced by BoardProviderCaps.
+    try:
+        reply = board_caps.read_bytes() if board_caps is not None else None
+        errors.extend(f"{manifest_path}: {e}" for e in function_errors(data["families"], reply))
+    except (OSError, ValueError) as exc:
+        errors.append(f"{manifest_path}: cannot compare functions: {exc}")
 
     # 1. Every release INF matches its declared release PCI IDs, service, ClassGuid, and models.
     release_by_inf: dict[str, list[dict]] = {}
@@ -469,13 +492,19 @@ def check_repo(root: Path, check_hardcoded: bool = True) -> list[str]:
                 )
 
     # 2. Every release PCI ID exists in device_profile.h with a non-zero GC IP version.
-    profiles, prof_errors = parse_device_profiles(root / "driver" / "kmd" / "device_profile.h")
+    release_gc, eligibility, prof_errors = parse_device_profiles(root / "driver" / "kmd" / "device_profile.h")
     errors.extend(prof_errors)
     for pair in all_release:
-        if pair not in profiles:
+        if pair not in release_gc:
             errors.append(f"driver/kmd/device_profile.h: missing profile row for release PCI {pair[0]}:{pair[1]}")
-        elif not profiles[pair]:
+        elif not release_gc[pair]:
             errors.append(f"driver/kmd/device_profile.h: release PCI {pair[0]}:{pair[1]} has GcVersion == 0")
+
+    for fam in data["families"]:
+        for entry in fam["pci_ids"]:
+            pair = (entry["vendor"], entry["device"])
+            if eligibility.get(pair, {False}) != {entry["board_features"]}:
+                errors.append(f"{manifest_path}: {pair[0]}:{pair[1]} board_features disagrees with device_profile.h")
 
     # 3. No hardcoded family GPU or audio PCI device ID literals in shipping tool files.
     if check_hardcoded:
@@ -501,8 +530,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     ap.add_argument("--skip-hardcoded-check", action="store_true")
+    ap.add_argument("--board-caps", type=Path, help="active ABI 5 reply from the board provider host test")
     args = ap.parse_args(argv)
-    errors = check_repo(args.root, check_hardcoded=not args.skip_hardcoded_check)
+    errors = check_repo(args.root, check_hardcoded=not args.skip_hardcoded_check, board_caps=args.board_caps)
     if errors:
         for e in errors:
             print(f"FAIL: {e}", file=sys.stderr)

@@ -1240,6 +1240,8 @@ try {
                 $EnrollSecureBootKeys = $false; $BitLocker = ''; $EfiKeysDir = ''; $EfiStageDir = ''; $package = $work
                 $script:DryRunMode = $DryRun
                 $script:BoardFeaturesAllowed = $true
+                $script:BoardFunctions = @('efi-stage', 'cores', 'tpm')
+                $canStageEfi = $true
                 $script:EfiStageSelected = $true
                 $script:EfiStagePhase2 = $true
                 $script:EfiStagePlan = [pscustomobject]@{ requires_reset_warning = $false; reason = 'preserve-cks' }
@@ -1288,7 +1290,7 @@ try {
         }
         # The block sets script variables that efi-stage.ps1 reads too ($script:DryRunMode): the later sections get the
         # values back.
-        $p2Names = @('DryRunMode', 'BoardFeaturesAllowed', 'EfiStageSelected', 'EfiStagePhase2', 'EfiStagePlan', 'SecureBoot', 'EfiStageProbeEspRoot', 'EfiStagePayload')
+        $p2Names = @('DryRunMode', 'BoardFeaturesAllowed', 'BoardFunctions', 'EfiStageSelected', 'EfiStagePhase2', 'EfiStagePlan', 'SecureBoot', 'EfiStageProbeEspRoot', 'EfiStagePayload')
         $p2Saved = @{}
         foreach ($nm in $p2Names) {
             $sv = Get-Variable -Name $nm -Scope Script -ErrorAction SilentlyContinue
@@ -1472,6 +1474,7 @@ try {
             $script:DeviceService = 'BasicDisplay'
             $script:Manifest = [pscustomobject]@{ version = '0.7.250-new' }
             $script:EfiStageSelected = $HasEfiKit
+            $script:BoardFunctions = @('efi-stage', 'cores', 'tpm')
             $script:EfiBoardDecision = [pscustomobject]@{ Allowed = $true; Warning = '' }
             $script:HasFullCksKit = $HasEfiKit
             $script:EfiStagePayload = $(if ($HasEfiKit) { [pscustomobject]@{ Version = '0.7.250-new' } } else { $null })
@@ -1656,7 +1659,7 @@ try {
             -and (-not $rTakeoverTsActive.efi_stage_selected) -and (-not $rTakeoverTsActive.phase2_efi_would_run) `
             -and $rTakeoverTsActive.phase -ceq 'testsigning-active' -and $null -eq $rTakeoverTsActive.exit_info) `
             'Pass-3 MUST-FIX: non-EFI takeover under SecureBoot=off + TestSigningActive=true disables in-memory EFI switches and skips Phase 2 EFI staging'
-        Check ($installText -match 'if\s*\(\$script:BoardFeaturesAllowed\s+-and\s+\$script:EfiStagePhase2\s+-and\s+-not \$SkipEfiStage\s+-and\s+-not \$NoEfiStage\s+-and\s+-not \$revertedPendingEfiStage\)') `
+        Check ($installText -match 'if\s*\(\$canStageEfi\s+-and\s+\$script:EfiStagePhase2\s+-and\s+-not \$SkipEfiStage\s+-and\s+-not \$NoEfiStage\s+-and\s+-not \$revertedPendingEfiStage\)') `
             'install.ps1 guards Phase 2 EFI stage entry against EfiStagePhase2 and revertedPendingEfiStage'
         Check ($installText -match 'if\s*\(\$abandonEfiUnderSecureBoot\)\s*\{\s*\$restarts\s*\+=\s*2\s*\}\r?\n\s*elseif\s*\(') `
             'install.ps1 makes BitLocker restart count branches mutually exclusive (if/elseif)'
@@ -1738,6 +1741,7 @@ try {
                 [bool]$RunPreMutation = $false
             )
             $script:BoardFeaturesAllowed = $true
+            $script:BoardFunctions = @('efi-stage', 'cores', 'tpm')
             $script:ServiceName = 'bc250kmd'
             $script:DeviceService = 'bc250kmd'
             $script:Device = [pscustomobject]@{ ConfigManagerErrorCode = $ProblemCode }

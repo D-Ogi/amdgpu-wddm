@@ -57,8 +57,24 @@ function Get-DriverFamiliesManifest {
     $hwPrefixes = @()
     $audioPrefixes = @()
     $pairs = @()
+    $knownFunctions = @('sensors', 'clocks', 'fan', 'voltage', 'cu-mode', 'cores', 'efi-stage', 'tpm', 'uma')
     foreach ($fam in @($doc.families)) {
+        $property = $fam.PSObject.Properties['functions']
+        if (-not $property -or $property.Name -cne 'functions' -or $property.Value -isnot [array]) {
+            throw "invalid functions in driver family manifest ($chosen): expected an array"
+        }
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($name in $property.Value) {
+            if ($name -isnot [string] -or [array]::IndexOf($knownFunctions, $name) -lt 0 -or -not $seen.Add($name)) {
+                throw "invalid functions in driver family manifest ($chosen): unknown or repeated name"
+            }
+        }
         if ([string]$fam.status -ne 'release') { continue }
+        $boardProvider = ''
+        $provider = $fam.PSObject.Properties['board_provider']
+        if ($provider -and $provider.Name -ceq 'board_provider' -and $provider.Value -is [string]) {
+            $boardProvider = $provider.Value
+        }
         $boardMfg = ''
         $boardProd = ''
         $boardSubsys = ''
@@ -97,8 +113,9 @@ function Get-DriverFamiliesManifest {
                 device              = "0x$dev"
                 prefix              = $prefix
                 audio_prefix        = $audioPrefix
-                board_features      = [bool]$p.board_features
-                board_provider      = [string]$fam.board_provider
+                board_features      = ($p.board_features -is [bool] -and $p.board_features)
+                functions           = @($fam.functions)
+                board_provider      = $boardProvider
                 board_manufacturer  = $boardMfg
                 board_product       = $boardProd
                 board_subsystem     = $boardSubsys
@@ -156,6 +173,12 @@ function Get-DriverFamilyEntryForDeviceId {
     return $null
 }
 
+function Test-Bc250BoardEntry {
+    param($Entry)
+    return ($null -ne $Entry -and $Entry.board_features -is [bool] -and $Entry.board_features -and
+        [string]::Equals($Entry.board_provider, 'asrock-bc250', [StringComparison]::Ordinal))
+}
+
 # Positive board identification for board-specific features (EFI stage, TPM filter, HD Audio MSI, board tuning).
 # Mirrors driver/common/board/board_identity.c: requires a declared board_features=true PCI ID, matching PCI
 # subsystem, exactly one SMBIOS baseboard matching Manufacturer/Product, and exactly one BIOS matching the
@@ -163,7 +186,7 @@ function Get-DriverFamilyEntryForDeviceId {
 function Test-Bc250BoardIdentity {
     param($Board, [string]$DeviceId, $Bios = $null, $DevicePairs = $null)
     $entry = Get-DriverFamilyEntryForDeviceId -DeviceId $DeviceId -DevicePairs $DevicePairs
-    if ($null -eq $entry -or -not [bool]$entry.board_features) { return $false }
+    if (-not (Test-Bc250BoardEntry $entry)) { return $false }
 
     $wantSubsys = [string]$entry.board_subsystem
     if ($wantSubsys) {
@@ -274,7 +297,7 @@ function Get-EfiBoardDecision {
     $id = [string]$Devices[0].DeviceID
     if (-not (Get-HardwareIdFromInstanceId $id)) { return $unknown }
     $entry = Get-DriverFamilyEntryForDeviceId -DeviceId $id
-    if (-not $entry -or -not $entry.board_features) { return $other }
+    if (-not (Test-Bc250BoardEntry $entry)) { return $other }
     if ($entry.board_subsystem -and $id -notmatch '&SUBSYS_[0-9a-f]{8}(&|\\|$)') { return $unknown }
     foreach ($item in @(@{ data = $Board; fields = 'Manufacturer', 'Product' },
                         @{ data = $Bios; fields = 'Manufacturer', 'SMBIOSBIOSVersion' })) {
@@ -285,5 +308,13 @@ function Get-EfiBoardDecision {
         }
     }
     if (-not (Test-Bc250BoardIdentity -Board $Board -Bios $Bios -DeviceId $id)) { return $other }
+    # EFI discovery reads a TPM witness, even if the user did not request pre-OS TPM.
+    if ($entry.functions -cnotcontains 'efi-stage' -or $entry.functions -cnotcontains 'tpm') {
+        return [pscustomobject]@{
+            Allowed = $false
+            Reason = 'disabled'
+            Warning = 'EFI recovery data is kept. Retry on the original ASRock BC-250 with a package that supports EFI and TPM.'
+        }
+    }
     return [pscustomobject]@{ Allowed = $true; Reason = 'confirmed'; Warning = '' }
 }

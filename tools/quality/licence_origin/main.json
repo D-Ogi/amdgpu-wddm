@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5864,
+  "ours": 5866,
   "mixed": 79,
   "foreign": 120
  },
@@ -22113,6 +22113,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/packagecheck/family_functions.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/packagecheck/packagecheck.py": {
    "state": "tracked",
    "class": "ours",
@@ -24775,6 +24780,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/test/EfiStageTests.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/test/FamilyFunctionTests.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
