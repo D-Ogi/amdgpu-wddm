@@ -96,10 +96,10 @@ Then dxgkrnl refused each mode with status `0xC01E030A`, and the monitor had no 
 - A program with sync interval 1 and a borderless program without permitted tearing keep the rate of the mode. The Windows setting "Variable refresh rate" does not change this ([M985](../facts/display.md#m985)).
 - When a program is faster than the highest rate, the frame ends at the shortest time. An immediate flip can then tear, as at a fixed rate.
 - When a program is slower than the lowest rate, the monitor gets the old frame again. A flip in this repeated frame can tear. The benchmark of the game has such frames ([M988](../facts/display.md#m988)). Linux prevents this with `apply_below_the_range`. The driver does not have this function.
-- Only a mode set arms the range. A start that finds a running picture with the timing of the wanted mode makes one mode set when the monitor has a range.
-- When this mode set fails and the old mode is on the monitor, the picture stays without variable refresh. The driver then answers the request of Windows as without the mode set. After a mode set that the driver took back, it does not try again for this picture.
+- Only a mode set arms the range or starts HDMI audio on an inherited picture. A start with a running picture of the wanted timing makes one mode set for lab VRR or HDMI audio (`InheritedPictureLacks`).
+- When this mode set fails and the old mode is on the monitor, the picture stays as inherited, without variable refresh or HDMI audio. The driver then answers the request of Windows as without the mode set. After a mode set that the driver took back, it does not try again for this picture.
 - When the driver cannot set the old mode again, the commit fails as with each other mode set, and the output is dark. The commit also fails when the monitor or the register access goes away.
-- The release flavour does not arm the range. It does so when the row of the display controller in `driver/kmd/dcn_caps.h` is `PROVEN`.
+- The release flavour does not arm the variable refresh range. It still performs that one mode set when an HDMI monitor needs audio. It arms the range when the row of the display controller in `driver/kmd/dcn_caps.h` is `PROVEN`.
 - Examine this decision again when a document explains the largest `Duration`, or when Windows sends `FlipImmediateNoTearing`. Do so too when the driver supports virtual display modes.
 
 ## Contract sources

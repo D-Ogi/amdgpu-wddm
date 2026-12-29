@@ -3316,6 +3316,7 @@ static void replacement_blank_failure(void)
         CHECK(!lose_at_retry && second_pass()==1u && !link.KeptOffers && link.Current.Inherited);
         CHECK(device.Connector.FirstFailure.Recorded && saved->Recorded && saved->Original.Recorded);
         CHECK(saved->ReplayAttempted && saved->Status==STATUS_SUCCESS && saved->PreviousTarget.Recorded);
+        CHECK(saved->Failure.Recorded && saved->Failure.Status==r.Status);
         if(loss==4) {
             CHECK(r.Outcome==BC250_PATH_INCOMPLETE && device.CommitBlankPending && !audio_starts);
             CHECK(primary_locks==1 && primary_enters==primary_exits+1);
