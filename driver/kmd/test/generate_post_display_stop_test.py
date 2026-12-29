@@ -14,7 +14,7 @@ parts=[]
 for file,sigs in [('wddm.c',['static const BC250_WDDM_RING* WddmRingRead(',
                              'static BOOLEAN WddmRingPendingLocked(',
                              'static void WddmRingTimerCancelLocked(',
-                             'void WddmStop(']),('board_provider.c',['void BoardProviderUnbind(']),('pnp.c',['NTSTATUS Bc250StopDevice(', 'NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership('])]:
+                             'void WddmStop(']),('board_provider.c',['void BoardProviderUnbind(']),('pnp.c',['static void IommuAdapterStop(', 'NTSTATUS Bc250StopDevice(', 'NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership('])]:
     s=(a.source/file).read_text();parts.extend(function(s,sig) for sig in sigs)
 if a.skip_handoff:
     needle='(void)ConnectorLinkHandoff(device,&handoff);'
