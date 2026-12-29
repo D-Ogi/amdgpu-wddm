@@ -50,6 +50,8 @@ if (-not $Out) { $Out = Join-Path $root 'scratch\build\mft-h264' }
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $src = Join-Path $here 'src'
+# The H.264 tables of the standard are shared with the decoder (driver\umd\h264).
+$shared = (Resolve-Path (Join-Path $here '..\h264')).Path
 $shaderDir = Join-Path $here 'shaders'
 $gen = Join-Path $shaderDir 'gen'
 $sdk = Join-Path $Kits 'microsoft.windows.sdk.cpp\c'
@@ -93,7 +95,8 @@ $shaders = @(
 
 foreach ($s in $shaders) {
     $outHeader = Join-Path $gen $s.Header
-    $args = @('/nologo', '/T', 'cs_5_0', '/E', $s.Entry, '/O3', '/WX',
+    # /I $shared: h264_common.hlsli includes h264/h264_norm.hlsli, which the decoder's shaders include too.
+    $args = @('/nologo', '/T', 'cs_5_0', '/E', $s.Entry, '/O3', '/WX', "/I$shared",
               '/Fh', $outHeader, '/Vn', "g_$($s.Entry)", (Join-Path $shaderDir $s.File))
     $log = & $fxc @args 2>&1
     if ($LASTEXITCODE -ne 0) {
@@ -130,7 +133,7 @@ $inc = @("/I$(Join-Path $msvc.FullName 'include')",
          "/I$sdk\Include\$KitVersion\um",
          "/I$sdk\Include\$KitVersion\shared",
          "/I$sdk\Include\$KitVersion\winrt",
-         "/I$src", "/I$shaderDir")
+         "/I$src", "/I$shared", "/I$shaderDir")
 # /Brepro removes the timestamp from the object and the image, so the same sources give the same bytes. /FC with
 # /d1trimfile: the names of anonymous namespaces hash the source path below the repository only; with the full path
 # in the hash, mfthost.exe of two trees of one commit placed two functions in another order.
@@ -155,8 +158,9 @@ function Invoke-Tool([string]$exe, [string[]]$toolArgs, [string]$what) {
 
 # ---------------------------------------------------------------- core objects
 
-$core = @('h264_tables.cpp', 'h264_syntax.cpp', 'h264_cavlc.cpp', 'gpu_pipeline.cpp',
-          'encoder.cpp', 'mft_h264.cpp', 'mft_register.cpp')
+$core = @((Join-Path $shared 'h264_tables.cpp')) +
+        (@('h264_syntax.cpp', 'h264_cavlc.cpp', 'gpu_pipeline.cpp', 'encoder.cpp', 'mft_h264.cpp',
+           'mft_register.cpp') | ForEach-Object { Join-Path $src $_ })
 $labFlag = '/DAMDGPU_WDDM_LAB_FLAVOUR=1'
 # BD-167: the release flavour compiles the shipped objects with NDEBUG, so an assert() added to them later is gone
 # from the release and live in the lab build. The host test's objects below keep their asserts.
@@ -164,7 +168,7 @@ $releaseFlag = @(if (-not $Lab) { '/DNDEBUG' })
 $coreObjs = @()
 foreach ($c in $core) {
     $obj = Join-Path $Out ([IO.Path]::GetFileNameWithoutExtension($c) + '.obj')
-    Invoke-Tool $cl ($cflags + @(if ($Lab) { $labFlag }) + $releaseFlag + $inc + @("/Fo$obj", (Join-Path $src $c))) "cl $c"
+    Invoke-Tool $cl ($cflags + @(if ($Lab) { $labFlag }) + $releaseFlag + $inc + @("/Fo$obj", $c)) "cl $([IO.Path]::GetFileName($c))"
     $coreObjs += $obj
 }
 # The host test's core: the lab flavour in either build (BD-167), in a directory of its own.
@@ -175,7 +179,7 @@ if (-not $Lab) {
     $testCoreObjs = @()
     foreach ($c in $core) {
         $obj = Join-Path $labCore ([IO.Path]::GetFileNameWithoutExtension($c) + '.obj')
-        Invoke-Tool $cl ($cflags + @($labFlag) + $inc + @("/Fo$obj", (Join-Path $src $c))) "cl $c (lab, host test)"
+        Invoke-Tool $cl ($cflags + @($labFlag) + $inc + @("/Fo$obj", $c)) "cl $([IO.Path]::GetFileName($c)) (lab, host test)"
         $testCoreObjs += $obj
     }
 }

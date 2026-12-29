@@ -1,0 +1,532 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// The host test of the H.264 decoder: the syntax library, the CPU reference reconstruction, and the GPU
+// passes measured against it.
+//
+//   h264dec_host --selftest
+//   h264dec_host --decode stream.264 [--ref ref.yuv] [--out out.yuv] [--gpu]
+//
+// --decode writes the pictures in output order as planar 4:2:0. With --ref it compares each picture with the
+// same picture of a reference decode, byte by byte, and names the first macroblock that differs. The exit code
+// is 0 only when every picture decodes without concealment and matches, 3 when the stream uses a feature that
+// the decoder does not decode yet, and 1 for every other failure.
+//
+// --gpu reconstructs each picture a second time with the compute passes of gpu/ and compares the two, which
+// is the gate of that back end. A picture that needs a pass the GPU does not have yet is counted apart, so
+// the gate measures what exists without the rest of the work hiding it.
+#include "../syntax/bitreader.h"
+#include "../syntax/cabac_reader.h"
+#include "../syntax/cavlc.h"
+#include "../syntax/scaling.h"
+#include "../gpu/d3d11_executor.h"
+#include "../gpu/decoder.h"
+#include "../dxva/frame_decoder.h"
+#include "../dxva/picture_params.h"
+#include "../gpu/passes.h"
+#include "dxva_frames.h"
+#include "gpu_gate.h"
+#include "host_model.h"
+#include "decoder_bounds.h"
+#include "fuzz_corrupt.h"
+#include "nv12_target.h"
+#include "../gpu/pass_runner.h"
+#include <cstdlib>
+#include <memory>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <vector>
+
+using namespace bc250::h264dec;
+
+namespace {
+
+bool ReadFile(const char *path, std::vector<uint8_t> &out) {
+    FILE *f = nullptr;
+    if (fopen_s(&f, path, "rb") != 0 || !f) return false;
+    uint8_t buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.insert(out.end(), buf, buf + n);
+    fclose(f);
+    return true;
+}
+
+int SelfTest() {
+    unsigned failures = 0;
+    auto check = [&](bool ok, const char *what) {
+        printf("  %-52s %s\n", what, ok ? "pass" : "FAIL");
+        if (!ok) ++failures;
+    };
+    check(tests::DecoderBounds() == 0, "picture, reference motion and crop limits");
+    check(CavlcSelfTest() == 0, "CAVLC tables decode back to their own entries");
+    check(CabacSelfTest() == 0, "CABAC tables have their known structure");
+    check(ScalingSelfTest() == 0, "scaling tables and fall-back rules");
+    check(gpu::PassPlanSelfTest() == 0, "the GPU pass plan of a picture");
+    check(dxva::DxvaParamsSelfTest() == 0, "the DXVA structures convert to the library's types");
+    check(dxva::FrameDecoderSelfTest() == 0, "the slice form and the conceal surface of a DXVA frame");
+    check(gpu::PictureStoreSelfTest() == 0, "the picture store refuses a picture that references itself");
+    {
+        // L-1 / C-1 Guard B: PassRunner refuses null device and invalid picture plan.
+        gpu::PassRunner runner;
+        std::string err;
+        const bool nullRefused = !runner.Initialize(nullptr, err);
+        gpu::D3d11Executor exec;
+        bool planRefused = false;
+        if (exec.Initialize(true, err) && runner.Initialize(exec.Device(), err)) {
+            DecodedPicture badPic; // 0x0 invalid plan
+            gpu::StoreBindings dummy{};
+            planRefused = !runner.Record(badPic, dummy, exec.Context(), err);
+            // Re-initialization cleanly resets prior COM objects.
+            planRefused = planRefused && runner.Initialize(exec.Device(), err);
+        }
+        check(nullRefused && planRefused, "PassRunner refuses null device and invalid plan");
+    }
+    check(tests::FuzzCorrupt(0xB250D03600000003ull, 256) == 0,
+          "corrupt-stream fuzz (256 iterations, deterministic)");
+    {
+        // The byte-equality gate of the GPU passes. It needs a Direct3D 11 device, so it is the one
+        // check here that can fail for a reason outside the decoder. It says which.
+        std::string report;
+        const unsigned bad = gpu::GateSelfTest(report);
+        check(bad == 0, "the GPU passes give the same bytes as the CPU reference");
+        fputs(report.c_str(), stdout);
+    }
+    {
+        // The largest picture the capabilities allow: 4096 samples is 256 macroblocks, one more than a
+        // byte holds. A size that wraps to 0 on the way to the store gives a store of no bytes.
+        gpu::D3d11Executor exec;
+        gpu::PictureStore store;
+        std::string error;
+        const uint16_t widthMbs = 256, heightMbs = 2;
+        const bool made = exec.Initialize(true, error) &&
+                          store.Configure(exec.Device(), widthMbs, heightMbs, 1, error);
+        check(made && store.SlotBytes() == 256u * 16u * 2u * 16u * 3u / 2u,
+              "the store holds a picture 256 macroblocks wide");
+        if (!made) printf("    %s\n", error.c_str());
+    }
+    {
+        // The submission pattern the shell's back end must use. It keeps the application's compute
+        // state, which the byte-equality gate above cannot measure: that gate owns its whole device.
+        std::string report;
+        const unsigned bad = gpu::SubmitPatternSelfTest(report);
+        check(bad == 0, "a command list of a deferred context keeps the application's compute state");
+        fputs(report.c_str(), stdout);
+    }
+    {
+        // scaling_list(): list 0 present, delta_scale -8 makes nextScale 0 at j = 0, so the default list applies.
+        // List 1 present with delta_scale 0 sixteen times: every entry is 8. Bits: 1 000010001 | 1 1x16 | 00000.
+        const uint8_t bits[] = {0x84, 0x7F, 0xFF, 0xE0};
+        BitReader r(bits, sizeof(bits));
+        ScalingMatrixSyntax m;
+        const bool ok = ParseScalingMatrix(r, 2, m);
+        const ScalingLists s = DeriveScalingLists(m, ScalingMatrixSyntax{});
+        check(ok && m.useDefault[0] && !m.useDefault[1] && s.list4x4[0][15] == 42 && s.list4x4[1][0] == 8 &&
+                  s.list4x4[1][15] == 8 && s.list4x4[2][0] == 8,
+              "scaling_list() syntax and UseDefaultScalingMatrixFlag");
+    }
+    {
+        // ue(v) and se(v) of clause 9.1: 1, 010, 011, 00100 -> 0, 1, 2, 3; then se 010 -> 1, 011 -> -1.
+        const uint8_t bits[] = {0xA6, 0x44, 0xC0}; // 1 010 011 00100 | 010 011 | 000000
+        BitReader r(bits, sizeof(bits));
+        const uint32_t a = r.Ue(), b = r.Ue(), c = r.Ue(), d = r.Ue();
+        const int32_t e = r.Se(), f = r.Se();
+        check(a == 0 && b == 1 && c == 2 && d == 3 && e == 1 && f == -1 && !r.Error(), "ue(v) and se(v)");
+    }
+    {
+        // Emulation prevention: 00 00 03 01 carries 00 00 01.
+        const uint8_t nal[] = {0x65, 0x00, 0x00, 0x03, 0x01, 0x80};
+        Rbsp rbsp;
+        const bool ok = ExtractRbsp(nal, sizeof(nal), rbsp);
+        check(ok && rbsp.nalUnitType == 5 && rbsp.nalRefIdc == 3 && rbsp.bytes.size() == 4 && rbsp.bytes[2] == 0x01,
+              "emulation prevention bytes are removed");
+    }
+    {
+        const uint8_t stream[] = {0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 4, 5, 0};
+        const auto spans = SplitAnnexB(stream, sizeof(stream));
+        check(spans.size() == 3 && spans[0].size == 3 && spans[1].size == 2 && spans[2].size == 3,
+              "Annex B start codes split the NAL units");
+    }
+    printf("selftest: %u failure(s)\n", failures);
+    return failures ? 1 : 0;
+}
+
+// The first sample where two reconstructions of one picture differ, with the record of the macroblock
+// that holds it, which says which pass owns it. Both comparisons below report through this.
+std::string DescribeDifference(const DecodedPicture &pic, const Frame &cpu, const Frame &out) {
+    char line[256] = {};
+    for (size_t i = 0; i < cpu.y.size(); ++i)
+        if (cpu.y[i] != out.y[i]) {
+            const unsigned x = unsigned(i % cpu.width), y = unsigned(i / cpu.width);
+            const unsigned mbx = x / 16u, mby = y / 16u;
+            const MbRecord &mb = pic.mbs[mby * pic.widthMbs + mbx];
+            const MbMotion &mo = pic.motion[mby * pic.widthMbs + mbx];
+            snprintf(line, sizeof(line),
+                     "luma (%u,%u), macroblock (%u,%u): the CPU has %u, the GPU %u; kind %u, "
+                     "flags %u, cbp %u, qpY %u, refIdx %d/%d, mv0 %d,%d",
+                     x, y, mbx, mby, cpu.y[i], out.y[i], mb.kind, mb.flags, mb.cbp, mb.qpY,
+                     mo.refIdx[0][0], mo.refIdx[1][0], mo.mv[0][0][0], mo.mv[0][0][1]);
+            return line;
+        }
+    for (size_t i = 0; i < cpu.cb.size(); ++i)
+        if (cpu.cb[i] != out.cb[i] || cpu.cr[i] != out.cr[i]) {
+            const unsigned cw = cpu.width / 2;
+            const unsigned x = unsigned(i % cw), y = unsigned(i / cw);
+            const unsigned mbx = x / 8u, mby = y / 8u;
+            const MbRecord &mb = pic.mbs[mby * pic.widthMbs + mbx];
+            snprintf(line, sizeof(line),
+                     "chroma (%u,%u), macroblock (%u,%u): Cb CPU %u GPU %u, Cr CPU %u GPU %u; "
+                     "kind %u, flags %u, cbp %u",
+                     x, y, mbx, mby, cpu.cb[i], out.cb[i], cpu.cr[i], out.cr[i], mb.kind, mb.flags,
+                     mb.cbp);
+            return line;
+        }
+    return "the frames differ but no sample does, which cannot happen";
+}
+
+bool SameFrame(const Frame &a, const Frame &b) { return a.y == b.y && a.cb == b.cb && a.cr == b.cr; }
+
+// The byte-equality comparison over the pictures of a stream. It reconstructs each picture a second
+// time with the GPU passes and compares. A picture that needs a pass the GPU does not have yet is
+// counted, not failed, so the gate grows with the passes.
+//
+// Each picture is on its own here: the reference pictures are uploaded from the Frame objects of the
+// CPU reference for every picture. StoreCompare below is the other case, the driver's.
+struct GpuCompare {
+    gpu::D3d11Executor exec;
+    unsigned equal = 0, differed = 0, skipped = 0;
+    std::string firstProblem;
+
+    void Picture(const DecodedPicture &pic, const host::PictureSurfaces &surf, const Frame &cpu) {
+        if (!surf.reconstructed) return; // the CPU reference did not run on it, so there is nothing to compare
+        Frame out;
+        gpu::Unsupported why = gpu::Unsupported::none;
+        std::string error;
+        if (!exec.Reconstruct(pic, surf.table, surf.count, surf.conceal, out, why, error)) {
+            ++differed;
+            if (firstProblem.empty()) firstProblem = "the GPU failed: " + error;
+            return;
+        }
+        if (why != gpu::Unsupported::none) {
+            ++skipped;
+            return;
+        }
+        if (SameFrame(out, cpu)) {
+            ++equal;
+            return;
+        }
+        ++differed;
+        if (firstProblem.empty()) firstProblem = DescribeDifference(pic, cpu, out);
+    }
+};
+
+// The same comparison with the pictures kept on the GPU, which is what the driver does. One
+// gpu::Decoder holds the store for the whole stream: a picture is decoded into the slot of its surface
+// and the next pictures read it there, so no reference sample is uploaded. A picture the passes do not
+// accept, and a frame the stream says is missing, are put into their slot from the CPU instead, and
+// counted, so that one such picture does not write off the rest of the stream.
+struct StoreCompare {
+    // Enough slots for the largest reference list the standard allows (16), the current picture, and
+    // room to spare. The host model gives a surface the lowest free index, so the indices of a stream
+    // stay inside this. A stream that leaves it is a failure with a reason, never a silent skip.
+    static const unsigned kSlots = 24;
+
+    // The slice of the output surface the export writes. A real decoder gets it from the runtime; one
+    // slice is all a WARP device gives, so this is the only value a run here can use.
+    static const unsigned kSlice = 0;
+
+    gpu::Decoder dec;
+    tests::Nv12Target surface;
+    ID3D11Device *device = nullptr;          // borrowed from GpuCompare's executor
+    ID3D11DeviceContext *context = nullptr;  // borrowed, the immediate context
+    uint16_t widthMbs = 0, heightMbs = 0;
+    unsigned equal = 0, differed = 0, uploaded = 0;
+    unsigned exported = 0, exportDiffered = 0;
+    std::string firstProblem;
+    std::string firstExportProblem;
+
+    void FailExport(const std::string &why) {
+        ++exportDiffered;
+        if (firstExportProblem.empty()) firstExportProblem = why;
+    }
+
+    void Fail(const std::string &why) {
+        ++differed;
+        if (firstProblem.empty()) firstProblem = why;
+    }
+
+    // The store holds pictures of one size. A new picture size is a new decoder, which is what the
+    // runtime does as well: a stream that changes size gets a new CreateVideoDecoder.
+    bool Ready(uint16_t w, uint16_t h, std::string &error) {
+        if (widthMbs == w && heightMbs == h) return true;
+        if (!dec.Initialize(device, context, w, h, kSlots, error)) return false;
+        if (!surface.Create(device, unsigned(w) * 16u, unsigned(h) * 16u, kSlice, error)) return false;
+        widthMbs = w;
+        heightMbs = h;
+        return true;
+    }
+
+    // The export of the picture that was just decoded, compared with the NV12 bytes of the CPU
+    // reference. It is the last step of a frame in the driver as well, so it runs here on the same
+    // slot and the same context as the decode.
+    void Export(unsigned slot, const Frame &cpu) {
+        std::string error;
+        if (!dec.Export(slot, surface.Planes(), error)) { FailExport("the export: " + error); return; }
+        std::vector<uint8_t> got;
+        if (!surface.Read(context, got, error)) { FailExport("the export readback: " + error); return; }
+        std::vector<uint8_t> expect;
+        tests::ToNv12(cpu, expect);
+        const std::string difference = surface.Difference(expect, got);
+        if (difference.empty()) {
+            ++exported;
+            return;
+        }
+        FailExport(difference);
+    }
+
+    void Picture(const DecodedPicture &pic, const host::PictureSurfaces &surf, const Frame &cpu) {
+        std::string error;
+        if (!Ready(pic.widthMbs, pic.heightMbs, error)) { Fail("the store decoder: " + error); return; }
+        // A picture this path cannot produce still has to reach its slot, or every later picture that
+        // references it differs for a reason that is not the passes.
+        if (!surf.reconstructed || gpu::Decoder::Supported(pic) != gpu::Unsupported::none) {
+            ++uploaded;
+            if (!dec.Put(surf.current, cpu, error)) {
+                Fail("the store could not take a picture: " + error);
+                return;
+            }
+            // The slot now holds the reference frame, so the export over it is still measured against
+            // the same oracle. The export does not care which path filled the slot.
+            Export(surf.current, cpu);
+            return;
+        }
+        const unsigned conceal = surf.conceal ? surf.concealIndex : gpu::Decoder::kNoSurfaceIndex;
+        if (!dec.Decode(pic, surf.current, conceal, error)) { Fail("the store decode: " + error); return; }
+        Frame out;
+        if (!dec.Read(context, surf.current, out, error)) { Fail("the readback: " + error); return; }
+        if (SameFrame(out, cpu)) {
+            ++equal;
+            // Only a slot that matches the reference can measure the export: otherwise a difference
+            // the passes made would be counted a second time as an export difference.
+            Export(surf.current, cpu);
+            return;
+        }
+        ++differed;
+        if (firstProblem.empty()) firstProblem = DescribeDifference(pic, cpu, out);
+    }
+};
+
+// The driver's whole frame path, from the DXVA buffers to the NV12 surface. Each picture goes through
+// dxva::FrameDecoder as the shell's BeginFrame, SubmitBuffers and EndFrame give it: the buffers an
+// application fills, the passes recorded on a deferred context, and the command list run on the
+// immediate context with RestoreContextState TRUE. The result is the export, compared with the CPU
+// reference converted to NV12. No picture is uploaded: a picture this path cannot produce is a failure.
+struct DxvaCompare {
+    std::unique_ptr<dxva::FrameDecoder> dec;
+    tests::Nv12Target surface;
+    ID3D11Device *device = nullptr;         // borrowed from GpuCompare's executor
+    ID3D11DeviceContext *context = nullptr; // borrowed, the immediate context
+    uint16_t widthMbs = 0, heightMbs = 0;
+    unsigned equal = 0, differed = 0;
+    uint32_t statusReports = 0;
+    std::string firstProblem;
+
+    void Fail(const std::string &why) {
+        ++differed;
+        if (firstProblem.empty()) firstProblem = why;
+    }
+
+    // A new size is a new decoder, as CreateVideoDecoder is for the runtime.
+    bool Ready(uint16_t w, uint16_t h, std::string &error) {
+        if (dec && widthMbs == w && heightMbs == h) return true;
+        dec.reset(new dxva::FrameDecoder);
+        if (!dec->Initialize(device, w, h, StoreCompare::kSlots, dxva::SliceForm::shortForm, error)) return false;
+        if (!surface.Create(device, unsigned(w) * 16u, unsigned(h) * 16u, StoreCompare::kSlice, error)) return false;
+        widthMbs = w;
+        heightMbs = h;
+        return true;
+    }
+
+    void Picture(const DecodedPicture &pic, const host::PictureSurfaces &surf, const Frame &cpu) {
+        if (!surf.params || !surf.scaling) { Fail("the host model gave no picture parameters"); return; }
+        if (!surf.reconstructed) { Fail("a picture the host model did not decode reached the DXVA path"); return; }
+        std::string error;
+        if (!Ready(surf.params->widthMbs, surf.params->heightMbs, error)) { Fail("the frame decoder: " + error); return; }
+        tests::DxvaFrame frame;
+        tests::MakeDxvaFrame(*surf.params, *surf.scaling, surf.slices, surf.sliceCount, ++statusReports, frame);
+        dxva::FrameResult result;
+        const bool ok =
+            dec->Begin(surf.current, error) &&
+            dec->Submit(dxva::BufferKind::pictureParams, &frame.pp, sizeof(frame.pp), error) &&
+            dec->Submit(dxva::BufferKind::qmatrix, &frame.qmatrix, sizeof(frame.qmatrix), error) &&
+            dec->Submit(dxva::BufferKind::sliceControl, frame.slices.data(),
+                        uint32_t(frame.slices.size() * sizeof(frame.slices[0])), error) &&
+            dec->Submit(dxva::BufferKind::bitstream, frame.bitstream.data(), uint32_t(frame.bitstream.size()),
+                        error) &&
+            dec->End(context, surface.Planes(), result, error);
+        if (!ok) { Fail("the frame: " + error); return; }
+        // The same picture status as the host model's own decode of the same slices.
+        if (result.concealedMbs != pic.concealedMbs || result.badSlices) {
+            Fail("the frame decoder concealed " + std::to_string(result.concealedMbs) + " macroblocks and refused " +
+                 std::to_string(result.badSlices) + " slices, the host model concealed " +
+                 std::to_string(pic.concealedMbs));
+            return;
+        }
+        std::vector<uint8_t> got, expect;
+        if (!surface.Read(context, got, error)) { Fail("the readback: " + error); return; }
+        tests::ToNv12(cpu, expect);
+        const std::string difference = surface.Difference(expect, got);
+        if (difference.empty()) ++equal;
+        else Fail(difference);
+    }
+};
+
+int Decode(const char *stream, const char *refPath, const char *outPath, bool compareGpu) {
+    std::vector<uint8_t> data, ref;
+    if (!ReadFile(stream, data)) { fprintf(stderr, "cannot read %s\n", stream); return 2; }
+    if (refPath && !ReadFile(refPath, ref)) { fprintf(stderr, "cannot read %s\n", refPath); return 2; }
+    FILE *out = nullptr;
+    if (outPath && (fopen_s(&out, outPath, "wb") != 0 || !out)) { fprintf(stderr, "cannot write %s\n", outPath); return 2; }
+
+    host::StreamDecoder dec;
+    std::unique_ptr<GpuCompare> gpuCompare;
+    std::unique_ptr<StoreCompare> storeCompare;
+    std::unique_ptr<DxvaCompare> dxvaCompare;
+    if (compareGpu) {
+        gpuCompare.reset(new GpuCompare);
+        std::string error;
+        if (!gpuCompare->exec.Initialize(true, error)) {
+            fprintf(stderr, "the GPU device could not be created: %s\n", error.c_str());
+            return 2;
+        }
+        // Both comparisons run on the one device of the test. They are two uses of the same passes:
+        // the pictures uploaded for each picture, and the pictures kept in the store between them.
+        storeCompare.reset(new StoreCompare);
+        storeCompare->device = gpuCompare->exec.Device();
+        storeCompare->context = gpuCompare->exec.Context();
+        dxvaCompare.reset(new DxvaCompare);
+        dxvaCompare->device = gpuCompare->exec.Device();
+        dxvaCompare->context = gpuCompare->exec.Context();
+        GpuCompare *g = gpuCompare.get();
+        StoreCompare *s = storeCompare.get();
+        DxvaCompare *x = dxvaCompare.get();
+        dec.SetPictureWatcher([g, s, x](const DecodedPicture &pic, const host::PictureSurfaces &surf,
+                                        const Frame &cpu) {
+            g->Picture(pic, surf, cpu);
+            s->Picture(pic, surf, cpu);
+            x->Picture(pic, surf, cpu);
+        });
+    }
+    unsigned index = 0, matched = 0, differed = 0;
+    size_t refOffset = 0;
+    const bool clean = dec.DecodeStream(data.data(), data.size(), [&](const host::OutputPicture &p) {
+        if (out) fwrite(p.i420.data(), 1, p.i420.size(), out);
+        if (refPath) {
+            const size_t n = p.i420.size();
+            if (refOffset + n > ref.size()) {
+                printf("  picture %3u: the reference has no picture here\n", index);
+                ++differed;
+            } else {
+                const uint8_t *r = ref.data() + refOffset;
+                size_t diff = 0, first = SIZE_MAX;
+                for (size_t i = 0; i < n; ++i)
+                    if (p.i420[i] != r[i]) { ++diff; if (first == SIZE_MAX) first = i; }
+                if (!diff) {
+                    ++matched;
+                    printf("  picture %3u: match\n", index);
+                } else {
+                    ++differed;
+                    const size_t ySize = size_t(p.width) * p.height, cSize = ySize / 4;
+                    const char *plane = first < ySize ? "Y" : first < ySize + cSize ? "Cb" : "Cr";
+                    const size_t off = first < ySize ? first : (first - ySize) % cSize;
+                    const unsigned w = first < ySize ? p.width : p.width / 2;
+                    const unsigned x = unsigned(off % w), y = unsigned(off / w);
+                    const unsigned mb = first < ySize ? 16 : 8;
+                    printf("  picture %3u: DIFFERS in %zu of %zu bytes, first in %s at (%u,%u), macroblock (%u,%u)\n",
+                           index, diff, n, plane, x, y, x / mb, y / mb);
+                }
+            }
+            refOffset += n;
+        }
+        ++index;
+    });
+    if (out) fclose(out);
+    const auto &st = dec.Stats();
+    printf("pictures %u, concealed %u, refused %u, not implemented yet %u\n", st.pictures, st.concealedPictures,
+           st.refusedPictures, st.unimplementedPictures);
+    printf("coverage: scaled pictures %u, Intra_8x8 macroblocks %u, inter 8x8-transform macroblocks %u\n",
+           st.scaledPictures, st.intra8x8Mbs, st.inter8x8Mbs);
+    if (!st.firstProblem.empty()) printf("first problem: %s\n", st.firstProblem.c_str());
+    bool ok = clean;
+    if (refPath) {
+        if (refOffset != ref.size()) {
+            printf("  the reference holds %zu bytes, the decode %zu\n", ref.size(), refOffset);
+            ok = false;
+        }
+        printf("compare: pass %u, fail %u\n", matched, differed);
+        ok = ok && differed == 0;
+    }
+    if (gpuCompare) {
+        printf("gpu: byte-equal %u, differ %u, passes missing %u\n", gpuCompare->equal,
+               gpuCompare->differed, gpuCompare->skipped);
+        if (!gpuCompare->firstProblem.empty())
+            printf("first gpu problem: %s\n", gpuCompare->firstProblem.c_str());
+        // A stream whose every picture needs a pass that does not exist yet says nothing either way,
+        // and that is not a failure. A picture that reached the comparison and differed is one.
+        ok = ok && gpuCompare->differed == 0;
+    }
+    if (storeCompare) {
+        printf("store: byte-equal %u, differ %u, uploaded %u\n", storeCompare->equal,
+               storeCompare->differed, storeCompare->uploaded);
+        if (!storeCompare->firstProblem.empty())
+            printf("first store problem: %s\n", storeCompare->firstProblem.c_str());
+        ok = ok && storeCompare->differed == 0;
+        // The export of the same pictures into an NV12 surface, which is how a picture leaves the
+        // decoder. Only a slot that already matched the reference is exported, so a difference here is
+        // the export's own.
+        printf("export: byte-equal %u, differ %u\n", storeCompare->exported,
+               storeCompare->exportDiffered);
+        if (!storeCompare->firstExportProblem.empty())
+            printf("first export problem: %s\n", storeCompare->firstExportProblem.c_str());
+        ok = ok && storeCompare->exportDiffered == 0;
+    }
+    if (dxvaCompare) {
+        printf("dxva: byte-equal %u, differ %u\n", dxvaCompare->equal, dxvaCompare->differed);
+        if (!dxvaCompare->firstProblem.empty())
+            printf("first dxva problem: %s\n", dxvaCompare->firstProblem.c_str());
+        ok = ok && dxvaCompare->differed == 0;
+    }
+    // 3: the stream uses a feature that this decoder does not decode yet, so a mismatch is expected.
+    if (!ok && st.unimplementedPictures) return 3;
+    return ok ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "--selftest")) return SelfTest();
+    if (argc >= 2 && !strcmp(argv[1], "--fuzz")) {
+        uint64_t seed = 0xB250D036F0020003ull;
+        unsigned iters = 2000;
+        for (int i = 2; i < argc; ++i) {
+            if (i + 1 >= argc) { fprintf(stderr, "%s needs a value\n", argv[i]); return 2; }
+            if (!strcmp(argv[i], "--seed")) seed = strtoull(argv[++i], nullptr, 0);
+            else if (!strcmp(argv[i], "--iters")) iters = static_cast<unsigned>(strtoul(argv[++i], nullptr, 0));
+            else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
+        }
+        return tests::FuzzCorrupt(seed, iters) ? 1 : 0;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "--decode")) {
+        const char *ref = nullptr, *out = nullptr;
+        bool gpu = false;
+        for (int i = 3; i < argc; ++i) {
+            if (!strcmp(argv[i], "--gpu")) { gpu = true; continue; }
+            if (i + 1 >= argc) { fprintf(stderr, "%s needs a value\n", argv[i]); return 2; }
+            if (!strcmp(argv[i], "--ref")) ref = argv[++i];
+            else if (!strcmp(argv[i], "--out")) out = argv[++i];
+            else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
+        }
+        return Decode(argv[2], ref, out, gpu);
+    }
+    fprintf(stderr, "usage: h264dec_host --selftest | --fuzz [--seed X] [--iters N] | --decode stream.264 [--ref ref.yuv] [--out out.yuv] [--gpu]\n");
+    return 2;
+}

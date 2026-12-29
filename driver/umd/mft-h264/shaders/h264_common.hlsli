@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared declarations for the BC-250 H.264 encoder compute passes.
 //
+// The normative tables, the dequantisation and the inverse transforms are in h264/h264_norm.hlsli, which
+// the compute decoder includes as well. The build puts that directory on the include path of fxc.
+//
 // The GPU side owns everything that is per-block independent: colour conversion, motion estimation,
 // intra and inter prediction, the forward 4x4 transform and the DC Hadamard transforms, quantisation,
 // the normative dequantisation and inverse transform, reconstruction and (in cs_deblock.hlsl) the
@@ -16,6 +19,8 @@
 
 #ifndef BC250_H264_COMMON_HLSLI
 #define BC250_H264_COMMON_HLSLI
+
+#include "h264_norm.hlsli"
 
 cbuffer EncodeConstants : register(b0)
 {
@@ -83,46 +88,15 @@ RWByteAddressBuffer rwLevels  : register(u3);
 RWByteAddressBuffer rwMbInfo  : register(u4);
 
 // ---------------------------------------------------------------------------------------------------
-// Tables of the standard. Mirrors of ../src/h264_tables.cpp.
+// Tables of the standard. kNormAdjust, kZigZag, PosClass, the byte helpers, Clip255, Tap6, the
+// dequantisation, Inverse4x4 and Hadamard4x4 are in h264/h264_norm.hlsli, which the decoder includes as
+// well. kQuantCoef stays here: it is the forward companion of kNormAdjust, the standard does not define
+// it, and the encoder is the only back end with a forward path.
 // ---------------------------------------------------------------------------------------------------
-static const uint kNormAdjust[6][3] = {
-    { 10, 16, 13 }, { 11, 18, 14 }, { 13, 20, 16 },
-    { 14, 23, 18 }, { 16, 25, 20 }, { 18, 29, 23 },
-};
 static const uint kQuantCoef[6][3] = {
     { 13107, 5243, 8066 }, { 11916, 4660, 7490 }, { 10082, 4194, 6554 },
     {  9362, 3647, 5825 }, {  8192, 3355, 5243 }, {  7282, 2893, 4559 },
 };
-// clause 8.5.6 zig-zag scan: kZigZag[scanPos] = raster index inside the 4x4 block.
-static const uint kZigZag[16] = { 0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15 };
-
-// Scaling class: 0 both indices even, 1 both odd, 2 otherwise.
-uint PosClass(uint i, uint j)
-{
-    const uint ie = i & 1u;
-    const uint je = j & 1u;
-    if (ie == 0u && je == 0u) return 0u;
-    if (ie == 1u && je == 1u) return 1u;
-    return 2u;
-}
-
-// ---------------------------------------------------------------------------------------------------
-// Byte addressing helpers
-// ---------------------------------------------------------------------------------------------------
-uint LoadByteRO(ByteAddressBuffer b, uint addr)
-{
-    return (b.Load(addr & ~3u) >> ((addr & 3u) << 3u)) & 0xFFu;
-}
-uint LoadByteRW(RWByteAddressBuffer b, uint addr)
-{
-    return (b.Load(addr & ~3u) >> ((addr & 3u) << 3u)) & 0xFFu;
-}
-uint PackBytes(uint b0, uint b1, uint b2, uint b3)
-{
-    return (b0 & 0xFFu) | ((b1 & 0xFFu) << 8u) | ((b2 & 0xFFu) << 16u) | ((b3 & 0xFFu) << 24u);
-}
-
-uint Clip255(int v) { return uint(clamp(v, 0, 255)); }
 
 // Reference and reconstruction sample access, clamped to the coded picture as clause 8.4.2.2.1 requires.
 uint RefY(int x, int y)
@@ -145,13 +119,10 @@ uint RefCr(int x, int y)
 }
 
 // ---------------------------------------------------------------------------------------------------
-// Luma quarter sample interpolation, clause 8.4.2.2.1 and Table 8-12.
+// Luma quarter sample interpolation, clause 8.4.2.2.1 and Table 8-12. The six-tap kernel itself is Tap6
+// of h264_norm.hlsli; the positions below are written on this back end's own sample accessors.
 // mv is in quarter luma sample units; (px,py) is the position in the current picture.
 // ---------------------------------------------------------------------------------------------------
-int Tap6(int a, int b, int c, int d, int e, int f)
-{
-    return a - 5 * b + 20 * c + 20 * d - 5 * e + f;
-}
 // Half sample "b": horizontal, between (x,y) and (x+1,y).
 int B1(int x, int y)
 {
@@ -294,32 +265,7 @@ int QuantChromaDc(int coef, uint qp, bool intra)
     return coef < 0 ? -lev : lev;
 }
 
-// clause 8.5.12.1, flat scaling list: LevelScale4x4 = 16 * normAdjust4x4.
-int Dequant4x4(int level, uint qp, uint cls)
-{
-    const int ls = int(16u * kNormAdjust[qp % 6u][cls]);
-    const uint q6 = qp / 6u;
-    if (q6 >= 4u) {
-        return (level * ls) << (q6 - 4u);
-    }
-    return (level * ls + (1 << (3u - q6))) >> (4u - q6);
-}
-// clause 8.5.10 scaling of the Intra_16x16 luma DC, after the inverse Hadamard transform.
-int DequantLumaDc(int f, uint qp)
-{
-    const int ls = int(16u * kNormAdjust[qp % 6u][0]);
-    const uint q6 = qp / 6u;
-    if (q6 >= 6u) {
-        return (f * ls) << (q6 - 6u);
-    }
-    return (f * ls + (1 << (5u - q6))) >> (6u - q6);
-}
-// clause 8.5.11.2 scaling of the chroma DC, after the 2x2 inverse Hadamard transform.
-int DequantChromaDc(int f, uint qp)
-{
-    const int ls = int(16u * kNormAdjust[qp % 6u][0]);
-    return ((f * ls) << (qp / 6u)) >> 5;
-}
+// Dequant4x4, DequantLumaDc and DequantChromaDc are in h264_norm.hlsli.
 
 // Forward 4x4 core transform, Cf X Cf^T.
 void Forward4x4(inout int b[16])
@@ -343,61 +289,8 @@ void Forward4x4(inout int b[16])
     }
 }
 
-// clause 8.5.12.2 inverse transform, before the final (x + 32) >> 6.
-void Inverse4x4(inout int d[16])
-{
-    int i;
-    for (i = 0; i < 4; ++i) {
-        const int d0 = d[i * 4 + 0], d1 = d[i * 4 + 1], d2 = d[i * 4 + 2], d3 = d[i * 4 + 3];
-        const int e0 = d0 + d2, e1 = d0 - d2, e2 = (d1 >> 1) - d3, e3 = d1 + (d3 >> 1);
-        d[i * 4 + 0] = e0 + e3;
-        d[i * 4 + 1] = e1 + e2;
-        d[i * 4 + 2] = e1 - e2;
-        d[i * 4 + 3] = e0 - e3;
-    }
-    for (i = 0; i < 4; ++i) {
-        const int f0 = d[0 * 4 + i], f1 = d[1 * 4 + i], f2 = d[2 * 4 + i], f3 = d[3 * 4 + i];
-        const int g0 = f0 + f2, g1 = f0 - f2, g2 = (f1 >> 1) - f3, g3 = f1 + (f3 >> 1);
-        d[0 * 4 + i] = g0 + g3;
-        d[1 * 4 + i] = g1 + g2;
-        d[2 * 4 + i] = g1 - g2;
-        d[3 * 4 + i] = g0 - g3;
-    }
-}
-
-// clause 8.5.10: f = H c H with H = {{1,1,1,1},{1,1,-1,-1},{1,-1,-1,1},{1,-1,1,-1}}. The forward
-// transform uses the same matrix; the factor of 16 is absorbed by the quantiser.
-// The 4x4 Hadamard of clause 8.5.10, used for the Intra_16x16 luma DC block in both directions
-// (the matrix is its own transpose and the forward and inverse differ only by a scale factor the
-// quantiser carries). The output row order matters: the matrix is
-//     1  1  1  1
-//     1  1 -1 -1
-//     1 -1 -1  1
-//     1 -1  1 -1
-// and the butterfly below produces exactly those four rows in that order. A butterfly that emits
-// them as rows 0, 2, 3, 1 - which is what the core transform's butterfly looks like - still gives a
-// self-consistent encoder, but its reconstruction disagrees with every decoder, because the
-// bitstream carries the coefficients in the array positions the standard defines.
-void Hadamard4x4(inout int b[16])
-{
-    int i;
-    for (i = 0; i < 4; ++i) {
-        const int x0 = b[i * 4 + 0], x1 = b[i * 4 + 1], x2 = b[i * 4 + 2], x3 = b[i * 4 + 3];
-        const int a0 = x0 + x3, a1 = x1 + x2, a2 = x1 - x2, a3 = x0 - x3;
-        b[i * 4 + 0] = a0 + a1;
-        b[i * 4 + 1] = a3 + a2;
-        b[i * 4 + 2] = a0 - a1;
-        b[i * 4 + 3] = a3 - a2;
-    }
-    for (i = 0; i < 4; ++i) {
-        const int x0 = b[0 * 4 + i], x1 = b[1 * 4 + i], x2 = b[2 * 4 + i], x3 = b[3 * 4 + i];
-        const int a0 = x0 + x3, a1 = x1 + x2, a2 = x1 - x2, a3 = x0 - x3;
-        b[0 * 4 + i] = a0 + a1;
-        b[1 * 4 + i] = a3 + a2;
-        b[2 * 4 + i] = a0 - a1;
-        b[3 * 4 + i] = a3 - a2;
-    }
-}
+// Inverse4x4 (clause 8.5.12.2) and Hadamard4x4 (clause 8.5.10) are in h264_norm.hlsli. The forward
+// transform above uses the same Hadamard matrix, and the factor of 16 is absorbed by the quantiser.
 
 // ---------------------------------------------------------------------------------------------------
 // MbInfo and levels layout (../src/mb_layout.h)

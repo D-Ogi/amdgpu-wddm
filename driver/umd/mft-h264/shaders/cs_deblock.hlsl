@@ -34,34 +34,10 @@
 #define BC250_DEBLOCK_PASS
 #include "h264_common.hlsli"
 
-// Table 8-16.
-static const int kAlpha[52] = {
-      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
-      4,   4,   5,   6,   7,   8,   9,  10,  12,  13,  15,  17,  20,  22,  25,  28,
-     32,  36,  40,  45,  50,  56,  63,  71,  80,  90, 101, 113, 127, 144, 162, 182,
-    203, 226, 255, 255,
-};
-static const int kBeta[52] = {
-      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
-      2,   2,   2,   3,   3,   3,   3,   4,   4,   4,   6,   6,   7,   7,   8,   8,
-      9,   9,  10,  10,  11,  11,  12,  12,  13,  13,  14,  14,  15,  15,  16,  16,
-     17,  17,  18,  18,
-};
-// Table 8-17, tc0 for bS 1, 2 and 3. Rows below indexA 16 are never reached because alpha is 0 there.
-//
-// Rows 35 and up were one off before: {2,2,4} was repeated at 34 and 35 and every later row sat one
-// index too low, so the last row (13,17,25) was missing. The decoder oracle localised it exactly -
-// all-intra pictures were bit exact at indexA 33..36 and 39 and differed at 37, 38 and 40..51, and
-// indexA 35 passed only because its one wrong column is bS 2, which an I slice never uses.
-static const int kTc0[52][3] = {
-    {0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},
-    {0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},
-    {0,0,0},{0,0,1},{0,0,1},{0,0,1},{0,0,1},{0,1,1},{0,1,1},{1,1,1},
-    {1,1,1},{1,1,1},{1,1,1},{1,1,2},{1,1,2},{1,1,2},{1,1,2},{1,2,3},
-    {1,2,3},{2,2,3},{2,2,4},{2,3,4},{2,3,4},{3,3,5},{3,4,6},{3,4,6},
-    {4,5,7},{4,5,8},{4,6,9},{5,7,10},{6,8,11},{6,8,13},{7,10,14},{8,11,16},
-    {9,12,18},{10,13,20},{11,15,23},{13,17,25},
-};
+// Tables 8-16 and 8-17 (kAlpha, kBeta, kTc0) and FilterEdge, the filter of clauses 8.7.2.3 and
+// 8.7.2.4, are in h264/h264_norm.hlsli, which the compute decoder includes as well. DeriveBs below
+// stays here: it is the boundary strength of clause 8.7.2.1 for what this encoder produces, which is a
+// progressive frame with one reference list and refIdxL0 always 0. A decoder needs the whole clause.
 
 groupshared int gL[20 * 20];      // luma, x and y from -4 to 15
 groupshared int gC[2][12 * 12];   // chroma, x and y from -4 to 7
@@ -122,55 +98,6 @@ uint DeriveBs(int px, int py, int qx, int qy, bool mbEdge)
         return 1u;
     }
     return 0u;
-}
-
-// clauses 8.7.2.3 and 8.7.2.4. s holds p3,p2,p1,p0,q0,q1,q2,q3.
-void FilterEdge(inout int s[8], uint bS, int alpha, int beta, int tc0, bool chroma)
-{
-    if (bS == 0u) {
-        return;
-    }
-    const int p3 = s[0], p2 = s[1], p1 = s[2], p0 = s[3];
-    const int q0 = s[4], q1 = s[5], q2 = s[6], q3 = s[7];
-    if (!(abs(p0 - q0) < alpha && abs(p1 - p0) < beta && abs(q1 - q0) < beta)) {
-        return;
-    }
-    const int ap = abs(p2 - p0);
-    const int aq = abs(q2 - q0);
-    if (bS < 4u) {
-        const int tC = chroma ? (tc0 + 1)
-                              : (tc0 + ((ap < beta) ? 1 : 0) + ((aq < beta) ? 1 : 0));
-        const int delta = clamp((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tC, tC);
-        s[3] = clamp(p0 + delta, 0, 255);
-        s[4] = clamp(q0 - delta, 0, 255);
-        if (!chroma && ap < beta) {
-            s[2] = p1 + clamp((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1, -tc0, tc0);
-        }
-        if (!chroma && aq < beta) {
-            s[5] = q1 + clamp((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1, -tc0, tc0);
-        }
-        return;
-    }
-    if (chroma) {
-        s[3] = (2 * p1 + p0 + q1 + 2) >> 2;
-        s[4] = (2 * q1 + q0 + p1 + 2) >> 2;
-        return;
-    }
-    const bool near = abs(p0 - q0) < ((alpha >> 2) + 2);
-    if (ap < beta && near) {
-        s[3] = (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3;
-        s[2] = (p2 + p1 + p0 + q0 + 2) >> 2;
-        s[1] = (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3;
-    } else {
-        s[3] = (2 * p1 + p0 + q1 + 2) >> 2;
-    }
-    if (aq < beta && near) {
-        s[4] = (q2 + 2 * q1 + 2 * q0 + 2 * p0 + p1 + 4) >> 3;
-        s[5] = (q2 + q1 + q0 + p0 + 2) >> 2;
-        s[6] = (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3;
-    } else {
-        s[4] = (2 * q1 + q0 + p1 + 2) >> 2;
-    }
 }
 
 // One macroblock of clause 8.7, in place on the reconstruction. Every caller below has first

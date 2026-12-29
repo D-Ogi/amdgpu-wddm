@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <utility>
 #include <cstring>
+#include <new>
 namespace bc250::umd {
 namespace {
 // One line for every change of the scan-out answer, as the D3D12 shell writes it (heap-import.cpp,
@@ -53,6 +54,10 @@ void track_engine_memory(DeviceOwner &owner,const DdiResource &s,bool track) noe
 #else
     (void)owner; (void)s; (void)track;
 #endif
+}
+uint64_t next_resource_identity() noexcept {
+    static std::atomic_uint64_t counter{0};
+    return counter.fetch_add(1,std::memory_order_relaxed)+1;
 }
 }
 HRESULT convert_texture_layout(D3DWDDM2_0DDI_TEXTURE_LAYOUT layout,D3D11_TEXTURE_LAYOUT &out) {
@@ -436,6 +441,31 @@ void fill_resource_layout(const DdiResource &resource,UINT subresourceCount,D3DK
     } else if (pSubresourceLayout && subresourceCount) {
         std::memset(pSubresourceLayout,0,sizeof(*pSubresourceLayout)*subresourceCount);
     }
+}
+bool host_decoder_buffer(const D3D11DDIARG_CREATERESOURCE &desc) {
+#if AMDGPU_WDDM_LAB_FLAVOUR
+    const bool buffer=desc.ResourceDimension==D3D10DDIRESOURCE_BUFFER ||
+        desc.ResourceDimension==D3D11DDIRESOURCE_BUFFEREX;
+    return buffer && (desc.BindFlags & UINT(D3D11_DDI_BIND_DECODER))!=0;
+#else
+    (void)desc;
+    return false;
+#endif
+}
+HRESULT make_host_decoder_bytes(UINT bytes,const D3D11_SUBRESOURCE_DATA *initial,unsigned char **block,UINT *size) {
+    *block=nullptr; *size=0;
+    if (!bytes) return E_INVALIDARG;
+    auto *made=new(std::nothrow) unsigned char[bytes]();
+    if (!made) return E_OUTOFMEMORY;
+    if (initial && initial->pSysMem) std::memcpy(made,initial->pSysMem,bytes);
+    *block=made; *size=bytes; return S_OK;
+}
+D3D10DDI_MAPPED_SUBRESOURCE host_decoder_map(const DdiResource &resource) {
+    D3D10DDI_MAPPED_SUBRESOURCE mapped{};
+    mapped.pData=resource.decoder_bytes;
+    mapped.RowPitch=resource.decoder_bytes_size;
+    mapped.DepthPitch=resource.decoder_bytes_size;
+    return mapped;
 }
 // BD-373 step 3: the LINEAR SURFACE shape (convert_runtime_resource): a single-mip, single-layer, single-sample 2D
 // texture of DEFAULT usage without CPU access, in a composed format or NV12. A shared resource of another shape takes
@@ -1037,6 +1067,7 @@ void create_engine_layout(DeviceOwner &owner,const D3D11DDIARG_CREATERESOURCE &d
     }
     s.runtime_surface=surface; s.object=surface->resource(); s.dimension=desc.ResourceDimension;
     s.runtime_resource=runtime;
+    s.identity=next_resource_identity();
     set_layout_from_desc(s,converted);
     // The initial content of a DEFAULT resource, one subresource after another in the runtime's order (mip first).
     for (UINT i=0;i<UINT(converted.initial.size());++i) {
@@ -1071,6 +1102,7 @@ void open_engine_layout(DeviceOwner &owner,const D3D10DDIARG_OPENRESOURCE &args,
     s.runtime_surface=surface; s.object=surface->resource();
     s.dimension=record.Dimension==BC250_SHARED_RESOURCE_BUFFER ? D3D11DDIRESOURCE_BUFFEREX : D3D10DDIRESOURCE_TEXTURE2D;
     s.runtime_resource=runtime;
+    s.identity=next_resource_identity();
     set_layout_from_shared_record(s,record);
     if (auto *log=etw::process_allocation_log()) (void)log->map(runtime_surface_mapping(s));
 }
@@ -1096,6 +1128,7 @@ void create_multisampled_present_buffer(DeviceOwner &owner,const D3D11DDIARG_CRE
     (void)opt_out_multisampled_scanout(desc);
     s.object=texture; s.dimension=D3D10DDIRESOURCE_TEXTURE2D; s.runtime_resource=runtime;
     s.blt_model_buffer=true; s.resolve_on_present=true;
+    s.identity=next_resource_identity();
     set_layout_from_desc(s,d);
     track_engine_memory(owner,s,true);
 }
@@ -1173,7 +1206,9 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
             }
             RuntimeSurface *surface=nullptr;
             const char *failedStep="begin";
-            hr=owner.begin_surface(request,texture,surface);
+            // Keep the runtime description identical to the shared record. Only the local engine image
+            // needs the extra bind flags for decoder output.
+            hr=owner.begin_surface(request,engine_texture_desc(texture),surface);
             if (SUCCEEDED(hr)) { failedStep="wait"; hr=owner.wait_surface(*surface); }
             if (hr==S_OK && surface->cpu_bridge) { failedStep="bridge"; hr=setup_cross_adapter_bridge(owner,*surface); }
             if (hr!=S_OK) {
@@ -1197,6 +1232,7 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
             s->present_allocation=surface->allocation.allocation; s->present_subresource=0;
             s->blt_model_buffer=(desc->BindFlags&D3D10_DDI_BIND_PRESENT) && !request.primary && !request.shared &&
                 !request.displayable;
+            s->identity=next_resource_identity();
             set_layout_from_surface(*s,*surface);
             if (desc->pInitialDataUP) {
                 const auto &initial=desc->pInitialDataUP[0];
@@ -1225,6 +1261,19 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
             const HRESULT reported=create_refusal(*desc,hr);
             resource_create_refused_note("convert",hr,reported,wddm2_0,*desc,nullptr);
             report_ddi_error(owner,reported,DdiErrorClass::unsupported);
+            return;
+        }
+        // A device-private texture has no shared-surface record, so the engine description is finished here.
+        if (d.dimension==D3D10DDIRESOURCE_TEXTURE2D || d.dimension==D3D10DDIRESOURCE_TEXTURECUBE)
+            d.texture2d.BindFlags=engine_texture_bind_flags(d.texture2d.BindFlags);
+        // BD-223: a decoder buffer is host memory of this shell, not an engine buffer. convert_resource above still
+        // validates the whole description, so a bad usage, flag or size is refused the same way as for any buffer.
+        if (host_decoder_buffer(*desc)) {
+            hr=make_host_decoder_bytes(d.buffer.ByteWidth,d.initial.empty() ? nullptr : d.initial.data(),
+                &s->decoder_bytes,&s->decoder_bytes_size);
+            if (FAILED(hr)) { report_ddi_error(owner,create_refusal(*desc,hr),DdiErrorClass::unsupported); return; }
+            s->dimension=d.dimension;
+            s->identity=next_resource_identity();
             return;
         }
         const auto *initial=d.initial.empty() ? nullptr : d.initial.data();
@@ -1272,6 +1321,7 @@ void create_resource_common(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATERESOURCE 
         } else if (!s->object) report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::unsupported);
         else {
             s->dimension=d.dimension; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
+            s->identity=next_resource_identity();
             set_layout_from_desc(*s,d);
             track_engine_memory(owner,*s,true);
         }
@@ -1331,7 +1381,7 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
         }
         RuntimeSurfaceAllocation allocation{reinterpret_cast<HANDLE>(runtimeHandle.handle),args->pOpenAllocationInfo2[0].hAllocation,args->hKMResource.handle};
         RuntimeSurface *surface=nullptr;
-        hr=owner.adopt_surface(allocation,metadata,desc,surface,nv12.Surface.Version ? &nv12 : nullptr,crossAdapter,
+        hr=owner.adopt_surface(allocation,metadata,engine_texture_desc(desc),surface,nv12.Surface.Version ? &nv12 : nullptr,crossAdapter,
             resourceRecord.Magic ? &resourceRecord : nullptr,bareOpen);
         if (FAILED(hr)) {
             open_refused_note(*args,owner.runtime().hDevice,"adopt",hr);
@@ -1358,14 +1408,21 @@ void APIENTRY open(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOURCE *args,
         s->runtime_surface=surface; s->object=surface->resource();
         s->dimension=D3D10DDIRESOURCE_TEXTURE2D; s->runtime_resource=reinterpret_cast<HANDLE>(runtimeHandle.handle);
         s->present_allocation=surface->allocation.allocation;
+        s->identity=next_resource_identity();
         set_layout_from_surface(*s,*surface);
         // UMD logging: the opened resource holds the whole allocation it opened, as a created one does.
         if (auto *log=etw::process_allocation_log()) (void)log->map(runtime_surface_mapping(*s));
     },DdiErrorClass::open_resource);
 }
 void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle) {
+    auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
+    if (s && s->decoder_bytes) {
+        // BD-223: host memory of this shell, with no engine allocation to account for.
+        // Free before enter_context so device loss (owner.context() == nullptr) cannot leak it.
+        delete[] s->decoder_bytes; *s={};
+        return;
+    }
     enter_context(h,[&](ID3D11DeviceContext4 &) {
-        auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
         if (s) clear_planar_maps(*s);
         if (s && s->runtime_surface) {
             auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;

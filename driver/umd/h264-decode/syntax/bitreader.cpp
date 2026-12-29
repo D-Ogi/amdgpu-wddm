@@ -1,0 +1,62 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "bitreader.h"
+
+namespace bc250::h264dec {
+
+bool ExtractRbsp(const uint8_t *nal, size_t size, Rbsp &out) {
+    out.bytes.clear();
+    if (!nal || size < 1) return false;
+    // Clause 7.3.1: forbidden_zero_bit, nal_ref_idc, nal_unit_type.
+    if (nal[0] & 0x80) return false;
+    out.nalRefIdc = static_cast<uint8_t>((nal[0] >> 5) & 3);
+    out.nalUnitType = static_cast<uint8_t>(nal[0] & 31);
+    size_t header = 1;
+    // Clause 7.3.1: types 14, 20 and 21 carry a header extension. This decoder decodes none of them, and the
+    // caller refuses them by type, so the extension bytes need no parse here.
+    out.bytes.reserve(size);
+    unsigned zeros = 0;
+    for (size_t i = header; i < size; ++i) {
+        const uint8_t b = nal[i];
+        if (zeros >= 2 && b == 0x03) {
+            zeros = 0;
+            continue; // emulation_prevention_three_byte
+        }
+        out.bytes.push_back(b);
+        zeros = b == 0 ? zeros + 1 : 0;
+    }
+    return true;
+}
+
+std::vector<NalSpan> SplitAnnexB(const uint8_t *data, size_t size) {
+    std::vector<NalSpan> out;
+    if (!data || size < 3) return out;
+    size_t i = 0;
+    auto startCodeAt = [&](size_t p) { return p + 2 < size && data[p] == 0 && data[p + 1] == 0 && data[p + 2] == 1; };
+    while (i < size && !startCodeAt(i)) ++i;
+    while (i < size) {
+        i += 3;
+        const size_t begin = i;
+        while (i < size && !startCodeAt(i)) ++i;
+        size_t end = i;
+        while (end > begin && data[end - 1] == 0) --end; // trailing_zero_8bits and the zero_byte of the next code
+        if (end > begin) out.push_back({begin, end - begin});
+    }
+    return out;
+}
+
+bool BitReader::MoreRbspData() const {
+    if (m_pos >= m_bits) return false;
+    // The last one bit of the RBSP is the stop bit. More data follows when a one bit exists after the
+    // current position other than that last one.
+    size_t last = m_bits;
+    while (last > m_pos) {
+        const size_t p = last - 1;
+        if ((m_data[p >> 3] >> (7 - (p & 7))) & 1u) break;
+        --last;
+    }
+    if (last == m_pos) return false; // only zero bits remain
+    return last - 1 > m_pos;
+}
+
+} // namespace bc250::h264dec

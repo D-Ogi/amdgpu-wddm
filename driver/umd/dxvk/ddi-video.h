@@ -61,6 +61,9 @@ bool plan_video_output_view(const D3D11_1DDIARG_CREATEVIDEOPROCESSOROUTPUTVIEW &
 struct VideoRefusal { const char *entry; const char *page; HRESULT status; };
 extern const VideoRefusal kVideoRefusals[];
 extern const unsigned kVideoRefusalCount;
+// The status of `entry` in the table above, or E_FAIL for a name that is not in it. Both video units refuse
+// through it, so one table answers for the processor, the decoder and the content protection.
+HRESULT video_refusal(const char *entry);
 // The bounded diagnostic line of RetrieveSubObject (both flavours): which sub ID the runtime asked for, and whether
 // this shell answered it. Lab arm A reads it to learn the layout the runtime takes at our interface.
 unsigned video_subobject_notes_left();

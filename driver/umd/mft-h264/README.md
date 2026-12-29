@@ -31,7 +31,7 @@ corrections the survey text does not.
 | `src/mft_register.*` | one source of truth for the registration: name, flags, media types and the attribute blob. The live object, the local registration of the test and `tools/mftreg` use it |
 | `src/encoder.*` | frame level: GOP structure, rate control, the join between the GPU half and the CPU half |
 | `src/gpu_pipeline.*` | the Direct3D 11 host side: buffers, views, dispatches, the reference ping-pong, timestamp queries |
-| `src/h264_*`, `src/bitwriter.h`, `src/mb_layout.h` | the CPU half: the clause 9.2 variable length code tables, slice and macroblock syntax, the bit writer with start code emulation prevention |
+| `src/h264_*`, `src/bitwriter.h`, `src/mb_layout.h` | the CPU half: slice and macroblock syntax, CAVLC, the bit writer with start code emulation prevention. The tables of the standard are in `driver/umd/h264`, which the decoder shares |
 | `shaders/` | `cs_import` (NV12, planar, BGRA, and a system memory variant), `cs_me`, `cs_mb` (intra and inter entry points), `cs_deblock`, and `h264_common.hlsli` |
 | `tests/` | `mfthost.exe`, the host test, and `sweep.ps1`, the conformance sweep |
 | `tools/mftreg/` | prints the registration bytes for the INF, and performs a machine-wide registration behind two guards |

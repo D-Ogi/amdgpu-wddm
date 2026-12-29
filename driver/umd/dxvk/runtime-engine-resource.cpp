@@ -187,7 +187,9 @@ HRESULT prepare_engine_resource(RuntimeDevice &runtime,VkDevice device,const Eng
     } else {
         if (!vulkan_ready(d.vk,false) || !d.engine.describe_image || !d.engine.wrap_image) { *why=kWhyVulkan; return E_NOTIMPL; }
         VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-        HRESULT hr=d.engine.describe_image(d.engine.engine,&desc.texture,&info);
+        // Both create and open describe and wrap the local image with the same flags.
+        const auto texture=engine_texture_desc(desc.texture);
+        HRESULT hr=d.engine.describe_image(d.engine.engine,&texture,&info);
         if (FAILED(hr)) { *why=kWhyEngine; return hr; }
         // The one structure the engine chains is its view format list (engine ABI, GetImageCreateInfo).
         const VkImageFormatListCreateInfo *list=nullptr;
@@ -305,7 +307,8 @@ HRESULT bind_engine_resource(RuntimeDevice &runtime,VkDevice device,const Engine
         r.object=object;
     } else {
         ID3D11Texture2D *object=nullptr;
-        hr=d.engine.wrap_image(d.engine.engine,&r.desc.texture,&r.image_info,r.image,&object);
+        const auto texture=engine_texture_desc(r.desc.texture);
+        hr=d.engine.wrap_image(d.engine.engine,&texture,&r.image_info,r.image,&object);
         r.object=object;
     }
     if (FAILED(hr) || !r.object) {

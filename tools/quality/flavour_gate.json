@@ -702,6 +702,16 @@
    }
   },
   {
+   "name": "BC250_H264_COMPUTE_DECODE",
+   "where": "bc250-win driver/umd/dxvk/ddi-video-decode-compute.cpp (frame_note)",
+   "does": "lab-only compute H.264 video decoder DDI path; compiled out in the release flavour",
+   "lab": {
+    "every": [
+     "amdgpu_wddm_d3d11.dll"
+    ]
+   }
+  },
+  {
    "name": "AMDGPU_WDDM_D3D11_EXPERIMENT",
    "where": "bc250-win driver/umd/dxvk/ddi-experiment.h",
    "does": "turns off driver defaults per process; the HKLM machine value stays",

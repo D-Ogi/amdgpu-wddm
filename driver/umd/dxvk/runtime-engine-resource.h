@@ -4,6 +4,20 @@
 #include "runtime-image-memory.h"
 #include "../../contract/bc250_shared_resource.h"
 namespace bc250::umd {
+// Preserve the runtime bind flags in the allocation record. The local decoder image also needs a
+// render target view. In lab builds the compute export pass writes through unordered access views.
+#if AMDGPU_WDDM_LAB_FLAVOUR
+inline constexpr UINT kEngineDecoderTextureBind=UINT(D3D11_BIND_RENDER_TARGET)|UINT(D3D11_BIND_UNORDERED_ACCESS);
+#else
+inline constexpr UINT kEngineDecoderTextureBind=UINT(D3D11_BIND_RENDER_TARGET);
+#endif
+inline constexpr UINT engine_texture_bind_flags(UINT bind) {
+    return (bind & D3D11_BIND_DECODER) ? (bind | kEngineDecoderTextureBind) : bind;
+}
+inline D3D11_TEXTURE2D_DESC1 engine_texture_desc(D3D11_TEXTURE2D_DESC1 desc) {
+    desc.BindFlags=engine_texture_bind_flags(desc.BindFlags);
+    return desc;
+}
 // BD-373 step 3: a shared resource in the ENGINE LAYOUT form (driver/contract/bc250_shared_resource.h). The memory is
 // a runtime allocation (BC2A blob, S26R record); the engine's own buffer or LINEAR image is created on it, by the
 // creator and again by every opener, from the same engine create info.

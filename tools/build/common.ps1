@@ -720,3 +720,18 @@ function Resolve-Bc250CompilerCache([string]$Root, [string]$CompilerCache = '',
     Write-Host "compiler cache: $kind active ($exe, offline dir $cacheDir)"
     return [pscustomobject]@{ enabled = $true; kind = $kind; exe = $exe; dir = $cacheDir; version = $ver; reason = 'active' }
 }
+
+# The sources and include directories of the compute H.264 decoder (driver/umd/h264-decode) that the D3D11 shell
+# links in its lab flavour: ddi-video-decode-compute.cpp is the only caller. Not the host test parts (tests/,
+# reference/, gpu/d3d11_executor.cpp). Empty lists for the release flavour, so that shell does not contain the code.
+function Get-Bc250H264DecodeSources([string]$Repo, [switch]$Lab) {
+    if (-not $Lab) { return [pscustomobject]@{ Sources = @(); Includes = @() } }
+    $decode = Join-Path $Repo 'driver\umd\h264-decode'
+    $shared = Join-Path $Repo 'driver\umd\h264'
+    $sources = @((Join-Path $shared 'h264_tables.cpp'), (Join-Path $shared 'cabac_tables.cpp')) +
+        (@('syntax\bitreader.cpp', 'syntax\slice_header.cpp', 'syntax\cavlc.cpp', 'syntax\cavlc_reader.cpp',
+           'syntax\cabac_reader.cpp', 'syntax\ref_lists.cpp', 'syntax\scaling.cpp', 'syntax\picture_decoder.cpp',
+           'gpu\passes.cpp', 'gpu\picture_store.cpp', 'gpu\pass_runner.cpp', 'gpu\export_pass.cpp', 'gpu\decoder.cpp',
+           'dxva\picture_params.cpp', 'dxva\frame_decoder.cpp') | ForEach-Object { Join-Path $decode $_ })
+    [pscustomobject]@{ Sources = $sources; Includes = @("/I$decode\syntax", "/I$shared") }
+}

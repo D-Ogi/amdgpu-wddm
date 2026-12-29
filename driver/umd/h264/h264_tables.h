@@ -3,8 +3,8 @@
 // H.264 variable-length code tables and normative constant tables (ITU-T Rec. H.264, clauses 8 and 9).
 //
 // Every table here is a table of the standard. None is copied from another implementation; see
-// ../PROVENANCE.md. The build runs structural checks over all of them (prefix-freeness, Kraft sum,
-// per-entry round trip) in tests/mfthost.cpp --selftest, because a single transposed digit in a VLC
+// PROVENANCE.md beside this file. The encoder build runs structural checks over all of them (prefix-freeness, Kraft sum,
+// per-entry round trip) in mft-h264/tests/mfthost.cpp --selftest, because a single transposed digit in a VLC
 // table produces a bitstream that no decoder can parse and the failure is otherwise hard to localise.
 
 #pragma once

@@ -2012,6 +2012,24 @@ void map_default_texture_ddi() {
         HRESULT STDMETHODCALLTYPE FinishCommandList(BOOL,ID3D11CommandList **) override { return E_NOTIMPL; }
     } stubCtx;
 
+    // DXVA buffers have no engine object. The map still checks the DDI arguments.
+    {
+        unsigned char bytes[32]{};
+        DdiResource input{};
+        input.decoder_bytes=bytes;
+        input.decoder_bytes_size=sizeof(bytes);
+        D3D10DDI_MAPPED_SUBRESOURCE view{};
+        CHECK(dispatch_resource_map(stubCtx,input,0,D3D10_DDI_MAP_WRITE,D3D10_DDI_MAP_FLAG_DONOTWAIT,&view)==S_OK);
+        CHECK(view.pData==bytes && view.RowPitch==sizeof(bytes) && view.DepthPitch==sizeof(bytes));
+        dispatch_resource_unmap(stubCtx,input,0);
+        CHECK(dispatch_resource_map(stubCtx,input,1,D3D10_DDI_MAP_WRITE,0,&view)==D3DDDIERR_DEVICEREMOVED);
+        CHECK(!view.pData && !view.RowPitch && !view.DepthPitch);
+        CHECK(dispatch_resource_map(stubCtx,input,0,D3D10_DDI_MAP_WRITE,0,nullptr)==D3DDDIERR_DEVICEREMOVED);
+        CHECK(dispatch_resource_map(stubCtx,input,0,D3D10_DDI_MAP_WRITE,0x80000000u,&view)==D3DDDIERR_DEVICEREMOVED);
+        input.decoder_bytes_size=0;
+        CHECK(dispatch_resource_map(stubCtx,input,0,D3D10_DDI_MAP_READ,0,&view)==D3DDDIERR_DEVICEREMOVED);
+        CHECK(stubCtx.mapCalls==0 && stubCtx.unmapCalls==0);
+    }
     tex2d.object=reinterpret_cast<ID3D11Resource *>(1);
     // NULL output (D3D11.3 DEFAULT + UNDEFINED) forwards nullptr to engine and succeeds.
     CHECK(dispatch_resource_map(stubCtx,tex2d,2,D3D10_DDI_MAP_READ,0,nullptr)==S_OK);

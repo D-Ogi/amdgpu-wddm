@@ -293,9 +293,13 @@ void test_wddm2_6_ddi();
 void test_present_batches();
 void test_video_ddi();
 void test_record_golden();
+void test_video_decode_caps();
+void test_video_decode_lifetime();
 int main() {
     test_record_golden();
     test_video_ddi();
+    test_video_decode_caps();
+    test_video_decode_lifetime();
     test_wddm2_0_ddi();
     test_wddm2_2_ddi();
     test_wddm2_6_ddi();
@@ -666,6 +670,14 @@ int main() {
         ResourceDescription nv12out;
         if (convert_resource(nv12,nv12out)!=S_OK || nv12out.texture2d.Format!=DXGI_FORMAT_NV12 ||
             nv12out.texture2d.BindFlags!=(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DECODER)) fail(__LINE__);
+        auto sharedArray=nv12;
+        sharedArray.ArraySize=2;
+        sharedArray.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED;
+        EngineResourceDesc engineArray{};
+        const char *whyArray=nullptr;
+        if (!engine_layout_resource(sharedArray) ||
+            convert_engine_resource(sharedArray,engineArray,nv12out,&whyArray)!=S_OK ||
+            engineArray.texture.BindFlags!=(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DECODER)) fail(__LINE__);
         nv12.BindFlags=D3D11_DDI_BIND_VIDEO_ENCODER|D3D10_DDI_BIND_RENDER_TARGET;
         if (convert_resource(nv12,nv12out)!=S_OK ||
             nv12out.texture2d.BindFlags!=(D3D11_BIND_VIDEO_ENCODER|D3D11_BIND_RENDER_TARGET)) fail(__LINE__);
@@ -693,6 +705,60 @@ int main() {
     if (table.pfnCalcPrivateResourceSize(h,&resource)!=sizeof(robj)) fail(__LINE__);
     table.pfnCreateResource(h,&resource,rhandle,{}); table.pfnDestroyResource(h,rhandle);
     if (errors!=42 || robj.object || owner.runtime().domain.entered()) fail(__LINE__);
+    // BD-223: a decoder buffer is host memory of this shell, with no engine buffer. This owner has no engine, so
+    // every table entry here takes the lost-context path of enter_context; the three parts of the rule are pure
+    // functions and are checked directly.
+    {
+        D3D10DDI_MIPINFO decBufMip{}; decBufMip.TexelWidth=4096; decBufMip.TexelHeight=1; decBufMip.TexelDepth=1;
+        D3D11DDIARG_CREATERESOURCE decBuf{}; decBuf.pMipInfoList=&decBufMip;
+        decBuf.ResourceDimension=D3D10DDIRESOURCE_BUFFER; decBuf.MipLevels=decBuf.ArraySize=1;
+        decBuf.SampleDesc.Count=1; decBuf.Usage=D3D10_DDI_USAGE_DYNAMIC;
+        decBuf.MapFlags=D3D10_DDI_CPU_ACCESS_WRITE; decBuf.BindFlags=D3D11_DDI_BIND_DECODER;
+        auto decTex=decBuf; decTex.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D;
+        auto plainBuf=decBuf; plainBuf.BindFlags=D3D10_DDI_BIND_VERTEX_BUFFER;
+        auto bufferEx=decBuf; bufferEx.ResourceDimension=D3D11DDIRESOURCE_BUFFEREX;
+#if AMDGPU_WDDM_LAB_FLAVOUR
+        if (!host_decoder_buffer(decBuf)) fail(__LINE__);
+        // What is not host memory, so that the check above can fail: a decoder texture is an engine image, and a
+        // buffer without the decoder flag is an engine buffer. BUFFEREX is a buffer as well.
+        if (host_decoder_buffer(decTex) || host_decoder_buffer(plainBuf) || !host_decoder_buffer(bufferEx))
+            fail(__LINE__);
+#else
+        // Release flavour advertises zero decoder profiles and never allocates host memory for BIND_DECODER buffers.
+        if (host_decoder_buffer(decBuf) || host_decoder_buffer(decTex) ||
+            host_decoder_buffer(plainBuf) || host_decoder_buffer(bufferEx))
+            fail(__LINE__);
+#endif
+        // The description of such a buffer still converts the ordinary way, and convert_resource adds no
+        // RENDER_TARGET to a buffer.
+        ResourceDescription decBufOut;
+        if (convert_resource(decBuf,decBufOut)!=S_OK || decBufOut.buffer.ByteWidth!=4096u ||
+            decBufOut.buffer.BindFlags!=UINT(D3D11_BIND_DECODER)) fail(__LINE__);
+        // The block: zeroed, of the asked size, and the runtime's initial data copied over it.
+        unsigned char *block=nullptr; UINT blockSize=99;
+        if (make_host_decoder_bytes(4096,nullptr,&block,&blockSize)!=S_OK || !block || blockSize!=4096u ||
+            block[0] || block[4095]) fail(__LINE__);
+        DdiResource dbobj{}; dbobj.decoder_bytes=block; dbobj.decoder_bytes_size=blockSize;
+        // The map answer is the block itself, with the size as both pitches, and it does not depend on the map
+        // type: no GPU work can own host memory.
+        const D3D10DDI_MAPPED_SUBRESOURCE dbmapped=host_decoder_map(dbobj);
+        if (dbmapped.pData!=block || dbmapped.RowPitch!=4096u || dbmapped.DepthPitch!=4096u) fail(__LINE__);
+        static_cast<unsigned char *>(dbmapped.pData)[7]=0xA5;
+        if (host_decoder_map(dbobj).pData!=block || block[7]!=0xA5) fail(__LINE__);
+        delete[] block;
+        // A refusal leaves no partial resource: no block and no size. A buffer of no bytes is E_INVALIDARG, which
+        // create_refusal then turns into the status that the CreateResource page permits.
+        unsigned char sentinel=0;
+        unsigned char *empty=&sentinel; UINT emptySize=99;
+        if (make_host_decoder_bytes(0,nullptr,&empty,&emptySize)!=E_INVALIDARG || empty || emptySize) fail(__LINE__);
+        // Initial data is copied, which is what makes the zeroed check above able to fail.
+        static const unsigned char pattern[8]={1,2,3,4,5,6,7,8};
+        D3D11_SUBRESOURCE_DATA initial{}; initial.pSysMem=pattern;
+        unsigned char *copied=nullptr; UINT copiedSize=0;
+        if (make_host_decoder_bytes(8,&initial,&copied,&copiedSize)!=S_OK || copiedSize!=8u ||
+            memcmp(copied,pattern,8)!=0) fail(__LINE__);
+        delete[] copied;
+    }
     ID3D11Buffer *resolved=nullptr;
     if (resource_buffer({},resolved)!=S_OK || resolved) fail(__LINE__);
     if (resource_buffer(rhandle,resolved)!=E_INVALIDARG) fail(__LINE__);
@@ -1650,6 +1716,41 @@ int main() {
         chain.BindFlags=D3D10_DDI_BIND_RENDER_TARGET;
         if (create_refusal(chain,E_NOTIMPL)!=E_OUTOFMEMORY) fail(__LINE__);
     }
+    // BD-223: the engine image of a decoder texture also needs RENDER_TARGET, for the export pass of the compute
+    // decoder. The runtime never asks for both flags, so the flag is added where an engine texture description is
+    // finished and never in convert_resource (the check of that is with the other BD-071 conversions above).
+    {
+#if AMDGPU_WDDM_LAB_FLAVOUR
+        constexpr bool labFlavour=true;
+#else
+        constexpr bool labFlavour=false;
+#endif
+        // The rule itself. A description without the decoder flag keeps its flags, which is what makes the checks
+        // below able to fail.
+        if (engine_texture_bind_flags(0)!=0u ||
+            engine_texture_bind_flags(D3D11_BIND_SHADER_RESOURCE)!=UINT(D3D11_BIND_SHADER_RESOURCE) ||
+            engine_texture_bind_flags(D3D11_BIND_VIDEO_ENCODER)!=UINT(D3D11_BIND_VIDEO_ENCODER) ||
+            engine_texture_bind_flags(D3D11_BIND_RENDER_TARGET)!=UINT(D3D11_BIND_RENDER_TARGET) ||
+            engine_texture_bind_flags(D3D11_BIND_DECODER)!=(UINT(D3D11_BIND_DECODER)|kEngineDecoderTextureBind) ||
+            engine_texture_bind_flags(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DECODER)!=
+                (UINT(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DECODER)|kEngineDecoderTextureBind) ||
+            // Idempotent: a description that already has the flags is unchanged.
+            engine_texture_bind_flags(UINT(D3D11_BIND_DECODER)|kEngineDecoderTextureBind)!=
+                (UINT(D3D11_BIND_DECODER)|kEngineDecoderTextureBind) ||
+            // RENDER_TARGET in both flavours; UNORDERED_ACCESS in the lab flavour only, for the compute decoder.
+            !(kEngineDecoderTextureBind & D3D11_BIND_RENDER_TARGET) ||
+            ((kEngineDecoderTextureBind & D3D11_BIND_UNORDERED_ACCESS)!=0)!=labFlavour) fail(__LINE__);
+        // A shared surface that is not a decoder surface keeps exactly the flags the runtime asked for, in the
+        // record and in the engine description alike. windowDesc above is the shape this test already admits, so
+        // the only thing this adds is the comparison of the record with the engine description.
+        RuntimeSurfaceRequest sharedRequest{}; D3D11_TEXTURE2D_DESC1 sharedTexture{};
+        auto sharedDesc=windowDesc;
+        sharedDesc.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE;
+        sharedDesc.BindFlags=D3D10_DDI_BIND_RENDER_TARGET|D3D10_DDI_BIND_SHADER_RESOURCE;
+        const UINT sharedBind=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        if (convert_runtime_resource(sharedDesc,&rotateIdentity[0],sharedRequest,sharedTexture)!=S_OK ||
+            sharedRequest.texture.BindFlags!=sharedBind || sharedTexture.BindFlags!=sharedBind) fail(__LINE__);
+    }
     // BD-330: a private YUY2 texture that the descriptor conversion admits and the engine then refuses with
     // E_INVALIDARG (VK_FORMAT_G8B8G8R8_422_UNORM mutable image). The shell reported DXGI_DDI_ERR_UNSUPPORTED and the
     // runtime removed the device. Now the refusal is E_OUTOFMEMORY.
@@ -1755,6 +1856,16 @@ int main() {
         auto nvOpen=openArgs; nvOpen.pOpenAllocationInfo2=&nvAllocation; nvOpen.pPrivateDriverData=&nvRequest.texture;
         if (decode_open_resource(nvOpen,decodedSurface,decodedDesc,&decoded)!=S_OK ||
             decoded.ChromaOffset!=6144 || decoded.ChromaPitch!=256 || decodedDesc.Format!=DXGI_FORMAT_NV12) fail(__LINE__);
+        // Both local images require decoder views. The wire record retains the requested flags.
+        auto video=nvDesc;
+        video.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE|D3D11_DDI_BIND_DECODER;
+        video.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED;
+        const UINT requested=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DECODER;
+        if (convert_runtime_resource(video,&rotateIdentity[0],nvRequest,nvTexture)!=S_OK ||
+            nvRequest.texture.BindFlags!=requested || nvTexture.BindFlags!=requested ||
+            decode_open_resource(nvOpen,decodedSurface,decodedDesc,&decoded)!=S_OK ||
+            decodedDesc.BindFlags!=requested || engine_texture_desc(nvTexture).BindFlags!=(requested|kEngineDecoderTextureBind) ||
+            engine_texture_desc(decodedDesc).BindFlags!=engine_texture_desc(nvTexture).BindFlags) fail(__LINE__);
         nvAllocation.PrivateDriverDataSize=32;
         if (decode_open_resource(nvOpen,decodedSurface,decodedDesc,&decoded)!=E_INVALIDARG) fail(__LINE__);
         nvAllocation.PrivateDriverDataSize=sizeof(wire); wire.ChromaOffset=2048;

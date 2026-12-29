@@ -1,6 +1,7 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-video.h"
+#include "ddi-video-decode.h"
 #include "ddi-resource.h"
 #include "ddi-status-note.h"
 #include <cstddef>
@@ -139,8 +140,7 @@ const VideoRefusal kVideoRefusals[]={
     {"VideoProcessorGetStreamExtension","PFND3D11_1DDI_VIDEOPROCESSORGETSTREAMEXTENSION",E_FAIL},
 };
 const unsigned kVideoRefusalCount=unsigned(sizeof(kVideoRefusals)/sizeof(kVideoRefusals[0]));
-namespace {
-HRESULT refusal(const char *entry) {
+HRESULT video_refusal(const char *entry) {
     for (const auto &r:kVideoRefusals) {
         const char *a=r.entry,*b=entry;
         while (*a && *a==*b) { ++a; ++b; }
@@ -148,6 +148,7 @@ HRESULT refusal(const char *entry) {
     }
     return E_FAIL;
 }
+namespace {
 // The engine's video interfaces of this device, for one entry. A reference each, released at the end of the entry.
 struct VideoDevice {
     ID3D11VideoDevice *p=nullptr;
@@ -196,59 +197,7 @@ void note_space(const char *entry,D3DDDI_COLOR_SPACE_TYPE space) {
 }
 std::atomic_uint video_subobject_notes{8};
 
-// ---- The decoder: none. The answers say so before any create.
-void APIENTRY decoder_profile_count(D3D10DDI_HDEVICE,UINT *count) { if (count) *count=0; }
-void APIENTRY decoder_profile(D3D10DDI_HDEVICE,UINT,GUID *profile) { if (profile) *profile=GUID{}; }
-void APIENTRY check_decoder_format(D3D10DDI_HDEVICE,const GUID *,DXGI_FORMAT,BOOL *supported) { if (supported) *supported=FALSE; }
-void APIENTRY decoder_config_count(D3D10DDI_HDEVICE,const D3D11_1DDI_VIDEO_DECODER_DESC *,UINT *count) { if (count) *count=0; }
-void APIENTRY decoder_config(D3D10DDI_HDEVICE,const D3D11_1DDI_VIDEO_DECODER_DESC *,UINT,D3D11_1DDI_VIDEO_DECODER_CONFIG *config) {
-    if (config) *config=D3D11_1DDI_VIDEO_DECODER_CONFIG{};
-}
-void APIENTRY decoder_buffer_type_count(D3D10DDI_HDEVICE,const D3D11_1DDI_VIDEO_DECODER_DESC *,UINT *count) { if (count) *count=0; }
-void APIENTRY decoder_buffer_info(D3D10DDI_HDEVICE,const D3D11_1DDI_VIDEO_DECODER_DESC *,UINT,D3D11_1DDI_VIDEO_DECODER_BUFFER_INFO *info) {
-    if (info) *info=D3D11_1DDI_VIDEO_DECODER_BUFFER_INFO{};
-}
-SIZE_T APIENTRY decoder_size(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEODECODER *) { return sizeof(void *); }
-HRESULT APIENTRY decoder_create(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEODECODER *,D3D11_1DDI_HDECODE,D3D11_1DDI_HRTDECODE) {
-    return ddi_status_note("CreateVideoDecoder",refusal("CreateVideoDecoder"),DdiInputs("profiles=0"));
-}
-void APIENTRY decoder_destroy(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE) {}
-HRESULT APIENTRY decoder_extension(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE,const D3D11_1DDIARG_VIDEODECODEREXTENSION *) {
-    return ddi_status_note("VideoDecoderExtension",refusal("VideoDecoderExtension"),DdiInputs("profiles=0"));
-}
-HRESULT APIENTRY decoder_begin(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE,const D3D11_1DDIARG_VIDEODECODERBEGINFRAME *) {
-    return ddi_status_note("VideoDecoderBeginFrame",refusal("VideoDecoderBeginFrame"),DdiInputs("profiles=0"));
-}
-void APIENTRY decoder_end(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE) {}
-HRESULT APIENTRY decoder_submit(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE,UINT,const D3D11_1DDI_VIDEO_DECODER_BUFFER_DESC *) {
-    return ddi_status_note("VideoDecoderSubmitBuffers",refusal("VideoDecoderSubmitBuffers"),DdiInputs("profiles=0"));
-}
-HRESULT APIENTRY decoder_submit1(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE,UINT,const D3DWDDM2_0DDI_VIDEO_DECODER_BUFFER_DESC1 *) {
-    return ddi_status_note("VideoDecoderSubmitBuffers1",refusal("VideoDecoderSubmitBuffers1"),DdiInputs("profiles=0"));
-}
-HRESULT APIENTRY decoder_handle(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE,HANDLE *handle) {
-    if (handle) *handle=nullptr;
-    return ddi_status_note("VideoDecoderGetHandle",refusal("VideoDecoderGetHandle"),DdiInputs("profiles=0"));
-}
-HRESULT APIENTRY decoder_enable_downsampling(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE,D3DDDI_COLOR_SPACE_TYPE,
-    const D3D11_1DDI_VIDEO_DECODER_DESC *,D3DDDI_COLOR_SPACE_TYPE,UINT) {
-    return ddi_status_note("VideoDecoderEnableDownsampling",refusal("VideoDecoderEnableDownsampling"),DdiInputs("profiles=0"));
-}
-HRESULT APIENTRY decoder_update_downsampling(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE,const D3D11_1DDI_VIDEO_DECODER_DESC *,
-    D3DDDI_COLOR_SPACE_TYPE) {
-    return ddi_status_note("VideoDecoderUpdateDownsampling",refusal("VideoDecoderUpdateDownsampling"),DdiInputs("profiles=0"));
-}
-SIZE_T APIENTRY decoder_view_size(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW *) { return sizeof(void *); }
-HRESULT APIENTRY decoder_view_create(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW *,
-    D3D11_1DDI_HVIDEODECODEROUTPUTVIEW,D3D11_1DDI_HRTVIDEODECODEROUTPUTVIEW) {
-    return ddi_status_note("CreateVideoDecoderOutputView",refusal("CreateVideoDecoderOutputView"),DdiInputs("profiles=0"));
-}
-void APIENTRY decoder_view_destroy(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEODECODEROUTPUTVIEW) {}
-// The capability queries of WDDM 2.0 are all decoder queries (downsampling, decoder caps, histogram). The answer is
-// the empty one: zero bytes of every kind.
-void APIENTRY query_video_capabilities(D3D10DDI_HDEVICE,D3DWDDM2_0DDI_VIDEO_CAPABILITY_QUERY,UINT size,VOID *data) {
-    if (data && size) std::memset(data,0,size);
-}
+// ---- The decoder: none. Its entries are in ddi-video-decode.{h,cpp}.
 
 // ---- Content protection: none. No crypto type, no key exchange, no certificate, no channel.
 HRESULT APIENTRY content_protection_caps(D3D10DDI_HDEVICE,const GUID *,const GUID *,D3D11_1DDI_VIDEO_CONTENT_PROTECTION_CAPS *caps) {
@@ -263,7 +212,7 @@ HRESULT APIENTRY crypto_key_exchange_type(D3D10DDI_HDEVICE,const GUID *,const GU
 SIZE_T APIENTRY crypto_session_size(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATECRYPTOSESSION *) { return sizeof(void *); }
 HRESULT APIENTRY crypto_session_create(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATECRYPTOSESSION *,
     D3D11_1DDI_HCRYPTOSESSION,D3D11_1DDI_HRTCRYPTOSESSION) {
-    return ddi_status_note("CreateCryptoSession",refusal("CreateCryptoSession"),DdiInputs("crypto-types=0"));
+    return ddi_status_note("CreateCryptoSession",video_refusal("CreateCryptoSession"),DdiInputs("crypto-types=0"));
 }
 void APIENTRY crypto_session_destroy(D3D10DDI_HDEVICE,D3D11_1DDI_HCRYPTOSESSION) {}
 void APIENTRY certificate_size(D3D10DDI_HDEVICE,const D3D11_1DDI_CERTIFICATE_INFO *,UINT *size) { if (size) *size=0; }
@@ -271,67 +220,20 @@ void APIENTRY certificate(D3D10DDI_HDEVICE,const D3D11_1DDI_CERTIFICATE_INFO *,U
     if (data && size) std::memset(data,0,size);
 }
 HRESULT APIENTRY crypto_key_exchange(D3D10DDI_HDEVICE,D3D11_1DDI_HCRYPTOSESSION,UINT,BYTE *) {
-    return ddi_status_note("NegotiateCryptoSessionKeyExchange",refusal("NegotiateCryptoSessionKeyExchange"),DdiInputs("sessions=0"));
+    return ddi_status_note("NegotiateCryptoSessionKeyExchange",video_refusal("NegotiateCryptoSessionKeyExchange"),DdiInputs("sessions=0"));
 }
 
 // ---- The 2.4 layouts (sub IDs 6 and 7, BD-371). Four entries take other arguments than in the 2.1 layout. Each one
-// adapts its arguments to the 2.1 entry it replaces, so the three layouts give the same answers.
+// adapts its arguments to the 2.1 entry it replaces, so the three layouts give the same answers. The three decoder
+// entries of the four are in ddi-video-decode.{h,cpp}; the key exchange is below.
 //
-// BeginFrame carries up to four histogram requests. The decoder has no histogram component: QueryVideoCapabilities
-// answers zero bytes, so D3DWDDM2_4DDI_VIDEO_CAPABILITY_QUERY_DECODER_HISTOGRAM reports no component. A request for
-// one is refused with the status the page names; the rest of the frame goes to the 2.1 entry.
-template<typename Begin> unsigned histogram_requests(const Begin &begin) {
-    unsigned count=0;
-    for (const auto &histogram:begin.Histograms) count+=histogram.hBuffer.pDrvPrivate!=nullptr;
-    return count;
-}
-template<typename Begin> HRESULT begin_frame_with_histograms(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE decode,
-    const char *entry,const Begin *begin) {
-    if (!begin) return decoder_begin(h,decode,nullptr);
-    if (const unsigned requests=histogram_requests(*begin))
-        return ddi_status_note(entry,refusal(entry),DdiInputs("histogram-requests=%u histogram-components=0",requests));
-    D3D11_1DDIARG_VIDEODECODERBEGINFRAME older{};
-    older.hOutputView=begin->hOutputView;
-    older.pContentKey=begin->pContentKey;
-    older.ContentKeySize=begin->ContentKeySize;
-    return decoder_begin(h,decode,&older);
-}
-HRESULT APIENTRY decoder_begin_rs4_0(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE decode,
-    const D3DWDDM2_4DDIARG_VIDEODECODERBEGINFRAME_RS4_0 *begin) {
-    return begin_frame_with_histograms(h,decode,"VideoDecoderBeginFrameRS4_0",begin);
-}
-HRESULT APIENTRY decoder_begin_2_4(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE decode,
-    const D3DWDDM2_4DDIARG_VIDEODECODERBEGINFRAME *begin) {
-    return begin_frame_with_histograms(h,decode,"VideoDecoderBeginFrame2_4",begin);
-}
-// The 2.4 buffer descriptor is the 2.0 descriptor and the two stripe counts of pattern encryption. This shell has no
-// crypto type, so a stripe pattern is refused; every other descriptor goes to the 2.0 entry unchanged.
-HRESULT APIENTRY decoder_submit2(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE decode,UINT count,
-    const D3DWDDM2_4DDI_VIDEO_DECODER_BUFFER_DESC *buffers) {
-    if (!buffers || !count) return decoder_submit1(h,decode,count,nullptr);
-    std::vector<D3DWDDM2_0DDI_VIDEO_DECODER_BUFFER_DESC1> older;
-    try { older.resize(count); }
-    catch (...) { return ddi_status_note("VideoDecoderSubmitBuffers2",E_OUTOFMEMORY,DdiInputs("buffers=%u",count)); }
-    for (UINT i=0;i<count;++i) {
-        const auto &b=buffers[i];
-        if (b.cBlocksStripeEncrypted || b.cBlocksStripeClear)
-            return ddi_status_note("VideoDecoderSubmitBuffers2",refusal("VideoDecoderSubmitBuffers2"),
-                DdiInputs("buffer=%u stripe-encrypted=%u stripe-clear=%u crypto-types=0",i,b.cBlocksStripeEncrypted,
-                    b.cBlocksStripeClear));
-        auto &o=older[i];
-        o.hResource=b.hResource; o.BufferType=b.BufferType; o.DataOffset=b.DataOffset; o.DataSize=b.DataSize;
-        o.pIV=b.pIV; o.IVSize=b.IVSize; o.pSubSampleMappingBlock=b.pSubSampleMappingBlock;
-        o.SubSampleMappingCount=b.SubSampleMappingCount;
-    }
-    return decoder_submit1(h,decode,count,older.data());
-}
 // The key exchange of the 2.4 table takes flags, and NONE is the only flag the header defines. Another value is
 // refused with E_INVALIDARG, which the page names; NONE goes to the 2.1 entry. The MT entry is the same entry: this
 // one holds no state, so a call from any thread is safe.
 HRESULT APIENTRY crypto_key_exchange_2_4(D3D10DDI_HDEVICE h,D3D11_1DDI_HCRYPTOSESSION session,
     D3DWDDM2_4DDI_CRYPTO_SESSION_KEY_EXCHANGE_FLAGS flags,UINT size,BYTE *data) {
     if (flags!=D3DWDDM2_4DDI_CRYPTO_SESSION_KEY_EXCHANGE_FLAG_NONE)
-        return ddi_status_note("NegotiateCryptoSessionKeyExchange2_4",refusal("NegotiateCryptoSessionKeyExchange2_4"),
+        return ddi_status_note("NegotiateCryptoSessionKeyExchange2_4",video_refusal("NegotiateCryptoSessionKeyExchange2_4"),
             DdiInputs("flags=%08X",unsigned(flags)));
     return crypto_key_exchange(h,session,size,data);
 }
@@ -347,30 +249,30 @@ void APIENTRY encryption_blt_key(D3D10DDI_HDEVICE,D3D11_1DDI_HCRYPTOSESSION,UINT
 }
 SIZE_T APIENTRY channel_size(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEAUTHENTICATEDCHANNEL *) { return sizeof(void *); }
 HRESULT APIENTRY channel_create(D3D10DDI_HDEVICE,D3D11_1DDIARG_CREATEAUTHENTICATEDCHANNEL *,D3D11_1DDI_HAUTHCHANNEL,D3D11_1DDI_HRTAUTHCHANNEL) {
-    return ddi_status_note("CreateAuthenticatedChannel",refusal("CreateAuthenticatedChannel"),DdiInputs("driver-channels=0"));
+    return ddi_status_note("CreateAuthenticatedChannel",video_refusal("CreateAuthenticatedChannel"),DdiInputs("driver-channels=0"));
 }
 void APIENTRY channel_destroy(D3D10DDI_HDEVICE,D3D11_1DDI_HAUTHCHANNEL) {}
 HRESULT APIENTRY channel_key_exchange(D3D10DDI_HDEVICE,D3D11_1DDI_HAUTHCHANNEL,UINT,VOID *) {
-    return ddi_status_note("NegotiateAuthenticatedChannelKeyExchange",refusal("NegotiateAuthenticatedChannelKeyExchange"),DdiInputs("driver-channels=0"));
+    return ddi_status_note("NegotiateAuthenticatedChannelKeyExchange",video_refusal("NegotiateAuthenticatedChannelKeyExchange"),DdiInputs("driver-channels=0"));
 }
 HRESULT APIENTRY channel_query(D3D10DDI_HDEVICE,D3D11_1DDI_HAUTHCHANNEL,UINT,const VOID *,UINT size,VOID *output) {
     if (output && size) std::memset(output,0,size);
-    return ddi_status_note("QueryAuthenticatedChannel",refusal("QueryAuthenticatedChannel"),DdiInputs("driver-channels=0"));
+    return ddi_status_note("QueryAuthenticatedChannel",video_refusal("QueryAuthenticatedChannel"),DdiInputs("driver-channels=0"));
 }
 HRESULT APIENTRY channel_configure(D3D10DDI_HDEVICE,D3D11_1DDI_HAUTHCHANNEL,UINT,const VOID *,D3D11_1DDI_AUTHENTICATED_CONFIGURE_OUTPUT *output) {
     if (output) *output=D3D11_1DDI_AUTHENTICATED_CONFIGURE_OUTPUT{};
-    return ddi_status_note("ConfigureAuthenticatedChannel",refusal("ConfigureAuthenticatedChannel"),DdiInputs("driver-channels=0"));
+    return ddi_status_note("ConfigureAuthenticatedChannel",video_refusal("ConfigureAuthenticatedChannel"),DdiInputs("driver-channels=0"));
 }
 HRESULT APIENTRY crypto_session_handle(D3D10DDI_HDEVICE,D3D11_1DDI_HCRYPTOSESSION,HANDLE *handle) {
     if (handle) *handle=nullptr;
-    return ddi_status_note("CryptoSessionGetHandle",refusal("CryptoSessionGetHandle"),DdiInputs("sessions=0"));
+    return ddi_status_note("CryptoSessionGetHandle",video_refusal("CryptoSessionGetHandle"),DdiInputs("sessions=0"));
 }
 void APIENTRY capture_handle(D3D10DDI_HDEVICE,D3D11_1DDI_GETCAPTUREHANDLEDATA *data) {
     if (data) { data->hAllocation=0; data->DataOffset=0; data->DataSize=0; }
 }
 HRESULT APIENTRY new_hardware_key(D3D10DDI_HDEVICE,D3D11_1DDI_HCRYPTOSESSION,UINT,const void *,UINT64 *output) {
     if (output) *output=0;
-    return ddi_status_note("GetDataForNewHardwareKey",refusal("GetDataForNewHardwareKey"),DdiInputs("sessions=0"));
+    return ddi_status_note("GetDataForNewHardwareKey",video_refusal("GetDataForNewHardwareKey"),DdiInputs("sessions=0"));
 }
 void APIENTRY crypto_session_status(D3D10DDI_HDEVICE,D3D11_1DDI_HCRYPTOSESSION,D3DWDDM2_0DDI_CRYPTO_SESSION_STATUS *status) {
     if (status) *status=D3DWDDM2_0DDI_CRYPTO_SESSION_STATUS_OK;
@@ -500,11 +402,11 @@ void APIENTRY output_stereo(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,BOOL
 // The extensions: no private extension of any vendor. A browser asks for AMD's HDR offload extension on every AMD
 // adapter (Chromium GetGpuDriverOverlayInfo) and takes E_FAIL as "not there": an ordinary answer, so no line.
 HRESULT APIENTRY output_extension_set(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR,const GUID *,UINT,void *) {
-    return refusal("VideoProcessorSetOutputExtension");
+    return video_refusal("VideoProcessorSetOutputExtension");
 }
 HRESULT APIENTRY output_extension_get(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR,const GUID *,UINT size,void *data) {
     if (data && size) std::memset(data,0,size);
-    return refusal("VideoProcessorGetOutputExtension");
+    return video_refusal("VideoProcessorGetOutputExtension");
 }
 void APIENTRY stream_frame_format(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UINT stream,D3D11_1DDI_VIDEO_FRAME_FORMAT format) {
     processor_state(h,p,[&](ID3D11VideoContext &v,ID3D11VideoProcessor *o) {
@@ -543,11 +445,11 @@ void APIENTRY stream_rotation(D3D10DDI_HDEVICE h,D3D11_1DDI_HVIDEOPROCESSOR p,UI
     });
 }
 HRESULT APIENTRY stream_extension_set(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR,UINT,const GUID *,UINT,void *) {
-    return refusal("VideoProcessorSetStreamExtension");
+    return video_refusal("VideoProcessorSetStreamExtension");
 }
 HRESULT APIENTRY stream_extension_get(D3D10DDI_HDEVICE,D3D11_1DDI_HVIDEOPROCESSOR,UINT,const GUID *,UINT size,void *data) {
     if (data && size) std::memset(data,0,size);
-    return refusal("VideoProcessorGetStreamExtension");
+    return video_refusal("VideoProcessorGetStreamExtension");
 }
 // WDDM 2.0: the DXGI colour spaces. The engine takes the legacy word, so a space becomes the word of
 // ddi-video-caps.h; a space that the processor does not convert (P2020, PQ, HLG, scRGB) gets the nearest BT.709
