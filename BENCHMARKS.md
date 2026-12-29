@@ -3,9 +3,12 @@
 # Lenovo Legion Go benchmarks
 
 **In Vulkan, Nagi is now faster than the stock AMD driver: +17.9% at 720p and +5.4% at 1600p.**
-Direct3D 12 is level at 720p and slower at 1600p. Direct3D 11 is slower at both resolutions.
+Direct3D 12 is level at 720p and slower at 1600p.
 
-![Change in average FPS from the stock AMD driver to Nagi, for Vulkan, Direct3D 12 and Direct3D 11 at two resolutions. The table below has the same numbers.](docs/media/legion-go-gpu.svg)
+**We are not tuning Direct3D 11 at the moment.** Our performance work now goes into Vulkan and Direct3D 12.
+Direct3D 11 works, but it is slower than the stock AMD driver at both resolutions. Read its numbers as the present state, not as its limit.
+
+![Change in average FPS from the stock AMD driver to Nagi, for Vulkan, Direct3D 12 and Direct3D 11 at two resolutions. Direct3D 11 is marked as not tuned now. The table below has the same numbers.](docs/media/legion-go-gpu.svg)
 
 We measured on 29 December 2026 on one Legion Go. The test is synthetic. Game performance can differ.
 
@@ -29,6 +32,7 @@ The change compares the mean FPS of the runs.
 | 1280 x 720 | Vulkan, build .163 | 73.6 / 73.5 | 71.8 / 71.7 | 73.6 | 71.7 | +2.5% |
 
 The rows "Vulkan, build .163" show the Vulkan library from the installed driver, before the newer library.
+The D3D11 rows are for reference, because we are not tuning that API at the moment.
 
 ## Frame times
 
