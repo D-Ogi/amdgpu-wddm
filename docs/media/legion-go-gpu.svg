@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="455" viewBox="0 0 880 455" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
   <title id="title">GPU tests on the Lenovo Legion Go, 29 December 2026</title>
-  <desc id="description">Bars show the change in average FPS from stock AMD to Nagi. Left is lower and right is higher. 2560 x 1600 Vulkan: Nagi 39.8 FPS, AMD 37.8 FPS, +5.4%. 2560 x 1600 D3D12: Nagi 37.6 FPS, AMD 37.0 FPS, +1.6%. 2560 x 1600 D3D11: Nagi 35.3 FPS, AMD 38.8 FPS, -9.0%. 1280 x 720 Vulkan: Nagi 84.6 FPS, AMD 71.7 FPS, +17.9%. 1280 x 720 D3D12: Nagi 80.0 FPS, AMD 71.5 FPS, +11.9%. 1280 x 720 D3D11: Nagi 69.0 FPS, AMD 74.4 FPS, -7.2%.</desc>
+  <desc id="description">Bars show the change in average FPS from stock AMD to Nagi. Left is lower and right is higher. 2560 x 1600 Vulkan: Nagi 39.8 FPS, AMD 37.8 FPS, +5.4%. 2560 x 1600 D3D12: Nagi 38.3 FPS, AMD 37.0 FPS, +3.5%. 2560 x 1600 D3D11: Nagi 35.3 FPS, AMD 38.8 FPS, -9.0%. 1280 x 720 Vulkan: Nagi 84.6 FPS, AMD 71.7 FPS, +17.9%. 1280 x 720 D3D12: Nagi 80.9 FPS, AMD 71.5 FPS, +13.2%. 1280 x 720 D3D11: Nagi 69.0 FPS, AMD 74.4 FPS, -7.2%.</desc>
   <rect x="0" y="0" width="880" height="455" fill="#0D1729"/>
   <text x="28" y="40" text-anchor="start" fill="#F6F9FE" font-size="28" font-weight="700">Nagi vs stock AMD</text>
   <text x="852" y="38" text-anchor="end" fill="#91ACD5" font-size="16" font-weight="700">LEGION GO  /  ULTRA  /  29 DEC 2026</text>
@@ -23,9 +23,9 @@
   <text x="755" y="160" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">39.8</text>
   <text x="852" y="160" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">37.8</text>
   <text x="28" y="205" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D12</text>
-  <rect x="320.00" y="189" width="17.66" height="18" fill="#58E2C2"/>
-  <text x="655" y="205" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+1.6%</text>
-  <text x="755" y="205" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">37.6</text>
+  <rect x="320.00" y="189" width="38.88" height="18" fill="#58E2C2"/>
+  <text x="655" y="205" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+3.5%</text>
+  <text x="755" y="205" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">38.3</text>
   <text x="852" y="205" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">37.0</text>
   <text x="28" y="250" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
   <text x="92" y="250" text-anchor="start" fill="#91ACD5" font-size="15" font-weight="400">not tuned now</text>
@@ -45,9 +45,9 @@
   <text x="755" y="337" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">84.6</text>
   <text x="852" y="337" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">71.7</text>
   <text x="28" y="382" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D12</text>
-  <rect x="320.00" y="366" width="131.41" height="18" fill="#58E2C2"/>
-  <text x="655" y="382" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+11.9%</text>
-  <text x="755" y="382" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">80.0</text>
+  <rect x="320.00" y="366" width="145.59" height="18" fill="#58E2C2"/>
+  <text x="655" y="382" text-anchor="end" fill="#58E2C2" font-size="20" font-weight="700">+13.2%</text>
+  <text x="755" y="382" text-anchor="end" fill="#F6F9FE" font-size="20" font-weight="700">80.9</text>
   <text x="852" y="382" text-anchor="end" fill="#B8C6DA" font-size="20" font-weight="400">71.5</text>
   <text x="28" y="427" text-anchor="start" fill="#B8C6DA" font-size="19" font-weight="700">D3D11</text>
   <text x="92" y="427" text-anchor="start" fill="#91ACD5" font-size="15" font-weight="400">not tuned now</text>
