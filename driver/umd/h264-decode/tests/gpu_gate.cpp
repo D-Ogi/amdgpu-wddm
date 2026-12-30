@@ -528,6 +528,11 @@ unsigned GateSelfTest(std::string &report) {
         Add(cases, "inter reference index 1, explicit", MakeInter(4, 3, 9, 7, false, false, kWeightExplicit, true, false, 1), {ref0, ref1});
         Add(cases, "inter reference index 1, implicit", MakeInter(4, 3, 9, 7, false, false, kWeightImplicit, true, false, 1), {ref0, ref1});
     }
+    // A size change can leave unrelated old-size frames in the host table.
+    Add(cases, "IDR with stale surface", MakePicture(2, 2, kMbIntra16x16, 2, 0, true, false),
+        {MakeReference(3, 2, 71)});
+    Add(cases, "inter with stale unused surface", MakeInter(2, 2, 9, 7, false, false, kWeightDefault, false, false, 1),
+        {MakeReference(3, 2, 71), MakeReference(2, 2, 73)});
     // A block whose reference surface is not in the table predicts mid grey, in both implementations.
     Add(cases, "inter with no reference surface", MakeInter(2, 2, 9, 7, false, false, kWeightDefault, false, false));
 

@@ -3,7 +3,8 @@
 #include "row_pipeline.h"
 #include <windows.h>
 #include <immintrin.h>
-#include <vector>
+#include <memory>
+#include <new>
 
 namespace bc250::h264dec::cpu {
 
@@ -45,9 +46,11 @@ bool PickDistinctPhysicalCore(PROCESSOR_NUMBER &out) {
         GetLastError() != ERROR_INSUFFICIENT_BUFFER || len == 0) {
         return false;
     }
-    std::vector<uint8_t> buf(len);
+    // Affinity is a hint. Failure to allocate its scratch space must leave the worker usable.
+    std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[len]);
+    if (!buf) return false;
     if (!GetLogicalProcessorInformationEx(RelationProcessorCore,
-                                          reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()),
+                                          reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.get()),
                                           &len)) {
         return false;
     }
@@ -68,8 +71,8 @@ bool PickDistinctPhysicalCore(PROCESSOR_NUMBER &out) {
     PROCESSOR_NUMBER fallback{};
     bool haveFallback = false;
 
-    const uint8_t *ptr = buf.data();
-    const uint8_t *end = buf.data() + len;
+    const uint8_t *ptr = buf.get();
+    const uint8_t *end = buf.get() + len;
     while (ptr < end) {
         const auto *info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(ptr);
         if (info->Size == 0) break;
@@ -177,11 +180,11 @@ bool RowPipeline::EnsureWorkerStarted() {
     m_spawnAttempted = true;
     HANDLE h = CreateThread(nullptr, 0, &RowPipeline::WorkerThreadEntry, this, 0, nullptr);
     if (!h) return false;
+    m_workerThread = h;
     PROCESSOR_NUMBER ideal{};
     if (PickDistinctPhysicalCore(ideal)) {
         SetThreadIdealProcessorEx(h, &ideal, nullptr);
     }
-    m_workerThread = h;
     return true;
 }
 

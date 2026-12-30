@@ -31,12 +31,19 @@ struct DecodeStats {
     unsigned intra8x8Mbs = 0;     // I_NxN macroblocks with transform_size_8x8_flag
     unsigned inter8x8Mbs = 0;     // inter macroblocks with transform_size_8x8_flag
     std::string firstProblem;
+    bool decodeError = false; // a problem other than an unsupported feature
+
+    int ExitCode(bool comparisonsMatch) const {
+        if (decodeError || !comparisonsMatch) return 1;
+        return unimplementedPictures ? 3 : 0;
+    }
 };
 
 // One output picture, cropped, as planar 4:2:0 (Y, then Cb, then Cr).
 struct OutputPicture {
     unsigned width = 0, height = 0;
     std::vector<uint8_t> i420;
+    bool unimplemented = false;
 };
 
 // The surfaces of one picture, as a DXVA application names them: the table by surface index, which is
@@ -53,6 +60,7 @@ struct PictureSurfaces {
     // those bytes. A gate that reconstructs the picture a second time must leave such a picture alone,
     // and a store of slots must take the bytes as they are.
     bool reconstructed = false;
+    bool unimplemented = false; // keep the reference state, exclude this picture from comparisons
     // The input of the picture as a DXVA application holds it: the picture parameters, the scaling
     // lists after the fall-back rules, and the slice NAL units. The gate of dxva/frame_decoder.cpp
     // makes the DXVA buffers from them. They are valid for the length of the watcher call.

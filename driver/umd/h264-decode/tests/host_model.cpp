@@ -174,7 +174,7 @@ struct StreamDecoder::Impl {
     Sps firstSps;
 
     // Output order (clause C.4): the pictures of one period between IDR pictures or MMCO 5, sorted by POC.
-    struct Out { int32_t poc; unsigned order; std::shared_ptr<Frame> frame; unsigned crop[4]; };
+    struct Out { int32_t poc; unsigned order; std::shared_ptr<Frame> frame; unsigned crop[4]; bool unimplemented; };
     std::vector<Out> group;
     unsigned decodeOrder = 0;
 
@@ -182,14 +182,16 @@ struct StreamDecoder::Impl {
     PictureWatcher watcher; // see StreamDecoder::SetPictureWatcher
     const std::function<void(const OutputPicture &)> *sink = nullptr;
 
-    void Problem(const std::string &s) {
-        if (stats->firstProblem.empty()) stats->firstProblem = s;
+    void Problem(const std::string &s, bool unimplemented = false) {
+        if (stats->firstProblem.empty() || (!unimplemented && !stats->decodeError)) stats->firstProblem = s;
+        if (!unimplemented) stats->decodeError = true;
     }
 
     void FlushGroup() {
         std::stable_sort(group.begin(), group.end(), [](const Out &a, const Out &b) { return a.poc < b.poc; });
         for (const auto &o : group) {
             OutputPicture p;
+            p.unimplemented = o.unimplemented;
             const Frame &f = *o.frame;
             if (!CropFits(f.width, f.height, o.crop)) {
                 Problem("frame cropping outside the picture");
@@ -453,12 +455,14 @@ struct StreamDecoder::Impl {
         for (const auto &d : dpb)
             if (d.motion && d.surface < 128) refMotion.bySurface[d.surface] = *d.motion;
         const PictureStatus st = decoder.Decode(pp, scaling, refMotion, nals.data(), nals.size(), pic);
+        const bool unimplemented = st != PictureStatus::ok && decoder.LastReasonIsUnimplemented();
         if (st != PictureStatus::ok) {
             if (st == PictureStatus::concealed) ++stats->concealedPictures;
             else ++stats->refusedPictures;
-            if (decoder.LastReasonIsUnimplemented()) ++stats->unimplementedPictures;
+            if (unimplemented) ++stats->unimplementedPictures;
             Problem("picture " + std::to_string(stats->pictures - 1) + ": " + PictureStatusName(st) + " (" +
-                    decoder.LastReason() + ", " + std::to_string(pic.concealedMbs) + " macroblocks concealed)");
+                    decoder.LastReason() + ", " + std::to_string(pic.concealedMbs) + " macroblocks concealed)",
+                    unimplemented);
         }
         for (const MbRecord &mb : pic.mbs)
             if (mb.flags & kMbTransform8x8) ++(mb.kind == kMbIntra8x8 ? stats->intra8x8Mbs : stats->inter8x8Mbs);
@@ -476,6 +480,7 @@ struct StreamDecoder::Impl {
                 concealIndex = d.surface;
             }
         PictureSurfaces surf;
+        surf.unimplemented = unimplemented;
         surf.table = table;
         surf.count = 128;
         surf.current = surface;
@@ -542,7 +547,7 @@ struct StreamDecoder::Impl {
         prevMmco5 = five;
         prevFrameNumOffset = frameNumOffset;
         prevFrameNum = five ? 0 : h.frameNum;
-        Out o{outPoc, decodeOrder++, frame, {}};
+        Out o{outPoc, decodeOrder++, frame, {}, unimplemented};
         memcpy(o.crop, s.crop, sizeof(o.crop));
         group.push_back(o);
         slices.clear();

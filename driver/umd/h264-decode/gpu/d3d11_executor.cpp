@@ -29,8 +29,8 @@ struct D3d11Executor::Impl {
 
     // Puts every surface this picture uses into a slot, the current picture last, and fills the slots
     // from the Frame objects the test compares against.
-    bool Load(const Frame *const *surfaces, unsigned surfaceCount, const Frame *concealSurface,
-              uint16_t widthMbs, uint16_t heightMbs, std::string &error) {
+    bool Load(const DecodedPicture &pic, const Frame *const *surfaces, unsigned surfaceCount,
+              const Frame *concealSurface, std::string &error) {
         surfaceToSlot.assign(kSurfaceSlots, kNoSlot);
         std::vector<const Frame *> contents;
         const auto place = [&contents](const Frame &f) {
@@ -40,10 +40,21 @@ struct D3d11Executor::Impl {
             contents.push_back(&f);
             return uint32_t(contents.size() - 1u);
         };
+        // The host table can still contain frames of an old size after an IDR. Only inter
+        // partitions with a reference index read the corresponding surface.
+        bool used[kSurfaceSlots]{};
+        for (size_t i = 0; i < pic.mbs.size(); ++i) {
+            if (pic.mbs[i].kind != kMbInter) continue;
+            const MbMotion &m = pic.motion[i];
+            for (unsigned l = 0; l < 2; ++l) {
+                for (unsigned p = 0; p < 4; ++p) {
+                    const unsigned s = m.refSurface[l][p];
+                    if (m.refIdx[l][p] >= 0 && s < kSurfaceSlots && s != kNoSurface) used[s] = true;
+                }
+            }
+        }
         for (unsigned s = 0; s < surfaceCount && s < kSurfaceSlots; ++s) {
-            // Surface() of the CPU reference refuses kNoSurface whatever the table holds, so this
-            // index stays empty here too and the two agree for a picture that fills every index.
-            if (s == kNoSurface) continue;
+            if (!used[s]) continue;
             const Frame *f = surfaces[s];
             if (!f || f->y.empty()) continue;
             surfaceToSlot[s] = place(*f);
@@ -55,7 +66,7 @@ struct D3d11Executor::Impl {
         // test clear of the self-reference case TableIsSafe refuses: a reference never has this slot.
         currentSlot = uint32_t(contents.size());
 
-        if (!store.Configure(device, widthMbs, heightMbs, unsigned(contents.size()) + 1u, error))
+        if (!store.Configure(device, pic.widthMbs, pic.heightMbs, unsigned(contents.size()) + 1u, error))
             return false;
         for (uint32_t i = 0; i < contents.size(); ++i) {
             if (!store.WriteSlot(context, i, *contents[i], error)) return false;
@@ -93,7 +104,7 @@ bool D3d11Executor::Reconstruct(const DecodedPicture &pic, const Frame *const *s
     why = Supported(pic);
     if (why != Unsupported::none) return true;
     Impl &d = *m_impl;
-    if (!d.Load(surfaces, surfaceCount, concealSurface, pic.widthMbs, pic.heightMbs, error)) return false;
+    if (!d.Load(pic, surfaces, surfaceCount, concealSurface, error)) return false;
     // The test records on the immediate context and reads back at once. The driver's back end records
     // the same passes on a deferred context instead, because it shares the device with an application.
     if (!d.runner.Record(pic, d.store.Bindings(), d.context, error)) return false;
