@@ -61,6 +61,7 @@ param(
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
                  'group-post-ignored', 'group-source-ignored',
                  'source-notify-wrong-slot', 'source-destroy-only-zero', 'source-destroy-scan-only-zero',
+                 'source-destroy-ignores-pending-record',
                  'source-wu-ignores-id', 'source-mpo3-id-dropped', 'source-late-vsync-same-addr',
                  'otg-skip-notify-route-check', 'otg-skip-hw-active-check', 'otg-only-zero-dpc',
                  'otg-skip-dpc-epoch-check', 'otg-no-clear-pending-ack',
@@ -311,9 +312,13 @@ $mutations = [ordered]@{
     'source-destroy-only-zero' = @{ find = "    ULONG s, count = WddmActiveSources(Wddm);`n    BOOLEAN anyTaken = FALSE;"
         with = "    ULONG s, count = WddmActiveSources(Wddm) > 0u ? 1u : 0u;`n    BOOLEAN anyTaken = FALSE;"
         why = 'WddmDestroyRestore retires only source 0 and leaves source 1 scanning freed memory' }
-    'source-destroy-scan-only-zero' = @{ find = "    ULONG s, count = WddmActiveSources(Wddm);`n    for (s = 0; s < count; s++)`n        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject"
-        with = "    ULONG s, count = WddmActiveSources(Wddm) > 0u ? 1u : 0u;`n    for (s = 0; s < count; s++)`n        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject"
+    'source-destroy-scan-only-zero' = @{ find = "    ULONG s, count = WddmActiveSources(Wddm);`n    for (s = 0; s < count; s++) {`n        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject"
+        with = "    ULONG s, count = WddmActiveSources(Wddm) > 0u ? 1u : 0u;`n    for (s = 0; s < count; s++) {`n        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject"
         why = 'WddmAllocationScanned checks only source 0 and misses an allocation scanned by source 1' }
+    'source-destroy-ignores-pending-record' = @{
+        find = "        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].PendingScanoutObject, 0, 0) ==`n            (LONG64)Serial)`n            return TRUE;"
+        with = "        if (0)`n            return TRUE;"
+        why = 'WddmAllocationScanned misses the surface a deferred restore is about to program' }
     'source-wu-ignores-id' = @{ find = 'if (r->Record == 0 || r->End != BC250_WU_OPEN || r->SourceId != sourceId || r->Generation != Generation) continue;'
         with = 'if (r->Record == 0 || r->End != BC250_WU_OPEN || ((void)sourceId, 0) || r->Generation != Generation) continue;'
         why = 'WddmWuClose matches equal generations across different sources' }
