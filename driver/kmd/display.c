@@ -2938,6 +2938,33 @@ NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_
 
 // ---- system display (bugcheck screen): high IRQL, no pool, no registry ---------------------------------------
 
+static NTSTATUS SystemDisplayRestorePost(_Inout_ BC250_DEVICE* device, BOOLEAN runtime)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    // The serialized restore entry stays as on main: this callback is one of the OS's
+    // serialized bugcheck/reset entries and must not take the normal writer protocol.
+    // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
+    // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
+    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) {
+        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+    } else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
+            return STATUS_NOT_SUPPORTED;
+        // A closed flip path can also mean that an earlier restore failed.
+        status = PhoenixDcn314RestorePostDisplaySerialized(device);
+        if (!NT_SUCCESS(status)) return status;
+#else
+        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+#endif
+    } else {
+        status=DcnRestorePostDisplaySerialized(device);
+        if (!NT_SUCCESS(status)) return status;
+        if (!runtime) ModesetRestoreQuiet(device);
+    }
+    return status;
+}
+
 NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ const D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
                                   _In_ const PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS Flags, _Out_ UINT* Width, _Out_ UINT* Height,
                                   _Out_ D3DDDIFORMAT* ColorFormat)
@@ -2982,27 +3009,8 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     InterlockedExchange(&device->StartVisibilityPending,0);
     InterlockedExchange(&device->CommitBlankPending,0);
     DcnCursorOffQuiet(device);      // no pointer over the bugcheck screen
-    // The serialized restore entry stays as on main: this callback is one of the OS's
-    // serialized bugcheck/reset entries and must not take the normal writer protocol.
-    // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
-    // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) {
-        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
-    } else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
-            return STATUS_NOT_SUPPORTED;
-        // A closed flip path can also mean that an earlier restore failed.
-        status = PhoenixDcn314RestorePostDisplaySerialized(device);
-        if (!NT_SUCCESS(status)) return status;
-#else
-        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
-#endif
-    } else {
-        status=DcnRestorePostDisplaySerialized(device);
-        if (!NT_SUCCESS(status)) return status;
-        if (!runtime) ModesetRestoreQuiet(device);
-    }
+    status = SystemDisplayRestorePost(device, runtime);
+    if (!NT_SUCCESS(status)) return status;
     // BD-247: the OS draws the bugcheck screen in the desktop's orientation, so a rotated path reports its logical
     // size and SystemDisplayWrite turns each block onto the unrotated firmware surface.
     Bc250RotationLogicalSize(Bc250RotationAngle((ULONG)device->Rotation, TRUE), post->Width, post->Height, Width, Height);

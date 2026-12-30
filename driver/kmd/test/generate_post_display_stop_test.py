@@ -29,7 +29,7 @@ for file,sigs in [('wddm.c',['static const BC250_WDDM_RING* WddmRingRead(',
                                 'BOOLEAN DisplayRecordFirmwarePost(',
                                 'NTSTATUS DisplayMapFramebuffer(',
                                 'void DisplayLifecycleStartReset(',
-                                'NTSTATUS Bc250SystemDisplayEnable(']),
+                                'static NTSTATUS SystemDisplayRestorePost(', 'NTSTATUS Bc250SystemDisplayEnable(']),
                   ('board_provider.c',['void BoardProviderUnbind(']),
                   ('pnp.c',['static void IommuAdapterStop(', 'NTSTATUS Bc250StopDevice(', 'NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership('])]:
     s=(a.source/file).read_text();parts.extend((block if sig.startswith('#if') else function)(s,sig) for sig in sigs)

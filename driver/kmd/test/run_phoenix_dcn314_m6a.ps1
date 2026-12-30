@@ -221,7 +221,7 @@ $actual = @(
     $displayText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\display.c')
     foreach ($entry in 'IsPostFormatSupported', 'DisplayUnmapFramebuffer',
                        'DisplaySetVisibilityPhoenix', 'DisplayUpdateSourceVisible',
-                       'Bc250SystemDisplayEnable', 'Bc250SystemDisplayWrite') {
+                       'SystemDisplayRestorePost', 'Bc250SystemDisplayEnable', 'Bc250SystemDisplayWrite') {
         $body = [regex]::Matches($displayText, "(?ms)^(?:static BOOLEAN|static NTSTATUS|static void|NTSTATUS|void) $entry\([^;{}]*\)\r?\n\{.*?^\}")
         if ($body.Count -ne 1) { throw "Expected one definition of $entry" }
         $body[0].Value

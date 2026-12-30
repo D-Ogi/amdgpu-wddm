@@ -66,6 +66,7 @@ $kmdParts = @(
     (Extract-Func (Join-Path $kmd 'dcn.c') 'NTSTATUS DcnRestorePostDisplaySerialized('),
     (Extract-Func (Join-Path $kmd 'dcn_cursor.c') 'void DcnCursorOffQuiet('),
     (Extract-Func (Join-Path $kmd 'display.c') 'void DisplayLifecycleStartReset('),
+    (Extract-Func (Join-Path $kmd 'display.c') 'static NTSTATUS SystemDisplayRestorePost(')
     (Extract-Func (Join-Path $kmd 'display.c') 'NTSTATUS Bc250SystemDisplayEnable(')
 ) -join "`n`n"
 
