@@ -526,6 +526,29 @@ void TestVrsReport() {
     EXPECT(report().find("\"vrs_map_interval_us\": [1.25, 1.25") != std::string::npos);
     run.rateIntervalUs.pop_back();
     EXPECT(report().find("\"vrs_map_interval_us\": null") != std::string::npos);
+
+    cfg.vrsBloom = true;
+    for (auto pass : {vrs::StreetPass::Off, vrs::StreetPass::Map1x1, vrs::StreetPass::On}) {
+        cfg.streetPass = pass;
+        EXPECT(!cfg.UseRateMap());
+        EXPECT(cfg.UseBloomRate() == (pass != vrs::StreetPass::Off));
+    }
+    run.segment = "diagnostic_bloom_off";
+    run.ratePsInvocations.assign(kRateCount, 1000);
+    run.rateIntervalUs.assign(kRateCount, 1.25);
+    const auto off = report();
+    EXPECT(off.find("\"vrs_requested\": false") != std::string::npos);
+    EXPECT(off.find("\"vrs_usage\": \"off\"") != std::string::npos);
+    run.segment = "diagnostic_bloom_requested";
+    const auto bloom = report();
+    EXPECT(bloom.find("\"vrs_target\": \"bloom\"") != std::string::npos);
+    EXPECT(bloom.find("\"vrs_bloom_interval_us\": [1.25, 1.25") != std::string::npos);
+    EXPECT(bloom.find("\"vrs_bloom_ps_invocations\": [1000, 1000") != std::string::npos);
+    EXPECT(bloom.find("\"vrs_opaque_ps_invocations\"") == std::string::npos);
+    EXPECT(bloom.find("\"vrs_map_interval_us\"") == std::string::npos);
+    EXPECT(bloom.find("\"vrs_usage_verified\": false") != std::string::npos);
+    EXPECT(bloom.find("\"vrs_map_cost_included\": false") != std::string::npos);
+    EXPECT(bloom.find("\"vrs_requested\": true") != std::string::npos);
 }
 
 void TestVrsEvidence() {
@@ -574,6 +597,7 @@ void TestVrsEvidence() {
                               target.data(), target.size(), pitch, width, height));
         }
         EXPECT(single.worstFrame == 120);
+        EXPECT(single.peak == 1 && single.peakFrame == 120);
         EXPECT(std::abs(single.worst * width * height * 3 - 1.) < 1e-12);
         EXPECT(std::abs(single.mean * width * height * 9 - 1.) < 1e-12);
     }
@@ -585,11 +609,13 @@ void TestVrsEvidence() {
     EXPECT(!images.Add(60,60,off,11,8,same,8,4,1,2));
     EXPECT(images.Add(60,60,off,12,8,same,8,4,1,2));
     EXPECT(images.mean == 0. && images.worstFrame == 60);
+    EXPECT(images.peak == 0 && images.peakFrame == 60);
     EXPECT(!images.Add(60,60,off,12,8,same,8,4,1,2));
     EXPECT(!images.Add(120,120,off,12,8,changed,8,4,1,1));
     EXPECT(images.Add(120,120,off,12,8,changed,8,4,1,2));
     EXPECT(images.count == 2 && images.mean == 1.);
     EXPECT(images.worst == 2. && images.worstFrame == 120);
+    EXPECT(images.peak == 2 && images.peakFrame == 120);
     EXPECT(Compare(e, 100., 100.).fpsChangePercent == 0.);
     EXPECT(!Compare(e, 0., 100.).fpsChangePercent);
     for (auto path : {Execution::Software, Execution::Hardware}) {

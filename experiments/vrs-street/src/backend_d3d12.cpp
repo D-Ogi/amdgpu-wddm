@@ -127,6 +127,7 @@ public:
     static constexpr uint32_t kSrvHeapCount      = 44;
     static_assert(kSrvMatFoliage < kVrsUav && kVrsUav + 2 <= kSrvShadowDummy && kSrvShadowDummy < kSrvHeapCount);
     StreetRateMap m_rates;
+    ID3D12GraphicsCommandList5* m_bloomList = nullptr;
     RateObservation m_observation;
     ID3D12PipelineState* m_observePso = nullptr;
     ID3D12QueryHeap* m_rateStats = nullptr;
@@ -254,7 +255,8 @@ public:
         }
         const D3D12_RANGE noWrites{};
         m_rateReadback->Unmap(0, &noWrites);
-        return m_observation.Read(result);
+        // Bloom uses the timed shaders unchanged. Only opaque draws write the UAV.
+        return m_cfg.vrsBloom || m_observation.Read(result);
     }
     double GetInitLoadMs() const override { return m_initLoadMs; }
     double GetLastSwitchUploadMs() const override { return m_lastSwitchUploadMs; }
@@ -576,20 +578,22 @@ public:
         CreateTex2DSrv(m_road,     25, DXGI_FORMAT_R11G11B10_FLOAT);
 
         D3D12_FEATURE_DATA_D3D12_OPTIONS6 rates{};
-        if (cfg.UseRateMap() || cfg.vrsDiagnostics) {
+        if (cfg.UseRateMap() || cfg.UseBloomRate() || cfg.vrsDiagnostics) {
             if (FAILED(m_dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &rates, sizeof(rates))))
                 return fail("vrs_capability_query_failed");
             if (rates.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_2)
                 return fail("vrs_tier2_unsupported");
-            // Only the diagnostic PS reads SV_ShadingRate. Neither path uses wave intrinsics.
+        }
+        if (cfg.UseRateMap() || (cfg.vrsDiagnostics && !cfg.vrsBloom)) {
+            // Only the opaque diagnostic PS reads SV_ShadingRate.
             const auto required = cfg.vrsDiagnostics ? D3D_SHADER_MODEL_6_4 : D3D_SHADER_MODEL_6_0;
             D3D12_FEATURE_DATA_SHADER_MODEL sm{required};
             if (FAILED(m_dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) ||
                 sm.HighestShaderModel < required)
                 return fail(cfg.vrsDiagnostics ? "vrs_diagnostic_sm64_unavailable" : "vrs_map_sm60_unavailable");
         }
-        // Only the diagnostic pair extends the root signature with a pixel UAV.
-        if (cfg.vrsDiagnostics) {
+        // Only the opaque diagnostic pair extends the root signature with a pixel UAV.
+        if (cfg.vrsDiagnostics && !cfg.vrsBloom) {
             if (!m_observation.Init(m_dev)) return fail("vrs_observation_allocation_failed");
         }
         if (!CreateMainRootSignature(outError)) {
@@ -652,6 +656,8 @@ public:
                 SUCCEEDED(m_dev->CreateQueryHeap(&desc, IID_PPV_ARGS(&m_rateTimers))))
                 m_rateTickUs = 1e6 / static_cast<double>(frequency);
         }
+        if (cfg.UseBloomRate() && FAILED(m_cmd->QueryInterface(IID_PPV_ARGS(&m_bloomList))))
+            return fail("vrs_command_list_unavailable");
         if (cfg.UseRateMap() && !m_rates.Init(m_dev, m_cmd, m_width, m_height,
                 rates.ShadingRateImageTileSize, SrvCpu(kVrsUav), m_srvStride, outError)) {
             m_lastError = outError;
@@ -1559,8 +1565,9 @@ public:
         // ---- Pass 1c: Opaque Geometry ----
         const bool buildRates = isWorld && m_rates.list && !m_tsSuppress;
         const bool useRates = buildRates && m_rates.ready && frameIdx != 0;
-        const bool measureOpaque = isWorld && m_rateStats && !m_tsSuppress &&
+        const bool measureRates = isWorld && m_rateStats && !m_tsSuppress &&
             frameIdx >= kRateStart && frameIdx < kRateStart + kRateCount;
+        const bool measureOpaque = measureRates && !m_cfg.vrsBloom;
         if (measureOpaque) m_observation.Bind(m_cmd, frameIdx - kRateStart);
         if (useRates) m_rates.Bind(true);
         if (measureOpaque)
@@ -1765,6 +1772,13 @@ public:
         m_cmd->DrawInstanced(3, 1, 0, 0);
         Stamp(fi, GpuPass::BloomExtract);
 
+        // Use the same PSOs for timing, diagnostics and the 1x1 control.
+        const bool measureBloom = measureRates && m_cfg.vrsBloom;
+        if (measureBloom) {
+            m_cmd->BeginQuery(m_rateStats, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, frameIdx - kRateStart);
+            StartRateTimer(frameIdx - kRateStart);
+        }
+        const bool coarseBloom = m_cfg.streetPass == vrs::StreetPass::On;
         for (int pass = 0; pass < 2; ++pass) {
             D3D12_RESOURCE_BARRIER bH[2] = {
                 MakeBarrier(m_bloomA, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
@@ -1774,6 +1788,12 @@ public:
             m_cmd->OMSetRenderTargets(1, &rtvB, FALSE, nullptr);
             m_cmd->SetGraphicsRootDescriptorTable(2, SrvGpu(kSrvPairBloomA));
             m_cmd->SetPipelineState(m_psoBlurH);
+            if (m_bloomList) {
+                // First smooth along X. The second horizontal draw reads
+                // row pairs already replicated by the first vertical draw.
+                const auto rate = pass == 0 ? D3D12_SHADING_RATE_2X1 : D3D12_SHADING_RATE_1X2;
+                m_bloomList->RSSetShadingRate(coarseBloom ? rate : D3D12_SHADING_RATE_1X1, nullptr);
+            }
             m_cmd->DrawInstanced(3, 1, 0, 0);
 
             D3D12_RESOURCE_BARRIER bV[2] = {
@@ -1784,7 +1804,17 @@ public:
             m_cmd->OMSetRenderTargets(1, &rtvA, FALSE, nullptr);
             m_cmd->SetGraphicsRootDescriptorTable(2, SrvGpu(kSrvPairBloomB));
             m_cmd->SetPipelineState(m_psoBlurV);
+            if (m_bloomList) {
+                // The first input has identical column pairs. Restore full
+                // rate before the last filter and leave it set for later draws.
+                const auto rate = coarseBloom && pass == 0 ? D3D12_SHADING_RATE_2X2 : D3D12_SHADING_RATE_1X1;
+                m_bloomList->RSSetShadingRate(rate, nullptr);
+            }
             m_cmd->DrawInstanced(3, 1, 0, 0);
+        }
+        if (measureBloom) {
+            StopRateTimer(frameIdx - kRateStart);
+            ResolveRateCounts(frameIdx - kRateStart);
         }
         Stamp(fi, GpuPass::BloomBlur);
 
@@ -1843,7 +1873,7 @@ public:
         m_cmd->DrawInstanced(3, 1, 0, 0);
         Stamp(fi, GpuPass::Composite);
 
-        const bool sampleImage = measureOpaque && m_rateImages.size() < std::size(kRateFrames) &&
+        const bool sampleImage = measureRates && m_rateImages.size() < std::size(kRateFrames) &&
                                  frameIdx == kRateFrames[m_rateImages.size()];
         const bool doCapture = sampleImage || (captureBmp && !bmpPath.empty());
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
@@ -1998,6 +2028,7 @@ public:
         SafeRel12(m_cbUpload);
         SafeRel12(m_fence);
         m_rates.Release();
+        SafeRel12(m_bloomList);
         SafeRel12(m_observePso);
         m_observation.Release();
         SafeRel12(m_rateStats);

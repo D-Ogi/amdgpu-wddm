@@ -17,10 +17,16 @@ SCENE_FLAGS = ("traffic_shadows", "no_car_beads", "previous_body", "car_finish",
                "street_surfaces", "glass_facades", "road_filter", "wet_asphalt",
                "night_light", "traffic_lights", "tire_spray", "rail_brackets",
                "no_motion", "no_paint_reflection")
+OPAQUE_FIELDS = ("vrs_opaque_ps_invocations", "vrs_map_interval_us")
+BLOOM_FIELDS = ("vrs_bloom_ps_invocations", "vrs_bloom_interval_us")
 
 
 def check(report):
     off, requested = report["results"]
+    bloom = off.get("vrs_target") == "bloom"
+    counter_key, timer_key = BLOOM_FIELDS if bloom else OPAQUE_FIELDS
+    other_fields = OPAQUE_FIELDS if bloom else BLOOM_FIELDS
+    prefix = "diagnostic_bloom_" if bloom else "diagnostic_"
     for key in ("api", "gpu", "vendor_id", "device_id", "width", "height",
                 "preset", "shader_model", "suite_hash"):
         require(key in off and key in requested and off[key] == requested[key], key)
@@ -33,7 +39,8 @@ def check(report):
     require(off["api"].lower() == "d3d12", "api")
     for run, enabled in ((off, False), (requested, True)):
         require(run["ok"] is True and run["valid"] is True, "invalid pass")
-        require(run["segment"] == ("diagnostic_requested" if enabled else "diagnostic_off"), "order")
+        require(run.get("vrs_target") == "bloom" if bloom else "vrs_target" not in run, "target")
+        require(run["segment"] == prefix + ("requested" if enabled else "off"), "order")
         require(run["vrs_requested"] is enabled and run["vrs_diagnostics"] is True, "mode")
         require(run["vrs_outside_release_score"] is True, "score")
         require(run["vrs_fps_change_percent"] is None, "claim")
@@ -51,22 +58,43 @@ def check(report):
             mean, worst = image["mean_rgb_mae_8bit"], image["worst_rgb_mae_8bit"]
             require(all(type(v) in (float, int) for v in (mean, worst)) and
                     0 <= mean <= worst <= 255, "image error")
+            if bloom or "max_channel_error_8bit" in image or "max_channel_frame" in image:
+                peak = image.get("max_channel_error_8bit")
+                require(type(peak) is int and worst <= peak <= 255 and
+                        image.get("max_channel_frame") in image["frames"], "peak channel error")
         else:
             require(image is None, "unexpected comparison")
+        require(run["vrs_execution"] == "unknown", "unproven implementation")
+        require(run["vrs_map_cost_included"] is (enabled and not bloom), "map cost")
+        require(all(key not in run for key in other_fields), "mixed counters")
+        counts = run.get(counter_key)
+        require(isinstance(counts, list) and len(counts) == 120, "counter length")
+        require(all(type(n) is int and 0 < n < 2**64 for n in counts), "counter value")
+        intervals = run.get(timer_key)  # Optional for older runs and devices without timers.
+        if intervals is not None:
+            require(isinstance(intervals, list) and len(intervals) == 120, "interval length")
+            require(all(type(t) in (float, int) and 0 <= t < math.inf for t in intervals),
+                    "interval value")
+        w, h = run["width"], run["height"]
+        require(all(type(d) is int and d > 0 for d in (w, h)), "extent")
         tile = run["vrs_tile_size_px"]
         coarse = run["vrs_requested_2x2_tiles"]
+        masks = run["vrs_opaque_rate_masks"]
+        samples = run["vrs_2x2_sample_xy"]
+        if bloom:
+            # A per-draw request provides no rate image or shader observations.
+            require(all(v is None for v in (tile, coarse, masks, samples)), "unexpected map evidence")
+            require(run["vrs_usage_verified"] is False, "shader claim")
+            require(run["vrs_usage"] == ("unverified" if enabled else "off"), "usage")
+            continue
         if enabled:
             require(type(tile) is int and tile > 0, "tile size")
-            w, h = run["width"], run["height"]
-            require(all(type(d) is int and d > 0 for d in (w, h)), "extent")
             limit = ((w + tile - 1) // tile) * ((h + tile - 1) // tile)
             require(isinstance(coarse, list) and len(coarse) == 120, "map length")
             require(all(type(n) is int and 0 <= n <= limit for n in coarse), "tile count")
         else:
             require(tile is None and coarse is None, "unexpected rate map")
-        masks = run["vrs_opaque_rate_masks"]
         require(isinstance(masks, list) and len(masks) == 120, "shader observations")
-        samples = run["vrs_2x2_sample_xy"]
         require(isinstance(samples, list) and len(samples) == 120, "sample length")
         for i, mask in enumerate(masks):
             require(type(mask) is int and mask in (1, 2, 3), "missing or unknown shader rate")
@@ -82,38 +110,40 @@ def check(report):
         usage = ("off" if not enabled else "observed_2x2" if run["vrs_usage_verified"]
                  else "requested_but_unobserved" if any(coarse) else "full_rate_only")
         require(run["vrs_usage"] == usage, "usage")
-        require(run["vrs_execution"] == "unknown", "unproven implementation")
-        require(run["vrs_map_cost_included"] is enabled, "map cost")
-        intervals = run.get("vrs_map_interval_us")  # Optional for older runs and devices without timers.
-        if intervals is not None:
-            require(isinstance(intervals, list) and len(intervals) == 120, "map interval length")
-            require(all(type(t) in (float, int) and 0 <= t < math.inf for t in intervals),
-                    "map interval value")
-        counts = run["vrs_opaque_ps_invocations"]
-        require(isinstance(counts, list) and len(counts) == 120, "counter length")
-        require(all(type(n) is int and 0 < n < 2**64 for n in counts), "counter value")
 
-    return [sum(r["vrs_opaque_ps_invocations"]) for r in (off, requested)]
+    return [sum(r[counter_key]) for r in (off, requested)]
+
+
+def ps_reduction_percent(off, requested):
+    return 100 * (off - requested) / off
 
 
 def paired_counts(report):
     """Report observed counters, without attributing a change to VRS."""
-    check(report)
+    totals = check(report)
     off, requested = report["results"]
+    bloom = off.get("vrs_target") == "bloom"
+    counter_key, timer_key = BLOOM_FIELDS if bloom else OPAQUE_FIELDS
     rows = []
-    timings_off = off.get("vrs_map_interval_us")
-    timings_on = requested.get("vrs_map_interval_us")
-    for frame, tiles, mask, before, after in zip(
-            range(60, 180), requested["vrs_requested_2x2_tiles"],
-            requested["vrs_opaque_rate_masks"],
-            off["vrs_opaque_ps_invocations"], requested["vrs_opaque_ps_invocations"]):
-        rows.append(dict(frame=frame, requested_2x2_tiles=tiles, ps_off=before,
-                         observed_2x2=bool(mask & 2), observed_1x1=bool(mask & 1),
-                         ps_requested=after, ps_change=after - before))
+    timings_off = off.get(timer_key)
+    timings_on = requested.get(timer_key)
+    for i, (before, after) in enumerate(zip(off[counter_key], requested[counter_key])):
+        row = dict(frame=i + 60, ps_off=before, ps_requested=after, ps_change=after - before)
+        if not bloom:
+            mask = requested["vrs_opaque_rate_masks"][i]
+            row.update(requested_2x2_tiles=requested["vrs_requested_2x2_tiles"][i],
+                       observed_2x2=bool(mask & 2), observed_1x1=bool(mask & 1))
         if timings_off and timings_on:
-            i = frame - 60
-            rows[-1].update(interval_off_us=timings_off[i], interval_requested_us=timings_on[i],
-                            interval_change_us=timings_on[i] - timings_off[i])
+            row.update(interval_off_us=timings_off[i], interval_requested_us=timings_on[i],
+                       interval_change_us=timings_on[i] - timings_off[i])
+        rows.append(row)
+    if bloom:
+        return dict(frames=rows, vrs_target="bloom", usage_verified=False, execution="unknown",
+                    ps_off=totals[0], ps_requested=totals[1],
+                    ps_reduction_percent=ps_reduction_percent(*totals),
+                    median_interval_change_us=median(r["interval_change_us"] for r in rows)
+                    if timings_off and timings_on else None,
+                    vrs_image_comparison=requested["vrs_image_comparison"])
     return dict(frames=rows,
                 frames_observing_2x2=sum(r["observed_2x2"] for r in rows),
                 requested_but_unobserved=[r["frame"] for r in rows
@@ -124,6 +154,58 @@ def paired_counts(report):
                 changed_ps_without_request=[r["frame"] for r in rows
                                               if not r["requested_2x2_tiles"] and r["ps_change"]],
                 usage_verified=requested["vrs_usage_verified"], execution="unknown")
+
+
+def expect_invalid(pair, changes):
+    off, on = pair["results"]
+    for key, value in changes:
+        trial = on.copy()
+        trial[key] = value
+        try:
+            check(dict(results=[off, trial]))
+        except ValueError:
+            continue
+        raise RuntimeError(key)
+
+
+def test_bloom(pair):
+    bloom = deepcopy(pair)
+    off, on = bloom["results"]
+    for run, label, usage in ((off, "off", "off"), (on, "requested", "unverified")):
+        run.update(vrs_target="bloom", segment="diagnostic_bloom_" + label,
+                   vrs_usage=usage, vrs_map_cost_included=False,
+                   vrs_bloom_ps_invocations=run.pop("vrs_opaque_ps_invocations"),
+                   vrs_bloom_interval_us=None, vrs_opaque_rate_masks=None, vrs_2x2_sample_xy=None,
+                   vrs_tile_size_px=None, vrs_requested_2x2_tiles=None)
+    original = on["vrs_image_comparison"]
+    on["vrs_image_comparison"] = dict(original, max_channel_error_8bit=5, max_channel_frame=120)
+    equal = paired_counts(bloom)
+    require(equal["ps_reduction_percent"] == 0 and equal["median_interval_change_us"] is None,
+            "equal bloom counts without timers")
+    off["vrs_bloom_interval_us"] = [5]*120
+    on["vrs_bloom_interval_us"] = [3.5]*119 + [10]
+    on["vrs_bloom_ps_invocations"] = [5]*119 + [17]
+    counts = paired_counts(bloom)
+    require(counts["ps_off"] == 1200 and counts["ps_requested"] == 612 and
+            counts["ps_reduction_percent"] == 49 and counts["median_interval_change_us"] == -1.5,
+            "bloom totals and paired median")
+    last = counts["frames"][-1]
+    require(last["ps_change"] == 7 and last["interval_change_us"] == 5 and
+            "observed_2x2" not in last and not counts["usage_verified"], "bloom evidence")
+    image = on["vrs_image_comparison"]
+    bad = [("vrs_image_comparison", original),
+           ("vrs_image_comparison", dict(image, max_channel_error_8bit=256, max_channel_frame=60)),
+           ("vrs_image_comparison", dict(image, max_channel_error_8bit=5, max_channel_frame=61)),
+           ("vrs_target", "opaque"), ("segment", "diagnostic_requested"),
+           ("vrs_usage_verified", True), ("vrs_usage", "observed_2x2"),
+           ("vrs_map_cost_included", True), ("vrs_opaque_ps_invocations", None),
+           ("vrs_map_interval_us", None), ("vrs_tile_size_px", 8),
+           ("vrs_requested_2x2_tiles", [0]*120), ("vrs_opaque_rate_masks", [1]*120),
+           ("vrs_2x2_sample_xy", [None]*120), ("vrs_bloom_interval_us", [-1]*120),
+           ("vrs_bloom_interval_us", [1]*119), ("vrs_bloom_ps_invocations", [0]*120),
+           ("vrs_bloom_ps_invocations", [True]*120), ("vrs_bloom_ps_invocations", [1]*121)]
+    expect_invalid(bloom, bad)
+    print("PASS 2 valid bloom pairs,", len(bad), "invalid bloom pairs")
 
 
 def test():
@@ -223,15 +305,9 @@ def test():
                    dict(worst_rgb_mae_8bit=0), dict(worst_rgb_mae_8bit=256),
                    dict(mean_rgb_mae_8bit=float("nan"))):
         bad.append(("vrs_image_comparison", dict(image, **change)))
-    for key, value in bad:
-        trial = deepcopy(pair)
-        trial["results"][1][key] = value
-        try:
-            check(trial)
-        except ValueError:
-            continue
-        raise RuntimeError(key)
+    expect_invalid(pair, bad)
     print("PASS 4 valid pairs,", len(bad) + len(invalid_points), "invalid pairs")
+    test_bloom(pair)
 
 
 if __name__ == "__main__":
@@ -243,14 +319,25 @@ if __name__ == "__main__":
             if sys.argv[2:] == ["--per-frame"]:
                 print(json.dumps(paired_counts(report), indent=2))
             else:
-                print("Opaque PS totals (off, requested):", check(report))
+                totals = check(report)
                 requested = report["results"][1]
+                bloom = requested.get("vrs_target") == "bloom"
+                if bloom:
+                    print("Bloom PS totals (off, requested):", totals)
+                    print("Bloom PS reduction (%):", ps_reduction_percent(*totals))
+                else:
+                    print("Opaque PS totals (off, requested):", totals)
                 image = requested["vrs_image_comparison"]
                 print("RGB MAE in 8-bit levels (mean, worst, worst frame):",
                       image["mean_rgb_mae_8bit"], image["worst_rgb_mae_8bit"], image["worst_frame"])
-                tiles = requested["vrs_requested_2x2_tiles"]
-                print("Requested 2x2 tiles (min, median, max):", min(tiles), median(tiles), max(tiles))
-                off, on = (run.get("vrs_map_interval_us") for run in report["results"])
+                if "max_channel_error_8bit" in image:
+                    print("Peak channel error (8-bit levels, frame):",
+                          image["max_channel_error_8bit"], image["max_channel_frame"])
+                if not bloom:
+                    tiles = requested["vrs_requested_2x2_tiles"]
+                    print("Requested 2x2 tiles (min, median, max):", min(tiles), median(tiles), max(tiles))
+                timer_key = "vrs_bloom_interval_us" if bloom else "vrs_map_interval_us"
+                off, on = (run.get(timer_key) for run in report["results"])
                 if off and on:
                     print("Median GPU interval in us (off, requested, paired difference):",
                           median(off), median(on), median(b - a for a, b in zip(off, on)))
