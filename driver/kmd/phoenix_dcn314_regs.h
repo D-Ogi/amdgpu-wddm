@@ -1065,6 +1065,81 @@ typedef struct _BC250_PHX_DCN314_RQ_DLG_TTU_IN {
     uint32_t RefcycPerReqDeliveryPreCur1;
 } BC250_PHX_DCN314_RQ_DLG_TTU_IN;
 
+/* Single mapping of NagiPhxDmlRqDlgTtu fields to BC250_PHX_DCN314_RQ_DLG_TTU_IN
+ * fields, in DML order, so callers copy by name without relying on struct layout. */
+#define BC250_PHX_DCN314_DML_RQ_DLG_FIELDS(X) \
+    X(plane1_base_address, Plane1BaseAddress) \
+    X(drq_expansion_mode, DrqExpansionMode) \
+    X(prq_expansion_mode, PrqExpansionMode) \
+    X(mrq_expansion_mode, MrqExpansionMode) \
+    X(crq_expansion_mode, CrqExpansionMode) \
+    X(rq_l_chunk_size, RqLChunkSize) \
+    X(rq_l_min_chunk_size, RqLMinChunkSize) \
+    X(rq_l_meta_chunk_size, RqLMetaChunkSize) \
+    X(rq_l_min_meta_chunk_size, RqLMinMetaChunkSize) \
+    X(rq_l_dpte_group_size, RqLDpteGroupSize) \
+    X(rq_l_mpte_group_size, RqLMpteGroupSize) \
+    X(rq_l_swath_height, RqLSwathHeight) \
+    X(rq_l_pte_row_height_linear, RqLPteRowHeightLinear) \
+    X(rq_c_chunk_size, RqCChunkSize) \
+    X(rq_c_min_chunk_size, RqCMinChunkSize) \
+    X(rq_c_meta_chunk_size, RqCMetaChunkSize) \
+    X(rq_c_min_meta_chunk_size, RqCMinMetaChunkSize) \
+    X(rq_c_dpte_group_size, RqCDpteGroupSize) \
+    X(rq_c_swath_height, RqCSwathHeight) \
+    X(rq_c_pte_row_height_linear, RqCPteRowHeightLinear) \
+    X(refcyc_h_blank_end, RefcycHBlankEnd) \
+    X(dlg_vblank_end, DlgVblankEnd) \
+    X(min_dst_y_next_start, MinDstYNextStart) \
+    X(refcyc_per_htotal, RefcycPerHtotal) \
+    X(refcyc_x_after_scaler, RefcycXAfterScaler) \
+    X(dst_y_after_scaler, DstYAfterScaler) \
+    X(ref_freq_to_pix_freq, RefFreqToPixFreq) \
+    X(dst_y_prefetch, DstYPrefetch) \
+    X(vratio_prefetch, VratioPrefetch) \
+    X(vratio_prefetch_c, VratioPrefetchC) \
+    X(dst_y_per_vm_vblank, DstYPerVmVblank) \
+    X(dst_y_per_row_vblank, DstYPerRowVblank) \
+    X(refcyc_per_pte_group_vblank_l, RefcycPerPteGroupVblankL) \
+    X(refcyc_per_pte_group_vblank_c, RefcycPerPteGroupVblankC) \
+    X(refcyc_per_meta_chunk_vblank_l, RefcycPerMetaChunkVblankL) \
+    X(refcyc_per_meta_chunk_vblank_c, RefcycPerMetaChunkVblankC) \
+    X(dst_y_per_vm_flip, DstYPerVmFlip) \
+    X(dst_y_per_row_flip, DstYPerRowFlip) \
+    X(refcyc_per_pte_group_flip_l, RefcycPerPteGroupFlipL) \
+    X(refcyc_per_meta_chunk_flip_l, RefcycPerMetaChunkFlipL) \
+    X(dst_y_per_pte_row_nom_l, DstYPerPteRowNomL) \
+    X(refcyc_per_pte_group_nom_l, RefcycPerPteGroupNomL) \
+    X(dst_y_per_pte_row_nom_c, DstYPerPteRowNomC) \
+    X(refcyc_per_pte_group_nom_c, RefcycPerPteGroupNomC) \
+    X(dst_y_per_meta_row_nom_l, DstYPerMetaRowNomL) \
+    X(refcyc_per_meta_chunk_nom_l, RefcycPerMetaChunkNomL) \
+    X(dst_y_per_meta_row_nom_c, DstYPerMetaRowNomC) \
+    X(refcyc_per_meta_chunk_nom_c, RefcycPerMetaChunkNomC) \
+    X(refcyc_per_line_delivery_pre_l, RefcycPerLineDeliveryPreL) \
+    X(refcyc_per_line_delivery_pre_c, RefcycPerLineDeliveryPreC) \
+    X(refcyc_per_line_delivery_l, RefcycPerLineDeliveryL) \
+    X(refcyc_per_line_delivery_c, RefcycPerLineDeliveryC) \
+    X(refcyc_per_vm_dmdata, RefcycPerVmDmdata) \
+    X(vready_at_or_after_vsync, VreadyAtOrAfterVsync) \
+    X(qos_level_low_wm, QosLevelLowWm) \
+    X(qos_level_high_wm, QosLevelHighWm) \
+    X(min_ttu_vblank, MinTtuVblank) \
+    X(qos_level_flip, QosLevelFlip) \
+    X(refcyc_per_req_delivery_l, RefcycPerReqDeliveryL) \
+    X(refcyc_per_req_delivery_pre_l, RefcycPerReqDeliveryPreL) \
+    X(qos_level_fixed_l, QosLevelFixedL) \
+    X(qos_ramp_disable_l, QosRampDisableL) \
+    X(refcyc_per_req_delivery_c, RefcycPerReqDeliveryC) \
+    X(refcyc_per_req_delivery_pre_c, RefcycPerReqDeliveryPreC) \
+    X(qos_level_fixed_c, QosLevelFixedC) \
+    X(qos_ramp_disable_c, QosRampDisableC) \
+    X(refcyc_per_req_delivery_cur0, RefcycPerReqDeliveryCur0) \
+    X(refcyc_per_req_delivery_pre_cur0, RefcycPerReqDeliveryPreCur0) \
+    X(qos_level_fixed_cur0, QosLevelFixedCur0) \
+    X(qos_ramp_disable_cur0, QosRampDisableCur0) \
+    X(refcyc_per_req_delivery_pre_cur1, RefcycPerReqDeliveryPreCur1)
+
 typedef struct _BC250_PHX_DCN314_RQ_DLG_TTU_REGS {
     uint32_t ReqSizeConfig;
     uint32_t ReqSizeConfigC;
@@ -1114,58 +1189,16 @@ typedef struct _BC250_PHX_DCN314_RQ_DLG_TTU_REGS {
 BC250_PHX_DCN314_INLINE int
 Bc250PhxDcn314ExtractDmuSeg1(const BC250_IP_TABLE *Table, uint32_t *OutSeg1Dw)
 {
-    const BC250_IP_BLOCK *block = 0;
-    uint32_t seg1 = 0u;
-
-    if (OutSeg1Dw != 0) {
-        *OutSeg1Dw = 0u;
-    }
-    if (Table == 0 || OutSeg1Dw == 0) {
-        return 0;
-    }
-    if (!Bc250PhxIpFindUniquePresentDie0(Table, (uint16_t)NAGI_PHX_HWID_DMU, 0u, &block)) {
-        return 0;
-    }
-    if ((block->Version & 0xFFFFFF00u) != BC250_IP_VERSION(3, 1, 4)) {
-        return 0;
-    }
-    if (!Bc250PhxIpExtractBase(Table, (uint16_t)NAGI_PHX_HWID_DMU, 0u, 5u, 1u, &seg1)) {
-        return 0;
-    }
-    if (seg1 == 0u) {
-        return 0;
-    }
-    *OutSeg1Dw = seg1;
-    return 1;
+    return Bc250PhxIpExtractVersionedBaseNonZero(Table, (uint16_t)NAGI_PHX_HWID_DMU,
+                                                 BC250_IP_VERSION(3, 1, 4), 5u, 1u, OutSeg1Dw);
 }
 
 /* Extract DMU seg3 base dword (0x9000 on Phoenix; MPC/MPCC) and enforce DCN 3.1.4. */
 BC250_PHX_DCN314_INLINE int
 Bc250PhxDcn314ExtractDmuSeg3(const BC250_IP_TABLE *Table, uint32_t *OutSeg3Dw)
 {
-    const BC250_IP_BLOCK *block = 0;
-    uint32_t seg3 = 0u;
-
-    if (OutSeg3Dw != 0) {
-        *OutSeg3Dw = 0u;
-    }
-    if (Table == 0 || OutSeg3Dw == 0) {
-        return 0;
-    }
-    if (!Bc250PhxIpFindUniquePresentDie0(Table, (uint16_t)NAGI_PHX_HWID_DMU, 0u, &block)) {
-        return 0;
-    }
-    if ((block->Version & 0xFFFFFF00u) != BC250_IP_VERSION(3, 1, 4)) {
-        return 0;
-    }
-    if (!Bc250PhxIpExtractBase(Table, (uint16_t)NAGI_PHX_HWID_DMU, 0u, 5u, 3u, &seg3)) {
-        return 0;
-    }
-    if (seg3 == 0u) {
-        return 0;
-    }
-    *OutSeg3Dw = seg3;
-    return 1;
+    return Bc250PhxIpExtractVersionedBaseNonZero(Table, (uint16_t)NAGI_PHX_HWID_DMU,
+                                                 BC250_IP_VERSION(3, 1, 4), 5u, 3u, OutSeg3Dw);
 }
 
 /* Extract MP1 VBIOSSMC mailbox base dword (0x16000 on Phoenix) and enforce

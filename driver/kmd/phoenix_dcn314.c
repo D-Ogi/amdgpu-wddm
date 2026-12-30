@@ -29,81 +29,6 @@
 #endif
 #endif
 
-/* Keep the fallback ABI and the encoder mapping together, in DML order.
- * Copy by name so neither structure depends on padding in the other. */
-#define PHX_DML_FIELDS(X) \
-    X(plane1_base_address, Plane1BaseAddress) \
-    X(drq_expansion_mode, DrqExpansionMode) \
-    X(prq_expansion_mode, PrqExpansionMode) \
-    X(mrq_expansion_mode, MrqExpansionMode) \
-    X(crq_expansion_mode, CrqExpansionMode) \
-    X(rq_l_chunk_size, RqLChunkSize) \
-    X(rq_l_min_chunk_size, RqLMinChunkSize) \
-    X(rq_l_meta_chunk_size, RqLMetaChunkSize) \
-    X(rq_l_min_meta_chunk_size, RqLMinMetaChunkSize) \
-    X(rq_l_dpte_group_size, RqLDpteGroupSize) \
-    X(rq_l_mpte_group_size, RqLMpteGroupSize) \
-    X(rq_l_swath_height, RqLSwathHeight) \
-    X(rq_l_pte_row_height_linear, RqLPteRowHeightLinear) \
-    X(rq_c_chunk_size, RqCChunkSize) \
-    X(rq_c_min_chunk_size, RqCMinChunkSize) \
-    X(rq_c_meta_chunk_size, RqCMetaChunkSize) \
-    X(rq_c_min_meta_chunk_size, RqCMinMetaChunkSize) \
-    X(rq_c_dpte_group_size, RqCDpteGroupSize) \
-    X(rq_c_swath_height, RqCSwathHeight) \
-    X(rq_c_pte_row_height_linear, RqCPteRowHeightLinear) \
-    X(refcyc_h_blank_end, RefcycHBlankEnd) \
-    X(dlg_vblank_end, DlgVblankEnd) \
-    X(min_dst_y_next_start, MinDstYNextStart) \
-    X(refcyc_per_htotal, RefcycPerHtotal) \
-    X(refcyc_x_after_scaler, RefcycXAfterScaler) \
-    X(dst_y_after_scaler, DstYAfterScaler) \
-    X(ref_freq_to_pix_freq, RefFreqToPixFreq) \
-    X(dst_y_prefetch, DstYPrefetch) \
-    X(vratio_prefetch, VratioPrefetch) \
-    X(vratio_prefetch_c, VratioPrefetchC) \
-    X(dst_y_per_vm_vblank, DstYPerVmVblank) \
-    X(dst_y_per_row_vblank, DstYPerRowVblank) \
-    X(refcyc_per_pte_group_vblank_l, RefcycPerPteGroupVblankL) \
-    X(refcyc_per_pte_group_vblank_c, RefcycPerPteGroupVblankC) \
-    X(refcyc_per_meta_chunk_vblank_l, RefcycPerMetaChunkVblankL) \
-    X(refcyc_per_meta_chunk_vblank_c, RefcycPerMetaChunkVblankC) \
-    X(dst_y_per_vm_flip, DstYPerVmFlip) \
-    X(dst_y_per_row_flip, DstYPerRowFlip) \
-    X(refcyc_per_pte_group_flip_l, RefcycPerPteGroupFlipL) \
-    X(refcyc_per_meta_chunk_flip_l, RefcycPerMetaChunkFlipL) \
-    X(dst_y_per_pte_row_nom_l, DstYPerPteRowNomL) \
-    X(refcyc_per_pte_group_nom_l, RefcycPerPteGroupNomL) \
-    X(dst_y_per_pte_row_nom_c, DstYPerPteRowNomC) \
-    X(refcyc_per_pte_group_nom_c, RefcycPerPteGroupNomC) \
-    X(dst_y_per_meta_row_nom_l, DstYPerMetaRowNomL) \
-    X(refcyc_per_meta_chunk_nom_l, RefcycPerMetaChunkNomL) \
-    X(dst_y_per_meta_row_nom_c, DstYPerMetaRowNomC) \
-    X(refcyc_per_meta_chunk_nom_c, RefcycPerMetaChunkNomC) \
-    X(refcyc_per_line_delivery_pre_l, RefcycPerLineDeliveryPreL) \
-    X(refcyc_per_line_delivery_pre_c, RefcycPerLineDeliveryPreC) \
-    X(refcyc_per_line_delivery_l, RefcycPerLineDeliveryL) \
-    X(refcyc_per_line_delivery_c, RefcycPerLineDeliveryC) \
-    X(refcyc_per_vm_dmdata, RefcycPerVmDmdata) \
-    X(vready_at_or_after_vsync, VreadyAtOrAfterVsync) \
-    X(qos_level_low_wm, QosLevelLowWm) \
-    X(qos_level_high_wm, QosLevelHighWm) \
-    X(min_ttu_vblank, MinTtuVblank) \
-    X(qos_level_flip, QosLevelFlip) \
-    X(refcyc_per_req_delivery_l, RefcycPerReqDeliveryL) \
-    X(refcyc_per_req_delivery_pre_l, RefcycPerReqDeliveryPreL) \
-    X(qos_level_fixed_l, QosLevelFixedL) \
-    X(qos_ramp_disable_l, QosRampDisableL) \
-    X(refcyc_per_req_delivery_c, RefcycPerReqDeliveryC) \
-    X(refcyc_per_req_delivery_pre_c, RefcycPerReqDeliveryPreC) \
-    X(qos_level_fixed_c, QosLevelFixedC) \
-    X(qos_ramp_disable_c, QosRampDisableC) \
-    X(refcyc_per_req_delivery_cur0, RefcycPerReqDeliveryCur0) \
-    X(refcyc_per_req_delivery_pre_cur0, RefcycPerReqDeliveryPreCur0) \
-    X(qos_level_fixed_cur0, QosLevelFixedCur0) \
-    X(qos_ramp_disable_cur0, QosRampDisableCur0) \
-    X(refcyc_per_req_delivery_pre_cur1, RefcycPerReqDeliveryPreCur1)
-
 #ifndef PHX_DCN314_HAS_API_HEADER
 typedef enum NagiPhxDmubState {
     NAGI_PHX_DMUB_UNINIT = 0,
@@ -152,7 +77,7 @@ typedef struct NagiPhxDmlModeOut {
 
 typedef struct NagiPhxDmlRqDlgTtu {
 #define PHX_DML_DECLARE(Member, Field) uint32_t Member;
-    PHX_DML_FIELDS(PHX_DML_DECLARE)
+    BC250_PHX_DCN314_DML_RQ_DLG_FIELDS(PHX_DML_DECLARE)
 #undef PHX_DML_DECLARE
 } NagiPhxDmlRqDlgTtu;
 
@@ -175,10 +100,9 @@ PhxDcnCopyDmlRqDlgTtu(_In_ const NagiPhxDmlRqDlgTtu *Src,
 {
     RtlZeroMemory(Dst, sizeof(*Dst));
 #define PHX_DML_COPY(Member, Field) Dst->Field = Src->Member;
-    PHX_DML_FIELDS(PHX_DML_COPY)
+    BC250_PHX_DCN314_DML_RQ_DLG_FIELDS(PHX_DML_COPY)
 #undef PHX_DML_COPY
 }
-#undef PHX_DML_FIELDS
 
 #define PHX_DCN_LOCK_STALL_MAX_US    10u
 #define PHX_DCN_PASSIVE_LOCK_MAX_US  2000u    /* 2 ms bounded keepout wait at PASSIVE */

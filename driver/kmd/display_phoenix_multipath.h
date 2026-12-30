@@ -118,6 +118,125 @@ static BOOLEAN PhxExtModeSizeSeenBefore(_In_ const BC250_DEVICE* Device,
     return FALSE;
 }
 
+typedef struct _BC250_PHX_EXT_MODE_FILTER {
+    ULONG Width;
+    ULONG Height;
+    BOOLEAN IsTarget;
+} BC250_PHX_EXT_MODE_FILTER;
+
+static BOOLEAN PhxExtQueryFilteredMode(_In_ const BC250_DEVICE* Device,
+                                       ULONG Index,
+                                       _In_ const BC250_PHX_EXT_MODE_FILTER* Filter,
+                                       _Out_ D3DKMDT_VIDEO_SIGNAL_INFO* OutSig,
+                                       _Out_ ULONG* OutWidth,
+                                       _Out_ ULONG* OutHeight)
+{
+    if (!PhoenixDcn314QueryExternalMode(Device, Index, OutSig, OutWidth, OutHeight)) return FALSE;
+    if (!Filter->IsTarget && (*OutWidth == 0u || *OutHeight == 0u)) return FALSE;
+    if (Filter->Width != 0u && (*OutWidth != Filter->Width || *OutHeight != Filter->Height)) return FALSE;
+    if (!Filter->IsTarget && PhxExtModeSizeSeenBefore(Device, Index, *OutWidth, *OutHeight)) return FALSE;
+    return TRUE;
+}
+
+static NTSTATUS PhxExtAddSourceMode(_In_ D3DKMDT_HVIDPNSOURCEMODESET hSet,
+                                    _In_ const DXGK_VIDPNSOURCEMODESET_INTERFACE* Set,
+                                    ULONG Width,
+                                    ULONG Height,
+                                    _Inout_ ULONG* Offered)
+{
+    D3DKMDT_VIDPN_SOURCE_MODE* mode = NULL;
+    NTSTATUS status = Set->pfnCreateNewModeInfo(hSet, &mode);
+    if (!NT_SUCCESS(status)) return status;
+    mode->Type = D3DKMDT_RMT_GRAPHICS;
+    mode->Format.Graphics.PrimSurfSize.cx = Width;
+    mode->Format.Graphics.PrimSurfSize.cy = Height;
+    mode->Format.Graphics.VisibleRegionSize = mode->Format.Graphics.PrimSurfSize;
+    mode->Format.Graphics.Stride = DcnPrimaryPitch(Width);
+    mode->Format.Graphics.PixelFormat = D3DDDIFMT_A8R8G8B8;
+    mode->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
+    mode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
+    status = Set->pfnAddMode(hSet, mode);
+    if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) {
+        Set->pfnReleaseModeInfo(hSet, mode);
+        return STATUS_SUCCESS;
+    }
+    if (!NT_SUCCESS(status)) {
+        Set->pfnReleaseModeInfo(hSet, mode);
+        return status;
+    }
+    (*Offered)++;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS PhxExtAddTargetMode(_In_ D3DKMDT_HVIDPNTARGETMODESET hSet,
+                                    _In_ const DXGK_VIDPNTARGETMODESET_INTERFACE* Set,
+                                    _In_ const D3DKMDT_VIDEO_SIGNAL_INFO* Sig,
+                                    _Inout_ ULONG* Offered)
+{
+    D3DKMDT_VIDPN_TARGET_MODE* mode = NULL;
+    NTSTATUS status = Set->pfnCreateNewModeInfo(hSet, &mode);
+    if (!NT_SUCCESS(status)) return status;
+    mode->VideoSignalInfo = *Sig;
+    mode->WireFormatAndPreference.Value = 0;
+    mode->WireFormatAndPreference.Preference = (*Offered == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
+    mode->WireFormatAndPreference.Rgb = D3DKMDT_BITS_PER_COMPONENT_08;
+    status = Set->pfnAddMode(hSet, mode);
+    if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) {
+        Set->pfnReleaseModeInfo(hSet, mode);
+        return STATUS_SUCCESS;
+    }
+    if (!NT_SUCCESS(status)) {
+        Set->pfnReleaseModeInfo(hSet, mode);
+        return status;
+    }
+    (*Offered)++;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS PhxExtOfferModes(_In_ const BC250_DEVICE* Device,
+                                 _In_ const DXGK_VIDPN_INTERFACE* VidPn,
+                                 D3DKMDT_HVIDPN hVidPn,
+                                 ULONG Id,
+                                 _In_ const BC250_PHX_EXT_MODE_FILTER* Filter)
+{
+    D3DKMDT_HVIDPNSOURCEMODESET hSrcSet = NULL;
+    const DXGK_VIDPNSOURCEMODESET_INTERFACE* srcSet = NULL;
+    D3DKMDT_HVIDPNTARGETMODESET hTgtSet = NULL;
+    const DXGK_VIDPNTARGETMODESET_INTERFACE* tgtSet = NULL;
+    const ULONG count = PhoenixDcn314QueryExternalModeCount(Device);
+    const NTSTATUS emptyStatus = Filter->IsTarget
+                                     ? STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE
+                                     : STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+    ULONG i, offered = 0u;
+    NTSTATUS status;
+
+    if (count == 0u) return emptyStatus;
+    status = Filter->IsTarget
+                 ? VidPn->pfnCreateNewTargetModeSet(hVidPn, (D3DDDI_VIDEO_PRESENT_TARGET_ID)Id, &hTgtSet, &tgtSet)
+                 : VidPn->pfnCreateNewSourceModeSet(hVidPn, (D3DDDI_VIDEO_PRESENT_SOURCE_ID)Id, &hSrcSet, &srcSet);
+    if (!NT_SUCCESS(status)) return status;
+
+    for (i = 0u; i < count && NT_SUCCESS(status); i++) {
+        D3DKMDT_VIDEO_SIGNAL_INFO sig;
+        ULONG w = 0u, h = 0u;
+        if (!PhxExtQueryFilteredMode(Device, i, Filter, &sig, &w, &h)) continue;
+        status = Filter->IsTarget
+                     ? PhxExtAddTargetMode(hTgtSet, tgtSet, &sig, &offered)
+                     : PhxExtAddSourceMode(hSrcSet, srcSet, w, h, &offered);
+    }
+    if (NT_SUCCESS(status) && offered == 0u) status = emptyStatus;
+    if (NT_SUCCESS(status)) {
+        status = Filter->IsTarget
+                     ? VidPn->pfnAssignTargetModeSet(hVidPn, (D3DDDI_VIDEO_PRESENT_TARGET_ID)Id, hTgtSet)
+                     : VidPn->pfnAssignSourceModeSet(hVidPn, (D3DDDI_VIDEO_PRESENT_SOURCE_ID)Id, hSrcSet);
+    }
+    if (!NT_SUCCESS(status)) {
+        if (Filter->IsTarget) VidPn->pfnReleaseTargetModeSet(hVidPn, hTgtSet);
+        else VidPn->pfnReleaseSourceModeSet(hVidPn, hSrcSet);
+    }
+    return status;
+}
+
 static NTSTATUS PhxExtOfferSourceModes(_In_ const BC250_DEVICE* Device,
                                        _In_ const DXGK_VIDPN_INTERFACE* VidPn,
                                        D3DKMDT_HVIDPN hVidPn,
@@ -125,47 +244,11 @@ static NTSTATUS PhxExtOfferSourceModes(_In_ const BC250_DEVICE* Device,
                                        ULONG FilterWidth,
                                        ULONG FilterHeight)
 {
-    D3DKMDT_HVIDPNSOURCEMODESET hSet = NULL;
-    const DXGK_VIDPNSOURCEMODESET_INTERFACE* set = NULL;
-    const ULONG count = PhoenixDcn314QueryExternalModeCount(Device);
-    ULONG i, offered = 0u;
-    NTSTATUS status;
-
-    if (count == 0u) return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
-    status = VidPn->pfnCreateNewSourceModeSet(hVidPn, SourceId, &hSet, &set);
-    if (!NT_SUCCESS(status)) return status;
-
-    for (i = 0u; i < count && NT_SUCCESS(status); i++) {
-        D3DKMDT_VIDEO_SIGNAL_INFO sig;
-        ULONG w = 0u, h = 0u;
-        D3DKMDT_VIDPN_SOURCE_MODE* mode = NULL;
-        if (!PhoenixDcn314QueryExternalMode(Device, i, &sig, &w, &h) || w == 0u || h == 0u) continue;
-        if (FilterWidth != 0u && (w != FilterWidth || h != FilterHeight)) continue;
-        if (PhxExtModeSizeSeenBefore(Device, i, w, h)) continue;
-        status = set->pfnCreateNewModeInfo(hSet, &mode);
-        if (!NT_SUCCESS(status)) break;
-        mode->Type = D3DKMDT_RMT_GRAPHICS;
-        mode->Format.Graphics.PrimSurfSize.cx = w;
-        mode->Format.Graphics.PrimSurfSize.cy = h;
-        mode->Format.Graphics.VisibleRegionSize = mode->Format.Graphics.PrimSurfSize;
-        mode->Format.Graphics.Stride = DcnPrimaryPitch(w);
-        mode->Format.Graphics.PixelFormat = D3DDDIFMT_A8R8G8B8;
-        mode->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
-        mode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
-        status = set->pfnAddMode(hSet, mode);
-        if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) {
-            set->pfnReleaseModeInfo(hSet, mode);
-            status = STATUS_SUCCESS;
-        } else if (!NT_SUCCESS(status)) {
-            set->pfnReleaseModeInfo(hSet, mode);
-        } else {
-            offered++;
-        }
-    }
-    if (NT_SUCCESS(status) && offered == 0u) status = STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
-    if (NT_SUCCESS(status)) status = VidPn->pfnAssignSourceModeSet(hVidPn, SourceId, hSet);
-    if (!NT_SUCCESS(status)) VidPn->pfnReleaseSourceModeSet(hVidPn, hSet);
-    return status;
+    BC250_PHX_EXT_MODE_FILTER filter;
+    filter.Width = FilterWidth;
+    filter.Height = FilterHeight;
+    filter.IsTarget = FALSE;
+    return PhxExtOfferModes(Device, VidPn, hVidPn, (ULONG)SourceId, &filter);
 }
 
 static NTSTATUS PhxExtOfferTargetModes(_In_ const BC250_DEVICE* Device,
@@ -175,42 +258,11 @@ static NTSTATUS PhxExtOfferTargetModes(_In_ const BC250_DEVICE* Device,
                                        ULONG FilterWidth,
                                        ULONG FilterHeight)
 {
-    D3DKMDT_HVIDPNTARGETMODESET hSet = NULL;
-    const DXGK_VIDPNTARGETMODESET_INTERFACE* set = NULL;
-    const ULONG count = PhoenixDcn314QueryExternalModeCount(Device);
-    ULONG i, offered = 0u;
-    NTSTATUS status;
-
-    if (count == 0u) return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE;
-    status = VidPn->pfnCreateNewTargetModeSet(hVidPn, TargetId, &hSet, &set);
-    if (!NT_SUCCESS(status)) return status;
-
-    for (i = 0u; i < count && NT_SUCCESS(status); i++) {
-        D3DKMDT_VIDPN_TARGET_MODE* mode = NULL;
-        D3DKMDT_VIDEO_SIGNAL_INFO sig;
-        ULONG w = 0u, h = 0u;
-        if (!PhoenixDcn314QueryExternalMode(Device, i, &sig, &w, &h)) continue;
-        if (FilterWidth != 0u && (w != FilterWidth || h != FilterHeight)) continue;
-        status = set->pfnCreateNewModeInfo(hSet, &mode);
-        if (!NT_SUCCESS(status)) break;
-        mode->VideoSignalInfo = sig;
-        mode->WireFormatAndPreference.Value = 0;
-        mode->WireFormatAndPreference.Preference = (offered == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
-        mode->WireFormatAndPreference.Rgb = D3DKMDT_BITS_PER_COMPONENT_08;
-        status = set->pfnAddMode(hSet, mode);
-        if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) {
-            set->pfnReleaseModeInfo(hSet, mode);
-            status = STATUS_SUCCESS;
-        } else if (!NT_SUCCESS(status)) {
-            set->pfnReleaseModeInfo(hSet, mode);
-        } else {
-            offered++;
-        }
-    }
-    if (NT_SUCCESS(status) && offered == 0u) status = STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE;
-    if (NT_SUCCESS(status)) status = VidPn->pfnAssignTargetModeSet(hVidPn, TargetId, hSet);
-    if (!NT_SUCCESS(status)) VidPn->pfnReleaseTargetModeSet(hVidPn, hSet);
-    return status;
+    BC250_PHX_EXT_MODE_FILTER filter;
+    filter.Width = FilterWidth;
+    filter.Height = FilterHeight;
+    filter.IsTarget = TRUE;
+    return PhxExtOfferModes(Device, VidPn, hVidPn, (ULONG)TargetId, &filter);
 }
 
 static NTSTATUS PhxMultiAcquireAndInspect(_In_ const BC250_DEVICE* Device,

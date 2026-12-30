@@ -368,77 +368,9 @@ static void phx_dual_copy_dml_rq_dlg(const NagiPhxDmlRqDlgTtu *Src,
                                      BC250_PHX_DCN314_RQ_DLG_TTU_IN *Dst)
 {
     memset(Dst, 0, sizeof(*Dst));
-    Dst->Plane1BaseAddress = Src->plane1_base_address;
-    Dst->DrqExpansionMode = Src->drq_expansion_mode;
-    Dst->PrqExpansionMode = Src->prq_expansion_mode;
-    Dst->MrqExpansionMode = Src->mrq_expansion_mode;
-    Dst->CrqExpansionMode = Src->crq_expansion_mode;
-    Dst->RqLChunkSize = Src->rq_l_chunk_size;
-    Dst->RqLMinChunkSize = Src->rq_l_min_chunk_size;
-    Dst->RqLMetaChunkSize = Src->rq_l_meta_chunk_size;
-    Dst->RqLMinMetaChunkSize = Src->rq_l_min_meta_chunk_size;
-    Dst->RqLDpteGroupSize = Src->rq_l_dpte_group_size;
-    Dst->RqLMpteGroupSize = Src->rq_l_mpte_group_size;
-    Dst->RqLSwathHeight = Src->rq_l_swath_height;
-    Dst->RqLPteRowHeightLinear = Src->rq_l_pte_row_height_linear;
-    Dst->RqCChunkSize = Src->rq_c_chunk_size;
-    Dst->RqCMinChunkSize = Src->rq_c_min_chunk_size;
-    Dst->RqCMetaChunkSize = Src->rq_c_meta_chunk_size;
-    Dst->RqCMinMetaChunkSize = Src->rq_c_min_meta_chunk_size;
-    Dst->RqCDpteGroupSize = Src->rq_c_dpte_group_size;
-    Dst->RqCSwathHeight = Src->rq_c_swath_height;
-    Dst->RqCPteRowHeightLinear = Src->rq_c_pte_row_height_linear;
-    Dst->RefcycHBlankEnd = Src->refcyc_h_blank_end;
-    Dst->DlgVblankEnd = Src->dlg_vblank_end;
-    Dst->MinDstYNextStart = Src->min_dst_y_next_start;
-    Dst->RefcycPerHtotal = Src->refcyc_per_htotal;
-    Dst->RefcycXAfterScaler = Src->refcyc_x_after_scaler;
-    Dst->DstYAfterScaler = Src->dst_y_after_scaler;
-    Dst->RefFreqToPixFreq = Src->ref_freq_to_pix_freq;
-    Dst->DstYPrefetch = Src->dst_y_prefetch;
-    Dst->VratioPrefetch = Src->vratio_prefetch;
-    Dst->VratioPrefetchC = Src->vratio_prefetch_c;
-    Dst->DstYPerVmVblank = Src->dst_y_per_vm_vblank;
-    Dst->DstYPerRowVblank = Src->dst_y_per_row_vblank;
-    Dst->RefcycPerPteGroupVblankL = Src->refcyc_per_pte_group_vblank_l;
-    Dst->RefcycPerPteGroupVblankC = Src->refcyc_per_pte_group_vblank_c;
-    Dst->RefcycPerMetaChunkVblankL = Src->refcyc_per_meta_chunk_vblank_l;
-    Dst->RefcycPerMetaChunkVblankC = Src->refcyc_per_meta_chunk_vblank_c;
-    Dst->DstYPerVmFlip = Src->dst_y_per_vm_flip;
-    Dst->DstYPerRowFlip = Src->dst_y_per_row_flip;
-    Dst->RefcycPerPteGroupFlipL = Src->refcyc_per_pte_group_flip_l;
-    Dst->RefcycPerMetaChunkFlipL = Src->refcyc_per_meta_chunk_flip_l;
-    Dst->DstYPerPteRowNomL = Src->dst_y_per_pte_row_nom_l;
-    Dst->RefcycPerPteGroupNomL = Src->refcyc_per_pte_group_nom_l;
-    Dst->DstYPerPteRowNomC = Src->dst_y_per_pte_row_nom_c;
-    Dst->RefcycPerPteGroupNomC = Src->refcyc_per_pte_group_nom_c;
-    Dst->DstYPerMetaRowNomL = Src->dst_y_per_meta_row_nom_l;
-    Dst->RefcycPerMetaChunkNomL = Src->refcyc_per_meta_chunk_nom_l;
-    Dst->DstYPerMetaRowNomC = Src->dst_y_per_meta_row_nom_c;
-    Dst->RefcycPerMetaChunkNomC = Src->refcyc_per_meta_chunk_nom_c;
-    Dst->RefcycPerLineDeliveryPreL = Src->refcyc_per_line_delivery_pre_l;
-    Dst->RefcycPerLineDeliveryPreC = Src->refcyc_per_line_delivery_pre_c;
-    Dst->RefcycPerLineDeliveryL = Src->refcyc_per_line_delivery_l;
-    Dst->RefcycPerLineDeliveryC = Src->refcyc_per_line_delivery_c;
-    Dst->RefcycPerVmDmdata = Src->refcyc_per_vm_dmdata;
-    Dst->VreadyAtOrAfterVsync = Src->vready_at_or_after_vsync;
-    Dst->QosLevelLowWm = Src->qos_level_low_wm;
-    Dst->QosLevelHighWm = Src->qos_level_high_wm;
-    Dst->MinTtuVblank = Src->min_ttu_vblank;
-    Dst->QosLevelFlip = Src->qos_level_flip;
-    Dst->RefcycPerReqDeliveryL = Src->refcyc_per_req_delivery_l;
-    Dst->RefcycPerReqDeliveryPreL = Src->refcyc_per_req_delivery_pre_l;
-    Dst->QosLevelFixedL = Src->qos_level_fixed_l;
-    Dst->QosRampDisableL = Src->qos_ramp_disable_l;
-    Dst->RefcycPerReqDeliveryC = Src->refcyc_per_req_delivery_c;
-    Dst->RefcycPerReqDeliveryPreC = Src->refcyc_per_req_delivery_pre_c;
-    Dst->QosLevelFixedC = Src->qos_level_fixed_c;
-    Dst->QosRampDisableC = Src->qos_ramp_disable_c;
-    Dst->RefcycPerReqDeliveryCur0 = Src->refcyc_per_req_delivery_cur0;
-    Dst->RefcycPerReqDeliveryPreCur0 = Src->refcyc_per_req_delivery_pre_cur0;
-    Dst->QosLevelFixedCur0 = Src->qos_level_fixed_cur0;
-    Dst->QosRampDisableCur0 = Src->qos_ramp_disable_cur0;
-    Dst->RefcycPerReqDeliveryPreCur1 = Src->refcyc_per_req_delivery_pre_cur1;
+#define PHX_DUAL_DML_COPY(Member, Field) Dst->Field = Src->Member;
+    BC250_PHX_DCN314_DML_RQ_DLG_FIELDS(PHX_DUAL_DML_COPY)
+#undef PHX_DUAL_DML_COPY
 }
 
 static int phx_dual_write_hubp1_rq_dlg(const PHX_DUAL_OPS *Ops,
