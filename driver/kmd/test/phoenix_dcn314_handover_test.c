@@ -3256,9 +3256,9 @@ static void require_unchanged_post(void)
 
 static NTSTATUS program_shorter(BOOLEAN serialized)
 {
-    return PhxDcnProgramOtgVTiming(&dev, &testKmd, &display,
-                                   display.GopOtgVTotal, display.GopOtgVTotalMin, display.GopOtgVTotalMax,
-                                   display.GopOtgVBlankStartEnd, display.GopOtgVSyncA, serialized, NULL);
+    const PHX_DCN_OTG_VTIMING_REGS regs = { display.GopOtgVTotal, display.GopOtgVTotalMin, display.GopOtgVTotalMax,
+                                            display.GopOtgVBlankStartEnd, display.GopOtgVSyncA };
+    return PhxDcnProgramOtgVTiming(&dev, &testKmd, &display, &regs, serialized, NULL);
 }
 
 static void timing_paths(void)

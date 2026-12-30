@@ -130,7 +130,7 @@ $actual = @(
         if ($defs.Count -ne 1) { throw "Expected one definition of $name" }
         $defs[0].Value
     }
-    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG', 'PHX_DCN_OTG_VTIMING_CTX',
+    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG', 'PHX_DCN_OTG_VTIMING_REGS', 'PHX_DCN_OTG_VTIMING_CTX',
                       'PHX_DCN_PWM_SCALE', 'PHX_DCN_PWM_WRITE', 'PHX_DCN_VSYNC_CHANGE',
                       'PHX_DCN_SMU_CTX') {
         $snap = [regex]::Matches($dcnText, "(?ms)^typedef struct _$name \{.*?^\} $name;")

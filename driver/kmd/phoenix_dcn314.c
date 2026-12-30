@@ -2081,6 +2081,14 @@ PhxDcnCheckOtgTiming(_In_ const PHOENIX_KMD_STATE *Kmd,
                                   BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_MASK);
 }
 
+typedef struct _PHX_DCN_OTG_VTIMING_REGS {
+    ULONG VTotal;
+    ULONG VTotalMin;
+    ULONG VTotalMax;
+    ULONG VBlankStartEnd;
+    ULONG VSyncA;
+} PHX_DCN_OTG_VTIMING_REGS;
+
 typedef struct _PHX_DCN_OTG_VTIMING_CTX {
     BC250_DEVICE *Device;
     const PHOENIX_KMD_STATE *Kmd;
@@ -2362,11 +2370,7 @@ static NTSTATUS
 PhxDcnProgramOtgVTiming(_Inout_ BC250_DEVICE *Device,
                         _In_ const PHOENIX_KMD_STATE *Kmd,
                         _Inout_ PHOENIX_DCN314_STATE *Dcn,
-                        ULONG VTotalReg,
-                        ULONG VTotalMinReg,
-                        ULONG VTotalMaxReg,
-                        ULONG VBlankStartEndReg,
-                        ULONG VSyncAReg,
+                        _In_ const PHX_DCN_OTG_VTIMING_REGS *Regs,
                         BOOLEAN Serialized,
                         _Out_opt_ BOOLEAN *TimingWritten)
 {
@@ -2385,11 +2389,11 @@ PhxDcnProgramOtgVTiming(_Inout_ BC250_DEVICE *Device,
     ctx.Device = Device;
     ctx.Kmd = Kmd;
     ctx.Dcn = Dcn;
-    ctx.VTotalReg = VTotalReg;
-    ctx.VTotalMinReg = VTotalMinReg;
-    ctx.VTotalMaxReg = VTotalMaxReg;
-    ctx.VBlankStartEndReg = VBlankStartEndReg;
-    ctx.VSyncAReg = VSyncAReg;
+    ctx.VTotalReg = Regs->VTotal;
+    ctx.VTotalMinReg = Regs->VTotalMin;
+    ctx.VTotalMaxReg = Regs->VTotalMax;
+    ctx.VBlankStartEndReg = Regs->VBlankStartEnd;
+    ctx.VSyncAReg = Regs->VSyncA;
     ctx.PatchBlankOffset0 = TRUE;
     ctx.TimingWritten = FALSE;
     ctx.Status = STATUS_DEVICE_NOT_READY;
@@ -6173,9 +6177,9 @@ PhxDcnRestoreGopTiming(_Inout_ BC250_DEVICE *Device,
     NTSTATUS status = STATUS_SUCCESS;
 
     if (Dcn->OtgTimingModified) {
-        status = PhxDcnProgramOtgVTiming(Device, Kmd, Dcn,
-                                         Dcn->GopOtgVTotal, Dcn->GopOtgVTotalMin, Dcn->GopOtgVTotalMax,
-                                         Dcn->GopOtgVBlankStartEnd, Dcn->GopOtgVSyncA, TRUE, NULL);
+        const PHX_DCN_OTG_VTIMING_REGS gop = { Dcn->GopOtgVTotal, Dcn->GopOtgVTotalMin, Dcn->GopOtgVTotalMax,
+                                               Dcn->GopOtgVBlankStartEnd, Dcn->GopOtgVSyncA };
+        status = PhxDcnProgramOtgVTiming(Device, Kmd, Dcn, &gop, TRUE, NULL);
         if (!NT_SUCCESS(status)) {
             return status;
         }
@@ -7153,6 +7157,7 @@ PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
     uint32_t vTotalReg;
     uint32_t vBlankReg;
     uint32_t vSyncReg;
+    PHX_DCN_OTG_VTIMING_REGS regs;
     NagiPhxDmlModeIn dmlIn;
     NagiPhxDmlModeOut dmlOut;
     size_t wsSize;
@@ -7261,13 +7266,12 @@ PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
 
-    status = PhxDcnProgramOtgVTiming(Device, kmd, dcn,
-                                     (ULONG)vTotalReg,
-                                     (ULONG)vTotalReg,
-                                     (ULONG)vTotalReg,
-                                     (ULONG)vBlankReg,
-                                     (ULONG)vSyncReg,
-                                     FALSE, TimingWritten);
+    regs.VTotal = (ULONG)vTotalReg;
+    regs.VTotalMin = (ULONG)vTotalReg;
+    regs.VTotalMax = (ULONG)vTotalReg;
+    regs.VBlankStartEnd = (ULONG)vBlankReg;
+    regs.VSyncA = (ULONG)vSyncReg;
+    status = PhxDcnProgramOtgVTiming(Device, kmd, dcn, &regs, FALSE, TimingWritten);
     if (!NT_SUCCESS(status)) {
         GuardLog("phx-dcn314: refresh modeset OTG0 write failed vtotal=%u status=0x%08X",
                  mode->VTotal, (ULONG)status);
