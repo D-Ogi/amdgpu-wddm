@@ -109,3 +109,8 @@ float4 PS_Composite_World_SM69(VSFullOut i) : SV_Target
 {
     return PS_Composite_World(i);
 }
+
+float4 PS_Composite_WorldSimple_SM69(VSFullOut i) : SV_Target
+{
+    return PS_Composite_WorldSimple(i);
+}

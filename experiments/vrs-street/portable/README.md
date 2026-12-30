@@ -31,6 +31,13 @@ peak RGB errors against full rate. Check real images and timings on the GPU.
 bash experiments/vrs-street/portable/check_dxil.sh
 ```
 
+The script also checks both versions of the World composite.
+Use a DXC build with Shader Model 6.9 support.
+The full version must read the flare texture.
+The simple version must sample only the HDR image and bloom.
+The script checks Shader Models 6.0, 6.8 and 6.9.
+Test the Shader Model 5.0 build with FXC on Windows.
+
 ## Compare the maps
 
 1. Install Bash, Git, a C++17 compiler, Python 3 and NumPy.

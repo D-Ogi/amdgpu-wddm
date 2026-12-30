@@ -316,6 +316,10 @@ public:
             FAILED(m_dev->CreatePixelShader(kDxbc_PS_Composite_World, kDxbc_PS_Composite_World_Size, nullptr, &m_psCompWorld))) {
             return fail("Create*Shader failed");
         }
+        if (FAILED(m_dev->CreatePixelShader(kDxbc_PS_Composite_WorldSimple, kDxbc_PS_Composite_WorldSimple_Size,
+                                            nullptr, &m_psCompWorldSimple))) {
+            std::fprintf(stderr, "  [D3D11] Using the full World composite because the simple shader failed to load.\n");
+        }
 
         // Input layout shared by VS_Scene, VS_Particles, VS_WorldScene, VS_WorldParticles, VS_Shadow
         const D3D11_INPUT_ELEMENT_DESC ied[] = {
@@ -741,6 +745,7 @@ public:
         SafeRel(m_ilNagi);
         SafeRel(m_ilScene);
 
+        SafeRel(m_psCompWorldSimple);
         SafeRel(m_psCompWorld);
         SafeRel(m_psCompConcert);
         SafeRel(m_psAnamGhosts);
@@ -1855,34 +1860,29 @@ private:
         Stamp(GpuPass::BloomBlur);
 
         // ---- Pass 2D: Anamorphic Lens Flare + Ghosts + Halo + Starburst ----
-        m_ctx->PSSetShaderResources(0, 2, nullSrvs2);
-        m_ctx->OMSetRenderTargets(1, &m_flareARtv, nullptr);
-        m_ctx->PSSetShaderResources(0, 1, &m_postHdrASrv);
-        m_ctx->PSSetShader(m_psFlareExtract, nullptr, 0);
-        m_ctx->Draw(3, 0);
-        Stamp(GpuPass::FlareExtract);
-
-        m_ctx->PSSetShaderResources(0, 2, nullSrvs2);
-        m_ctx->OMSetRenderTargets(1, &m_flareBRtv, nullptr);
-        m_ctx->PSSetShaderResources(0, 1, &m_flareASrv);
-        m_ctx->PSSetShader(m_psAnamBlurH, nullptr, 0);
-        m_ctx->Draw(3, 0);
-        Stamp(GpuPass::FlareBlur);
-
-        m_ctx->PSSetShaderResources(0, 2, nullSrvs2);
-        m_ctx->OMSetRenderTargets(1, &m_flareARtv, nullptr);
-        m_ctx->PSSetShaderResources(0, 1, &m_flareBSrv);
-        m_ctx->PSSetShader(m_psAnamGhosts, nullptr, 0);
-        m_ctx->Draw(3, 0);
-        Stamp(GpuPass::FlareGhosts);
+        const bool simpleWorld = m_psCompWorldSimple && UseSimpleWorldComposite(isWorld, input.cb);
+        auto runFlarePass = [&](ID3D11RenderTargetView* target, ID3D11ShaderResourceView* source,
+                                ID3D11PixelShader* shader, GpuPass pass) {
+            if (!simpleWorld) {
+                m_ctx->PSSetShaderResources(0, 2, nullSrvs2);
+                m_ctx->OMSetRenderTargets(1, &target, nullptr);
+                m_ctx->PSSetShaderResources(0, 1, &source);
+                m_ctx->PSSetShader(shader, nullptr, 0);
+                m_ctx->Draw(3, 0);
+            }
+            Stamp(pass);
+        };
+        runFlarePass(m_flareARtv, m_postHdrASrv, m_psFlareExtract, GpuPass::FlareExtract);
+        runFlarePass(m_flareBRtv, m_flareASrv,   m_psAnamBlurH,    GpuPass::FlareBlur);
+        runFlarePass(m_flareARtv, m_flareBSrv,   m_psAnamGhosts,   GpuPass::FlareGhosts);
 
         // ---- Pass 3: Final ACES Filmic Composite + GPU Glass HUD ----
         m_ctx->PSSetShaderResources(0, 4, nullSrvs4);
         m_ctx->RSSetViewports(1, &vpFull);
         m_ctx->OMSetRenderTargets(1, &m_backRtv, nullptr);
-        ID3D11ShaderResourceView* compSrvs[4] = { m_postHdrASrv, m_bloomASrv, nullptr, m_flareASrv };
+        ID3D11ShaderResourceView* compSrvs[4] = { m_postHdrASrv, m_bloomASrv, nullptr, simpleWorld ? nullptr : m_flareASrv };
         m_ctx->PSSetShaderResources(0, 4, compSrvs);
-        m_ctx->PSSetShader(isWorld ? m_psCompWorld : m_psCompConcert, nullptr, 0);
+        m_ctx->PSSetShader(simpleWorld ? m_psCompWorldSimple : (isWorld ? m_psCompWorld : m_psCompConcert), nullptr, 0);
         m_ctx->Draw(3, 0);
         m_ctx->PSSetShaderResources(0, 4, nullSrvs4);
         Stamp(GpuPass::Composite);
@@ -2042,6 +2042,7 @@ private:
     ID3D11PixelShader*        m_psAnamGhosts = nullptr;
     ID3D11PixelShader*        m_psCompConcert = nullptr;
     ID3D11PixelShader*        m_psCompWorld = nullptr;
+    ID3D11PixelShader*        m_psCompWorldSimple = nullptr;
     ID3D11InputLayout*        m_ilScene = nullptr;
     ID3D11InputLayout*        m_ilNagi = nullptr;
 

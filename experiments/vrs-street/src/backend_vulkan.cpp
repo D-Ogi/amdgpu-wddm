@@ -1423,11 +1423,12 @@ public:
         runHalfPass(m_fbBloomA, m_pipeBlurV,   m_descSets[fi][2]);
         if (recordTs) Stamp(cmd, fi, GpuPass::BloomBlur);
 
-        runHalfPass(m_fbFlareA, m_pipeFlareExtract, m_descSets[fi][11]);
+        const bool simpleWorld = m_pipeCompositeWorldSimple && UseSimpleWorldComposite(isWorld, frameCb);
+        if (!simpleWorld) runHalfPass(m_fbFlareA, m_pipeFlareExtract, m_descSets[fi][11]);
         if (recordTs) Stamp(cmd, fi, GpuPass::FlareExtract);
-        runHalfPass(m_fbFlareB, m_pipeAnamBlurH,    m_descSets[fi][9]);
+        if (!simpleWorld) runHalfPass(m_fbFlareB, m_pipeAnamBlurH,    m_descSets[fi][9]);
         if (recordTs) Stamp(cmd, fi, GpuPass::FlareBlur);
-        runHalfPass(m_fbFlareA, m_pipeAnamGhosts,   m_descSets[fi][10]);
+        if (!simpleWorld) runHalfPass(m_fbFlareA, m_pipeAnamGhosts,   m_descSets[fi][10]);
         if (recordTs) Stamp(cmd, fi, GpuPass::FlareGhosts);
 
         // ---- Pass 3: Final Composite + Display Encoding + GPU Glass HUD -> Backbuffer ----
@@ -1439,9 +1440,10 @@ public:
             m_vk.vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
             m_vk.vkCmdSetViewport(cmd, 0, 1, &vpFull);
             m_vk.vkCmdSetScissor(cmd, 0, 1, &scFull);
+            // WorldSimple never reads t3. The flare image stays in its initial shader-read layout.
             m_vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeLayout, 0, 1, &m_descSets[fi][0], 2, dynZero2);
             m_vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                   isWorld ? m_pipeCompositeWorld : m_pipeCompositeConcert);
+                                   simpleWorld ? m_pipeCompositeWorldSimple : (isWorld ? m_pipeCompositeWorld : m_pipeCompositeConcert));
             m_vk.vkCmdDraw(cmd, 3, 1, 0, 0);
             m_vk.vkCmdEndRenderPass(cmd);
         }
@@ -1570,7 +1572,7 @@ public:
 
             auto dp = [&](VkPipeline& p) { if (p) { m_vk.vkDestroyPipeline(m_dev, p, nullptr); p = VK_NULL_HANDLE; } };
             dp(m_pipeNagiMesh);
-            dp(m_pipeCompositeWorld); dp(m_pipeCompositeConcert);
+            dp(m_pipeCompositeWorldSimple); dp(m_pipeCompositeWorld); dp(m_pipeCompositeConcert);
             dp(m_pipeAnamGhosts); dp(m_pipeAnamBlurH); dp(m_pipeFlareExtract);
             dp(m_pipeDofMotionWorld); dp(m_pipeDofMotionConcert); dp(m_pipeSsssV); dp(m_pipeSsssH);
             dp(m_pipeBlurV); dp(m_pipeBlurH); dp(m_pipeExtract);
@@ -2597,8 +2599,7 @@ private:
         ci.codeSize = bytes;
         ci.pCode = words;
         VkShaderModule sm = VK_NULL_HANDLE;
-        m_vk.vkCreateShaderModule(m_dev, &ci, nullptr, &sm);
-        return sm;
+        return m_vk.vkCreateShaderModule(m_dev, &ci, nullptr, &sm) == VK_SUCCESS ? sm : VK_NULL_HANDLE;
     }
 
     bool BuildRenderPassesAndPipelines(std::string& outError) {
@@ -2973,6 +2974,7 @@ private:
         VkShaderModule smPsGho       = MakeShader(kSpv_PS_AnamorphicGhosts,          kSpv_PS_AnamorphicGhosts_Bytes);
         VkShaderModule smPsCompC     = MakeShader(kSpv_PS_Composite_Concert,         kSpv_PS_Composite_Concert_Bytes);
         VkShaderModule smPsCompW     = MakeShader(kSpv_PS_Composite_World,           kSpv_PS_Composite_World_Bytes);
+        VkShaderModule smPsCompWS    = MakeShader(kSpv_PS_Composite_WorldSimple,     kSpv_PS_Composite_WorldSimple_Bytes);
 
         VkVertexInputBindingDescription vib[2] = {
             { 0, sizeof(Vertex),       VK_VERTEX_INPUT_RATE_VERTEX },
@@ -3155,6 +3157,7 @@ private:
             VkShaderModule smGho69    = MakeShader(kSpv_PS_AnamorphicGhosts_SM69,        kSpv_PS_AnamorphicGhosts_SM69_Bytes);
             VkShaderModule smCompC69  = MakeShader(kSpv_PS_Composite_Concert_SM69,       kSpv_PS_Composite_Concert_SM69_Bytes);
             VkShaderModule smCompW69  = MakeShader(kSpv_PS_Composite_World_SM69,         kSpv_PS_Composite_World_SM69_Bytes);
+            VkShaderModule smCompWS69 = MakeShader(kSpv_PS_Composite_WorldSimple_SM69,   kSpv_PS_Composite_WorldSimple_SM69_Bytes);
             if (smVsFull69 && smSsssH69 && smSsssV69 && smDofC69 && smDofW69 && smGho69 && smCompC69 && smCompW69 &&
                 makePipe(smVsFull69, "VS_Fullscreen_SM69", smSsssH69, "PS_SSSS_H_SM69",                  ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpHdr,  m_pipeSsssH) &&
                 makePipe(smVsFull69, "VS_Fullscreen_SM69", smSsssV69, "PS_SSSS_V_SM69",                  ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpHdr,  m_pipeSsssV) &&
@@ -3164,6 +3167,8 @@ private:
                 makePipe(smVsFull69, "VS_Fullscreen_SM69", smCompC69, "PS_Composite_Concert_SM69",       ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpBack, m_pipeCompositeConcert) &&
                 makePipe(smVsFull69, "VS_Fullscreen_SM69", smCompW69, "PS_Composite_World_SM69",         ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpBack, m_pipeCompositeWorld)) {
                 m_sm69PostActive = true;
+                makePipe(smVsFull69, "VS_Fullscreen_SM69", smCompWS69, "PS_Composite_WorldSimple_SM69",
+                         ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpBack, m_pipeCompositeWorldSimple);
             } else {
                 auto dp = [&](VkPipeline& p) { if (p) { m_vk.vkDestroyPipeline(m_dev, p, nullptr); p = VK_NULL_HANDLE; } };
                 dp(m_pipeSsssH); dp(m_pipeSsssV);
@@ -3171,7 +3176,7 @@ private:
                 dp(m_pipeAnamGhosts);
                 dp(m_pipeCompositeConcert); dp(m_pipeCompositeWorld);
             }
-            VkShaderModule mods69[8] = { smVsFull69, smSsssH69, smSsssV69, smDofC69, smDofW69, smGho69, smCompC69, smCompW69 };
+            VkShaderModule mods69[] = { smVsFull69, smSsssH69, smSsssV69, smDofC69, smDofW69, smGho69, smCompC69, smCompW69, smCompWS69 };
             for (auto sm : mods69) if (sm) m_vk.vkDestroyShaderModule(m_dev, sm, nullptr);
         }
         if (ok && !m_sm69PostActive) {
@@ -3182,12 +3187,17 @@ private:
                  makePipe(smVsFull, "VS_Fullscreen", smPsGho,   "PS_AnamorphicGhosts",        ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpHdr,  m_pipeAnamGhosts) &&
                  makePipe(smVsFull, "VS_Fullscreen", smPsCompC, "PS_Composite_Concert",       ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpBack, m_pipeCompositeConcert) &&
                  makePipe(smVsFull, "VS_Fullscreen", smPsCompW, "PS_Composite_World",         ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpBack, m_pipeCompositeWorld);
+            if (ok)
+                makePipe(smVsFull, "VS_Fullscreen", smPsCompWS, "PS_Composite_WorldSimple",
+                         ViMode::None, VK_CULL_MODE_NONE, false, false, BlendMode::Opaque, m_rpBack, m_pipeCompositeWorldSimple);
         }
+        if (ok && !m_pipeCompositeWorldSimple)
+            std::fprintf(stderr, "  [Vulkan] Using the full World composite because the simple pipeline failed to load.\n");
 
         VkShaderModule mods[] = {
             smVsFull, smPsSky, smVsScene, smPsScene, smVsNagi, smPsNagi, smVsPart, smPsPart,
             smPsWorldSky, smVsWorld, smPsWorldRoad, smPsWorld, smVsWorldPart, smPsWorldPart, smVsShadow, smPsShadow,
-            smPsExt, smPsBH, smPsBV, smPsFlExt, smPsFlBH, smPsSsssH, smPsSsssV, smPsDofC, smPsDofW, smPsGho, smPsCompC, smPsCompW
+            smPsExt, smPsBH, smPsBV, smPsFlExt, smPsFlBH, smPsSsssH, smPsSsssV, smPsDofC, smPsDofW, smPsGho, smPsCompC, smPsCompW, smPsCompWS
         };
         for (auto sm : mods) if (sm) m_vk.vkDestroyShaderModule(m_dev, sm, nullptr);
         if (!ok) {
@@ -3435,6 +3445,7 @@ private:
     VkPipeline m_pipeAnamGhosts = VK_NULL_HANDLE;
     VkPipeline m_pipeCompositeConcert = VK_NULL_HANDLE;
     VkPipeline m_pipeCompositeWorld = VK_NULL_HANDLE;
+    VkPipeline m_pipeCompositeWorldSimple = VK_NULL_HANDLE;
 
     // GPU timestamp pass queries
     GpuPassLog*     m_passLog = nullptr;

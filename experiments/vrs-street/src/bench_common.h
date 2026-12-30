@@ -293,6 +293,12 @@ static_assert(offsetof(FrameCB, shadowParams)    ==  768u, "FrameCB.shadowParams
 static_assert(offsetof(FrameCB, worldExtra)      ==  832u, "FrameCB.worldExtra offset mismatch");
 static_assert(sizeof(FrameCB)                    == 1024u, "FrameCB must be 1024 bytes");
 
+// Only the simplified world composite can run without a current flare texture.
+// Use the actual frame constants so a change of scene or lighting takes effect immediately.
+inline bool UseSimpleWorldComposite(bool isWorld, const FrameCB& cb) {
+    return isWorld && cb.postParams0.w == 0.0f && cb.bloomParams.w == 0.0f;
+}
+
 // Constant buffer b1 (256-byte aligned) for GPU Glass HUD + Live Frametime Sparkline
 struct alignas(256) HudCB {
     Float4   hudRect;

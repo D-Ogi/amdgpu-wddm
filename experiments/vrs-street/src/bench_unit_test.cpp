@@ -142,6 +142,30 @@ void TestFrameCbAndCameraHistory() {
     EXPECT(std::memcmp(&cb0a, &cb0b, sizeof(FrameCB)) == 0);
 }
 
+void TestWorldCompositeSelection() {
+    using namespace nagi;
+    FrameCB cb{};
+    EXPECT(!UseSimpleWorldComposite(false, cb)); // Concert
+    EXPECT(UseSimpleWorldComposite(true, cb));
+
+    // Simulate consecutive frames. Either effect alone needs the full path.
+    cb.postParams0.w = 1.05f;
+    EXPECT(!UseSimpleWorldComposite(true, cb));
+    cb.bloomParams.w = 0.0012f;
+    EXPECT(!UseSimpleWorldComposite(true, cb));
+    cb.postParams0.w = 0.0f;
+    EXPECT(!UseSimpleWorldComposite(true, cb));
+    cb.bloomParams.w = -0.0f;
+    EXPECT(UseSimpleWorldComposite(true, cb));
+
+    // These are exact switches. Do not silently drop a weak effect.
+    cb.postParams0.w = 1e-8f;
+    EXPECT(!UseSimpleWorldComposite(true, cb));
+    cb.postParams0.w = 0.0f;
+    cb.bloomParams.w = -1e-8f;
+    EXPECT(!UseSimpleWorldComposite(true, cb));
+}
+
 void TestMotionPairAndFp16Ids() {
     using namespace nagi;
     static_assert(sizeof(nagi::vehicle::MotionPair) == 352u, "MotionPair size");
@@ -226,6 +250,7 @@ void TestS1StreetMotionAndSceneTable() {
     FrameInput in{};
     EXPECT(s1->evaluateFrame(cfg, assets, 0.5, 0u, false, runtime, in, err));
     EXPECT(in.isStreetWorld);
+    EXPECT(UseSimpleWorldComposite(in.isStreetWorld, in.cb));
     EXPECT(in.cb.displayParams.w == 1.0f);
     EXPECT(in.cb.heroWaterSphere.w == 0.0f);
     EXPECT(in.cb.driveMaterials.y == 1.0f);
@@ -1107,6 +1132,7 @@ void TestD3D12QueueDrainRetention() {
 
 int main() {
     TestFrameCbAndCameraHistory();
+    TestWorldCompositeSelection();
     TestMotionPairAndFp16Ids();
     TestS1StreetMotionAndSceneTable();
     TestMaterialBankLoadersAndGuards();
