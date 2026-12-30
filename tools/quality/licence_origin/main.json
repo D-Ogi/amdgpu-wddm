@@ -9,11 +9,41 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6001,
+  "ours": 6007,
   "mixed": 79,
   "foreign": 120
  },
  "files": {
+  "driver/umd/common/tests/test-canary-dll.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/common/tests/test-etw-dll.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/common/tests/test-mutex-dll.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/common/tests/umd-dll-entry-test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/common/umd-dll-entry.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-umd-dll-entry.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/phoenix_dcn314_dp.c": {
    "state": "tracked",
    "class": "ours",

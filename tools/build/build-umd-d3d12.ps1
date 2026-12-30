@@ -112,7 +112,8 @@ try {
    $hash=(Get-FileHash amdgpu_wddm_d3d12.dll).Hash
    Copy-Item amdgpu_wddm_d3d12.dll "retained-$hash.dll"
   }
-  $adapter = New-Bc250AdapterBuild $compilerExe @dllFlags @shipped /LD /Fe:amdgpu_wddm_d3d12.dll "$repo\driver\umd\d3d12\adapter.cpp" "$repo\driver\umd\d3d12\adapter-caps.cpp" "$repo\driver\umd\d3d12\device-engine.cpp" "$repo\driver\umd\d3d12\hosted-dispatch.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" "$repo\driver\umd\d3d12\hosted-queue.cpp" "$repo\driver\umd\d3d12\heap-import.cpp" "$repo\driver\umd\d3d12\extended-features.cpp" "$repo\driver\umd\d3d12\native-queue-ddi.cpp" "$repo\driver\umd\d3d12\native-residency-ddi.cpp" "$repo\driver\umd\d3d12\native-tables.cpp" $engineLib /link /Brepro /DEBUG /OPT:REF /OPT:ICF '/PDBALTPATH:%_PDB%' @ltoLink /MAP:amdgpu_wddm_d3d12.map "/DEF:$repo\driver\umd\d3d12\amdgpu_wddm_d3d12.def"
+  $dllEntry=if($Arch -eq 'x86'){'Bc250UmdDllEntry@12'}else{'Bc250UmdDllEntry'}
+  $adapter = New-Bc250AdapterBuild $compilerExe @dllFlags @shipped /LD /Fe:amdgpu_wddm_d3d12.dll "$repo\driver\umd\d3d12\adapter.cpp" "$repo\driver\umd\d3d12\adapter-caps.cpp" "$repo\driver\umd\d3d12\device-engine.cpp" "$repo\driver\umd\d3d12\hosted-dispatch.cpp" "$repo\driver\umd\d3d12\queue-engine.cpp" "$repo\driver\umd\d3d12\hosted-queue.cpp" "$repo\driver\umd\d3d12\heap-import.cpp" "$repo\driver\umd\d3d12\extended-features.cpp" "$repo\driver\umd\d3d12\native-queue-ddi.cpp" "$repo\driver\umd\d3d12\native-residency-ddi.cpp" "$repo\driver\umd\d3d12\native-tables.cpp" "$repo\driver\umd\common\umd-dll-entry.cpp" $engineLib /link /Brepro /DEBUG /OPT:REF /OPT:ICF '/PDBALTPATH:%_PDB%' @ltoLink /MAP:amdgpu_wddm_d3d12.map "/DEF:$repo\driver\umd\d3d12\amdgpu_wddm_d3d12.def" "/ENTRY:$dllEntry"
   # BD-332: the module line, the fault line and the handler's contract of process-witness.h (arm/remove, the line
   # bound, repeat suppression, the re-entrancy guard). The test opens a real sink through AMDGPU_WDDM_LOG, which
   # only the lab flavour reads directly, so it is built with that define when this build is the release flavour.
@@ -270,6 +271,8 @@ try {
 # BD-166: the shipped file carries its version resource from this build, the step that knows what it produced.
 Set-Bc250VersionStamp -Repo $repo -Files @((Join-Path $OutputDir 'amdgpu_wddm_d3d12.dll')) -Names @('amdgpu_wddm_d3d12.dll') `
     -Version $Version -Flavour $Flavour
+& "$PSScriptRoot\test-umd-dll-entry.ps1" -UmdPath (Join-Path $OutputDir 'amdgpu_wddm_d3d12.dll') -ExportName 'OpenAdapter12' `
+    -OutputDir (Join-Path $OutputDir 'quality\umd-dll-entry') -VsInstall $VsInstall -Arch $Arch -Compiler $Compiler -MsvcReason $MsvcReason -SmokeOnly
 '{0}  amdgpu_wddm_d3d12.dll' -f (Get-FileHash -LiteralPath (Join-Path $OutputDir 'amdgpu_wddm_d3d12.dll')).Hash
 # The library is still needed until the last link. Preserve the files of a failed
 # build, including failures in the host checks or the version stamp.
