@@ -295,6 +295,20 @@ static void init(BC250_DEVICE*d,ULONG*fb)
     d->DcnFirmwareAddress=0x470000000ull;d->DcnCurrentAddress=0x480000000ull;d->DcnDiverged=1;
     model.scanned=d->DcnCurrentAddress;model.pitch=15;model.latch_delay=300;
 }
+/* The record the DCN 3.1.4 bring-up writes once OTG0 scan-out is verified (phoenix_dcn314.c): the confirmed
+   POST handover target of a backend with more than one Windows child. */
+static void RecordVerifiedPostTarget(BC250_DEVICE*d)
+{
+    BC250_POST_TARGET rec;
+    memset(&rec,0,sizeof(rec));
+    rec.Flags=BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+    rec.TargetId=BC250_DISPLAY_FIRST_UID;
+    rec.Width=d->Post.Width;rec.Height=d->Post.Height;rec.Pitch=d->Post.Pitch;
+    rec.ColorFormat=(ULONG)d->Post.ColorFormat;
+    rec.PhysicalAddress=(ULONGLONG)d->Post.PhysicAddress.QuadPart;
+    rec.CpuLength=(ULONGLONG)d->FramebufferLength;
+    (void)Bc250PostTargetRecord(&d->DisplayLifecycle.PostTarget,&rec);
+}
 int main(void)
 {
     BC250_DEVICE d;ULONG fb[24],src[8]={1,2,3,4,5,6,7,8};UINT width,height;D3DDDIFORMAT fmt;unsigned writes,restores;
@@ -633,11 +647,15 @@ int main(void)
     CHECK(!d.StartVisibilityPending && !d.DcnBlanked && d.SystemDisplayReady);
     // DCN 3.1.4 on the firmware surface: the scan-out never left it, so the callback succeeds and no DCN 2.01 restore
     // runs. With flips enabled or with a runtime surface the picture is somewhere else, and the callback refuses.
+    // The backend carries two Windows children, so the handover needs the confirmed target the bring-up records
+    // (phoenix_dcn314.c); the child uid of the inventory is a fallback for a single-child adapter alone.
     {
         unsigned writes_before, restore_before, kind;
         for(kind=0;kind<3;kind++) {
             init(&d,fb);
             d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            d.Post.PhysicAddress.QuadPart=(long long)d.DcnFirmwareAddress;
+            RecordVerifiedPostTarget(&d);
             if(kind==1) d.VidPnFlipEnabled=TRUE;
             if(kind==2) {
                 d.RuntimePost=d.Post;d.RuntimeFramebuffer=d.Framebuffer;d.RuntimeFramebufferLength=d.FramebufferLength;
@@ -651,6 +669,15 @@ int main(void)
             else CHECK(!d.SystemDisplayReady && width==0 && height==0 && fmt==D3DDDIFMT_UNKNOWN);
             CHECK(model.writes==writes_before && modeset_restores==restore_before);
         }
+        // Without that confirmed target the multi-child backend refuses rather than guesses which child the
+        // firmware lit: the inventory answers no single child, so there is no handover surface to admit.
+        init(&d,fb);
+        d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        writes_before=model.writes; restore_before=modeset_restores;
+        width=99;height=88;fmt=D3DDDIFMT_UNKNOWN;
+        CHECK(Bc250SystemDisplayEnable(&d,BC250_CHILD_UID,NULL,&width,&height,&fmt)==STATUS_NOT_SUPPORTED);
+        CHECK(!d.SystemDisplayReady && width==0 && height==0 && fmt==D3DDDIFMT_UNKNOWN);
+        CHECK(model.writes==writes_before && modeset_restores==restore_before);
     }
     // Render-only adapters fail closed on SystemDisplayEnable without touching DCN/cursor/modeset.
     {
