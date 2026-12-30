@@ -509,6 +509,7 @@ static BC250_PHX_TARGET_ACTION PhxMultiResolveTargetAction(_In_ const BC250_PHX_
 
 static NTSTATUS PhxMultiDetachPanelOtg(_Inout_ BC250_DEVICE* Device)
 {
+    const ULONG panelSource = Device->Otg[0].SourceId;
     NTSTATUS status;
     if (!Bc250OtgIsBound(&Device->Otg[0])) {
         return STATUS_SUCCESS;
@@ -518,6 +519,12 @@ static NTSTATUS PhxMultiDetachPanelOtg(_Inout_ BC250_DEVICE* Device)
     status = PhoenixDcn314SetVisibility(Device, FALSE);
     if (!NT_SUCCESS(status)) return status;
     status = WddmDetachOtgChecked(Device, 0u, NULL, NULL);
+    // Unbound OTG0 uses Source 0's visibility. A detach can take effect even if
+    // synchronization reports failure after the callback. Keep the initial
+    // Source 0 grant when there has been no change of owner.
+    if (panelSource != 0u && !Bc250OtgIsBound(&Device->Otg[0])) {
+        Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & 1ul) != 0u;
+    }
     if (!NT_SUCCESS(status)) return status;
     return PhoenixDcn314VsyncReconcile(Device);
 }
@@ -985,7 +992,6 @@ static NTSTATUS PhxInheritedOnSingleCommit(_Inout_ BC250_DEVICE* Device, ULONG W
     if (mismatch) {
         status = PhxMultiDetachPanelOtg(Device);
         if (!NT_SUCCESS(status)) return status;
-        Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & 1ul) != 0u;
     }
     if (wasDetached) {
         /* A refused bind leaves OTG 0 as the teardown left it, so starting it would scan the wrong source. */
