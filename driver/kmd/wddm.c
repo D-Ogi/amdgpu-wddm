@@ -1757,12 +1757,19 @@ static BOOLEAN WddmHasOwedFlip(_In_ const BC250_SOURCE_SCANOUT* Source)
             *(const volatile unsigned*)&Source->Mpo3.PendingValid != 0u) ? TRUE : FALSE;
 }
 
+// Both records count: the object the plane reads now and the one a deferred restore will program. Matching one
+// too many only costs a bridge restore before the free; matching one too few frees storage the plane still
+// names or the restore still needs.
 static BOOLEAN WddmAllocationScanned(_In_ const BC250_WDDM* Wddm, ULONGLONG Serial)
 {
     ULONG s, count = WddmActiveSources(Wddm);
-    for (s = 0; s < count; s++)
+    for (s = 0; s < count; s++) {
         if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject, 0, 0) == (LONG64)Serial)
             return TRUE;
+        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].PendingScanoutObject, 0, 0) ==
+            (LONG64)Serial)
+            return TRUE;
+    }
     return FALSE;
 }
 
@@ -14476,7 +14483,16 @@ static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
     Source->PrimaryPlaneFormat = 0;
     Source->StoppedRouteEpoch = 0u;
     InterlockedExchange64(&Source->ScanoutObject, 0);
+    InterlockedExchange64(&Source->PendingScanoutObject, 0);
     Bc250Mpo3Invalidate(&Source->Mpo3);
+}
+
+// A restore programmed the pending surface, so the plane reads it from now on. Only then does the pending
+// record become the plane's own; until then both have to stand, because both objects are still in use.
+static void WddmPromotePendingScanout(_Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    const LONG64 pending = InterlockedExchange64(&Source->PendingScanoutObject, 0);
+    if (pending != 0) InterlockedExchange64(&Source->ScanoutObject, pending);
 }
 
 static BOOLEAN WddmOtgHasStoppedBoundLocked(_In_ const BC250_DEVICE* Device, ULONG SourceId)
@@ -14959,6 +14975,7 @@ static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req
     Req->PrimaryPlaneFormat = Src->PrimaryPlaneFormat;
     Req->ProgramStatus = WddmOtgProgramRestoreLocked(device, Req, Src, Otg);
     if (!NT_SUCCESS(Req->ProgramStatus)) return;
+    WddmPromotePendingScanout(Src);
     Bc250OtgSetRunning(device->Otg, Req->OtgIndex, TRUE);
     if (WddmDisplayReadyPictureAllowed(device) &&
         Bc250OtgBoundCloneCount(device->Otg, SrcId) == 1u)
@@ -15047,6 +15064,8 @@ static BOOLEAN WddmOtgSetRunningFinishLocked(_In_ PVOID Context)
         Bc250OtgSetRunning(device->Otg, req->OtgIndex, TRUE);
         if (programmed) {
             InterlockedExchange(&src->PrimaryProgrammedSequence, (LONG)(req->Claim.Generation + 2u));
+            // The plane has the surface now, so the pending record becomes the plane's own.
+            WddmPromotePendingScanout(src);
             if (!deposited && WddmDisplayReadyPictureAllowed(device) &&
                 !WddmOtgHasStoppedBoundLocked(device, req->SourceId))
                 src->PrimaryNeedsRestore = FALSE;
@@ -15414,7 +15433,34 @@ static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
     d->Refused = FALSE;
     d->Pipe1Only = FALSE;
     d->HasPipe1 = FALSE;
-    if ((ULONGLONG)source->ScanoutObject != d->Serial) return TRUE;
+    if ((ULONGLONG)source->ScanoutObject != d->Serial) {
+        // Only the restore's surface is going away. The plane never received it, so nothing is written and no
+        // writer is needed: dropping the pending restore is enough, and the next flip programs the plane again.
+        if ((ULONGLONG)source->PendingScanoutObject == d->Serial) {
+            source->DesiredOwed = FALSE;
+            source->WriterDeposit = FALSE;
+            WddmPrimaryInvalidate(source);
+            d->Taken = TRUE;
+        }
+        return TRUE;
+    }
+    // No route of this source runs, so the plane is not fetching and no bridge write could retire: a stopped
+    // OTG latches nothing, and waiting for that latch ends in a bridge timeout instead of a free. Nothing needs
+    // to be written either, because the restore programs the plane before it starts the route again.
+    if (d->Device != NULL && Bc250OtgRunningCloneCount(d->Device->Otg, d->SourceId) == 0u) {
+        if ((ULONGLONG)source->PendingScanoutObject != 0ull) {
+            // A later flip is already waiting for the restore. Its address and record stay; only the record of
+            // the surface being freed goes, and the restore programs the newer one.
+            InterlockedExchange64(&source->ScanoutObject, 0);
+            source->PrimaryNeedsRestore = TRUE;
+        } else {
+            source->DesiredOwed = FALSE;
+            source->WriterDeposit = FALSE;
+            WddmPrimaryInvalidate(source);
+        }
+        d->Taken = TRUE;
+        return TRUE;
+    }
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (d->Device != NULL && d->Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         const BOOLEAN otg0OnSource = (BOOLEAN)(Bc250OtgIsBound(&d->Device->Otg[0]) &&
@@ -16097,14 +16143,13 @@ static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC
 // Target OTG route disappeared between Check and Flip (re-checked under L before any hardware write):
 // never write to the stopped OTG, never leave PendingValid = 1, and save PrimaryNeedsRestore = TRUE so the
 // surface programs cleanly when the route returns.
-//   The teardown record keeps this flip's allocation, as it does for a flip that is programmed. Nothing is
-// written here, so the plane has not reached the buffer yet; the record is taken early for the same reason
-// WddmFlipProgram takes it before the write (M15.14). The address stays in PrimaryAddress for the restore,
-// and a record cleared here would leave that restored application surface invisible to DestroyAllocation,
-// which matches an object by this record: the plane would keep reading storage that VidMm is free to hand
-// out again, with no way back to the firmware surface. The early record only means that a destroy before
-// the restore invalidates the pending restore and takes the plane back to the reserved storage, which the
-// next flip undoes.
+//   This flip's allocation goes into the pending teardown record, not into the one the plane reads. Nothing is
+// written here and stopping a route writes no register either, so the plane still names the surface of the last
+// programmed flip; overwriting that record would hide that surface from DestroyAllocation for as long as the
+// route stays stopped, which is not one frame but as long as the monitor is away. The new surface needs a
+// record of its own all the same, because the restore will program it: with neither record kept, VidMm is free
+// to hand out storage that the plane names or that the restore is about to name. A destroy of the pending
+// surface only invalidates the pending restore, which the next flip undoes.
 //  - MPO3: complete immediately on return (FlipConvertedToImmediate for non-immediate planes, Hsync = 0).
 //  - MPO2 / legacy FlipImmediate: complete immediately on return.
 //  - MPO2 / legacy FlipOnNextVSync: keep DesiredOwed = TRUE and queue the existing DPC path to retire once
@@ -16132,7 +16177,7 @@ static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ co
     device->PendingVrrVTotalMax = 0u;
     Flip->EffectiveImmediate = immediateComplete;
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
-    InterlockedExchange64(&source->ScanoutObject,
+    InterlockedExchange64(&source->PendingScanoutObject,
                           (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
     WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
     source->PrimaryNeedsRestore = TRUE;

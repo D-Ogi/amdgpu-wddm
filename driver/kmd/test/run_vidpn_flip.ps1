@@ -83,6 +83,7 @@ param(
                  'writer-skip-admission-gate',
                  'writer-skip-stale-epoch-end',
                  'otg-bind-skips-last-target', 'otg-bind-swallows-sync-failure', 'stopped-route-drops-record',
+                 'stopped-route-overwrites-plane-record', 'destroy-waits-for-stopped-latch',
                  'destroy-skip-section-failure',
                  'tdr-skip-otg-invalidate',
                  'tdr-skip-epoch-advance',
@@ -441,9 +442,17 @@ $mutations = [ordered]@{
         with = '        (void)count;'
         why = 'WddmOtgBindLocked fails to seed Source[SourceId].LastTargetId on route acceptance' }
     'stopped-route-drops-record' = @{
-        find = "    InterlockedExchange64(&source->ScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
-        with = "    InterlockedExchange64(&source->ScanoutObject, 0);`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
+        find = "    InterlockedExchange64(&source->PendingScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
+        with = "    InterlockedExchange64(&source->PendingScanoutObject, 0);`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
         why = 'a flip deferred by a stopped route loses the teardown record of the surface its restore programs' }
+    'stopped-route-overwrites-plane-record' = @{
+        find = "    InterlockedExchange64(&source->PendingScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));"
+        with = "    InterlockedExchange64(&source->ScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));"
+        why = 'a flip deferred by a stopped route takes the record of the surface the plane is still reading' }
+    'destroy-waits-for-stopped-latch' = @{
+        find = "    if (d->Device != NULL && Bc250OtgRunningCloneCount(d->Device->Otg, d->SourceId) == 0u) {"
+        with = "    if (d->Device != NULL && Bc250OtgRunningCloneCount(d->Device->Otg, d->SourceId) == 0xFFFFFFFFu) {"
+        why = 'a destroy on a source with no running route waits for the bridge latch of a stopped OTG' }
     'otg-bind-swallows-sync-failure' = @{
         find = "        return st;`n    }`n    (void)WddmOtgBindLocked(&req);"
         with = "        return STATUS_SUCCESS;`n    }`n    (void)WddmOtgBindLocked(&req);"

@@ -60,6 +60,12 @@ typedef struct _BC250_SOURCE_SCANOUT {
      * never used again, so DestroyAllocation can only match the object that the plane reads. */
     volatile LONG64 ScanoutObject;
 
+    /* The same serial for a flip that was accepted while no route of this source runs: the plane has not
+     * received it yet, and the restore that programs it can be minutes away. Both records are live at once,
+     * because both objects must survive: the plane still names the one it last received, and the restore still
+     * needs the one it will program. A successful restore moves this one into ScanoutObject. */
+    volatile LONG64 PendingScanoutObject;
+
     /* Per-source committed mode dimensions (0 = unset; falls back to adapter display dimensions). */
     ULONG ModeWidth;
     ULONG ModeHeight;

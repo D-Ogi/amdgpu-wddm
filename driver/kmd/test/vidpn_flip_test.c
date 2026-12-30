@@ -696,6 +696,9 @@ static NTSTATUS bridge_result;
 static BOOLEAN bridge_wrote;
 static NTSTATUS bridge_retire_result;
 static unsigned bridge_retires;
+/* Whether the model makes a retire wait for a real latch, and whether the plane already held the reserved
+ * surface when the bridge wrote it (the one case the driver retires without a latch). */
+static BOOLEAN bridge_needs_latch,bridge_preheld;
 static void (*retire_hook)(BC250_DEVICE*);
 typedef struct {
     ULONGLONG Physical;
@@ -1141,6 +1144,7 @@ static NTSTATUS DcnWriterBridge(BC250_DEVICE *d,volatile LONG *generation,ULONG 
     CHECK(in_lock && src!=NULL && (ULONG)*generation==expected && (expected&1));
     CHECK(src!=NULL && src->WriterActive && !src->WriterReady);
     ++bridge_writes;++pipe0_writes;*wrote=NT_SUCCESS(bridge_result) || bridge_wrote;
+    bridge_preheld=(BOOLEAN)(plane_card==(LONGLONG)BRIDGE_CARD);
     memset(bridge,0,sizeof(*bridge));bridge->Physical=BRIDGE_CARD;
     if(NT_SUCCESS(bridge_result)){plane_card=(LONGLONG)BRIDGE_CARD;pending=0;}
     return bridge_result;
@@ -1154,6 +1158,14 @@ static NTSTATUS DcnWriterBridgeRetire(BC250_DEVICE *d,volatile LONG *generation,
     CHECK(bridge->Physical==BRIDGE_CARD);
     ++bridge_retires;
     if(retire_hook){void (*hook)(BC250_DEVICE*)=retire_hook;retire_hook=NULL;hook(d);}
+    /* A stopped OTG raises no VUPDATE, so the double-buffered surface address never becomes the scanned one and
+     * the real poll (DcnWriterBridgeCurrent) runs out its whole budget: only the short circuit for a plane that
+     * already holds the reserved surface retires without a latch (dcn.c, Bridge->Retired). The model can answer
+     * the same way, so that a caller which waits for the latch of a stopped OTG fails here instead of looking
+     * green. It is a switch because the older blocks of this suite leave an application surface on a stopped
+     * plane and expect a retire, which is the wider case of the same question. */
+    if(bridge_needs_latch && !bridge_preheld &&
+       Bc250OtgRunningCloneCount(d->Otg,(ULONG)(src-d->Wddm->Source))==0u) return STATUS_IO_TIMEOUT;
     if(NT_SUCCESS(bridge_retire_result)) displayed=(LONGLONG)BRIDGE_CARD;
     return bridge_retire_result;
 }
@@ -1270,6 +1282,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     hubp_state=1;otg_state=1;hubp_reads=hubp_drain_after=otg_reads=fault_blanks=0;fault_blank_status=STATUS_SUCCESS;
     bridge_writes=0;pipe0_writes=0;bridge_result=STATUS_SUCCESS;bridge_wrote=FALSE;
     bridge_retire_result=STATUS_SUCCESS;bridge_retires=0;retire_hook=NULL;
+    bridge_needs_latch=FALSE;bridge_preheld=FALSE;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
     phx_pipe1_flips=0u;phx_pipe1_card=0;phx_pipe1_result=STATUS_SUCCESS;phx_pipe1_wrote_on_fail=FALSE;
 #endif
@@ -2445,14 +2458,15 @@ static void DestroyWriter(void)
     CHECK(syncs>sections && stalls10==0 && w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1));
     CHECK(plane_card==(LONGLONG)BRIDGE_CARD);
     CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS);
-    /* A flip accepted while the only bound route is stopped writes nothing, but keeps the teardown record: the
-     * address waits in PrimaryAddress for the restore, and once the route returns and the restore programs it,
-     * the plane reads that application surface. DestroyAllocation matches an object by this record, so a
-     * record cleared here would free the buffer under a reading plane. */
+    /* A flip accepted while the only bound route is stopped writes nothing. Stopping a route writes nothing
+     * either, so the plane still names the surface of the last programmed flip while the new one waits in
+     * PrimaryAddress for the restore. Both objects are therefore in use at once, and DestroyAllocation, which
+     * matches an object by these records, has to find either of them. */
     {
         BC250_WDDM_OBJECT deferred;
         BOOLEAN cbRan=FALSE;
         unsigned hwBefore;
+        LONGLONG planeBefore;
         deferred=game[0];deferred.Serial=0x8011;
         Setup(&d,&w,0);
         Bc250OtgSetRunning(d.Otg,0u,FALSE);
@@ -2461,27 +2475,67 @@ static void DestroyWriter(void)
         hwBefore=hardware;
         CHECK(Flip(&d,&request)==STATUS_SUCCESS && hardware==hwBefore);
         CHECK(w.Source[0].PrimaryNeedsRestore && w.Source[0].PrimaryAddress.QuadPart==0x36000 &&
-              w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial);
-        /* The route returns: the restore programs the deferred address and the record still names it. */
+              w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+        /* The route returns: the restore programs the deferred address, and only now does the plane's own
+         * record name that surface. */
         CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
         CHECK(plane_card==0x36000 && Bc250OtgIsRunning(&d.Otg[0]) &&
-              w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial);
+              w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial &&
+              w.Source[0].PendingScanoutObject==0);
         /* The destroy of the restored surface takes the plane back to the reserved storage before the free. */
         CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
         CHECK(plane_card==(LONGLONG)BRIDGE_CARD && freed==1 && w.ScanoutTeardowns==1 &&
               w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
               w.Source[0].PrimaryNeedsRestore);
-        /* A destroy BEFORE the restore invalidates the pending restore instead of leaving the address armed. */
+        /* A destroy BEFORE the restore invalidates the pending restore instead of leaving the address armed.
+         * The plane never received that surface, so nothing is written and no writer is claimed. */
         Setup(&d,&w,0);
         Bc250OtgSetRunning(d.Otg,0u,FALSE);
         request.PrimaryAddress.QuadPart=0x37000;
         CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
-              w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial);
+              w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+        sections=syncs;
         CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
-        CHECK(freed==1 && w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
-              w.Source[0].PrimaryNeedsRestore && !w.Source[0].DesiredOwed);
+        CHECK(freed==1 && w.Source[0].ScanoutObject==0 && w.Source[0].PendingScanoutObject==0 &&
+              w.Source[0].PrimaryAddress.QuadPart==0 &&
+              w.Source[0].PrimaryNeedsRestore && !w.Source[0].DesiredOwed && !w.Source[0].WriterActive);
         CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
         CHECK(plane_card!=0x37000 && Bc250OtgIsRunning(&d.Otg[0]));
+
+        /* The surface the plane is really reading keeps its record for as long as the route stays stopped, which
+         * is as long as the monitor is away. A destroy of it is found, and because no route runs the record is
+         * taken without a writer: a stopped OTG never latches the bridge write, so waiting for that latch would
+         * end in a bridge timeout instead of a free. The newer flip still waits, so its address stays armed. */
+        {
+            BC250_WDDM_OBJECT reading;
+            reading=game[0];reading.Serial=0x8012;
+            Setup(&d,&w,0);
+            /* The model answers like the hardware here: a retire that waits for the latch of a stopped OTG never
+             * comes back, so a destroy that goes to the writer faults instead of freeing. */
+            bridge_needs_latch=TRUE;
+            request.hAllocation=&reading;request.PrimaryAddress.QuadPart=0x38000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && plane_card==0x38000 &&
+                  w.Source[0].ScanoutObject==(LONGLONG)reading.Serial);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            CHECK(!Bc250OtgIsRunning(&d.Otg[0]));
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x39000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].ScanoutObject==(LONGLONG)reading.Serial &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            planeBefore=plane_card;sections=syncs;freed=0;
+            CHECK(Destroy(&d,&reading)==STATUS_SUCCESS);
+            CHECK(freed==1 && plane_card==planeBefore && !w.Source[0].WriterActive &&
+                  w.Source[0].ScanoutObject==0 &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].PrimaryAddress.QuadPart==0x39000);
+            /* And the restore still programs the newer surface when the route returns. The latch rule goes off
+             * for it: the resume of a plane that still holds an application surface runs its own bridge write
+             * into the same wall, which is the wider case of this question and not what this block decides. */
+            bridge_needs_latch=FALSE;
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+            CHECK(plane_card==0x39000 && w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial);
+        }
     }
 }
 /* R2 regressions: the callback's failure did not run its routine. A failed acquisition must not run that routine
