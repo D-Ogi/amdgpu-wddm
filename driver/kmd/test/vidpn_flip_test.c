@@ -2510,12 +2510,18 @@ static void DestroyWriter(void)
             CHECK(w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
             CHECK(w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
             owedBefore=w.Source[0].DesiredOwed;
+            CHECK(owedBefore);
             planeBefore=plane_card;sections=syncs;freed=0;
             CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
             CHECK(freed==1 && plane_card==planeBefore && !w.Source[0].WriterActive &&
                   w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
                   w.Source[0].PendingScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
-                  w.Source[0].PrimaryNeedsRestore && w.Source[0].DesiredOwed==owedBefore);
+                  w.Source[0].PrimaryNeedsRestore);
+            /* The debt did not vanish with the address: it moved to the owed retirement, which carries the
+             * address of the present it belongs to. Leaving it on DesiredOwed would report the zero this branch
+             * just wrote into PrimaryAddress, which is a vsync naming no surface. */
+            CHECK(!w.Source[0].DesiredOwed && w.Source[0].RetireOwed &&
+                  w.Source[0].RetireAddress.QuadPart==0x3C000);
             /* The route returns with no address to restore, so the OTG runs again on the surface the plane never
              * stopped naming. That surface must still be found when it is freed. */
             CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
@@ -2524,6 +2530,54 @@ static void DestroyWriter(void)
             freed=0;
             CHECK(Destroy(&d,&programmed)==STATUS_SUCCESS);
             CHECK(freed==1 && plane_card==(LONGLONG)BRIDGE_CARD && w.Source[0].ScanoutObject==0);
+        }
+
+        /* A writer's End is the fourth way the plane gets programmed, and it programs PrimaryAddress: after a
+         * deferred flip that address is the pending record's. The route can be started while the writer still
+         * holds the source, which skips the restore, so the End is what puts that surface on the plane. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            ULONG endGeneration=0;
+            programmed=game[0];programmed.Serial=0x8016;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x3E000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x3F000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            CHECK(Begin(&d,&endGeneration));
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS);
+            CHECK(End(&d,endGeneration,FALSE)==STATUS_SUCCESS);
+            /* The plane has the deferred surface now, so the record of it has to be the plane's own. */
+            CHECK(plane_card==0x3F000 && w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].PendingScanoutObject==0);
+            freed=0;
+            CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
+            CHECK(freed==1 && plane_card==(LONGLONG)BRIDGE_CARD);
+        }
+
+        /* A restore whose write sequence ran and then failed leaves the plane with that surface: a failing status
+         * is not proof that nothing was written. The record follows the plane, not the status. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            programmed=game[0];programmed.Serial=0x8017;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x40000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x41000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            hardware_result=STATUS_UNSUCCESSFUL;hardware_wrote=1;
+            CHECK(!NT_SUCCESS(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)));
+            hardware_result=STATUS_SUCCESS;hardware_wrote=0;
+            CHECK(w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].PendingScanoutObject==0);
         }
 
         /* A detach takes the whole route away, so the pending restore of that source is dead with it. A record
