@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "bench_common.h"
+#include "d3d12_drain.h"
 #include "vrs_histogram.h"
 #include "api_validation.h"
 #include "crowd_d3d12.h"
@@ -1144,9 +1145,9 @@ public:
         }
         ID3D12CommandList* lists[] = { m_cmd };
         m_queue->ExecuteCommandLists(1, lists);
-        const bool uploaded = DrainQueue();
-        for (ID3D12Resource* r : staging) SafeRel12(r);
-        if (!uploaded) return fail(m_lastError);
+        const DrainOutcome uploadOutcome = DrainQueueOutcome();
+        ReleaseOrRetainD3D12Resources(uploadOutcome, staging, m_retainedOnFailedDrain);
+        if (uploadOutcome != DrainOutcome::Idle) return fail(m_lastError);
 
         m_cubeReady = false;
         m_passFrame = 0;
@@ -1924,49 +1925,53 @@ public:
     }
 
     bool SignalFence() {
-        if (SUCCEEDED(m_queue->Signal(m_fence, m_fenceCounter + 1))) {
-            ++m_fenceCounter;
-            return true;
-        }
-        m_lastError = "D3D12 queue signal failed";
-        return false;
+        return SignalD3D12Fence(m_queue, m_fence, m_fenceCounter, m_lastError);
     }
 
     bool WaitForFence(uint64_t value) {
-        auto completed = m_fence->GetCompletedValue();
-        if (completed < value) {
-            if (FAILED(m_fence->SetEventOnCompletion(value, m_fenceEvent)) ||
-                WaitForSingleObject(m_fenceEvent, INFINITE) != WAIT_OBJECT_0) {
-                // Registering the event can fail while uploads are still in flight.
-                // Keep their resources alive until completion or device removal.
-                while (m_fence->GetCompletedValue() < value) Sleep(1);
-                m_lastError = "D3D12 fence wait failed";
-                return false;
-            }
-            completed = m_fence->GetCompletedValue();
+        return WaitD3D12FenceOutcome(m_dev, m_fence, m_fenceEvent, value, m_lastError) == DrainOutcome::Idle;
+    }
+
+    DrainOutcome DrainQueueOutcome() {
+        const DrainOutcome outcome = DrainD3D12QueueOutcome(
+            m_dev, m_queue, m_fence, m_fenceEvent, m_fenceCounter, m_lastError);
+        if (CanReleaseAfterDrain(outcome)) {
+            ReleaseRetainedD3D12Resources(m_retainedOnFailedDrain);
         }
-        // Device removal also wakes a fence event. The readback is invalid.
-        if (completed == UINT64_MAX || completed < value) {
-            m_lastError = "D3D12 fence did not complete";
-            return false;
-        }
-        return true;
+        return outcome;
     }
 
     bool DrainQueue() {
-        if (!m_queue || !m_fence || !m_fenceEvent) return true;
-        return SignalFence() && WaitForFence(m_fenceCounter);
+        return DrainQueueOutcome() == DrainOutcome::Idle;
     }
 
     void WaitIdle() override { DrainQueue(); }
 
     void Shutdown() override {
-        if (DrainQueue() && m_tsHeap) {
+        const DrainOutcome drain = DrainQueueOutcome();
+        if (drain == DrainOutcome::Idle && m_tsHeap) {
             for (uint32_t i = 0; i < kFrames; ++i) CollectPassTimes(i);
         }
+        if (m_cfg.validate && m_dev) PrintValidationMessages(m_dev, "D3D12");
+        if (!CanReleaseAfterDrain(drain)) {
+            // Queue signal or fence wait failed on a live device; submitted GPU work may still
+            // reference scene, upload, or pipeline objects. Retain them until process exit
+            // rather than triggering GPU use-after-free.
+            m_crowdDraws.AbandonForUnsafeTeardown();
+            m_rateImages.clear();
+            m_mapCount = 0;
+            m_opaqueCount = 0;
+            m_sceneLoaded = false;
+            m_studioLoaded = false;
+            m_meshPipelineReady = false;
+            m_meshletDataLoaded = false;
+            m_sm6xPostActive = false;
+            m_smTier = SmTier::Sm50;
+            return;
+        }
+        ReleaseRetainedD3D12Resources(m_retainedOnFailedDrain);
         SafeRel12(m_tsReadback);
         SafeRel12(m_tsHeap);
-        if (m_cfg.validate && m_dev) PrintValidationMessages(m_dev, "D3D12");
         m_crowdDraws.Shutdown();
 
         ReleaseSceneResources();
@@ -3145,6 +3150,7 @@ private:
     uint64_t                   m_frameFenceVal[kFrames]{};
     uint64_t                   m_backFenceVal[kSwapBuffers]{};
     uint32_t                   m_frameCursor = 0;
+    std::vector<ID3D12Resource*> m_retainedOnFailedDrain;
 
     // GPU pass timestamp queries
     GpuPassLog*      m_passLog = nullptr;

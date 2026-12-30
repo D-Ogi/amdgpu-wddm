@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "crowd_d3d12.h"
+#include "d3d12_drain.h"
 #include "job_pool.h"
 #include "shaders_dxbc.h"
 
@@ -235,14 +236,22 @@ bool CrowdD3D12::Upload(std::string& outError) {
     cmd->Close();
     ID3D12Fence* fence = nullptr;
     if (ok) ok = SUCCEEDED(m_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+    bool safeToRelease = true;
     if (ok) {
         ID3D12CommandList* lists[] = { cmd };
         m_queue->ExecuteCommandLists(1, lists);
-        m_queue->Signal(fence, 1);
-        fence->SetEventOnCompletion(1, nullptr); // a null event waits here
+        const bool signaled = SUCCEEDED(m_queue->Signal(fence, 1));
+        const bool waited = signaled && SUCCEEDED(fence->SetEventOnCompletion(1, nullptr));
+        const UINT64 completed = fence->GetCompletedValue();
+        if (!waited || completed == UINT64_MAX || completed < 1u) {
+            ok = false;
+            safeToRelease = (completed == UINT64_MAX) || IsD3D12DeviceRemoved(m_dev);
+        }
     }
-    Release(fence);
-    Release(staging);
+    if (safeToRelease) {
+        Release(fence);
+        Release(staging);
+    }
     return ok ? true : fail("textures");
 }
 
@@ -340,6 +349,23 @@ void CrowdD3D12::Shutdown() {
     for (auto*& p : m_psos) Release(p);
     Release(m_constants); Release(m_shadow); Release(m_geometry); Release(m_rootSig);
     Release(m_cpuHeap); Release(m_gpuHeap); Release(m_dsvHeap);
+}
+
+void CrowdD3D12::AbandonForUnsafeTeardown() noexcept {
+    m_constantsPtr = nullptr;
+    m_lists.clear();
+    m_allocators.clear();
+    for (auto*& t : m_textures) t = nullptr;
+    for (auto*& p : m_psos) p = nullptr;
+    m_constants = nullptr;
+    m_shadow = nullptr;
+    m_geometry = nullptr;
+    m_rootSig = nullptr;
+    m_cpuHeap = nullptr;
+    m_gpuHeap = nullptr;
+    m_dsvHeap = nullptr;
+    m_dev = nullptr;
+    m_queue = nullptr;
 }
 
 } // namespace nagi

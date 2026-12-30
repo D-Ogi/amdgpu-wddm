@@ -22,6 +22,8 @@ public:
     bool Render(uint32_t frameIndex, const CrowdFrame& frame, D3D12_CPU_DESCRIPTOR_HANDLE rtv, D3D12_CPU_DESCRIPTOR_HANDLE dsv,
                 double& submitMs, std::string& outError);
     void Shutdown();
+    // Detaches all COM pointers without releasing them when queue drain fails on a live device.
+    void AbandonForUnsafeTeardown() noexcept;
 
 private:
     bool CreatePipelines(std::string& outError);

@@ -4,6 +4,7 @@
 // Zero GPU/window creation; runs completely headless on the host CPU.
 
 #include "bench_common.h"
+#include "d3d12_drain.h"
 #include "gpu_passes.h"
 #include "material_bank.h"
 #include "scene_desc.h"
@@ -778,6 +779,280 @@ void TestGpuPassLogLegacyAndMultiScene() {
     }
 }
 
+// Minimal COM fakes for headless D3D12 queue drain and resource-retention tests (zero GPU/d3d12.dll calls).
+struct FakeD3D12Resource final : public ID3D12Resource {
+    ULONG refs = 1;
+    ULONG releases = 0;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ++releases;
+        if (refs > 0) --refs;
+        return refs;
+    }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Map(UINT, const D3D12_RANGE*, void**) override { return E_NOTIMPL; }
+    void STDMETHODCALLTYPE Unmap(UINT, const D3D12_RANGE*) override {}
+    D3D12_RESOURCE_DESC STDMETHODCALLTYPE GetDesc() override { return {}; }
+    D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE GetGPUVirtualAddress() override { return 0; }
+    HRESULT STDMETHODCALLTYPE WriteToSubresource(UINT, const D3D12_BOX*, const void*, UINT, UINT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE ReadFromSubresource(void*, UINT, UINT, UINT, const D3D12_BOX*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetHeapProperties(D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS*) override { return E_NOTIMPL; }
+};
+
+struct FakeD3D12Device final : public ID3D12Device {
+    HRESULT removedReason = S_OK;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return S_OK; }
+    UINT STDMETHODCALLTYPE GetNodeCount() override { return 1; }
+    HRESULT STDMETHODCALLTYPE CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CheckFeatureSupport(D3D12_FEATURE, void*, UINT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+    UINT STDMETHODCALLTYPE GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE) override { return 0; }
+    HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID, void**) override { return E_NOTIMPL; }
+    void STDMETHODCALLTYPE CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+    void STDMETHODCALLTYPE CreateShaderResourceView(ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+    void STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+    void STDMETHODCALLTYPE CreateRenderTargetView(ID3D12Resource*, const D3D12_RENDER_TARGET_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+    void STDMETHODCALLTYPE CreateDepthStencilView(ID3D12Resource*, const D3D12_DEPTH_STENCIL_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+    void STDMETHODCALLTYPE CreateSampler(const D3D12_SAMPLER_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+    void STDMETHODCALLTYPE CopyDescriptors(UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, D3D12_DESCRIPTOR_HEAP_TYPE) override {}
+    void STDMETHODCALLTYPE CopyDescriptorsSimple(UINT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE) override {}
+    D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC*) override { return {}; }
+    D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override { return {}; }
+    HRESULT STDMETHODCALLTYPE CreateCommittedResource(const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateHeap(const D3D12_HEAP_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreatePlacedResource(ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateReservedResource(const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateSharedHandle(ID3D12DeviceChild*, const SECURITY_ATTRIBUTES*, DWORD, LPCWSTR, HANDLE*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE OpenSharedHandle(HANDLE, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE OpenSharedHandleByName(LPCWSTR, DWORD, HANDLE*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE MakeResident(UINT, ID3D12Pageable* const*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Evict(UINT, ID3D12Pageable* const*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateFence(UINT64, D3D12_FENCE_FLAGS, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { return removedReason; }
+    void STDMETHODCALLTYPE GetCopyableFootprints(const D3D12_RESOURCE_DESC*, UINT, UINT, UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT*, UINT*, UINT64*, UINT64*) override {}
+    HRESULT STDMETHODCALLTYPE CreateQueryHeap(const D3D12_QUERY_HEAP_DESC*, REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetStablePowerState(BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CreateCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC*, ID3D12RootSignature*, REFIID, void**) override { return E_NOTIMPL; }
+    void STDMETHODCALLTYPE GetResourceTiling(ID3D12Resource*, UINT*, D3D12_PACKED_MIP_INFO*, D3D12_TILE_SHAPE*, UINT*, UINT, D3D12_SUBRESOURCE_TILING*) override {}
+    LUID STDMETHODCALLTYPE GetAdapterLuid() override { return {}; }
+};
+
+struct FakeD3D12Fence final : public ID3D12Fence {
+    UINT64 completed = 0;
+    HRESULT setEventHr = S_OK;
+    bool signalEventOnSet = true;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void**) override { return E_NOTIMPL; }
+    UINT64 STDMETHODCALLTYPE GetCompletedValue() override { return completed; }
+    HRESULT STDMETHODCALLTYPE SetEventOnCompletion(UINT64 value, HANDLE hEvent) override {
+        if (FAILED(setEventHr)) return setEventHr;
+        if (signalEventOnSet) {
+            if (completed < value) completed = value;
+            if (hEvent) SetEvent(hEvent);
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Signal(UINT64 value) override {
+        completed = value;
+        return S_OK;
+    }
+};
+
+struct FakeD3D12CommandQueue final : public ID3D12CommandQueue {
+    HRESULT signalHr = S_OK;
+    bool advanceFenceOnSignal = false;
+    FakeD3D12Fence* targetFence = nullptr;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void**) override { return E_NOTIMPL; }
+    void STDMETHODCALLTYPE UpdateTileMappings(ID3D12Resource*, UINT, const D3D12_TILED_RESOURCE_COORDINATE*, const D3D12_TILE_REGION_SIZE*, ID3D12Heap*, UINT, const D3D12_TILE_RANGE_FLAGS*, const UINT*, const UINT*, D3D12_TILE_MAPPING_FLAGS) override {}
+    void STDMETHODCALLTYPE CopyTileMappings(ID3D12Resource*, const D3D12_TILED_RESOURCE_COORDINATE*, ID3D12Resource*, const D3D12_TILED_RESOURCE_COORDINATE*, const D3D12_TILE_REGION_SIZE*, D3D12_TILE_MAPPING_FLAGS) override {}
+    void STDMETHODCALLTYPE ExecuteCommandLists(UINT, ID3D12CommandList* const*) override {}
+    void STDMETHODCALLTYPE SetMarker(UINT, const void*, UINT) override {}
+    void STDMETHODCALLTYPE BeginEvent(UINT, const void*, UINT) override {}
+    void STDMETHODCALLTYPE EndEvent() override {}
+    HRESULT STDMETHODCALLTYPE Signal(ID3D12Fence* fence, UINT64 value) override {
+        if (FAILED(signalHr)) return signalHr;
+        if (advanceFenceOnSignal && targetFence && fence == targetFence) {
+            targetFence->completed = value;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence*, UINT64) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetClockCalibration(UINT64*, UINT64*) override { return E_NOTIMPL; }
+    D3D12_COMMAND_QUEUE_DESC STDMETHODCALLTYPE GetDesc() override { return {}; }
+};
+
+void TestD3D12QueueDrainRetention() {
+    using namespace nagi;
+    HANDLE ev = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    EXPECT(ev != nullptr);
+
+    // 1. Normal SignalFence OK + WaitForFence OK -> staging & scene resources released (0 leaks).
+    {
+        FakeD3D12Device dev;
+        FakeD3D12Fence fence;
+        FakeD3D12CommandQueue queue;
+        queue.targetFence = &fence;
+        uint64_t counter = 0;
+        std::string err;
+
+        FakeD3D12Resource stageA, stageB;
+        std::vector<ID3D12Resource*> staging = { &stageA, &stageB };
+        std::vector<ID3D12Resource*> retained;
+
+        const DrainOutcome out = DrainD3D12QueueOutcome(&dev, &queue, &fence, ev, counter, err, 20);
+        ReleaseOrRetainD3D12Resources(out, staging, retained);
+        EXPECT(out == DrainOutcome::Idle);
+        EXPECT(CanReleaseAfterDrain(out));
+        EXPECT(counter == 1u);
+        EXPECT(staging.empty());
+        EXPECT(retained.empty());
+        EXPECT(stageA.refs == 0u && stageA.releases == 1u);
+        EXPECT(stageB.refs == 0u && stageB.releases == 1u);
+    }
+
+    // 2. SignalFence fails (E_OUTOFMEMORY) on a LIVE device (GetDeviceRemovedReason() == S_OK):
+    //    staging and teardown resources MUST be retained (not released while GPU work may be pending),
+    //    then released cleanly once a later drain succeeds.
+    {
+        FakeD3D12Device dev;
+        dev.removedReason = S_OK;
+        FakeD3D12Fence fence;
+        FakeD3D12CommandQueue queue;
+        queue.signalHr = E_OUTOFMEMORY;
+        uint64_t counter = 3;
+        std::string err;
+
+        FakeD3D12Resource stageA, stageB;
+        std::vector<ID3D12Resource*> staging = { &stageA, &stageB };
+        std::vector<ID3D12Resource*> retained;
+
+        const DrainOutcome out = DrainD3D12QueueOutcome(&dev, &queue, &fence, ev, counter, err, 20);
+        ReleaseOrRetainD3D12Resources(out, staging, retained);
+        EXPECT(out == DrainOutcome::LiveUnknown);
+        EXPECT(!CanReleaseAfterDrain(out));
+        EXPECT(counter == 3u);
+        EXPECT(staging.empty());
+        EXPECT(retained.size() == 2u);
+        EXPECT(stageA.refs == 1u && stageA.releases == 0u);
+        EXPECT(stageB.refs == 1u && stageB.releases == 0u);
+
+        // Subsequent successful drain releases retained resources cleanly.
+        queue.signalHr = S_OK;
+        const DrainOutcome recover = DrainD3D12QueueOutcome(&dev, &queue, &fence, ev, counter, err, 20);
+        EXPECT(recover == DrainOutcome::Idle);
+        EXPECT(CanReleaseAfterDrain(recover));
+        if (CanReleaseAfterDrain(recover)) ReleaseRetainedD3D12Resources(retained);
+        EXPECT(retained.empty());
+        EXPECT(stageA.refs == 0u && stageA.releases == 1u);
+        EXPECT(stageB.refs == 0u && stageB.releases == 1u);
+    }
+
+    // 3. SignalFence fails on a REMOVED device (DXGI_ERROR_DEVICE_REMOVED):
+    //    confirmed device removal permits releasing staging and teardown resources cleanly.
+    {
+        FakeD3D12Device dev;
+        dev.removedReason = DXGI_ERROR_DEVICE_REMOVED;
+        FakeD3D12Fence fence;
+        FakeD3D12CommandQueue queue;
+        queue.signalHr = DXGI_ERROR_DEVICE_REMOVED;
+        uint64_t counter = 5;
+        std::string err;
+
+        FakeD3D12Resource stageA;
+        std::vector<ID3D12Resource*> staging = { &stageA };
+        std::vector<ID3D12Resource*> retained;
+
+        const DrainOutcome out = DrainD3D12QueueOutcome(&dev, &queue, &fence, ev, counter, err, 20);
+        ReleaseOrRetainD3D12Resources(out, staging, retained);
+        EXPECT(out == DrainOutcome::DeviceRemoved);
+        EXPECT(CanReleaseAfterDrain(out));
+        EXPECT(retained.empty());
+        EXPECT(stageA.refs == 0u && stageA.releases == 1u);
+    }
+
+    // 4. SignalFence succeeds, WaitForFence fails (SetEventOnCompletion fails or wait times out)
+    //    on a LIVE device -> resources are retained safely without hanging or releasing early.
+    {
+        FakeD3D12Device dev;
+        dev.removedReason = S_OK;
+        FakeD3D12Fence fence;
+        fence.setEventHr = E_OUTOFMEMORY;
+        FakeD3D12CommandQueue queue;
+        uint64_t counter = 0;
+        std::string err;
+
+        FakeD3D12Resource stageFailEvent;
+        std::vector<ID3D12Resource*> staging1 = { &stageFailEvent };
+        std::vector<ID3D12Resource*> retained;
+
+        const DrainOutcome out1 = DrainD3D12QueueOutcome(&dev, &queue, &fence, ev, counter, err, 10);
+        ReleaseOrRetainD3D12Resources(out1, staging1, retained);
+        EXPECT(out1 == DrainOutcome::LiveUnknown);
+        EXPECT(!CanReleaseAfterDrain(out1));
+        EXPECT(stageFailEvent.refs == 1u && stageFailEvent.releases == 0u);
+        EXPECT(retained.size() == 1u);
+
+        // Wait timeout (SetEventOnCompletion succeeds, event never signaled on live device).
+        fence.setEventHr = S_OK;
+        fence.signalEventOnSet = false;
+        ResetEvent(ev);
+        FakeD3D12Resource stageTimeout;
+        std::vector<ID3D12Resource*> staging2 = { &stageTimeout };
+
+        const DrainOutcome out2 = DrainD3D12QueueOutcome(&dev, &queue, &fence, ev, counter, err, 10);
+        ReleaseOrRetainD3D12Resources(out2, staging2, retained);
+        EXPECT(out2 == DrainOutcome::LiveUnknown);
+        EXPECT(!CanReleaseAfterDrain(out2));
+        EXPECT(stageTimeout.refs == 1u && stageTimeout.releases == 0u);
+        EXPECT(retained.size() == 2u);
+
+        // Once device removal is later confirmed, retained resources release cleanly.
+        dev.removedReason = DXGI_ERROR_DEVICE_REMOVED;
+        queue.signalHr = DXGI_ERROR_DEVICE_REMOVED;
+        const DrainOutcome out3 = DrainD3D12QueueOutcome(&dev, &queue, &fence, ev, counter, err, 10);
+        EXPECT(out3 == DrainOutcome::DeviceRemoved && CanReleaseAfterDrain(out3));
+        ReleaseRetainedD3D12Resources(retained);
+        EXPECT(retained.empty());
+        EXPECT(stageFailEvent.refs == 0u && stageFailEvent.releases == 1u);
+        EXPECT(stageTimeout.refs == 0u && stageTimeout.releases == 1u);
+    }
+
+    CloseHandle(ev);
+}
+
 } // namespace
 
 int main() {
@@ -792,6 +1067,7 @@ int main() {
     TestVrsReport();
     TestStubSceneAndSuiteValidity();
     TestGpuPassLogLegacyAndMultiScene();
+    TestD3D12QueueDrainRetention();
 
     std::printf("bench_unit_test: %d PASSED, %d FAILED\n", gPass, gFail);
     return (gFail == 0) ? 0 : 1;
