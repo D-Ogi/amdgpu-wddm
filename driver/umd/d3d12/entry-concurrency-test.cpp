@@ -313,6 +313,328 @@ void release_race(Device& device){
     if(late.load())std::fprintf(stderr,"release race: %u of %u rounds kept more than the depth\n",late.load(),kReleaseRounds);
     assert(!failures.load() && !late.load());
 }
+// 4c. Progress-gated drain races:
+//   (a) Thread A checks progress_.retired(R1) -> false; before Thread A re-acquires lock_, GPU retires R1/R2
+//       and Thread B frees R3 (deposit + drain sees draining_ == true and returns). Thread A must re-check
+//       and drain R1 and R2 instead of stranding them behind the break exit.
+//   (b) Same window, but Thread B calls retire_held() with no new deposit after R1 retires.
+//   (c) Boundedness: when R1 remains unretired across Thread B's free(R3), Thread A re-checks once and exits
+//       without spinning, and teardown still drains cleanly.
+struct LocalImportHarness {
+    Device device{};
+    bc250::umd::RuntimeDomain domain{};
+    std::atomic<unsigned> allocs{},deallocs{},paging_creates{},paging_destroys{};
+    std::atomic<bool> fail_dealloc{};
+    std::atomic<D3DKMT_HANDLE> hook_dealloc_handle{};
+    HANDLE dealloc_entered{},dealloc_resume{};
+    static HRESULT APIENTRY alloc_cb(D3D12DDI_HRTDEVICE rt,D3D12DDICB_ALLOCATE_0022* a){
+        auto& h=*static_cast<LocalImportHarness*>(rt.handle);
+        ++h.allocs;a->pAllocationInfo->hAllocation=next_allocation.fetch_add(1);return S_OK;
+    }
+    static HRESULT APIENTRY dealloc_cb(D3D12DDI_HRTDEVICE rt,const D3D12DDICB_DEALLOCATE_0022* a){
+        auto& h=*static_cast<LocalImportHarness*>(rt.handle);
+        if(a->NumAllocations!=1 || !a->HandleList || !a->HandleList[0])return E_INVALIDARG;
+        if(h.hook_dealloc_handle.load(std::memory_order_acquire)==a->HandleList[0]){
+            h.hook_dealloc_handle.store(0,std::memory_order_release);
+            SetEvent(h.dealloc_entered);
+            if(WaitForSingleObject(h.dealloc_resume,kDeadlineMs)!=WAIT_OBJECT_0)return E_FAIL;
+        }
+        if(h.fail_dealloc.load(std::memory_order_acquire))return E_FAIL;
+        ++h.deallocs;return S_OK;
+    }
+    static HRESULT APIENTRY p_create(HANDLE rt,D3DDDICB_CREATEPAGINGQUEUE* a){
+        auto& h=*static_cast<LocalImportHarness*>(rt);
+        ++h.paging_creates;a->hPagingQueue=9;a->hSyncObject=10;a->FenceValueCPUVirtualAddress=&paging_fence;return S_OK;
+    }
+    static HRESULT APIENTRY p_destroy(HANDLE rt,const D3DDDI_DESTROYPAGINGQUEUE*){
+        auto& h=*static_cast<LocalImportHarness*>(rt);
+        ++h.paging_destroys;return S_OK;
+    }
+    LocalImportHarness(){
+        device.runtime={this};
+        device.callbacks.pfnAllocateCb=alloc_cb;
+        device.callbacks.pfnDeallocateCb=dealloc_cb;
+        device.callbacks.pfnSetErrorCb=set_error;
+        auto& k=device.kernel_callbacks;
+        k.pfnCreatePagingQueueCb=p_create;k.pfnDestroyPagingQueueCb=p_destroy;
+        k.pfnMapGpuVirtualAddressCb=map_va;k.pfnReserveGpuVirtualAddressCb=reserve_va;
+        k.pfnFreeGpuVirtualAddressCb=free_va;k.pfnMakeResidentCb=make_resident;k.pfnEvictCb=evict;
+        k.pfnLock2Cb=lock2;k.pfnUnlock2Cb=unlock2;
+        k.pfnWaitForSynchronizationObjectFromCpuCb=wait_cpu;
+        dealloc_entered=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        dealloc_resume=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        assert(dealloc_entered && dealloc_resume);
+    }
+    ~LocalImportHarness(){
+        if(dealloc_entered)CloseHandle(dealloc_entered);
+        if(dealloc_resume)CloseHandle(dealloc_resume);
+    }
+};
+struct TestProgress {
+    std::atomic<uint64_t> next_mark{1},retired_value{0};
+    std::atomic<unsigned> retired_calls{0};
+    std::atomic<bool> arm_hook{false};
+    HANDLE entered{},resume{};
+    TestProgress(){
+        entered=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        resume=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        assert(entered && resume);
+    }
+    ~TestProgress(){
+        if(entered)CloseHandle(entered);
+        if(resume)CloseHandle(resume);
+    }
+    void reset_hook(bool arm){
+        ResetEvent(entered);ResetEvent(resume);
+        arm_hook.store(arm,std::memory_order_release);
+    }
+    static void snapshot(void* owner,ProgressSnapshot* out) noexcept {
+        auto& p=*static_cast<TestProgress*>(owner);
+        *out={};out->count=1;out->complete=true;
+        out->marks[0]={1,p.next_mark.fetch_add(1,std::memory_order_relaxed)};
+    }
+    static bool retired(void* owner,const ProgressSnapshot* snap) noexcept {
+        auto& p=*static_cast<TestProgress*>(owner);
+        p.retired_calls.fetch_add(1,std::memory_order_relaxed);
+        const bool done=!snap || !snap->count ||
+            snap->marks[0].value<=p.retired_value.load(std::memory_order_acquire);
+        if(!done && p.arm_hook.exchange(false,std::memory_order_acq_rel)){
+            SetEvent(p.entered);
+            (void)WaitForSingleObject(p.resume,kDeadlineMs);
+        }
+        return done;
+    }
+    ProgressSource source() noexcept {return {this,snapshot,retired};}
+};
+engine_ddi::MemoryRequest make_buffer_request(D3D12DDIARG_CREATEHEAP_0001& heap,
+                                              D3D12DDIARG_CREATERESOURCE_0088& resource) noexcept {
+    heap={};heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;heap.CreationNodeMask=heap.VisibleNodeMask=1;
+    heap.CPUPageProperty=D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    resource={};resource.ResourceType=D3D12DDI_RT_BUFFER;
+    engine_ddi::MemoryRequest request{};request.size=sizeof(request);request.rt_owner={handle<void*>(2)};
+    request.heap=&heap;request.resource=&resource;request.byte_size=4096;request.alignment=65536;
+    request.flags=engine_ddi::kMemoryDedicated;
+    return request;
+}
+void drain_progress_break_race(){
+    D3D12DDIARG_CREATEHEAP_0001 heap{};D3D12DDIARG_CREATERESOURCE_0088 resource{};
+    const auto request=make_buffer_request(heap,resource);
+    ImportReleasePolicy policy{};
+    policy.quarantine_depth=1;policy.quarantine_count_cap=64;policy.progress_gate=true;policy.residency_hold=true;
+    // (a) Thread B calls free(R3) after GPU retires R1/R2 while Thread A is returning false from progress_.retired.
+    {
+        LocalImportHarness h;TestProgress prog;
+        bc250::umd::RuntimeDomain::Scope domain_scope(h.domain);
+        RuntimeHeapImports owner(h.device,h.domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),
+                                 handle<VkInstance>(5),icd_gipa,&h,policy);
+        assert(owner.initialize()==S_OK);
+        owner.bind_progress(prog.source());
+        engine_ddi::ImportedMemory r1{},r2{},r3{};
+        assert(owner.allocate(&request,&r1)==S_OK && owner.allocate(&request,&r2)==S_OK &&
+               owner.allocate(&request,&r3)==S_OK);
+        assert(owner.free(&r1)==S_OK && owner.held_count()==1);
+        prog.reset_hook(true);
+        HRESULT hr_a=E_FAIL,hr_b=E_FAIL;
+        std::thread thread_a([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            hr_a=owner.free(&r2);
+        });
+        assert(WaitForSingleObject(prog.entered,kDeadlineMs)==WAIT_OBJECT_0);
+        prog.retired_value.store(3,std::memory_order_release);
+        std::thread thread_b([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            hr_b=owner.free(&r3);
+        });
+        thread_b.join();
+        SetEvent(prog.resume);
+        thread_a.join();
+        if(owner.held_count()!=1 || h.deallocs.load()!=2){
+            std::fprintf(stderr,"drain_progress_break_race(a): held=%u (want 1), deallocs=%u (want 2)\n",
+                         owner.held_count(),h.deallocs.load());
+        }
+        assert(hr_a==S_OK && hr_b==S_OK && owner.held_count()==1 && h.deallocs.load()==2);
+        assert(owner.close_after_engine_retirement()==S_OK && !owner.held_count() &&
+               h.deallocs.load()==3 && !owner.forced_releases() && owner.discard_metadata()==0);
+    }
+    // (b) Thread B calls retire_held() (no new deposit) after R1 retires while Thread A is in progress_.retired.
+    {
+        LocalImportHarness h;TestProgress prog;
+        bc250::umd::RuntimeDomain::Scope domain_scope(h.domain);
+        RuntimeHeapImports owner(h.device,h.domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),
+                                 handle<VkInstance>(5),icd_gipa,&h,policy);
+        assert(owner.initialize()==S_OK);
+        owner.bind_progress(prog.source());
+        engine_ddi::ImportedMemory r1{},r2{};
+        assert(owner.allocate(&request,&r1)==S_OK && owner.allocate(&request,&r2)==S_OK);
+        assert(owner.free(&r1)==S_OK && owner.free(&r2)==S_OK && owner.held_count()==2);
+        prog.reset_hook(true);
+        std::thread thread_a([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            owner.retire_held();
+        });
+        assert(WaitForSingleObject(prog.entered,kDeadlineMs)==WAIT_OBJECT_0);
+        prog.retired_value.store(1,std::memory_order_release);
+        std::thread thread_b([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            owner.retire_held();
+        });
+        thread_b.join();
+        SetEvent(prog.resume);
+        thread_a.join();
+        if(owner.held_count()!=1 || h.deallocs.load()!=1){
+            std::fprintf(stderr,"drain_progress_break_race(b): held=%u (want 1), deallocs=%u (want 1)\n",
+                         owner.held_count(),h.deallocs.load());
+        }
+        assert(owner.held_count()==1 && h.deallocs.load()==1);
+        prog.retired_value.store(2,std::memory_order_release);
+        assert(owner.close_after_engine_retirement()==S_OK && !owner.held_count() &&
+               h.deallocs.load()==2 && !owner.forced_releases() && owner.discard_metadata()==0);
+    }
+    // (c) Bounded re-check when GPU still has not retired R1 across Thread B's free(R3): no busy spin.
+    {
+        LocalImportHarness h;TestProgress prog;
+        bc250::umd::RuntimeDomain::Scope domain_scope(h.domain);
+        RuntimeHeapImports owner(h.device,h.domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),
+                                 handle<VkInstance>(5),icd_gipa,&h,policy);
+        assert(owner.initialize()==S_OK);
+        owner.bind_progress(prog.source());
+        engine_ddi::ImportedMemory r1{},r2{},r3{};
+        assert(owner.allocate(&request,&r1)==S_OK && owner.allocate(&request,&r2)==S_OK &&
+               owner.allocate(&request,&r3)==S_OK);
+        assert(owner.free(&r1)==S_OK && owner.held_count()==1);
+        prog.reset_hook(true);
+        std::thread thread_a([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            assert(owner.free(&r2)==S_OK);
+        });
+        assert(WaitForSingleObject(prog.entered,kDeadlineMs)==WAIT_OBJECT_0);
+        std::thread thread_b([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            assert(owner.free(&r3)==S_OK);
+        });
+        thread_b.join();
+        SetEvent(prog.resume);
+        thread_a.join();
+        assert(owner.held_count()==3 && h.deallocs.load()==0 && prog.retired_calls.load()==2);
+        prog.retired_value.store(3,std::memory_order_release);
+        assert(owner.close_after_engine_retirement()==S_OK && !owner.held_count() &&
+               h.deallocs.load()==3 && !owner.forced_releases() && owner.discard_metadata()==0);
+    }
+    std::puts("PASS drain progress break race: concurrent deposit and retire_held re-checked under lock without stranding or spinning");
+}
+// 4d. close_after_engine_retirement() fails closed (E_PENDING, paging queue kept open) when:
+//   (a) another thread is paused inside progress_.retired (draining_ == true, held_ != nullptr);
+//   (b) another thread is paused inside release_owned after popping the last entry (draining_ == true, held_ == nullptr);
+//   (c) an entry is quarantined during the records_ walk (draining_ == false, held_ != nullptr, records_ == nullptr).
+// After the in-flight work completes, a subsequent close_after_engine_retirement() drains cleanly and returns S_OK.
+void close_during_drain_fails_closed(){
+    D3D12DDIARG_CREATEHEAP_0001 heap{};D3D12DDIARG_CREATERESOURCE_0088 resource{};
+    const auto request=make_buffer_request(heap,resource);
+    // (a) Thread 1 paused inside progress_.retired: draining_ == true and held_ != nullptr.
+    {
+        LocalImportHarness h;TestProgress prog;
+        ImportReleasePolicy policy{};
+        policy.quarantine_depth=1;policy.quarantine_count_cap=64;policy.progress_gate=true;policy.residency_hold=true;
+        bc250::umd::RuntimeDomain::Scope domain_scope(h.domain);
+        RuntimeHeapImports owner(h.device,h.domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),
+                                 handle<VkInstance>(5),icd_gipa,&h,policy);
+        assert(owner.initialize()==S_OK);
+        owner.bind_progress(prog.source());
+        engine_ddi::ImportedMemory r1{},r2{};
+        assert(owner.allocate(&request,&r1)==S_OK && owner.allocate(&request,&r2)==S_OK);
+        assert(owner.free(&r1)==S_OK && owner.held_count()==1);
+        prog.reset_hook(true);
+        std::thread drainer([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            assert(owner.free(&r2)==S_OK);
+        });
+        assert(WaitForSingleObject(prog.entered,kDeadlineMs)==WAIT_OBJECT_0);
+        const unsigned destroys_before=h.paging_destroys.load();
+        const HRESULT early_close=owner.close_after_engine_retirement();
+        if(early_close!=E_PENDING || h.paging_destroys.load()!=destroys_before){
+            std::fprintf(stderr,"close_during_drain(a): hr=0x%08lx (want E_PENDING), paging_destroys=%u (want %u)\n",
+                         static_cast<unsigned long>(early_close),h.paging_destroys.load(),destroys_before);
+        }
+        SetEvent(prog.resume);
+        drainer.join();
+        assert(early_close==E_PENDING && h.paging_destroys.load()==destroys_before);
+        assert(owner.held_count()==2);
+        assert(owner.close_after_engine_retirement()==S_OK && !owner.held_count() &&
+               h.paging_destroys.load()==destroys_before+1 && h.deallocs.load()==2 &&
+               owner.forced_releases()==2 && owner.discard_metadata()==0);
+    }
+    // (b) Thread 1 paused inside release_owned (deallocate_cb) after popping the only entry: draining_ == true, held_ == nullptr.
+    {
+        LocalImportHarness h;TestProgress prog;
+        prog.retired_value.store(10,std::memory_order_release);
+        ImportReleasePolicy policy{};
+        policy.quarantine_depth=0;policy.quarantine_count_cap=64;policy.progress_gate=true;policy.residency_hold=true;
+        bc250::umd::RuntimeDomain::Scope domain_scope(h.domain);
+        RuntimeHeapImports owner(h.device,h.domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),
+                                 handle<VkInstance>(5),icd_gipa,&h,policy);
+        assert(owner.initialize()==S_OK);
+        owner.bind_progress(prog.source());
+        engine_ddi::ImportedMemory r1{};
+        assert(owner.allocate(&request,&r1)==S_OK);
+        h.hook_dealloc_handle.store(r1.allocation,std::memory_order_release);
+        std::thread drainer([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            assert(owner.free(&r1)==S_OK);
+        });
+        assert(WaitForSingleObject(h.dealloc_entered,kDeadlineMs)==WAIT_OBJECT_0);
+        assert(owner.held_count()==0);
+        const unsigned destroys_before=h.paging_destroys.load();
+        const HRESULT early_close=owner.close_after_engine_retirement();
+        if(early_close!=E_PENDING || h.paging_destroys.load()!=destroys_before){
+            std::fprintf(stderr,"close_during_drain(b): hr=0x%08lx (want E_PENDING), paging_destroys=%u (want %u)\n",
+                         static_cast<unsigned long>(early_close),h.paging_destroys.load(),destroys_before);
+        }
+        SetEvent(h.dealloc_resume);
+        drainer.join();
+        assert(early_close==E_PENDING && h.paging_destroys.load()==destroys_before);
+        assert(owner.close_after_engine_retirement()==S_OK && !owner.held_count() &&
+               h.paging_destroys.load()==destroys_before+1 && h.deallocs.load()==1 &&
+               owner.discard_metadata()==0);
+    }
+    // (c) Entry deposited into held_ during close_after_engine_retirement()'s records_ walk:
+    //     when the walk ends, records_ == nullptr and draining_ == false, only held_ != nullptr.
+    {
+        LocalImportHarness h;
+        ImportReleasePolicy policy{};
+        policy.quarantine_depth=1;policy.quarantine_count_cap=64;policy.progress_gate=false;policy.residency_hold=true;
+        bc250::umd::RuntimeDomain::Scope domain_scope(h.domain);
+        RuntimeHeapImports owner(h.device,h.domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),
+                                 handle<VkInstance>(5),icd_gipa,&h,policy);
+        assert(owner.initialize()==S_OK);
+        engine_ddi::ImportedMemory r_ret{},r_new{};
+        assert(owner.allocate(&request,&r_ret)==S_OK);
+        h.fail_dealloc.store(true,std::memory_order_release);
+        assert(owner.free(&r_ret,false)==E_FAIL);
+        h.fail_dealloc.store(false,std::memory_order_release);
+        assert(owner.held_count()==0 && owner.owns_allocation(r_ret.allocation));
+        h.hook_dealloc_handle.store(r_ret.allocation,std::memory_order_release);
+        const unsigned destroys_before=h.paging_destroys.load();
+        std::thread injector([&]{
+            bc250::umd::RuntimeDomain::Scope s(h.domain);
+            assert(WaitForSingleObject(h.dealloc_entered,kDeadlineMs)==WAIT_OBJECT_0);
+            assert(owner.allocate(&request,&r_new)==S_OK && owner.free(&r_new)==S_OK);
+            assert(owner.held_count()==1);
+            SetEvent(h.dealloc_resume);
+        });
+        const HRESULT early_close=owner.close_after_engine_retirement();
+        injector.join();
+        if(early_close!=E_PENDING || h.paging_destroys.load()!=destroys_before){
+            std::fprintf(stderr,"close_during_drain(c): hr=0x%08lx (want E_PENDING), paging_destroys=%u (want %u)\n",
+                         static_cast<unsigned long>(early_close),h.paging_destroys.load(),destroys_before);
+        }
+        assert(early_close==E_PENDING && h.paging_destroys.load()==destroys_before);
+        assert(owner.held_count()==1 && !owner.owns_allocation(r_ret.allocation));
+        assert(owner.close_after_engine_retirement()==S_OK && !owner.held_count() &&
+               h.paging_destroys.load()==destroys_before+1 && h.deallocs.load()==2 &&
+               owner.discard_metadata()==0);
+    }
+    std::puts("PASS close during drain fails closed: E_PENDING while draining or quarantined, paging kept open until drained");
+}
 // 5. One internal context named by two threads at once, which RADV's queue lock never lets happen
 // (lend() in hosted-dispatch.cpp): both submissions are made, not refused, and the context closes after.
 void shared_context(Device& device){
@@ -691,6 +1013,8 @@ int main(){
     refusals(other);
     imports(device);
     release_race(device);
+    drain_progress_break_race();
+    close_during_drain_fails_closed();
     shared_context(device);
     recording(device,other);
     assert(!errors.load() && !device.lost.load() && !other.lost.load());

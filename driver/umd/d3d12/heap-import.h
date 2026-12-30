@@ -196,7 +196,7 @@ class RuntimeHeapImports final {
     Record* held_{},*held_tail_{};
     uint32_t held_count_{};
     uint64_t held_bytes_{},deposits_{};
-    bool draining_{};
+    bool draining_{},drain_retry_{};
     ImportReleasePolicy policy_{};
     // M15.14: what the scan-out decision needs. force_cpu_ is the desktop route's kill switch, which decides
     // whether the compositor is the CPU UMD and therefore whether any flip exists; it is taken once, in the

@@ -357,24 +357,29 @@ void RuntimeHeapImports::deposit(Record* record) noexcept {
 }
 // Releases what the policy admits, oldest first; with `all` everything, whatever the progress says (device
 // teardown, where the engine has released every object and destroyed every queue). One thread drains at a
-// time: a free() that finds a drain in flight leaves the work to it. So the drain ends under the same lock
-// as the look that found nothing more to release: a deposit comes before that look, or finds no drain.
-// No lock of this module is held across the progress source or a runtime callback.
+// time: a caller that finds a drain in flight leaves the work to it and marks drain_retry_. So every exit
+// of the drain ends under the same lock as its final check: when the progress gate blocks an entry outside
+// teardown, the drain re-checks under lock_ whether a deposit or another drain call arrived while unlocked
+// before clearing draining_. No lock of this module is held across the progress source or a runtime callback.
 void RuntimeHeapImports::drain(bool all) noexcept {
     {
         SrwExclusive held(lock_);
-        if(draining_ || !held_)return;
+        if(draining_){drain_retry_=true;return;}
+        if(!held_)return;
         draining_=true;
+        drain_retry_=false;
     }
     unsigned released=0;
     const auto finish=[&]() noexcept {           // under lock_
         draining_=false;
+        drain_retry_=false;
         free_report_.released=released;
         free_report_.held_count=held_count_;
         free_report_.held_bytes=held_bytes_;
     };
     for(;;){
         Record* front=nullptr;ProgressSnapshot progress{};bool gated=false,proved=true;
+        uint64_t seen_deposits=0;
         {
             SrwExclusive held(lock_);
             front=held_;
@@ -390,6 +395,8 @@ void RuntimeHeapImports::drain(bool all) noexcept {
             }
             gated=policy_.progress_gate && progress_.usable();
             progress=front->progress;
+            seen_deposits=deposits_;
+            drain_retry_=false;
         }
         if(gated){
             // Taken again when the earlier snapshot could not name every unretired fence.
@@ -400,7 +407,11 @@ void RuntimeHeapImports::drain(bool all) noexcept {
                 front->progress=progress;
             }
             if(!progress_.retired(progress_.owner,&progress)){
-                if(!all)break;
+                if(!all){
+                    SrwExclusive held(lock_);
+                    if(deposits_!=seen_deposits || drain_retry_)continue;
+                    finish();return;
+                }
                 // BD-201 R v2: the proof failed and this is the teardown drain, so the release goes through
                 // the OS instead of being forced: nothing of it takes effect while the GPU may still read.
                 forced_.fetch_add(1,std::memory_order_relaxed);
@@ -427,9 +438,6 @@ void RuntimeHeapImports::drain(bool all) noexcept {
             front->releasing=0;
         } else delete front;
     }
-    // The GPU may still use the oldest entry. A later free() looks at it again.
-    SrwExclusive held(lock_);
-    finish();
 }
 // BD-052. The import gives the paging domain's residency reference back inside the creation DDI that took
 // it, before that DDI returns: with the residency DDI entry points installed the driver "must no longer
@@ -1629,7 +1637,9 @@ HRESULT RuntimeHeapImports::dispatch(uint32_t op,void* argument) noexcept {
     return E_NOTIMPL;
 }
 // Device teardown: the runtime has ended every other entry of this device, so the walk below and the
-// paging queue's destruction meet no other thread. The record hold is still taken where flags are read.
+// paging queue's destruction meet no other thread. If a concurrent drain is still running or the
+// quarantine still holds entries, close fails closed with E_PENDING instead of closing the paging queue
+// under live work. The record hold is still taken where flags are read.
 HRESULT RuntimeHeapImports::close_after_engine_retirement() noexcept {
     if(!active_.load() || !domain_.entered())return E_UNEXPECTED;
     // The engine has released every object and destroyed every queue by now, so the quarantine's delay has
@@ -1638,7 +1648,11 @@ HRESULT RuntimeHeapImports::close_after_engine_retirement() noexcept {
     drain(true);
     HRESULT result=S_OK;
     Record* record=nullptr;
-    {SrwExclusive held(lock_);record=records_;}
+    {
+        SrwExclusive held(lock_);
+        if(draining_ || held_!=nullptr || held_count_!=0)return E_PENDING;
+        record=records_;
+    }
     while(record){
         Record* next=nullptr;bool retired=false;
         {SrwExclusive held(lock_);next=record->next;retired=record->retired;}
@@ -1647,7 +1661,10 @@ HRESULT RuntimeHeapImports::close_after_engine_retirement() noexcept {
         record=next;
     }
     bool remaining=false;
-    {SrwExclusive held(lock_);remaining=records_!=nullptr;}
+    {
+        SrwExclusive held(lock_);
+        remaining=records_!=nullptr || draining_ || held_!=nullptr || held_count_!=0;
+    }
     if(remaining)return result==S_OK?E_PENDING:result;
     // BD-052: the destroy unmaps the queue's fence page, which order_internal_submission reads. The flag is
     // cleared first, so no further submission enters, and the exclusive hold waits for the ones already
