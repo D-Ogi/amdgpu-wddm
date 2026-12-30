@@ -90,11 +90,13 @@ function Invoke-Tool([string]$exe, [string[]]$toolArgs, [string]$what) {
 $sources = @((Join-Path $shared 'h264_tables.cpp'), (Join-Path $shared 'cabac_tables.cpp')) +
            (@('syntax\bitreader.cpp', 'syntax\slice_header.cpp', 'syntax\cavlc.cpp', 'syntax\cavlc_reader.cpp',
               'syntax\cabac_reader.cpp', 'syntax\ref_lists.cpp', 'syntax\scaling.cpp',
-              'syntax\picture_decoder.cpp', 'reference\reconstruct.cpp', 'gpu\passes.cpp',
+              'syntax\picture_decoder.cpp', 'reference\reconstruct.cpp',
+              'cpu\cpu_store.cpp', 'cpu\avx2_kernels.cpp', 'cpu\row_reconstructor.cpp',
+              'gpu\passes.cpp',
               'gpu\picture_store.cpp', 'gpu\pass_runner.cpp', 'gpu\export_pass.cpp', 'gpu\decoder.cpp',
               'gpu\d3d11_executor.cpp', 'dxva\picture_params.cpp', 'dxva\frame_decoder.cpp',
               'tests\gpu_gate.cpp', 'tests\submit_gate.cpp', 'tests\host_model.cpp', 'tests\dxva_frames.cpp',
-  'tests\h264dec_host.cpp') |
+              'tests\h264dec_host.cpp') |
               ForEach-Object { Join-Path $here $_ })
 $objs = @()
 foreach ($c in $sources) {

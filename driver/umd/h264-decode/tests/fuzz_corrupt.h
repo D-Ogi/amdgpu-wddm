@@ -4,7 +4,10 @@
 // Exercises malformed/truncated/duplicated/random bitstreams through both StreamDecoder and
 // PictureDecoder + gpu::PlanPicture under ASan + UBSan-trap, verifying strict bounds invariants.
 #pragma once
+#include "../cpu/cpu_store.h"
+#include "../cpu/row_reconstructor.h"
 #include "../gpu/passes.h"
+#include "../reference/reconstruct.h"
 #include "../syntax/bitreader.h"
 #include "../syntax/picture_decoder.h"
 #include "decoder_bounds.h"
@@ -228,6 +231,8 @@ inline unsigned FuzzCorrupt(uint64_t seed, unsigned iters) {
     const auto corpus = fuzz_detail::BuildSeedCorpus();
     PictureDecoder directDec;
     DecodedPicture directPic;
+    cpu::CpuPictureStore fuzzStore;
+    cpu::RowReconstructor fuzzRecon;
     unsigned failures = 0;
 
     for (unsigned iter = 0; iter < iters; ++iter) {
@@ -281,13 +286,34 @@ inline unsigned FuzzCorrupt(uint64_t seed, unsigned iters) {
             std::vector<SliceNal> nals;
             nals.reserve(spans.size());
             for (const auto &sp : spans) nals.push_back({bytes.data() + sp.offset, uint32_t(sp.size)});
-            (void)directDec.Decode(pp, ScalingLists::Flat(), {}, nals.data(), nals.size(), directPic);
+            const PictureStatus st = directDec.Decode(pp, ScalingLists::Flat(), {}, nals.data(), nals.size(), directPic);
             const char *badWhy = nullptr;
             if (!fuzz_detail::CheckDecodedPictureInvariants(directPic, badWhy)) {
                 std::fprintf(stderr, "fuzz FAIL: seed=0x%016llx iter=%u mode=%u (direct): %s\n",
                              static_cast<unsigned long long>(seed), iter, mode, badWhy);
                 ++failures;
                 break;
+            }
+            if (st != PictureStatus::invalid && !directPic.mbs.empty()) {
+                fuzzStore.Configure(pp.widthMbs, pp.heightMbs);
+                cpu::CpuPicture *stg = fuzzStore.Staging();
+                const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+                if (stg && fuzzRecon.BeginPicture(pp.widthMbs, pp.heightMbs, refPtrs, cpu::kMaxSlots, nullptr, *stg)) {
+                    PictureRowSummary sum{};
+                    CompactRefMotion colOut;
+                    (void)directDec.DecodeRows(pp, ScalingLists::Flat(), {}, nals.data(), nals.size(),
+                                               fuzzRecon, &colOut, sum);
+                    fuzzRecon.EndPicture();
+                    Frame refOut, cpuOut;
+                    Reconstruct(directPic, nullptr, 0, nullptr, refOut);
+                    stg->ExportToFrame(cpuOut);
+                    if (refOut.y != cpuOut.y || refOut.cb != cpuOut.cb || refOut.cr != cpuOut.cr) {
+                        std::fprintf(stderr, "fuzz FAIL: seed=0x%016llx iter=%u mode=%u: RowReconstructor mismatch vs reference\n",
+                                     static_cast<unsigned long long>(seed), iter, mode);
+                        ++failures;
+                        break;
+                    }
+                }
             }
         }
     }
