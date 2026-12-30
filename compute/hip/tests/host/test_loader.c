@@ -10,9 +10,9 @@
  *
  * The committed object answers the first, second, fourth and fifth of those. It holds
  * no relocation, because clang resolved every address at the device link step, so the
- * relocation rules are tested on a synthetic object: a 0x1600-byte code object with one
- * PT_LOAD, one metadata note that declares no kernel, one dynamic symbol and one
- * relocation section whose single record this test rewrites per case.
+ * load-range and relocation rules are tested on a synthetic object: a 0x1600-byte code
+ * object with one PT_LOAD, one metadata note that declares no kernel, one dynamic symbol
+ * and one relocation section whose single record this test rewrites per case.
  */
 #include "test_common.h"
 
@@ -377,6 +377,62 @@ static void set_rela(uint8_t* b, uint32_t index, uint64_t offset, uint32_t sym,
     put64(b, at + 16u, (uint64_t)addend);
 }
 
+static void check_load_ranges(void)
+{
+    const uint32_t          first_ph = 64u;
+    const uint32_t          second_ph = first_ph + 56u;
+    uint8_t*                b = (uint8_t*)malloc(SYN_BYTES);
+    bc250hsa_allocator      alloc;
+    struct bc250hsa_module* mod = NULL;
+    uint64_t                va = 0;
+    uint64_t                bytes = 0;
+
+    if (b == NULL) {
+        g_failures++;
+        return;
+    }
+    test_allocator(&alloc);
+
+    /* A second load segment whose virtual end wraps must not be omitted from the
+     * allocation span and then copied through a huge normalized offset. */
+    build_synthetic(b, 0u);
+    put32(b, second_ph + 0u, BC250HSA_PT_LOAD);
+    put64(b, second_ph + 8u, SYN_NOTE_OFF);
+    put64(b, second_ph + 16u, UINT64_MAX - 0x7Fu);
+    put64(b, second_ph + 32u, 1u);
+    put64(b, second_ph + 40u, 0x100u);
+    CHECK_STATUS(bc250hsa_module_load_alloc(&alloc, b, SYN_BYTES, &mod), BC250HSA_EBADELF);
+    CHECK(mod == NULL);
+
+    /* A non-wrapping segment end can still make page rounding wrap. */
+    build_synthetic(b, 0u);
+    put64(b, first_ph + 16u, 0u);
+    put32(b, second_ph + 0u, BC250HSA_PT_LOAD);
+    put64(b, second_ph + 8u, SYN_NOTE_OFF);
+    put64(b, second_ph + 16u, UINT64_MAX - 0xFFu);
+    put64(b, second_ph + 32u, 1u);
+    put64(b, second_ph + 40u, 0xFFu);
+    CHECK_STATUS(bc250hsa_module_load_alloc(&alloc, b, SYN_BYTES, &mod), BC250HSA_EBADELF);
+    CHECK(mod == NULL);
+
+    /* A valid segment may copy through the exact end of its allocated span. */
+    build_synthetic(b, 0u);
+    put64(b, first_ph + 8u, 0u);
+    put64(b, first_ph + 32u, SYN_SPAN);
+    put64(b, first_ph + 40u, SYN_SPAN);
+    b[SYN_SPAN - 1u] = 0x5Au;
+    CHECK_STATUS(bc250hsa_module_load_alloc(&alloc, b, SYN_BYTES, &mod), BC250HSA_OK);
+    CHECK(mod != NULL);
+    if (mod != NULL) {
+        CHECK_STATUS(bc250hsa_module_range(mod, &va, &bytes), BC250HSA_OK);
+        CHECK_U64(bytes, SYN_SPAN);
+        CHECK_U64(((const uint8_t*)(uintptr_t)va)[SYN_SPAN - 1u], 0x5Au);
+    }
+    bc250hsa_module_unload(mod);
+
+    free(b);
+}
+
 static void check_relocations(void)
 {
     uint8_t*                b = (uint8_t*)malloc(SYN_BYTES);
@@ -649,6 +705,7 @@ int main(int argc, char** argv)
 
     check_committed_object(dir);
     check_header_rules(dir);
+    check_load_ranges();
     check_relocations();
     check_metadata_strings();
     check_note_locations(dir);
