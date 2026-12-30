@@ -123,6 +123,21 @@ $package = Split-Path -Parent $here
 . (Join-Path $here 'rocm-venvs.ps1')
 . (Join-Path $here 'efi-stage.ps1')
 . (Join-Path $here 'tpm-servicer.ps1')
+
+$script:TargetFamilyId = 'cyan-skillfish'
+$script:TargetInfName  = 'bc250kmd.inf'
+$script:TargetCatName  = 'bc250kmd.cat'
+
+function Get-TargetInfPath([string]$Root) {
+    $name = if ($script:TargetInfName) { $script:TargetInfName } else { 'bc250kmd.inf' }
+    return (Join-Path $Root ("payload\kmd\$name"))
+}
+
+function Get-TargetFirmware($Firmware) {
+    if (-not $Firmware) { return $null }
+    $fid = if ($script:TargetFamilyId) { $script:TargetFamilyId } else { 'cyan-skillfish' }
+    return (Get-FamilyFirmware -Firmware $Firmware -FamilyId $fid)
+}
 $enginePackage=$package
 $engineHere=$here
 $legacyRollback=[bool]$RollbackPackage
@@ -289,6 +304,16 @@ function Invoke-Preflight {
         $id = if ($dev.Count -eq 1) { [string]$dev[0].DeviceID } else { $script:HardwareIdPrefix }
         $script:BoardFunctions = @((Get-DriverFamilyEntryForDeviceId -DeviceId $id).functions)
     }
+    $script:TargetFamilyId = 'cyan-skillfish'
+    $script:TargetInfName  = 'bc250kmd.inf'
+    $script:TargetCatName  = 'bc250kmd.cat'
+    $targetDevId = if ($dev.Count -eq 1) { [string]$dev[0].DeviceID } else { $script:HardwareIdPrefix }
+    $targetFam = Get-DriverFamilyInfForDeviceId -DeviceId $targetDevId
+    if ($targetFam) {
+        $script:TargetFamilyId = [string]$targetFam.family_id
+        $script:TargetInfName  = [string]$targetFam.inf_name
+        $script:TargetCatName  = [string]$targetFam.cat_name
+    }
 
     # The detail names the source that decided; a firmware without Secure Boot reads "off (not built into the firmware)".
     $sbRead = Read-SecureBootState
@@ -338,7 +363,7 @@ function Invoke-Preflight {
     $freeGb = [math]::Round($drive.FreeSpace / 1GB, 1)
     if ($freeGb -lt 2) { Add-Check 'free space' 'fail' "$freeGb GB free on $($env:SystemDrive); 2 GB needed" 'space.low' } else { Add-Check 'free space' 'ok' "$freeGb GB free on $($env:SystemDrive)" 'space.ok' }
 
-    $fw = if ($script:Manifest) { $script:Manifest.firmware } else { $null }
+    $fw = if ($script:Manifest) { Get-TargetFirmware $script:Manifest.firmware } else { $null }
     if (-not $fw) { Add-Check 'GPU firmware' 'fail' 'manifest.json has no firmware list' 'firmware.no-list' }
     elseif ($FirmwareDir) {
         $bad = Test-FirmwareFolder $fw $FirmwareDir
@@ -347,7 +372,7 @@ function Invoke-Preflight {
     } else {
         $h = Test-FirmwareHosts -Firmware $fw
         if ($h.ok.Count) { Add-Check 'GPU firmware' 'ok' ("download from linux-firmware $($fw.commit): $($h.ok -join ', ') reachable" + $(if ($h.bad.Count) { "; not reachable: $($h.bad -join '; ')" } else { '' })) 'firmware.download-ok' }
-        else { Add-Check 'GPU firmware' 'fail' "no download host answers ($($h.bad -join '; ')). The installer downloads the GPU firmware: connect this computer to the internet, or download the 9 files on another computer (INSTALL.md, section 'GPU firmware') and run install.cmd -FirmwareDir <folder>." 'firmware.unreachable' }
+        else { Add-Check 'GPU firmware' 'fail' "no download host answers ($($h.bad -join '; ')). The installer downloads the GPU firmware: connect this computer to the internet, or download the $(@($fw.files).Count) files on another computer (INSTALL.md, section 'GPU firmware') and run install.cmd -FirmwareDir <folder>." 'firmware.unreachable' }
     }
 
     $lab = @(Get-LabInstallPaths)
@@ -395,7 +420,7 @@ function Invoke-Preflight {
 # not install, or a driver set that is staged already (the binding check after the restart owns it).
 function Test-DriverSetRank($InstallState) {
     if ($legacyRollback -or -not $script:Device -or $action.action -notin @('install', 'upgrade', 'repair', 'resume')) { return $null }
-    $inf = Join-Path $package 'payload\kmd\bc250kmd.inf'
+    $inf = Get-TargetInfPath $package
     if (-not (Test-Path -LiteralPath $inf -PathType Leaf)) { return $null }
     $sha = Get-Sha256 $inf
     $receipt = $null
@@ -441,7 +466,7 @@ function Initialize-Closure {
     $script:Closure = Get-ClosureDir $packageVersion
     if (Test-SamePath $package $script:Closure) { Write-Info "this run starts from its continuation closure $($script:Closure)" }
     Invoke-Change "stage the continuation closure: every file of this package and $(if ($FirmwareDir) { "the firmware folder $FirmwareDir" } else { 'no firmware folder (downloaded in phase 2)' }) into $($script:Closure), each SHA256 checked there" {
-        [void](Save-ContinuationClosure -PackageRoot $package -Manifest $script:Manifest -FirmwareDir $FirmwareDir -Destination $script:Closure)
+        [void](Save-ContinuationClosure -PackageRoot $package -Manifest $script:Manifest -FirmwareDir $FirmwareDir -Destination $script:Closure -FamilyId $script:TargetFamilyId)
     } | Out-Null
     if ($FirmwareDir -and -not $script:DryRunMode) {
         $script:FirmwareDir = Join-Path $script:Closure 'firmware'
@@ -1429,7 +1454,7 @@ try {
 $restarts = 0
 if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
     $restarts = 2 # driver-set activation, then configuration
-    $planInf = Join-Path $package 'payload\kmd\bc250kmd.inf'
+    $planInf = Get-TargetInfPath $package
     if ((Test-Path -LiteralPath $planInf) -and
         (Get-DriverSetAction $state.driver_set (Get-Sha256 $planInf) ([string](Get-BootIdentity).boot_id)) -eq 'verify-binding') {
         $restarts = 1 # this driver set has already crossed its shutdown boundary
@@ -2026,8 +2051,8 @@ Enter-Stage 'firmware' 'GPU firmware'
 # The firmware comes first: every install downloads it again (or takes it from -FirmwareDir) into a staging folder and
 # checks each SHA256 before phase 2 changes anything, so a failed download leaves the computer and the phase as they
 # were.
-$fw = $script:Manifest.firmware
-$driverStoreFirmware = Test-DriverStoreFirmware $fw
+$fw = Get-TargetFirmware $script:Manifest.firmware
+$driverStoreFirmware = Test-DriverStoreFirmware -Firmware $script:Manifest.firmware -FamilyId $script:TargetFamilyId
 $driverStoreUmd = Test-DriverStoreUmdPackage $script:Manifest
 $fwStaging = Join-Path $script:StateDir 'firmware-staging'
 $fwFrom = $(if ($FirmwareDir) { "from $FirmwareDir" } else { "from linux-firmware $($fw.commit)" })
@@ -2042,7 +2067,8 @@ $fwStaged = Invoke-Change "get the $(@($fw.files).Count) GPU firmware files $fwF
 }
 $hydrated = $null
 if ($driverStoreFirmware -and -not $script:DryRunMode) {
-    $hydrated = New-HydratedDriverPackage -Manifest $script:Manifest -PackageRoot $package -FirmwareDir $fwStaging -Parent $script:StateDir
+    $hydrated = New-HydratedDriverPackage -Manifest $script:Manifest -PackageRoot $package -FirmwareDir $fwStaging -Parent $script:StateDir `
+        -FamilyId $script:TargetFamilyId -InfName $script:TargetInfName -CatName $script:TargetCatName
 }
 try {
 # The closure before the driver package, which can end this run in a restart (driver-pending-restart).
@@ -2311,7 +2337,7 @@ if($legacyRollback){$stateWorker=$script:RollbackWorker}
 # install from staging forever; a different, known boot permits the exact image checks below (BD-150).
 # No Reboot directive, live GPU rebind, or DWM restart. The KMD's session markers (BD-059) remain under its
 # ownership.
-$infFile = Join-Path $package 'payload\kmd\bc250kmd.inf'
+$infFile = Get-TargetInfPath $package
 # Observations around the driver package, in the log and in the state (dwm_observations, the last 12 of every run of
 # this install): the session's DWM instances (process ID and creation time) before it, right after it and at the end
 # of phase 2, with the boot they were made in. The device's own outcome after it is a separate field: a device-loss
@@ -2365,8 +2391,8 @@ if ($driverSetAction -eq 'stage' -or $script:DryRunMode) {
         $stageInf = $infFile
         if ($driverStoreFirmware) {
             if (-not $hydrated) { throw 'firmware package was not hydrated' }
-            Assert-DriverCatalogSigner -Directory $hydrated.DirectoryPath -Certificate $cer
-            $stageInf = Join-Path $hydrated.DirectoryPath 'bc250kmd.inf'
+            Assert-DriverCatalogSigner -Directory $hydrated.DirectoryPath -Certificate $cer -CatName $script:TargetCatName
+            $stageInf = Join-Path $hydrated.DirectoryPath $script:TargetInfName
         }
         $o = Invoke-DriverSetStage -InfFile $stageInf
         Set-StateValue $state 'driver_set' ([pscustomobject]@{ method = $o.method; inf_sha256 = $driverSetSha
@@ -3051,7 +3077,7 @@ Enter-Stage 'finish' 'Finish'
 # neither the downloaded folder nor the network.
 Invoke-Change "keep $($script:Closure) as the active repair set (with the installed firmware), the one before it as the previous set, remove older sets" {
     $repairFirmware = if ($driverStoreFirmware) { Join-Path $script:Closure 'firmware' } else { $script:FirmwareInstallDir }
-    [void](Complete-RepairSet -Manifest $script:Manifest -Closure $script:Closure -FirmwareFiles @(@($fw.files) | ForEach-Object { Join-Path $repairFirmware $_.name }))
+    [void](Complete-RepairSet -Manifest $script:Manifest -Closure $script:Closure -FirmwareFiles @(@($fw.files) | ForEach-Object { Join-Path $repairFirmware $_.name }) -FamilyId $script:TargetFamilyId)
 } | Out-Null
 # BD-089: our older driver packages in the store. Every release adds one bc250kmd.inf package, Windows binds the newest
 # one, and until this release every older one stayed. Kept: the package the GPU is bound to now, and the package of the

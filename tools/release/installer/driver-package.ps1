@@ -12,6 +12,13 @@ function Test-DriverStoreUmdPackage {
     }
     return $true
 }
+function Get-MatchedReleaseInfFromFolderLeaf([string]$Leaf) {
+    $infs = if ($script:ReleaseInfNames -and @($script:ReleaseInfNames).Count) { @($script:ReleaseInfNames) } else { @('bc250kmd.inf', 'bc250kmd_phoenix.inf') }
+    foreach ($infName in $infs) {
+        if ($Leaf -match ('\A' + [regex]::Escape($infName) + '_[a-z0-9_]+\z')) { return $infName }
+    }
+    return $null
+}
 function Get-DriverPackageRoot {
     param([Parameter(Mandatory)][string]$ClassKey)
     $item = Get-Item -LiteralPath $ClassKey -ErrorAction SilentlyContinue
@@ -24,11 +31,11 @@ function Get-DriverPackageRoot {
         $path.Substring(2).Contains(':') -or $path.Contains('%')) { throw 'invalid DriverStore package root' }
     $full = [IO.Path]::GetFullPath($path).TrimEnd('\')
     $store = [IO.Path]::GetFullPath((Join-Path $env:windir 'System32\DriverStore\FileRepository')).TrimEnd('\')
-    if (-not [string]::Equals((Split-Path $full), $store, [StringComparison]::OrdinalIgnoreCase) -or
-        (Split-Path $full -Leaf) -notmatch '\Abc250kmd\.inf_[a-z0-9_]+\z') {
-        throw 'bound UMD package is not a bc250kmd FileRepository directory'
+    $matchedInf = Get-MatchedReleaseInfFromFolderLeaf (Split-Path $full -Leaf)
+    if (-not [string]::Equals((Split-Path $full), $store, [StringComparison]::OrdinalIgnoreCase) -or -not $matchedInf) {
+        throw 'bound UMD package is not a release driver FileRepository directory'
     }
-    foreach ($name in 'bc250kmd.inf','bc250kmd.sys') {
+    foreach ($name in $matchedInf,'bc250kmd.sys') {
         if (-not (Test-Path -LiteralPath (Join-Path $full $name) -PathType Leaf)) { throw "bound UMD package lacks $name" }
     }
     return $full
@@ -123,8 +130,16 @@ function Get-AdlSearchPaths {
 # Files may already be gone at uninstall, so this validates names, not existence.
 function Assert-AdlSearchPath([string]$Entry) {
     $prefix = [IO.Path]::GetFullPath((Join-Path $env:windir 'System32\DriverStore\FileRepository')).TrimEnd('\') + '\'
-    if (-not $Entry.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or
-        $Entry.Substring($prefix.Length) -notmatch '\Abc250kmd\.inf_[a-z0-9_]+\\(?:wow64\\)?adl\z') {
+    if (-not $Entry.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'ADL search path is outside the package ADL directories'
+    }
+    $rel = $Entry.Substring($prefix.Length)
+    $infs = if ($script:ReleaseInfNames -and @($script:ReleaseInfNames).Count) { @($script:ReleaseInfNames) } else { @('bc250kmd.inf', 'bc250kmd_phoenix.inf') }
+    $matched = $false
+    foreach ($infName in $infs) {
+        if ($rel -match ('\A' + [regex]::Escape($infName) + '_[a-z0-9_]+\\(?:wow64\\)?adl\z')) { $matched = $true; break }
+    }
+    if (-not $matched) {
         throw 'ADL search path is outside the package ADL directories'
     }
 }

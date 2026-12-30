@@ -5,10 +5,12 @@ function Invoke-DriverMockAttestation {
     param([Parameter(Mandatory)][string]$DriverDirectory,
         [Parameter(Mandatory)][string]$ImageIdentityFile,
         [Parameter(Mandatory)][string]$SignTool,
-        [Parameter(Mandatory)][string]$Inf2Cat,
+        [string]$Inf2Cat = '',
         [Parameter(Mandatory)][string]$TestCertificate,
         [Parameter(Mandatory)][scriptblock]$SignFile,
         [switch]$KmdAlreadySigned,
+        [switch]$SkipCatalog,
+        [string]$CatalogName = 'bc250kmd.cat',
         [ValidateSet('pinned-test','system')][string]$ExpectedRoot = 'pinned-test')
     . (Join-Path $PSScriptRoot 'driver-signature.ps1')
     $identity = Join-Path $PSScriptRoot 'image_identity.py'
@@ -22,9 +24,14 @@ function Invoke-DriverMockAttestation {
     }
     $r = Invoke-Headless -File $python -Arguments @($identity,'--directory',$DriverDirectory,'--check',$ImageIdentityFile) -TimeoutSeconds 120
     if ($r.code -ne 0) { throw $r.text }
-    $r = Invoke-Headless -File $Inf2Cat -Arguments @("/driver:$DriverDirectory",'/os:10_X64','/uselocaltime') -TimeoutSeconds 300
-    if ($r.code -ne 0) { throw "mock-attestation Inf2Cat failed: $($r.text)" }
-    & $SignFile (Join-Path $DriverDirectory 'bc250kmd.cat')
-    Test-DriverFileSignature -Path (Join-Path $DriverDirectory 'bc250kmd.cat') -SignTool $SignTool -ExpectedRoot $ExpectedRoot -TestCertificate $TestCertificate
-    Write-Host "PASS mock-attestation: $($images.Count) embedded signatures, unchanged image identities, regenerated catalog"
+    if (-not $SkipCatalog) {
+        if (-not $Inf2Cat) { throw 'mock-attestation requires -Inf2Cat unless -SkipCatalog is set' }
+        $r = Invoke-Headless -File $Inf2Cat -Arguments @("/driver:$DriverDirectory",'/os:10_X64','/uselocaltime') -TimeoutSeconds 300
+        if ($r.code -ne 0) { throw "mock-attestation Inf2Cat failed: $($r.text)" }
+        & $SignFile (Join-Path $DriverDirectory $CatalogName)
+        Test-DriverFileSignature -Path (Join-Path $DriverDirectory $CatalogName) -SignTool $SignTool -ExpectedRoot $ExpectedRoot -TestCertificate $TestCertificate
+        Write-Host "PASS mock-attestation: $($images.Count) embedded signatures, unchanged image identities, regenerated catalog $CatalogName"
+    } else {
+        Write-Host "PASS mock-attestation: $($images.Count) embedded signatures, unchanged image identities (per-family catalogs deferred)"
+    }
 }

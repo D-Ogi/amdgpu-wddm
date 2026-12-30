@@ -2809,6 +2809,12 @@
      "release_edits": "build-release.ps1 maps product a.b.c.d to DriverVer (a+40).b.c.d, stamps ProductPackageVersion and the image identity comment; no Reboot directive"
     },
     {
+     "file": "bc250kmd_phoenix.inf",
+     "path": "payload/kmd/bc250kmd_phoenix.inf",
+     "flavour": "shared",
+     "release_edits": "build-release.ps1 maps product a.b.c.d to DriverVer (a+40).b.c.d, stamps ProductPackageVersion and the image identity comment; no Reboot directive"
+    },
+    {
      "file": "package/amdgpu-state.bin",
      "path": "payload/kmd/amdgpu-state.bin",
      "flavour": "shared"

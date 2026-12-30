@@ -33,6 +33,8 @@ function New-File([string]$Path) { [void][IO.Directory]::CreateDirectory((Split-
 $oursFile = New-File (Join-Path $work 'FileRepository\bc250kmd.inf_amd64_1111\bc250kmd.sys')
 $otherFile = New-File (Join-Path $work 'FileRepository\bc250kmd.inf_amd64_2222\bc250kmd.sys')
 $oursFolder = Split-Path $oursFile
+$handheldFile = New-File (Join-Path $work 'FileRepository\bc250kmd_phoenix.inf_amd64_4444\bc250kmd.sys')
+$handheldFolder = Split-Path $handheldFile
 # The same cases are the test of the control application, so both programs give the same answer.
 $cases = @((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-driver-owner-cases.json') -Raw -Encoding UTF8 | ConvertFrom-Json).cases)
 Check ($cases.Count -ge 20) "the case file has $($cases.Count) cases"
@@ -90,7 +92,7 @@ foreach ($c in @(
     @{ name = 'no card, the service starts something that we do not understand'; r = @(); file = '\Device\X\bc250kmd.sys'; ok = $true; shared = 'keep'; stays = $false },
     @{ name = 'another package with our service name'; r = @($foreignSame); file = $otherFile; ok = $true; shared = 'keep'; stays = $true },
     @{ name = 'another package with our service name and our INF name'; r = @($foreignInf); file = $otherFile; ok = $true; shared = 'keep'; stays = $true },
-    @{ name = 'our package for another card, which this uninstaller does not remove'; r = @($handheld); file = $otherFile; ok = $true; shared = 'keep'; stays = $true },
+    @{ name = 'our Phoenix release package, which this uninstaller removes'; r = @($handheld); file = $handheldFile; ok = $true; shared = 'remove'; stays = $false },
     @{ name = 'the driver of the vendor'; r = @($vendor); file = $oursFile; ok = $true; shared = 'remove'; stays = $true },
     @{ name = 'two cards, ours and the vendor'; r = @($ours, $vendor); file = $oursFile; ok = $true; shared = 'remove'; stays = $false },
     @{ name = 'two cards, ours first'; r = @($ours, $foreignSame); file = $oursFile; ok = $true; shared = 'keep'; stays = $false },
@@ -98,9 +100,16 @@ foreach ($c in @(
     @{ name = 'two cards, one not read'; r = @($ours, $lost); file = $oursFile; ok = $false; shared = 'keep'; stays = $true },
     @{ name = 'one card, not read'; r = @($lost); file = $oursFile; ok = $false; shared = 'keep'; stays = $true },
     @{ name = 'our card, the service not read'; r = @($ours); file = ''; error = 'synthetic service error'; ok = $false; shared = 'keep'; stays = $true })) {
-    $got = Get-DriverRemovalScope -Owners @($c.r | ForEach-Object { Get-DriverOwnerDecision $_ }) -Service ([pscustomobject]@{ error = $c.error; path = $c.file }) -OurFolders @('C:\fixture-root', '', $oursFolder)
+    $got = Get-DriverRemovalScope -Owners @($c.r | ForEach-Object { Get-DriverOwnerDecision $_ }) -Service ([pscustomobject]@{ error = $c.error; path = $c.file }) -OurFolders @('C:\fixture-root', '', $oursFolder, $handheldFolder)
     Check ($got.ok -eq $c.ok -and $got.shared -ceq $c.shared -and $got.card_stays -eq $c.stays -and ($got.ok -or $got.detail)) "$($c.name): ok $($got.ok), shared $($got.shared), card stays $($got.card_stays) ($($got.detail))"
 }
+# A package of ours whose INF is not in $script:ReleaseInfNames stays untouched.
+$savedReleaseInfs = @($script:ReleaseInfNames)
+try {
+    $script:ReleaseInfNames = @('bc250kmd.inf')
+    $gotOtherCard = Get-DriverRemovalScope -Owners @((Get-DriverOwnerDecision $handheld)) -Service ([pscustomobject]@{ error = ''; path = $otherFile }) -OurFolders @('C:\fixture-root', '', $oursFolder)
+    Check ($gotOtherCard.ok -and $gotOtherCard.shared -ceq 'keep' -and $gotOtherCard.card_stays) "our non-release package stays untouched when excluded from ReleaseInfNames ($($gotOtherCard.detail))"
+} finally { $script:ReleaseInfNames = $savedReleaseInfs }
 
 $strict = & { Set-StrictMode -Version 2.0; Get-DriverRemovalScope -Owners @() -Service $null }
 Check (-not $strict.ok -and $strict.shared -ceq 'keep' -and $strict.detail) "no answer about the service is a failed reading: $($strict.detail)"
@@ -176,9 +185,10 @@ $rows = @(
     [pscustomobject]@{ Driver = 'oem11.inf'; OriginalFileName = (Join-Path $oursFolder 'bc250kmd.inf'); ProviderName = 'amdgpu-wddm'; Version = '40.7.216.145' }
     [pscustomobject]@{ Driver = 'oem12.inf'; OriginalFileName = 'ps5gpu.inf'; ProviderName = 'Other Program'; Version = '1.0.0.1' }
     [pscustomobject]@{ Driver = 'oem13.inf'; OriginalFileName = 'bc250kmd.inf'; ProviderName = 'Other Program'; Version = '1.0.0.1' }
-    [pscustomobject]@{ Driver = 'oem15.inf'; OriginalFileName = 'bc250kmd.inf'; ProviderName = 'BC-250 lab (D-Ogi)'; Version = '0.7.198.100' })
-Check (((@(Get-OurDriverPackageRows -Packages $rows) | ForEach-Object { $_.published }) -join ',') -ceq 'oem11.inf,oem15.inf') 'only packages with our INF name and our provider'
-Check (((@(Get-OurDriverPackageRows -Packages $rows) | ForEach-Object { $_.folder }) -join ',') -ceq "$oursFolder,") 'each row has its folder in the driver store, or none when Windows gives the name only'
+    [pscustomobject]@{ Driver = 'oem15.inf'; OriginalFileName = 'bc250kmd.inf'; ProviderName = 'BC-250 lab (D-Ogi)'; Version = '0.7.198.100' }
+    [pscustomobject]@{ Driver = 'oem21.inf'; OriginalFileName = (Join-Path $handheldFolder 'bc250kmd_phoenix.inf'); ProviderName = 'Nagi (amdgpu-wddm)'; Version = '40.7.216.145' })
+Check (((@(Get-OurDriverPackageRows -Packages $rows) | ForEach-Object { $_.published }) -join ',') -ceq 'oem11.inf,oem15.inf,oem21.inf') 'only packages with our release INF names and our provider'
+Check (((@(Get-OurDriverPackageRows -Packages $rows) | ForEach-Object { $_.folder }) -join ',') -ceq "$oursFolder,,$handheldFolder") 'each row has its folder in the driver store, or none when Windows gives the name only'
 foreach ($noProvider in $null, '', '   ') {
     $threw = $false; try { [void](Get-OurDriverPackageRows -Packages @([pscustomobject]@{ Driver = 'oem11.inf'; OriginalFileName = 'bc250kmd.inf'; ProviderName = $noProvider; Version = '1.0.0.1' })) } catch { $threw = $true }
     Check $threw "a package with our INF name and the provider '$noProvider' stops the removal"
@@ -316,8 +326,7 @@ function Invoke-Change([string]$Text, [scriptblock]$Action) { $script:removals++
 function Read-DeviceDriverOwner([string]$InstanceId) { return $script:cards[$InstanceId] }
 $dev = @([pscustomobject]@{ DeviceID = 'our-card' })
 foreach ($c in @(@{ name = 'our package'; r = $ours; want = 1 }, @{ name = 'our package, the names are in the package'; r = $ours; package = $true; want = 0 },
-    @{ name = 'our package, and a second card with our package for another card'; r = $ours; second = $handheld; want = 1 },
-    @{ name = 'our package for another card, which stays'; r = $handheld; want = 0 }, @{ name = 'another package with our service name'; r = $foreignSame; want = 0 },
+    @{ name = 'our Phoenix release package'; r = $handheld; want = 1 }, @{ name = 'another package with our service name'; r = $foreignSame; want = 0 },
     @{ name = 'not read'; r = $lost; want = 0 })) {
     $script:removals = 0; $script:packageKey = [bool]$c.package; $script:cards = @{ 'our-card' = (Get-DriverOwnerDecision $c.r) }
     if ($c.second) { $script:cards['second-card'] = Get-DriverOwnerDecision $c.second }
@@ -358,7 +367,7 @@ $runs = [ordered]@{
     ours = (Start-DryUninstall 'ours' @($ours)); foreign = (Start-DryUninstall 'foreign' @($foreignSame))
     vendor = (Start-DryUninstall 'vendor' @($vendor)); lost = (Start-DryUninstall 'lost' @($ours, $lost))
     sameInf = (Start-DryUninstall 'sameInf' @($foreignInf) $otherFile '' $fullStore); noCard = (Start-DryUninstall 'noCard' @() $otherFile)
-    handheld = (Start-DryUninstall 'handheld' @($handheld) $otherFile); noService = (Start-DryUninstall 'noService' @($ours) '' 'synthetic service error')
+    handheld = (Start-DryUninstall 'handheld' @($handheld)); noService = (Start-DryUninstall 'noService' @($ours) '' 'synthetic service error')
 }
 $text = @{}; $code = @{}
 foreach ($n in $runs.Keys) {
@@ -378,11 +387,11 @@ foreach ($step in $sharedSteps.Keys) {
     Check ($text.foreign -notmatch $sharedSteps[$step]) "another package with our service name: $step stays"
     Check ($text.sameInf -notmatch $sharedSteps[$step]) "another package with our service name and our INF name: $step stays"
     Check ($text.noCard -notmatch $sharedSteps[$step]) "no card, and the service starts the file of another package: $step stays"
-    Check ($text.handheld -notmatch $sharedSteps[$step]) "our package for another card: $step stays"
+    Check ($text.handheld -match $sharedSteps[$step]) "our Phoenix release package: the removal takes $step"
 }
 $ends = @('ours', 'foreign', 'vendor', 'sameInf', 'noCard', 'handheld' | Where-Object { $code[$_] -ne 0 })
 Check (-not $ends.Count) "the dry runs that go on end with 0 $($ends -join ', ')"
-Check ($text.sameInf -match 'would: pnputil /delete-driver oem11\.inf' -and $text.sameInf -notmatch 'would: pnputil /delete-driver oem1[23]\.inf') 'only our own package leaves the driver store'
+Check ($text.sameInf -match 'would: pnputil /delete-driver oem11\.inf' -and $text.sameInf -match 'would: pnputil /delete-driver oem21\.inf' -and $text.sameInf -notmatch 'would: pnputil /delete-driver oem1[23]\.inf') 'only our own release packages leave the driver store'
 Check ($code.noService -eq 6 -and $text.noService -match 'synthetic service error' -and $text.noService -notmatch 'would:') 'a service that could not be read stops the removal before its first step'
 Check ($text.foreign -match "driver package that is not ours \(ps5gpu\.inf from 'Other Program'") 'the uninstaller says whose driver stays'
 Check ($text.foreign -match 'would: remove [^\r\n]*\\Release') 'our own release record goes also then'

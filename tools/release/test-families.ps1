@@ -26,9 +26,10 @@ Check ((Get-ParentPathSafe -Path 'C:\a\b\c' -Levels 3) -eq 'C:\') '3-level dir 3
 $m = Get-DriverFamiliesManifest -SearchDir $Installer
 Check ($m.service -eq 'bc250kmd') 'service name loaded from manifest'
 Check ($m.display_class_guid -eq '{4d36e968-e325-11ce-bfc1-08002be10318}') 'display_class_guid loaded from manifest'
-Check ($m.hardware_prefixes.Count -ge 6) 'at least 6 Cyan Skillfish / Oberon release PCI prefixes loaded'
+Check ($m.hardware_prefixes.Count -ge 7) 'at least 7 release PCI prefixes loaded (6 Cyan Skillfish + Phoenix)'
 Check ($m.primary_hardware_id -eq 'PCI\VEN_1002&DEV_13FE') 'primary hardware id is 1002:13FE'
 Check ($m.audio_prefixes -contains 'PCI\VEN_1002&DEV_13FF') 'audio prefix loaded from manifest'
+Check ($m.release_infs -contains 'bc250kmd.inf' -and $m.release_infs -contains 'bc250kmd_phoenix.inf') 'release_infs lists both Cyan Skillfish and Phoenix INFs'
 
 $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('nagi-fam-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 [void][IO.Directory]::CreateDirectory($tmpDir)
@@ -42,6 +43,12 @@ try {
     $threwMissingExplicit = $false
     try { [void](Get-DriverFamiliesManifest -ManifestPath (Join-Path $tmpDir 'does-not-exist.json')) } catch { $threwMissingExplicit = $true }
     Check $threwMissingExplicit 'missing explicit -ManifestPath fails closed without falling back'
+
+    $badSubPath = Join-Path $tmpDir 'bad-subrev.json'
+    [IO.File]::WriteAllText($badSubPath, '{"schema":1,"service":"bc250kmd","display_class_guid":"{4d36e968-e325-11ce-bfc1-08002be10318}","families":[{"id":"x","status":"release","inf":"driver/phoenix/inf/bc250kmd_phoenix.inf","board_provider":"none","functions":[],"pci_ids":[{"vendor":"1002","device":"15BF","subsystem":"381217AA","board_features":false}]}]}')
+    $threwSubRev = $false
+    try { [void](Get-DriverFamiliesManifest -ManifestPath $badSubPath) } catch { $threwSubRev = $_.Exception.Message -like 'invalid PCI subsystem/revision*' }
+    Check $threwSubRev 'subsystem without revision in families.json is refused'
 
     $json = [IO.File]::ReadAllText($m.path)
     foreach ($case in @('missing', 'Functions', 'null', '"tpm"', '[null]', '[3]', '[["tpm"]]', '["TPM"]', '["other"]', '["tpm","tpm"]')) {
@@ -114,9 +121,19 @@ Check (Test-HardwareIdPrefixMatch -DeviceId 'PCI\VEN_1002&DEV_13FE' -Prefixes $m
 Check (Test-HardwareIdPrefixMatch -DeviceId 'PCI\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00\4&1&0&08' -Prefixes $m.hardware_prefixes) 'full PnP instance id accepted'
 Check (Test-HardwareIdPrefixMatch -DeviceId 'PCI\VEN_1002&DEV_13FC\4&1&0&08' -Prefixes $m.hardware_prefixes) 'Oberon 13FC with backslash boundary accepted'
 Check (-not (Test-HardwareIdPrefixMatch -DeviceId 'PCI\VEN_1002&DEV_13FE0&REV_00' -Prefixes $m.hardware_prefixes)) 'prefix collision DEV_13FE0 rejected'
-Check (-not (Test-HardwareIdPrefixMatch -DeviceId 'PCI\VEN_1002&DEV_15BF&REV_00' -Prefixes $m.hardware_prefixes)) 'undeclared device 15BF rejected'
+Check (-not (Test-HardwareIdPrefixMatch -DeviceId 'PCI\VEN_1002&DEV_15BF&REV_00' -Prefixes $m.hardware_prefixes)) 'undeclared device 15BF without Legion Go SUBSYS/REV rejected'
+Check (Test-HardwareIdPrefixMatch -DeviceId 'PCI\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04\4&1&0&08' -Prefixes $m.hardware_prefixes) 'Lenovo Legion Go Phoenix SUBSYS 381217AA REV 04 accepted'
 Check ((Get-HardwareIdFromInstanceId -InstanceId 'PCI\VEN_1002&DEV_13FC&SUBSYS_00001002\4&1') -eq 'PCI\VEN_1002&DEV_13FC') 'extracts exact non-primary hardware id from instance id'
 Check ((Get-HardwareIdFromInstanceId -InstanceId 'PCI\VEN_1002&DEV_13FE0&REV_00') -eq '') 'rejects malformed 5-hex device id'
+
+$cyanInf = Get-DriverFamilyInfForDeviceId -DeviceId 'PCI\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00\4&1' -DevicePairs $m.device_pairs
+Check ($null -ne $cyanInf -and $cyanInf.family_id -ceq 'cyan-skillfish' -and $cyanInf.inf_name -ceq 'bc250kmd.inf' -and $cyanInf.cat_name -ceq 'bc250kmd.cat') 'Get-DriverFamilyInfForDeviceId maps 13FE to bc250kmd.inf'
+$phxInf = Get-DriverFamilyInfForDeviceId -DeviceId 'PCI\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04\4&1' -DevicePairs $m.device_pairs
+Check ($null -ne $phxInf -and $phxInf.family_id -ceq 'phoenix' -and $phxInf.inf_name -ceq 'bc250kmd_phoenix.inf' -and $phxInf.cat_name -ceq 'bc250kmd_phoenix.cat') 'Get-DriverFamilyInfForDeviceId maps Legion Go Phoenix to bc250kmd_phoenix.inf'
+Check ($null -eq (Get-DriverFamilyInfForDeviceId -DeviceId 'PCI\VEN_1002&DEV_15BF&SUBSYS_380317AA&REV_04\4&1' -DevicePairs $m.device_pairs)) 'Get-DriverFamilyInfForDeviceId rejects wrong Phoenix subsystem 380317AA'
+Check ($null -eq (Get-DriverFamilyInfForDeviceId -DeviceId 'PCI\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_05\4&1' -DevicePairs $m.device_pairs)) 'Get-DriverFamilyInfForDeviceId rejects wrong Phoenix revision REV_05'
+Check ($null -eq (Get-DriverFamilyInfForDeviceId -DeviceId 'PCI\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_040\4&1' -DevicePairs $m.device_pairs)) 'Get-DriverFamilyInfForDeviceId rejects REV_040 boundary collision'
+Check ($null -eq (Get-DriverFamilyInfForDeviceId -DeviceId 'PCI\VEN_1002&DEV_15BF\4&1' -DevicePairs $m.device_pairs)) 'Get-DriverFamilyInfForDeviceId rejects bare DEV_15BF'
 
 '4. Test-Bc250BoardIdentity enforces full positive board identity under StrictMode'
 $goodBoard = [pscustomobject]@{ Manufacturer = 'ASRock'; Product = 'AMD BC-250' }

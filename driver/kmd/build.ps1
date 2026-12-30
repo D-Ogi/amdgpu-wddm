@@ -387,6 +387,7 @@ if($CompileOnly) {
 }
 
 Copy-Item (Join-Path $here 'bc250kmd.inf') $pkg -Force
+Copy-Item (Join-Path $repo 'driver\phoenix\inf\bc250kmd_phoenix.inf') (Join-Path $Out 'bc250kmd_phoenix.inf') -Force
 Copy-Item (Join-Path $repo 'driver\state\amdgpu-state.bin') $pkg -Force
 # A signed development package follows the same immutable firmware layout. A
 # compile-only gate above has no external firmware dependency.

@@ -20,11 +20,18 @@ $script:OurDriverInfs = @{
     'bc250kmd.inf'         = @('amdgpu-wddm', 'BC-250 lab (D-Ogi)')
     'bc250kmd_phoenix.inf' = @('Nagi (amdgpu-wddm)')
 }
-# The one of them that this installer installs and removes.
-$script:ReleaseInfName = 'bc250kmd.inf'
+# The ones that this installer installs and removes (refreshed from families.json in common.ps1).
+$script:ReleaseInfNames = @('bc250kmd.inf', 'bc250kmd_phoenix.inf')
+$script:ReleaseInfName = $script:ReleaseInfNames[0]
 
 # Pure: the file name of an INF path. [IO.Path] throws on a character that a path cannot have, this does not.
 function Get-InfLeafName([string]$Path) { return ($Path -split '[\\/]')[-1].Trim() }
+
+# Pure: is this INF one of the release INFs owned by this installer?
+function Test-ReleaseInfName([string]$InfName) {
+    $leaf = Get-InfLeafName $InfName
+    return [bool]($leaf -and ($script:ReleaseInfNames -icontains $leaf))
+}
 
 # Pure: is a package with this original INF name and this provider ours? $OriginalInf can be a full path.
 function Test-OurDriverInf([string]$OriginalInf, [string]$Provider) {
@@ -150,8 +157,8 @@ function Test-ForeignFile {
     try { return (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction Stop) } catch { return $true }
 }
 
-# Pure: is this the package that this uninstaller removes? A package of ours for another card is not.
-function Test-RemovedPackage($Owner) { return [bool]($Owner -and $Owner.state -eq 'ours' -and $Owner.original -ieq $script:ReleaseInfName) }
+# Pure: is this a package that this uninstaller removes? A package of ours for another non-release card is not.
+function Test-RemovedPackage($Owner) { return [bool]($Owner -and $Owner.state -eq 'ours' -and (Test-ReleaseInfName ([string]$Owner.original))) }
 
 # What a removal of our program may take away. It asks Windows for one thing only: is the file of the service there?
 #   ok           $false: a reading failed. The caller stops before its first change.
