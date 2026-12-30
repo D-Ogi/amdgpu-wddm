@@ -15147,14 +15147,14 @@ static BOOLEAN WddmOtgBindLocked(_In_ PVOID Context)
     return TRUE;
 }
 
-static void WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
-                                 D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
-                                 BOOLEAN Running)
+static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                     D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                     BOOLEAN Running)
 {
     BC250_WDDM* wddm;
     BC250_WDDM_OTG_BIND_REQ req;
 
-    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
     wddm = WddmOf(Device);
     RtlZeroMemory(&req, sizeof(req));
     req.Device = Device;
@@ -15166,19 +15166,31 @@ static void WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
     if (wddm != NULL && Device->Dxgk.DxgkCbSynchronizeExecution != NULL) {
         const NTSTATUS st = WddmSection(Device, WddmOtgBindLocked, &req);
         if (!NT_SUCCESS(st)) {
+            // The uncertainty record says that this adapter's state is no longer known; it does not establish
+            // the requested binding. A refusal before the callback leaves the old binding in place, so the
+            // caller must not publish anything that depends on the new one.
             InterlockedIncrement(&wddm->WriterSyncFailed);
             WddmSyncUncertainSet(Device,
                                  req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
         }
-        return;
+        return st;
     }
     (void)WddmOtgBindLocked(&req);
+    return STATUS_SUCCESS;
+}
+
+// The checked form is the one a commit path uses: it stops before publishing a mode that the binding did not
+// take. WddmOtgBindStopped stays for the callers that only seed a route before any publication.
+NTSTATUS WddmOtgBindStoppedChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                   D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+{
+    return WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE);
 }
 
 void WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
                         D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
 {
-    WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE);
+    (void)WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE);
 }
 
 static BOOLEAN WddmCommitBlankClearLocked(_In_ PVOID Context)

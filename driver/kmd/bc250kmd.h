@@ -2021,7 +2021,10 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
 // Direct Bc250OtgInvalidateEpoch / Bc250OtgFlushPendingLocked / Bc250OtgSetRunning calls are permitted only
 // while holding L (or strictly before interrupts / after KeFlushQueuedDpcs teardown).
 // A bind leaves the OTG stopped; WddmOtgSetRunningChecked starts it when the pipe is programmed.
+// WddmOtgBindStoppedChecked returns the synchronization status: a refusal before the callback leaves the old
+// binding, so a commit path must stop before it publishes a mode or reports success for the new one.
 void WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
+NTSTATUS WddmOtgBindStoppedChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
 NTSTATUS WddmRunSection(_Inout_ BC250_DEVICE* Device, _In_ PKSYNCHRONIZE_ROUTINE Routine, _In_ PVOID Context);
 NTSTATUS WddmOtgSetRunningChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, BOOLEAN Running, _Out_opt_ BOOLEAN* CallbackRan);
 NTSTATUS WddmOtgPauseForRecommitChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _Out_opt_ BOOLEAN* CallbackRan);

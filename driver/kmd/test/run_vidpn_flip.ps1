@@ -82,7 +82,7 @@ param(
                  'detach-retires-clone-source',
                  'writer-skip-admission-gate',
                  'writer-skip-stale-epoch-end',
-                 'otg-bind-skips-last-target',
+                 'otg-bind-skips-last-target', 'otg-bind-swallows-sync-failure',
                  'destroy-skip-section-failure',
                  'tdr-skip-otg-invalidate',
                  'tdr-skip-epoch-advance',
@@ -440,6 +440,10 @@ $mutations = [ordered]@{
     'otg-bind-skips-last-target' = @{ find = "        if (req->SourceId < count && req->TargetId != 0u &&`n            req->TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu) {`n            wddm->Source[req->SourceId].LastTargetId = req->TargetId;`n        }"
         with = '        (void)count;'
         why = 'WddmOtgBindLocked fails to seed Source[SourceId].LastTargetId on route acceptance' }
+    'otg-bind-swallows-sync-failure' = @{
+        find = "        return st;`n    }`n    (void)WddmOtgBindLocked(&req);"
+        with = "        return STATUS_SUCCESS;`n    }`n    (void)WddmOtgBindLocked(&req);"
+        why = 'WddmOtgBindWithState reports success for a binding that a refused section never made' }
     'destroy-skip-section-failure' = @{
         # The destroy path was split: the section after the claim now lives in WddmDestroyRestoreWithWriter.
         find = "    if (!NT_SUCCESS(status)) {`n        WddmWriterSectionFailure(Device, Wddm, status);`n        return status;`n    }`n    ended = WddmPrimaryExclusiveEndClaim(Device, &claim, D->Taken);"

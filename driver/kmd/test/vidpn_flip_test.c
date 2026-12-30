@@ -7514,7 +7514,27 @@ int main(void)
         BOOLEAN cbRan = FALSE;
         unsigned dpcBefore, hwBefore, pipe0Before, bridgeBefore;
         LONGLONG planeBefore;
+        LONG syncFailed0;
         unsigned int outW = 0u, outH = 0u;
+
+        /* 0. A synchronization refusal BEFORE the callback leaves the previous binding in place, and the
+         *    checked bind hands that failure to its caller: recording uncertainty is not a binding, so a
+         *    commit path must not publish a mode or report success for a binding that never happened. */
+        Setup(&sd, &sw, 0);
+        sw.SourceCount = 2u;
+        WddmOtgBind(&sd, 1u, 0x250002u, 1u);
+        syncFailed0 = sw.WriterSyncFailed;
+        sync_refusals = 1;
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250009u, 0u) == STATUS_UNSUCCESSFUL);
+        CHECK(sd.Otg[1].TargetId == 0x250002u && sd.Otg[1].SourceId == 1u &&
+              Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 1 &&
+              (WddmSyncUncertainBits(&sd) & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0ul);
+        /* The same request, with synchronization working, takes effect and reports success. */
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250009u, 0u) == STATUS_SUCCESS);
+        CHECK(sd.Otg[1].TargetId == 0x250009u && sd.Otg[1].SourceId == 0u &&
+              !Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 1);
+        /* An out-of-range OTG is refused without a section. */
+        CHECK(WddmOtgBindStoppedChecked(&sd, BC250_OTG_COUNT, 0x250009u, 0u) == STATUS_INVALID_PARAMETER);
 
         /* 1. RUNNING -> STOPPED on last running clone with owed flip arms StoppedRouteEpoch & queues DPC. */
         Setup(&sd, &sw, 0);
