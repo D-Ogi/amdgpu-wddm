@@ -128,7 +128,8 @@ function Generate-ActualInc([string]$mutName, [string]$stageDir) {
     $submitCmdGuard = (SliceBetween $submitCmdBody $submitCmdAnchor '    // Physical submission offsets and private-record offsets' 'submit-cmd-guard').Substring($submitCmdAnchor.Length)
     $submitVirtGuard = SliceBetween $w '    // WDDM 2.9 IOMMU exclusive-access guard: never touch GPU hardware' '    // Node 1 retrieves commands only' 'submit-virt-guard'
     # A power state of a child goes to its own path now, so the guard of the adapter starts at that branch.
-    $powerGuard = SliceBetween $p "    if (DeviceUid != DISPLAY_ADAPTER_HW_ID)`n        return PnpHandleChildPowerState(" '    if (DeviceUid==DISPLAY_ADAPTER_HW_ID && device->FullWddm && device->Started &&' 'power-guard'
+    $powerGuard = SliceBetween $p "    if (DeviceUid != DISPLAY_ADAPTER_HW_ID)`n        return PnpHandleChildPowerState(" '    if (device->FullWddm && device->Started &&' 'power-guard'
+    $powerBlocked = SliceBetween $p 'static BOOLEAN PnpIommuPowerBlocked(' "`nNTSTATUS Bc250SetPowerState(" 'power-blocked'
     $startAnchor = "    if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_DEVICE_BUSY;`n"
     $startEntryGuard = (SliceBetween $p $startAnchor '    // M455: durable admission belongs to StartDevice' 'start-entry-guard').Substring($startAnchor.Length)
     # The stop block of pnp.c became one function. The whole function comes out, and the harness calls it under
@@ -179,6 +180,7 @@ static NTSTATUS PnpHandleChildPowerState(BC250_DEVICE *device, ULONG DeviceUid, 
     return STATUS_SUCCESS;
 }
 
+$powerBlocked
 static NTSTATUS ProductionSetPowerExclusiveGuard(BC250_DEVICE *device, ULONG DeviceUid, DEVICE_POWER_STATE DevicePowerState)
 {
     const HOST_POWER_ACTION_TYPE ActionType = 0;
