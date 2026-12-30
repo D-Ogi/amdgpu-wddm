@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5950,
+  "ours": 5960,
   "mixed": 79,
   "foreign": 120
  },
@@ -20587,6 +20587,56 @@
    "reason": "no sign of content of another author"
   },
   "experiments/vrs-street/check_vrs_pair.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/check.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/check_dxil.sh": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/count.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/dispatch.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/instrument.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/run.sh": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/runner.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/street.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/portable/stress.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
