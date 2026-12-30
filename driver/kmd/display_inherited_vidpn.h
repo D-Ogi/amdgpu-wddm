@@ -122,6 +122,56 @@ static NTSTATUS DisplayInheritedUpdateSupport(const BC250_DEVICE* Device,
     return *Changed ? Topology->pfnUpdatePathSupportInfo(hTopology, Update) : STATUS_SUCCESS;
 }
 
+static void DisplayInheritedRecordCommit(_Inout_ BC250_DEVICE* Device, _In_ const D3DKMDT_VIDPN_SOURCE_MODE* Source,
+    ULONG Rotation, BOOLEAN Active)
+{
+    Device->CommittedSourceWidth = Source->Format.Graphics.PrimSurfSize.cx;
+    Device->CommittedSourceHeight = Source->Format.Graphics.PrimSurfSize.cy;
+    Device->CommittedSourceFormat = (ULONG)Source->Format.Graphics.PixelFormat;
+    Device->ModeActive = Active;
+    // DisplayInheritedModeRefusal admitted the rotation; the retained pipe stays as it is.
+    DisplayRecordRotation(Device, Bc250RotationAngle(Rotation, Device->FullWddm), "inherited commit");
+}
+
+// Commits the pinned modes of the one inherited path. *Programmed says that the display engine was written.
+static NTSTATUS DisplayInheritedCommitPath(_Inout_ BC250_DEVICE* Device, _In_ const D3DKMDT_VIDPN_SOURCE_MODE* Source,
+    _In_ const D3DKMDT_VIDEO_SIGNAL_INFO* Target, _In_ const D3DKMDT_VIDPN_PRESENT_PATH* Path, ULONG PathFlags,
+    _Inout_opt_ BC250_PATH_RESULT* Result, _Out_ BOOLEAN* Programmed, _Inout_ const char** Reason)
+{
+    const ULONG width = Source->Format.Graphics.PrimSurfSize.cx;
+    const ULONG height = Source->Format.Graphics.PrimSurfSize.cy;
+    const ULONG rotation = Path->ContentTransformation.Rotation;
+    BC250_PATH_RESULT local = {0};
+    BC250_PATH_RESULT* out = Result ? Result : &local;
+    NTSTATUS status;
+
+    *Programmed = FALSE;
+    if ((PathFlags & BC250_PATH_ACTIVE) == 0) {
+        out->Outcome = BC250_PATH_UNCHANGED;
+        out->Picture = BC250_PATH_PICTURE_OFF;
+        out->PrimaryPipes = 0;
+        DisplayInheritedRecordCommit(Device, Source, rotation, FALSE);
+        return STATUS_SUCCESS;
+    }
+    *Reason = "commit-mode";
+    status = ModesetCommitResult(Device, width, height, ScalingFromPath(Path->ContentTransformation.Scaling), out);
+    *Programmed = out->Outcome != BC250_PATH_UNCHANGED && out->Outcome != BC250_PATH_REFUSED;
+    if (!NT_SUCCESS(status)) return status;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    status = DisplayInheritedCommitPhoenix(Device, Target, width, height, out, Reason);
+    if (!NT_SUCCESS(status)) {
+        *Programmed = out->Outcome == BC250_PATH_INCOMPLETE;
+        return status;
+    }
+#else
+    UNREFERENCED_PARAMETER(Target);
+#endif
+    if ((PathFlags & BC250_PATH_PRESERVE_INHERITED) != 0 && out->Outcome == BC250_PATH_UNCHANGED)
+        out->Outcome = BC250_PATH_INHERITED;
+    DisplayInheritedRecordCommit(Device, Source, rotation, TRUE);
+    return STATUS_SUCCESS;
+}
+
 // Included by display.c after the mode-set helpers. The inherited route offers
 // one immutable tuple. Enumerating it never programs the display engine.
 static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
@@ -226,44 +276,8 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     if (Commit) {
         reason = "commit-pins";
         if (!sourcePinned || !targetPinned) { status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED; goto done; }
-        if ((PathFlags & BC250_PATH_ACTIVE) == 0) {
-            if (Result) {
-                Result->Outcome = BC250_PATH_UNCHANGED;
-                Result->Picture = BC250_PATH_PICTURE_OFF;
-                Result->PrimaryPipes = 0;
-            }
-            Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
-            Device->CommittedSourceHeight = source.Format.Graphics.PrimSurfSize.cy;
-            Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;
-            Device->ModeActive = FALSE;
-            DisplayRecordRotation(Device, Bc250RotationAngle(rotation, Device->FullWddm), "inherited commit");
-            *Supported = TRUE; reason = "ok"; goto done;
-        }
-        reason = "commit-mode";
-        {
-            BC250_PATH_RESULT local = {0};
-            BC250_PATH_RESULT* out = Result ? Result : &local;
-            status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
-                source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), out);
-            programmed = out->Outcome != BC250_PATH_UNCHANGED && out->Outcome != BC250_PATH_REFUSED;
-            if (!NT_SUCCESS(status)) goto done;
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-            status = DisplayInheritedCommitPhoenix(Device, &target, source.Format.Graphics.PrimSurfSize.cx,
-                                                   source.Format.Graphics.PrimSurfSize.cy, out, &reason);
-            if (!NT_SUCCESS(status)) {
-                programmed = out->Outcome == BC250_PATH_INCOMPLETE;
-                goto done;
-            }
-#endif
-        }
-        if (Result && (PathFlags & BC250_PATH_PRESERVE_INHERITED) != 0 && Result->Outcome == BC250_PATH_UNCHANGED)
-            Result->Outcome = BC250_PATH_INHERITED;
-        Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;
-        Device->CommittedSourceHeight = source.Format.Graphics.PrimSurfSize.cy;
-        Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;
-        Device->ModeActive = TRUE;
-        // BD-247: DisplayInheritedModeRefusal admitted the rotation; the retained pipe stays as it is.
-        DisplayRecordRotation(Device, Bc250RotationAngle(rotation, Device->FullWddm), "inherited commit");
+        status = DisplayInheritedCommitPath(Device, &source, &target, path, PathFlags, Result, &programmed, &reason);
+        if (!NT_SUCCESS(status)) goto done;
         *Supported = TRUE; reason = "ok"; goto done;
     }
     if (!Enum) { *Supported = TRUE; reason = "ok"; goto done; }
