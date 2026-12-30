@@ -36,7 +36,7 @@ if ($Recipes) {
 if (-not $Files -or -not $Files.Count) { Write-Host 'check-unassigned: no file given'; exit 2 }
 
 $automatic = @(
-    '_', 'args', 'error', 'false', 'true', 'null', 'host', 'home', 'pwd', 'pid', 'psscriptroot',
+    '_', 'args', 'error', 'false', 'true', 'null', 'host', 'home', 'pshome', 'pwd', 'pid', 'psscriptroot',
     'pscommandpath', 'psitem', 'matches', 'lastexitcode', 'psversiontable', 'myinvocation', 'input',
     'psboundparameters', 'profile', 'executioncontext', 'stacktrace', 'switch', 'this', 'foreach',
     'erroractionpreference', 'progresspreference', 'warningpreference', 'verbosepreference',
