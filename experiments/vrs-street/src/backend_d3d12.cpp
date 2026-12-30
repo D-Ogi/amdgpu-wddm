@@ -140,6 +140,12 @@ public:
         unsigned(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) |
         unsigned(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
 
+    // With VRS, compute and post-processing can share the same read state.
+    // Use it from creation through every frame, including the settle pass.
+    D3D12_RESOURCE_STATES SceneReadState() const {
+        return m_cfg.vrsStreetMap ? kStreetRead : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    }
+
     ~D3D12Backend() override { Shutdown(); }
 
     ApiKind GetApi() const override { return ApiKind::D3D12; }
@@ -389,9 +395,9 @@ public:
             rd.Format = fmt;
             rd.SampleDesc.Count = 1;
             rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            const auto initial = rtvSlot == kRtvSceneHdr ? SceneReadState() : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             if (FAILED(m_dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &rd,
-                                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
-                                                      __uuidof(ID3D12Resource), (void**)&outRes))) {
+                                                      initial, nullptr, __uuidof(ID3D12Resource), (void**)&outRes))) {
                 return false;
             }
             m_dev->CreateRenderTargetView(outRes, nullptr, RtvCpu(rtvSlot));
@@ -533,16 +539,21 @@ public:
         CreateTex2DSrv(m_bloomA,   24);
         CreateTex2DSrv(m_road,     25, DXGI_FORMAT_R11G11B10_FLOAT);
 
-        // Only the diagnostic pair extends the root signature with a pixel UAV.
-        if (cfg.vrsDiagnostics) {
-            D3D12_FEATURE_DATA_D3D12_OPTIONS6 rates{};
-            D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+        D3D12_FEATURE_DATA_D3D12_OPTIONS6 rates{};
+        if (cfg.vrsStreetMap || cfg.vrsDiagnostics) {
             if (FAILED(m_dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &rates, sizeof(rates))))
                 return fail("vrs_capability_query_failed");
             if (rates.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_2)
                 return fail("vrs_tier2_unsupported");
-            if (FAILED(m_dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))) ||
-                !waves.WaveOps) return fail("vrs_diagnostic_wave_ops_unavailable");
+            // Only the diagnostic PS reads SV_ShadingRate. Neither path uses wave intrinsics.
+            const auto required = cfg.vrsDiagnostics ? D3D_SHADER_MODEL_6_4 : D3D_SHADER_MODEL_6_0;
+            D3D12_FEATURE_DATA_SHADER_MODEL sm{required};
+            if (FAILED(m_dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) ||
+                sm.HighestShaderModel < required)
+                return fail(cfg.vrsDiagnostics ? "vrs_diagnostic_sm64_unavailable" : "vrs_map_sm60_unavailable");
+        }
+        // Only the diagnostic pair extends the root signature with a pixel UAV.
+        if (cfg.vrsDiagnostics) {
             if (!m_observation.Init(m_dev)) return fail("vrs_observation_allocation_failed");
         }
         if (!CreateMainRootSignature(outError)) {
@@ -600,7 +611,7 @@ public:
                 return fail("vrs_statistics_readback_allocation_failed");
         }
         if (cfg.vrsStreetMap && !m_rates.Init(m_dev, m_cmd, m_width, m_height,
-                SrvCpu(kVrsUav), m_srvStride, outError)) {
+                rates.ShadingRateImageTileSize, SrvCpu(kVrsUav), m_srvStride, outError)) {
             m_lastError = outError;
             return false;
         }
@@ -1413,7 +1424,7 @@ public:
         D3D12_RECT     scHalf{ 0, 0, (LONG)m_halfW, (LONG)m_halfH };
 
         // ---- Pass 0: Sky -> SceneHDR ----
-        auto bSceneToRt = MakeBarrier(m_sceneHdr, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto bSceneToRt = MakeBarrier(m_sceneHdr, SceneReadState(), D3D12_RESOURCE_STATE_RENDER_TARGET);
         m_cmd->ResourceBarrier(1, &bSceneToRt);
         D3D12_CPU_DESCRIPTOR_HANDLE rtvScene = RtvCpu(kRtvSceneHdr);
         D3D12_CPU_DESCRIPTOR_HANDLE dsv      = DsvCpu(kDsvScene);
@@ -1631,14 +1642,14 @@ public:
         }
         Stamp(fi, GpuPass::Particles);
 
-        // ---- Pass 2A: Depth-Aware Separable Subsurface Scattering (SSSS_H -> SSSS_V) ----
+        // ---- Pass 2A: Next-frame VRS map, then post-processing ----
         D3D12_RESOURCE_BARRIER b2Start[2] = {
-            MakeBarrier(m_sceneHdr, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
-            MakeBarrier(m_depth,    D3D12_RESOURCE_STATE_DEPTH_WRITE,   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+            MakeBarrier(m_sceneHdr, D3D12_RESOURCE_STATE_RENDER_TARGET, SceneReadState()),
+            MakeBarrier(m_depth,    D3D12_RESOURCE_STATE_DEPTH_WRITE,   SceneReadState()),
         };
         m_cmd->ResourceBarrier(2, b2Start);
         if (buildRates) {
-            m_rates.Build(frameCbGpu, SrvGpu(kSrvPairSceneDepth), SrvGpu(kVrsUav), m_sceneHdr, m_depth);
+            m_rates.Build(frameCbGpu, SrvGpu(kSrvPairSceneDepth), SrvGpu(kVrsUav));
         }
         m_cmd->RSSetViewports(1, &vpFull);
         m_cmd->RSSetScissorRects(1, &scFull);
@@ -1684,7 +1695,7 @@ public:
 
             D3D12_RESOURCE_BARRIER bDofOut[3] = {
                 MakeBarrier(m_postHdrA, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
-                MakeBarrier(m_depth,    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE),
+                MakeBarrier(m_depth,    SceneReadState(), D3D12_RESOURCE_STATE_DEPTH_WRITE),
                 MakeBarrier(m_bloomA,   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
             };
             m_cmd->ResourceBarrier(3, bDofOut);

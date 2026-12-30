@@ -221,8 +221,8 @@ foreach ($entry in 'VS_WorldScene', 'PS_Observe') {
     Append-DxilByteArray $meshDxilHdr "kDxil_Vrs_$entry" $bytes
     [void]$embeddedManifest.AppendLine("//   $entry [vrs_observe.hlsl]: kDxil_Vrs_$entry ($($bytes.Length) B)")
 }
-# The two map passes are D3D12 compute shaders. They need no mesh-shader features.
-foreach ($entry in 'Classify', 'ExpandDetail') {
+# The three map passes are D3D12 compute shaders. They need no mesh-shader features.
+foreach ($entry in 'Probe', 'Classify', 'ExpandDetail') {
     $binary = Join-Path $genDir "Vrs_$entry.dxil"
     & $dxc -nologo -WX -O3 -T cs_6_0 -E $entry -Fo $binary (Join-Path $srcDir 'vrs_map.hlsl')
     if ($LASTEXITCODE -ne 0) { throw "VRS map compilation failed for $entry" }
