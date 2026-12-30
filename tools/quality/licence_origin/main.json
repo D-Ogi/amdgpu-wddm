@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5856,
+  "ours": 5859,
   "mixed": 79,
   "foreign": 120
  },
@@ -9266,6 +9266,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/tpm/core/state_store.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/core/state_store.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/tpm/core/tpmcore.c": {
    "state": "tracked",
    "class": "ours",
@@ -9357,6 +9367,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/tpm/test/run.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/test/state_store_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
