@@ -871,6 +871,8 @@ int    nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
                                  uint32_t *out_val);
 
 /* ---- 7. DCN 3.1.4 DMUB Control & Seg2 MMIO Allow-List ---- */
+#define NAGI_PHX_DMUB_MAX_VBIOS_BYTES (256u * 1024u)
+
 typedef struct NagiPhxDmubHaltInfo {
     uint32_t hw_supported;
     uint32_t pre_cntl;
@@ -881,12 +883,40 @@ typedef struct NagiPhxDmubHaltInfo {
     uint64_t duration_us;
 } NagiPhxDmubHaltInfo;
 
+typedef struct NagiPhxDmubBootInfo {
+    uint32_t fw_version;
+    uint32_t cntl;
+    uint32_t scratch0;
+    uint32_t scratch1;
+    uint32_t scratch14;
+    uint32_t dmub_bo_size;
+    uint64_t dmub_bo_mc_addr;
+    uint64_t cw4_mc_addr;
+} NagiPhxDmubBootInfo;
+
 /* Max IRQL: DIRQL (pure stateless check). */
 bool   nagi_phx_dmub_seg2_reg_allowed(uint32_t dmu_seg2_rel_dw, bool is_write);
+/* Max IRQL: DIRQL (reads resident BO/FW state only). */
+bool   nagi_phx_dmub_has_resident_bo(const NagiPhxAdapter *adapter);
+/* Max IRQL: DIRQL (reads DMUB ready/quarantine state only). */
+int    nagi_phx_dmub_is_ready(const NagiPhxAdapter *adapter);
 /* Max IRQL: PASSIVE_LEVEL. Unconditionally halts a foreign DMCUB instance and
  * verifies DMCUB_CNTL.DMCUB_ENABLE == 0 (fail-closed on any error). */
 int    nagi_phx_dmub_halt_foreign(NagiPhxAdapter *adapter,
                                   NagiPhxDmubHaltInfo *out_info);
+/* Max IRQL: PASSIVE_LEVEL. Loads DAL DMUB firmware into a driver-owned VRAM BO,
+ * authenticates via PSP LOAD_IP_FW(51), configures windows & boot options, and
+ * waits for auto-load. Frees BO & FW on initial-boot failure unless quarantined. */
+int    nagi_phx_dmub_load_and_init(NagiPhxAdapter *adapter,
+                                   const uint8_t *vbios_rom,
+                                   uint32_t vbios_bytes,
+                                   NagiPhxDmubBootInfo *out_info);
+/* Max IRQL: PASSIVE_LEVEL. Resumes DMUB across TDR/D3/S0ix using the resident
+ * VRAM BO and cached firmware image (zero VRAM allocation, zero disk I/O). */
+int    nagi_phx_dmub_resume(NagiPhxAdapter *adapter,
+                            const uint8_t *vbios_rom,
+                            uint32_t vbios_bytes,
+                            NagiPhxDmubBootInfo *out_info);
 
 #ifdef __cplusplus
 }

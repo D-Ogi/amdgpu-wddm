@@ -84,6 +84,7 @@ extern "C" {
 #define BC250_PHX_NTSTATUS_INVALID_DEVICE_STATE       ((int32_t)0xC0000184u)
 #define BC250_PHX_NTSTATUS_IO_DEVICE_ERROR            ((int32_t)0xC0000185u)
 #define BC250_PHX_NTSTATUS_DEVICE_REMOVED             ((int32_t)0xC00002B6u)
+#define BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR      ((int32_t)0xC0000483u)
 
 /* Linux -ETIME returned directly by PSP/SMU wait helpers in nagi_phoenix.lib. */
 #define BC250_PHX_ERR_ETIME (-62)
@@ -252,6 +253,39 @@ Bc250PhxErrorToNtStatus(int PhxError)
     default:
         return BC250_PHX_NTSTATUS_UNSUCCESSFUL;
     }
+}
+
+/* Classify a DMUB boot/resume failure for KMD start/restart fail-closed policy.
+ * Returns 1 (fatal -> STATUS_DEVICE_HARDWARE_ERROR) when the adapter is poisoned
+ * for same-boot rebind, trapped, or lost hardware access (D3 / HIBERNATE), or
+ * when status is unavailable. Clean soft failures (missing/invalid VFCT or FW,
+ * cleanly halted timeout) return 0 so KMD falls back to eDP-only mode. */
+BC250_PHX_HOST_INLINE int
+Bc250PhxDmubFailureIsFatal(const NagiPhxStatus *Status)
+{
+    if (Status == 0) {
+        return 1;
+    }
+    if (Status->same_boot_rebind_forbidden ||
+        Status->trapped ||
+        Status->gfx_power_state == NAGI_PHX_GFX_POWER_D3 ||
+        Status->gfx_power_state == NAGI_PHX_GFX_POWER_HIBERNATE)
+    {
+        return 1;
+    }
+    return 0;
+}
+
+/* Map a failed DMUB boot outcome (status query rc + NagiPhxStatus) to WDDM
+ * start NTSTATUS: fatal failure aborts start closed with
+ * STATUS_DEVICE_HARDWARE_ERROR; clean soft-fail returns STATUS_SUCCESS. */
+BC250_PHX_HOST_INLINE int32_t
+Bc250PhxDmubBootFailureToNtStatus(int StatusRc, const NagiPhxStatus *Status)
+{
+    if (StatusRc != NAGI_PHX_OK || Bc250PhxDmubFailureIsFatal(Status)) {
+        return BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR;
+    }
+    return BC250_PHX_NTSTATUS_SUCCESS;
 }
 
 /* Evaluate per-adapter operational health, forward-operation admission, and

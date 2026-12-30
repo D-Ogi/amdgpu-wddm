@@ -139,6 +139,7 @@
 #define PSP_FW_RLC_G                    8u
 #define PSP_FW_VCN                      13u
 #define PSP_FW_VCN0_RAM                 49u
+#define PSP_FW_DMUB                     51u
 #define PSP_FW_CP_MES                   33u
 #define PSP_FW_MES_STACK                34u
 #define PSP_FW_SDMA_TH0                 71u
@@ -243,8 +244,26 @@ typedef struct M5Host {
     uint32_t  nbio_base5;
     uint32_t  mp0_base0;
     uint32_t  mp1_base1;
+    uint32_t  dmu_base2;
     uint32_t  vcn_base0;
     uint32_t  vcn_base1;
+
+    /* DMUB 3.1.4 seg2 mock state (enabled only by DMUB lifecycle tests). */
+    bool           dmub_mock_enabled;
+    bool           dmub_mock_sticky_enable;
+    bool           dmub_mock_timeout_autoload;
+    bool           dmub_mock_bad_inst_underflow;
+    bool           dmub_mock_missing_fw;
+    bool           dmub_mock_fail_psp_load;
+    bool           dmub_mock_trap_on_scratch0_read_once;
+    uint32_t       dmub_halt_count;
+    uint32_t       dmub_release_count;
+    uint32_t       dmub_halt_before_mode2;
+    uint32_t       dmub_halt_before_psp_destroy;
+    uint32_t       dmub_psp_load_count;
+    uint32_t       dmub_psp_load_while_enabled;
+    const uint8_t *vfct_data;
+    uint32_t       vfct_len;
 
     /* Resource counters (must hit 0 leaks on teardown). */
     uint32_t  alloc_count;
@@ -677,6 +696,15 @@ static void m5_process_psp_ring(M5Host *h, uint32_t wptr_dw)
                     if (!h->psp_zero_vcn_tmr) {
                         wr32_le(cmd_cpu + 864u + 8u, 0x12340000u);  /* resp.fw_addr_lo */
                         wr32_le(cmd_cpu + 864u + 12u, 0x000000F4u); /* resp.fw_addr_hi */
+                    }
+                } else if (fw_type == PSP_FW_DMUB) {
+                    h->dmub_psp_load_count++;
+                    if (h->dmub_mock_enabled &&
+                        (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) != 0u) {
+                        h->dmub_psp_load_while_enabled++;
+                    }
+                    if (h->dmub_mock_fail_psp_load) {
+                        status = 0x300u;
                     }
                 } else if (fw_type == PSP_FW_VCN0_RAM) {
                     uint64_t fw_mc = (uint64_t)rd32_le(cmd_cpu + 28u) |
@@ -1133,6 +1161,12 @@ static bool m5_allow_mmio(void *ctx, uint32_t dword_off, bool is_write)
         h->deny_sdma_cntl_write_at = 0u;
         return false;
     }
+    if (!is_write && h->dmub_mock_trap_on_scratch0_read_once && h->dmu_base2 != 0u &&
+        dword_off == (h->dmu_base2 + 0x01E3u) &&
+        (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) != 0u) {
+        h->dmub_mock_trap_on_scratch0_read_once = false;
+        return false;
+    }
     return true;
 }
 
@@ -1408,7 +1442,38 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
             h->vcn_ring_rptr_dw = val;
         }
     }
-    /* PSP KM ring base + wptr handling. */
+    /* DMUB 3.1.4 seg2 mock:
+     *   DMCUB_CNTL  (0x01F6): bit 16 (0x00010000) = DMCUB_ENABLE, bit 20 (0x00100000) = PWAIT_MODE_STATUS
+     *   DMCUB_CNTL2 (0x0200): bit 0  (0x00000001) = DMCUB_SOFT_RESET
+     *   DMCUB_GPINT_DATAIN1 (0x01F8): bits 31:28 (0xF0000000) = status */
+    if (h->dmub_mock_enabled && h->dmu_base2 != 0u &&
+        dword_off >= h->dmu_base2 && dword_off < (h->dmu_base2 + 0x0400u)) {
+        uint32_t rel = dword_off - h->dmu_base2;
+        if (rel == 0x01F8u) { /* DMCUB_GPINT_DATAIN1 */
+            if ((val & 0xF0000000u) != 0u) {
+                h->regs[dword_off] = val & ~0xF0000000u;
+                h->regs[h->dmu_base2 + 0x01EAu] = 0x00000004u; /* STOP_FW_RESPONSE */
+                h->regs[h->dmu_base2 + 0x01F6u] |= 0x00100000u; /* PWAIT_MODE_STATUS (bit 20) */
+            }
+        } else if (rel == 0x01F6u) { /* DMCUB_CNTL */
+            if (h->dmub_mock_sticky_enable) {
+                h->regs[dword_off] |= 0x00010000u; /* DMCUB_ENABLE (bit 16) */
+            } else if ((val & 0x00010000u) == 0u) {
+                h->dmub_halt_count++;
+                if (!h->psp_saw_destroy_tmr) {
+                    h->dmub_halt_before_psp_destroy++;
+                }
+            }
+        } else if (rel == 0x0200u) { /* DMCUB_CNTL2 */
+            if ((val & 1u) == 0u && (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) != 0u) {
+                h->dmub_release_count++;
+                if (!h->dmub_mock_timeout_autoload) {
+                    h->regs[h->dmu_base2 + 0x01E3u] = 0x00000003u; /* SCRATCH0: dal_fw|mailbox_rdy */
+                    h->regs[h->dmu_base2 + 0x01E4u] = 0x08006200u; /* SCRATCH1: DAL fw ver */
+                }
+            }
+        }
+    }
     if (dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_69)) {
         h->psp_ring_mc = (h->psp_ring_mc & 0xFFFFFFFF00000000ULL) | (uint64_t)val;
         h->psp_ring_rptr_dw = 0u;
@@ -1455,6 +1520,11 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
                 }
             } else if (val == PPSMC_MSG_PREPARE_MP1_UNLOAD) {
                 h->smu_saw_prepare_unload = true;
+            } else if (val == PPSMC_MSG_GFX_DRIVER_RESET) {
+                if (h->dmub_mock_enabled &&
+                    (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) == 0u) {
+                    h->dmub_halt_before_mode2++;
+                }
             } else if (val == PPSMC_MSG_GET_GFXCLK_FREQ) {
                 h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82] = h->smu_mock_gfxclk_mhz;
             } else if (val == PPSMC_MSG_GET_FCLK_FREQ) {
@@ -2045,6 +2115,23 @@ static int m5_load_firmware(void *ctx, const char *name, const uint8_t **out_dat
         wr32_le(img + 52u, 1280u);       /* mes_ucode_data_offset_bytes */
         /* Version dword at sizeof(union amdgpu_firmware_header) (256) + 24*4 = 352. */
         wr32_le(img + 256u + 24u * 4u, 0x00000093u);
+    } else if (strcmp(name, "dcn_3_1_4_dmcub.bin") == 0) {
+        if (h->dmub_mock_missing_fw) return NAGI_PHX_ERR_NODEV;
+        uint32_t inst_sz = h->dmub_mock_bad_inst_underflow ? 256u : 4096u;
+        uint32_t bss_sz = 1024u;
+        sz = 256u + inst_sz + bss_sz;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        /* dmcub_firmware_header_v1_0 (40 B): common(32 B) + inst_const_bytes + bss_data_bytes */
+        wr32_le(img + 0u, (uint32_t)sz);
+        wr32_le(img + 4u, 40u);
+        wr16_le(img + 8u, 1u);
+        wr16_le(img + 10u, 0u);
+        wr32_le(img + 16u, 0x08006200u); /* ucode_version */
+        wr32_le(img + 20u, inst_sz + bss_sz);
+        wr32_le(img + 24u, 256u);        /* ucode_array_offset_bytes */
+        wr32_le(img + 32u, inst_sz);     /* inst_const_bytes */
+        wr32_le(img + 36u, bss_sz);      /* bss_data_bytes */
     } else if (strcmp(name, "vcn_4_0_2.bin") == 0) {
         if (h->missing_vcn_fw) return NAGI_PHX_ERR_NODEV;
         sz = 4096u;
@@ -2077,6 +2164,25 @@ static void m5_release_firmware(void *ctx, const uint8_t *data)
             h->fw_release_count++;
         }
     }
+}
+
+static int m5_read_vfct(void *ctx, uint8_t *out_buf, size_t buf_len, size_t *out_len)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (!out_len) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    *out_len = 0u;
+    if (!h || !out_buf || !h->vfct_data || h->vfct_len == 0u ||
+        h->vfct_len > NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+        return NAGI_PHX_ERR_NOTSUPP;
+    }
+    if (buf_len < (size_t)h->vfct_len) {
+        return NAGI_PHX_ERR_NOSPC;
+    }
+    memcpy(out_buf, h->vfct_data, (size_t)h->vfct_len);
+    *out_len = (size_t)h->vfct_len;
+    return NAGI_PHX_OK;
 }
 
 /* ---- Inventory & Host Init Helpers ---- */
@@ -2184,6 +2290,7 @@ static void init_m5_host(M5Host *h, NagiPhxHostOps *ops, uint32_t id, uint32_t b
     h->nbio_base5  = 0x00028000u + base_delta;
     h->mp0_base0   = 0x00015400u + base_delta; /* MP0 base 1 (mp_13_0_4_offset.h BASE_IDX=1) */
     h->mp1_base1   = 0x00016400u + base_delta;
+    h->dmu_base2   = 0x00006000u + base_delta;
     h->vcn_base0   = 0x00018000u + base_delta;
     h->vcn_base1   = 0x00018800u + base_delta;
 
@@ -2228,6 +2335,7 @@ static void init_m5_host(M5Host *h, NagiPhxHostOps *ops, uint32_t id, uint32_t b
     ops->cancel_work_sync = m5_cancel_work_sync;
     ops->load_firmware = m5_load_firmware;
     ops->release_firmware = m5_release_firmware;
+    ops->read_vfct = m5_read_vfct;
     ops->log_msg = m5_log_msg;
     ops->on_trap = m5_on_trap;
 }
@@ -7444,6 +7552,539 @@ static void test_m5_psp_load_dmub_fw(void)
     free(h);
 }
 
+static void test_m5_dmub_full_lifecycle(void)
+{
+    static uint8_t vfct[16896];
+    uint32_t i;
+
+    for (i = 0u; i < (uint32_t)sizeof(vfct); i++) {
+        vfct[i] = (uint8_t)((i * 37u + 0x5Au) & 0xFFu);
+    }
+
+    /* Part A: Foreign halt ordering, VFCT/header validation, boot, TDR, D3, S0ix, destroy. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxDmubHaltInfo halt_info;
+        NagiPhxDmubBootInfo boot_info;
+        NagiPhxDmubBootInfo tdr_info;
+        NagiPhxDmubBootInfo d0_info;
+        uint32_t dma_before, fw_before, psp_before;
+        uint64_t bo_mc;
+        uint8_t *bo_cpu;
+
+        EXPECT(h != NULL, "M5_DMUB_LIFE_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 281u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = false;
+        h->dmub_mock_enabled = true;
+        h->vfct_data = vfct;
+        h->vfct_len = (uint32_t)sizeof(vfct);
+        /* Seed live foreign UEFI GOP DMCUB state. */
+        h->regs[h->dmu_base2 + 0x00CAu] = 0x00010000u; /* CC_DC_PIPE_DIS.DC_DMCUB_ENABLE=1 */
+        h->regs[h->dmu_base2 + 0x01F6u] = 0x001900C6u; /* DMCUB_CNTL.ENABLE=1 (bit 16) */
+        h->regs[h->dmu_base2 + 0x01E3u] = 0x00000002u; /* SCRATCH0 (GOP stub) */
+        h->regs[h->dmu_base2 + 0x01E4u] = 0x00009766u; /* SCRATCH1 (GOP ver) */
+        h->regs[h->dmu_base2 + 0x01F1u] = 0x00000080u; /* SCRATCH14 (GOP opts) */
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "M5_DMUB_LIFE_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u,
+               "M5_DMUB_LIFE_START");
+
+        /* Sticky DMCUB_ENABLE fails halt closed (proving KMD aborts before VRAM/PSP). */
+        h->dmub_mock_sticky_enable = true;
+        EXPECT(nagi_phx_dmub_halt_foreign(a, &halt_info) == NAGI_PHX_ERR_IO &&
+               (halt_info.post_cntl & 0x00010000u) == 0x00010000u,
+               "M5_DMUB_HALT_STICKY_FAILS_CLOSED");
+        h->dmub_mock_sticky_enable = false;
+
+        /* Unconditional foreign halt succeeds cleanly before PSP LOAD_IP_FW(51). */
+        EXPECT(nagi_phx_dmub_halt_foreign(a, &halt_info) == NAGI_PHX_OK &&
+               halt_info.hw_supported == 1u &&
+               (halt_info.post_cntl & 0x00010000u) == 0u &&
+               halt_info.post_scratch0 == 0u &&
+               h->trap_calls == 0u,
+               "M5_DMUB_FOREIGN_HALT_OK");
+
+        /* Missing, zero, and oversized (> 256 KiB) VFCT rejected with 0 VRAM alloc & 0 disk I/O. */
+        dma_before = h->dma_alloc_count;
+        fw_before = h->fw_load_count;
+        EXPECT(nagi_phx_dmub_load_and_init(a, NULL, (uint32_t)sizeof(vfct), &boot_info) == NAGI_PHX_ERR_INVALID &&
+               nagi_phx_dmub_load_and_init(a, vfct, 0u, &boot_info) == NAGI_PHX_ERR_INVALID &&
+               nagi_phx_dmub_load_and_init(a, vfct, NAGI_PHX_DMUB_MAX_VBIOS_BYTES + 1u, &boot_info) == NAGI_PHX_ERR_INVALID &&
+               !nagi_phx_dmub_has_resident_bo(a) &&
+               h->dma_alloc_count == dma_before &&
+               h->fw_load_count == fw_before,
+               "M5_DMUB_BAD_VFCT_REJECTED_ZERO_ALLOC_IO");
+
+        /* inst_const_bytes < 512 + meta rejected cleanly; FW released, 0 BO allocated. */
+        {
+            uint32_t fw_live_before = h->fw_load_count - h->fw_release_count;
+            uint32_t dma_live_before = h->dma_alloc_count - h->dma_free_count;
+            h->dmub_mock_bad_inst_underflow = true;
+            EXPECT(nagi_phx_dmub_load_and_init(a, vfct, (uint32_t)sizeof(vfct), &boot_info) == NAGI_PHX_ERR_INVALID &&
+                   !nagi_phx_dmub_has_resident_bo(a) &&
+                   (h->fw_load_count - h->fw_release_count) == fw_live_before &&
+                   (h->dma_alloc_count - h->dma_free_count) == dma_live_before,
+                   "M5_DMUB_INST_UNDERFLOW_REJECTED_CLEAN");
+            h->dmub_mock_bad_inst_underflow = false;
+        }
+
+        /* Auto-load timeout fails soft: halts DMCUB and frees BOTH dmub_bo and dmub_fw -> NULL. */
+        {
+            uint32_t fw_live_before = h->fw_load_count - h->fw_release_count;
+            uint32_t dma_live_before = h->dma_alloc_count - h->dma_free_count;
+            h->dmub_mock_timeout_autoload = true;
+            EXPECT(nagi_phx_dmub_load_and_init(a, vfct, (uint32_t)sizeof(vfct), &boot_info) == NAGI_PHX_ERR_TIMEOUT &&
+                   !nagi_phx_dmub_has_resident_bo(a) &&
+                   (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) == 0u &&
+                   (h->fw_load_count - h->fw_release_count) == fw_live_before &&
+                   (h->dma_alloc_count - h->dma_free_count) == dma_live_before,
+                   "M5_DMUB_AUTOLOAD_TIMEOUT_FREES_BO_AND_FW");
+            h->dmub_mock_timeout_autoload = false;
+        }
+
+        /* Happy-path DAL DMUB boot: PSP LOAD_IP_FW(51) while halted, SCRATCH14 == 0x02E0, CW3=VFCT. */
+        EXPECT(nagi_phx_dmub_is_ready(NULL) == 0 && nagi_phx_dmub_is_ready(a) == 0,
+               "M5_DMUB_NOT_READY_BEFORE_BOOT");
+        EXPECT(nagi_phx_dmub_load_and_init(a, vfct, (uint32_t)sizeof(vfct), &boot_info) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               nagi_phx_dmub_has_resident_bo(a) &&
+               nagi_phx_dmub_is_ready(a) == 1 &&
+               h->dmub_psp_load_count == 2u && /* 1 from timeout attempt + 1 here */
+               h->dmub_psp_load_while_enabled == 0u &&
+               boot_info.fw_version == 0x08006200u &&
+               boot_info.scratch0 == 0x00000003u &&
+               boot_info.scratch1 == 0x08006200u &&
+               boot_info.scratch14 == 0x000002E0u &&
+               boot_info.dmub_bo_size > 0u &&
+               boot_info.dmub_bo_mc_addr != 0ULL &&
+               boot_info.cw4_mc_addr > boot_info.dmub_bo_mc_addr,
+               "M5_DMUB_BOOT_OK_SCRATCH14_02E0");
+
+        bo_mc = boot_info.dmub_bo_mc_addr;
+        bo_cpu = dma_mc_to_cpu(h, bo_mc, boot_info.dmub_bo_size);
+        EXPECT(bo_cpu != NULL, "M5_DMUB_BO_CPU_FOUND");
+        if (bo_cpu) {
+            uint64_t cw3_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01BBu] |
+                              ((uint64_t)h->regs[h->dmu_base2 + 0x01BCu] << 32);
+            uint64_t cw4_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01BDu] |
+                              ((uint64_t)h->regs[h->dmu_base2 + 0x01BEu] << 32);
+            uint8_t *cw3_cpu = dma_mc_to_cpu(h, cw3_mc, sizeof(vfct));
+            uint8_t *cw4_cpu = dma_mc_to_cpu(h, cw4_mc, 4096u);
+            EXPECT(cw3_cpu != NULL && memcmp(cw3_cpu, vfct, sizeof(vfct)) == 0 &&
+                   cw4_cpu != NULL && cw4_cpu[0] == 0u && cw4_cpu[4095] == 0u,
+                   "M5_DMUB_CW3_VFCT_COPIED_AND_CW4_ZEROED");
+            /* Dirty CW4, CW5, CW6, and entire post-CW6 region (including SHARED_STATE) to verify resume re-zeroes. */
+            if (cw4_cpu) {
+                memset(cw4_cpu, 0xA5, 4096u);
+            }
+            {
+                uint64_t cw5_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01BFu] |
+                                  ((uint64_t)h->regs[h->dmu_base2 + 0x01C0u] << 32);
+                uint64_t cw6_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01C1u] |
+                                  ((uint64_t)h->regs[h->dmu_base2 + 0x01C2u] << 32);
+                uint8_t *cw5_cpu = dma_mc_to_cpu(h, cw5_mc, 4096u);
+                uint8_t *cw6_cpu = dma_mc_to_cpu(h, cw6_mc, 4096u);
+                uint32_t cw6_size = (h->regs[h->dmu_base2 + 0x01B3u] & 0x1FFFFFFFu) -
+                                    (h->regs[h->dmu_base2 + 0x01ABu] & 0x1FFFFFFFu);
+                uint64_t cw6_end_off = (cw6_mc - bo_mc) + (uint64_t)cw6_size;
+                if (cw5_cpu) memset(cw5_cpu, 0x5Au, 4096u);
+                if (cw6_cpu) memset(cw6_cpu, 0x3Cu, 4096u);
+                if (cw6_end_off < (uint64_t)boot_info.dmub_bo_size) {
+                    memset(bo_cpu + cw6_end_off, 0xC3u, (size_t)((uint64_t)boot_info.dmub_bo_size - cw6_end_off));
+                }
+            }
+        }
+
+        /* TDR: mode2_reset + order_stop halt DMUB BEFORE Mode 2 without freeing BO/FW! */
+        h->dmub_halt_before_mode2 = 0u;
+        EXPECT(nagi_phx_order_mode2_reset(a) == NAGI_PHX_OK &&
+               h->dmub_halt_before_mode2 == 1u &&
+               (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) == 0u &&
+               nagi_phx_dmub_has_resident_bo(a) &&
+               nagi_phx_dmub_is_ready(a) == 0,
+               "M5_DMUB_TDR_MODE2_HALTS_WITHOUT_FREE");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               nagi_phx_dmub_has_resident_bo(a),
+               "M5_DMUB_TDR_STOP_KEEPS_BO_AND_FW");
+
+        /* TDR Restart: order_start + dmub_resume -> ZERO VRAM alloc, ZERO disk I/O, re-zeroes CW4/SHARED_STATE! */
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u,
+               "M5_DMUB_TDR_RESTART_ORDER_START");
+        dma_before = h->dma_alloc_count;
+        fw_before = h->fw_load_count;
+        psp_before = h->dmub_psp_load_count;
+        EXPECT(nagi_phx_dmub_resume(a, vfct, (uint32_t)sizeof(vfct), &tdr_info) == NAGI_PHX_OK &&
+               h->dma_alloc_count == dma_before &&
+               h->fw_load_count == fw_before &&
+               h->dmub_psp_load_count == psp_before + 1u &&
+               tdr_info.dmub_bo_mc_addr == bo_mc &&
+               tdr_info.scratch0 == 0x00000003u &&
+               tdr_info.scratch14 == 0x000002E0u,
+               "M5_DMUB_TDR_RESUME_ZERO_ALLOC_ZERO_IO");
+        if (bo_cpu) {
+            uint64_t cw4_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01BDu] |
+                              ((uint64_t)h->regs[h->dmu_base2 + 0x01BEu] << 32);
+            uint64_t cw5_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01BFu] |
+                              ((uint64_t)h->regs[h->dmu_base2 + 0x01C0u] << 32);
+            uint64_t cw6_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01C1u] |
+                              ((uint64_t)h->regs[h->dmu_base2 + 0x01C2u] << 32);
+            uint8_t *cw4_cpu = dma_mc_to_cpu(h, cw4_mc, 4096u);
+            uint8_t *cw5_cpu = dma_mc_to_cpu(h, cw5_mc, 4096u);
+            uint8_t *cw6_cpu = dma_mc_to_cpu(h, cw6_mc, 4096u);
+            uint32_t cw6_size = (h->regs[h->dmu_base2 + 0x01B3u] & 0x1FFFFFFFu) -
+                                (h->regs[h->dmu_base2 + 0x01ABu] & 0x1FFFFFFFu);
+            uint64_t cw6_end_off = (cw6_mc - bo_mc) + (uint64_t)cw6_size;
+            uint32_t shs_zero_run = 0u;
+            uint32_t cur_run = 0u;
+            for (uint64_t off = cw6_end_off; off < (uint64_t)boot_info.dmub_bo_size; off++) {
+                if (bo_cpu[off] == 0u) {
+                    cur_run++;
+                    if (cur_run > shs_zero_run) {
+                        shs_zero_run = cur_run;
+                    }
+                } else {
+                    cur_run = 0u;
+                }
+            }
+            EXPECT(cw4_cpu != NULL && cw4_cpu[0] == 0u && cw4_cpu[4095] == 0u &&
+                   cw5_cpu != NULL && cw5_cpu[0] == 0u && cw5_cpu[4095] == 0u &&
+                   cw6_cpu != NULL && cw6_cpu[0] == 0u && cw6_cpu[4095] == 0u &&
+                   shs_zero_run >= 256u,
+                   "M5_DMUB_TDR_RESUME_REZEROED_CW4_CW5_CW6_SHARED_STATE");
+        }
+
+        /* D3 -> D0: order_d3 halts DMUB BEFORE PSP DESTROY_TMR while keeping BO/FW resident. */
+        h->psp_saw_destroy_tmr = false;
+        h->dmub_halt_before_psp_destroy = 0u;
+        EXPECT(nagi_phx_order_d3(a) == NAGI_PHX_OK &&
+               h->dmub_halt_before_psp_destroy > 0u &&
+               (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) == 0u &&
+               nagi_phx_dmub_has_resident_bo(a),
+               "M5_DMUB_D3_HALTS_BEFORE_PSP_DESTROY_KEEPS_BO");
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_DMUB_D0_START");
+        dma_before = h->dma_alloc_count;
+        fw_before = h->fw_load_count;
+        psp_before = h->dmub_psp_load_count;
+        /* NULL vbios_rom exercises ops.read_vfct path. */
+        EXPECT(nagi_phx_dmub_resume(a, NULL, 0u, &d0_info) == NAGI_PHX_OK &&
+               h->dma_alloc_count == dma_before &&
+               h->fw_load_count == fw_before &&
+               h->dmub_psp_load_count == psp_before + 1u &&
+               d0_info.scratch0 == 0x00000003u &&
+               d0_info.scratch14 == 0x000002E0u,
+               "M5_DMUB_D0_RESUME_VIA_READ_VFCT_ZERO_ALLOC_IO");
+
+        /* S0ix: modern_standby_enter -> simulate DMUB reset -> modern_standby_exit auto-resumes! */
+        EXPECT(nagi_phx_order_modern_standby_enter(a) == NAGI_PHX_OK, "M5_DMUB_S0IX_ENTER");
+        h->regs[h->dmu_base2 + 0x01F6u] = 0u;
+        h->regs[h->dmu_base2 + 0x01E3u] = 0u;
+        h->regs[h->dmu_base2 + 0x0200u] = 1u;
+        dma_before = h->dma_alloc_count;
+        fw_before = h->fw_load_count;
+        psp_before = h->dmub_psp_load_count;
+        EXPECT(nagi_phx_order_modern_standby_exit(a) == NAGI_PHX_OK &&
+               h->dma_alloc_count == dma_before &&
+               h->fw_load_count == fw_before &&
+               h->dmub_psp_load_count == psp_before + 1u &&
+               nagi_phx_dmub_is_ready(a) == 1 &&
+               h->regs[h->dmu_base2 + 0x01E3u] == 0x00000003u &&
+               h->regs[h->dmu_base2 + 0x01F1u] == 0x000002E0u,
+               "M5_DMUB_S0IX_EXIT_AUTO_RESUME_ZERO_ALLOC_IO");
+
+        /* Active GOP stub (DMCUB_ENABLE=1, SCRATCH0=0x2) on resume: must halt
+         * BEFORE touching CW3..CW6/SHARED_STATE or calling PSP LOAD_IP_FW(51). */
+        {
+            uint32_t halt_before = h->dmub_halt_count;
+            uint32_t psp_b = h->dmub_psp_load_count;
+            uint64_t cw4_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01BDu] |
+                              ((uint64_t)h->regs[h->dmu_base2 + 0x01BEu] << 32);
+            uint8_t *cw4_cpu = dma_mc_to_cpu(h, cw4_mc, 4096u);
+            if (cw4_cpu) {
+                memset(cw4_cpu, 0xA5u, 4096u);
+            }
+            h->regs[h->dmu_base2 + 0x01F6u] = 0x001900C6u; /* DMCUB_ENABLE=1 */
+            h->regs[h->dmu_base2 + 0x01E3u] = 0x00000002u; /* GOP stub (dal_fw=0) */
+            h->dmub_psp_load_while_enabled = 0u;
+            EXPECT(nagi_phx_dmub_resume(a, vfct, (uint32_t)sizeof(vfct), &d0_info) == NAGI_PHX_OK &&
+                   h->dmub_halt_count > halt_before &&
+                   h->dmub_psp_load_count == psp_b + 1u &&
+                   h->dmub_psp_load_while_enabled == 0u &&
+                   nagi_phx_dmub_is_ready(a) == 1 &&
+                   cw4_cpu != NULL && cw4_cpu[0] == 0u && cw4_cpu[4095] == 0u,
+                   "M5_DMUB_RESUME_ACTIVE_STUB_HALTS_BEFORE_PSP");
+        }
+
+        /* Pre-hw_init failure (PSP LOAD_IP_FW fails) MUST clear dmub_hw_started
+         * so nagi_phx_dmub_is_ready() == 0, and S0ix exit MUST propagate the error. */
+        EXPECT(nagi_phx_gfx_set_power_state(a, NAGI_PHX_GFX_POWER_ON) == NAGI_PHX_OK,
+               "M5_DMUB_PRE_S0IX_FAIL_POWER_ON");
+        EXPECT(nagi_phx_order_modern_standby_enter(a) == NAGI_PHX_OK,
+               "M5_DMUB_S0IX_FAIL_ENTER");
+        h->regs[h->dmu_base2 + 0x01F6u] = 0x001900C6u; /* active stub forces reload */
+        h->regs[h->dmu_base2 + 0x01E3u] = 0x00000002u;
+        h->dmub_mock_fail_psp_load = true;
+        EXPECT(nagi_phx_order_modern_standby_exit(a) != NAGI_PHX_OK &&
+               (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) == 0u &&
+               nagi_phx_dmub_is_ready(a) == 0 &&
+               nagi_phx_dmub_has_resident_bo(a),
+               "M5_DMUB_S0IX_EXIT_PROPAGATES_FAIL_AND_CLEARS_READY");
+        h->dmub_mock_fail_psp_load = false;
+
+        /* Re-verify POWER_ON after S0ix exit per ADR 0022 before final stop. */
+        EXPECT(nagi_phx_gfx_set_power_state(a, NAGI_PHX_GFX_POWER_ON) == NAGI_PHX_OK,
+               "M5_DMUB_S0IX_RESTORE_POWER_ON");
+
+        /* Adapter destroy frees BOTH dmub_bo and dmub_fw with 0 leaks! */
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "M5_DMUB_LIFE_FINAL_STOP");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(h->trap_calls == 0u && host_has_zero_leaks(h), "M5_DMUB_LIFE_DESTROY_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* Part B: Boot soft-fail -> TDR restart skips DMUB cleanly (0 VRAM alloc, 0 disk I/O). */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxDmubBootInfo info;
+        uint32_t dma_before, fw_before;
+
+        EXPECT(h != NULL, "M5_DMUB_SOFTFAIL_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 282u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = false;
+        h->dmub_mock_enabled = true;
+        h->dmub_mock_missing_fw = true;
+        h->regs[h->dmu_base2 + 0x00CAu] = (1u << 16);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "M5_DMUB_SOFTFAIL_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_DMUB_SOFTFAIL_START");
+        EXPECT(nagi_phx_dmub_load_and_init(a, vfct, (uint32_t)sizeof(vfct), &info) == NAGI_PHX_ERR_NODEV &&
+               !nagi_phx_dmub_has_resident_bo(a),
+               "M5_DMUB_SOFTFAIL_NO_RESIDENT_BO");
+        EXPECT(nagi_phx_order_mode2_reset(a) == NAGI_PHX_OK &&
+               nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               nagi_phx_order_start(a) == NAGI_PHX_OK,
+               "M5_DMUB_SOFTFAIL_TDR_CYCLE");
+        dma_before = h->dma_alloc_count;
+        fw_before = h->fw_load_count;
+        EXPECT(nagi_phx_dmub_resume(a, vfct, (uint32_t)sizeof(vfct), &info) == NAGI_PHX_ERR_NOT_READY &&
+               h->dma_alloc_count == dma_before &&
+               h->fw_load_count == fw_before,
+               "M5_DMUB_SOFTFAIL_TDR_SKIP_ZERO_ALLOC_IO");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_DMUB_SOFTFAIL_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* Part C: Reset failure during stop quarantines dmub_bo & forbids same-boot rebind. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxDmubBootInfo info;
+        NagiPhxStatus st;
+
+        EXPECT(h != NULL, "M5_DMUB_QUAR_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 283u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = false;
+        h->dmub_mock_enabled = true;
+        h->regs[h->dmu_base2 + 0x00CAu] = (1u << 16);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "M5_DMUB_QUAR_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_DMUB_QUAR_START");
+        EXPECT(nagi_phx_dmub_load_and_init(a, vfct, (uint32_t)sizeof(vfct), &info) == NAGI_PHX_OK &&
+               nagi_phx_dmub_has_resident_bo(a),
+               "M5_DMUB_QUAR_BOOT_OK");
+
+        h->dmub_mock_sticky_enable = true;
+        EXPECT(nagi_phx_order_stop(a) != NAGI_PHX_OK &&
+               !nagi_phx_dmub_has_resident_bo(a) &&
+               nagi_phx_dmub_is_ready(a) == 0 &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.same_boot_rebind_forbidden,
+               "M5_DMUB_QUAR_STICKY_STOP_QUARANTINES");
+
+        /* Confirming GPU halt releases quarantined BO cleanly on destroy. */
+        EXPECT(nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK, "M5_DMUB_QUAR_CONFIRM_HALT");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_DMUB_QUAR_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* Part D: Resume with active DMCUB whose reset fails (sticky DMCUB_ENABLE=1)
+     * MUST fail closed BEFORE any CW3..CW6/SHARED_STATE write or PSP LOAD_IP_FW(51),
+     * quarantine dmub_bo, clear dmub_hw_started, and set same_boot_rebind_forbidden. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxDmubBootInfo info;
+        NagiPhxStatus st;
+        uint64_t cw4_mc;
+        uint8_t *cw4_cpu;
+        uint32_t psp_before;
+
+        EXPECT(h != NULL, "M5_DMUB_STICKY_RESUME_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 284u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = false;
+        h->dmub_mock_enabled = true;
+        h->regs[h->dmu_base2 + 0x00CAu] = (1u << 16);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "M5_DMUB_STICKY_RESUME_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_DMUB_STICKY_RESUME_START");
+        EXPECT(nagi_phx_dmub_load_and_init(a, vfct, (uint32_t)sizeof(vfct), &info) == NAGI_PHX_OK &&
+               nagi_phx_dmub_is_ready(a) == 1,
+               "M5_DMUB_STICKY_RESUME_BOOT_OK");
+
+        cw4_mc = (uint64_t)h->regs[h->dmu_base2 + 0x01BDu] |
+                 ((uint64_t)h->regs[h->dmu_base2 + 0x01BEu] << 32);
+        cw4_cpu = dma_mc_to_cpu(h, cw4_mc, 4096u);
+        EXPECT(cw4_cpu != NULL, "M5_DMUB_STICKY_RESUME_CW4_CPU");
+        if (cw4_cpu) {
+            memset(cw4_cpu, 0x77u, 4096u);
+        }
+
+        /* Simulate wedged/foreign active DMCUB with sticky ENABLE=1 on resume. */
+        h->regs[h->dmu_base2 + 0x01F6u] = 0x001900C6u;
+        h->regs[h->dmu_base2 + 0x01E3u] = 0x00000002u;
+        h->dmub_mock_sticky_enable = true;
+        psp_before = h->dmub_psp_load_count;
+        EXPECT(nagi_phx_dmub_resume(a, vfct, (uint32_t)sizeof(vfct), &info) == NAGI_PHX_ERR_IO &&
+               h->dmub_psp_load_count == psp_before &&
+               cw4_cpu != NULL && cw4_cpu[0] == 0x77u && cw4_cpu[4095] == 0x77u &&
+               nagi_phx_dmub_is_ready(a) == 0 &&
+               !nagi_phx_dmub_has_resident_bo(a) &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.same_boot_rebind_forbidden,
+               "M5_DMUB_STICKY_RESUME_ZERO_VRAM_ZERO_PSP_QUARANTINES");
+
+        h->dmub_mock_sticky_enable = false;
+        EXPECT(nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK, "M5_DMUB_STICKY_RESUME_CONFIRM_HALT");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_DMUB_STICKY_RESUME_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* Part E: Trap injected during load_and_init() and resume() AFTER
+     * DMCUB_ENABLE=1: unwind_enter/leave MUST let reset MMIO writes through so
+     * DMCUB_ENABLE returns to 0 instead of being silently dropped. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxDmubBootInfo info;
+        NagiPhxStatus st;
+        uint32_t halt_before;
+
+        EXPECT(h != NULL, "M5_DMUB_TRAP_LOAD_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 285u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = false;
+        h->dmub_mock_enabled = true;
+        h->regs[h->dmu_base2 + 0x00CAu] = (1u << 16);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "M5_DMUB_TRAP_LOAD_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_DMUB_TRAP_LOAD_START");
+
+        /* Trap on first SCRATCH0 read during wait_for_auto_load after release. */
+        halt_before = h->dmub_halt_count;
+        h->dmub_mock_trap_on_scratch0_read_once = true;
+        EXPECT(nagi_phx_dmub_load_and_init(a, vfct, (uint32_t)sizeof(vfct), &info) != NAGI_PHX_OK &&
+               h->dmub_halt_count > halt_before &&
+               (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) == 0u &&
+               nagi_phx_dmub_is_ready(a) == 0 &&
+               !nagi_phx_dmub_has_resident_bo(a) &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.trapped &&
+               !st.same_boot_rebind_forbidden,
+               "M5_DMUB_TRAP_IN_LOAD_UNWIND_HALTS_DMCUB");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_DMUB_TRAP_LOAD_ZERO_LEAKS");
+        free(h);
+    }
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxDmubBootInfo info;
+        NagiPhxStatus st;
+        uint32_t halt_before;
+
+        EXPECT(h != NULL, "M5_DMUB_TRAP_RESUME_HOST");
+        if (!h) {
+            return;
+        }
+        init_m5_host(h, &ops, 286u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = false;
+        h->dmub_mock_enabled = true;
+        h->regs[h->dmu_base2 + 0x00CAu] = (1u << 16);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "M5_DMUB_TRAP_RESUME_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_DMUB_TRAP_RESUME_START");
+        EXPECT(nagi_phx_dmub_load_and_init(a, vfct, (uint32_t)sizeof(vfct), &info) == NAGI_PHX_OK &&
+               nagi_phx_dmub_is_ready(a) == 1,
+               "M5_DMUB_TRAP_RESUME_BOOT_OK");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               nagi_phx_order_start(a) == NAGI_PHX_OK,
+               "M5_DMUB_TRAP_RESUME_CYCLE");
+
+        halt_before = h->dmub_halt_count;
+        h->dmub_mock_trap_on_scratch0_read_once = true;
+        EXPECT(nagi_phx_dmub_resume(a, vfct, (uint32_t)sizeof(vfct), &info) != NAGI_PHX_OK &&
+               h->dmub_halt_count > halt_before &&
+               (h->regs[h->dmu_base2 + 0x01F6u] & 0x00010000u) == 0u &&
+               nagi_phx_dmub_is_ready(a) == 0 &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.trapped &&
+               !st.same_boot_rebind_forbidden,
+               "M5_DMUB_TRAP_IN_RESUME_UNWIND_HALTS_DMCUB");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "M5_DMUB_TRAP_RESUME_FINAL_STOP");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_DMUB_TRAP_RESUME_ZERO_LEAKS");
+        free(h);
+    }
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -7465,6 +8106,7 @@ int main(void)
     test_m5_start_dma_refusal_zero_leaks();
     test_m5_mes_partial_init_between_retries();
     test_m5_psp_load_dmub_fw();
+    test_m5_dmub_full_lifecycle();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;

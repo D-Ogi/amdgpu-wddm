@@ -315,9 +315,19 @@ struct NagiPhxAdapter {
 
     /* Per-adapter DCN 3.1.4 DMUB service state (off-stack, zero globals). */
     struct dmub_srv                  dmub_srv;
+    struct dmub_srv_region_info      dmub_region_info;
+    struct dmub_srv_fb_info          dmub_fb_info;
+    const struct firmware           *dmub_fw;
+    struct amdgpu_bo                *dmub_bo;
+    uint64_t                         dmub_bo_mc_addr;
+    void                            *dmub_bo_cpu_va;
+    uint32_t                         dmub_bo_size;
+    uint32_t                         dmub_vbios_bytes;
+    uint32_t                         dmub_fw_version;
     bool                             dmub_srv_sw_init;
     bool                             dmub_hw_started;
-    uint8_t                          dmub_pad[6];
+    bool                             dmub_bo_quarantined;
+    uint8_t                          dmub_pad[1];
 
     /* Per-adapter scratch for emit_fence sequence-flicker verification (zero globals, zero stack). */
     struct amdgpu_ring_funcs         c346_ring_funcs;
@@ -543,7 +553,8 @@ int  nagi_phx_mes_reg_write_reg_wait(struct amdgpu_device *adev,
                                      uint32_t ref, uint32_t mask,
                                      uint32_t xcc_id);
 void nagi_phx_gfx_rlc_fini(struct amdgpu_device *adev);
-void nagi_phx_dmub_destroy_srv(NagiPhxAdapter *a);
+int  nagi_phx_dmub_hw_fini(NagiPhxAdapter *a, bool hw_access_lost);
+void nagi_phx_dmub_destroy(NagiPhxAdapter *a);
 
 /* Internal string/format helpers (freestanding, zero CRT dependency). */
 size_t nagi_phx_strlen(const char *s);

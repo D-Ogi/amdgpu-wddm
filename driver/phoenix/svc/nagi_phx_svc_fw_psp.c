@@ -149,6 +149,9 @@ void amdgpu_ucode_release(const struct firmware **fw)
         if (a->adev.gfx.rlc_fw == old_fw) {
             nagi_phx_clear_rlc_fw_ptrs(&a->adev);
         }
+        if (a->dmub_fw == old_fw) {
+            a->dmub_fw = NULL;
+        }
         if (a->ops.release_firmware && wrap->fw.data) {
             a->ops.release_firmware(a->ops.ctx, wrap->fw.data);
         }

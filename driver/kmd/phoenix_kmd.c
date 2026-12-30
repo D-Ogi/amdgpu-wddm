@@ -3173,16 +3173,29 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
 }
 
 /* Inventory is optional. Losing a port description does not disable the boot panel.
- * No ACPI VFCT buffer or borrowed table pointers survive the capture. */
+ * Retain a valid bounded ACPI VFCT ROM image even if PhxPortsRead fails so DAL DMUB
+ * CW3 can consume the captured VBIOS table. */
 _IRQL_requires_(PASSIVE_LEVEL)
 static void PhoenixReadDisplayPorts(_Inout_ PHOENIX_KMD_STATE *State)
 {
     BC250_ATOM_STATUS reason;
+    BOOLEAN validRom = FALSE;
     NTSTATUS status = AtomFirmwareCapture(State->Device, &State->DisplayRom, &reason);
     if (NT_SUCCESS(status)) {
-        reason = PhxPortsRead(&State->DisplayRom.Image, &State->DisplayPorts);
+        if (State->DisplayRom.Image.Bytes != NULL &&
+            State->DisplayRom.Image.Length > 0u &&
+            State->DisplayRom.Image.Length <= NAGI_PHX_DMUB_MAX_VBIOS_BYTES)
+        {
+            validRom = TRUE;
+            reason = PhxPortsRead(&State->DisplayRom.Image, &State->DisplayPorts);
+        } else {
+            GuardLog("phx: vfct rom rejected len=%u (max=%u)",
+                     (unsigned)State->DisplayRom.Image.Length,
+                     (unsigned)NAGI_PHX_DMUB_MAX_VBIOS_BYTES);
+            reason = BC250_ATOM_BOUNDS;
+        }
     }
-    if (reason != BC250_ATOM_OK && State->DisplayRom.Storage) {
+    if (!validRom && State->DisplayRom.Storage) {
         AtomFirmwareRelease(&State->DisplayRom);
     }
     State->DisplayPortsStatus = reason;
@@ -3197,7 +3210,9 @@ static void PhoenixReadDisplayPorts(_Inout_ PHOENIX_KMD_STATE *State)
             }
         }
     }
-    GuardLog("phx: display inventory status=%u paths=%u", (unsigned)reason, State->DisplayPorts.Count);
+    GuardLog("phx: display inventory status=%u paths=%u vfct=%u",
+             (unsigned)reason, State->DisplayPorts.Count,
+             validRom ? (unsigned)State->DisplayRom.Image.Length : 0u);
 }
 
 static void PhoenixReadDmubPanelRegs(_Inout_ PHOENIX_KMD_STATE *State,
@@ -3238,6 +3253,52 @@ static NTSTATUS PhoenixHaltForeignDmub(_Inout_ PHOENIX_KMD_STATE *State)
         GuardLog("phx: foreign dmub halt failed rc=%d, aborting start", rc);
         return STATUS_DEVICE_HARDWARE_ERROR;
     }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS PhoenixBootDalDmub(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    const BC250_ATOM_IMAGE *rom = &State->DisplayRom.Image;
+    NagiPhxDmubBootInfo bootInfo;
+    NagiPhxStatus st;
+    ULONG pwm = 0u, per = 0u, seq = 0u;
+    int rc;
+    int stRc;
+    NTSTATUS failStatus;
+
+    State->Dcn314.DmubReady = FALSE;
+    if (rom->Bytes == NULL || rom->Length == 0u || rom->Length > NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+        GuardLog("phx: dmub skip: invalid vfct len=%u (eDP-only)", (unsigned)rom->Length);
+        return STATUS_SUCCESS;
+    }
+
+    RtlZeroMemory(&bootInfo, sizeof(bootInfo));
+    rc = nagi_phx_dmub_load_and_init(State->Adapter, rom->Bytes, (uint32_t)rom->Length, &bootInfo);
+    PhoenixReadDmubPanelRegs(State, &pwm, &per, &seq);
+
+    if (rc == NAGI_PHX_OK && nagi_phx_dmub_is_ready(State->Adapter) != 0) {
+        State->Dcn314.DmubReady = TRUE;
+        GuardLog("phx: dmub boot ok fw=0x%08X s0=0x%08X s1=0x%08X s14=0x%08X",
+                 bootInfo.fw_version, bootInfo.scratch0, bootInfo.scratch1, bootInfo.scratch14);
+        GuardLog("phx: dmub boot cw4=0x%llX bo=0x%X pwm=0x%08X per=0x%08X seq=0x%08X",
+                 (ULONGLONG)bootInfo.cw4_mc_addr, bootInfo.dmub_bo_size, pwm, per, seq);
+        return STATUS_SUCCESS;
+    }
+
+    State->Dcn314.DmubReady = FALSE;
+    RtlZeroMemory(&st, sizeof(st));
+    stRc = nagi_phx_get_status(State->Adapter, &st);
+    failStatus = (NTSTATUS)Bc250PhxDmubBootFailureToNtStatus(stRc, &st);
+    if (!NT_SUCCESS(failStatus)) {
+        GuardLog("phx: dmub boot fatal rc=%d rebind=%u trap=%u pwr=%d, aborting start",
+                 rc,
+                 (ULONG)(st.same_boot_rebind_forbidden ? 1u : 0u),
+                 (ULONG)(st.trapped ? 1u : 0u),
+                 (int)st.gfx_power_state);
+        return failStatus;
+    }
+    GuardLog("phx: dmub boot soft-fail rc=%d (eDP-only) pwm=0x%08X per=0x%08X seq=0x%08X",
+             rc, pwm, per, seq);
     return STATUS_SUCCESS;
 }
 
@@ -3417,6 +3478,16 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     status = PhoenixHaltForeignDmub(state);
     if (!NT_SUCCESS(status)) {
         goto fail;
+    }
+
+    /* Load DAL DMUB firmware into driver-owned VRAM BO before UMA probes and WDDM
+     * DisplayReservationEnd lock (fail-soft on clean soft error, fail-closed on
+     * unhalted DMCUB quarantine, trap, or lost hardware access). */
+    if (liveWddm) {
+        status = PhoenixBootDalDmub(state);
+        if (!NT_SUCCESS(status)) {
+            goto fail;
+        }
     }
 
     /* Read-only SMU 13.0.4 live clock & DPM telemetry (fail-soft: never fails boot). */
@@ -4426,6 +4497,45 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
                  state->MaxKernelVramEnd, Device->DisplayReservationEnd);
         rc = NAGI_PHX_ERR_NOMEM;
         goto fail;
+    }
+
+    /* Resume DAL DMUB using the already-resident VRAM BO and cached firmware image
+     * (zero VRAM allocation, zero disk I/O; skip cleanly if boot soft-failed). */
+    state->Dcn314.DmubReady = FALSE;
+    if (nagi_phx_dmub_has_resident_bo(state->Adapter)) {
+        const BC250_ATOM_IMAGE *rom = &state->DisplayRom.Image;
+        NagiPhxDmubBootInfo bootInfo;
+        int dmubRc;
+
+        RtlZeroMemory(&bootInfo, sizeof(bootInfo));
+        if (rom->Bytes != NULL && rom->Length > 0u && rom->Length <= NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+            dmubRc = nagi_phx_dmub_resume(state->Adapter,
+                                          rom->Bytes,
+                                          (uint32_t)rom->Length,
+                                          &bootInfo);
+        } else {
+            dmubRc = NAGI_PHX_ERR_NOT_READY;
+        }
+        state->Dcn314.DmubReady = (nagi_phx_dmub_is_ready(state->Adapter) != 0) ? TRUE : FALSE;
+        if (dmubRc == NAGI_PHX_OK && state->Dcn314.DmubReady) {
+            GuardLog("phx: tdr dmub resume ok s0=0x%08X s1=0x%08X s14=0x%08X cw4=0x%llX",
+                     bootInfo.scratch0, bootInfo.scratch1, bootInfo.scratch14,
+                     (ULONGLONG)bootInfo.cw4_mc_addr);
+        } else {
+            NagiPhxStatus dmubSt;
+            int dmubStRc;
+            RtlZeroMemory(&dmubSt, sizeof(dmubSt));
+            dmubStRc = nagi_phx_get_status(state->Adapter, &dmubSt);
+            if (!NT_SUCCESS((NTSTATUS)Bc250PhxDmubBootFailureToNtStatus(dmubStRc, &dmubSt))) {
+                GuardLog("phx: tdr dmub resume fatal rc=%d rebind=%u trap=%u, aborting restart",
+                         dmubRc,
+                         (ULONG)(dmubSt.same_boot_rebind_forbidden ? 1u : 0u),
+                         (ULONG)(dmubSt.trapped ? 1u : 0u));
+                rc = (dmubRc != NAGI_PHX_OK) ? dmubRc : NAGI_PHX_ERR_IO;
+                goto fail;
+            }
+            GuardLog("phx: tdr dmub resume soft-fail rc=%d (eDP-only)", dmubRc);
+        }
     }
 
     rc = nagi_phx_addr_alloc_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, &flushEng);

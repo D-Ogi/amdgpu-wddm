@@ -1238,6 +1238,14 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
         }
     }
     nagi_phx_unwind_enter(a);
+    /* Halt DAL DMCUB strictly BEFORE reverse IP unwind / PSP DESTROY_TMR while keeping
+     * a->dmub_bo and a->dmub_fw resident until nagi_phx_adapter_destroy(). */
+    if (a->dmub_hw_started || a->dmub_srv.hw_init) {
+        int dmub_rc = nagi_phx_dmub_hw_fini(a, was_lost || nagi_phx_hw_access_lost(a));
+        if (dmub_rc != NAGI_PHX_OK && first_err == NAGI_PHX_OK) {
+            first_err = dmub_rc;
+        }
+    }
     /* If a forward trap left GC inside RLC safe mode (forward-write barrier suppressed
      * unset_safe_mode), exit RLC safe mode now under reviewed unwind BEFORE CG/PG ungate
      * or any IP block hw_fini. */
@@ -2143,11 +2151,20 @@ int nagi_phx_order_modern_standby_exit(NagiPhxAdapter *adapter)
     adapter->smu_gfxoff_disallowed = true;
     adapter->smu_table_addr_programmed = false;
     gfxoff_unlock(adapter);
+    /* Resume DMUB across S0ix using resident VRAM BO and cached firmware. */
+    if (nagi_phx_dmub_has_resident_bo(adapter) && adapter->ops.read_vfct) {
+        int dmub_rc = nagi_phx_dmub_resume(adapter, NULL, 0u, NULL);
+        if (dmub_rc != NAGI_PHX_OK) {
+            __atomic_store_n(&adapter->last_error, dmub_rc, __ATOMIC_RELEASE);
+            return dmub_rc;
+        }
+    }
     return NAGI_PHX_OK;
 }
 
 int nagi_phx_order_hibernate(NagiPhxAdapter *adapter)
 {
+    int dmub_rc = NAGI_PHX_OK;
     int vcn_rc = NAGI_PHX_OK;
     int reset_rc;
     int unload_rc = NAGI_PHX_OK;
@@ -2182,6 +2199,12 @@ int nagi_phx_order_hibernate(NagiPhxAdapter *adapter)
     /* Leaving S0ix into S4: clear in_s0ix and reset SMU hang state so Mode 2 + PrepareMp1ForUnload run. */
     adapter->adev.in_s0ix = false;
     adapter->smu.smc_fw_state = SMU_FW_INIT;
+    /* Halt DAL DMCUB strictly BEFORE Mode 2 reset & PrepareMp1ForUnload (BO/FW stay resident). */
+    if (adapter->dmub_hw_started || adapter->dmub_srv.hw_init) {
+        nagi_phx_unwind_enter(adapter);
+        dmub_rc = nagi_phx_dmub_hw_fini(adapter, nagi_phx_hw_access_lost(adapter));
+        nagi_phx_unwind_leave(adapter);
+    }
     /* P013 V1a: Cleanly stop & power-gate VCN 4.0.2 strictly BEFORE Mode 2 reset & PrepareMp1ForUnload. */
     {
         uint32_t vcn_bit = (1u << (uint32_t)NAGI_PHX_STEP_VCN);
@@ -2231,6 +2254,10 @@ int nagi_phx_order_hibernate(NagiPhxAdapter *adapter)
     if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         return nagi_phx_first_or_last_error(adapter);
     }
+    if (dmub_rc != NAGI_PHX_OK) {
+        __atomic_store_n(&adapter->last_error, dmub_rc, __ATOMIC_RELEASE);
+        return dmub_rc;
+    }
     if (vcn_rc != NAGI_PHX_OK) {
         __atomic_store_n(&adapter->last_error, vcn_rc, __ATOMIC_RELEASE);
         return vcn_rc;
@@ -2252,6 +2279,7 @@ int nagi_phx_order_hibernate(NagiPhxAdapter *adapter)
 int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
 {
     int rc;
+    int dmub_rc = NAGI_PHX_OK;
     int vcn_rc = NAGI_PHX_OK;
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
         return NAGI_PHX_ERR_INVALID;
@@ -2276,6 +2304,12 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     }
     nagi_phx_clear_trap_state(adapter);
     adapter->smu.smc_fw_state = SMU_FW_INIT;
+    /* Halt DAL DMCUB strictly BEFORE Mode 2 reset (BO/FW stay resident for TDR restart). */
+    if (adapter->dmub_hw_started || adapter->dmub_srv.hw_init) {
+        nagi_phx_unwind_enter(adapter);
+        dmub_rc = nagi_phx_dmub_hw_fini(adapter, nagi_phx_hw_access_lost(adapter));
+        nagi_phx_unwind_leave(adapter);
+    }
     /* P013 V1a: Cleanly stop & power-gate VCN 4.0.2 strictly BEFORE Mode 2 reset! */
     {
         uint32_t vcn_bit = (1u << (uint32_t)NAGI_PHX_STEP_VCN);
@@ -2348,6 +2382,9 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     gfxoff_unlock(adapter);
     if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         return nagi_phx_first_or_last_error(adapter);
+    }
+    if (dmub_rc != NAGI_PHX_OK && rc == NAGI_PHX_OK) {
+        rc = dmub_rc;
     }
     if (vcn_rc != NAGI_PHX_OK && rc == NAGI_PHX_OK) {
         rc = vcn_rc;

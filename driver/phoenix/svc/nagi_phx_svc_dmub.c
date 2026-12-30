@@ -237,15 +237,119 @@ static int phx_dmub_ensure_srv(NagiPhxAdapter *a)
     return NAGI_PHX_OK;
 }
 
-void nagi_phx_dmub_destroy_srv(NagiPhxAdapter *a)
+static void phx_dmub_release_resources(NagiPhxAdapter *a, bool allow_bo_free)
 {
-    if (!a || !a->dmub_srv_sw_init) {
+    if (!a) {
         return;
     }
-    dmub_srv_destroy(&a->dmub_srv);
-    memset(&a->dmub_srv, 0, sizeof(a->dmub_srv));
-    a->dmub_srv_sw_init = false;
+    if (allow_bo_free && a->dmub_bo) {
+        amdgpu_bo_free_kernel(&a->dmub_bo, &a->dmub_bo_mc_addr, &a->dmub_bo_cpu_va);
+        a->dmub_bo_size = 0u;
+        a->dmub_vbios_bytes = 0u;
+        a->dmub_fw_version = 0u;
+        a->dmub_bo_quarantined = false;
+        memset(&a->dmub_region_info, 0, sizeof(a->dmub_region_info));
+        memset(&a->dmub_fb_info, 0, sizeof(a->dmub_fb_info));
+    }
+    if (a->dmub_fw) {
+        amdgpu_ucode_release(&a->dmub_fw);
+    }
+}
+
+static void phx_dmub_quarantine_bo(NagiPhxAdapter *a)
+{
+    if (a->dmub_bo) {
+        nagi_phx_quarantine_tracked_bo(a, a->dmub_bo);
+        a->dmub_bo_quarantined = true;
+    }
+    __atomic_store_n(&a->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+    nagi_phx_sync_journal_quarantine(a);
+}
+
+static int phx_dmub_halt_and_quarantine(NagiPhxAdapter *a, bool hw_access_lost, bool force_halt)
+{
+    bool lost;
+    bool was_active;
+    uint32_t before_traps;
+    uint32_t post_cntl;
+    enum dmub_status st;
+
+    if (!a) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    lost = hw_access_lost || nagi_phx_hw_access_lost(a);
+    was_active = force_halt || a->dmub_hw_started || a->dmub_srv.hw_init;
+
+    if (lost) {
+        a->dmub_hw_started = false;
+        a->dmub_srv.hw_init = false;
+        if (was_active) {
+            phx_dmub_quarantine_bo(a);
+            return NAGI_PHX_ERR_NOT_READY;
+        }
+        return NAGI_PHX_OK;
+    }
+
+    if (!was_active || !a->dmub_srv_sw_init) {
+        a->dmub_hw_started = false;
+        a->dmub_srv.hw_init = false;
+        return NAGI_PHX_OK;
+    }
+
+    before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+    st = dmub_srv_hw_reset(&a->dmub_srv);
+    post_cntl = phx_dmub_hw_reg_read(a, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_CNTL);
     a->dmub_hw_started = false;
+    a->dmub_srv.hw_init = false;
+
+    if (st != DMUB_STATUS_OK ||
+        __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        nagi_phx_hw_access_lost(a) ||
+        post_cntl == 0xFFFFFFFFu ||
+        (post_cntl & (uint32_t)DMCUB_CNTL__DMCUB_ENABLE_MASK) != 0u) {
+        phx_dmub_quarantine_bo(a);
+        return nagi_phx_hw_access_lost(a) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+    }
+    return NAGI_PHX_OK;
+}
+
+int nagi_phx_dmub_hw_fini(NagiPhxAdapter *a, bool hw_access_lost)
+{
+    /* Strictly halts DMCUB without freeing a->dmub_bo or a->dmub_fw so TDR restart
+     * and D3/S0ix resume reuse the resident VRAM BO and cached firmware image. */
+    return phx_dmub_halt_and_quarantine(a, hw_access_lost, false);
+}
+
+void nagi_phx_dmub_destroy(NagiPhxAdapter *a)
+{
+    if (!a) {
+        return;
+    }
+    phx_dmub_release_resources(a, true);
+    if (a->dmub_srv_sw_init) {
+        dmub_srv_destroy(&a->dmub_srv);
+        memset(&a->dmub_srv, 0, sizeof(a->dmub_srv));
+        a->dmub_srv_sw_init = false;
+    }
+    a->dmub_hw_started = false;
+}
+
+bool nagi_phx_dmub_has_resident_bo(const NagiPhxAdapter *adapter)
+{
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return false;
+    }
+    return (adapter->dmub_bo != NULL &&
+            adapter->dmub_fw != NULL &&
+            !adapter->dmub_bo_quarantined);
+}
+
+int nagi_phx_dmub_is_ready(const NagiPhxAdapter *adapter)
+{
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return 0;
+    }
+    return (adapter->dmub_hw_started && !adapter->dmub_bo_quarantined) ? 1 : 0;
 }
 
 int nagi_phx_dmub_halt_foreign(NagiPhxAdapter *adapter,
@@ -362,15 +466,17 @@ static void phx_dmub_nop_write(void *ctx, uint32_t address, uint32_t value)
     (void)value;
 }
 
-int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmubWindowInfo *out_info)
+static int phx_dmub_validate_and_calc_regions(const void *fw_blob,
+                                              uint32_t fw_bytes,
+                                              uint32_t vbios_size,
+                                              struct dmub_srv *srv,
+                                              struct dmcub_firmware_header_v1_0 *out_hdr,
+                                              struct dmub_srv_region_info *out_region_info,
+                                              uint32_t *out_fw_version)
 {
-    struct dmcub_firmware_header_v1_0 hdr;
-    struct dmub_srv srv;
-    struct dmub_srv_create_params create_params;
     struct dmub_srv_fw_meta_info_params meta_params;
     struct dmub_fw_meta_info meta_info;
     struct dmub_srv_region_params region_params;
-    struct dmub_srv_region_info region_info;
     static const enum dmub_window_memory_type k_fb_win_types[DMUB_WINDOW_TOTAL] = { 0 };
     const uint8_t *blob_bytes;
     uint64_t required_bytes;
@@ -381,6 +487,576 @@ int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmu
     enum dmub_status st;
     bool has_meta = false;
 
+    if (out_hdr) {
+        memset(out_hdr, 0, sizeof(*out_hdr));
+    }
+    if (out_region_info) {
+        memset(out_region_info, 0, sizeof(*out_region_info));
+    }
+    if (out_fw_version) {
+        *out_fw_version = 0u;
+    }
+    if (!fw_blob || !srv || !out_hdr || !out_region_info ||
+        fw_bytes <= PHX_DMUB_HDR_CONTAINER_BYTES ||
+        vbios_size == 0u || vbios_size > NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+
+    memcpy(out_hdr, fw_blob, sizeof(*out_hdr));
+
+    /* Validate dmcub_firmware_header_v1_0 fields and payload bounds. */
+    if (out_hdr->header.header_version_major != 1u) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (out_hdr->header.header_size_bytes < (uint32_t)sizeof(*out_hdr) ||
+        out_hdr->header.header_size_bytes > PHX_DMUB_HDR_CONTAINER_BYTES) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (out_hdr->header.ucode_array_offset_bytes != PHX_DMUB_HDR_CONTAINER_BYTES) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (out_hdr->header.size_bytes != 0u && out_hdr->header.size_bytes > fw_bytes) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    /* Prevent unsigned underflow in upstream dmub_srv_get_fw_meta_info_from_raw_fw
+     * (which subtracts 256 twice from inst_const_size) and cap section sizes. */
+    if (out_hdr->inst_const_bytes < PHX_DMUB_MIN_INST_BYTES ||
+        out_hdr->inst_const_bytes > PHX_DMUB_MAX_SECTION_BYTES ||
+        out_hdr->bss_data_bytes > PHX_DMUB_MAX_SECTION_BYTES) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+
+    required_bytes = (uint64_t)PHX_DMUB_HDR_CONTAINER_BYTES +
+                     (uint64_t)out_hdr->inst_const_bytes +
+                     (uint64_t)out_hdr->bss_data_bytes;
+    if (required_bytes > (uint64_t)fw_bytes) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+
+    blob_bytes = (const uint8_t *)fw_blob;
+    memset(&meta_params, 0, sizeof(meta_params));
+    memset(&meta_info, 0, sizeof(meta_info));
+    meta_params.fw_inst_const = blob_bytes + PHX_DMUB_HDR_CONTAINER_BYTES;
+    meta_params.inst_const_size = out_hdr->inst_const_bytes;
+    if (out_hdr->bss_data_bytes > 0u) {
+        meta_params.fw_bss_data = blob_bytes + PHX_DMUB_HDR_CONTAINER_BYTES + out_hdr->inst_const_bytes;
+        meta_params.bss_data_size = out_hdr->bss_data_bytes;
+    }
+    if (dmub_srv_get_fw_meta_info_from_raw_fw(&meta_params, &meta_info) == DMUB_STATUS_OK) {
+        has_meta = true;
+        if (meta_info.fw_region_size > PHX_DMUB_MAX_SECTION_BYTES ||
+            meta_info.trace_buffer_size > PHX_DMUB_MAX_SECTION_BYTES ||
+            meta_info.shared_state_size > PHX_DMUB_MAX_SECTION_BYTES) {
+            return NAGI_PHX_ERR_INVALID;
+        }
+    }
+
+    memset(&region_params, 0, sizeof(region_params));
+    region_params.inst_const_size = out_hdr->inst_const_bytes;
+    region_params.bss_data_size = out_hdr->bss_data_bytes;
+    region_params.vbios_size = vbios_size;
+    region_params.fw_info = has_meta ? &meta_info : NULL;
+    region_params.window_memory_type = k_fb_win_types;
+
+    st = dmub_srv_calc_region_info(srv, &region_params, out_region_info);
+    if (st != DMUB_STATUS_OK ||
+        out_region_info->num_regions != DMUB_WINDOW_TOTAL ||
+        out_region_info->fb_size == 0u) {
+        return NAGI_PHX_ERR_IO;
+    }
+
+    /* Verify monotonic, non-wrapping regions bounded by fb_size. */
+    for (i = 0u; i < (uint32_t)out_region_info->num_regions; i++) {
+        if (out_region_info->regions[i].top < out_region_info->regions[i].base) {
+            return NAGI_PHX_ERR_IO;
+        }
+        if (i > 0u && out_region_info->regions[i].base < out_region_info->regions[i - 1u].top) {
+            return NAGI_PHX_ERR_IO;
+        }
+    }
+    if (out_region_info->fb_size < out_region_info->regions[out_region_info->num_regions - 1u].top) {
+        return NAGI_PHX_ERR_IO;
+    }
+
+    if ((out_region_info->regions[DMUB_WINDOW_3_VBIOS].top -
+         out_region_info->regions[DMUB_WINDOW_3_VBIOS].base) < vbios_size) {
+        return NAGI_PHX_ERR_IO;
+    }
+
+    inbox1_base = out_region_info->regions[DMUB_WINDOW_4_MAILBOX].base;
+    inbox1_top = out_region_info->regions[DMUB_WINDOW_4_MAILBOX].top;
+    mailbox_size = inbox1_top - inbox1_base;
+    if (mailbox_size < DMUB_RB_SIZE ||
+        inbox1_top > out_region_info->fb_size ||
+        inbox1_base > (out_region_info->fb_size - DMUB_RB_SIZE)) {
+        return NAGI_PHX_ERR_IO;
+    }
+
+    if (out_fw_version) {
+        *out_fw_version = has_meta ? meta_info.fw_version : out_hdr->header.ucode_version;
+    }
+    return NAGI_PHX_OK;
+}
+
+static int phx_dmub_prepare_vram_windows(NagiPhxAdapter *a,
+                                         const uint8_t *vbios_rom,
+                                         uint32_t vbios_bytes)
+{
+    struct dmub_fb *cw3 = &a->dmub_fb_info.fb[DMUB_WINDOW_3_VBIOS];
+    struct dmub_fb *cw4 = &a->dmub_fb_info.fb[DMUB_WINDOW_4_MAILBOX];
+    struct dmub_fb *cw5 = &a->dmub_fb_info.fb[DMUB_WINDOW_5_TRACEBUFF];
+    struct dmub_fb *cw6 = &a->dmub_fb_info.fb[DMUB_WINDOW_6_FW_STATE];
+    struct dmub_fb *shs = &a->dmub_fb_info.fb[DMUB_WINDOW_SHARED_STATE];
+    uint32_t copy_len = 0u;
+
+    if (!cw3->cpu_addr || !cw4->cpu_addr || !cw5->cpu_addr ||
+        !cw6->cpu_addr || !shs->cpu_addr) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+
+    if (vbios_rom != NULL) {
+        if (vbios_bytes == 0u || vbios_bytes > NAGI_PHX_DMUB_MAX_VBIOS_BYTES ||
+            vbios_bytes > cw3->size) {
+            return NAGI_PHX_ERR_INVALID;
+        }
+        memcpy_toio((volatile void *)cw3->cpu_addr, vbios_rom, vbios_bytes);
+        copy_len = vbios_bytes;
+    } else {
+        size_t cap;
+        size_t got = 0u;
+        int rc;
+
+        if (vbios_bytes != 0u || !a->ops.read_vfct) {
+            return NAGI_PHX_ERR_INVALID;
+        }
+        cap = (cw3->size < NAGI_PHX_DMUB_MAX_VBIOS_BYTES)
+                  ? (size_t)cw3->size
+                  : (size_t)NAGI_PHX_DMUB_MAX_VBIOS_BYTES;
+        rc = a->ops.read_vfct(a->ops.ctx, (uint8_t *)cw3->cpu_addr, cap, &got);
+        if (rc != NAGI_PHX_OK || got == 0u || got > cap || got > (size_t)cw3->size) {
+            return (rc < 0) ? rc : NAGI_PHX_ERR_INVALID;
+        }
+        copy_len = (uint32_t)got;
+    }
+
+    if (cw3->size > copy_len) {
+        memset_io((volatile uint8_t *)cw3->cpu_addr + copy_len, 0, cw3->size - copy_len);
+    }
+    memset_io((volatile void *)cw4->cpu_addr, 0, cw4->size);
+    memset_io((volatile void *)cw5->cpu_addr, 0, cw5->size);
+    memset_io((volatile void *)cw6->cpu_addr, 0, cw6->size);
+    memset_io((volatile void *)shs->cpu_addr, 0, shs->size);
+
+    mb();
+    {
+        uint32_t sink = 0u;
+        if (cw3->size >= 4u) {
+            sink ^= *(volatile const uint32_t *)cw3->cpu_addr;
+        }
+        if (cw4->size >= 4u) {
+            sink ^= *(volatile const uint32_t *)cw4->cpu_addr;
+        }
+        if (cw5->size >= 4u) {
+            sink ^= *(volatile const uint32_t *)cw5->cpu_addr;
+        }
+        if (cw6->size >= 4u) {
+            sink ^= *(volatile const uint32_t *)cw6->cpu_addr;
+        }
+        if (shs->size >= 4u) {
+            sink ^= *(volatile const uint32_t *)shs->cpu_addr;
+        }
+        (void)sink;
+    }
+    a->dmub_vbios_bytes = copy_len;
+    return NAGI_PHX_OK;
+}
+
+static int phx_dmub_fill_boot_info_and_verify(NagiPhxAdapter *a,
+                                              uint32_t before_traps,
+                                              NagiPhxDmubBootInfo *out_info)
+{
+    NagiPhxDmubBootInfo info;
+
+    memset(&info, 0, sizeof(info));
+    info.fw_version = a->dmub_fw_version;
+    info.cntl = phx_dmub_hw_reg_read(a, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_CNTL);
+    info.scratch0 = phx_dmub_hw_reg_read(a, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_SCRATCH0);
+    info.scratch1 = phx_dmub_hw_reg_read(a, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_SCRATCH1);
+    info.scratch14 = phx_dmub_hw_reg_read(a, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_SCRATCH14);
+    info.dmub_bo_size = a->dmub_bo_size;
+    info.dmub_bo_mc_addr = a->dmub_bo_mc_addr;
+    info.cw4_mc_addr = a->dmub_fb_info.fb[DMUB_WINDOW_4_MAILBOX].gpu_addr;
+
+    if (out_info) {
+        *out_info = info;
+    }
+    if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        nagi_phx_hw_access_lost(a)) {
+        return nagi_phx_hw_access_lost(a) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+    }
+    if (nagi_phx_dmub_classify_hw_state(info.cntl, info.scratch0) != NAGI_PHX_DMUB_FW_AND_MAILBOX_READY ||
+        (info.scratch0 & 0x3u) != 0x3u) {
+        return NAGI_PHX_ERR_TIMEOUT;
+    }
+    return NAGI_PHX_OK;
+}
+
+static int phx_dmub_ensure_halted_before_load(NagiPhxAdapter *a)
+{
+    uint32_t before_traps;
+    uint32_t pre_cntl;
+    uint32_t post_cntl;
+    enum dmub_status st;
+
+    if (nagi_phx_hw_access_lost(a)) {
+        phx_dmub_quarantine_bo(a);
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+
+    before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+    pre_cntl = phx_dmub_hw_reg_read(a, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_CNTL);
+    if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        nagi_phx_hw_access_lost(a) ||
+        pre_cntl == 0xFFFFFFFFu) {
+        phx_dmub_quarantine_bo(a);
+        return nagi_phx_hw_access_lost(a) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+    }
+
+    if ((pre_cntl & (uint32_t)DMCUB_CNTL__DMCUB_ENABLE_MASK) == 0u) {
+        return NAGI_PHX_OK;
+    }
+
+    st = dmub_srv_hw_reset(&a->dmub_srv);
+    post_cntl = phx_dmub_hw_reg_read(a, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_CNTL);
+    if (st != DMUB_STATUS_OK ||
+        __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        nagi_phx_hw_access_lost(a) ||
+        post_cntl == 0xFFFFFFFFu ||
+        (post_cntl & (uint32_t)DMCUB_CNTL__DMCUB_ENABLE_MASK) != 0u) {
+        phx_dmub_quarantine_bo(a);
+        return nagi_phx_hw_access_lost(a) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+    }
+    return NAGI_PHX_OK;
+}
+
+static int phx_dmub_program_and_boot(NagiPhxAdapter *a,
+                                     const uint8_t *vbios_rom,
+                                     uint32_t vbios_bytes,
+                                     NagiPhxDmubBootInfo *out_info,
+                                     bool *out_released)
+{
+    struct dmcub_firmware_header_v1_0 hdr;
+    struct dmub_srv_hw_params hw_params;
+    uint32_t before_traps;
+    enum dmub_status st;
+    int rc;
+
+    *out_released = false;
+    a->dmub_hw_started = false;
+    a->dmub_srv.hw_init = false;
+    if (!a->dmub_fw || !a->dmub_fw->data || a->dmub_fw->size < sizeof(hdr) ||
+        !a->dmub_bo || !a->dmub_bo_cpu_va || a->dmub_bo_quarantined) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+
+    memcpy(&hdr, a->dmub_fw->data, sizeof(hdr));
+    if (hdr.header.ucode_array_offset_bytes != PHX_DMUB_HDR_CONTAINER_BYTES ||
+        hdr.inst_const_bytes < PHX_DMUB_MIN_INST_BYTES ||
+        hdr.inst_const_bytes > NAGI_PHX_PSP_FIXED_STAGING ||
+        ((uint64_t)PHX_DMUB_HDR_CONTAINER_BYTES + (uint64_t)hdr.inst_const_bytes) > (uint64_t)a->dmub_fw->size) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+
+    /* Enforce a verified DMCUB halt strictly BEFORE modifying VRAM windows
+     * (CW3..CW6 / SHARED_STATE) or issuing PSP LOAD_IP_FW(51). */
+    rc = phx_dmub_ensure_halted_before_load(a);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    rc = phx_dmub_prepare_vram_windows(a, vbios_rom, vbios_bytes);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    rc = nagi_phx_psp_load_dmub_fw(a,
+                                   a->dmub_fw->data + hdr.header.ucode_array_offset_bytes,
+                                   hdr.inst_const_bytes);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    memset(&hw_params, 0, sizeof(hw_params));
+    hw_params.fb_info = &a->dmub_fb_info;
+    hw_params.psp_version = a->adev.psp.sos.fw_version;
+    hw_params.load_inst_const = false;
+    hw_params.skip_panel_power_sequence = true;
+    hw_params.disable_z10 = true;
+    hw_params.dpia_supported = true;
+    hw_params.disable_dpia = false;
+    hw_params.dpia_hpd_int_enable_supported = false;
+    hw_params.usb4_cm_version = false;
+
+    before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+    st = dmub_srv_hw_init(&a->dmub_srv, &hw_params);
+    *out_released = true;
+    if (st != DMUB_STATUS_OK ||
+        __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        nagi_phx_hw_access_lost(a)) {
+        return nagi_phx_hw_access_lost(a) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+    }
+
+    st = dmub_srv_wait_for_auto_load(&a->dmub_srv, PHX_DMUB_DEFAULT_TIMEOUT_US);
+    if (st != DMUB_STATUS_OK) {
+        (void)phx_dmub_fill_boot_info_and_verify(a, before_traps, out_info);
+        return (st == DMUB_STATUS_TIMEOUT) ? NAGI_PHX_ERR_TIMEOUT : NAGI_PHX_ERR_IO;
+    }
+
+    rc = phx_dmub_fill_boot_info_and_verify(a, before_traps, out_info);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    a->dmub_hw_started = true;
+    return NAGI_PHX_OK;
+}
+
+int nagi_phx_dmub_load_and_init(NagiPhxAdapter *adapter,
+                                const uint8_t *vbios_rom,
+                                uint32_t vbios_bytes,
+                                NagiPhxDmubBootInfo *out_info)
+{
+    static const enum dmub_window_memory_type k_fb_win_types[DMUB_WINDOW_TOTAL] = { 0 };
+    struct dmcub_firmware_header_v1_0 hdr;
+    struct dmub_srv_memory_params mem_params;
+    uint32_t fw_version = 0u;
+    bool has_hw_support = false;
+    bool released = false;
+    enum dmub_status st;
+    int rc;
+
+    if (out_info) {
+        memset(out_info, 0, sizeof(*out_info));
+    }
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_dmub_load_and_init", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    if (!vbios_rom || vbios_bytes == 0u || vbios_bytes > NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (!adapter->dmu_present) {
+        return NAGI_PHX_ERR_NODEV;
+    }
+    if (nagi_phx_hw_access_lost(adapter) ||
+        nagi_phx_forward_op_blocked(adapter) ||
+        !adapter->psp_ring_active) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    if (adapter->dmub_bo != NULL || adapter->dmub_fw != NULL) {
+        return NAGI_PHX_ERR_BUSY;
+    }
+
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    rc = phx_dmub_ensure_srv(adapter);
+    if (rc != NAGI_PHX_OK) {
+        goto fail;
+    }
+
+    st = dmub_srv_has_hw_support(&adapter->dmub_srv, &has_hw_support);
+    if (st != DMUB_STATUS_OK || nagi_phx_hw_access_lost(adapter)) {
+        rc = nagi_phx_hw_access_lost(adapter) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+        goto fail;
+    }
+    if (!has_hw_support) {
+        rc = NAGI_PHX_ERR_NOTSUPP;
+        goto fail;
+    }
+
+    rc = amdgpu_ucode_request(&adapter->adev,
+                              &adapter->dmub_fw,
+                              AMDGPU_UCODE_REQUIRED,
+                              "dcn_3_1_4_dmcub.bin");
+    if (rc != 0 || !adapter->dmub_fw || !adapter->dmub_fw->data ||
+        adapter->dmub_fw->size > (size_t)UINT32_MAX) {
+        rc = (rc < 0) ? rc : NAGI_PHX_ERR_IO;
+        goto fail;
+    }
+
+    rc = phx_dmub_validate_and_calc_regions(adapter->dmub_fw->data,
+                                            (uint32_t)adapter->dmub_fw->size,
+                                            vbios_bytes,
+                                            &adapter->dmub_srv,
+                                            &hdr,
+                                            &adapter->dmub_region_info,
+                                            &fw_version);
+    if (rc != NAGI_PHX_OK) {
+        goto fail;
+    }
+    if (hdr.inst_const_bytes > NAGI_PHX_PSP_FIXED_STAGING) {
+        rc = NAGI_PHX_ERR_INVALID;
+        goto fail;
+    }
+    adapter->dmub_fw_version = fw_version;
+
+    rc = amdgpu_bo_create_kernel(&adapter->adev,
+                                 (unsigned long)adapter->dmub_region_info.fb_size,
+                                 (int)PHX_DMUB_FB_ALIGNMENT_BYTES,
+                                 AMDGPU_GEM_DOMAIN_VRAM,
+                                 &adapter->dmub_bo,
+                                 &adapter->dmub_bo_mc_addr,
+                                 &adapter->dmub_bo_cpu_va);
+    if (rc != 0 || !adapter->dmub_bo || !adapter->dmub_bo_cpu_va ||
+        adapter->dmub_bo_mc_addr == 0ULL) {
+        rc = (rc < 0) ? rc : NAGI_PHX_ERR_NOMEM;
+        goto fail;
+    }
+    adapter->dmub_bo_size = adapter->dmub_region_info.fb_size;
+    adapter->dmub_bo_quarantined = false;
+
+    memset(&mem_params, 0, sizeof(mem_params));
+    mem_params.region_info = &adapter->dmub_region_info;
+    mem_params.cpu_fb_addr = adapter->dmub_bo_cpu_va;
+    mem_params.gpu_fb_addr = adapter->dmub_bo_mc_addr;
+    mem_params.window_memory_type = k_fb_win_types;
+
+    st = dmub_srv_calc_mem_info(&adapter->dmub_srv, &mem_params, &adapter->dmub_fb_info);
+    if (st != DMUB_STATUS_OK || adapter->dmub_fb_info.num_fb < DMUB_WINDOW_TOTAL) {
+        rc = NAGI_PHX_ERR_IO;
+        goto fail;
+    }
+
+    rc = phx_dmub_program_and_boot(adapter, vbios_rom, vbios_bytes, out_info, &released);
+    if (rc != NAGI_PHX_OK) {
+        goto fail;
+    }
+
+    nagi_phx_scope_leave(adapter);
+    return NAGI_PHX_OK;
+
+fail:
+    if (released) {
+        nagi_phx_unwind_enter(adapter);
+        (void)phx_dmub_halt_and_quarantine(adapter, nagi_phx_hw_access_lost(adapter), true);
+        nagi_phx_unwind_leave(adapter);
+    }
+    /* Initial-boot fail-soft cleanup: free BO (unless quarantined) and FW -> NULL so
+     * a later TDR restart sees dmub_bo == NULL and never attempts VRAM allocation. */
+    phx_dmub_release_resources(adapter, !adapter->dmub_bo_quarantined);
+    adapter->dmub_hw_started = false;
+    nagi_phx_scope_leave(adapter);
+    return rc;
+}
+
+int nagi_phx_dmub_resume(NagiPhxAdapter *adapter,
+                         const uint8_t *vbios_rom,
+                         uint32_t vbios_bytes,
+                         NagiPhxDmubBootInfo *out_info)
+{
+    uint32_t before_traps;
+    bool is_hw_init = false;
+    bool released = false;
+    int rc;
+
+    if (out_info) {
+        memset(out_info, 0, sizeof(*out_info));
+    }
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_dmub_resume", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    if (!adapter->dmu_present) {
+        return NAGI_PHX_ERR_NODEV;
+    }
+    if (nagi_phx_hw_access_lost(adapter) ||
+        nagi_phx_forward_op_blocked(adapter) ||
+        !adapter->psp_ring_active ||
+        !adapter->dmub_bo || !adapter->dmub_bo_cpu_va ||
+        !adapter->dmub_fw || !adapter->dmub_fw->data ||
+        adapter->dmub_bo_quarantined ||
+        adapter->dmub_fb_info.num_fb < DMUB_WINDOW_TOTAL) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    if (vbios_rom != NULL) {
+        if (vbios_bytes == 0u || vbios_bytes > NAGI_PHX_DMUB_MAX_VBIOS_BYTES ||
+            vbios_bytes > adapter->dmub_fb_info.fb[DMUB_WINDOW_3_VBIOS].size) {
+            return NAGI_PHX_ERR_INVALID;
+        }
+    } else if (vbios_bytes != 0u || !adapter->ops.read_vfct) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    rc = phx_dmub_ensure_srv(adapter);
+    if (rc != NAGI_PHX_OK) {
+        nagi_phx_scope_leave(adapter);
+        return rc;
+    }
+
+    before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+    if (adapter->dmub_hw_started &&
+        dmub_srv_is_hw_init(&adapter->dmub_srv, &is_hw_init) == DMUB_STATUS_OK &&
+        is_hw_init &&
+        dmub_srv_wait_for_auto_load(&adapter->dmub_srv, PHX_DMUB_DEFAULT_TIMEOUT_US) == DMUB_STATUS_OK) {
+        rc = phx_dmub_fill_boot_info_and_verify(adapter, before_traps, out_info);
+        if (rc == NAGI_PHX_OK) {
+            nagi_phx_scope_leave(adapter);
+            return NAGI_PHX_OK;
+        }
+    }
+
+    if (nagi_phx_forward_op_blocked(adapter) || nagi_phx_hw_access_lost(adapter)) {
+        nagi_phx_unwind_enter(adapter);
+        (void)phx_dmub_halt_and_quarantine(adapter, nagi_phx_hw_access_lost(adapter), true);
+        nagi_phx_unwind_leave(adapter);
+        nagi_phx_scope_leave(adapter);
+        return nagi_phx_hw_access_lost(adapter) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+    }
+
+    rc = phx_dmub_program_and_boot(adapter, vbios_rom, vbios_bytes, out_info, &released);
+    if (rc != NAGI_PHX_OK && released) {
+        nagi_phx_unwind_enter(adapter);
+        (void)phx_dmub_halt_and_quarantine(adapter, nagi_phx_hw_access_lost(adapter), true);
+        nagi_phx_unwind_leave(adapter);
+    }
+    nagi_phx_scope_leave(adapter);
+    return rc;
+}
+
+static noinline enum dmub_status phx_dmub_create_nop_srv(struct dmub_srv *srv)
+{
+    struct dmub_srv_create_params create_params;
+
+    memset(srv, 0, sizeof(*srv));
+    memset(&create_params, 0, sizeof(create_params));
+    create_params.asic = DMUB_ASIC_DCN314;
+    create_params.funcs.reg_read = phx_dmub_nop_read;
+    create_params.funcs.reg_write = phx_dmub_nop_write;
+    create_params.user_ctx = NULL;
+    return dmub_srv_create(srv, &create_params);
+}
+
+int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmubWindowInfo *out_info)
+{
+    struct dmcub_firmware_header_v1_0 hdr;
+    struct dmub_srv srv;
+    struct dmub_srv_region_info region_info;
+    enum dmub_status st;
+    int rc;
+
     if (out_info) {
         memset(out_info, 0, sizeof(*out_info));
     }
@@ -388,107 +1064,21 @@ int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmu
         return NAGI_PHX_ERR_INVALID;
     }
 
-    memcpy(&hdr, fw_blob, sizeof(hdr));
-
-    /* Validate dmcub_firmware_header_v1_0 fields and payload bounds. */
-    if (hdr.header.header_version_major != 1u) {
-        return NAGI_PHX_ERR_INVALID;
-    }
-    if (hdr.header.header_size_bytes < (uint32_t)sizeof(hdr) ||
-        hdr.header.header_size_bytes > PHX_DMUB_HDR_CONTAINER_BYTES) {
-        return NAGI_PHX_ERR_INVALID;
-    }
-    if (hdr.header.ucode_array_offset_bytes != PHX_DMUB_HDR_CONTAINER_BYTES) {
-        return NAGI_PHX_ERR_INVALID;
-    }
-    if (hdr.header.size_bytes != 0u && hdr.header.size_bytes > fw_bytes) {
-        return NAGI_PHX_ERR_INVALID;
-    }
-    /* Prevent unsigned underflow in upstream dmub_srv_get_fw_meta_info_from_raw_fw
-     * (which subtracts 256 twice from inst_const_size) and cap section sizes. */
-    if (hdr.inst_const_bytes < PHX_DMUB_MIN_INST_BYTES ||
-        hdr.inst_const_bytes > PHX_DMUB_MAX_SECTION_BYTES ||
-        hdr.bss_data_bytes > PHX_DMUB_MAX_SECTION_BYTES) {
-        return NAGI_PHX_ERR_INVALID;
-    }
-
-    required_bytes = (uint64_t)PHX_DMUB_HDR_CONTAINER_BYTES +
-                     (uint64_t)hdr.inst_const_bytes +
-                     (uint64_t)hdr.bss_data_bytes;
-    if (required_bytes > (uint64_t)fw_bytes) {
-        return NAGI_PHX_ERR_INVALID;
-    }
-
-    memset(&srv, 0, sizeof(srv));
-    memset(&create_params, 0, sizeof(create_params));
-    create_params.asic = DMUB_ASIC_DCN314;
-    create_params.funcs.reg_read = phx_dmub_nop_read;
-    create_params.funcs.reg_write = phx_dmub_nop_write;
-    create_params.user_ctx = NULL;
-
-    st = dmub_srv_create(&srv, &create_params);
+    st = phx_dmub_create_nop_srv(&srv);
     if (st != DMUB_STATUS_OK) {
         return NAGI_PHX_ERR_IO;
     }
 
-    blob_bytes = (const uint8_t *)fw_blob;
-    memset(&meta_params, 0, sizeof(meta_params));
-    memset(&meta_info, 0, sizeof(meta_info));
-    meta_params.fw_inst_const = blob_bytes + PHX_DMUB_HDR_CONTAINER_BYTES;
-    meta_params.inst_const_size = hdr.inst_const_bytes;
-    if (hdr.bss_data_bytes > 0u) {
-        meta_params.fw_bss_data = blob_bytes + PHX_DMUB_HDR_CONTAINER_BYTES + hdr.inst_const_bytes;
-        meta_params.bss_data_size = hdr.bss_data_bytes;
-    }
-    if (dmub_srv_get_fw_meta_info_from_raw_fw(&meta_params, &meta_info) == DMUB_STATUS_OK) {
-        has_meta = true;
-        if (meta_info.fw_region_size > PHX_DMUB_MAX_SECTION_BYTES ||
-            meta_info.trace_buffer_size > PHX_DMUB_MAX_SECTION_BYTES ||
-            meta_info.shared_state_size > PHX_DMUB_MAX_SECTION_BYTES) {
-            dmub_srv_destroy(&srv);
-            return NAGI_PHX_ERR_INVALID;
-        }
-    }
-
-    memset(&region_params, 0, sizeof(region_params));
-    memset(&region_info, 0, sizeof(region_info));
-    region_params.inst_const_size = hdr.inst_const_bytes;
-    region_params.bss_data_size = hdr.bss_data_bytes;
-    region_params.vbios_size = 64u * 1024u;
-    region_params.fw_info = has_meta ? &meta_info : NULL;
-    region_params.window_memory_type = k_fb_win_types;
-
-    st = dmub_srv_calc_region_info(&srv, &region_params, &region_info);
+    rc = phx_dmub_validate_and_calc_regions(fw_blob,
+                                            fw_bytes,
+                                            64u * 1024u,
+                                            &srv,
+                                            &hdr,
+                                            &region_info,
+                                            NULL);
     dmub_srv_destroy(&srv);
-
-    if (st != DMUB_STATUS_OK ||
-        region_info.num_regions == 0u ||
-        region_info.num_regions > DMUB_WINDOW_TOTAL ||
-        region_info.num_regions <= DMUB_WINDOW_4_MAILBOX ||
-        region_info.fb_size == 0u) {
-        return NAGI_PHX_ERR_IO;
-    }
-
-    /* Verify monotonic, non-wrapping regions bounded by fb_size. */
-    for (i = 0u; i < (uint32_t)region_info.num_regions; i++) {
-        if (region_info.regions[i].top < region_info.regions[i].base) {
-            return NAGI_PHX_ERR_IO;
-        }
-        if (i > 0u && region_info.regions[i].base < region_info.regions[i - 1u].top) {
-            return NAGI_PHX_ERR_IO;
-        }
-    }
-    if (region_info.fb_size < region_info.regions[region_info.num_regions - 1u].top) {
-        return NAGI_PHX_ERR_IO;
-    }
-
-    inbox1_base = region_info.regions[DMUB_WINDOW_4_MAILBOX].base;
-    inbox1_top = region_info.regions[DMUB_WINDOW_4_MAILBOX].top;
-    mailbox_size = inbox1_top - inbox1_base;
-    if (mailbox_size < DMUB_RB_SIZE ||
-        inbox1_top > region_info.fb_size ||
-        inbox1_base > (region_info.fb_size - DMUB_RB_SIZE)) {
-        return NAGI_PHX_ERR_IO;
+    if (rc != NAGI_PHX_OK) {
+        return rc;
     }
 
     out_info->fb_size = region_info.fb_size;
@@ -496,7 +1086,7 @@ int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmu
     out_info->region_count = (uint32_t)region_info.num_regions;
     out_info->inst_const_size = hdr.inst_const_bytes;
     out_info->bss_data_size = hdr.bss_data_bytes;
-    out_info->inbox1_offset = inbox1_base;
+    out_info->inbox1_offset = region_info.regions[DMUB_WINDOW_4_MAILBOX].base;
     out_info->inbox1_size = DMUB_RB_SIZE;
     return NAGI_PHX_OK;
 }

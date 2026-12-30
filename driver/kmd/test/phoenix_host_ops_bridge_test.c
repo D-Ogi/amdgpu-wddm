@@ -912,6 +912,44 @@ static void test_bar5_and_smn_allowlists(void)
         CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0x00000005u, 0x00000107u) == 0);
         CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0x00000000u, 0x00000001u) == 0);
         CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0xFFFFFFFFu, 0xFFFFFF00u) == 0);
+
+        /* DMUB boot/resume failure classification (fail-closed vs eDP-only fail-soft). */
+        {
+            NagiPhxStatus dmubSt;
+            memset(&dmubSt, 0, sizeof(dmubSt));
+            dmubSt.started = true;
+            dmubSt.gfx_power_state = NAGI_PHX_GFX_POWER_ON;
+
+            /* Clean soft-fail (missing VFCT/FW, cleanly halted timeout) -> STATUS_SUCCESS. */
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 0);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_SUCCESS);
+
+            /* Poisoned same-boot rebind -> STATUS_DEVICE_HARDWARE_ERROR. */
+            dmubSt.same_boot_rebind_forbidden = true;
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            dmubSt.same_boot_rebind_forbidden = false;
+
+            /* Trapped adapter -> STATUS_DEVICE_HARDWARE_ERROR. */
+            dmubSt.trapped = true;
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            dmubSt.trapped = false;
+
+            /* Lost hardware access (D3 / HIBERNATE) -> STATUS_DEVICE_HARDWARE_ERROR. */
+            dmubSt.gfx_power_state = NAGI_PHX_GFX_POWER_D3;
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            dmubSt.gfx_power_state = NAGI_PHX_GFX_POWER_HIBERNATE;
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            dmubSt.gfx_power_state = NAGI_PHX_GFX_POWER_ON;
+
+            /* Status query error or NULL -> fail closed to STATUS_DEVICE_HARDWARE_ERROR. */
+            CHECK(Bc250PhxDmubFailureIsFatal(0) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_ERR_INVALID, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, 0) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+        }
     }
 }
 

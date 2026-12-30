@@ -2826,7 +2826,9 @@ PhxOpReadVfct(void *ctx, uint8_t *out_buf, size_t buf_len, size_t *out_len)
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return NAGI_PHX_ERR_IRQL;
     /* The consumer requests the selected PCI ROM, not the ACPI envelope. */
     rom = &state->DisplayRom.Image;
-    if (!rom->Bytes || !rom->Length) return NAGI_PHX_ERR_NOTSUPP;
+    if (!rom->Bytes || !rom->Length || rom->Length > NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+        return NAGI_PHX_ERR_NOTSUPP;
+    }
     if (buf_len < rom->Length) return NAGI_PHX_ERR_NOSPC;
     RtlCopyMemory(out_buf, rom->Bytes, rom->Length);
     *out_len = rom->Length;

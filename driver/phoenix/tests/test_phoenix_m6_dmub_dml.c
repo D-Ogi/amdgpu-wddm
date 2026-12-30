@@ -1180,9 +1180,12 @@ static void test_dmub_seg2_allowlist_and_halt(void)
 
     rc = nagi_phx_adapter_create(&inv, &ops, &a);
     CHECK(rc == NAGI_PHX_OK && a != NULL, "DMUB_HALT_ADAPTER_CREATE");
+    CHECK(nagi_phx_dmub_is_ready(NULL) == 0, "DMUB_IS_READY_NULL_ZERO");
     if (a) {
+        CHECK(nagi_phx_dmub_is_ready(a) == 0, "DMUB_IS_READY_BEFORE_BOOT_ZERO");
         rc = nagi_phx_dmub_halt_foreign(a, &hi);
         CHECK(rc == NAGI_PHX_OK &&
+              nagi_phx_dmub_is_ready(a) == 0 &&
               hi.hw_supported == 1u &&
               hi.pre_cntl == 0x001900C6u &&
               hi.pre_scratch0 == 0x3u &&
