@@ -15,7 +15,7 @@
 // and the command list runs on the immediate context with RestoreContextState TRUE. FALSE would put
 // the application's immediate context back to its default state, so this class never passes it.
 #pragma once
-#include "../gpu/decoder.h"
+#include "../gpu/export_pass.h"
 #include "../syntax/params.h"
 #include "../syntax/picture_decoder.h"
 #include <cstdint>

@@ -75,7 +75,8 @@ $shaders = @(
     @{ File = 'cs_intra.hlsl'; Entry = 'CSIntra'; Header = 'cs_intra.h' },
     @{ File = 'cs_deblock.hlsl'; Entry = 'CSDeblock'; Header = 'cs_deblock.h' },
     @{ File = 'cs_inter.hlsl'; Entry = 'CSInter'; Header = 'cs_inter.h' },
-    @{ File = 'cs_export.hlsl'; Entry = 'CSExport'; Header = 'cs_export.h' }
+    @{ File = 'cs_export.hlsl'; Entry = 'CSExport'; Header = 'cs_export.h' },
+    @{ File = 'cs_upload_export.hlsl'; Entry = 'CSUploadExport'; Header = 'cs_upload_export.h' }
 )
 foreach ($s in $shaders) {
     Invoke-Bc250H264FxcShader -Fxc $fxc -Target 'cs_5_0' -Entry $s.Entry `
@@ -93,7 +94,7 @@ $sources = @((Join-Path $shared 'h264_tables.cpp'), (Join-Path $shared 'cabac_ta
               'syntax\picture_decoder.cpp', 'reference\reconstruct.cpp',
               'cpu\cpu_store.cpp', 'cpu\avx2_kernels.cpp', 'cpu\row_reconstructor.cpp', 'cpu\row_pipeline.cpp',
               'gpu\passes.cpp',
-              'gpu\picture_store.cpp', 'gpu\pass_runner.cpp', 'gpu\export_pass.cpp', 'gpu\decoder.cpp',
+              'gpu\picture_store.cpp', 'gpu\pass_runner.cpp', 'gpu\export_pass.cpp', 'gpu\upload_export.cpp', 'gpu\decoder.cpp',
               'gpu\d3d11_executor.cpp', 'dxva\picture_params.cpp', 'dxva\frame_decoder.cpp',
               'tests\gpu_gate.cpp', 'tests\submit_gate.cpp', 'tests\host_model.cpp', 'tests\dxva_frames.cpp',
               'tests\h264dec_host.cpp') |

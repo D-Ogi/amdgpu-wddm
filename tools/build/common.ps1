@@ -731,7 +731,8 @@ function Get-Bc250H264DecodeSources([string]$Repo, [switch]$Lab) {
     $sources = @((Join-Path $shared 'h264_tables.cpp'), (Join-Path $shared 'cabac_tables.cpp')) +
         (@('syntax\bitreader.cpp', 'syntax\slice_header.cpp', 'syntax\cavlc.cpp', 'syntax\cavlc_reader.cpp',
            'syntax\cabac_reader.cpp', 'syntax\ref_lists.cpp', 'syntax\scaling.cpp', 'syntax\picture_decoder.cpp',
-           'gpu\passes.cpp', 'gpu\picture_store.cpp', 'gpu\pass_runner.cpp', 'gpu\export_pass.cpp', 'gpu\decoder.cpp',
+           'cpu\cpu_store.cpp', 'cpu\avx2_kernels.cpp', 'cpu\row_reconstructor.cpp', 'cpu\row_pipeline.cpp',
+           'gpu\upload_export.cpp',
            'dxva\picture_params.cpp', 'dxva\frame_decoder.cpp') | ForEach-Object { Join-Path $decode $_ })
     [pscustomobject]@{ Sources = $sources; Includes = @("/I$decode\syntax", "/I$shared") }
 }

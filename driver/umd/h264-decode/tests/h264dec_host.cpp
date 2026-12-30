@@ -32,6 +32,7 @@
 #include "decoder_bounds.h"
 #include "fuzz_corrupt.h"
 #include "nv12_target.h"
+#include "upload_export_gate.h"
 #include "../cpu/cpu_store.h"
 #include "../cpu/row_pipeline.h"
 #include "../cpu/row_reconstructor.h"
@@ -309,6 +310,8 @@ int SelfTest() {
           "AVX2 row reconstructor matches CPU reference byte for byte");
     check(tests::RowPipelineSelfTest() == 0,
           "persistent 2-thread SPSC row pipeline matches reference and aborts cleanly");
+    check(tests::UploadExportAndFrameDecoderSelfTest() == 0,
+          "4-px/thread NV12 upload export and FrameDecoder cutover");
     {
         // L-1 / C-1 Guard B: PassRunner refuses null device and invalid picture plan.
         gpu::PassRunner runner;
@@ -1128,8 +1131,162 @@ int BenchPipe(const char *streamPath, unsigned iters) {
     return 0;
 }
 
+int BenchE2e(const char *streamPath, unsigned iters, bool hardware, bool gpuSync, const char *csvPath) {
+    std::vector<uint8_t> data;
+    if (!ReadFile(streamPath, data)) { fprintf(stderr, "cannot read %s\n", streamPath); return 2; }
+
+    struct CapturedDxva {
+        tests::DxvaFrame frame;
+        std::vector<uint8_t> expectNv12;
+        unsigned current = 0;
+        uint16_t widthMbs = 0, heightMbs = 0;
+        bool isIdr = false;
+    };
+    std::vector<CapturedDxva> pics;
+    {
+        host::StreamDecoder sd;
+        sd.SetPictureWatcher([&](const DecodedPicture &, const host::PictureSurfaces &surf, const Frame &cpu) {
+            if (!surf.reconstructed || !surf.params || !surf.scaling) return;
+            CapturedDxva c;
+            c.current = surf.current;
+            c.widthMbs = surf.params->widthMbs;
+            c.heightMbs = surf.params->heightMbs;
+            for (size_t i = 0; i < surf.sliceCount; ++i) {
+                if (surf.slices[i].size > 0 && (surf.slices[i].data[0] & 31u) == 5u) c.isIdr = true;
+            }
+            tests::MakeDxvaFrame(*surf.params, *surf.scaling, surf.slices, surf.sliceCount,
+                                 static_cast<uint32_t>(pics.size() + 1u), c.frame);
+            tests::ToNv12(cpu, c.expectNv12);
+            pics.push_back(std::move(c));
+        });
+        if (!sd.DecodeStream(data.data(), data.size(), [](const host::OutputPicture &) {})) {
+            fprintf(stderr, "bench-e2e: stream decode failed (%s)\n", sd.Stats().firstProblem.c_str());
+            return 1;
+        }
+    }
+    if (pics.empty()) { fprintf(stderr, "bench-e2e: no pictures\n"); return 1; }
+
+    gpu::D3d11Executor exec;
+    std::string err;
+    if (!exec.Initialize(!hardware, err)) {
+        fprintf(stderr, "bench-e2e: D3D11 init failed: %s\n", err.c_str());
+        return 1;
+    }
+
+    const uint16_t wMbs = pics[0].widthMbs, hMbs = pics[0].heightMbs;
+    dxva::FrameDecoder fd;
+    tests::Nv12Target target;
+    if (!fd.Initialize(exec.Device(), wMbs, hMbs, StoreCompare::kSlots, dxva::SliceForm::shortForm, err) ||
+        !target.Create(exec.Device(), unsigned(wMbs) * 16u, unsigned(hMbs) * 16u, 0, err)) {
+        fprintf(stderr, "bench-e2e: FrameDecoder/Nv12Target init failed: %s\n", err.c_str());
+        return 1;
+    }
+
+    ID3D11Query *eventQuery = nullptr;
+    if (gpuSync) {
+        D3D11_QUERY_DESC qd{};
+        qd.Query = D3D11_QUERY_EVENT;
+        if (FAILED(exec.Device()->CreateQuery(&qd, &eventQuery))) {
+            fprintf(stderr, "bench-e2e: CreateQuery(EVENT) failed\n");
+            return 1;
+        }
+    }
+
+    auto runOne = [&](const CapturedDxva &c, dxva::FrameResult &res) -> bool {
+        return fd.Begin(c.current, err) &&
+               fd.Submit(dxva::BufferKind::pictureParams, &c.frame.pp, sizeof(c.frame.pp), err) &&
+               fd.Submit(dxva::BufferKind::qmatrix, &c.frame.qmatrix, sizeof(c.frame.qmatrix), err) &&
+               fd.Submit(dxva::BufferKind::sliceControl, c.frame.slices.data(),
+                         uint32_t(c.frame.slices.size() * sizeof(c.frame.slices[0])), err) &&
+               fd.Submit(dxva::BufferKind::bitstream, c.frame.bitstream.data(),
+                         uint32_t(c.frame.bitstream.size()), err) &&
+               fd.End(exec.Context(), target.Planes(), res, err);
+    };
+
+    // Validation pass: verify every frame's exported NV12 matches reference byte-for-byte.
+    for (size_t pi = 0; pi < pics.size(); ++pi) {
+        dxva::FrameResult res{};
+        if (!runOne(pics[pi], res)) {
+            fprintf(stderr, "bench-e2e: validation frame %zu failed: %s\n", pi, err.c_str());
+            if (eventQuery) eventQuery->Release();
+            return 1;
+        }
+        std::vector<uint8_t> got;
+        if (!target.Read(exec.Context(), got, err)) {
+            fprintf(stderr, "bench-e2e: validation readback %zu failed: %s\n", pi, err.c_str());
+            if (eventQuery) eventQuery->Release();
+            return 1;
+        }
+        const std::string diff = target.Difference(pics[pi].expectNv12, got);
+        if (!diff.empty()) {
+            fprintf(stderr, "bench-e2e: validation frame %zu mismatch: %s\n", pi, diff.c_str());
+            if (eventQuery) eventQuery->Release();
+            return 1;
+        }
+    }
+
+    FILE *csv = nullptr;
+    if (csvPath) {
+        if (fopen_s(&csv, csvPath, "wb") != 0 || !csv) {
+            fprintf(stderr, "bench-e2e: cannot open csv %s\n", csvPath);
+            if (eventQuery) eventQuery->Release();
+            return 2;
+        }
+        fprintf(csv, "pass,frame,type,ms\n");
+    }
+
+    std::vector<double> pMs, iMs;
+    const unsigned totalPasses = iters + 1u; // pass 0 = warm-up
+    for (unsigned pass = 0; pass < totalPasses; ++pass) {
+        for (size_t pi = 0; pi < pics.size(); ++pi) {
+            dxva::FrameResult res{};
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!runOne(pics[pi], res)) {
+                fprintf(stderr, "bench-e2e: pass %u frame %zu failed: %s\n", pass, pi, err.c_str());
+                if (csv) fclose(csv);
+                if (eventQuery) eventQuery->Release();
+                return 1;
+            }
+            if (eventQuery) {
+                exec.Context()->End(eventQuery);
+                exec.Context()->Flush();
+                BOOL done = FALSE;
+                while (exec.Context()->GetData(eventQuery, &done, sizeof(done), 0) == S_FALSE) {}
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (pass > 0) {
+                (pics[pi].isIdr ? iMs : pMs).push_back(ms);
+                if (csv) fprintf(csv, "%u,%zu,%s,%.6f\n", pass, pi, pics[pi].isIdr ? "IDR" : "P", ms);
+            }
+        }
+    }
+    if (csv) fclose(csv);
+    if (eventQuery) eventQuery->Release();
+
+    auto stats = [](std::vector<double> &v, double &mean, double &mn, double &med, double &p95) {
+        if (v.empty()) { mean = mn = med = p95 = 0.0; return; }
+        double sum = 0.0;
+        for (double x : v) sum += x;
+        mean = sum / double(v.size());
+        std::sort(v.begin(), v.end());
+        mn = v.front();
+        med = v[v.size() / 2];
+        p95 = v[(v.size() * 95u) / 100u];
+    };
+    double mean, mn, med, p95;
+    printf("bench-e2e: %s (%zu pics, %u timed passes, device=%s, sync=%s, NV12 byte-exact verified)\n",
+           streamPath, pics.size(), iters, exec.AdapterName().c_str(), gpuSync ? "event" : "async");
+    stats(pMs, mean, mn, med, p95);
+    printf("  P-frames   (%zu samples): mean=%.3f ms min=%.3f med=%.3f p95=%.3f\n",
+           pMs.size(), mean, mn, med, p95);
+    stats(iMs, mean, mn, med, p95);
+    printf("  IDR-frames (%zu samples): mean=%.3f ms min=%.3f med=%.3f p95=%.3f\n",
+           iMs.size(), mean, mn, med, p95);
+    return 0;
+}
+
 int Decode(const char *stream, const char *refPath, const char *outPath, bool compareGpu, bool compareCpu,
-           bool comparePipe) {
+           bool comparePipe, bool compareDxva) {
     std::vector<uint8_t> data, ref;
     if (!ReadFile(stream, data)) { fprintf(stderr, "cannot read %s\n", stream); return 2; }
     if (refPath && !ReadFile(refPath, ref)) { fprintf(stderr, "cannot read %s\n", refPath); return 2; }
@@ -1137,6 +1294,7 @@ int Decode(const char *stream, const char *refPath, const char *outPath, bool co
     if (outPath && (fopen_s(&out, outPath, "wb") != 0 || !out)) { fprintf(stderr, "cannot write %s\n", outPath); return 2; }
 
     host::StreamDecoder dec;
+    std::unique_ptr<gpu::D3d11Executor> dxvaExec;
     std::unique_ptr<GpuCompare> gpuCompare;
     std::unique_ptr<StoreCompare> storeCompare;
     std::unique_ptr<DxvaCompare> dxvaCompare;
@@ -1159,8 +1317,18 @@ int Decode(const char *stream, const char *refPath, const char *outPath, bool co
         dxvaCompare.reset(new DxvaCompare);
         dxvaCompare->device = gpuCompare->exec.Device();
         dxvaCompare->context = gpuCompare->exec.Context();
+    } else if (compareDxva) {
+        dxvaExec.reset(new gpu::D3d11Executor);
+        std::string error;
+        if (!dxvaExec->Initialize(true, error)) {
+            fprintf(stderr, "the GPU device could not be created: %s\n", error.c_str());
+            return 2;
+        }
+        dxvaCompare.reset(new DxvaCompare);
+        dxvaCompare->device = dxvaExec->Device();
+        dxvaCompare->context = dxvaExec->Context();
     }
-    if (compareGpu || compareCpu || comparePipe) {
+    if (compareGpu || compareCpu || comparePipe || compareDxva) {
         GpuCompare *g = gpuCompare.get();
         StoreCompare *s = storeCompare.get();
         DxvaCompare *x = dxvaCompare.get();
@@ -1304,20 +1472,38 @@ int main(int argc, char **argv) {
         }
         return BenchPipe(argv[2], iters);
     }
+    if (argc >= 3 && !strcmp(argv[1], "--bench-e2e")) {
+        unsigned iters = 5;
+        bool hw = false, sync = false;
+        const char *csv = nullptr;
+        for (int i = 3; i < argc; ++i) {
+            if (!strcmp(argv[i], "--hw")) { hw = true; continue; }
+            if (!strcmp(argv[i], "--sync")) { sync = true; continue; }
+            if (!strcmp(argv[i], "--iters") && i + 1 < argc) {
+                iters = static_cast<unsigned>(strtoul(argv[++i], nullptr, 0));
+                continue;
+            }
+            if (!strcmp(argv[i], "--csv") && i + 1 < argc) { csv = argv[++i]; continue; }
+            fprintf(stderr, "unknown option %s\n", argv[i]);
+            return 2;
+        }
+        return BenchE2e(argv[2], iters, hw, sync, csv);
+    }
     if (argc >= 3 && !strcmp(argv[1], "--decode")) {
         const char *ref = nullptr, *out = nullptr;
-        bool gpu = false, cpu = false, pipe = false;
+        bool gpu = false, cpu = false, pipe = false, dxva = false;
         for (int i = 3; i < argc; ++i) {
             if (!strcmp(argv[i], "--gpu")) { gpu = true; continue; }
             if (!strcmp(argv[i], "--cpu")) { cpu = true; continue; }
             if (!strcmp(argv[i], "--pipe")) { pipe = true; continue; }
+            if (!strcmp(argv[i], "--dxva")) { dxva = true; continue; }
             if (i + 1 >= argc) { fprintf(stderr, "%s needs a value\n", argv[i]); return 2; }
             if (!strcmp(argv[i], "--ref")) ref = argv[++i];
             else if (!strcmp(argv[i], "--out")) out = argv[++i];
             else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
         }
-        return Decode(argv[2], ref, out, gpu, cpu, pipe);
+        return Decode(argv[2], ref, out, gpu, cpu, pipe, dxva);
     }
-    fprintf(stderr, "usage: h264dec_host --selftest | --fuzz [--seed X] [--iters N] | --bench-cpu stream.264 [--iters N] | --bench-pipe stream.264 [--iters N] | --decode stream.264 [--ref ref.yuv] [--out out.yuv] [--gpu] [--cpu] [--pipe]\n");
+    fprintf(stderr, "usage: h264dec_host --selftest | --fuzz [--seed X] [--iters N] | --bench-cpu stream.264 [--iters N] | --bench-pipe stream.264 [--iters N] | --bench-e2e stream.264 [--iters N] [--hw] [--sync] [--csv out.csv] | --decode stream.264 [--ref ref.yuv] [--out out.yuv] [--gpu] [--dxva] [--cpu] [--pipe]\n");
     return 2;
 }

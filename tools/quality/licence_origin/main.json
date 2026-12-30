@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6011,
+  "ours": 6025,
   "mixed": 79,
   "foreign": 120
  },
@@ -30744,6 +30744,46 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/h264-decode/cpu/avx2_kernels.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/avx2_kernels.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/cpu_store.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/cpu_store.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/row_pipeline.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/row_pipeline.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/row_reconstructor.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/row_reconstructor.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/h264-decode/dxva/README.md": {
    "state": "tracked",
    "class": "ours",
@@ -30864,6 +30904,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/h264-decode/gpu/shaders/cs_upload_export.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/h264-decode/gpu/shaders/dec_constants.hlsli": {
    "state": "tracked",
    "class": "ours",
@@ -30885,6 +30930,21 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/h264-decode/gpu/shaders/gen/cs_intra.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/gen/cs_upload_export.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/upload_export.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/upload_export.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -30995,6 +31055,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/h264-decode/syntax/slice_header.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/cpu_gate.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -31160,6 +31225,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_phoenix_dual_kmd.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/upload_export_gate.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

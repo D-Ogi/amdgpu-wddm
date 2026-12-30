@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "frame_decoder.h"
 #include "picture_params.h"
+#include "../cpu/cpu_store.h"
+#include "../cpu/row_pipeline.h"
+#include "../gpu/upload_export.h"
 #include <d3d11.h>
 #include <climits>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace bc250::h264dec::dxva {
@@ -104,15 +108,17 @@ struct FrameDecoder::Impl {
     ID3D11DeviceContext *deferred = nullptr;
     // Declared after the deferred context, so it is destroyed first and releases what it holds while
     // the context is still alive.
-    gpu::Decoder gpu;
+    gpu::UploadExport exporter;
     PictureDecoder syntax;
-    DecodedPicture picture; // One size per decoder. Release the storage with this instance.
+    cpu::CpuPictureStore store;
+    cpu::RowPipeline pipeline;
     uint16_t widthMbs = 0, heightMbs = 0;
     unsigned surfaces = 0;
     SliceForm form = SliceForm::shortForm;
-    // The motion records of each surface that holds a reference picture, for the direct prediction of
-    // B slices. A surface that now holds a non-reference picture has none.
-    std::vector<std::vector<MbMotion>> motion;
+    // Compact co-located motion records per reference surface, for B-slice direct prediction.
+    // Staging buffers are only swapped into slot `current` after ExecuteCommandList succeeds.
+    std::vector<CompactRefMotion> colMotion;
+    CompactRefMotion stagingColMotion;
 
     bool inFrame = false;
     unsigned current = 0;
@@ -120,6 +126,7 @@ struct FrameDecoder::Impl {
     std::vector<uint8_t> bytes[kKinds];
 
     ~Impl() {
+        pipeline.Shutdown();
         ReleaseCom(deferred);
         ReleaseCom(device);
     }
@@ -143,22 +150,31 @@ bool FrameDecoder::Initialize(ID3D11Device *device, uint16_t widthMbs, uint16_t 
     Impl &d = *m_impl;
     if (d.device) { error = "the decoder is already initialized"; return false; }
     if (!device) { error = "the decoder needs a device"; return false; }
-    if (!surfaces || surfaces > gpu::kSurfaceSlots) {
+    if (!surfaces || surfaces > cpu::kMaxSlots) {
         error = "the output array must hold 1 to 128 surfaces";
         return false;
     }
+    if (!d.store.Configure(widthMbs, heightMbs)) {
+        error = "the picture dimensions are out of range";
+        return false;
+    }
     if (FAILED(device->CreateDeferredContext(0, &d.deferred))) {
+        d.store.Clear();
         error = "CreateDeferredContext failed";
+        return false;
+    }
+    if (!d.exporter.Initialize(device, uint32_t(widthMbs) * 16u, uint32_t(heightMbs) * 16u, error)) {
+        ReleaseCom(d.deferred);
+        d.store.Clear();
         return false;
     }
     device->AddRef();
     d.device = device;
-    if (!d.gpu.Initialize(device, d.deferred, widthMbs, heightMbs, surfaces, error)) return false;
     d.widthMbs = widthMbs;
     d.heightMbs = heightMbs;
     d.surfaces = surfaces;
     d.form = form;
-    d.motion.assign(surfaces, {});
+    d.colMotion.assign(surfaces, {});
     return true;
 }
 
@@ -260,26 +276,44 @@ bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &pl
         CollectSlices<DXVA_Slice_H264_Long>(control, bitstream, maxSlices, nals, result);
     result.slices = uint32_t(nals.size());
 
-    ReferenceMotion refMotion;
+    CompactReferenceMotion refMotion{};
     for (const RefFrame &r : pp.refs) {
-        if (!r.Valid() || r.nonExisting || r.surface >= d.surfaces) continue;
-        const auto &m = d.motion[r.surface];
-        refMotion.bySurface[r.surface] = m;
+        if (!r.Valid() || r.nonExisting || r.surface >= d.surfaces || r.surface == d.current) continue;
+        if (!d.colMotion[r.surface].mbs.empty()) refMotion.bySurface[r.surface] = &d.colMotion[r.surface];
     }
-    DecodedPicture &pic = d.picture;
-    result.status = d.syntax.Decode(pp, scaling, refMotion, nals.data(), nals.size(), pic);
-    result.reason = d.syntax.LastReason();
-    result.concealedMbs = pic.concealedMbs;
-    if (result.status == PictureStatus::invalid) { error = "the picture parameters are not usable"; return false; }
-    if (gpu::Decoder::Supported(pic) != gpu::Unsupported::none) {
-        error = "the picture needs a pass the GPU back end does not have";
+
+    const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+    d.store.FillRefTable(refPtrs);
+    for (unsigned s = d.surfaces; s < cpu::kMaxSlots; ++s) refPtrs[s] = nullptr;
+    // A picture never references its own slot while being reconstructed.
+    refPtrs[d.current] = nullptr;
+
+    const uint8_t conceal = ConcealSurface(pp);
+    const cpu::CpuPicture *concealRef =
+        (conceal != kNoSurface && conceal < d.surfaces && conceal != d.current) ? d.store.Slot(conceal) : nullptr;
+    cpu::CpuPicture *staging = d.store.Staging();
+    if (!staging || !d.pipeline.BeginPicture(d.widthMbs, d.heightMbs, refPtrs, d.surfaces, concealRef, *staging)) {
+        error = "failed to prepare CPU reconstruction staging buffer";
         return false;
     }
 
-    const uint8_t conceal = ConcealSurface(pp);
-    const bool recorded =
-        d.gpu.Decode(pic, d.current, conceal == kNoSurface ? gpu::Decoder::kNoSurfaceIndex : conceal, error) &&
-        d.gpu.Export(d.current, planes, error);
+    PictureRowSummary summary{};
+    result.status = d.syntax.DecodeRows(pp, scaling, refMotion, nals.data(), nals.size(),
+                                        d.pipeline, &d.stagingColMotion, summary);
+    result.reason = d.syntax.LastReason();
+    result.concealedMbs = summary.concealedMbs;
+    if (result.status == PictureStatus::invalid) {
+        d.pipeline.AbortPicture();
+        error = "the picture parameters are not usable";
+        return false;
+    }
+    d.pipeline.EndPicture();
+
+    // Upload on the immediate context (zero deferred shadow allocation/copy, touches no pipeline
+    // state), then record only the single CSUploadExport dispatch on the deferred context so
+    // ExecuteCommandList(..., TRUE) preserves the application's immediate-context state.
+    const bool uploaded = d.exporter.Upload(immediate, *staging, error);
+    const bool recorded = uploaded && d.exporter.Dispatch(d.deferred, planes, error);
     // The command list is finished in every case, so that the deferred context starts the next frame
     // empty. Only a complete recording runs.
     ID3D11CommandList *list = nullptr;
@@ -290,11 +324,13 @@ bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &pl
     if (!recorded) return false;
     if (FAILED(finished)) { error = "FinishCommandList failed"; return false; }
 
-    // The surface now holds this picture. Its motion records serve later pictures only when it is a
-    // reference picture.
-    // Only now can the next decode reuse the old motion buffer of this surface.
-    if (pp.refPic) d.motion[d.current].swap(pic.motion);
-    else d.motion[d.current].clear();
+    // Commit staging picture and co-located motion only after ExecuteCommandList succeeds.
+    if (!d.store.CommitStagingToSlot(d.current)) {
+        error = "failed to commit staging picture to DPB slot";
+        return false;
+    }
+    if (pp.refPic) std::swap(d.colMotion[d.current], d.stagingColMotion);
+    else d.colMotion[d.current].Clear();
     return true;
 }
 
