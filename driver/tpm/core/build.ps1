@@ -149,6 +149,7 @@ Push-Location $Out
 try {
     & $Clang @ownFlags -c (Join-Path $here 'posix\vdprintf.c') -o 'obj\own_vdprintf.o'; if ($LASTEXITCODE) { throw 'vdprintf.c' }
     & $Clang @ownFlags -c (Join-Path $here 'posix\clock_gettime.c') -o 'obj\own_clock_gettime.o'; if ($LASTEXITCODE) { throw 'clock_gettime.c' }
+    & $Clang @ownFlags -c (Join-Path $here 'state_store.c') -o 'obj\own_state_store.o'; if ($LASTEXITCODE) { throw 'state_store.c' }
     & $Clang @ownFlags -c (Join-Path $here 'tpmcore.c') -o 'obj\own_tpmcore.o'; if ($LASTEXITCODE) { throw 'tpmcore.c' }
     & $Clang @ownFlags -c (Join-Path $here 'tpmcored.c') -o 'obj\own_tpmcored.o'; if ($LASTEXITCODE) { throw 'tpmcored.c' }
     & $Clang @ownFlags -c (Join-Path $tpm 'handoff.c') -o 'obj\own_handoff.o'; if ($LASTEXITCODE) { throw 'handoff.c' }
@@ -163,7 +164,7 @@ try {
 
 $lib = @(Get-ChildItem (Join-Path $obj 'lib_*.o') | ForEach-Object { "obj\$($_.Name)" })
 [Array]::Sort($lib, [StringComparer]::Ordinal)
-$sys = @((Join-Path $OpenSsl 'lib64\libcrypto.a'), '-lws2_32', '-lcrypt32', '-lbcrypt', '-lcfgmgr32', '-ladvapi32', '-luser32')
+$sys = @((Join-Path $OpenSsl 'lib64\libcrypto.a'), '-lws2_32', '-lcrypt32', '-lbcrypt', '-lcfgmgr32', '-ladvapi32', '-lntdll', '-luser32')
 # Static C runtime pieces: the lab has no llvm-mingw DLLs.
 $linkCommon = @('-O2', '-static', '-Wl,--no-insert-timestamp')
 $linkCore = $linkCommon + @('-municode', '-g', '-Wl,-s', '-Wl,--pdb=tpmcored.pdb', '-Wl,-Xlink=-pdbaltpath:%_PDB%', '-Wl,-Xlink=-pdbsourcepath:/bc250-out', '-Wl,-Xlink=-brepro')
@@ -171,9 +172,9 @@ Write-Host 'link'
 $coreExe = Join-Path $Out 'tpmcored.exe'
 Push-Location $Out
 try {
-    & $Clang @linkCore ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_tpmcore.o', 'obj\own_tpmcored.o', 'obj\own_handoff.o', 'obj\own_statefile.o', 'obj\own_gcm_openssl.o', 'obj\own_espstate.o') + $sys + @('-o', 'tpmcored.exe'))
+    & $Clang @linkCore ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_state_store.o', 'obj\own_tpmcore.o', 'obj\own_tpmcored.o', 'obj\own_handoff.o', 'obj\own_statefile.o', 'obj\own_gcm_openssl.o', 'obj\own_espstate.o') + $sys + @('-o', 'tpmcored.exe'))
     if ($LASTEXITCODE) { throw 'link tpmcored.exe' }
-    & $Clang @linkCommon ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_tpmcore.o', 'obj\test_crb.o', 'obj\test_bridge.o') + $sys + @('-o', 'crb_bridge_test.exe'))
+    & $Clang @linkCommon ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_state_store.o', 'obj\own_tpmcore.o', 'obj\test_crb.o', 'obj\test_bridge.o') + $sys + @('-o', 'crb_bridge_test.exe'))
     if ($LASTEXITCODE) { throw 'link crb_bridge_test.exe' }
 } finally {
     Pop-Location
@@ -187,6 +188,12 @@ if (Test-Path $espDir) { Remove-Item -Recurse -Force $espDir }
 New-Item -ItemType Directory -Force $espDir | Out-Null
 & (Join-Path $Out 'espstate_test.exe') $espDir
 if ($LASTEXITCODE) { throw 'espstate_test failed' }
+# The protected ProgramData namespace and handle-relative blob operations over an in-memory Windows file adapter.
+& $Clang @ownFlags -c (Join-Path $tpm 'test\state_store_test.c') -o (Join-Path $obj 'test_state_store.o'); if ($LASTEXITCODE) { throw 'state_store_test.c' }
+& $Clang @linkCommon @((Join-Path $obj 'test_state_store.o'), '-ladvapi32', '-o', (Join-Path $Out 'state_store_test.exe'))
+if ($LASTEXITCODE) { throw 'link state_store_test.exe' }
+& (Join-Path $Out 'state_store_test.exe')
+if ($LASTEXITCODE) { throw 'state_store_test failed' }
 if ($Version) {
     Write-Host 'version resource'
     & (Join-Path $repo 'tools\build\version-stamp.ps1') -Version $Version -Flavour $Flavour $coreExe

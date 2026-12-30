@@ -621,27 +621,37 @@ static bc250hsa_status load_image(int gfx1103, const bc250hsa_allocator* alloc, 
 
     for (index = 0; index < v.eh->e_phnum; index++) {
         const bc250hsa_elf64_phdr* ph = phdr_at(&v, index);
+        uint64_t                    segment_end;
         if (ph == NULL) {
             return BC250HSA_EBADELF;
         }
         if (ph->p_type != BC250HSA_PT_LOAD) {
             continue;
         }
-        if (!in_file(&v, ph->p_offset, ph->p_filesz) || ph->p_filesz > ph->p_memsz) {
+        if (!in_file(&v, ph->p_offset, ph->p_filesz) || ph->p_filesz > ph->p_memsz ||
+            ph->p_memsz > UINT64_MAX - ph->p_vaddr) {
             return BC250HSA_EBADELF;
         }
+        segment_end = ph->p_vaddr + ph->p_memsz;
         if (ph->p_vaddr < lowest) {
             lowest = ph->p_vaddr;
         }
-        if (ph->p_vaddr + ph->p_memsz > highest) {
-            highest = ph->p_vaddr + ph->p_memsz;
+        if (segment_end > highest) {
+            highest = segment_end;
         }
         any_load = 1;
     }
     if (!any_load || highest <= lowest) {
         return BC250HSA_EBADELF;
     }
-    span = bc250hsa_align_up_u64(highest - lowest, 4096u);
+    span = highest - lowest;
+    if (span > UINT64_MAX - 4095u) {
+        return BC250HSA_EBADELF;
+    }
+    span = bc250hsa_align_up_u64(span, 4096u);
+    if ((uint64_t)(size_t)span != span) {
+        return BC250HSA_EBADELF;
+    }
 
     mod = (struct bc250hsa_module*)calloc(1, sizeof(*mod));
     if (mod == NULL) {
@@ -665,10 +675,20 @@ static bc250hsa_status load_image(int gfx1103, const bc250hsa_allocator* alloc, 
     memset(mod->image.host, 0, (size_t)span);
     for (index = 0; index < v.eh->e_phnum; index++) {
         const bc250hsa_elf64_phdr* ph = phdr_at(&v, index);
+        uint64_t                    offset;
         if (ph == NULL || ph->p_type != BC250HSA_PT_LOAD || ph->p_filesz == 0u) {
             continue;
         }
-        memcpy((uint8_t*)mod->image.host + (ph->p_vaddr - lowest), v.bytes + ph->p_offset,
+        if (ph->p_vaddr < lowest) {
+            status = BC250HSA_EBADELF;
+            goto failed;
+        }
+        offset = ph->p_vaddr - lowest;
+        if (offset > span || ph->p_filesz > span - offset) {
+            status = BC250HSA_EBADELF;
+            goto failed;
+        }
+        memcpy((uint8_t*)mod->image.host + offset, v.bytes + ph->p_offset,
                (size_t)ph->p_filesz);
     }
 

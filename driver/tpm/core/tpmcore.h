@@ -11,17 +11,19 @@
 #define BC250_TPMCORE_H
 #include <stddef.h>
 
-/* Starts the core with its state in state_dir (created if absent; the caller sets its ACL). max_buffer is the
- * largest command and response the transport carries (the CRB data buffer); libtpms reports it to the requester
- * through TPM2_GetCapability, so that the requester never sends more. Returns 0 or a TPM_RC / libtpms code. */
-unsigned tpmcore_start(const wchar_t *state_dir, unsigned max_buffer);
+struct tpm_state_store;
+
+/* Starts the core with its state in the caller's verified store. max_buffer is the largest command and response
+ * the transport carries (the CRB data buffer); libtpms reports it to the requester through TPM2_GetCapability, so
+ * that the requester never sends more. Returns 0 or a TPM_RC / libtpms code. */
+unsigned tpmcore_start(struct tpm_state_store *store, unsigned max_buffer);
 
 /* Starts the core as the continuation of the pre-OS TPM of the stage (driver/tpm/handoff.h): the TPM that measured
  * this boot, with its PCRs, objects and sessions. Both states go to libtpms before _TPM_Init, and no TPM2_Startup is
  * sent (the stage sent it). The blobs are libtpms blobs of the same revision as this core (PROVENANCE.md). libtpms
- * stores its permanent state in state_dir from then on. Returns 0 or a TPM_RC / libtpms code; a damaged volatile
+ * stores its permanent state in store from then on. Returns 0 or a TPM_RC / libtpms code; a damaged volatile
  * blob gives TPM_RC_HASH (0x083). */
-unsigned tpmcore_resume(const wchar_t *state_dir, unsigned max_buffer, const unsigned char *permanent,
+unsigned tpmcore_resume(struct tpm_state_store *store, unsigned max_buffer, const unsigned char *permanent,
 			unsigned permanent_bytes, const unsigned char *volatile_state, unsigned volatile_bytes);
 
 /* Runs one command. Writes at most capacity bytes of answer and returns the count, 0 on a core failure (the
