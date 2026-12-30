@@ -665,6 +665,19 @@ static NTSTATUS PhxMultiCommitRefresh(_Inout_ BC250_DEVICE* Device,
     return status;
 }
 
+static NTSTATUS PhxMultiStartPanelOtg(_Inout_ BC250_DEVICE* Device, ULONG SourceId, BOOLEAN Rebind)
+{
+    if (Rebind) {
+        NTSTATUS status = Bc250OtgIsBound(&Device->Otg[0]) ? PhxMultiDetachPanelOtg(Device) : STATUS_SUCCESS;
+        if (!NT_SUCCESS(status)) return status;
+        /* Nothing below may publish a binding this call did not make: the route still carries the old target. */
+        status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, SourceId, NULL);
+        if (!NT_SUCCESS(status)) return status;
+        Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0u;
+    }
+    return WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
+}
+
 static NTSTATUS PhxMultiCommitPanelPath(_Inout_ BC250_DEVICE* Device,
                                         _In_ const BC250_PHX_PATH_INFO* Edp,
                                         ULONG EdpFlags,
@@ -693,20 +706,7 @@ static NTSTATUS PhxMultiCommitPanelPath(_Inout_ BC250_DEVICE* Device,
         EdpRes->Outcome == BC250_PATH_UNCHANGED) {
         EdpRes->Outcome = BC250_PATH_INHERITED;
     }
-    if (needRebind) {
-        if (Bc250OtgIsBound(&Device->Otg[0])) {
-            status = PhxMultiDetachPanelOtg(Device);
-            if (!NT_SUCCESS(status)) {
-                PhxMultiMarkResult(EdpRes, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
-                return status;
-            }
-        }
-        /* Nothing below may publish a binding this call did not make: the route still carries the old target. */
-        status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, Edp->SourceId, NULL);
-        if (NT_SUCCESS(status))
-            Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & (1ul << Edp->SourceId)) != 0u;
-    }
-    if (NT_SUCCESS(status)) status = WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
+    status = PhxMultiStartPanelOtg(Device, Edp->SourceId, needRebind);
     if (!NT_SUCCESS(status)) {
         PhxMultiMarkResult(EdpRes, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
         return status;
