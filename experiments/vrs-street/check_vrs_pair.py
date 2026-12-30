@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline check of the r3 D3D12 diagnostic report before hardware review."""
 import json
+import math
 import sys
 from copy import deepcopy
+from statistics import median
 
 
 def require(condition, reason):
@@ -13,13 +15,15 @@ def require(condition, reason):
 
 SCENE_FLAGS = ("traffic_shadows", "no_car_beads", "previous_body", "car_finish",
                "street_surfaces", "glass_facades", "road_filter", "wet_asphalt",
-               "night_light", "traffic_lights")
+               "night_light", "traffic_lights", "tire_spray", "rail_brackets",
+               "no_motion", "no_paint_reflection")
 
 
 def check(report):
     off, requested = report["results"]
-    for key in ("api", "gpu", "vendor_id", "device_id", "width", "height"):
-        require(off[key] == requested[key], key)
+    for key in ("api", "gpu", "vendor_id", "device_id", "width", "height",
+                "preset", "shader_model", "suite_hash"):
+        require(key in off and key in requested and off[key] == requested[key], key)
     require(off.get("foliage") in ("off", "a", "b") and
             off["foliage"] == requested.get("foliage"), "foliage")
     require(isinstance(off.get("time_of_day"), str) and off["time_of_day"] and
@@ -80,6 +84,11 @@ def check(report):
         require(run["vrs_usage"] == usage, "usage")
         require(run["vrs_execution"] == "unknown", "unproven implementation")
         require(run["vrs_map_cost_included"] is enabled, "map cost")
+        intervals = run.get("vrs_map_interval_us")  # Optional for older runs and devices without timers.
+        if intervals is not None:
+            require(isinstance(intervals, list) and len(intervals) == 120, "map interval length")
+            require(all(type(t) in (float, int) and 0 <= t < math.inf for t in intervals),
+                    "map interval value")
         counts = run["vrs_opaque_ps_invocations"]
         require(isinstance(counts, list) and len(counts) == 120, "counter length")
         require(all(type(n) is int and 0 < n < 2**64 for n in counts), "counter value")
@@ -92,6 +101,8 @@ def paired_counts(report):
     check(report)
     off, requested = report["results"]
     rows = []
+    timings_off = off.get("vrs_map_interval_us")
+    timings_on = requested.get("vrs_map_interval_us")
     for frame, tiles, mask, before, after in zip(
             range(60, 180), requested["vrs_requested_2x2_tiles"],
             requested["vrs_opaque_rate_masks"],
@@ -99,6 +110,10 @@ def paired_counts(report):
         rows.append(dict(frame=frame, requested_2x2_tiles=tiles, ps_off=before,
                          observed_2x2=bool(mask & 2), observed_1x1=bool(mask & 1),
                          ps_requested=after, ps_change=after - before))
+        if timings_off and timings_on:
+            i = frame - 60
+            rows[-1].update(interval_off_us=timings_off[i], interval_requested_us=timings_on[i],
+                            interval_change_us=timings_on[i] - timings_off[i])
     return dict(frames=rows,
                 frames_observing_2x2=sum(r["observed_2x2"] for r in rows),
                 requested_but_unobserved=[r["frame"] for r in rows
@@ -113,6 +128,7 @@ def paired_counts(report):
 
 def test():
     base = dict(api="D3D12", gpu="fixture", vendor_id=1, device_id=2, width=1280, height=720,
+                preset="ultra", shader_model="SM6.8", suite_hash="fixture",
                 ok=True, valid=True, vrs_diagnostics=True, vrs_outside_release_score=True,
                 vrs_usage_verified=False, vrs_fps_change_percent=None, avg_fps=None,
                 scenes=[dict(avg_fps=None)], vrs_first_frame=60, vrs_measured_frames=120,
@@ -134,13 +150,21 @@ def test():
     pair["results"][1]["vrs_image_comparison"] = image
     edge = deepcopy(pair)
     for run in edge["results"]:
-        run.update(width=1281, height=721)
+        run.update(width=1281, height=721, vrs_map_interval_us=None)
     edge["results"][1]["vrs_requested_2x2_tiles"] = [81*46]*120
     edge["results"][1]["vrs_usage"] = "requested_but_unobserved"
     require(check(edge) == [1200, 1200], "partial edge tiles")
+    edge_on = edge["results"][1]
+    edge_on.update(vrs_usage="observed_2x2", vrs_usage_verified=True)
+    edge_on["vrs_opaque_rate_masks"][0] = 3
+    edge_on["vrs_2x2_sample_xy"][0] = [1280, 720]
+    require(check(edge) == [1200, 1200], "last pixel of partial 2x2 block")
     require(check(pair) == [1200, 1200], "equal counts allowed")
     mixed = deepcopy(pair)
     on = mixed["results"][1]
+    mixed["results"][0]["vrs_map_interval_us"] = [0]*120
+    on["vrs_map_interval_us"] = [12.5]*120
+    mixed["results"][0]["vrs_map_interval_us"][-1] = 26
     on["vrs_requested_2x2_tiles"][:3] = [1, 2, 3]
     on["vrs_opaque_ps_invocations"][:4] = [8, 10, 12, 9]
     on["vrs_opaque_ps_invocations"][-1] = 11
@@ -149,6 +173,9 @@ def test():
     on["vrs_usage_verified"] = True
     on["vrs_usage"] = "observed_2x2"
     observed = paired_counts(mixed)
+    require(observed["frames"][0]["interval_change_us"] == 12.5 and
+            observed["frames"][-1]["interval_change_us"] == -13.5, "paired GPU intervals")
+    require("interval_change_us" not in paired_counts(edge)["frames"][0], "missing timers")
     require(observed["frames_observing_2x2"] == 2, "shader rate count")
     require(observed["requested_but_unobserved"] == [61], "unobserved request")
     require(observed["frames_requesting_2x2"] == 3, "request count")
@@ -166,7 +193,8 @@ def test():
         except ValueError:
             continue
         raise RuntimeError(point)
-    bad = [("width", 800), ("valid", False), ("avg_fps", 0), ("vrs_usage_verified", True),
+    bad = [("preset", "low"), ("shader_model", "SM5.0"), ("suite_hash", "different"),
+           ("width", 800), ("valid", False), ("avg_fps", 0), ("vrs_usage_verified", True),
            ("vrs_fps_change_percent", 0), ("scenes", [dict(avg_fps=20)]),
            ("vrs_opaque_ps_invocations", [1]*119), ("vrs_opaque_ps_invocations", [True]*120),
            ("vrs_opaque_ps_invocations", [0]*120), ("frames", base["frames"][:-1]),
@@ -174,6 +202,8 @@ def test():
     bad.extend([("vrs_usage", "observed_2x2"), ("vrs_usage", "requested_but_unobserved"),
                 ("vrs_execution", "hardware"), ("vrs_execution", "software"),
                 ("vrs_map_cost_included", False)])
+    bad.extend(("vrs_map_interval_us", times) for times in
+               (0, [0]*119, [0]*121, [False]*120, [-1]*120, [math.inf]*120, [math.nan]*120))
     bad.extend(("vrs_2x2_sample_xy", points) for points in
                (None, [], [None]*119, [None]*121, [[0, 0]]+[None]*119))
     bad.extend(("vrs_opaque_rate_masks", masks) for masks in
@@ -201,7 +231,7 @@ def test():
         except ValueError:
             continue
         raise RuntimeError(key)
-    print("PASS 3 valid pairs,", len(bad) + len(invalid_points), "invalid pairs")
+    print("PASS 4 valid pairs,", len(bad) + len(invalid_points), "invalid pairs")
 
 
 if __name__ == "__main__":
@@ -214,3 +244,13 @@ if __name__ == "__main__":
                 print(json.dumps(paired_counts(report), indent=2))
             else:
                 print("Opaque PS totals (off, requested):", check(report))
+                requested = report["results"][1]
+                image = requested["vrs_image_comparison"]
+                print("RGB MAE in 8-bit levels (mean, worst, worst frame):",
+                      image["mean_rgb_mae_8bit"], image["worst_rgb_mae_8bit"], image["worst_frame"])
+                tiles = requested["vrs_requested_2x2_tiles"]
+                print("Requested 2x2 tiles (min, median, max):", min(tiles), median(tiles), max(tiles))
+                off, on = (run.get("vrs_map_interval_us") for run in report["results"])
+                if off and on:
+                    print("Median GPU interval in us (off, requested, paired difference):",
+                          median(off), median(on), median(b - a for a, b in zip(off, on)))

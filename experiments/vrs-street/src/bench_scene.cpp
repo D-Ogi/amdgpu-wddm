@@ -1012,6 +1012,15 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
                 jf << "]";
             }
             jf << ",\n";
+            jf << "      \"vrs_map_interval_us\": ";
+            if (r.mapIntervalUs.size() == kRateCount) {
+                jf << "[";
+                for (size_t j = 0; j < r.mapIntervalUs.size(); ++j)
+                    jf << (j ? ", " : "") << r.mapIntervalUs[j];
+                jf << "],\n";
+            } else {
+                jf << "null,\n";
+            }
             jf << "      \"vrs_image_comparison\": ";
             if (r.valid && r.rateError.count) {
                 jf << "{\"frames\":[";

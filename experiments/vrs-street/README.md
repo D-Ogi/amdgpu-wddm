@@ -4,10 +4,10 @@
 # Variable rate shading in the street scene
 
 Experimental branch. The goal is a net gain from D3D12 Tier 2 variable rate
-shading (VRS) in the street scene. Today VRS works, but it makes the scene
-slower.
+shading (VRS) in the street scene. The table shows the original version
+(`dc73bf7`). The new map needs a hardware test.
 
-## Result on a BC-250
+## Original result on a BC-250
 
 1920x1080, Ultra preset, foliage off, 120 timed frames in each pass. Each pair
 runs in one process. The pass without VRS is always first, so the order is not
@@ -26,24 +26,33 @@ The frame takes about 0.32 to 0.35 ms longer. A separate diagnostic run at
 - Pixel shader invocations fall by 0.3 %.
 - The mean image error is 0.012 on an 8-bit scale.
 
-The likely cause of the loss is the cost of the map. This is not proven: no run
-has measured the map alone.
+## Map experiment
 
-## How it works
+The first three pairs did not isolate the cost of the map. The control
+runs below put the cost of building and binding it at about 0.30 ms on
+the original path. This experiment tests whether an early rejection can
+save enough time for VRS to improve FPS.
 
-- `src/vrs_map.hlsl`: `Classify` reads every pixel of the previous frame, with
-  one thread group for each 8x8 tile. `ExpandDetail` then protects each tile
-  that has a detailed neighbor.
-- `src/vrs_d3d12.inl`: resources, barriers and the two dispatches.
-- `src/backend_d3d12.cpp`: binds the map for the opaque pass only.
-- `src/vrs_observe.*`, `check_vrs_pair.py`: the diagnostic run.
+A test of a few pixels alone can miss a thin edge or a moving part.
+Use those pixels only to reject a tile. Keep the limits for color,
+depth, blur and motion. Build the map for the next frame on each frame.
 
-## What to look at
+1. `Probe` checks the center and the four corners of each tile with its
+   one-pixel border. It checks motion at the center.
+2. `Classify` skips rejected tiles. For each other tile it checks all pixels,
+   including the border. A moving part in any of them forces 1x1.
+3. `ExpandDetail` permits 2x2 only if all tiles in the 3x3 area pass.
 
-1. The cost of `Classify`. Examples: a lower input resolution, fewer reads, one
-   group for several tiles, or an update every second frame.
-2. The safe area. The limits for color, depth, blur and motion are strict.
-3. The passes that use the map. Only opaque geometry uses it now.
+The first two steps use separate halves of one mask. The extra dispatch
+and barrier cost time. A smooth frame can cost more reads because both
+steps read the five samples. The fraction of tiles at 2x2 after the last
+step does not tell us how many passed the first step.
+
+The [D3D12 Tier 2 rate image](https://microsoft.github.io/DirectX-Specs/d3d/VariableRateShading.html)
+uses one `R8_UINT` texel per device tile, including partial tiles.
+`src/vrs_d3d12.inl` transitions it from UAV to shading rate source.
+`src/backend_d3d12.cpp` binds it only for opaque geometry and unbinds
+it before any copy or rewrite.
 
 ## Rules for a change
 
@@ -60,6 +69,33 @@ alone. The textures are not in this branch, so a full run is not possible with
 these files alone. We measure proposed changes on the hardware.
 
     nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-compare --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json result.json
+
+Run the diagnostic pair separately. Use the same settings as the timed pair.
+
+    nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-diagnostics --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json diagnostic.json
+    python check_vrs_pair.py diagnostic.json
+
+Check the mean and worst RGB errors in `vrs_image_comparison` for frames
+60, 120 and 179. Check the tile counts, observed rates and opaque pixel
+shader counts. To repeat the earlier image check, use 1280x720 in both
+passes of a separate diagnostic pair.
+
+The diagnostic pair records GPU timestamps around the transition from
+drawing the scene to post-processing. With VRS on, this interval also
+includes all three dispatches and barriers for the next frame's map.
+`vrs_map_interval_us` holds one interval per frame or `null` if the
+timers are unavailable. The checker prints the median of the paired
+differences in microseconds. The map used for frame 60 came from frame 59.
+
+This interval excludes binding the map during the opaque pass and
+copying it for inspection. The diagnostic pixel shader uses Shader Model
+6.4 and writes a UAV, which can affect early depth testing. At an odd
+image edge the recorded position is clamped to a point in the same tile.
+Use `--validate` in a separate run to check the D3D12 debug layer.
+
+Use only `--vrs-compare` to test for a net gain. It includes the cost of
+the map and omits the diagnostic queries. If FPS does not increase against
+VRS off, the hypothesis fails even if the shader reads fewer pixels.
 
 ## Measured cause of the loss (2026-12-30)
 
