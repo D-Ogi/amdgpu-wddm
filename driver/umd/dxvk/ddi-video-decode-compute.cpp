@@ -116,6 +116,20 @@ HRESULT submit_one(const char *entry,VideoDecoder &d,UINT index,D3D10DDI_HRESOUR
         return ddi_status_note(entry,video_refusal(entry),DdiInputs("buffer=%u %.160s",index,d.frames ? error.c_str() : "no frame"));
     return S_OK;
 }
+template <typename Desc,typename Encrypted>
+HRESULT submit_buffers(const char *entry,D3D11_1DDI_HDECODE hDecode,UINT count,const Desc *buffers,Encrypted encrypted) {
+    VideoDecoder *d=decoder_of(hDecode);
+    if (!d || (count && !buffers)) return ddi_status_note(entry,video_refusal(entry),DdiInputs("buffers=%u",count));
+    try {
+        for (UINT i=0;i<count;++i) {
+            const auto &b=buffers[i];
+            const HRESULT hr=submit_one(entry,*d,i,b.hResource,b.BufferType,b.DataOffset,b.DataSize,encrypted(b));
+            if (FAILED(hr)) return hr;
+        }
+        return S_OK;
+    }
+    catch (const std::bad_alloc &) { return ddi_status_note(entry,E_OUTOFMEMORY,DdiInputs("buffers=%u",count)); }
+}
 }
 
 namespace compute {
@@ -283,34 +297,13 @@ void APIENTRY lab_decoder_end(D3D10DDI_HDEVICE h,D3D11_1DDI_HDECODE hDecode) {
 }
 HRESULT APIENTRY lab_decoder_submit(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE hDecode,UINT count,
     const D3D11_1DDI_VIDEO_DECODER_BUFFER_DESC *buffers) {
-    constexpr const char *entry="VideoDecoderSubmitBuffers";
-    VideoDecoder *d=decoder_of(hDecode);
-    if (!d || (count && !buffers)) return ddi_status_note(entry,video_refusal(entry),DdiInputs("buffers=%u",count));
-    try {
-        for (UINT i=0;i<count;++i) {
-            const auto &b=buffers[i];
-            const HRESULT hr=submit_one(entry,*d,i,b.hResource,b.BufferType,b.DataOffset,b.DataSize,b.pIV || b.PartialEncryption);
-            if (FAILED(hr)) return hr;
-        }
-        return S_OK;
-    }
-    catch (const std::bad_alloc &) { return ddi_status_note(entry,E_OUTOFMEMORY,DdiInputs("buffers=%u",count)); }
+    return submit_buffers("VideoDecoderSubmitBuffers",hDecode,count,buffers,
+        [](const D3D11_1DDI_VIDEO_DECODER_BUFFER_DESC &b) { return b.pIV || b.PartialEncryption; });
 }
 HRESULT APIENTRY lab_decoder_submit1(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE hDecode,UINT count,
     const D3DWDDM2_0DDI_VIDEO_DECODER_BUFFER_DESC1 *buffers) {
-    constexpr const char *entry="VideoDecoderSubmitBuffers1";
-    VideoDecoder *d=decoder_of(hDecode);
-    if (!d || (count && !buffers)) return ddi_status_note(entry,video_refusal(entry),DdiInputs("buffers=%u",count));
-    try {
-        for (UINT i=0;i<count;++i) {
-            const auto &b=buffers[i];
-            const HRESULT hr=submit_one(entry,*d,i,b.hResource,b.BufferType,b.DataOffset,b.DataSize,
-                b.pIV || b.pSubSampleMappingBlock);
-            if (FAILED(hr)) return hr;
-        }
-        return S_OK;
-    }
-    catch (const std::bad_alloc &) { return ddi_status_note(entry,E_OUTOFMEMORY,DdiInputs("buffers=%u",count)); }
+    return submit_buffers("VideoDecoderSubmitBuffers1",hDecode,count,buffers,
+        [](const D3DWDDM2_0DDI_VIDEO_DECODER_BUFFER_DESC1 &b) { return b.pIV || b.pSubSampleMappingBlock; });
 }
 
 SIZE_T APIENTRY lab_decoder_view_size(D3D10DDI_HDEVICE,const D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW *) { return sizeof(ViewBlock); }
