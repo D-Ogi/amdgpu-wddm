@@ -1446,14 +1446,18 @@ static void PlaneFormatFlips(void)
     /* The identical flip again is no change. */
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
     CHECK(hardware==2);
-    /* A NULL allocation keeps the published format and pitch. */
-    request.hAllocation=NULL;request.PrimaryAddress.QuadPart=0x20000;
+    /* A repeated address after a forced restore still refers to the same application primary.
+     * Moving to a different address keeps its format and pitch, but drops its teardown record. */
+    request.hAllocation=NULL;w.Source[0].PrimaryNeedsRestore=TRUE;
+    CHECK(Flip(&d,&request)==STATUS_SUCCESS && hardware==3 && w.Source[0].ScanoutObject==(LONGLONG)game.Serial);
+    request.PrimaryAddress.QuadPart=0x20000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(hardware==3 && programmed_format==BC250_PLANE_FORMAT_ABGR2101010 && programmed_pitch==5632);
+    CHECK(hardware==4 && programmed_format==BC250_PLANE_FORMAT_ABGR2101010 && programmed_pitch==5632 &&
+          w.Source[0].ScanoutObject==0);
     /* The compositor's own B8G8R8A8 primary takes the plane back to the firmware's format. */
     request.hAllocation=&desktop;request.PrimaryAddress.QuadPart=0x30000;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
-    CHECK(hardware==4 && programmed_format==BC250_PLANE_FORMAT_ARGB8888 && w.Source[0].PrimaryPlaneFormat==BC250_PLANE_FORMAT_ARGB8888);
+    CHECK(hardware==5 && programmed_format==BC250_PLANE_FORMAT_ARGB8888 && w.Source[0].PrimaryPlaneFormat==BC250_PLANE_FORMAT_ARGB8888);
     CHECK(w.ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ARGB8888]==1 && w.Source[0].ScanoutObject==0);
     /* Refused before hardware: the composed-only rows and a pitch that is not whole pixels of the row. The
      * plane keeps the surface and the format it has. */
@@ -2578,6 +2582,31 @@ static void DestroyWriter(void)
             hardware_result=STATUS_SUCCESS;hardware_wrote=0;
             CHECK(w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial &&
                   w.Source[0].PendingScanoutObject==0);
+        }
+
+        /* A repeat without an allocation on a stopped route names the primary that is published at its address: the
+         * one the plane reads, or the one that waits for the restore. Neither record may change. A new address
+         * without an allocation names no primary, and its repeat must not borrow the record of the plane. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            programmed=game[0];programmed.Serial=0x8018;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x42000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=NULL;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)programmed.Serial);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x43000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            request.hAllocation=NULL;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            request.PrimaryAddress.QuadPart=0x44000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].PendingScanoutObject==0);
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].PendingScanoutObject==0 &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
         }
 
         /* A detach takes the whole route away, so the pending restore of that source is dead with it. A record
@@ -5095,6 +5124,10 @@ static void MultiSourceState(void)
             req.PrimaryAddress.QuadPart = 0x30000;
             CHECK(Flip(&d, &req) == STATUS_SUCCESS && hardware == 0 && w.Source[1].PrimaryNeedsRestore &&
                   w.Source[1].PrimaryAddress.QuadPart == 0x30000 && WddmAllocationScanned(&w, alloc.Serial));
+            /* An address-only repeat while stopped must retain the serial of this primary. */
+            req.hAllocation = NULL;
+            CHECK(Flip(&d, &req) == STATUS_SUCCESS && !hardware && WddmAllocationScanned(&w, alloc.Serial));
+            req.hAllocation = &alloc;
             if (resumeFirst) {
                 CHECK(WddmOtgSetRunningChecked(&d, 1u, TRUE, NULL) == STATUS_SUCCESS &&
                       WddmAllocationScanned(&w, alloc.Serial));
@@ -7126,6 +7159,25 @@ int main(void)
                   dw.Source[0].PrimaryAddress.QuadPart == 0);
             CHECK(WddmDetachOtgMaskChecked(&dd, 0x3ul, &ran, &retiredMask) == STATUS_SUCCESS &&
                   ran && retiredMask == 0ul && mpo_reports == 1u && dpcs == 1u);
+        }
+
+        /* A next-VSync flip on an already stopped route queues retirement. If detach wins
+         * the race, the pending DPC must not report it again. */
+        {
+            DXGKARG_SETVIDPNSOURCEADDRESS req = { 0 };
+            Setup(&dd, &dw, 0);
+            dw.SourceCount = 2u;
+            dw.VSyncEnabled = 0;
+            CHECK(WddmOtgBindStoppedChecked(&dd, 1u, BC250_CHILD_UID + 1u, 1u, &ran) == STATUS_SUCCESS);
+            req.VidPnSourceId = 1u; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
+            req.PrimaryAddress.QuadPart = 0x48000; req.Flags.FlipOnNextVSync = 1;
+            CHECK(Flip(&dd, &req) == STATUS_SUCCESS && dw.Source[1].StoppedRouteEpoch != 0u &&
+                  dw.Source[1].DesiredOwed && reports == 0u && dpcs == 1u);
+            CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && retired);
+            CHECK(reports == 1u && reported == 0x48000 && reported_target == BC250_CHILD_UID + 1u &&
+                  !dw.Source[1].DesiredOwed && dw.Source[1].StoppedRouteEpoch == 0u);
+            irq = DISPATCH_LEVEL; WddmDcnVsync(&dd); irq = 0;
+            CHECK(reports == 1u && !mpo_reports && dw.OwedRetired == 1 && pairedVsyncReports == 1u);
         }
 
         /* 2f. Detaching sibling clone OTG 1 preserves surviving OTG 0 LatchedGenToken (11 -> 11). */

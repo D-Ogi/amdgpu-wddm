@@ -16016,6 +16016,23 @@ static NTSTATUS WddmFlipRefuse(_In_ const BC250_WDDM_FLIP* Flip, NTSTATUS Status
     return Status;
 }
 
+// The serial of the primary that a flip names. A flip without an allocation can repeat the published address: after a
+// forced restore, or while the route is stopped. It then still names the primary at that address, so its teardown record
+// stays. An address that a pending restore was taken for belongs to the pending record, and any other published address
+// belongs to the record of the plane. The caller holds L and has not published the flip yet.
+static LONG64 WddmFlipScanoutSerial(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface)
+{
+    const BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const LONGLONG address = Flip->Args->PrimaryAddress.QuadPart;
+
+    if (Surface->Scanout) return (LONG64)Surface->Scanout->Serial;
+    if (Flip->Args->hAllocation || Flip->Args->PrimarySegment != source->PrimarySegment ||
+        address != source->PrimaryAddress.QuadPart)
+        return 0;
+    if (address != 0 && source->PendingScanoutAddress == (ULONGLONG)address) return source->PendingScanoutObject;
+    return source->ScanoutObject;
+}
+
 // A request while a writer owns the pipe. A safe bridge does not implement the requested flip, so neither an immediate
 // nor a next-VSync presentation is promised: the refusal keeps the ownership with the OS and is ordinary contention,
 // not E5. With the flip gate closed the request goes to Desired, which the software timer reports.
@@ -16030,7 +16047,7 @@ static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ cons
         if (source->WriterKind < BC250_WRITER_KINDS) InterlockedIncrement(&wddm->WriterBusyByKind[source->WriterKind]);
         return STATUS_DEVICE_BUSY;
     }
-    InterlockedExchange64(&source->ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
+    InterlockedExchange64(&source->ScanoutObject, WddmFlipScanoutSerial(Flip, Surface));
     WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
     // Drop: the deposit replaced the address a pending restore was taken for, and it already named the deposited
     // surface in the plane's own record above.
@@ -16129,7 +16146,7 @@ static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_
     // leave a window in which DestroyAllocation frees a buffer the plane reads, with no way back on a part with no GPU
     // reset (facts M53). A record taken for a buffer the plane has not reached yet only restores the firmware surface
     // early, which the next flip undoes.
-    const LONG64 record = (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull);
+    const LONG64 record = WddmFlipScanoutSerial(Flip, Surface);
     const LONG64 previous = InterlockedExchange64(&source->ScanoutObject, record);
     LONGLONG programStart;
     BOOLEAN wrote = FALSE;
@@ -16245,7 +16262,7 @@ static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ co
     Flip->EffectiveImmediate = immediateComplete;
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
     // Take: nothing is written here, so this surface waits for a restore of its address.
-    WddmPendingScanoutTake(source, Surface->Scanout ? Surface->Scanout->Serial : 0ull,
+    WddmPendingScanoutTake(source, (ULONGLONG)WddmFlipScanoutSerial(Flip, Surface),
                            (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);
     WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
     source->PrimaryNeedsRestore = TRUE;
