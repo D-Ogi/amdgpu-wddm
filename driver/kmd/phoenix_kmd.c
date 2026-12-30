@@ -3085,11 +3085,9 @@ NTSTATUS PhoenixPanelBeginStartup(_Inout_ BC250_DEVICE *Device, _Out_ BOOLEAN *T
     if (!NT_SUCCESS(status)) {
         if (*Touched) return status;
         GuardLog("display: phoenix dcn314 start-blank refused without hw touch; falling back to Phase 1");
-        (void)PhoenixDcn314Stop(Device);
-    } else {
-        PhoenixDcn314HpdOpen(Device);
+        return PhoenixDcn314Stop(Device);
     }
-    return STATUS_SUCCESS;
+    return PhoenixDcn314HpdOpen(Device);
 }
 
 void PhoenixPanelDrainDevice(_Inout_ BC250_DEVICE *Device)
@@ -4451,7 +4449,10 @@ PhoenixWddmRestartDcn(_Inout_ BC250_DEVICE *Device,
     if (!PhoenixPanelQueueOpen(State)) {
         return FALSE;
     }
-    PhoenixDcn314HpdOpen(Device);
+    if (!NT_SUCCESS(PhoenixDcn314HpdOpen(Device))) {
+        PhoenixPanelQueueDrain(State);
+        return FALSE;
+    }
     KeAcquireSpinLock(&Device->ConnectionChange.Lock, &irql);
     hpdReporting = Device->ConnectionChange.Reporting;
     KeReleaseSpinLock(&Device->ConnectionChange.Lock, irql);

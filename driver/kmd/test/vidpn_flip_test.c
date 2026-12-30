@@ -3181,7 +3181,7 @@ static NTSTATUS ReportedFlip(BC250_DEVICE *d,const DXGKARG_SETVIDPNSOURCEADDRESS
 }
 /* A panel that keeps the mode of the firmware takes an immediate flip in software. A refused flip reports FALSE,
  * changes no published primary and leaves the generation as it was. */
-static void InheritedFlipReports(int level)
+static void InheritedFlipReports(int level, BC250_DISPLAY_BACKEND backend)
 {
     BC250_WDDM w;BC250_DEVICE d;
     DXGKARG_SETVIDPNSOURCEADDRESS request={0};
@@ -3190,7 +3190,8 @@ static void InheritedFlipReports(int level)
     BOOLEAN immediate;
     LONG sequence,flips;
     Setup(&d,&w,level);
-    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;d.VidPnFlipEnabled=FALSE;
+    d.DisplayBackend=backend;d.VidPnFlipEnabled=FALSE;
+    if (backend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) CHECK(!WddmOtgHardwareActive(&d));
     desktop.Magic=BC250_WDDM_MAGIC_ALLOCATION;desktop.Serial=0x7201;desktop.Scannable=1;
     desktop.Allocation.Width=1366;desktop.Allocation.Height=768;desktop.Allocation.Pitch=5632;
     desktop.Allocation.Format=D3DDDIFMT_A8R8G8B8;desktop.Allocation.Size=5632ull*768;
@@ -3200,6 +3201,7 @@ static void InheritedFlipReports(int level)
     immediate=FALSE;
     CHECK(ReportedFlip(&d,&request,NULL,&immediate)==STATUS_SUCCESS && immediate);
     CHECK(w.Source[0].PrimaryAddress.QuadPart==0x70000 && !(w.Source[0].PrimarySequence&1) && even_publishes==0 && hardware==0);
+    CHECK(w.ScanoutAdmits[BC250_SCANOUT_ADMIT_OK] == 0);
     sequence=w.Source[0].PrimarySequence;flips=w.Flips;
     /* No pipe takes a shape here. */
     memset(&shape,0,sizeof(shape));
@@ -5036,6 +5038,7 @@ static void MultiSourceState(void)
      *    BUSY after source 0 retired, the allocation is NOT freed and a retry completes cleanly. */
     {
         BC250_WDDM_OBJECT alloc = { 0 };
+        unsigned resumeFirst;
         alloc.Magic = BC250_WDDM_MAGIC_ALLOCATION; alloc.Serial = 777;
         alloc.UmdAlloc = TRUE; alloc.ScanoutRequested = TRUE; alloc.Scannable = TRUE;
         alloc.ScanoutWidth = 1366; alloc.ScanoutHeight = 768; alloc.ScanoutPitch = 5632;
@@ -5080,6 +5083,38 @@ static void MultiSourceState(void)
         req.VidPnSourceId = 1; CHECK(Flip(&d, &req) == STATUS_SUCCESS);
         CHECK(w.Source[0].ScanoutObject == 0 && w.Source[1].ScanoutObject == 777);
         CHECK(Destroy(&d, &alloc) == STATUS_SUCCESS && freed == 1 && w.Source[1].ScanoutObject == 0);
+
+        /* 3d. A stopped pipe accepts an application primary without writing it. Destroy must
+         * cancel the restore or drain the restored surface, depending on which runs first. */
+        for (resumeFirst = 0u; resumeFirst <= 1u; ++resumeFirst) {
+            Setup(&d, &w, 0);
+            w.SourceCount = 2u;
+            d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            CHECK(WddmOtgBindStoppedChecked(&d, 1u, BC250_CHILD_UID + 1u, 1u, NULL) == STATUS_SUCCESS);
+            req.Flags.FlipImmediate = 1;
+            req.PrimaryAddress.QuadPart = 0x30000;
+            CHECK(Flip(&d, &req) == STATUS_SUCCESS && hardware == 0 && w.Source[1].PrimaryNeedsRestore &&
+                  w.Source[1].PrimaryAddress.QuadPart == 0x30000 && WddmAllocationScanned(&w, alloc.Serial));
+            if (resumeFirst) {
+                CHECK(WddmOtgSetRunningChecked(&d, 1u, TRUE, NULL) == STATUS_SUCCESS &&
+                      WddmAllocationScanned(&w, alloc.Serial));
+            }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+            CHECK(phx_pipe1_flips == resumeFirst && (!resumeFirst || phx_pipe1_card == 0x30000));
+            phx_drain_result = STATUS_DEVICE_BUSY;
+            CHECK(Destroy(&d, &alloc) == STATUS_DEVICE_BUSY && !freed && WddmAllocationScanned(&w, alloc.Serial));
+            phx_drain_result = STATUS_SUCCESS;
+#endif
+            CHECK(Destroy(&d, &alloc) == STATUS_SUCCESS && freed == 1 &&
+                  w.Source[1].PrimaryAddress.QuadPart == 0 && !WddmAllocationScanned(&w, alloc.Serial));
+            if (!resumeFirst) {
+                unsigned before = hardware;
+                CHECK(WddmOtgSetRunningChecked(&d, 1u, TRUE, NULL) == STATUS_SUCCESS && hardware == before);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+                CHECK(phx_pipe1_flips == 0u);
+#endif
+            }
+        }
     }
 
     /* 4. Target detached and reused (both different address 0x6200 and SAME address 0x6100 ABA), then a late VSync
@@ -6699,7 +6734,9 @@ int main(void)
 #endif
         GateClosed(level);
         Exclusive(level);
-        PlaneShapeFlips(level);InheritedFlipReports(level);
+        PlaneShapeFlips(level);
+        InheritedFlipReports(level, BC250_DISPLAY_BACKEND_DCN_3_1_4);
+        InheritedFlipReports(level, BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP);
         Mpo3Flips(level);
         Mpo3ScaledFlips(level);
         Mpo3ImmediateAddressOnlyGuard(level);
@@ -6838,7 +6875,7 @@ int main(void)
     {
         BC250_WDDM dw; BC250_DEVICE dd;
         BOOLEAN ran = FALSE, retired = FALSE;
-        LONG oldOtg1Gen;
+        LONG oldOtg1Gen, idleReports;
 
         /* 1. Extended unplug: source 0 (OTG 0) and source 1 (OTG 1) carry distinct owed flips, PreviousPrimaryAddress,
          *    and MPO3 PresentIds. Unplugging OTG 1 flushes ONLY source 1; source 0 completes strictly once at real VSync. */
@@ -7000,7 +7037,8 @@ int main(void)
                     CHECK(WddmDetachOtgChecked(&dd, first, &ran, &retA) == STATUS_SUCCESS && ran);
                     CHECK(WddmDetachOtgChecked(&dd, second, &ran, &retB) == STATUS_SUCCESS && ran);
                     CHECK(((retA ? 1u : 0u) + (retB ? 1u : 0u)) == 1u);
-                    CHECK(dw.FlipFlushes == flushes0 + 1);
+                    CHECK(dw.FlipFlushes == flushes0 + 1 && mpo_reports == 1u && mpo_id == 50ull &&
+                          reports == 0u && pairedVsyncReports == 1u && dpcs == 1u);
                     CHECK(!dw.Source[0].DesiredOwed && dw.Source[0].PreviousPrimaryAddress.QuadPart == 0 &&
                           !dw.Source[0].Mpo3.PendingValid);
                 }
@@ -7031,18 +7069,18 @@ int main(void)
                   ran && retiredMask == 0x1ul && dw.FlipFlushes == flushes0 + 1);
             CHECK(!Bc250OtgIsBound(&dd.Otg[0]) && !Bc250OtgIsBound(&dd.Otg[1]) &&
                   !dw.Source[0].DesiredOwed && !dw.Source[0].Mpo3.PendingValid &&
-                  reports == 0 && mpo_reports == 1 && mpo_id == 60ull &&
-                  dw.OwedRetired == owedRet0 + 1 && dw.VSyncOwedWhileDisabled == 1);
+                  reports == 0 && mpo_reports == 1 && mpo_id == 60ull && mpo_target == BC250_CHILD_UID &&
+                  dw.OwedRetired == owedRet0 + 1 && dw.VSyncOwedWhileDisabled == 1 &&
+                  dpcs == 1u && pairedVsyncReports == 1u);
         }
 
-        /* 2e-bis. With VSyncEnabled == 1, detaching the last OTG carrying an owed flip emits
-         *         exactly one retiring CRTC_VSYNC (extended) or MPO3 (2-OTG clone) notification,
-         *         pairs the VSync report, queues one DPC, and stays idempotent on repeat detach. */
-        {
+        /* 2e-bis. The last detach retires an owed flip exactly once, pairs the VSync report
+         * and queues one DPC, independent of the idle VSync setting. */
+        for (idleReports = 0; idleReports <= 1; ++idleReports) {
             LONG flushes0, owedRep0, owedRet0, vsyncRep0;
             Setup(&dd, &dw, 0);
             dw.SourceCount = 2u;
-            dw.VSyncEnabled = 1;
+            dw.VSyncEnabled = idleReports;
             WddmOtgBind(&dd, 0u, BC250_CHILD_UID, 0u);
             WddmOtgBind(&dd, 1u, BC250_CHILD_UID + 1u, 1u);
             dw.Source[1].PrimaryAddress.QuadPart = 0x48000;
@@ -7132,6 +7170,25 @@ int main(void)
         CHECK(!NT_SUCCESS(WddmDetachOtgChecked(&dd, 1u, &ran, &retired)) && ran && retired);
         CHECK((dd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_AFTER_CB) != 0L);
         CHECK(WddmFlipFlushedChecked(&dd, 0xFFFFFFFFul, &ran) == STATUS_SUCCESS && !WddmSyncUncertainAny(&dd));
+    }
+
+    /* A failed bind must reach the caller both before and after the synchronized callback.
+     * With WDDM live, a missing callback cannot permit an unlocked bind. */
+    {
+        BC250_DEVICE bd; BC250_WDDM bw;
+        Setup(&bd, &bw, 0);
+        bw.SourceCount = 2u;
+        sync_refusals = 1;
+        CHECK(WddmOtgBindStoppedChecked(&bd, 0u, BC250_CHILD_UID, 1u, NULL) == STATUS_UNSUCCESSFUL &&
+              Bc250OtgIsRunning(&bd.Otg[0]) && bd.Otg[0].SourceId == 0u && bw.Source[1].LastTargetId == 0u);
+        CHECK((bd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0L);
+        sync_fail_after_callback = 1;
+        CHECK(WddmOtgBindStoppedChecked(&bd, 0u, BC250_CHILD_UID, 1u, NULL) == STATUS_UNSUCCESSFUL &&
+              !Bc250OtgIsRunning(&bd.Otg[0]) && bd.Otg[0].SourceId == 1u && bw.Source[1].LastTargetId == BC250_CHILD_UID);
+        CHECK((bd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_AFTER_CB) != 0L);
+        bd.Dxgk.DxgkCbSynchronizeExecution = NULL;
+        CHECK(WddmOtgBindStoppedChecked(&bd, 0u, BC250_CHILD_UID, 0u, NULL) == STATUS_DEVICE_NOT_READY &&
+              bd.Otg[0].SourceId == 1u && bw.WriterSyncFailed == 3);
     }
 
     /* Four-step WddmSection writer protocol: 3-point D3/TDR interposition, claim tokens, and multi-source rollback. */

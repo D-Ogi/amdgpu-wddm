@@ -267,14 +267,25 @@ static NTSTATUS PnpPhoenixStartDisplay(_Inout_ BC250_DEVICE* Device, _Inout_ BOO
 
     GuardStartStep(Device, L"PhoenixDcn314Start");
     dcnStatus = PhoenixDcn314Start(Device);
-    if (NT_SUCCESS(dcnStatus)) return PhoenixPanelBeginStartup(Device, DisplayBlankOwned);
-    if (PhoenixDcn314HasFatalMutation(Device)) {
+    if (NT_SUCCESS(dcnStatus)) {
+        status = PhoenixPanelBeginStartup(Device, DisplayBlankOwned);
+        if (!NT_SUCCESS(status)) return status;
+    } else if (PhoenixDcn314HasFatalMutation(Device)) {
         GuardLog("display: phoenix dcn314 fatal hw mutation on start failure 0x%08X; refusing Phase 1 fallback",
                  (ULONG)dcnStatus);
         return dcnStatus;
+    } else {
+        GuardLog("display: phoenix dcn314 start skipped/refused 0x%08X; keeping Phase 1 fallback", (ULONG)dcnStatus);
     }
-    GuardLog("display: phoenix dcn314 start skipped/refused 0x%08X; keeping Phase 1 fallback", (ULONG)dcnStatus);
-    return STATUS_SUCCESS;
+    if (Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4 || PhoenixDcn314IsActive(Device))
+        return STATUS_SUCCESS;
+    if (*DisplayBlankOwned || PhoenixDcn314HasFatalMutation(Device)) return STATUS_DEVICE_NOT_READY;
+    // Without DCN admission only the mapped GOP surface is owned. Reduce the
+    // inventory before publishing it or resolving the firmware target identity.
+    Device->DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP;
+    Device->VidPnFlipEnabled = FALSE;
+    Device->DcnWriteEnabled = FALSE;
+    return DisplayRecordFirmwarePost(Device) ? STATUS_SUCCESS : STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
 static NTSTATUS PnpPhoenixStartDevice(_Inout_ BC250_DEVICE* Device, _Inout_ BOOLEAN* DisplayBlankOwned,

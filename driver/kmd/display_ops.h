@@ -16,7 +16,8 @@ typedef struct _BC250_DISPLAY_OPS {
     NTSTATUS (*WriterBridge)(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG* Generation,
                              ULONG ExpectedGeneration, _Out_ BOOLEAN* Wrote,
                              _Out_ BC250_DCN_WRITER_BRIDGE* Bridge);
-    BOOLEAN (*SetExternalHpd)(_Inout_ BC250_DEVICE* Device, BOOLEAN Enable, ULONG Children);
+    BOOLEAN (*ExternalConnected)(_In_ const BC250_DEVICE* Device, ULONG Children);
+    void (*SetExternalHpd)(_Inout_ BC250_DEVICE* Device, BOOLEAN Enable, ULONG Children);
     BOOLEAN (*OfferTargetModes)(_In_ const BC250_DEVICE* Device,
                                 D3DKMDT_HVIDPNTARGETMODESET hSet,
                                 _In_ const DXGK_VIDPNTARGETMODESET_INTERFACE* Set,

@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* Explicit 3-state per-adapter display backend selection and capability gating.
+/* Explicit per-adapter display backend selection and capability gating.
  * Pure C, WDK-free so both KMD and host unit tests compile the exact same rules. */
 #ifndef BC250_DISPLAY_BACKEND_H
 #define BC250_DISPLAY_BACKEND_H
@@ -11,7 +11,8 @@
 typedef enum _BC250_DISPLAY_BACKEND {
     BC250_DISPLAY_BACKEND_NONE = 0,      /* Render-only (0 sources, 0 children) or unsupported display IP */
     BC250_DISPLAY_BACKEND_DCN_2_01 = 1,  /* Cyan Skillfish / Oberon DCN 2.01 display backend */
-    BC250_DISPLAY_BACKEND_DCN_3_1_4 = 2  /* Reserved for Phoenix DCN 3.1.4 display backend */
+    BC250_DISPLAY_BACKEND_DCN_3_1_4 = 2,    /* Phoenix DCN 3.1.4 */
+    BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP = 3 /* Inherited framebuffer only, no external route */
 } BC250_DISPLAY_BACKEND;
 
 /* Select the per-adapter display backend once at StartDevice from the admitted DisplayRoute
@@ -45,11 +46,16 @@ static inline BC250_DISPLAY_BACKEND Bc250DisplayBackendSelectForProfile(
     return BC250_DISPLAY_BACKEND_NONE;
 }
 
+static inline int Bc250DisplayBackendIsPhoenix(BC250_DISPLAY_BACKEND Backend)
+{
+    return Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4 || Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP;
+}
+
 /* Nonzero when the adapter exposes an active display backend (sources/children > 0). */
 static inline int Bc250DisplayBackendHasDisplay(BC250_DISPLAY_BACKEND Backend)
 {
     return Backend == BC250_DISPLAY_BACKEND_DCN_2_01 ||
-           Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4;
+           Bc250DisplayBackendIsPhoenix(Backend);
 }
 
 /* Keep the hardware inventory separate from the
@@ -86,7 +92,7 @@ static inline BC250_DISPLAY_INVENTORY Bc250DisplayInventoryForCaps(
     if (Backend == BC250_DISPLAY_BACKEND_DCN_2_01 && Caps && Caps->Version == BC250_DCN_2_01) {
         result.Pipes = Caps->Pipes;
         result.TimingGenerators = Caps->TimingGenerators;
-    } else if (Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    } else if (Bc250DisplayBackendIsPhoenix(Backend)) {
         result.Pipes = BC250_PHX_DCN314_HUBP_COUNT;
         result.TimingGenerators = BC250_PHX_DCN314_OTG_COUNT;
     }
@@ -104,7 +110,7 @@ static inline BC250_DISPLAY_INVENTORY Bc250DisplayStartInventory(
 {
     if (Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
         return Bc250DisplayInventoryForCaps(Backend, Caps, 2u, 2u);
-    /* DCN 2.01 keeps the single-route Windows inventory. */
+    /* DCN 2.01 and GOP-only fallback expose just the inherited route. */
     return Bc250DisplayInventoryForCaps(Backend, Caps, 1u, 1u);
 }
 
@@ -156,6 +162,7 @@ static inline const char* Bc250DisplayBackendName(BC250_DISPLAY_BACKEND Backend)
     case BC250_DISPLAY_BACKEND_NONE:      return "none";
     case BC250_DISPLAY_BACKEND_DCN_2_01:  return "dcn-2.01";
     case BC250_DISPLAY_BACKEND_DCN_3_1_4: return "dcn-3.1.4";
+    case BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP: return "dcn-3.1.4-gop";
     default:                              return "unknown";
     }
 }

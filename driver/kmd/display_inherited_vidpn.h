@@ -1,31 +1,23 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-static NTSTATUS DisplayInheritedRefreshResult(NTSTATUS Status, BC250_PATH_RESULT* Result)
-{
-    // The scaler succeeded, but a failed refresh can leave a partial timing on the wire.
-    if (!NT_SUCCESS(Status) && Result) {
-        Result->Outcome = BC250_PATH_INCOMPLETE;
-        Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
-        Result->PrimaryPipes = 0;
-    }
-    return Status;
-}
-
 #include "display_phoenix_multipath.h"
 
 static NTSTATUS DisplayInheritedCommitPhoenix(BC250_DEVICE* Device,
     const D3DKMDT_VIDEO_SIGNAL_INFO* Target, ULONG SourceWidth, ULONG SourceHeight,
-    BC250_PATH_RESULT* Result, const char** Reason)
+    _Inout_ BC250_PATH_RESULT* Result, const char** Reason)
 {
     NTSTATUS status;
 
     if (PhoenixDcn314IsActive(Device) && PhoenixDcn314RefreshModeCount(Device) > 1u) {
         *Reason = "commit-refresh";
-        status = DisplayInheritedRefreshResult(PhoenixDcn314CommitRefreshMode(Device, Target), Result);
+        status = PhxMultiCommitRefresh(Device, Target, Result);
         if (!NT_SUCCESS(status)) return status;
     }
-    return PhxInheritedOnSingleCommit(Device, SourceWidth, SourceHeight);
+    status = PhxInheritedOnSingleCommit(Device, SourceWidth, SourceHeight);
+    if (!NT_SUCCESS(status))
+        PhxMultiMarkResult(Result, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
+    return status;
 }
 #endif
 
@@ -167,7 +159,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     // DCN 3.1.4 keeps its mode until a write of its own fails: a commit refused before the first write kept the
     // picture (display.c, the start-health exception of the commit). The closing is at done: for the single
     // inherited path, and in the multi-path route below, which reads its display state from its timing generators.
-    if (Commit && Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) Device->ModeActive = FALSE;
+    if (Commit && !Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) Device->ModeActive = FALSE;
     if (!Handle) {
         status = DisplayInheritedEmpty(Device, Commit, Supported, Result);
         goto done;
@@ -198,7 +190,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     if (!NT_SUCCESS(status)) goto done;
     if (!path) { status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED; goto done; }
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && (path->VidPnSourceId != 0 || path->VidPnTargetId != BC250_CHILD_UID)) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend) && (path->VidPnSourceId != 0 || path->VidPnTargetId != BC250_CHILD_UID)) {
         BC250_PHX_VIDPN_REQ mreq = { Handle, Enum, NULL, Result ? 1u : 0u, PathFlags, Result, Commit };
         topology->pfnReleasePathInfo(hTopology, path);
         return DisplayInheritedPhoenixMultiPath(Device, &mreq, Supported);
@@ -248,15 +240,22 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
             *Supported = TRUE; reason = "ok"; goto done;
         }
         reason = "commit-mode";
-        programmed = TRUE; // from here a step can write the display before it fails
-        status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
-            source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);
-        if (!NT_SUCCESS(status)) goto done;
+        {
+            BC250_PATH_RESULT local = {0};
+            BC250_PATH_RESULT* out = Result ? Result : &local;
+            status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
+                source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), out);
+            programmed = out->Outcome != BC250_PATH_UNCHANGED && out->Outcome != BC250_PATH_REFUSED;
+            if (!NT_SUCCESS(status)) goto done;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-        status = DisplayInheritedCommitPhoenix(Device, &target,
-            source.Format.Graphics.PrimSurfSize.cx, source.Format.Graphics.PrimSurfSize.cy, Result, &reason);
-        if (!NT_SUCCESS(status)) goto done;
+            status = DisplayInheritedCommitPhoenix(Device, &target, source.Format.Graphics.PrimSurfSize.cx,
+                                                   source.Format.Graphics.PrimSurfSize.cy, out, &reason);
+            if (!NT_SUCCESS(status)) {
+                programmed = out->Outcome == BC250_PATH_INCOMPLETE;
+                goto done;
+            }
 #endif
+        }
         if (Result && (PathFlags & BC250_PATH_PRESERVE_INHERITED) != 0 && Result->Outcome == BC250_PATH_UNCHANGED)
             Result->Outcome = BC250_PATH_INHERITED;
         Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;

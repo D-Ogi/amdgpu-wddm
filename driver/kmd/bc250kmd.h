@@ -1915,6 +1915,7 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
                                    _Inout_ DXGKARG_SETTIMINGSFROMVIDPN* SetTimings);
 NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE* Device);
+BOOLEAN DisplayRecordFirmwarePost(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device);
 void DisplayLogFramebufferSample(_In_ BC250_DEVICE* Device);
 void DisplayDrawBootLogo(_In_ BC250_DEVICE* Device);    // the boot-screen mascot (boot_logo.h), start only

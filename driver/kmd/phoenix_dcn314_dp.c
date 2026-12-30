@@ -1149,13 +1149,13 @@ static int phx_dp_enable_phy_dmub(const PHX_EXT_LINK_OPS *Ops,
                : PHX_EXT_LINK_ERR_DMUB;
 }
 
-static void phx_dp_disable_phy_dmub(const PHX_EXT_LINK_OPS *Ops,
+static int phx_dp_disable_phy_dmub(const PHX_EXT_LINK_OPS *Ops,
                                     const PHX_EXT_LINK_PORT *Port)
 {
     NagiPhxDmubDig1TransmitterCmd tx;
 
     if (Ops->DmubDig1Transmitter == NULL) {
-        return;
+        return PHX_EXT_LINK_ERR_DMUB;
     }
     memset(&tx, 0, sizeof(tx));
     tx.phy_id = (uint8_t)Port->PhyId;
@@ -1164,7 +1164,7 @@ static void phx_dp_disable_phy_dmub(const PHX_EXT_LINK_OPS *Ops,
     tx.hpd_sel = (uint8_t)(Port->HpdEngine + 1u);
     tx.digfe_sel = 0u;
     tx.connobj_id = (uint8_t)Port->ConnectorObjId;
-    (void)Ops->DmubDig1Transmitter(Ops->Ctx, &tx);
+    return Ops->DmubDig1Transmitter(Ops->Ctx, &tx) == 0 ? PHX_EXT_LINK_OK : PHX_EXT_LINK_ERR_DMUB;
 }
 
 static int phx_dp_apply_vsemph(const PHX_EXT_LINK_OPS *Ops,
@@ -1260,6 +1260,15 @@ static PHX_EXT_LINK_RESULT phx_dp_try_train_config(const PHX_EXT_LINK_OPS *Ops,
     rc = phx_dp_enable_phy_dmub(Ops, Port, Rate, Lanes);
     if (rc != PHX_EXT_LINK_OK) {
         return phx_dp_res(rc, PHX_EXT_STAGE_PHY_ENABLE, 0u);
+    }
+
+    /* A recommit can skip Probe after Disable put the sink into D3. DP 1.1
+     * section 2.5.3.1 allows the sink 1 ms to wake before link training. */
+    if (Sink->DpcdRev >= 0x11u) {
+        uint8_t power = 0x01u;
+        rc = phx_dp_dpcd_write(Aux, PHX_DPCD_SET_POWER, &power, 1u);
+        if (rc != PHX_EXT_LINK_OK) return phx_dp_res(rc, PHX_EXT_STAGE_PHY_ENABLE, 0u);
+        phx_dp_wait_us(Ops, 1000u);
     }
 
     /* 2. Program DPCD 0x100..0x101 (rate, lanes), 0x107 (downspread), 0x108 (8b/10b). */
@@ -1642,7 +1651,7 @@ static int phx_dp_rollback_enable(const PHX_EXT_LINK_OPS *Ops,
 
     /* Disable PHY before disconnecting FE/BE (Linux link_dpms.c:2468-2475). */
     if (DisablePhy != 0) {
-        phx_dp_disable_phy_dmub(Ops, Port);
+        (void)phx_dp_disable_phy_dmub(Ops, Port);
         (void)phx_dp_reg2_update(Ops, phx_dp_dig_reg(be, BC250_PHX_DCN314_DP0_DP_LINK_CNTL),
                                  BC250_PHX_DCN314_DP_LINK_TRAINING_COMPLETE_MASK, 0u);
     }
@@ -1765,7 +1774,11 @@ PHX_EXT_LINK_RESULT PhxExtLinkEnable(const PHX_EXT_LINK_OPS *Ops,
         if (fallbacks != 0u) {
             /* Linux link_dp_training.c:1753: disable PHY and clear
              * DP_LINK_TRAINING_COMPLETE before trying the next fallback pair. */
-            phx_dp_disable_phy_dmub(Ops, Port);
+            rc = phx_dp_disable_phy_dmub(Ops, Port);
+            if (rc != PHX_EXT_LINK_OK) {
+                trainRes = phx_dp_res(rc, PHX_EXT_STAGE_PHY_DISABLE, 0u);
+                break;
+            }
             (void)phx_dp_reg2_update(Ops,
                                      phx_dp_dig_reg(Port->DigBeIndex, BC250_PHX_DCN314_DP0_DP_LINK_CNTL),
                                      BC250_PHX_DCN314_DP_LINK_TRAINING_COMPLETE_MASK, 0u);
@@ -1946,7 +1959,10 @@ PHX_EXT_LINK_RESULT PhxExtLinkDisable(const PHX_EXT_LINK_OPS *Ops,
         (void)phx_dp_dpcd_write(&aux, PHX_DPCD_SET_POWER, &pwrD3, 1u);
         phx_dp_aux_scope_close(&aux);
     }
-    phx_dp_disable_phy_dmub(Ops, Port);
+    rc = phx_dp_disable_phy_dmub(Ops, Port);
+    if (rc != PHX_EXT_LINK_OK && firstErr.Status == PHX_EXT_LINK_OK) {
+        firstErr = phx_dp_res(rc, PHX_EXT_STAGE_PHY_DISABLE, 0u);
+    }
     rc = phx_dp_reg2_update(Ops, phx_dp_dig_reg(be, BC250_PHX_DCN314_DP0_DP_LINK_CNTL),
                             BC250_PHX_DCN314_DP_LINK_TRAINING_COMPLETE_MASK, 0u);
     if (rc != PHX_EXT_LINK_OK && firstErr.Status == PHX_EXT_LINK_OK) {

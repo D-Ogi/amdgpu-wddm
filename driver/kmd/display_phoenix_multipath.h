@@ -592,7 +592,9 @@ static NTSTATUS PhxMultiHandleEmptyTopology(_Inout_ BC250_DEVICE* Device,
 
 static void PhxMultiRefreshActiveState(_Inout_ BC250_DEVICE* Device)
 {
-    const BOOLEAN run0 = Bc250OtgIsRunning(&Device->Otg[0]);
+    // A failed synchronization may have prevented the stop callback. A stale
+    // running bit cannot restore the panel after a partially written timing.
+    const BOOLEAN run0 = Bc250OtgIsRunning(&Device->Otg[0]) && !PhoenixDcn314PanelTimingUnknown(Device);
     const BOOLEAN run1 = Bc250OtgIsRunning(&Device->Otg[1]);
     ULONG activeSrcMask = 0ul;
     ULONG s;
@@ -644,6 +646,25 @@ static NTSTATUS PhxMultiPanelApplyVisibilityAndVsync(_Inout_ BC250_DEVICE* Devic
     return STATUS_SUCCESS;
 }
 
+// Only an accepted timing write or a changed scaler can invalidate a previously good picture.
+// Stop that route before the active-state scan. A running external pipe remains independent.
+static NTSTATUS PhxMultiCommitRefresh(_Inout_ BC250_DEVICE* Device,
+                                      _In_ const D3DKMDT_VIDEO_SIGNAL_INFO* Target,
+                                      _Inout_ BC250_PATH_RESULT* Result)
+{
+    BOOLEAN written = FALSE;
+    NTSTATUS status = PhoenixDcn314CommitRefreshMode(Device, Target, &written);
+    if (!NT_SUCCESS(status)) {
+        if (written || Result->Outcome != BC250_PATH_UNCHANGED) {
+            (void)PhxMultiDetachPanelOtg(Device);
+            PhxMultiMarkResult(Result, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
+        } else {
+            PhxMultiMarkResult(Result, BC250_PATH_REFUSED, BC250_PATH_PICTURE_KEPT, 0u, status);
+        }
+    }
+    return status;
+}
+
 static NTSTATUS PhxMultiCommitPanelPath(_Inout_ BC250_DEVICE* Device,
                                         _In_ const BC250_PHX_PATH_INFO* Edp,
                                         ULONG EdpFlags,
@@ -654,38 +675,45 @@ static NTSTATUS PhxMultiCommitPanelPath(_Inout_ BC250_DEVICE* Device,
     const ULONG h = (ULONG)Edp->SourceMode.Format.Graphics.PrimSurfSize.cy;
     const UINT oldVTotal = Device->InheritedSignal.TotalSize.cy;
     const SIZE_T oldPixelRate = Device->InheritedSignal.PixelRate;
-    const BOOLEAN wasDetached = (BOOLEAN)(!Bc250OtgIsBound(&Device->Otg[0]) || !Bc250OtgIsRunning(&Device->Otg[0]));
     const BOOLEAN needRebind = (BOOLEAN)(!Bc250OtgIsBound(&Device->Otg[0]) ||
                                          Device->Otg[0].SourceId != Edp->SourceId ||
                                          Device->Otg[0].TargetId != BC250_CHILD_UID);
+    const BOOLEAN wasDetached = needRebind || !Bc250OtgIsRunning(&Device->Otg[0]);
     NTSTATUS status;
+    BC250_PATH_RESULT local = {0};
+    BC250_PATH_RESULT* result = EdpRes ? EdpRes : &local;
 
-    status = ModesetCommitResult(Device, w, h, ScalingFromPath(Edp->PathCopy.ContentTransformation.Scaling), EdpRes);
+    status = ModesetCommitResult(Device, w, h, ScalingFromPath(Edp->PathCopy.ContentTransformation.Scaling), result);
     if (!NT_SUCCESS(status)) return status;
     if (PhoenixDcn314IsActive(Device) && PhoenixDcn314RefreshModeCount(Device) > 1u) {
-        status = DisplayInheritedRefreshResult(PhoenixDcn314CommitRefreshMode(Device, &Edp->TargetSig), EdpRes);
+        status = PhxMultiCommitRefresh(Device, &Edp->TargetSig, result);
         if (!NT_SUCCESS(status)) return status;
     }
     if (EdpRes != NULL && (EdpFlags & BC250_PATH_PRESERVE_INHERITED) != 0u &&
         EdpRes->Outcome == BC250_PATH_UNCHANGED) {
         EdpRes->Outcome = BC250_PATH_INHERITED;
     }
-    Device->CommittedSourceWidth = w;
-    Device->CommittedSourceHeight = h;
-    Device->CommittedSourceFormat = (ULONG)Edp->SourceMode.Format.Graphics.PixelFormat;
     if (needRebind) {
+        if (Bc250OtgIsBound(&Device->Otg[0])) {
+            status = PhxMultiDetachPanelOtg(Device);
+            if (!NT_SUCCESS(status)) {
+                PhxMultiMarkResult(EdpRes, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
+                return status;
+            }
+        }
         /* Nothing below may publish a binding this call did not make: the route still carries the old target. */
         status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, Edp->SourceId, NULL);
-        if (!NT_SUCCESS(status)) {
-            PhxMultiMarkResult(EdpRes, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
-            return status;
-        }
+        if (NT_SUCCESS(status))
+            Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & (1ul << Edp->SourceId)) != 0u;
     }
-    status = WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
+    if (NT_SUCCESS(status)) status = WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
     if (!NT_SUCCESS(status)) {
         PhxMultiMarkResult(EdpRes, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
         return status;
     }
+    Device->CommittedSourceWidth = w;
+    Device->CommittedSourceHeight = h;
+    Device->CommittedSourceFormat = (ULONG)Edp->SourceMode.Format.Graphics.PixelFormat;
     status = PhxMultiPanelApplyVisibilityAndVsync(Device, EdpFlags, wasDetached, EdpRes);
     if (!NT_SUCCESS(status)) return status;
     WddmSourceSetMode(Device, Edp->SourceId, w, h);
@@ -710,12 +738,14 @@ static NTSTATUS PhxMultiCommitExtPath(_Inout_ BC250_DEVICE* Device,
     const ULONG w = (ULONG)Ext->SourceMode.Format.Graphics.PrimSurfSize.cx;
     const ULONG h = (ULONG)Ext->SourceMode.Format.Graphics.PrimSurfSize.cy;
     NTSTATUS status;
+    BOOLEAN changed;
 
     if (!Ext->HasExtTiming) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     status = PhoenixDcn314CommitExternalPath(Device, Ext->SourceId, Ext->TargetId,
-                                             &Ext->TargetSig, &Ext->ExtTiming, w, h);
+                                             &Ext->TargetSig, &Ext->ExtTiming, w, h, &changed);
     if (!NT_SUCCESS(status)) {
-        PhxMultiMarkResult(ExtRes, BC250_PATH_REFUSED, BC250_PATH_PICTURE_KEPT, 0u, status);
+        PhxMultiMarkResult(ExtRes, changed ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED,
+                           changed ? BC250_PATH_PICTURE_UNKNOWN : BC250_PATH_PICTURE_KEPT, 0u, status);
         return status;
     }
     WddmSourceSetMode(Device, Ext->SourceId, w, h);
@@ -942,7 +972,9 @@ done:
 static NTSTATUS PhxInheritedOnSingleCommit(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height)
 {
     NTSTATUS status;
-    const BOOLEAN wasDetached = (!Bc250OtgIsBound(&Device->Otg[0]) || !Bc250OtgIsRunning(&Device->Otg[0])) ? TRUE : FALSE;
+    const BOOLEAN mismatch = Bc250OtgIsBound(&Device->Otg[0]) &&
+                             (Device->Otg[0].SourceId != 0u || Device->Otg[0].TargetId != BC250_CHILD_UID);
+    const BOOLEAN wasDetached = mismatch || !Bc250OtgIsBound(&Device->Otg[0]) || !Bc250OtgIsRunning(&Device->Otg[0]);
     const BOOLEAN hadExt = Bc250OtgIsBound(&Device->Otg[1]) ? TRUE : FALSE;
 
     if (Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) return STATUS_SUCCESS;
@@ -950,6 +982,11 @@ static NTSTATUS PhxInheritedOnSingleCommit(_Inout_ BC250_DEVICE* Device, ULONG W
     status = PhxMultiFinishExternalTeardown(
         Device, PhoenixDcn314TeardownExternalPath(Device), "single-commit");
     if (!NT_SUCCESS(status)) return status;
+    if (mismatch) {
+        status = PhxMultiDetachPanelOtg(Device);
+        if (!NT_SUCCESS(status)) return status;
+        Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & 1ul) != 0u;
+    }
     if (wasDetached) {
         /* A refused bind leaves OTG 0 as the teardown left it, so starting it would scan the wrong source. */
         status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, 0u, NULL);

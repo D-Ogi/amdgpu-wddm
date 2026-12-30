@@ -284,6 +284,14 @@ int main(void)
     CHECK(!(model.blank&(OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
         OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK)));
     CHECK(memcmp(fb,before,sizeof(fb))==0);
+    // With OTG0 routed to source 1, a source 0 update changes its mask only.
+    Bc250OtgBind(&d.Otg[0],&d.OtgActiveMask,0u,0u,1u);
+    visible.Visible=FALSE;
+    DisplayUpdateSourceVisible(&d,&visible);
+    CHECK(d.SourceVisible && !(d.DisplayLifecycle.TargetVisibleMask & 1ul));
+    Bc250OtgBind(&d.Otg[0],&d.OtgActiveMask,0u,0u,0u);
+    visible.Visible=TRUE;
+    DisplayUpdateSourceVisible(&d,&visible);
     // Already-visible positive path samples hardware and avoids redundant writes.
     writes=model.writes;CHECK(DcnSetVisibility(&d,TRUE)==STATUS_SUCCESS);CHECK(model.writes==writes);
     // BD-341: a start without a firmware display has no pipe of its own until a runtime mode exists. The OS request

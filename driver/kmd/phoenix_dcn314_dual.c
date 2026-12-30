@@ -155,12 +155,12 @@ static int phx_dual_validate_args(const PHX_DUAL_OPS *Ops,
         return PHX_DUAL_ERR_INVALID;
     }
     if (Req->StartBlanked == 0u) {
-        if (Req->PitchBytes < (Req->Width * 4u) || (Req->PitchBytes & 0xFFu) != 0u ||
+        if (!PhxDualPitchFits(Req->Width, Req->PitchBytes) ||
             Req->PrimaryAddr == 0ULL || (Req->PrimaryAddr & 0xFFFULL) != 0ULL) {
             return PHX_DUAL_ERR_INVALID;
         }
-    } else if ((Req->PitchBytes != 0u &&
-                (Req->PitchBytes < (Req->Width * 4u) || (Req->PitchBytes & 0xFFu) != 0u)) ||
+    } else if (Req->Width > BC250_PHX_DCN314_SURFACE_PITCH_MASK + 1u ||
+               (Req->PitchBytes != 0u && !PhxDualPitchFits(Req->Width, Req->PitchBytes)) ||
                (Req->PrimaryAddr != 0ULL && (Req->PrimaryAddr & 0xFFFULL) != 0ULL)) {
         return PHX_DUAL_ERR_INVALID;
     }
@@ -1486,15 +1486,13 @@ static int phx_dual_validate_flip_args(const PHX_DUAL_OPS *Ops,
         return PHX_DUAL_ERR_INVALID;
     }
     if (Pipe->State != PHX_EXT_STATE_ACTIVE ||
-        CardAddress == 0ULL || (CardAddress & 0xFFFULL) != 0ULL || PitchBytes == 0u) {
+        CardAddress == 0ULL || (CardAddress & 0xFFFULL) != 0ULL || !PhxDualPitchFits(Pipe->Width, PitchBytes)) {
         return PHX_DUAL_ERR_INVALID;
     }
     if (Pipe->StartBlanked == 0u) {
         return (PitchBytes == Pipe->CurrentPitchBytes) ? PHX_DUAL_OK : PHX_DUAL_ERR_INVALID;
     }
-    return (PitchBytes >= (Pipe->Width * 4u) && (PitchBytes & 0xFFu) == 0u)
-               ? PHX_DUAL_OK
-               : PHX_DUAL_ERR_INVALID;
+    return PHX_DUAL_OK;
 }
 
 int PhxDualFlipPipe1(const PHX_DUAL_OPS *Ops,

@@ -1709,6 +1709,7 @@ typedef struct _BC250_WDDM_NOTIFY {
 
 static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
 {
+    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) return FALSE;
 #if defined(WDDM_OTG_HW_ACTIVE_TEST_HOOK)
     return WDDM_OTG_HW_ACTIVE_TEST_HOOK(Device);
 #elif defined(AMDGPU_WDDM_PHOENIX_KMD)
@@ -1716,7 +1717,6 @@ static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
         return PhoenixDcn314IsActive(Device);
     return TRUE;
 #else
-    UNREFERENCED_PARAMETER(Device);
     return TRUE;
 #endif
 }
@@ -15233,7 +15233,7 @@ static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgInde
     req.TargetId = TargetId;
     req.SourceId = SourceId;
     req.Running = Running;
-    if (wddm != NULL && Device->Dxgk.DxgkCbSynchronizeExecution != NULL) {
+    if (wddm != NULL) {
         const NTSTATUS st = WddmSection(Device, WddmOtgBindLocked, &req);
         if (CallbackRan != NULL) *CallbackRan = req.Ran;
         if (!NT_SUCCESS(st)) {
@@ -16284,7 +16284,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     flip->EffectiveImmediate = (BOOLEAN)(args->Flags.FlipImmediate != 0);
     WddmFlipCountFlags(wddm, args);
     status = WddmFlipKeptSurface(flip, &surface);
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && !device->VidPnFlipEnabled)
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend) && !device->VidPnFlipEnabled)
     {
         flip->Result = WddmFlipInherited(flip, &surface, status, generation);
         return TRUE;
@@ -17862,7 +17862,7 @@ static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ D
     // UsageHints is the input; the two output members are written in full.
     pArgs->MonitorLinkInfo.Capabilities.Value = 0;
     RtlZeroMemory(&pArgs->MonitorLinkInfo.DitheringSupport, sizeof(pArgs->MonitorLinkInfo.DitheringSupport));
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend))
         return STATUS_SUCCESS;
     if (slot != 0) return STATUS_SUCCESS;
     {
@@ -17895,7 +17895,7 @@ static NTSTATUS Bc250SetTargetGamma(_In_ const HANDLE hAdapter, _In_ const DXGKA
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->TargetId) < 0)
         return STATUS_INVALID_PARAMETER;
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) return STATUS_SUCCESS;
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend)) return STATUS_SUCCESS;
     // Wave D1c keeps CM/MPCC_OGAM in unity bypass; accept default/uninitialized ramps and refuse custom LUTs cleanly.
     if (pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_DEFAULT ||
         pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_UNINITIALIZED)

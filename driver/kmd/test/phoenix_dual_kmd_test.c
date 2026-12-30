@@ -759,6 +759,7 @@ typedef struct _TEST_CTX {
     ULONG notify_count;
     TEST_NOTIFY_EV notify_events[16];
     IO_WORKITEM hpd_work_storage;
+    BOOLEAN fail_hpd_alloc;
 
     /* HUBP1_DCHUBP_CNTL section-lock audit counters. */
     int track_hubp1_cntl_section;
@@ -785,6 +786,7 @@ typedef struct _TEST_CTX {
     ULONG post_probe_unlocked_ok;
     /* The refusal the refresh step of a commit returns, for the inherited commit cases. */
     BOOLEAN inject_refresh_override;
+    BOOLEAN reject_before_refresh_write;
     NTSTATUS inject_refresh_status;
 } TEST_CTX;
 
@@ -905,6 +907,7 @@ static void KeClearEvent(KEVENT *Event)
 
 static PIO_WORKITEM IoAllocateWorkItem(PDEVICE_OBJECT DeviceObject)
 {
+    if (g_test.fail_hpd_alloc) return NULL;
     memset(&g_test.hpd_work_storage, 0, sizeof(g_test.hpd_work_storage));
     g_test.hpd_work_storage.DeviceObject = DeviceObject;
     g_test.hpd_work_storage.Allocated = TRUE;
@@ -1680,7 +1683,9 @@ NTSTATUS PhoenixDcn314SetSourceVisibility(BC250_DEVICE *Device, BOOLEAN Visible)
 NTSTATUS PhoenixDcn314SetVisibility(BC250_DEVICE *Device, BOOLEAN Visible);
 BOOLEAN PhoenixDcn314IsActive(const BC250_DEVICE *Device);
 ULONG PhoenixDcn314RefreshModeCount(const BC250_DEVICE *Device);
-NTSTATUS PhoenixDcn314CommitRefreshMode(BC250_DEVICE *Device, const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal);
+void PhoenixDcn314QueueHpdWork(BC250_DEVICE *Device, ULONG LongMask, ULONG RxMask);
+NTSTATUS PhoenixDcn314CommitRefreshMode(BC250_DEVICE *Device, const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal,
+                                        BOOLEAN *TimingWritten);
 NTSTATUS PhoenixDcn314WriterBridge(BC250_DEVICE *Device, volatile LONG *Generation, ULONG ExpectedGeneration, BOOLEAN *Wrote, void *Bridge);
 NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *Device, ULONGLONG CardAddress, ULONG Pitch, ULONGLONG AllocationBytes, BOOLEAN Immediate, ULONGLONG *PhysicalOut, BOOLEAN *Wrote);
 void WddmSourceSetMode(BC250_DEVICE *Device, ULONG SourceId, ULONG Width, ULONG Height);
@@ -1864,18 +1869,31 @@ BOOLEAN PhoenixDcn314IsActive(const BC250_DEVICE *Device)
                : FALSE;
 }
 
+BOOLEAN PhoenixDcn314PanelTimingUnknown(const BC250_DEVICE *Device)
+{
+    const PHOENIX_KMD_STATE *kmd = (const PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    return kmd->Dcn314.ActiveRefreshIndex == PHOENIX_DCN314_MAX_REFRESH_MODES;
+}
+
 ULONG PhoenixDcn314RefreshModeCount(const BC250_DEVICE *Device)
 {
     const PHOENIX_KMD_STATE *kmd = (Device != NULL) ? (const PHOENIX_KMD_STATE *)Device->PhoenixKmd : NULL;
     return (kmd != NULL) ? kmd->Dcn314.RefreshModeCount : 0u;
 }
 
-NTSTATUS PhoenixDcn314CommitRefreshMode(BC250_DEVICE *Device, const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal)
+NTSTATUS PhoenixDcn314CommitRefreshMode(BC250_DEVICE *Device, const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal,
+                                        BOOLEAN *TimingWritten)
 {
     UNREFERENCED_PARAMETER(Device);
     UNREFERENCED_PARAMETER(TargetSignal);
     g_test.pipe0_refresh_calls++;
-    g_hw.pipe0_writes++;
+    *TimingWritten = !g_test.reject_before_refresh_write;
+    if (*TimingWritten) {
+        g_hw.pipe0_writes++;
+        g_kmd.Dcn314.ActiveRefreshIndex =
+            (g_test.inject_refresh_override && !NT_SUCCESS(g_test.inject_refresh_status))
+                ? PHOENIX_DCN314_MAX_REFRESH_MODES : 0u;
+    }
     if (g_test.inject_refresh_override) {
         return g_test.inject_refresh_status;
     }
@@ -3011,7 +3029,7 @@ static BOOLEAN fixture_bringup_active_pipe1_with_static_desktop(ULONGLONG Primar
     if (!PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h)) {
         return FALSE;
     }
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     if (!NT_SUCCESS(st)) {
         return FALSE;
     }
@@ -3416,8 +3434,11 @@ static void test_h2_recommit_static_desktop_and_blank_predicate(void)
     g_test.otg_pause_recommit_calls = 0u;
     g_test.otg_detach_calls = 0u;
 
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
-    CHECK(!NT_SUCCESS(st), "H2C1_RECOMMIT_BRINGUP_FAILS");
+    {
+        BOOLEAN changed = FALSE;
+        st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, &changed);
+        CHECK(!NT_SUCCESS(st) && changed, "H2C1_RECOMMIT_FAILED_AFTER_TOUCHING_THE_PIPE");
+    }
     CHECK(g_test.otg_pause_recommit_calls == 1u, "H2C1_USED_PAUSE_FOR_RECOMMIT");
     CHECK(g_test.otg_detach_calls >= 1u && !Bc250OtgIsBound(&g_dev.Otg[1]) &&
           (g_dev.OtgActiveMask & 2L) == 0L,
@@ -3437,7 +3458,7 @@ static void test_h2_recommit_static_desktop_and_blank_predicate(void)
     g_test.otg_resume_recommit_calls = 0u;
     g_test.otg_detach_calls = 0u;
 
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(!NT_SUCCESS(st), "H2C2_RECOMMIT_RESUME_FAILS");
     CHECK(g_test.otg_pause_recommit_calls == 1u && g_test.otg_resume_recommit_calls == 1u,
           "H2C2_PAUSED_AND_ATTEMPTED_RESUME");
@@ -3716,6 +3737,32 @@ static void test_m3_toctou_probe_races(void)
  * Scenario M4: PhxDualKmdReadRaw 0xFFFFFFFFu Reachability + HPD Control Guard
  * ========================================================================== */
 
+static void test_hpd_reopen_and_enable_resample(void)
+{
+    fixture_init();
+    PhoenixDcn314HpdClose(&g_dev);
+    g_test.fail_hpd_alloc = TRUE;
+    CHECK(PhoenixDcn314HpdOpen(&g_dev) == STATUS_INSUFFICIENT_RESOURCES &&
+          g_kmd.Dcn314.HpdClosing && !g_kmd.Dcn314.HpdWorkItem, "HPD_REOPEN_NO_WORKER_FAILS_CLOSED");
+    g_test.fail_hpd_alloc = FALSE;
+    CHECK(PhoenixDcn314HpdOpen(&g_dev) == STATUS_SUCCESS, "HPD_REOPEN_RETRY");
+    PhoenixDcn314SetExternalHpdIrq(&g_dev, TRUE);
+    CHECK(g_test.hpd_work_storage.Queued && g_kmd.Dcn314.PendingHpdLongMask == (1L << 2),
+          "HPD_ENABLE_RECHECKS_ONLY_THE_NEWLY_CONNECTED_SINK");
+    fixture_pump_hpd_work();
+    CHECK(PhoenixDcn314ExternalConnected(&g_dev) && g_test.notify_count == 1u &&
+          g_test.notify_events[0].Connected, "HPD_ENABLE_PUBLISHES_MISSED_CONNECT");
+    PhoenixDcn314SetExternalHpdIrq(&g_dev, FALSE);
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HPD0_DC_HPD_INT_STATUS +
+              2u * BC250_PHX_DCN314_HPD_STRIDE] = 0u;
+    PhoenixDcn314SetExternalHpdIrq(&g_dev, TRUE);
+    fixture_pump_hpd_work();
+    CHECK(!PhoenixDcn314ExternalConnected(&g_dev) && g_test.notify_count == 2u &&
+          !g_test.notify_events[1].Connected, "HPD_ENABLE_PUBLISHES_MISSED_DISCONNECT");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("HPD_REOPEN");
+}
+
 static void test_m4_read_raw_all_ones_and_hpd_guard(void)
 {
     PHX_DUAL_KMD_CTX ioCtx;
@@ -3770,7 +3817,7 @@ static void test_m4_read_raw_all_ones_and_hpd_guard(void)
           "M4_BRINGUP_REACHES_PANEL_INCOMPAT_NOT_ERR_MMIO");
 
     /* CommitExternalPath maps PANEL_INCOMPAT to MODALITY_NOT_SUPPORTED (not HARDWARE_ERROR). */
-    commitSt = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    commitSt = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(commitSt == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED,
           "M4_COMMIT_RETURNS_MODALITY_NOT_SUPPORTED");
 
@@ -3917,6 +3964,67 @@ static void test_h1_fill_edp_and_ext_paths(BC250_PHX_PATH_INFO *Edp,
     Ext->SourcePinned = TRUE;
     Ext->TargetPinned = TRUE;
     Ext->IsExternal = TRUE;
+}
+
+static void test_external_recommit_picture(void)
+{
+    BC250_PHX_PATH_INFO panel, ext;
+    BC250_PATH_RESULT result = {0};
+    NTSTATUS st;
+    fixture_init();
+    CHECK(fixture_bringup_active_pipe1_with_static_desktop(KMD_STATIC_PRIMARY_ADDR),
+          "RECOMMIT_SETUP_ACTIVE_PIPE1");
+    test_h1_fill_edp_and_ext_paths(&panel, &ext);
+    ext.SourceMode.Format.Graphics.PrimSurfSize.cx--;
+    st = PhxMultiCommitExtPath(&g_dev, &ext, &result);
+    CHECK(!NT_SUCCESS(st) && result.Outcome == BC250_PATH_REFUSED && result.Picture == BC250_PATH_PICTURE_KEPT &&
+          Bc250OtgIsRunning(&g_dev.Otg[1]), "RECOMMIT_REJECTED_TIMING_KEEPS_PICTURE");
+    ext.SourceMode.Format.Graphics.PrimSurfSize.cx++;
+    g_kmd.Dcn314.ActiveRefreshIndex = 1u;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL] = 0xFFFFFFFFu;
+    st = PhxMultiCommitExtPath(&g_dev, &ext, &result);
+    CHECK(st == STATUS_DEVICE_HARDWARE_ERROR && result.Outcome == BC250_PATH_INCOMPLETE &&
+          result.Picture == BC250_PATH_PICTURE_UNKNOWN && !Bc250OtgIsBound(&g_dev.Otg[1]),
+          "RECOMMIT_TIMER_FAILURE_AFTER_TEARDOWN_LOSES_PICTURE");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("RECOMMIT_TIMER");
+}
+
+static void test_rejected_otg_binding(void)
+{
+    BC250_PHX_PATH_INFO panel, ext;
+    BC250_PATH_RESULT result = {0};
+    D3DKMDT_VIDEO_SIGNAL_INFO sig;
+    ULONG w = 0u, h = 0u;
+    NTSTATUS st;
+
+    fixture_init();
+    Bc250OtgUnbind(g_dev.Otg, &g_dev.OtgActiveMask, 0u);
+    test_h1_fill_edp_and_ext_paths(&panel, &ext);
+    panel.SourceId = panel.PathCopy.VidPnSourceId = 1u;
+    g_test.fail_otg_bind_stopped = STATUS_DEVICE_NOT_READY;
+    st = PhxMultiCommitPanelPath(&g_dev, &panel, BC250_PATH_ACTIVE, &result, FALSE);
+    CHECK(st == STATUS_DEVICE_NOT_READY && result.Outcome == BC250_PATH_INCOMPLETE &&
+          result.Status == st && g_test.otg_bind_stopped_calls == 1u &&
+          !Bc250OtgIsBound(&g_dev.Otg[0]) && g_test.otg_set_running_calls == 0u &&
+          g_dev.CommittedSourceWidth == 0u && g_dev.CommittedSourceHeight == 0u &&
+          g_test.source_mode_w[1] == 0u, "PANEL_BIND_FAILURE_STOPS_PUBLICATION");
+
+    st = PhxInheritedOnSingleCommit(&g_dev, 1600u, 2560u);
+    CHECK(st == STATUS_DEVICE_NOT_READY && g_test.otg_bind_stopped_calls == 2u &&
+          g_test.otg_set_running_calls == 0u &&
+          !Bc250OtgIsBound(&g_dev.Otg[0]) && g_test.source_mode_w[0] == 0u,
+          "SINGLE_BIND_FAILURE_STOPS_PUBLICATION");
+
+    fixture_init();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u) &&
+          PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "PIPE1_BIND_SETUP");
+    g_test.fail_otg_bind_stopped = STATUS_DEVICE_NOT_READY;
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
+    CHECK(st == STATUS_DEVICE_NOT_READY && g_test.otg_bind_stopped_calls == 1u &&
+          g_test.otg_set_running_calls == 0u && !Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_kmd.Dcn314.ExtPipe.State != PHX_EXT_STATE_ACTIVE, "PIPE1_BIND_FAILURE_ROLLS_BACK");
+    fixture_check_invariants("PIPE1_BIND_FAILURE");
 }
 
 static BOOLEAN test_h1_latch_real_otg1_stop_fault(void)
@@ -4268,7 +4376,7 @@ static void test_v1_vsync_isolation_and_reconcile(void)
     CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "V1_A_MODE_OK");
     g_hw.otg0_gss_writes = 0u;
     g_hw.pipe0_writes = 0u;
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) &&
           g_hw.otg0_gss_writes == 0u && g_hw.pipe0_writes == 0u &&
           (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & enBit) == enBit &&
@@ -4289,7 +4397,7 @@ static void test_v1_vsync_isolation_and_reconcile(void)
     /* (b) OTG0 VsyncArmedMask==1 but OTG0 HW bit lost (0): publish detects and restores OTG0 HW bit=1. */
     g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = 0u;
     g_hw.otg0_gss_writes = 0u;
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) &&
           g_hw.otg0_gss_writes == 1u &&
           (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & enBit) == enBit &&
@@ -4322,7 +4430,7 @@ static void test_v1_vsync_isolation_and_reconcile(void)
             g_hw.vsync_fail_read_reg = otg1Gss;
             g_hw.vsync_fail_read_nth = 2u;
         }
-        st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+        st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
         CHECK(!NT_SUCCESS(st) &&
               g_hw.otg0_gss_writes == 0u && g_hw.pipe0_writes == 0u &&
               (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & enBit) == enBit &&
@@ -4375,7 +4483,7 @@ static void test_v1_vsync_isolation_and_reconcile(void)
     gss1Before = g_hw.otg1_gss_writes;
 
     /* Site 1: PhxDualKmdPublishPipe1Locked (via CommitExternalPath) */
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) &&
           g_hw.otg0_gss_writes == gss0Before && g_hw.otg1_gss_writes == gss1Before &&
           (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & enBit) == 0u &&
@@ -4430,7 +4538,7 @@ static void test_v1_vsync_isolation_and_reconcile(void)
     g_hw.otg1_gss_writes = 0u;
     g_test.on_before_vsync_sync = hook_disable_vsync_before_sync;
     g_test.on_before_vsync_sync_ctx = &g_dev;
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) &&
           g_test.on_before_vsync_sync == NULL &&
           g_hw.otg0_gss_writes == 1u && g_hw.otg1_gss_writes == 0u &&
@@ -4493,7 +4601,7 @@ static void test_v1_vsync_isolation_and_reconcile(void)
           "V1_D2_MIDFLIGHT_TEARDOWN_RESPECTS_OS_DISABLE");
 
     /* d2.5: Mid-flight during PhxInheritedOnSingleCommit (after detaching panel OTG0 while Pipe 1 runs) */
-    CHECK(NT_SUCCESS(PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h)),
+    CHECK(NT_SUCCESS(PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL)),
           "V1_D2_SINGLE_SETUP_EXT");
     CHECK(NT_SUCCESS(PhxMultiDetachPanelOtg(&g_dev)) && !Bc250OtgIsBound(&g_dev.Otg[0]),
           "V1_D2_SINGLE_DETACH_OTG0");
@@ -4543,7 +4651,7 @@ static void test_pipe1_publish_stops_on_a_refused_bind(void)
 
     g_test.fail_otg_bind_stopped = STATUS_UNSUCCESSFUL;
     runCallsBefore = g_test.otg_set_running_calls;
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(!NT_SUCCESS(st) &&
           g_test.otg_set_running_calls == runCallsBefore &&
           !Bc250OtgIsBound(&g_dev.Otg[1]) &&
@@ -4552,7 +4660,7 @@ static void test_pipe1_publish_stops_on_a_refused_bind(void)
 
     /* The same commit with the bind working publishes as before, so the refusal is the only difference. */
     g_test.fail_otg_bind_stopped = STATUS_SUCCESS;
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) &&
           g_test.otg_set_running_calls > runCallsBefore &&
           Bc250OtgIsBound(&g_dev.Otg[1]) &&
@@ -4707,7 +4815,7 @@ static void test_external_d0_retry_reset(void)
     PhoenixDcn314QueueHpdWork(&g_dev, (1ul << 2u), 0ul);
     fixture_pump_hpd_work();
     CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "EXTD0_A_REPLUG_MODE");
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) && g_kmd.Dcn314.ExtPipe.ExplicitBlanked == 0u,
           "EXTD0_A_REPLUG_COMMIT_CLEARS_EXPLICIT_BLANK");
     wrote = FALSE;
@@ -4739,7 +4847,7 @@ static void test_external_d0_retry_reset(void)
           g_kmd.Dcn314.ExtD0RetryState == 0L &&
           Bc250DisplayTargetIsDpmsOff(&g_dev.DisplayLifecycle, 1ul) == 0,
           "EXTD0_B_2TO1_CLEARS_EXHAUSTED_RETRY_AND_RESTORES_DRIVER_DPMS");
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) && g_kmd.Dcn314.ExtPipe.ExplicitBlanked == 0u,
           "EXTD0_B_1TO2_COMMIT_CLEARS_EXPLICIT_BLANK");
     wrote = FALSE;
@@ -4776,7 +4884,7 @@ static void test_external_d0_retry_reset(void)
     PhoenixDcn314QueueHpdWork(&g_dev, (1ul << 2u), 0ul);
     fixture_pump_hpd_work();
     CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "EXTD0_C_REPLUG_MODE");
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     wrote = FALSE;
     CHECK(NT_SUCCESS(st) && NT_SUCCESS(fixture_inject_dirql_flip(KMD_STATIC_PRIMARY_ADDR, w * 4u, &wrote)) &&
           wrote && g_kmd.Dcn314.ExtPipe.ExplicitBlanked == 1u &&
@@ -4788,7 +4896,7 @@ static void test_external_d0_retry_reset(void)
     CHECK(NT_SUCCESS(PhoenixDcn314TeardownExternalPath(&g_dev)) &&
           Bc250DisplayTargetIsDpmsOff(&g_dev.DisplayLifecycle, 1ul) != 0,
           "EXTD0_C_2TO1_PRESERVES_EXPLICIT_OS_D3");
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     wrote = FALSE;
     CHECK(NT_SUCCESS(st) && NT_SUCCESS(fixture_inject_dirql_flip(KMD_STATIC_PRIMARY_ADDR, w * 4u, &wrote)) &&
           wrote && g_kmd.Dcn314.ExtPipe.ExplicitBlanked == 1u &&
@@ -4879,7 +4987,7 @@ static void test_vsync_os_intent_and_hpd_races(void)
     fixture_pump_hpd_work();
     CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "V2_A1_EXT_MODE");
     gss0Before = g_hw.otg0_gss_writes;
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) &&
           g_hw.otg0_gss_writes == gss0Before &&
           (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & enBit) == 0u &&
@@ -4915,7 +5023,7 @@ static void test_vsync_os_intent_and_hpd_races(void)
     PhoenixDcn314QueueHpdWork(&g_dev, (1ul << 2u), 0ul);
     fixture_pump_hpd_work();
     CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "V2_A2_REPLUG_MODE");
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(NT_SUCCESS(st) &&
           (g_hw.bar5[KMD_SEG2_BASE_DW + otg1Gss] & enBit) == enBit &&
           g_dev.DisplayLifecycle.VsyncArmedMask == 2ul &&
@@ -5149,7 +5257,7 @@ static void test_vsync_os_intent_and_hpd_races(void)
         PhoenixDcn314QueueHpdWork(&g_dev, (1ul << 2u), 0ul);
         fixture_pump_hpd_work();
         CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "V2_SEQ_3_MODE");
-        st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+        st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
         CHECK(NT_SUCCESS(st) && g_dev.DisplayLifecycle.VsyncArmedMask == 2ul &&
               (g_hw.bar5[KMD_SEG2_BASE_DW + otg1Gss] & enBit) == enBit,
               "V2_SEQ_3_EXT_COMMIT_ARMS_OTG1");
@@ -5291,12 +5399,55 @@ static void test_inherited_commit_refresh_step(void)
     CHECK(g_dev.ModeActive && g_dev.CommittedSourceWidth == 1600u && g_dev.CommittedSourceHeight == 2560u,
           "IVPN_REFRESH_ADMITTED_RECORDS_THE_MODE");
 
+    g_test.inject_refresh_override = TRUE;
+    g_test.reject_before_refresh_write = TRUE;
+    g_test.inject_refresh_status = STATUS_INSUFFICIENT_RESOURCES;
+    st = DisplayInheritedVidPn(&g_dev, (D3DKMDT_HVIDPN)&g_ivpn, NULL, TRUE, &supported, flags, &result);
+    CHECK(st == STATUS_INSUFFICIENT_RESOURCES && !supported && g_dev.ModeActive &&
+          result.Outcome == BC250_PATH_REFUSED && result.Picture == BC250_PATH_PICTURE_KEPT,
+          "IVPN_REFRESH_PRE_WRITE_REFUSAL_PRESERVES_MODE");
+    {
+        BC250_PHX_PATH_INFO panel = {0};
+        panel.SourceMode = g_ivpn.Source;
+        panel.TargetSig = g_ivpn.Target;
+        panel.PathCopy = g_ivpn.Path;
+        st = PhxMultiCommitPanelPath(&g_dev, &panel, flags, &result, FALSE);
+        CHECK(st == STATUS_INSUFFICIENT_RESOURCES && Bc250OtgIsRunning(&g_dev.Otg[0]) &&
+              result.Outcome == BC250_PATH_REFUSED && result.Picture == BC250_PATH_PICTURE_KEPT,
+              "MULTI_REFRESH_PRE_WRITE_REFUSAL_PRESERVES_OTG");
+        g_test.reject_before_refresh_write = FALSE;
+        g_test.inject_refresh_status = STATUS_DEVICE_BUSY;
+        st = PhxMultiCommitPanelPath(&g_dev, &panel, flags, &result, FALSE);
+        PhxMultiRefreshActiveState(&g_dev);
+        CHECK(st == STATUS_DEVICE_BUSY && !Bc250OtgIsRunning(&g_dev.Otg[0]) && !g_dev.ModeActive &&
+              result.Outcome == BC250_PATH_INCOMPLETE && result.Picture == BC250_PATH_PICTURE_UNKNOWN,
+              "MULTI_REFRESH_PARTIAL_WRITE_CLOSES_OTG");
+        // Even a stale running bit left by a failed synchronization must not reopen the panel.
+        Bc250OtgBind(g_dev.Otg, &g_dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        PhxMultiRefreshActiveState(&g_dev);
+        CHECK(!g_dev.ModeActive, "MULTI_REFRESH_STALE_OTG_CANNOT_REOPEN_PANEL");
+        Bc250OtgBind(g_dev.Otg, &g_dev.OtgActiveMask, 1u, BC250_DISPLAY_FIRST_UID + 1u, 1u);
+        PhxMultiRefreshActiveState(&g_dev);
+        CHECK(g_dev.ModeActive, "MULTI_REFRESH_UNAFFECTED_EXTERNAL_STAYS_ACTIVE");
+        Bc250OtgUnbindOne(g_dev.Otg, &g_dev.OtgActiveMask, 1u);
+        g_kmd.Dcn314.ActiveRefreshIndex = 0u;
+    }
+    g_test.inject_refresh_override = FALSE;
+
     /* One refresh mode is no refresh step at all, and the commit still succeeds. */
     g_kmd.Dcn314.RefreshModeCount = 1u;
     g_test.pipe0_refresh_calls = 0u;
     memset(&result, 0, sizeof(result));
     st = DisplayInheritedVidPn(&g_dev, (D3DKMDT_HVIDPN)&g_ivpn, NULL, TRUE, &supported, flags, &result);
     CHECK(st == STATUS_SUCCESS && g_test.pipe0_refresh_calls == 0u, "IVPN_ONE_MODE_NEEDS_NO_REFRESH_STEP");
+
+    Bc250OtgBind(&g_dev.Otg[0], &g_dev.OtgActiveMask, 0u, BC250_CHILD_UID, 1u);
+    Bc250DisplaySetSourceVisible(&g_dev.DisplayLifecycle, 0ul, 0);
+    g_dev.SourceVisible = TRUE;
+    CHECK(PhxDualKmdWantPipe1Blank(&g_dev, 0u, -1), "SOURCE0_DOES_NOT_INHERIT_SOURCE1_VISIBILITY");
+    st = DisplayInheritedVidPn(&g_dev, (D3DKMDT_HVIDPN)&g_ivpn, NULL, TRUE, &supported, flags, &result);
+    CHECK(st == STATUS_SUCCESS && Bc250OtgIsRunning(&g_dev.Otg[0]) &&
+          g_dev.Otg[0].SourceId == 0u && !g_dev.SourceVisible, "IVPN_SINGLE_REBINDS_SOURCE0");
 
     g_ivpn.On = FALSE;
 }
@@ -5481,7 +5632,7 @@ static void test_pipe0_incompat_diagnostics(void)
           strstr(g_test.last_log, "vstart_req=129") != NULL,
           "P0DIAG_C4_STARTUP_LOG_FORMAT_AND_ZERO_WRITES");
 
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
           g_hw.total_hw_writes == writesBefore &&
           g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_VSTARTUP &&
@@ -5522,7 +5673,7 @@ static void test_pipe0_incompat_diagnostics(void)
           diag.LiveVal < diag.ReqVal && diag.ReqVal == diag.Pipe0DppclkKhz,
           "P0DIAG_C8B_PROBE_DTO_UNDERCLOCK");
 
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
           g_hw.total_hw_writes == writesBefore &&
           g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_DPPCLK0_DTO_UNDERCLOCK &&
@@ -5557,7 +5708,7 @@ static void test_pipe0_incompat_diagnostics(void)
           diag.LiveVal == 0u && diag.ReqVal == 1u,
           "P0DIAG_C8A_PROBE_WM_INVALID");
 
-    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
           g_hw.total_hw_writes == writesBefore &&
           g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_WM_INVALID &&
@@ -5719,10 +5870,13 @@ int main(void)
     test_pipe0_write_guard_coverage();
     test_c1_drain_and_blank_dirql_interleaving();
     test_h1_fault_teardown_lockout();
+    test_external_recommit_picture();
+    test_rejected_otg_binding();
     test_h1_fault_multipath_recovery();
     test_h2_recommit_static_desktop_and_blank_predicate();
     test_h4_hub_and_dock_hotplug();
     test_m3_toctou_probe_races();
+    test_hpd_reopen_and_enable_resample();
     test_m4_read_raw_all_ones_and_hpd_guard();
     test_v1_vsync_isolation_and_reconcile();
     test_pipe1_publish_stops_on_a_refused_bind();

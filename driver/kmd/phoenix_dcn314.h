@@ -232,7 +232,7 @@ BOOLEAN PhoenixDcn314QueryExternalMode(_In_ const BC250_DEVICE *Device,
                                        _Out_opt_ ULONG *OutHeight);
 void PhoenixDcn314LogNoCableProbe(_In_ const BC250_DEVICE *Device);
 void PhoenixDcn314LogPipe0StartupDiag(_In_ const BC250_DEVICE *Device);
-void PhoenixDcn314HpdOpen(_Inout_ BC250_DEVICE *Device);
+NTSTATUS PhoenixDcn314HpdOpen(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314HpdClose(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314SetExternalHpdIrq(_Inout_ BC250_DEVICE *Device,
                                     BOOLEAN Enable);
@@ -250,7 +250,8 @@ NTSTATUS PhoenixDcn314CommitExternalPath(_Inout_ BC250_DEVICE *Device,
                                          _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *Signal,
                                          _In_opt_ const PHX_EXT_LINK_TIMING *ValidatedTiming,
                                          ULONG Width,
-                                         ULONG Height);
+                                         ULONG Height,
+                                         _Out_opt_ BOOLEAN *Changed);
 NTSTATUS PhoenixDcn314RevalidateExternalForPanelRefresh(_Inout_ BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314TeardownExternalPath(_Inout_ BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314DrainPipe1ForDestroy(_Inout_ BC250_DEVICE *Device,
@@ -353,6 +354,7 @@ void PhoenixDcn314MarkAccessLost(_Inout_ BC250_DEVICE *Device);
  * and S0ix/D3/Hibernate power lifecycle. */
 NTSTATUS PhoenixDcn314QueryBrightnessInterface(_Inout_ BC250_DEVICE *Device,
                                                _Inout_ PQUERY_INTERFACE QueryInterface);
+BOOLEAN PhoenixDcn314PanelTimingUnknown(_In_ const BC250_DEVICE *Device);
 ULONG PhoenixDcn314RefreshModeCount(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314GetRefreshSignal(_In_ const BC250_DEVICE *Device,
                                        ULONG Index,
@@ -360,7 +362,8 @@ NTSTATUS PhoenixDcn314GetRefreshSignal(_In_ const BC250_DEVICE *Device,
 BOOLEAN PhoenixDcn314MatchRefreshSignal(_In_ const BC250_DEVICE *Device,
                                         _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *Signal);
 NTSTATUS PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
-                                        _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal);
+                                        _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal,
+                                        _Out_opt_ BOOLEAN *TimingWritten);
 NTSTATUS PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
                                     ULONG DeviceUid,
                                     DEVICE_POWER_STATE DevicePowerState,

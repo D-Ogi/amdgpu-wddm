@@ -171,12 +171,14 @@ static NTSTATUS ConnectionChangeEnableHpd(_Inout_ BC250_DEVICE* Device, ULONG Ch
         tech = ConnectorSnapshotLinkType(Device);
         indStatus = ConnectionChangeReportMonitorInternal(Device, BC250_DISPLAY_FIRST_UID, TRUE, tech, &notified);
     }
-    if (Bc250DisplayOpsOf(Device)->SetExternalHpd(Device, TRUE, Children)) {
+    if (Bc250DisplayOpsOf(Device)->ExternalConnected(Device, Children)) {
         BOOLEAN extNotified = FALSE;
         (void)ConnectionChangeReportMonitorInternal(Device, BC250_DISPLAY_FIRST_UID + 1u,
                                                     TRUE, (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL, &extNotified);
         if (extNotified) notified = TRUE;
     }
+    // Publish the snapshot before resuming the worker so its fresh sense wins.
+    Bc250DisplayOpsOf(Device)->SetExternalHpd(Device, TRUE, Children);
     if (!notified) {
         KeAcquireSpinLock(&s->Lock, &irql);
         pending = s->Reporting && s->Queue.Count > 0;
@@ -214,7 +216,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         KeAcquireSpinLock(&s->Lock, &irql);
         s->Reporting = FALSE;
         KeReleaseSpinLock(&s->Lock, irql);
-        (void)Bc250DisplayOpsOf(device)->SetExternalHpd(device, FALSE, children);
+        Bc250DisplayOpsOf(device)->SetExternalHpd(device, FALSE, children);
         GuardLog("connchange: detect %ld DISABLEHPD target %lX", call, (ULONG)Control->TargetId);
         return STATUS_SUCCESS;
     case WDDM_DDCT_POLLONE:

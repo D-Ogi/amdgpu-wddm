@@ -1279,6 +1279,13 @@ static void test_dml_regs_clocks_and_start_blanked(void)
           hw.seg2[BC250_PHX_DCN314_OTG0_VREADY_PARAM + oOff] == 6u,
           "BLANKED_OTG1_GLOBAL_SYNC_WRITTEN");
 
+    {
+        const uint32_t limit = 4u * (BC250_PHX_DCN314_SURFACE_PITCH_MASK + 1u);
+        const uint32_t before = hw.total_mmio_writes;
+        CHECK(PhxDualPitchFits(pipe.Width, limit) && !PhxDualPitchFits(pipe.Width, limit + 256u) &&
+              PhxDualFlipPipe1(&ops, &pipe, 0x8030000000ULL, 2u * limit, 0) == PHX_DUAL_ERR_INVALID &&
+              hw.total_mmio_writes == before && pipe.StartBlanked, "BLANKED_OVERSIZE_PITCH_NO_WRITES");
+    }
     CHECK(PhxDualFlipPipe1(&ops, &pipe, 0x8030000000ULL, 10496u, 0) == PHX_DUAL_OK,
           "BLANKED_FIRST_FLIP_UNBLANKS");
     CHECK(pipe.StartBlanked == 0u && pipe.CurrentPitchBytes == 10496u, "BLANKED_PITCH_UPDATED");

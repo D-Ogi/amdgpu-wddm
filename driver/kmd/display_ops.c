@@ -57,12 +57,18 @@ static NTSTATUS DisplayOpsBridgeUnsupported(_Inout_ BC250_DEVICE* Device, _In_ v
     return STATUS_NOT_SUPPORTED;
 }
 
-static BOOLEAN DisplayOpsNoopExternalHpd(_Inout_ BC250_DEVICE* Device, BOOLEAN Enable, ULONG Children)
+static BOOLEAN DisplayOpsNoopExternalConnected(_In_ const BC250_DEVICE* Device, ULONG Children)
+{
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Children);
+    return FALSE;
+}
+
+static void DisplayOpsNoopExternalHpd(_Inout_ BC250_DEVICE* Device, BOOLEAN Enable, ULONG Children)
 {
     UNREFERENCED_PARAMETER(Device);
     UNREFERENCED_PARAMETER(Enable);
     UNREFERENCED_PARAMETER(Children);
-    return FALSE;
 }
 
 static BOOLEAN DisplayOpsNoopOfferTargetModes(_In_ const BC250_DEVICE* Device,
@@ -131,6 +137,7 @@ static const BC250_DISPLAY_OPS g_NoDisplayOps = {
     DisplayOpsImmediateUnsupported,
     DisplayOpsVisibilityUnsupported,
     DisplayOpsBridgeUnsupported,
+    DisplayOpsNoopExternalConnected,
     DisplayOpsNoopExternalHpd,
     DisplayOpsNoopOfferTargetModes,
     DisplayOpsNoopMatchRefreshSignal,
@@ -144,6 +151,7 @@ static const BC250_DISPLAY_OPS g_Dcn201Ops = {
     DcnImmediateObserve,
     Dcn201SetVisibilityCore,
     DcnWriterBridge,
+    DisplayOpsNoopExternalConnected,
     DisplayOpsNoopExternalHpd,
     DisplayOpsNoopOfferTargetModes,
     DisplayOpsNoopMatchRefreshSignal,
@@ -171,11 +179,14 @@ static NTSTATUS Dcn314OpsSetVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Vis
                      : PhoenixDcn314SetVisibility(Device, Visible);
 }
 
-static BOOLEAN Dcn314OpsSetExternalHpd(_Inout_ BC250_DEVICE* Device, BOOLEAN Enable, ULONG Children)
+static BOOLEAN Dcn314OpsExternalConnected(_In_ const BC250_DEVICE* Device, ULONG Children)
 {
-    if (Children <= 1u) return FALSE;
-    PhoenixDcn314SetExternalHpdIrq(Device, Enable);
-    return Enable ? PhoenixDcn314ExternalConnected(Device) : FALSE;
+    return (Children > 1u) ? PhoenixDcn314ExternalConnected(Device) : FALSE;
+}
+
+static void Dcn314OpsSetExternalHpd(_Inout_ BC250_DEVICE* Device, BOOLEAN Enable, ULONG Children)
+{
+    if (Children > 1u) PhoenixDcn314SetExternalHpdIrq(Device, Enable);
 }
 
 static BOOLEAN Dcn314OpsOfferTargetModes(_In_ const BC250_DEVICE* Device,
@@ -460,6 +471,7 @@ static const BC250_DISPLAY_OPS g_Dcn314Ops = {
     PhoenixDcn314ImmediateObserve,
     Dcn314OpsSetVisibility,
     PhoenixDcn314WriterBridge,
+    Dcn314OpsExternalConnected,
     Dcn314OpsSetExternalHpd,
     Dcn314OpsOfferTargetModes,
     Dcn314OpsMatchRefreshSignal,
@@ -474,7 +486,7 @@ const BC250_DISPLAY_OPS* Bc250DisplayOpsOf(_In_opt_ const BC250_DEVICE* Device)
     if (Device == NULL) return &g_NoDisplayOps;
     if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_2_01) return &g_Dcn201Ops;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) return &g_Dcn314Ops;
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) return &g_Dcn314Ops;
 #endif
     return &g_NoDisplayOps;
 }

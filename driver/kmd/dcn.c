@@ -786,7 +786,7 @@ ULONG DcnImmediateObserve(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddress, U
     BOOLEAN pendingSet = TRUE;
     NTSTATUS status;
 
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return Bc250DisplayOpsOf(Device)->ImmediateObserve(Device, CardAddress, Physical, ProgramStartQpc,
                                                            ProgramEndQpc, Generation, ExpectedGeneration, Flags);
     }
@@ -1274,7 +1274,7 @@ NTSTATUS DcnBeginStartVisibility(_Inout_ BC250_DEVICE* Device, _Out_ BOOLEAN* To
     NTSTATUS status;
     *Touched=FALSE;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314BeginStartVisibility(Device, Touched);
     }
 #endif
@@ -1295,7 +1295,7 @@ NTSTATUS DcnSetSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
 {
     NTSTATUS status;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314SetSourceVisibility(Device, Visible);
     }
 #endif
@@ -1418,7 +1418,7 @@ NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WR
 NTSTATUS DcnRestorePostDisplaySerialized(_Inout_ BC250_DEVICE* Device)
 {
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314RestorePostDisplaySerialized(Device);
     }
 #endif
@@ -1883,7 +1883,7 @@ int DcnHubpDrained(_In_ const BC250_DEVICE* Device)
 {
     ULONG value = 0;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314HubpDrained(Device);
     }
 #endif
@@ -1901,7 +1901,7 @@ int DcnPlaneBlanked(_In_ const BC250_DEVICE* Device)
 {
     ULONG value = 0;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314PlaneBlanked(Device);
     }
 #endif
@@ -1913,7 +1913,7 @@ int DcnPlaneBlankedForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex)
 {
     if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return -1;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (OtgIndex == 1u && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (OtgIndex == 1u && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314PlaneBlankedPipe1(Device);
     }
 #endif
@@ -1926,7 +1926,7 @@ int DcnOtgRunning(_In_ const BC250_DEVICE* Device)
 {
     ULONG value = 0;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314OtgRunning(Device);
     }
 #endif
@@ -1942,7 +1942,7 @@ NTSTATUS DcnFaultBlank(_Inout_ BC250_DEVICE* Device)
     ULONG value = 0;
     long status;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314FaultBlank(Device);
     }
 #endif
@@ -2186,7 +2186,7 @@ NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device)
     if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
         DcnUnmapScanout(Device);
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
             return PhoenixDcn314Stop(Device);
         }
 #endif
@@ -2290,7 +2290,7 @@ BOOLEAN DcnFlipIsAddressOnly(_In_ const BC250_DEVICE* Device, _In_opt_ const BC2
                              ULONG Pitch, ULONG PlaneFormat)
 {
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314FlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat);
     }
 #endif
@@ -2465,7 +2465,7 @@ NTSTATUS DcnFlipSourceAddressForSource(_Inout_ BC250_DEVICE* Device, ULONG Sourc
     *Wrote = FALSE;
     if (Req == NULL) return STATUS_INVALID_PARAMETER;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return DcnFlipPhoenixForSource(Device, SourceId, Req, PhysicalOut, Wrote);
     }
 #else
@@ -2480,7 +2480,7 @@ NTSTATUS DcnFlipSourceAddressForSource(_Inout_ BC250_DEVICE* Device, ULONG Sourc
 void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device)
 {
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         PhoenixDcn314CommitBlankLift(Device);
         return;
     }
@@ -2593,7 +2593,7 @@ NTSTATUS DcnWriterBridge(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG* Gener
 
     *Wrote = FALSE;
     RtlZeroMemory(Bridge, sizeof(*Bridge));
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return Bc250DisplayOpsOf(Device)->WriterBridge(Device, Generation, ExpectedGeneration, Wrote, Bridge);
     }
     if (!Device->Mmio || !Device->VidPnFlipEnabled || !Device->VramEnabled) return STATUS_DEVICE_NOT_READY;
@@ -2691,7 +2691,7 @@ NTSTATUS DcnWriterBridgeRetire(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG*
     ULONG steps;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314WriterBridgeRetire(Device, Generation, ExpectedGeneration, Bridge);
     }
 #endif
@@ -2732,7 +2732,7 @@ NTSTATUS DcnReadScanoutAddress(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG*
     NTSTATUS status;
     *CardAddress = 0;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314ReadScanoutAddress(Device, CardAddress);
     }
 #endif
@@ -2752,7 +2752,7 @@ NTSTATUS DcnReadScanoutAddressForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgI
     *CardAddress = 0;
     if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (OtgIndex == 1u && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (OtgIndex == 1u && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314ReadScanoutAddressPipe1(Device, CardAddress);
     }
 #endif
@@ -2766,7 +2766,7 @@ BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddre
     ULONGLONG scanned;
 
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314FlipPending(Device, RequestedAddress);
     }
 #endif
@@ -2781,7 +2781,7 @@ BOOLEAN DcnFlipPendingForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, UL
 {
     if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return TRUE;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (OtgIndex == 1u && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (OtgIndex == 1u && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314FlipPendingPipe1(Device, RequestedAddress);
     }
 #endif
@@ -2800,13 +2800,13 @@ NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, 
 
     if (OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (OtgIndex == 1u && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (OtgIndex == 1u && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314ReadScanLinePipe1(Device, InBlank, ScanLine);
     }
 #endif
     if (OtgIndex != 0u) return STATUS_NOT_SUPPORTED;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314ReadScanLine(Device, InBlank, ScanLine);
     }
 #endif
@@ -2926,7 +2926,7 @@ NTSTATUS DcnVsyncEnable(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
     BOOLEAN returned=FALSE;
     NTSTATUS status;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314VsyncEnable(Device, On);
     }
 #endif
@@ -3086,7 +3086,7 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
 
     InterlockedExchange64(&Device->DcnVsyncEntryTime, (LONG64)KeQueryInterruptTime());
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314VsyncInterrupt(Device);
     }
 #endif

@@ -47,6 +47,23 @@ static BOOLEAN IsPostFormatSupported(D3DDDIFORMAT Format)
     return Format == D3DDDIFMT_X8R8G8B8 || Format == D3DDDIFMT_A8R8G8B8;
 }
 
+BOOLEAN DisplayRecordFirmwarePost(_Inout_ BC250_DEVICE* Device)
+{
+    BC250_POST_TARGET rec;
+    RtlZeroMemory(&rec, sizeof(rec));
+    rec.Flags = BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+    rec.TargetId = Bc250PostTargetResolveFirmwareUid(
+        Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Children,
+        0ul, 0);
+    rec.Width = Device->Post.Width;
+    rec.Height = Device->Post.Height;
+    rec.Pitch = Device->Post.Pitch;
+    rec.ColorFormat = (ULONG)Device->Post.ColorFormat;
+    rec.PhysicalAddress = (ULONGLONG)Device->Post.PhysicAddress.QuadPart;
+    rec.CpuLength = (ULONGLONG)Device->FramebufferLength;
+    return (BOOLEAN)Bc250PostTargetRecord(&Device->DisplayLifecycle.PostTarget, &rec);
+}
+
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device)
 {
     // M3 copies 32-bit pixels and nothing else. Any other firmware format is refused, not converted.
@@ -69,21 +86,7 @@ NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device)
         Device->FramebufferCacheProtect = 0;
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    {
-        BC250_POST_TARGET rec;
-        RtlZeroMemory(&rec, sizeof(rec));
-        rec.Flags = BC250_POST_TARGET_FLAG_CPU_VERIFIED;
-        rec.TargetId = Bc250PostTargetResolveFirmwareUid(
-            Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Children,
-            0ul, 0);
-        rec.Width = Device->Post.Width;
-        rec.Height = Device->Post.Height;
-        rec.Pitch = Device->Post.Pitch;
-        rec.ColorFormat = (ULONG)Device->Post.ColorFormat;
-        rec.PhysicalAddress = (ULONGLONG)Device->Post.PhysicAddress.QuadPart;
-        rec.CpuLength = (ULONGLONG)Device->FramebufferLength;
-        (void)Bc250PostTargetRecord(&Device->DisplayLifecycle.PostTarget, &rec);
-    }
+    (void)DisplayRecordFirmwarePost(Device);
     return STATUS_SUCCESS;
 }
 
@@ -1190,7 +1193,7 @@ NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device)
     Signal->HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (PhoenixDcn314IsActive(Device)) {
             return PhoenixDcn314PrepareInheritedTiming(Device);
@@ -2188,8 +2191,8 @@ static NTSTATUS DisplaySetVisibilityPhoenix(_Inout_ BC250_DEVICE* Device,
 static void DisplayUpdateSourceVisible(_Inout_ BC250_DEVICE* Device,
                                        _In_ const DXGKARG_SETVIDPNSOURCEVISIBILITY* Visibility)
 {
-    if (Visibility->VidPnSourceId == 0u ||
-        (Bc250OtgIsBound(&Device->Otg[0]) && Device->Otg[0].SourceId == Visibility->VidPnSourceId)) {
+    const ULONG panelSource = Bc250OtgIsBound(&Device->Otg[0]) ? Device->Otg[0].SourceId : 0u;
+    if (Visibility->VidPnSourceId == panelSource) {
         Device->SourceVisible = Visibility->Visible;
     }
     Bc250DisplaySetSourceVisible(&Device->DisplayLifecycle, Visibility->VidPnSourceId,
@@ -2227,7 +2230,7 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend) ||
         Visibility->VidPnSourceId >= Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Sources)
         status=STATUS_INVALID_PARAMETER;
-    else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    else if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend)) {
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
         status = DisplaySetVisibilityPhoenix(device, Visibility);
 #else
@@ -2600,7 +2603,7 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
     // the epoch; detach, failed commit and path power-off close presentation.
     StartHealthDisplayLocked(Device,Device->SourceVisible,
         (NT_SUCCESS(status) || ConnectorIsEnabled(Device) ||
-         Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) &&
+         Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) &&
         Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);
     StartHealthLeave(Device);
     if (first && Device->Modeset.InheritedFixed)
@@ -2746,7 +2749,7 @@ static NTSTATUS DisplayUpdateActiveRouteStatus(_In_ const BC250_DEVICE* Device,
                                                _In_ const D3DKMDT_VIDPN_PRESENT_PATH* Path)
 {
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 &&
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend) &&
         Path->VidPnTargetId == BC250_CHILD_UID && Path->VidPnSourceId < 2u) {
         D3DKMDT_VIDPN_PRESENT_PATH norm = *Path;
         norm.VidPnSourceId = 0u;
@@ -2983,7 +2986,9 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     // serialized bugcheck/reset entries and must not take the normal writer protocol.
     // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
     // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) {
+        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+    } else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
             return STATUS_NOT_SUPPORTED;
