@@ -1211,7 +1211,7 @@ static void StartHealthCompleted(BC250_DEVICE *d,ULONG sequence)
  * so it has no entry that does both. The cases below want one call for a bound and running OTG. */
 static void WddmOtgBind(BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
 {
-    WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, TRUE);
+    (void)WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, TRUE, NULL);
 }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 /* BD-223 Part Y: the WDDM side of the two-plane preflight (wddm_mpo_group.inc) is outside the extracted block; this
@@ -7563,16 +7563,28 @@ int main(void)
         WddmOtgBind(&sd, 1u, 0x250002u, 1u);
         syncFailed0 = sw.WriterSyncFailed;
         sync_refusals = 1;
-        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250009u, 0u) == STATUS_UNSUCCESSFUL);
+        cbRan = TRUE;
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250009u, 0u, &cbRan) == STATUS_UNSUCCESSFUL && !cbRan);
         CHECK(sd.Otg[1].TargetId == 0x250002u && sd.Otg[1].SourceId == 1u &&
               Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 1 &&
               (WddmSyncUncertainBits(&sd) & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0ul);
+        /* A refusal AFTER the callback is a different fact for the caller: the new binding took effect, so a
+         * rollback has something of its own to undo. Only CallbackRan separates the two. */
+        sync_fail_after_callback = 1;
+        cbRan = FALSE;
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x25000Au, 1u, &cbRan) == STATUS_UNSUCCESSFUL && cbRan);
+        CHECK(sd.Otg[1].TargetId == 0x25000Au && sd.Otg[1].SourceId == 1u &&
+              !Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 2 &&
+              (WddmSyncUncertainBits(&sd) & BC250_SYNC_UNCERTAIN_AFTER_CB) != 0ul);
         /* The same request, with synchronization working, takes effect and reports success. */
-        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250009u, 0u) == STATUS_SUCCESS);
+        cbRan = FALSE;
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250009u, 0u, &cbRan) == STATUS_SUCCESS && cbRan);
         CHECK(sd.Otg[1].TargetId == 0x250009u && sd.Otg[1].SourceId == 0u &&
-              !Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 1);
-        /* An out-of-range OTG is refused without a section. */
-        CHECK(WddmOtgBindStoppedChecked(&sd, BC250_OTG_COUNT, 0x250009u, 0u) == STATUS_INVALID_PARAMETER);
+              !Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 2);
+        /* An out-of-range OTG is refused without a section, and nothing ran. */
+        cbRan = TRUE;
+        CHECK(WddmOtgBindStoppedChecked(&sd, BC250_OTG_COUNT, 0x250009u, 0u, &cbRan) ==
+                  STATUS_INVALID_PARAMETER && !cbRan);
 
         /* 1. RUNNING -> STOPPED on last running clone with owed flip arms StoppedRouteEpoch & queues DPC. */
         Setup(&sd, &sw, 0);
@@ -7947,8 +7959,8 @@ int main(void)
             Setup(&sd, &sw, 0);
             sd.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
             sw.SourceCount = 2u;
-            WddmOtgBindStopped(&sd, 0u, 0x250001u, 0u);
-            WddmOtgBindStopped(&sd, 1u, 0x250002u, 0u);
+            CHECK(WddmOtgBindStoppedChecked(&sd, 0u, 0x250001u, 0u, NULL) == STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250002u, 0u, NULL) == STATUS_SUCCESS);
             sw.Source[0].PrimaryAddress.QuadPart = 0x73500;
             sw.Source[0].PrimaryPitch = 5632;
             sw.Source[0].PrimaryBytes = 5632ull * 768;

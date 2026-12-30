@@ -674,7 +674,12 @@ static NTSTATUS PhxMultiCommitPanelPath(_Inout_ BC250_DEVICE* Device,
     Device->CommittedSourceHeight = h;
     Device->CommittedSourceFormat = (ULONG)Edp->SourceMode.Format.Graphics.PixelFormat;
     if (needRebind) {
-        WddmOtgBindStopped(Device, 0u, BC250_CHILD_UID, Edp->SourceId);
+        /* Nothing below may publish a binding this call did not make: the route still carries the old target. */
+        status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, Edp->SourceId, NULL);
+        if (!NT_SUCCESS(status)) {
+            PhxMultiMarkResult(EdpRes, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
+            return status;
+        }
     }
     status = WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
     if (!NT_SUCCESS(status)) {
@@ -946,7 +951,9 @@ static NTSTATUS PhxInheritedOnSingleCommit(_Inout_ BC250_DEVICE* Device, ULONG W
         Device, PhoenixDcn314TeardownExternalPath(Device), "single-commit");
     if (!NT_SUCCESS(status)) return status;
     if (wasDetached) {
-        WddmOtgBindStopped(Device, 0u, BC250_CHILD_UID, 0u);
+        /* A refused bind leaves OTG 0 as the teardown left it, so starting it would scan the wrong source. */
+        status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, 0u, NULL);
+        if (!NT_SUCCESS(status)) return status;
         status = WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
         if (!NT_SUCCESS(status)) return status;
         if (Device->SourceVisible) {

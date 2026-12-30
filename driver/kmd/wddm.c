@@ -15154,11 +15154,12 @@ static BOOLEAN WddmOtgBindLocked(_In_ PVOID Context)
 
 static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
                                      D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
-                                     BOOLEAN Running)
+                                     BOOLEAN Running, _Out_opt_ BOOLEAN* CallbackRan)
 {
     BC250_WDDM* wddm;
     BC250_WDDM_OTG_BIND_REQ req;
 
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
     if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
     wddm = WddmOf(Device);
     RtlZeroMemory(&req, sizeof(req));
@@ -15170,6 +15171,7 @@ static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgInde
     req.Running = Running;
     if (wddm != NULL && Device->Dxgk.DxgkCbSynchronizeExecution != NULL) {
         const NTSTATUS st = WddmSection(Device, WddmOtgBindLocked, &req);
+        if (CallbackRan != NULL) *CallbackRan = req.Ran;
         if (!NT_SUCCESS(st)) {
             // The uncertainty record says that this adapter's state is no longer known; it does not establish
             // the requested binding. A refusal before the callback leaves the old binding in place, so the
@@ -15181,21 +15183,19 @@ static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgInde
         return st;
     }
     (void)WddmOtgBindLocked(&req);
+    if (CallbackRan != NULL) *CallbackRan = TRUE;
     return STATUS_SUCCESS;
 }
 
-// The checked form is the one a commit path uses: it stops before publishing a mode that the binding did not
-// take. WddmOtgBindStopped stays for the callers that only seed a route before any publication.
+// Every commit path takes this form: on a refusal it stops before it publishes a mode that the binding did not
+// take. CallbackRan separates the two refusals that the status alone cannot: FALSE means the section never ran
+// the callback and the old binding still stands, TRUE means the binding happened and the failure came after it,
+// so a rollback has something of its own to undo.
 NTSTATUS WddmOtgBindStoppedChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
-                                   D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+                                   D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                   _Out_opt_ BOOLEAN* CallbackRan)
 {
-    return WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE);
-}
-
-void WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
-                        D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
-{
-    (void)WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE);
+    return WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE, CallbackRan);
 }
 
 static BOOLEAN WddmCommitBlankClearLocked(_In_ PVOID Context)

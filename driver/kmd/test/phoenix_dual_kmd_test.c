@@ -749,6 +749,8 @@ typedef struct _TEST_CTX {
     ULONG otg_pause_recommit_calls;
     ULONG otg_resume_recommit_calls;
     NTSTATUS fail_resume_recommit;
+    /* A synchronization refusal of the OTG bind, as a commit path sees it. */
+    NTSTATUS fail_otg_bind_stopped;
     ULONG link_probe_calls;
     ULONG link_enable_calls;
     ULONG link_disable_calls;
@@ -1683,7 +1685,7 @@ NTSTATUS PhoenixDcn314WriterBridge(BC250_DEVICE *Device, volatile LONG *Generati
 NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *Device, ULONGLONG CardAddress, ULONG Pitch, ULONGLONG AllocationBytes, BOOLEAN Immediate, ULONGLONG *PhysicalOut, BOOLEAN *Wrote);
 void WddmSourceSetMode(BC250_DEVICE *Device, ULONG SourceId, ULONG Width, ULONG Height);
 NTSTATUS WddmRunSection(BC250_DEVICE *Device, PKSYNCHRONIZE_ROUTINE Routine, PVOID Context);
-void WddmOtgBindStopped(BC250_DEVICE *Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
+NTSTATUS WddmOtgBindStoppedChecked(BC250_DEVICE *Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId, BOOLEAN *CallbackRan);
 NTSTATUS WddmOtgSetRunningChecked(BC250_DEVICE *Device, ULONG OtgIndex, BOOLEAN Running, BOOLEAN *CallbackRan);
 NTSTATUS WddmDetachOtgChecked(BC250_DEVICE *Device, ULONG OtgIndex, BOOLEAN *CallbackRan, BOOLEAN *SourceRetired);
 NTSTATUS WddmOtgPauseForRecommitChecked(BC250_DEVICE *Device, ULONG OtgIndex, BOOLEAN *CallbackRan);
@@ -2025,18 +2027,30 @@ static BOOLEAN test_otg_bind_locked(PVOID Ctx)
     return TRUE;
 }
 
-void WddmOtgBindStopped(BC250_DEVICE *Device, ULONG OtgIndex,
-                        D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+NTSTATUS WddmOtgBindStoppedChecked(BC250_DEVICE *Device, ULONG OtgIndex,
+                                   D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                   BOOLEAN *CallbackRan)
 {
     TEST_OTG_REQ req;
+    NTSTATUS status;
+    if (CallbackRan != NULL) {
+        *CallbackRan = FALSE;
+    }
     g_test.otg_bind_stopped_calls++;
+    if (!NT_SUCCESS(g_test.fail_otg_bind_stopped)) {
+        return g_test.fail_otg_bind_stopped;
+    }
     memset(&req, 0, sizeof(req));
     req.Device = Device;
     req.OtgIndex = OtgIndex;
     req.TargetId = TargetId;
     req.SourceId = SourceId;
     req.Running = FALSE;
-    (void)WddmRunSection(Device, test_otg_bind_locked, &req);
+    status = WddmRunSection(Device, test_otg_bind_locked, &req);
+    if (CallbackRan != NULL) {
+        *CallbackRan = (BOOLEAN)(NT_SUCCESS(status) ? TRUE : FALSE);
+    }
+    return status;
 }
 
 static BOOLEAN test_otg_set_running_locked(PVOID Ctx)
@@ -2677,6 +2691,7 @@ static void fixture_init(void)
     g_test.conn_model_active = TRUE;
     g_test.fail_vsync_enable = STATUS_SUCCESS;
     g_test.fail_resume_recommit = STATUS_SUCCESS;
+    g_test.fail_otg_bind_stopped = STATUS_SUCCESS;
 
     /* Device and WDDM state. */
     g_dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
@@ -4184,7 +4199,7 @@ static void test_h1_fault_multipath_recovery(void)
      *     ALL THREE sites STILL abort with STATUS_DEVICE_HARDWARE_ERROR. */
     fixture_init();
     test_h1_fill_edp_and_ext_paths(&edpInfo, &extInfo);
-    WddmOtgBindStopped(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, 1u);
+    (void)WddmOtgBindStoppedChecked(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, 1u, NULL);
     CHECK(Bc250OtgIsBound(&g_dev.Otg[1]), "H1MP_F_OTG1_STILL_BOUND");
     g_test.inject_teardown_override = TRUE;
     g_test.inject_teardown_status = STATUS_DEVICE_HARDWARE_ERROR;
@@ -4505,6 +4520,78 @@ static void test_v1_vsync_isolation_and_reconcile(void)
 
     PhoenixDcn314HpdClose(&g_dev);
     fixture_check_invariants_ex("V1_D2", g_hw.pipe0_writes, 0);
+}
+
+/* ============================================================================
+ * Scenario BIND: a refused OTG bind must stop the publication. The route still
+ * carries the previous target, so starting it or reporting success would put
+ * the wrong source on the external display.
+ * ========================================================================== */
+
+static void test_pipe1_publish_stops_on_a_refused_bind(void)
+{
+    D3DKMDT_VIDEO_SIGNAL_INFO sig;
+    ULONG w = 0u, h = 0u;
+    ULONG runCallsBefore;
+    NTSTATUS st;
+
+    fixture_init();
+    PhoenixDcn314HpdOpen(&g_dev);
+    PhoenixDcn314QueueHpdWork(&g_dev, (1ul << 2u), 0ul);
+    fixture_pump_hpd_work();
+    CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "BIND_MODE_OK");
+
+    g_test.fail_otg_bind_stopped = STATUS_UNSUCCESSFUL;
+    runCallsBefore = g_test.otg_set_running_calls;
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    CHECK(!NT_SUCCESS(st) &&
+          g_test.otg_set_running_calls == runCallsBefore &&
+          !Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_dev.Modeset.InheritedCommitCalls == 0L,
+          "BIND_REFUSED_PUBLISHES_NOTHING");
+
+    /* The same commit with the bind working publishes as before, so the refusal is the only difference. */
+    g_test.fail_otg_bind_stopped = STATUS_SUCCESS;
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    CHECK(NT_SUCCESS(st) &&
+          g_test.otg_set_running_calls > runCallsBefore &&
+          Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_dev.Otg[1].TargetId == BC250_DISPLAY_FIRST_UID + 1u,
+          "BIND_ACCEPTED_PUBLISHES");
+    PhoenixDcn314HpdClose(&g_dev);
+
+    /* The panel path of the multi-path commit answers the same way: a refused rebind of OTG 0 stops before the
+     * route is started and before the source dimensions are published. */
+    {
+        BC250_PHX_PATH_INFO edpInfo, extInfo;
+        BC250_PATH_RESULT edpRes;
+
+        fixture_init();
+        Bc250OtgUnbind(g_dev.Otg, &g_dev.OtgActiveMask, 0u);
+        test_h1_fill_edp_and_ext_paths(&edpInfo, &extInfo);
+        memset(&edpRes, 0, sizeof(edpRes));
+        g_test.source_mode_w[0] = 0u;
+        runCallsBefore = g_test.otg_set_running_calls;
+        g_test.fail_otg_bind_stopped = STATUS_UNSUCCESSFUL;
+        st = PhxMultiCommitPanelPath(&g_dev, &edpInfo, BC250_PATH_ACTIVE, &edpRes, FALSE);
+        CHECK(!NT_SUCCESS(st) &&
+              g_test.otg_set_running_calls == runCallsBefore &&
+              g_test.source_mode_w[0] == 0u &&
+              !Bc250OtgIsBound(&g_dev.Otg[0]) &&
+              edpRes.Outcome == BC250_PATH_INCOMPLETE,
+              "BIND_REFUSED_PANEL_PATH_PUBLISHES_NOTHING");
+
+        /* And the single-screen return, which starts OTG 0 right after the same bind. */
+        g_test.fail_otg_bind_stopped = STATUS_UNSUCCESSFUL;
+        g_test.source_mode_w[0] = 0u;
+        runCallsBefore = g_test.otg_set_running_calls;
+        st = PhxInheritedOnSingleCommit(&g_dev, 1600u, 2560u);
+        CHECK(!NT_SUCCESS(st) &&
+              g_test.otg_set_running_calls == runCallsBefore &&
+              g_test.source_mode_w[0] == 0u,
+              "BIND_REFUSED_SINGLE_COMMIT_PUBLISHES_NOTHING");
+        g_test.fail_otg_bind_stopped = STATUS_SUCCESS;
+    }
 }
 
 /* ============================================================================
@@ -5638,6 +5725,7 @@ int main(void)
     test_m3_toctou_probe_races();
     test_m4_read_raw_all_ones_and_hpd_guard();
     test_v1_vsync_isolation_and_reconcile();
+    test_pipe1_publish_stops_on_a_refused_bind();
     test_vsync_isr_answers_handled_without_a_token();
     test_external_d0_retry_reset();
     test_vsync_os_intent_and_hpd_races();

@@ -1387,6 +1387,7 @@ PhxDualKmdPublishPipe1Locked(_Inout_ BC250_DEVICE *Device,
                              BOOLEAN RecommitInPlace)
 {
     const BOOLEAN wantBlank = PhxDualKmdWantPipe1Blank(Device, Args->SourceId, -1);
+    BOOLEAN boundHere = FALSE;
     NTSTATUS status;
 
     status = PhxDualKmdSetPipe1BlankUnderExtLock(Device, Kmd, Dcn, wantBlank);
@@ -1394,15 +1395,21 @@ PhxDualKmdPublishPipe1Locked(_Inout_ BC250_DEVICE *Device,
         if (RecommitInPlace) {
             status = WddmOtgResumeAfterRecommitChecked(Device, 1u, NULL);
         } else {
-            WddmOtgBindStopped(Device, 1u, Args->TargetId, Args->SourceId);
-            status = WddmOtgSetRunningChecked(Device, 1u, TRUE, NULL);
+            /* A refused bind leaves Pipe 1 on its previous source, so it must not be started or published.
+             * boundHere says whether this call established the binding before the failure, which is what the
+             * rollback below and a later reading of the log need to tell the two refusals apart. */
+            status = WddmOtgBindStoppedChecked(Device, 1u, Args->TargetId, Args->SourceId, &boundHere);
+            if (NT_SUCCESS(status)) {
+                status = WddmOtgSetRunningChecked(Device, 1u, TRUE, NULL);
+            }
         }
     }
     if (NT_SUCCESS(status)) {
         status = PhoenixDcn314VsyncReconcile(Device);
     }
     if (!NT_SUCCESS(status)) {
-        GuardLog("phx-ext: pipe1 publication failed st=0x%08X - rolling back", (ULONG)status);
+        GuardLog("phx-ext: pipe1 publication failed st=0x%08X bound-here %u - rolling back",
+                 (ULONG)status, (ULONG)(boundHere ? 1u : 0u));
         (void)PhxDualKmdTeardownLocked(Device, Kmd, Dcn, FALSE, FALSE);
         return status;
     }
