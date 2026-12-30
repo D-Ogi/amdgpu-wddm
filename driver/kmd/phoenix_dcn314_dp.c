@@ -1230,8 +1230,11 @@ static int phx_dp_wake_and_program_link_cfg(const PHX_EXT_LINK_OPS *Ops,
     uint8_t coding8b10b = 0x01u;
     int rc;
 
-    (void)phx_dp_dpcd_write(Aux, PHX_DPCD_SET_POWER, &pwrD0, 1u);
-    phx_dp_wait_us(Ops, 1000u);
+    /* DPCD 1.0 has no SET_POWER; drm_dp_link_power_up skips it there too. */
+    if (Sink->DpcdRev >= 0x11u) {
+        (void)phx_dp_dpcd_write(Aux, PHX_DPCD_SET_POWER, &pwrD0, 1u);
+        phx_dp_wait_us(Ops, 1000u);
+    }
 
     linkCfg[0] = Rate;
     linkCfg[1] = (uint8_t)(Lanes | (Sink->EnhancedFraming ? 0x80u : 0x00u));
