@@ -3928,6 +3928,7 @@ static void WddmReportDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt
 // Sample one stable programming generation around the hardware pending test.
 // A writer starting during the sample invalidates it; retry at the next vblank,
 // never wait here (the writer may be the interrupt that preempted this DPC).
+_Success_(return)
 static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_SOURCE_SCANOUT* Source,
                                        ULONG OtgIndex, _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* Sequence,
                                        _Out_opt_ ULONG* SampledGeneration)
@@ -4126,6 +4127,7 @@ void WddmSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
 // (RetireOwed), or an owed Desired that a blanked plane holds (HUBP_BLANK_EN: the physical detach writer blanks it,
 // and a blanked plane latches no flip). FALSE in FAULTING, where E5 recovers, and across a section that writes the
 // block (an odd or changed generation).
+_Success_(return)
 static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, _In_ BC250_SOURCE_SCANOUT* Source,
                                ULONG OtgIndex, _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* SampledGeneration)
 {
@@ -5367,6 +5369,7 @@ static void WddmFlushPendingEpochLocked(_Inout_ BC250_DEVICE* Device)
     WddmSyncUncertainClearBits(Device, BC250_SYNC_UNCERTAIN_EPOCH_PENDING);
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmWriterGateLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER_GATE_REQ* req = (BC250_WDDM_WRITER_GATE_REQ*)Context;
@@ -5446,6 +5449,7 @@ BOOLEAN WddmWriterGateResume(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, _O
     return WddmRunWriterGate(Device, BarrierBits, 0ul, FALSE, FALSE, CallbackRan, NULL);
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmOtgInvalidateEpochLocked(_In_ PVOID Context)
 {
     const BC250_WDDM_OTG_EPOCH* req = (const BC250_WDDM_OTG_EPOCH*)Context;
@@ -5469,6 +5473,7 @@ BOOLEAN WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex)
             returned) ? TRUE : FALSE;
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmOtgFlushPendingLocked(_In_ PVOID Context)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)Context;
@@ -6117,6 +6122,7 @@ static BOOLEAN WddmAnyOwedFlip(_In_ const BC250_WDDM* Wddm)
     return FALSE;
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmClearStoppedRoutesLocked(_In_ PVOID Context)
 {
     BC250_WDDM* wddm = (BC250_WDDM*)Context;
@@ -14046,6 +14052,7 @@ static BOOLEAN WddmWitnessCopy(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
 }
 #endif
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmWriterBeginLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
@@ -14104,6 +14111,7 @@ static BOOLEAN WddmWriterIsStaleLocked(_In_ const BC250_DEVICE* Device, ULONG Cl
 
 // Commit the PASSIVE retirement proof under L. Check epoch FIRST so a stale writer from a prior epoch
 // never touches a new epoch's active writer (even if Generation was reused) and never triggers E5.
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmWriterRetiredLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
@@ -14224,7 +14232,8 @@ static BOOLEAN WddmWriterTryClaim(_Inout_ BC250_WDDM_WRITER* W)
     return FALSE;
 }
 
-static BOOLEAN WddmWriterFinishClaim(_Inout_ BC250_WDDM_WRITER* W, _Out_ BC250_WRITER_CLAIM* Claim)
+_Success_(return)
+static BOOLEAN WddmWriterFinishClaim(_Inout_ BC250_WDDM_WRITER* W, _Inout_ BC250_WRITER_CLAIM* Claim)
 {
     BC250_DEVICE* Device = W->Device;
     BC250_WDDM* wddm = W->Wddm;
@@ -14526,6 +14535,7 @@ NTSTATUS WddmPrimaryExclusiveEndClaim(_Inout_ BC250_DEVICE* Device, _In_ const B
     return w.Status;
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmWriterSourcesEpochConsistentLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
@@ -14620,6 +14630,7 @@ typedef struct _BC250_WDDM_FLUSH_REQ {
 
 // Adapter-wide flush for Stop/D3/TDR (SourceMask == 0xFFFFFFFFul) or per-source flush on last-route hot-unplug
 // (SourceMask == (1ul << SourceId)), always serialized inside L.
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
 {
     BC250_WDDM_FLUSH_REQ* w = (BC250_WDDM_FLUSH_REQ*)Context;
@@ -14794,6 +14805,7 @@ static BOOLEAN WddmDetachOtgSourceLocked(_Inout_ BC250_DEVICE* Device, _Inout_ B
  *   runs (updating LastTargetId to the surviving running target); otherwise retire the source once when its
  *   last running OTG leaves (or when the last bound OTG leaves with outstanding debt), emitting one final
  *   retiring notification under L if a flip was owed and clearing stale primary geometry on last-OTG detach. */
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmDetachOtgMaskLocked(_In_ PVOID Context)
 {
     BC250_WDDM_OTG_DETACH* req = (BC250_WDDM_OTG_DETACH*)Context;
@@ -14986,6 +14998,7 @@ static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req
 }
 #endif
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmOtgSetRunningLocked(_In_ PVOID Context)
 {
     BC250_WDDM_OTG_RUN_REQ* req = (BC250_WDDM_OTG_RUN_REQ*)Context;
@@ -15027,6 +15040,7 @@ static BOOLEAN WddmOtgSetRunningLocked(_In_ PVOID Context)
     return TRUE;
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmOtgSetRunningFinishLocked(_In_ PVOID Context)
 {
     BC250_WDDM_OTG_RUN_REQ* req = (BC250_WDDM_OTG_RUN_REQ*)Context;
@@ -15151,6 +15165,7 @@ typedef struct _BC250_WDDM_OTG_BIND_REQ {
     BOOLEAN Ran;
 } BC250_WDDM_OTG_BIND_REQ;
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmOtgBindLocked(_In_ PVOID Context)
 {
     BC250_WDDM_OTG_BIND_REQ* req = (BC250_WDDM_OTG_BIND_REQ*)Context;
@@ -15223,6 +15238,7 @@ void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device)
         InterlockedExchange(&Device->CommitBlankPending, 0);
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmAnyWriterActiveLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
@@ -15446,6 +15462,7 @@ static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
     return TRUE;
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmDestroyTakeLocked(_In_ PVOID Context)
 {
     BC250_WDDM_DESTROY* d = (BC250_WDDM_DESTROY*)Context;
@@ -15680,6 +15697,7 @@ typedef struct _BC250_WDDM_SOURCE_MODE_REQ {
     BOOLEAN Ran;
 } BC250_WDDM_SOURCE_MODE_REQ;
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmSourceSetModeLocked(_In_ PVOID Context)
 {
     BC250_WDDM_SOURCE_MODE_REQ* req = (BC250_WDDM_SOURCE_MODE_REQ*)Context;
