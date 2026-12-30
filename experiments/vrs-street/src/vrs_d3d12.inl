@@ -7,12 +7,14 @@ struct StreetRateMap {
     ID3D12Resource* mask = nullptr;
     ID3D12Resource* image = nullptr;
     ID3D12RootSignature* root = nullptr;
+    ID3D12PipelineState* probe = nullptr;
     ID3D12PipelineState* classify = nullptr;
     ID3D12PipelineState* expand = nullptr;
     UINT width = 0, height = 0, tile = 0, cols = 0, rows = 0;
     bool ready = false;
 
     void Release() {
+        SafeRel12(probe);
         SafeRel12(classify);
         SafeRel12(expand);
         SafeRel12(root);
@@ -22,23 +24,18 @@ struct StreetRateMap {
         ready = false;
     }
 
-    bool Init(ID3D12Device* dev, ID3D12GraphicsCommandList* cmd, UINT w, UINT h,
+    bool Init(ID3D12Device* dev, ID3D12GraphicsCommandList* cmd, UINT w, UINT h, UINT nativeTile,
               D3D12_CPU_DESCRIPTOR_HANDLE uav, UINT stride, std::string& error) {
         auto fail = [&](const char* reason) {
             Release();
             error = reason;
             return false;
         };
-        D3D12_FEATURE_DATA_D3D12_OPTIONS6 caps{};
-        if (FAILED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &caps, sizeof(caps))))
-            return fail("vrs_capability_query_failed");
-        if (caps.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_2)
-            return fail("vrs_tier2_unsupported");
-        if (!w || !h || !caps.ShadingRateImageTileSize) return fail("vrs_invalid_grid");
+        if (!w || !h || !nativeTile) return fail("vrs_invalid_grid");
         if (FAILED(cmd->QueryInterface(IID_PPV_ARGS(&list)))) return fail("vrs_command_list_unavailable");
         width = w;
         height = h;
-        tile = caps.ShadingRateImageTileSize;
+        tile = nativeTile;
         cols = 1u + (w - 1u) / tile;
         rows = 1u + (h - 1u) / tile;
         D3D12_HEAP_PROPERTIES heap{};
@@ -46,7 +43,7 @@ struct StreetRateMap {
         heap.CreationNodeMask = heap.VisibleNodeMask = 1;
         D3D12_RESOURCE_DESC tex{};
         tex.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        tex.Width = cols;
+        tex.Width = 2 * cols; // Final candidates on the left, probes on the right.
         tex.Height = rows;
         tex.DepthOrArraySize = tex.MipLevels = 1;
         tex.SampleDesc.Count = 1;
@@ -55,6 +52,7 @@ struct StreetRateMap {
         if (FAILED(dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &tex,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&mask))))
             return fail("vrs_mask_allocation_failed");
+        tex.Width = cols;
         tex.Format = DXGI_FORMAT_R8_UINT;
         if (FAILED(dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &tex,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&image))))
@@ -88,6 +86,9 @@ struct StreetRateMap {
         if (FAILED(hr)) return fail("vrs_signature_failed");
         D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
         pso.pRootSignature = root;
+        pso.CS = {kDxil_Vrs_Probe, kDxil_Vrs_Probe_Size};
+        if (FAILED(dev->CreateComputePipelineState(&pso, IID_PPV_ARGS(&probe))))
+            return fail("vrs_probe_pipeline_failed");
         pso.CS = {kDxil_Vrs_Classify, kDxil_Vrs_Classify_Size};
         if (FAILED(dev->CreateComputePipelineState(&pso, IID_PPV_ARGS(&classify))))
             return fail("vrs_classification_pipeline_failed");
@@ -105,14 +106,16 @@ struct StreetRateMap {
     }
 
     void Build(D3D12_GPU_VIRTUAL_ADDRESS frame, D3D12_GPU_DESCRIPTOR_HANDLE inputs,
-               D3D12_GPU_DESCRIPTOR_HANDLE outputs, ID3D12Resource* hdr, ID3D12Resource* depth) {
-        constexpr auto ps = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        constexpr auto cs = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+               D3D12_GPU_DESCRIPTOR_HANDLE outputs) {
         constexpr auto rw = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         constexpr auto rate = D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE;
-        D3D12_RESOURCE_BARRIER before[] = {
-            MakeBarrier(hdr, ps, cs), MakeBarrier(depth, ps, cs), MakeBarrier(image, rate, rw)};
-        list->ResourceBarrier(ready ? 3u : 2u, before);
+        D3D12_RESOURCE_BARRIER sync{};
+        sync.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        sync.UAV.pResource = mask;
+        if (ready) {
+            D3D12_RESOURCE_BARRIER before[] = {MakeBarrier(image, rate, rw), sync};
+            list->ResourceBarrier(2, before);
+        }
         list->SetComputeRootSignature(root);
         list->SetComputeRootConstantBufferView(0, frame);
         const UINT values[] = {width, height, tile, 0};
@@ -120,18 +123,16 @@ struct StreetRateMap {
         list->SetComputeRoot32BitConstant(2, D3D12_SHADING_RATE_2X2, 0);
         list->SetComputeRootDescriptorTable(3, inputs);
         list->SetComputeRootDescriptorTable(4, outputs);
-        D3D12_RESOURCE_BARRIER sync{};
-        sync.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        sync.UAV.pResource = mask;
-        if (ready) list->ResourceBarrier(1, &sync);
+        list->SetPipelineState(probe);
+        list->Dispatch((cols+7)/8, (rows+7)/8, 1);
+        list->ResourceBarrier(1, &sync);
         list->SetPipelineState(classify);
         list->Dispatch(cols, rows, 1);
         list->ResourceBarrier(1, &sync);
         list->SetPipelineState(expand);
         list->Dispatch((cols+7)/8, (rows+7)/8, 1);
-        D3D12_RESOURCE_BARRIER after[] = {
-            MakeBarrier(hdr, cs, ps), MakeBarrier(depth, cs, ps), MakeBarrier(image, rw, rate)};
-        list->ResourceBarrier(3, after);
+        auto after = MakeBarrier(image, rw, rate);
+        list->ResourceBarrier(1, &after);
         ready = true;
     }
 };
