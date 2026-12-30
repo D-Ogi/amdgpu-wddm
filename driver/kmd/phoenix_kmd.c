@@ -3200,6 +3200,47 @@ static void PhoenixReadDisplayPorts(_Inout_ PHOENIX_KMD_STATE *State)
     GuardLog("phx: display inventory status=%u paths=%u", (unsigned)reason, State->DisplayPorts.Count);
 }
 
+static void PhoenixReadDmubPanelRegs(_Inout_ PHOENIX_KMD_STATE *State,
+                                     _Out_ ULONG *OutBlPwmCntl,
+                                     _Out_ ULONG *OutBlPeriodCntl,
+                                     _Out_ ULONG *OutPwrseqState)
+{
+    *OutBlPwmCntl = 0u;
+    *OutBlPeriodCntl = 0u;
+    *OutPwrseqState = 0u;
+    if (State == NULL || State->DmuSeg2Dw == 0u) {
+        return;
+    }
+    (void)PhoenixHostReadMmio32(State, State->DmuSeg2Dw + BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, OutBlPwmCntl);
+    (void)PhoenixHostReadMmio32(State, State->DmuSeg2Dw + BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL, OutBlPeriodCntl);
+    (void)PhoenixHostReadMmio32(State, State->DmuSeg2Dw + BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_STATE, OutPwrseqState);
+}
+
+static NTSTATUS PhoenixHaltForeignDmub(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    NagiPhxDmubHaltInfo haltInfo;
+    ULONG prePwm = 0u, prePer = 0u, preSeq = 0u;
+    ULONG postPwm = 0u, postPer = 0u, postSeq = 0u;
+    int rc;
+
+    State->Dcn314.DmubReady = FALSE;
+    PhoenixReadDmubPanelRegs(State, &prePwm, &prePer, &preSeq);
+    RtlZeroMemory(&haltInfo, sizeof(haltInfo));
+    rc = nagi_phx_dmub_halt_foreign(State->Adapter, &haltInfo);
+    PhoenixReadDmubPanelRegs(State, &postPwm, &postPer, &postSeq);
+
+    GuardLog("phx: dmub pre-halt pwm=0x%08X per=0x%08X seq=0x%08X cntl=0x%08X s0=0x%08X s14=0x%08X",
+             prePwm, prePer, preSeq, haltInfo.pre_cntl, haltInfo.pre_scratch0, haltInfo.pre_scratch14);
+    GuardLog("phx: dmub halt rc=%d sup=%u us=%llu post_cntl=0x%08X s0=0x%08X pwm=0x%08X per=0x%08X seq=0x%08X",
+             rc, haltInfo.hw_supported, (unsigned long long)haltInfo.duration_us,
+             haltInfo.post_cntl, haltInfo.post_scratch0, postPwm, postPer, postSeq);
+    if (rc != NAGI_PHX_OK) {
+        GuardLog("phx: foreign dmub halt failed rc=%d, aborting start", rc);
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
 {
     PHOENIX_KMD_STATE *state;
@@ -3238,6 +3279,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
 
     liveWddm = GuardLabPhoenixWddm();
     state->LiveWddmActive = FALSE;
+    state->Dcn314.DmubReady = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
@@ -3368,6 +3410,12 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
                  rc, scratch->Journal.failed_step, scratch->Journal.acquired_mask,
                  (ULONG)(scratch->Status.trapped ? 1u : 0u), pspCnt, (ULONG)(pspAuto ? 1u : 0u));
         status = (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
+        goto fail;
+    }
+
+    /* Halt any foreign DMCUB instance strictly before VRAM probes or DMUB PSP load. */
+    status = PhoenixHaltForeignDmub(state);
+    if (!NT_SUCCESS(status)) {
         goto fail;
     }
 
@@ -3596,6 +3644,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     state->VcnLive = FALSE;
     state->VcnContextRefCount = 0u;
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
+    state->Dcn314.DmubReady = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
 
@@ -4235,6 +4284,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
+    state->Dcn314.DmubReady = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
@@ -4503,6 +4553,7 @@ fail:
     (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
+    state->Dcn314.DmubReady = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
     PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);

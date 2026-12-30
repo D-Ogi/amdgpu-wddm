@@ -867,6 +867,24 @@ int    nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
                                  uint32_t arg1,
                                  uint32_t *out_val);
 
+/* ---- 7. DCN 3.1.4 DMUB Control & Seg2 MMIO Allow-List ---- */
+typedef struct NagiPhxDmubHaltInfo {
+    uint32_t hw_supported;
+    uint32_t pre_cntl;
+    uint32_t pre_scratch0;
+    uint32_t pre_scratch14;
+    uint32_t post_cntl;
+    uint32_t post_scratch0;
+    uint64_t duration_us;
+} NagiPhxDmubHaltInfo;
+
+/* Max IRQL: DIRQL (pure stateless check). */
+bool   nagi_phx_dmub_seg2_reg_allowed(uint32_t dmu_seg2_rel_dw, bool is_write);
+/* Max IRQL: PASSIVE_LEVEL. Unconditionally halts a foreign DMCUB instance and
+ * verifies DMCUB_CNTL.DMCUB_ENABLE == 0 (fail-closed on any error). */
+int    nagi_phx_dmub_halt_foreign(NagiPhxAdapter *adapter,
+                                  NagiPhxDmubHaltInfo *out_info);
+
 #ifdef __cplusplus
 }
 #endif

@@ -308,7 +308,8 @@ PhxDmubOpenInbox1(_In_ const PHX_DUAL_KMD_CTX *Dual,
     RtlZeroMemory(RingCtx, sizeof(*RingCtx));
     RtlZeroMemory(OutIo, sizeof(*OutIo));
     RtlZeroMemory(OutRing, sizeof(*OutRing));
-    if (Dual == NULL || Dual->Device == NULL || !Dual->Device->VramEnabled ||
+    if (Dual == NULL || Dual->Device == NULL || Dual->Dcn == NULL ||
+        !Dual->Dcn->DmubReady || !Dual->Device->VramEnabled ||
         Dual->Device->VramLength == 0ULL) {
         return FALSE;
     }

@@ -14,10 +14,7 @@
  * externals.
  */
 #include "nagi_phx_dcn314_api.h"
-#include "nagi_phoenix_api.h"
-#include "linux_compat.h"
-#include "amdgpu_ucode.h"
-#include "dmub_srv.h"
+#include "nagi_phx_internal.h"
 #include "dcn/dcn_3_1_4_offset.h"
 #include "dcn/dcn_3_1_4_sh_mask.h"
 
@@ -71,6 +68,284 @@ _Static_assert(regDMCUB_INBOX1_BASE_ADDRESS_BASE_IDX == 2u &&
  * wedged DMCUB cannot hang a Windows WDDM DDI call indefinitely). */
 #define PHX_DMUB_DEFAULT_TIMEOUT_US  100000u
 #define PHX_DMUB_MAX_TIMEOUT_US      500000u
+#define PHX_DMUB_DCN314_SEG2_BASE    0x000034C0u
+
+/* Exact DCN 3.1.4 DMU seg2 allow-list (dword offsets relative to seg2 base).
+ * RW: REGION5, CW3..CW6, INBOX1/OUTBOX0/OUTBOX1, SCRATCH0/7/14/15,
+ *     DMCUB_CNTL, GPINT_DATAIN1, DMCUB_CNTL2, MMHUBBUB_SOFT_RESET (bit 8 only).
+ * RO: CC_DC_PIPE_DIS, SCRATCH1, GPINT_DATAOUT, DMCUB_SEC_CNTL, CW0..CW2. */
+bool nagi_phx_dmub_seg2_reg_allowed(uint32_t dmu_seg2_rel_dw, bool is_write)
+{
+    switch (dmu_seg2_rel_dw) {
+    case regDMCUB_REGION5_OFFSET:
+    case regDMCUB_REGION5_OFFSET_HIGH:
+    case regDMCUB_REGION5_TOP_ADDRESS:
+    case regDMCUB_REGION3_CW3_BASE_ADDRESS:
+    case regDMCUB_REGION3_CW4_BASE_ADDRESS:
+    case regDMCUB_REGION3_CW5_BASE_ADDRESS:
+    case regDMCUB_REGION3_CW6_BASE_ADDRESS:
+    case regDMCUB_REGION3_CW3_TOP_ADDRESS:
+    case regDMCUB_REGION3_CW4_TOP_ADDRESS:
+    case regDMCUB_REGION3_CW5_TOP_ADDRESS:
+    case regDMCUB_REGION3_CW6_TOP_ADDRESS:
+    case regDMCUB_REGION3_CW3_OFFSET:
+    case regDMCUB_REGION3_CW3_OFFSET_HIGH:
+    case regDMCUB_REGION3_CW4_OFFSET:
+    case regDMCUB_REGION3_CW4_OFFSET_HIGH:
+    case regDMCUB_REGION3_CW5_OFFSET:
+    case regDMCUB_REGION3_CW5_OFFSET_HIGH:
+    case regDMCUB_REGION3_CW6_OFFSET:
+    case regDMCUB_REGION3_CW6_OFFSET_HIGH:
+    case regDMCUB_INBOX1_BASE_ADDRESS:
+    case regDMCUB_INBOX1_SIZE:
+    case regDMCUB_INBOX1_WPTR:
+    case regDMCUB_INBOX1_RPTR:
+    case regDMCUB_OUTBOX0_BASE_ADDRESS:
+    case regDMCUB_OUTBOX0_SIZE:
+    case regDMCUB_OUTBOX0_WPTR:
+    case regDMCUB_OUTBOX0_RPTR:
+    case regDMCUB_OUTBOX1_BASE_ADDRESS:
+    case regDMCUB_OUTBOX1_SIZE:
+    case regDMCUB_OUTBOX1_WPTR:
+    case regDMCUB_OUTBOX1_RPTR:
+    case regDMCUB_SCRATCH0:
+    case regDMCUB_SCRATCH7:
+    case regDMCUB_SCRATCH14:
+    case regDMCUB_SCRATCH15:
+    case regDMCUB_CNTL:
+    case regDMCUB_GPINT_DATAIN1:
+    case regDMCUB_CNTL2:
+    case regMMHUBBUB_SOFT_RESET:
+        return true;
+    case regCC_DC_PIPE_DIS:
+    case regDMCUB_SCRATCH1:
+    case regDMCUB_GPINT_DATAOUT:
+    case regDMCUB_SEC_CNTL:
+    case regDMCUB_REGION3_CW0_BASE_ADDRESS:
+    case regDMCUB_REGION3_CW1_BASE_ADDRESS:
+    case regDMCUB_REGION3_CW2_BASE_ADDRESS:
+    case regDMCUB_REGION3_CW0_TOP_ADDRESS:
+    case regDMCUB_REGION3_CW1_TOP_ADDRESS:
+    case regDMCUB_REGION3_CW2_TOP_ADDRESS:
+    case regDMCUB_REGION3_CW0_OFFSET:
+    case regDMCUB_REGION3_CW0_OFFSET_HIGH:
+    case regDMCUB_REGION3_CW1_OFFSET:
+    case regDMCUB_REGION3_CW1_OFFSET_HIGH:
+    case regDMCUB_REGION3_CW2_OFFSET:
+    case regDMCUB_REGION3_CW2_OFFSET_HIGH:
+        return !is_write;
+    default:
+        return false;
+    }
+}
+
+static bool phx_dmub_translate_seg2_addr(const NagiPhxAdapter *a,
+                                         uint32_t address,
+                                         bool is_write,
+                                         uint32_t *out_bar5_dw,
+                                         uint32_t *out_rel_dw)
+{
+    const NagiPhxIpRow *dmu_row;
+    uint32_t rel_dw;
+    uint32_t seg2_base;
+
+    if (!a || !out_bar5_dw || !out_rel_dw || address < PHX_DMUB_DCN314_SEG2_BASE) {
+        return false;
+    }
+    rel_dw = address - PHX_DMUB_DCN314_SEG2_BASE;
+    if (!nagi_phx_dmub_seg2_reg_allowed(rel_dw, is_write)) {
+        return false;
+    }
+    dmu_row = nagi_phx_find_ip_row(&a->inv, NAGI_PHX_HWID_DMU, 0u);
+    if (!dmu_row || dmu_row->harvest != (uint8_t)NAGI_PHX_HARVEST_PRESENT ||
+        dmu_row->base_count <= 2u || dmu_row->bases[2] == 0u) {
+        return false;
+    }
+    seg2_base = dmu_row->bases[2];
+    if (rel_dw > (UINT32_MAX - seg2_base)) {
+        return false;
+    }
+    *out_bar5_dw = seg2_base + rel_dw;
+    *out_rel_dw = rel_dw;
+    return true;
+}
+
+static uint32_t phx_dmub_hw_reg_read(void *ctx, uint32_t address)
+{
+    NagiPhxAdapter *a = (NagiPhxAdapter *)ctx;
+    uint32_t bar5_dw = 0u;
+    uint32_t rel_dw = 0u;
+
+    if (!a || a->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return 0xFFFFFFFFu;
+    }
+    if (!phx_dmub_translate_seg2_addr(a, address, false, &bar5_dw, &rel_dw)) {
+        (void)nagi_phx_record_trap(a, "phx_dmub_hw_reg_read", NAGI_PHX_ERR_ALLOWLIST);
+        return 0xFFFFFFFFu;
+    }
+    return amdgpu_device_rreg(&a->adev, bar5_dw, 0u);
+}
+
+static void phx_dmub_hw_reg_write(void *ctx, uint32_t address, uint32_t value)
+{
+    NagiPhxAdapter *a = (NagiPhxAdapter *)ctx;
+    uint32_t bar5_dw = 0u;
+    uint32_t rel_dw = 0u;
+
+    if (!a || a->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return;
+    }
+    if (!phx_dmub_translate_seg2_addr(a, address, true, &bar5_dw, &rel_dw)) {
+        (void)nagi_phx_record_trap(a, "phx_dmub_hw_reg_write", NAGI_PHX_ERR_ALLOWLIST);
+        return;
+    }
+    if (rel_dw == regMMHUBBUB_SOFT_RESET) {
+        uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+        uint32_t cur = amdgpu_device_rreg(&a->adev, bar5_dw, 0u);
+        const uint32_t dmuif_mask = (uint32_t)MMHUBBUB_SOFT_RESET__DMUIF_SOFT_RESET_MASK;
+        if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+            cur == 0xFFFFFFFFu ||
+            ((value ^ cur) & ~dmuif_mask) != 0u) {
+            (void)nagi_phx_record_trap(a, "phx_dmub_hw_reg_write", NAGI_PHX_ERR_ALLOWLIST);
+            return;
+        }
+        value = (cur & ~dmuif_mask) | (value & dmuif_mask);
+    }
+    amdgpu_device_wreg(&a->adev, bar5_dw, value, 0u);
+}
+
+static int phx_dmub_ensure_srv(NagiPhxAdapter *a)
+{
+    struct dmub_srv_create_params create_params;
+    enum dmub_status st;
+
+    if (a->dmub_srv_sw_init) {
+        return NAGI_PHX_OK;
+    }
+    memset(&a->dmub_srv, 0, sizeof(a->dmub_srv));
+    memset(&create_params, 0, sizeof(create_params));
+    create_params.asic = DMUB_ASIC_DCN314;
+    create_params.funcs.reg_read = phx_dmub_hw_reg_read;
+    create_params.funcs.reg_write = phx_dmub_hw_reg_write;
+    create_params.user_ctx = a;
+
+    st = dmub_srv_create(&a->dmub_srv, &create_params);
+    if (st != DMUB_STATUS_OK) {
+        return NAGI_PHX_ERR_IO;
+    }
+    a->dmub_srv_sw_init = true;
+    return NAGI_PHX_OK;
+}
+
+void nagi_phx_dmub_destroy_srv(NagiPhxAdapter *a)
+{
+    if (!a || !a->dmub_srv_sw_init) {
+        return;
+    }
+    dmub_srv_destroy(&a->dmub_srv);
+    memset(&a->dmub_srv, 0, sizeof(a->dmub_srv));
+    a->dmub_srv_sw_init = false;
+    a->dmub_hw_started = false;
+}
+
+int nagi_phx_dmub_halt_foreign(NagiPhxAdapter *adapter,
+                               NagiPhxDmubHaltInfo *out_info)
+{
+    NagiPhxDmubHaltInfo info;
+    uint32_t before_traps;
+    uint64_t t_start = 0ULL;
+    uint64_t t_end = 0ULL;
+    bool has_hw_support = false;
+    enum dmub_status st;
+    int rc;
+
+    if (out_info) {
+        memset(out_info, 0, sizeof(*out_info));
+    }
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_dmub_halt_foreign", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    if (nagi_phx_hw_access_lost(adapter)) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    if (!adapter->dmu_present) {
+        return NAGI_PHX_ERR_NODEV;
+    }
+
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    memset(&info, 0, sizeof(info));
+    rc = phx_dmub_ensure_srv(adapter);
+    if (rc != NAGI_PHX_OK) {
+        nagi_phx_scope_leave(adapter);
+        return rc;
+    }
+
+    before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+    info.pre_cntl = phx_dmub_hw_reg_read(adapter, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_CNTL);
+    info.pre_scratch0 = phx_dmub_hw_reg_read(adapter, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_SCRATCH0);
+    info.pre_scratch14 = phx_dmub_hw_reg_read(adapter, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_SCRATCH14);
+    st = dmub_srv_has_hw_support(&adapter->dmub_srv, &has_hw_support);
+    if (st != DMUB_STATUS_OK ||
+        __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        nagi_phx_hw_access_lost(adapter) ||
+        info.pre_cntl == 0xFFFFFFFFu) {
+        if (out_info) {
+            *out_info = info;
+        }
+        nagi_phx_scope_leave(adapter);
+        return nagi_phx_hw_access_lost(adapter) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+    }
+    info.hw_supported = has_hw_support ? 1u : 0u;
+
+    if (!has_hw_support && (info.pre_cntl & (uint32_t)DMCUB_CNTL__DMCUB_ENABLE_MASK) == 0u) {
+        info.post_cntl = info.pre_cntl;
+        info.post_scratch0 = info.pre_scratch0;
+        adapter->dmub_hw_started = false;
+        if (out_info) {
+            *out_info = info;
+        }
+        nagi_phx_scope_leave(adapter);
+        return NAGI_PHX_OK;
+    }
+
+    if (adapter->ops.monotonic_ns) {
+        t_start = adapter->ops.monotonic_ns(adapter->ops.ctx);
+    }
+    st = dmub_srv_hw_reset(&adapter->dmub_srv);
+    if (adapter->ops.monotonic_ns) {
+        t_end = adapter->ops.monotonic_ns(adapter->ops.ctx);
+        if (t_end >= t_start) {
+            info.duration_us = (t_end - t_start) / 1000ULL;
+        }
+    }
+    adapter->dmub_hw_started = false;
+
+    info.post_cntl = phx_dmub_hw_reg_read(adapter, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_CNTL);
+    info.post_scratch0 = phx_dmub_hw_reg_read(adapter, PHX_DMUB_DCN314_SEG2_BASE + regDMCUB_SCRATCH0);
+    if (out_info) {
+        *out_info = info;
+    }
+
+    if (st != DMUB_STATUS_OK ||
+        __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        nagi_phx_hw_access_lost(adapter) ||
+        info.post_cntl == 0xFFFFFFFFu ||
+        (info.post_cntl & (uint32_t)DMCUB_CNTL__DMCUB_ENABLE_MASK) != 0u) {
+        nagi_phx_scope_leave(adapter);
+        return nagi_phx_hw_access_lost(adapter) ? NAGI_PHX_ERR_NOT_READY : NAGI_PHX_ERR_IO;
+    }
+
+    nagi_phx_scope_leave(adapter);
+    return NAGI_PHX_OK;
+}
 
 /* No-op MMIO callbacks for pure software dmub_srv_create + calc_region_info. */
 static uint32_t phx_dmub_nop_read(void *ctx, uint32_t address)

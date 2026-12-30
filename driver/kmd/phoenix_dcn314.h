@@ -132,6 +132,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     ULONG DmubCntl;
     ULONG DmubScratch0;
     ULONG DmubState;
+    BOOLEAN DmubReady;
 
     /* eDP PWRSEQ0 backlight PWM state (DXGK_BRIGHTNESS_INTERFACE_2). */
     FAST_MUTEX BacklightLock;

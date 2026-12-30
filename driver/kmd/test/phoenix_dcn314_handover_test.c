@@ -120,7 +120,7 @@ typedef struct {
     PHX_DCN_PWM_PROFILE PwmProfile;
     PHX_DCN_PWM_WAKE PwmWake;
     PHX_DCN_PWM_SOURCE PwmSource;
-    BOOLEAN HwAccessLost, BacklightRestorePending, FatalStartMutation;
+    BOOLEAN HwAccessLost, BacklightRestorePending, FatalStartMutation, DmubReady;
     volatile long MonitorD0RetryState, ExtD0RetryState;
     ULONG MonitorD0LastError, ExtD0LastError;
     UCHAR CurrentBrightness, SavedBrightness;

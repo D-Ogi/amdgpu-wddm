@@ -1417,6 +1417,7 @@ void nagi_phx_adapter_destroy(NagiPhxAdapter *adapter)
         amdgpu_ucode_release(&adapter->adev.vcn.inst[0].fw);
     }
     /* Release any remaining GFX/RLC/MES/cleaner/MQD BOs and heap buffers cleanly. */
+    nagi_phx_dmub_destroy_srv(adapter);
     nagi_phx_gfx_rlc_fini(&adapter->adev);
     amdgpu_gfx_cleaner_shader_sw_fini(&adapter->adev);
     amdgpu_gfx_mqd_sw_fini(&adapter->adev, 0);

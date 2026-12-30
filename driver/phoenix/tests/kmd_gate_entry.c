@@ -182,6 +182,8 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_check_workitem_reclaim,
     (const void *)nagi_phx_dmub_calc_window,
     (const void *)nagi_phx_dmub_classify_hw_state,
+    (const void *)nagi_phx_dmub_seg2_reg_allowed,
+    (const void *)nagi_phx_dmub_halt_foreign,
     (const void *)nagi_phx_dmub_inbox1_attach,
     (const void *)nagi_phx_dmub_inbox1_mc_addr,
     (const void *)nagi_phx_dmub_inbox1_submit,

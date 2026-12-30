@@ -503,10 +503,58 @@ Bc250PhxHostBar5SegmentSpan(uint16_t HwId, uint8_t Seg, int IsWrite)
     }
 }
 
+/* Exact DCN 3.1.4 DMU seg2 MMIO allow-list (dword offsets relative to seg2).
+ * RW: REGION5, CW3..CW6, INBOX1/OUTBOX0/OUTBOX1, SCRATCH0/7/14/15,
+ *     DMCUB_CNTL, GPINT_DATAIN1, DMCUB_CNTL2, MMHUBBUB_SOFT_RESET (bit 8 only).
+ * RO: CC_DC_PIPE_DIS, SCRATCH1, GPINT_DATAOUT, DMCUB_SEC_CNTL, CW0..CW2. */
+#define BC250_PHX_DMUB_MMHUBBUB_SOFT_RESET_REL 0x0342u
+#define BC250_PHX_DMUB_DMUIF_SOFT_RESET_MASK   0x00000100u
+
+BC250_PHX_HOST_INLINE int
+Bc250PhxHostAllowDmubSeg2Rel(uint32_t RelDw, int IsWrite)
+{
+    if (RelDw == 0x0198u || RelDw == 0x0199u || RelDw == 0x01A2u ||
+        (RelDw >= 0x01A8u && RelDw <= 0x01ABu) ||
+        (RelDw >= 0x01B0u && RelDw <= 0x01B3u) ||
+        (RelDw >= 0x01BBu && RelDw <= 0x01C2u) ||
+        (RelDw >= 0x01D4u && RelDw <= 0x01DFu) ||
+        RelDw == 0x01E3u || RelDw == 0x01EAu ||
+        RelDw == 0x01F1u || RelDw == 0x01F2u ||
+        RelDw == 0x01F6u || RelDw == 0x01F8u ||
+        RelDw == 0x0200u || RelDw == BC250_PHX_DMUB_MMHUBBUB_SOFT_RESET_REL)
+    {
+        return 1;
+    }
+    if (IsWrite != 0) {
+        return 0;
+    }
+    if (RelDw == 0x00CAu || RelDw == 0x01E4u ||
+        RelDw == 0x01F9u || RelDw == 0x01CEu ||
+        (RelDw >= 0x01A5u && RelDw <= 0x01A7u) ||
+        (RelDw >= 0x01ADu && RelDw <= 0x01AFu) ||
+        (RelDw >= 0x01B5u && RelDw <= 0x01BAu))
+    {
+        return 1;
+    }
+    return 0;
+}
+
+/* MMHUBBUB_SOFT_RESET (0x0342) write guard: only bit 8 (DMUIF_SOFT_RESET) may
+ * change; all other bits must remain identical to the live register value. */
+BC250_PHX_HOST_INLINE int
+Bc250PhxHostDmubSoftResetWriteAllowed(uint32_t CurVal, uint32_t NewVal)
+{
+    if (CurVal == 0xFFFFFFFFu) {
+        return 0;
+    }
+    return (((NewVal ^ CurVal) & ~BC250_PHX_DMUB_DMUIF_SOFT_RESET_MASK) == 0u) ? 1 : 0;
+}
+
 /* Phoenix host BAR5 MMIO allowlist shared by KMD (phoenix_host.c) and host tests:
  * - Enforces Bc250PhxHostMmioBoundsValid(Bar5Len, DwordOff).
- * - Unconditionally denies writes to active DCN 3.1.4 HUBP scanout pipes
- *   [DmuSeg2Dw, +0x0B00), DMU seg2 (+0x0B00), DMU seg3 (+0x1000), and VCN (+0x600).
+ * - Unconditionally denies writes to active DCN 3.1.4 HUBP/OTG/DIO/PWRSEQ pipes,
+ *   non-allowlisted DMU seg2 offsets, DMU seg3 (+0x1000), and VCN (+0x600 when off).
+ * - Admits exact allow-listed DMUB seg2 RW offsets on PRESENT DMU seg2.
  * - Admits the remapped HDP flush window [remapDw, remapDw + 2).
  * - Admits verified PRESENT Phoenix IP discovery BAR5 windows, plus the narrow
  *   NBIF seg5 BIF_BX1 sub-window [baseDw + 0x8E00, baseDw + 0x8F00) covering
@@ -528,7 +576,8 @@ Bc250PhxHostAllowBar5Offset(const NagiPhxInventory *Inv,
     if (IsWrite != 0) {
         if (DmuSeg2Dw != 0u &&
             DwordOff >= DmuSeg2Dw &&
-            (DwordOff - DmuSeg2Dw) < 0x0B00u)
+            (DwordOff - DmuSeg2Dw) < 0x0B00u &&
+            !Bc250PhxHostAllowDmubSeg2Rel(DwordOff - DmuSeg2Dw, 1))
         {
             return 0;
         }
@@ -543,7 +592,12 @@ Bc250PhxHostAllowBar5Offset(const NagiPhxInventory *Inv,
                         DwordOff >= b2 &&
                         (DwordOff - b2) < 0x0B00u)
                     {
-                        return 0;
+                        if (row->harvest != (uint8_t)NAGI_PHX_HARVEST_PRESENT ||
+                            (DmuSeg2Dw != 0u && DmuSeg2Dw != b2) ||
+                            !Bc250PhxHostAllowDmubSeg2Rel(DwordOff - b2, 1))
+                        {
+                            return 0;
+                        }
                     }
                 }
                 if (row->base_count > 3u) {
@@ -603,6 +657,15 @@ Bc250PhxHostAllowBar5Offset(const NagiPhxInventory *Inv,
                          : Bc250PhxHostBar5SegmentSpan(row->hw_id, s, IsWrite);
             if (spanDw != 0u && DwordOff >= baseDw && (DwordOff - baseDw) < spanDw) {
                 return 1;
+            }
+            if (row->hw_id == NAGI_PHX_HWID_DMU && s == 2u && IsWrite != 0) {
+                if (baseDw != 0u &&
+                    (DmuSeg2Dw == 0u || DmuSeg2Dw == baseDw) &&
+                    DwordOff >= baseDw &&
+                    Bc250PhxHostAllowDmubSeg2Rel(DwordOff - baseDw, 1))
+                {
+                    return 1;
+                }
             }
             if (row->hw_id == NAGI_PHX_HWID_NBIF && s == 5u && DwordOff >= baseDw) {
                 uint32_t rel = DwordOff - baseDw;

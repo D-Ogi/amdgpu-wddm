@@ -4551,9 +4551,11 @@ PhxDcnResetStatePreserveLocks(_Inout_ PHOENIX_DCN314_STATE *Dcn)
     const SIZE_T beforeBl = FIELD_OFFSET(PHOENIX_DCN314_STATE, BacklightLock);
     const SIZE_T afterLocksOff = FIELD_OFFSET(PHOENIX_DCN314_STATE, GopBlPwmCntl);
     const SIZE_T extLockOff = FIELD_OFFSET(PHOENIX_DCN314_STATE, ExtPipeLock);
+    const BOOLEAN dmubReady = Dcn->DmubReady;
     KIRQL hpdIrql;
 
     RtlZeroMemory(Dcn, beforeBl);
+    Dcn->DmubReady = dmubReady;
     (void)KeWaitForSingleObject(&Dcn->ExtPipeLock, Executive, KernelMode, FALSE, NULL);
     if (extLockOff > afterLocksOff) {
         RtlZeroMemory((PUCHAR)Dcn + afterLocksOff, extLockOff - afterLocksOff);
@@ -6334,6 +6336,7 @@ PhoenixDcn314Stop(_Inout_ BC250_DEVICE *Device)
 
     PhoenixDcn314HpdClose(Device);
     (void)PhoenixDcn314TeardownExternalPath(Device);
+    dcn->DmubReady = FALSE;
     InterlockedExchange(&dcn->MonitorD0RetryState, 0L);
     InterlockedExchange(&dcn->ExtD0RetryState, 0L);
     PhoenixPanelQueueDrain(PhxDcnKmdState(Device));
@@ -6377,6 +6380,7 @@ PhoenixDcn314MarkAccessLost(_Inout_ BC250_DEVICE *Device)
     InterlockedExchange(&dcn->MonitorD0RetryState, 0L);
     InterlockedExchange(&dcn->ExtD0RetryState, 0L);
     dcn->OsVsyncWanted = FALSE;
+    dcn->DmubReady = FALSE;
     dcn->HwAccessLost = TRUE;
     dcn->Admitted = FALSE;
     Device->VidPnFlipEnabled = FALSE;

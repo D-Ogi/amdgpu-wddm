@@ -700,6 +700,7 @@ def main() -> int:
         "nagi_phx_sdma_reset_copy_boundary",
         "nagi_phx_check_doorbell_bounds",
         "nagi_phx_dmub_classify_hw_state",
+        "nagi_phx_dmub_seg2_reg_allowed",
         "nagi_phx_dml314_workspace_size",
         # DIRQL AMD block functions & ring/IH vtable callbacks
         "hdp_v5_2_flush_hdp",

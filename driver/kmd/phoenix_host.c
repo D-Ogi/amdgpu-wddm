@@ -258,6 +258,20 @@ PhxOpWreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_flags)
         PhoenixHostRecordFault(state, "wreg32", NAGI_PHX_ERR_ALLOWLIST);
         return;
     }
+    if (state->DmuSeg2Dw != 0u &&
+        dword_off == (state->DmuSeg2Dw + BC250_PHX_DMUB_MMHUBBUB_SOFT_RESET_REL))
+    {
+        ULONG curVal = 0xFFFFFFFFu;
+        status = PhoenixHostReadMmio32(state, dword_off, &curVal);
+        if (!NT_SUCCESS(status) ||
+            !Bc250PhxHostDmubSoftResetWriteAllowed((uint32_t)curVal, val))
+        {
+            PhoenixHostRecordFault(state, "wreg32", NAGI_PHX_ERR_ALLOWLIST);
+            return;
+        }
+        val = ((uint32_t)curVal & ~BC250_PHX_DMUB_DMUIF_SOFT_RESET_MASK) |
+              (val & BC250_PHX_DMUB_DMUIF_SOFT_RESET_MASK);
+    }
     status = PhoenixHostWriteMmio32(state, dword_off, val);
     if (!NT_SUCCESS(status)) {
         PhoenixHostRecordFault(state, "wreg32", NAGI_PHX_ERR_IO);

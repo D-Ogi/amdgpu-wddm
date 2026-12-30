@@ -30,6 +30,7 @@
 #include "vcn_v4_0.h"
 #include "vcn_v2_0.h"
 #include "amdgpu_smu.h"
+#include "dmub_srv.h"
 
 #define NAGI_PHX_ADAPTER_MAGIC 0x4E504858u /* "NPHX" */
 #define NAGI_PHX_MAX_TRACKED_BOS 64u
@@ -312,6 +313,12 @@ struct NagiPhxAdapter {
     struct amdgpu_mmhub_funcs        mmhub_funcs_wrapped;
     const struct amdgpu_mmhub_funcs *mmhub_funcs_orig;
 
+    /* Per-adapter DCN 3.1.4 DMUB service state (off-stack, zero globals). */
+    struct dmub_srv                  dmub_srv;
+    bool                             dmub_srv_sw_init;
+    bool                             dmub_hw_started;
+    uint8_t                          dmub_pad[6];
+
     /* Per-adapter scratch for emit_fence sequence-flicker verification (zero globals, zero stack). */
     struct amdgpu_ring_funcs         c346_ring_funcs;
     void (*c346_orig_emit_fence)(struct amdgpu_ring *ring, u64 addr, u64 seq, unsigned flags);
@@ -536,6 +543,7 @@ int  nagi_phx_mes_reg_write_reg_wait(struct amdgpu_device *adev,
                                      uint32_t ref, uint32_t mask,
                                      uint32_t xcc_id);
 void nagi_phx_gfx_rlc_fini(struct amdgpu_device *adev);
+void nagi_phx_dmub_destroy_srv(NagiPhxAdapter *a);
 
 /* Internal string/format helpers (freestanding, zero CRT dependency). */
 size_t nagi_phx_strlen(const char *s);

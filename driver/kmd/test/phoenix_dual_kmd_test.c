@@ -460,6 +460,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN HwAccessLost;
     BOOLEAN Unwound;
     BOOLEAN OsVsyncWanted;
+    BOOLEAN DmubReady;
 #ifdef PHX_TEST_EXPECT_RED
     BOOLEAN MonitorSavedVsyncArmed;
 #endif
@@ -2605,6 +2606,7 @@ static void fixture_init(void)
     g_dev.DisplayLifecycle.VsyncArmedMask = 1ul;
     g_kmd.Dcn314.VsyncArmed = 1L;
     g_kmd.Dcn314.OsVsyncWanted = TRUE;
+    g_kmd.Dcn314.DmubReady = TRUE;
 
     g_wddm.SourceCount = 2u;
     Bc250OtgBind(&g_dev.Otg[0], &g_dev.OtgActiveMask, 0u, BC250_DISPLAY_FIRST_UID, 0u);
@@ -4923,6 +4925,45 @@ static void test_vsync_os_intent_and_hpd_races(void)
     fixture_check_invariants_ex("V2_SEQ", g_hw.pipe0_writes, 0);
 }
 
+static void test_dmub_ready_gate_refuses_unready(void)
+{
+    PHX_DUAL_KMD_CTX dual;
+    PHX_DMUB_RING_CTX rctx;
+    NagiPhxDmubInboxIo io;
+    NagiPhxDmubInbox1 ring;
+    NagiPhxDmubQueryDpAltReply rep;
+    uint32_t readsBefore;
+
+    fixture_init();
+    dual.Device = &g_dev;
+    dual.Kmd = &g_kmd;
+    dual.Dcn = &g_kmd.Dcn314;
+
+    /* Even when HW DMCUB_CNTL.ENABLE=1, SCRATCH0=0x3, and CW4/INBOX1 are valid,
+     * DmubReady == FALSE MUST fail closed before touching CW4 or INBOX1 or mapping VRAM. */
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DMCUB_CNTL] = NAGI_PHX_DMCUB_CNTL_ENABLE_MASK;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DMCUB_SCRATCH0] = 0x3u;
+    g_kmd.Dcn314.DmubReady = FALSE;
+    readsBefore = g_hw.dmub_alt_cmds;
+    CHECK(!PhxDmubOpenInbox1(&dual, &rctx, &io, &ring) &&
+          rctx.RingCpu == NULL && rctx.RingBytes == 0u &&
+          g_test.mm_live_maps == 0u &&
+          ring.initialized == 0u,
+          "DMUB_READY_FALSE_REFUSES_INBOX1_EVEN_WITH_HW_SCRATCH0_3");
+    CHECK(PhxDualKmdDmubQueryDpAlt(&dual, 1u, &rep) < 0 &&
+          g_hw.dmub_alt_cmds == readsBefore &&
+          g_test.mm_live_maps == 0u,
+          "DMUB_READY_FALSE_BLOCKS_QUERY_DP_ALT");
+
+    /* Positive control: once DmubReady == TRUE, PhxDmubOpenInbox1 succeeds cleanly. */
+    g_kmd.Dcn314.DmubReady = TRUE;
+    CHECK(PhxDmubOpenInbox1(&dual, &rctx, &io, &ring) &&
+          rctx.RingCpu != NULL && ring.initialized == 1u,
+          "DMUB_READY_TRUE_ALLOWS_INBOX1_OPEN");
+    PhxDmubCloseInbox1(&rctx);
+    CHECK(g_test.mm_live_maps == 0u, "DMUB_READY_TRUE_CLOSE_UNMAPS_CLEANLY");
+}
+
 /* ============================================================================
  * Entrypoint
  * ========================================================================== */
@@ -4940,6 +4981,7 @@ int main(void)
     test_v1_vsync_isolation_and_reconcile();
     test_external_d0_retry_reset();
     test_vsync_os_intent_and_hpd_races();
+    test_dmub_ready_gate_refuses_unready();
 
     printf("phoenix_dual_kmd_test: %u checks, %u failures\n", g_checks, g_failures);
     return (g_failures == 0u) ? 0 : 1;
