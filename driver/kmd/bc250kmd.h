@@ -1404,7 +1404,6 @@ BOOLEAN DcnFlipPendingForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, UL
 NTSTATUS DcnReadScanoutAddress(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG* CardAddress);
 NTSTATUS DcnReadScanoutAddressForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ ULONGLONG* CardAddress);
 NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine);
-NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine);
 // The hardware vsync interrupt's own enable/ack (0.7.24, ADR 0011 point 3 step 3). DcnVsyncEnable is
 // wddm.c's WddmVSyncArm's hardware branch: a read-modify-write of OTG0_OTG_GLOBAL_SYNC_STATUS that sets or
 // clears VUPDATE_NO_LOCK_INT_EN and always acks whatever VUPDATE_NO_LOCK_EVENT_CLEAR finds pending, so neither

@@ -2823,11 +2823,6 @@ NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, 
     return STATUS_SUCCESS;
 }
 
-NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine)
-{
-    return DcnReadScanLineForOtg(Device, 0u, InBlank, ScanLine);
-}
-
 // GLOBAL_SYNC_STATUS mixes enable fields and W1C commands. A readback must
 // never acknowledge another event as a side effect of the no-lock-vupdate ACK.
 static ULONG DcnVsyncAckValue(ULONG Value)

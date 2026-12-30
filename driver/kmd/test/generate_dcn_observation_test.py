@@ -17,7 +17,7 @@ body='\n'.join(function(dcn,x) for x in (
     'int DcnPlaneBlanked(', 'int DcnPlaneBlankedForOtg(',
     'static NTSTATUS DcnReadScanoutPhysical(', 'NTSTATUS DcnReadScanoutAddress(',
     'NTSTATUS DcnReadScanoutAddressForOtg(', 'BOOLEAN DcnFlipPending(', 'BOOLEAN DcnFlipPendingForOtg(',
-    'NTSTATUS DcnReadScanLineForOtg(', 'NTSTATUS DcnReadScanLine('))
+    'NTSTATUS DcnReadScanLineForOtg(',))
 # The scan line of a second OTG comes from the mode of the scan-out source that drives it, so the record lookup
 # and the mode reader of wddm.c come out with the DDI, over the committed source height of bc250kmd.h.
 body+='\n'+function(header,'static __inline ULONG DisplaySourceHeight(')

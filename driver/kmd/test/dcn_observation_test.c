@@ -132,19 +132,19 @@ int main(void)
     // A blank bound past the total: the registers are not those of a running mode.
     model.position=0;
     model.bounds=(200u<<OTG0_OTG_V_BLANK_START_END__OTG_V_BLANK_END__SHIFT)|1000u;
-    CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
+    CHECK(DcnReadScanLineForOtg(&d,0u,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
     model.bounds=(1000u<<OTG0_OTG_V_BLANK_START_END__OTG_V_BLANK_END__SHIFT)|100u;
-    CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
+    CHECK(DcnReadScanLineForOtg(&d,0u,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
     // Wave D2c: VRR extended front porch (nominal total <= line < CommittedVrrMaxVTotal) reports InBlank=TRUE, ScanLine=0.
     model.total=1124;model.bounds=(41u<<OTG0_OTG_V_BLANK_START_END__OTG_V_BLANK_END__SHIFT)|1121u;
     d.CommittedVrrActive=0;d.CommittedVrrMaxVTotal=0;
     model.position=1125;                                    // the first line past the total
-    CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
+    CHECK(DcnReadScanLineForOtg(&d,0u,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
     d.CommittedVrrActive=1;d.CommittedVrrMaxVTotal=2250;
     for(model.position=1125;model.position<2250;model.position++)
         CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && line.InVerticalBlank && line.ScanLine==0);
     model.position=2250;
-    CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
+    CHECK(DcnReadScanLineForOtg(&d,0u,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
     model.position=41;
     CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && !line.InVerticalBlank && line.ScanLine==0);
     // The same with a blank that does not wrap: the first line past the total is not an active line.
@@ -154,7 +154,7 @@ int main(void)
     model.position=999;
     CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && line.InVerticalBlank && line.ScanLine==0);
     d.CommittedVrrActive=0;                                 // the limit counts only while the variable rate is on
-    CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
+    CHECK(DcnReadScanLineForOtg(&d,0u,&line.InVerticalBlank,&line.ScanLine)==STATUS_DEVICE_NOT_READY);
     d.CommittedVrrActive=0;d.CommittedVrrMaxVTotal=0;
     CHECK(clock_queries==0); // Hardware path never derives phase from stale VSyncLast.
     // Runtime height controls the software fallback independently of GOP.
@@ -238,12 +238,12 @@ int main(void)
     {
         unsigned reads_before = model.reads, clock_before = clock_queries;
         d.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
-        CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_NOT_SUPPORTED && model.reads==reads_before);
+        CHECK(DcnReadScanLineForOtg(&d,0u,&line.InVerticalBlank,&line.ScanLine)==STATUS_NOT_SUPPORTED && model.reads==reads_before);
         CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_NOT_SUPPORTED && model.reads==reads_before && clock_queries==clock_before);
         CHECK(Bc250WddmGetScanLine(NULL,&line)==STATUS_INVALID_PARAMETER);
         CHECK(Bc250WddmGetScanLine(&d,NULL)==STATUS_INVALID_PARAMETER);
         d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
-        CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_NOT_SUPPORTED && model.reads==reads_before);
+        CHECK(DcnReadScanLineForOtg(&d,0u,&line.InVerticalBlank,&line.ScanLine)==STATUS_NOT_SUPPORTED && model.reads==reads_before);
         d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
     }
     printf("DCN observation: %u checks, %u failures\n",checks,failures);
