@@ -239,6 +239,8 @@ void test_linear_primary(Env& env);
 // BD-075: the shared surface. The create's retry after the runtime's refusal, and the open of the record it wrote.
 void test_shared_create(Env& env);
 void test_shared_open(Env& env);
+// The windowed Blt fixture opens the runtime's redirection surface through the shared-open harness.
+HRESULT open_window_destination(Env& env, Device& device, D3DKMT_HANDLE handle, Buffer& out);
 void test_raytracing(Env& env);
 void test_raytracing_pipeline(Env& env);
 void test_raytracing_deferred_collection(Env& env);

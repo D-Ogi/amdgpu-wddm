@@ -8,6 +8,7 @@
 // checks what each attempt asked for, that the surface the second attempt produced renders and reads back texel for
 // texel, and that every description outside the envelope still asks once for ordinary memory.
 #include "harness.h"
+#include "window-blt.h"
 
 #include "../../../../contract/bc250_shared_resource_alloc.h"
 #include "../../../../contract/bc250_shared_surface.h"
@@ -51,11 +52,12 @@ D3D12DDIARG_CREATERESOURCE_0088 description(const Shape& s) {
 
 // An ordinary committed texture: the runtime sizes its heap from the tiled answer, because it has no idea that this
 // resource is about to be shared either.
-HRESULT create_shared(Env& env, Device& device, const Shape& s, Buffer& out) {
+HRESULT create_shared(Env& env, Device& device, const Shape& s, Buffer& out, bool primary = false) {
     out = Buffer{};
     const D3D12DDIARG_CREATERESOURCE_0088 res = description(s);
     D3D12DDI_RESOURCE_ALLOCATION_INFO_0022 info{};
-    env.core.pfnCheckResourceAllocationInfo(device.h(), &res, D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE, 0, 1, &info);
+    const auto opt = primary ? D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_PRIMARY : D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE;
+    env.core.pfnCheckResourceAllocationInfo(device.h(), &res, opt, 0, 1, &info);
     if (!info.ResourceDataSize || info.ResourceDataSize == UINT64_MAX) return E_FAIL;
     D3D12DDIARG_CREATEHEAP_0001 heap{};
     heap.ByteSize = info.ResourceDataSize;
@@ -65,6 +67,7 @@ HRESULT create_shared(Env& env, Device& device, const Shape& s, Buffer& out) {
     heap.Flags = (s.flags & (D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET | D3D12DDI_RESOURCE_FLAG_0003_DEPTH_STENCIL))
                      ? D3D12DDI_HEAP_FLAG_RT_DS_TEXTURES
                      : D3D12DDI_HEAP_FLAG_NON_RT_DS_TEXTURES;
+    if (primary) heap.Flags |= D3D12DDI_HEAP_FLAG_PRIMARY;
     heap.CreationNodeMask = 1;
     heap.VisibleNodeMask = 1;
     const D3D12DDI_HEAP_AND_RESOURCE_SIZES sizes =
@@ -88,7 +91,7 @@ UINT texel_bytes(DXGI_FORMAT format) {
 // with the word the clear writes to memory. The surface is linear, so this also says that the engine placed the
 // image the record's pitch describes.
 void round_trip(Env& env, Device& device, engine_ddi::EngineQueue* queue, const Shape& s, const Buffer& target,
-                const FLOAT colour[4], UINT64 expected, UINT64 mask = ~UINT64{0}) {
+                const FLOAT colour[4], UINT64 expected, UINT64 mask = ~UINT64{0}, WindowBlt* blt = nullptr) {
     const UINT bpp = texel_bytes(s.format);
     const UINT pitch = align_up(s.width * bpp, 256);
     Buffer readback;
@@ -120,22 +123,31 @@ void round_trip(Env& env, Device& device, engine_ddi::EngineQueue* queue, const 
             transition(target, D3D12DDI_RESOURCE_STATE_COMMON, D3D12DDI_RESOURCE_STATE_RENDER_TARGET);
         t.pfnResourceBarrier(rec.hlist(), 1, &to_target);
         t.pfnClearRenderTargetView(rec.hlist(), rtv, colour, 0, nullptr);
-        const D3D12DDIARG_RESOURCE_BARRIER_0022 to_source =
-            transition(target, D3D12DDI_RESOURCE_STATE_RENDER_TARGET, D3D12DDI_RESOURCE_STATE_COPY_SOURCE);
-        t.pfnResourceBarrier(rec.hlist(), 1, &to_source);
-        const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT footprint{s.format, s.width, s.height, 1, pitch,
-                                                                        pitch * s.height};
-        D3D12DDIARG_BUFFER_PLACEMENT dst{}, src{};
-        dst.BaseAddress.UMD = {readback.hres(), 0};
-        src.BaseAddress.UMD = {target.hres(), 0};
-        t.pfnCopyTextureRegion(rec.hlist(), &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &footprint}, 0, 0, 0,
-                               &src, {D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr}, nullptr);
+        if (blt) {
+            const auto to_present = transition(target, D3D12DDI_RESOURCE_STATE_RENDER_TARGET,
+                                                D3D12DDI_RESOURCE_STATE_COMMON);
+            t.pfnResourceBarrier(rec.hlist(), 1, &to_present);
+            check(blt->read_selected(rec.hlist(), s.format, readback),
+                  "window Blt: read the actual source with the opened destination, context and ticket");
+        } else {
+            const D3D12DDIARG_RESOURCE_BARRIER_0022 to_source =
+                transition(target, D3D12DDI_RESOURCE_STATE_RENDER_TARGET, D3D12DDI_RESOURCE_STATE_COPY_SOURCE);
+            t.pfnResourceBarrier(rec.hlist(), 1, &to_source);
+            const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT footprint{s.format, s.width, s.height, 1, pitch,
+                                                                            pitch * s.height};
+            D3D12DDIARG_BUFFER_PLACEMENT dst{}, src{};
+            dst.BaseAddress.UMD = {readback.hres(), 0};
+            src.BaseAddress.UMD = {target.hres(), 0};
+            t.pfnCopyTextureRegion(rec.hlist(), &dst, {D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &footprint}, 0, 0, 0,
+                                   &src, {D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr}, nullptr);
+        }
         t.pfnCloseCommandList(rec.hlist());
         const D3D12DDI_HCOMMANDLIST lists[] = {rec.hlist()};
         hr = engine_ddi::execute_command_lists(queue, 1, lists);
         checkf(hr == S_OK && !device.shell.list_errors, "shared create %ux%u: clear and copy executed (hr %08lx)",
                s.width, s.height, static_cast<unsigned long>(hr));
-        wait_queue_idle(env, queue, "shared create");
+        const bool idle = wait_queue_idle(env, queue, "shared create");
+        if (blt) check(hr == S_OK && idle && blt->completed(), "window Blt: execute and complete the selected frame");
         void* cpu = nullptr;
         hr = env.core.pfnMapHeap(device.h(), readback.hheap(), &cpu);
         if (hr == S_OK && cpu) {
@@ -155,10 +167,57 @@ void round_trip(Env& env, Device& device, engine_ddi::EngineQueue* queue, const 
             checkf(false, "shared create %ux%u: MapHeap of the READBACK heap (hr %08lx)", s.width, s.height,
                    static_cast<unsigned long>(hr));
         }
+    } else if (blt) {
+        check(false, "window Blt: open frame recording");
     }
     destroy_recording(env, device, rec);
     if (hr_h == S_OK) env.core.pfnDestroyDescriptorHeap(device.h(), hheap);
     if (readback.resource) destroy_buffer(env, device, readback);
+}
+
+// #62. Give the same private X8 target the shell answers for Linear and for an accepted Probe.
+// The heap-import test exercises the actual policies. This harness supplies their results through StubMemory.
+void window_blt(Env& env, Device& device, StubMemory& m, engine_ddi::EngineQueue* queue) {
+    Buffer dst;
+    const HRESULT opened = open_window_destination(env, device, WindowBlt::opened, dst);
+    check(opened == S_OK && m.last_adopt_handle == WindowBlt::opened, "window Blt: open the A8 destination");
+    if (opened != S_OK) return;
+    const FLOAT red[4] = {1, 0, 0, 1}, blue[4] = {0, 0, 1, 1};
+    enum class Source { Linear, Probe, Primary };
+    for (const auto kind : {Source::Linear, Source::Probe, Source::Primary}) {
+        const bool primary = kind == Source::Primary;
+        const Shape s{384, 261, primary ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_B8G8R8X8_UNORM};
+        Buffer target;
+        const auto retries = m.share_required;
+        m.refuse_shareable = kind == Source::Linear;
+        const HRESULT created = create_shared(env, device, s, target, primary);
+        m.refuse_shareable = false;
+        checkf(created == S_OK, "window Blt: create the %s source (hr %08lx)",
+               primary ? "primary" : kind == Source::Linear ? "Linear" : "Probe", static_cast<unsigned long>(created));
+        if (created != S_OK) continue;
+        const bool linear = kind != Source::Probe;
+        const uint32_t flags = engine_ddi::kMemoryDedicated |
+            (primary ? engine_ddi::kMemoryPrimary : engine_ddi::kMemoryShareable) |
+            (linear ? engine_ddi::kMemoryLinearSurface : 0u);
+        check(m.share_required == retries + (kind == Source::Linear ? 1u : 0u) && m.last_flags == flags &&
+                  (linear ? m.last_row_pitch == 1536 && m.last_byte_size == 405504 : !m.last_row_pitch),
+              "window Blt: Linear, Probe and primary sources have the requested layout");
+        const auto allocation = m.last_allocation;
+        WindowBlt blt(device, target, dst, allocation);
+        round_trip(env, device, queue, s, target, red, 0x00ff0000, 0x00ffffff, &blt);
+        round_trip(env, device, queue, s, target, blue, 0x000000ff, 0x00ffffff, &blt);
+        blt.retire();
+        if (linear) {
+            D3DKMT_HANDLE owner = 0;
+            void* cookie = nullptr;
+            check(engine_ddi::destroy_owner_allocation(device.context, target.hheap(), target.hres(), &owner,
+                                                       &cookie) == S_OK && owner == allocation && cookie == &m,
+                  "window Blt: the original runtime resource still owns the linear allocation");
+        }
+        destroy_buffer(env, device, target);
+        check(!device.context->present_copy_bytes.load(), "window Blt: all copy surfaces released");
+    }
+    destroy_buffer(env, device, dst);
 }
 
 // One description outside the shareable envelope: one request with ordinary flags, no retry, whether the create then
@@ -350,8 +409,9 @@ void test_shared_create(Env& env) {
         if (hr == S_OK) destroy_buffer(env, device, heap_only);
     }
 
-    checkf(m.frees == m.allocations, "shared create: each allocation came back through free_memory (%u of %u)", m.frees,
-           m.allocations);
+    window_blt(env, device, m, queue);
+    checkf(m.frees == m.allocations + m.adoptions, "shared create: all imports returned (%u of %u)", m.frees,
+           m.allocations + m.adoptions);
     check(engine_ddi::destroy_engine_queue(queue) == engine_ddi::QueueClose::Retired,
           "shared create: destroy_engine_queue reports Retired");
     uint32_t live = UINT32_MAX;
