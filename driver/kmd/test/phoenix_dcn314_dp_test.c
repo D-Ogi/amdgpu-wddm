@@ -1702,6 +1702,98 @@ static void test_short_hpd_classification(void)
           "SHORT_HPD_BRANCH_SINK_COUNT_CHANGED");
 }
 
+static void test_enable_wakes_sink_d0_before_link_bw_set(void)
+{
+    MockDpHw hw;
+    PHX_EXT_LINK_OPS ops;
+    PHX_EXT_LINK_PORT port;
+    PHX_EXT_LINK_SINK sink;
+    PHX_EXT_LINK_TIMING timing;
+    PHX_EXT_LINK_ACTIVE active;
+    PHX_EXT_LINK_RESULT res;
+    uint32_t i;
+    int idxPhyEn, idxSetPwrD0, idxWait1ms, idxLinkBw;
+
+    /* Populate cached sink caps directly (simulating recommit with SkipProbe=1
+     * after PhxExtLinkDisable wrote DPCD 0x600 = D3 (0x02)). */
+    memset(&sink, 0, sizeof(sink));
+    sink.DpcdRev = 0x14u;
+    sink.MaxLinkRate = PHX_DP_RATE_HBR3;
+    sink.MaxLaneCount = 4u;
+    sink.EnhancedFraming = 1u;
+    sink.Tps3Supported = 1u;
+    sink.Tps4Supported = 1u;
+    sink.SinkCount = 1u;
+
+    /* 1. Recommit without PhxExtLinkProbe: SET_POWER=D0 (0x01) must be written
+     *    strictly AFTER PHY_ENABLE and strictly BEFORE LINK_BW_SET (0x100),
+     *    followed by the 1 ms wake settle wait. */
+    mock_dp_init(&hw);
+    hw.use_dynamic_training = 1;
+    hw.dpcd_600 = 0x02u; /* Sink asleep in D3 from prior PhxExtLinkDisable. */
+    ops = make_ops(&hw, 1);
+    port = make_port(1u, 0u);
+    timing = make_1440p60();
+
+    res = PhxExtLinkEnable(&ops, &port, &sink, &timing, NULL, NULL, NULL, &active);
+    idxPhyEn = -1;
+    idxSetPwrD0 = -1;
+    idxWait1ms = -1;
+    idxLinkBw = -1;
+    for (i = 0u; i < hw.trace_count; i++) {
+        if (hw.trace[i].op == MTRACE_DMUB_TX &&
+            hw.trace[i].val == PHX_ATOM_TX_ACTION_ENABLE && idxPhyEn < 0) {
+            idxPhyEn = (int)i;
+        } else if (hw.trace[i].op == MTRACE_DPCD_WR &&
+                   hw.trace[i].addr == PHX_DPCD_SET_POWER &&
+                   hw.trace[i].val == 1u && hw.trace[i].extra == 0x01u &&
+                   idxSetPwrD0 < 0) {
+            idxSetPwrD0 = (int)i;
+        } else if (idxSetPwrD0 >= 0 && idxWait1ms < 0 &&
+                   (hw.trace[i].op == MTRACE_SLEEP || hw.trace[i].op == MTRACE_STALL) &&
+                   hw.trace[i].val == 1000u) {
+            idxWait1ms = (int)i;
+        } else if (hw.trace[i].op == MTRACE_DPCD_WR &&
+                   hw.trace[i].addr == PHX_DPCD_LINK_BW_SET && idxLinkBw < 0) {
+            idxLinkBw = (int)i;
+        }
+    }
+    CHECK(res.Status == PHX_EXT_LINK_OK && hw.dpcd_600 == 0x01u,
+          "ENABLE_RECOMMIT_WAKES_D3_SINK_TO_D0");
+    CHECK(idxPhyEn >= 0 && idxSetPwrD0 > idxPhyEn &&
+          idxWait1ms > idxSetPwrD0 && idxLinkBw > idxWait1ms,
+          "ENABLE_SET_POWER_D0_STRICTLY_AFTER_PHY_ENABLE_BEFORE_LINK_BW_SET");
+
+    /* 2. A NACK on DPCD 0x600 SET_POWER=D0 is tolerated (D3 sink may not reply)
+     *    and link training still proceeds and succeeds. */
+    mock_dp_init(&hw);
+    hw.use_dynamic_training = 1;
+    hw.dpcd_600 = 0x02u;
+    hw.nack_dpcd_600 = 1;
+    ops = make_ops(&hw, 1);
+    res = PhxExtLinkEnable(&ops, &port, &sink, &timing, NULL, NULL, NULL, &active);
+    idxPhyEn = -1;
+    idxSetPwrD0 = -1;
+    idxLinkBw = -1;
+    for (i = 0u; i < hw.trace_count; i++) {
+        if (hw.trace[i].op == MTRACE_DMUB_TX &&
+            hw.trace[i].val == PHX_ATOM_TX_ACTION_ENABLE && idxPhyEn < 0) {
+            idxPhyEn = (int)i;
+        } else if (hw.trace[i].op == MTRACE_DPCD_WR &&
+                   hw.trace[i].addr == PHX_DPCD_SET_POWER &&
+                   hw.trace[i].val == 1u && hw.trace[i].extra == 0x01u &&
+                   idxSetPwrD0 < 0) {
+            idxSetPwrD0 = (int)i;
+        } else if (hw.trace[i].op == MTRACE_DPCD_WR &&
+                   hw.trace[i].addr == PHX_DPCD_LINK_BW_SET && idxLinkBw < 0) {
+            idxLinkBw = (int)i;
+        }
+    }
+    CHECK(res.Status == PHX_EXT_LINK_OK &&
+          idxPhyEn >= 0 && idxSetPwrD0 > idxPhyEn && idxLinkBw > idxSetPwrD0,
+          "ENABLE_SET_POWER_D0_NACK_TOLERATED_AND_TRAINING_SUCCEEDS");
+}
+
 int main(void)
 {
     printf("=== Phoenix DCN 3.1.4 External DP / USB-C Alt-Mode Host Test Suite ===\n");
@@ -1709,6 +1801,7 @@ int main(void)
     test_pipe0_and_dpia_guards();
     test_probe_lttpr_extcap_sinkcount_and_pcon();
     test_enable_training_dp_dto_stream_and_rollback();
+    test_enable_wakes_sink_d0_before_link_bw_set();
     test_disable_strict_ordering();
     test_digbe3_streamenc1_register_separation();
     test_short_hpd_classification();
