@@ -76,6 +76,12 @@ namespace AmdgpuWddmControl
             return board != null && board.HasFunction("efi-stage", 0) && board.HasFunction("tpm", 0);
         }
 
+        // A temporary loss of board eligibility invalidates even a read of the default disk (-1).
+        internal static bool IsCurrentRead(BoardCapabilities board, int disk, int epoch, int selectedDisk, int currentEpoch)
+        {
+            return disk == selectedDisk && epoch == currentEpoch && CanRead(board);
+        }
+
         // The window uses the saved options or the default. It never forces unlock off.
         internal static bool CanUseSavedOptions(BoardCapabilities board)
         {

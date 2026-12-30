@@ -20,6 +20,7 @@ namespace AmdgpuWddmControl
     {
         EfiStageSnapshot _efiStage;
         int _efiSelectedDisk = -1;
+        int _efiReadEpoch;
         bool _efiReading, _efiChanging, _efiReadFailed;
         List<BootOrderEntry> _bootOrderDraft;
         int _bootOrderSelected;
@@ -33,13 +34,17 @@ namespace AmdgpuWddmControl
             if (EfiFixture) { _efiStage = EfiStageControl.Fixture(); return; }
             if (_efiReading || _efiChanging || !IsHandleCreated) return;
             _efiReading = true;
-            int disk = _efiSelectedDisk;
+            int disk = _efiSelectedDisk, epoch = _efiReadEpoch;
             if (_page == "driver") ShowPage(_page, null, false);
             Task.Run(() => Crash.Watched("EFI stage read", () => EfiStageActions.ReadSnapshot(null, disk))).ContinueWith(task =>
             {
                 if (IsDisposed || Disposing) return;
                 _efiReading = false;
-                if (!EfiStageControl.CanRead(BoardCapabilities.Current)) return;
+                if (!EfiStageControl.IsCurrentRead(BoardCapabilities.Current, disk, epoch, _efiSelectedDisk, _efiReadEpoch))
+                {
+                    ReadEfiStage();
+                    return;
+                }
                 _efiReadFailed = task.Status != TaskStatus.RanToCompletion || task.Result == null;
                 _efiStage = _efiReadFailed ? null : task.Result;
                 _bootOrderDraft = null;
@@ -314,6 +319,7 @@ namespace AmdgpuWddmControl
         void LoadBootOrderElevated()
         {
             if (EfiFixture || _efiChanging || _efiReading) return;
+            int disk = _efiSelectedDisk, epoch = _efiReadEpoch;
             _efiChanging = true;
             Result(Strings.T("efi.reading"), true);
             string tempOut = Path.Combine(Path.GetTempPath(), "amdgpu-wddm-boot-order-" + Guid.NewGuid().ToString("N") + ".json");
@@ -338,6 +344,11 @@ namespace AmdgpuWddmControl
             {
                 if (IsDisposed || Disposing) return;
                 _efiChanging = false;
+                if (!EfiStageControl.IsCurrentRead(BoardCapabilities.Current, disk, epoch, _efiSelectedDisk, _efiReadEpoch))
+                {
+                    ReadEfiStage();
+                    return;
+                }
                 if (task.Status == TaskStatus.RanToCompletion)
                 {
                     int code = task.Result.Key;
@@ -474,15 +485,20 @@ namespace AmdgpuWddmControl
         void RunEfiStageAction(string verb, string planKey, bool includeConsent)
         {
             if (EfiFixture || _efiChanging || _efiReading) return;
+            var snapshot = _efiStage;
+            int disk = _efiSelectedDisk, epoch = _efiReadEpoch;
             var plan = new PlainDialog { Title = Strings.T("efi.plan.title") };
             plan.Changes.Add(Strings.T(planKey));
             plan.Notes.Add(Strings.T("efi.plan.restart"));
             // The verbs with consent start the boot stage before Windows. Windows then sees its TPM and its Secure Boot state.
             if (!ConfirmDialog.Ask(this, plan, includeConsent ? Hints.AntiCheat() : null)) return;
 
+            // The modal confirmation pumps refresh messages. Only act on the confirmed selection.
+            if (_efiReading || _efiChanging || !ReferenceEquals(snapshot, _efiStage)
+                || !EfiStageControl.IsCurrentRead(BoardCapabilities.Current, disk, epoch, _efiSelectedDisk, _efiReadEpoch)) return;
             var cli = new List<string> { EfiStageControl.CliSwitch, verb };
             if (includeConsent) cli.Add("--consent");
-            if (_efiSelectedDisk >= 0) { cli.Add("--disk"); cli.Add(_efiSelectedDisk.ToString(CultureInfo.InvariantCulture)); }
+            if (disk >= 0) { cli.Add("--disk"); cli.Add(disk.ToString(CultureInfo.InvariantCulture)); }
             _efiChanging = true;
             Result(Strings.T("efi.working"), true);
             Task.Run(() => Crash.Watched("EFI stage change", () => Program.RunElevatedCode(cli.ToArray()))).ContinueWith(task =>
