@@ -8,6 +8,9 @@ count. This lexical check cannot resolve numeric protections, computed values,
 token-pasting macros, external libraries, or runtime mappings. These still need
 compiled-artifact inspection and Code Integrity Verifier/HVCI acceptance.
 
+Also reject forbidden registry APIs and hardcoded registry path string literals
+in production KMD sources.
+
 Contracts: WDK wdm.h and MicrosoftDocs/windows-driver-docs,
 driversecurity/implement-hvci-compatible-code.md. Legacy contiguous allocators
 return executable memory; use MmAllocateContiguousNodeMemory with NX protection.
@@ -27,14 +30,32 @@ FORBIDDEN = frozenset({
     "POOL_FLAG_NON_PAGED_EXECUTE", "PAGE_EXECUTE", "PAGE_EXECUTE_READ",
     "PAGE_EXECUTE_READWRITE", "PAGE_EXECUTE_WRITECOPY",
 })
+FORBIDDEN_REGISTRY_APIS = frozenset({
+    "RtlQueryRegistryValues", "RtlQueryRegistryValuesEx",
+    "RtlWriteRegistryValue", "RtlDeleteRegistryValue",
+    "RtlCheckRegistryKey", "RtlCreateRegistryKey",
+    "WdfDriverOpenParametersRegistryKey",
+})
+FORBIDDEN_REGISTRY_PATHS = (
+    "\\registry\\", "currentcontrolset", "services\\", "hklm\\", "hkey_",
+    "software\\amdgpu-wddm", "control\\graphicsdrivers",
+)
 LEX = re.compile(
-    r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|'
+    r'/\*.*?\*/|//[^\n]*|'
+    r'(?:u8|[LuU])?"(?:\\.|[^"\\])*"|'
+    r"(?:u8|[LuU])?'(?:\\.|[^'\\])*'|"
     r'[A-Za-z_][A-Za-z_0-9]*', re.S)
+_STRING_ESCAPES = {
+    '\\': '\\', '"': '"', "'": "'", 'n': '\n', 'r': '\r',
+    't': '\t', 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v', '?': '?',
+}
+_STRING_ESCAPE_RE = re.compile(r'\\([0-7]{1,3}|x[0-9A-Fa-f]+|.)', re.S)
 
 
-def findings(source):
+def _splice(source):
     # Translation phase 2 precedes comment removal. Retain physical line numbers
-    # even when an identifier or // comment continues across a spliced newline.
+    # even when an identifier, string literal or // comment continues across a
+    # spliced newline.
     parts, locations, line, pos = [], [], 1, 0
     for match in re.finditer(r'\\\r?\n', source):
         chunk = source[pos:match.start()]
@@ -49,9 +70,65 @@ def findings(source):
     for c in chunk:
         locations.append(line)
         line += c == '\n'
-    text = ''.join(parts)
+    return ''.join(parts), locations
+
+
+def findings(source):
+    text, locations = _splice(source)
     return [{'line': locations[m.start()], 'token': m[0]}
             for m in LEX.finditer(text) if m[0] in FORBIDDEN]
+
+
+def _unescape_c_string(raw):
+    def replace(match):
+        esc = match.group(1)
+        if esc in _STRING_ESCAPES:
+            return _STRING_ESCAPES[esc]
+        if esc[0] == 'x':
+            return chr(int(esc[1:], 16) & 0xFF)
+        if '0' <= esc[0] <= '7':
+            return chr(int(esc, 8) & 0xFF)
+        return '\\' + esc
+    return _STRING_ESCAPE_RE.sub(replace, raw[raw.index('"') + 1:-1])
+
+
+def registry_findings(source):
+    text, locations = _splice(source)
+    hits, pieces, start_line, prev_end = [], [], 0, 0
+
+    def flush():
+        if not pieces:
+            return
+        joined = ''.join(pieces).lower()
+        for needle in FORBIDDEN_REGISTRY_PATHS:
+            if needle in joined:
+                hits.append({'line': start_line, 'kind': 'registry-path',
+                             'token': needle, 'message': f'hardcoded registry path {needle!r}'})
+                break
+        pieces.clear()
+
+    for match in LEX.finditer(text):
+        tok = match.group(0)
+        adjacent = bool(pieces) and not text[prev_end:match.start()].strip()
+        if tok.startswith(('//', '/*')):
+            if adjacent:
+                prev_end = match.end()
+            else:
+                flush()
+            continue
+        if tok.endswith('"'):
+            if not adjacent:
+                flush()
+                start_line = locations[match.start()]
+            pieces.append(_unescape_c_string(tok))
+            prev_end = match.end()
+            continue
+        flush()
+        if tok in FORBIDDEN_REGISTRY_APIS:
+            hits.append({'line': locations[match.start()], 'kind': 'registry-api',
+                         'token': tok, 'message': f'forbidden registry API {tok}'})
+    flush()
+    return hits
 
 
 def check(root):
@@ -77,8 +154,11 @@ def check(root):
                 raw = path.read_bytes()
                 name = path.relative_to(root).as_posix()
                 files.append({'path': name, 'sha256': hashlib.sha256(raw).hexdigest()})
-                for hit in findings(raw.decode('utf-8-sig')):
+                source = raw.decode('utf-8-sig')
+                for hit in findings(source):
                     errors.append(f"{name}:{hit['line']}: executable-memory token {hit['token']}")
+                for hit in registry_findings(source):
+                    errors.append(f"{name}:{hit['line']}: {hit['message']}")
     except (OSError, UnicodeError) as error:
         errors.append(f'incomplete source scan: {error}')
     return {'status': 'FAIL' if errors else 'PASS', 'errors': errors, 'files': files,
