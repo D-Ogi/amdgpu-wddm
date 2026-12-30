@@ -2,8 +2,10 @@
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Lenovo Legion Go benchmarks
 
-**In Vulkan, Nagi is now faster than the stock AMD driver: +17.9% at 720p and +5.4% at 1600p.**
-Direct3D 12 is level at 720p and slower at 1600p.
+**Nagi is now faster than the stock AMD driver in Vulkan and in Direct3D 12, at both resolutions.**
+
+- Vulkan: +17.9% at 720p and +5.4% at 1600p.
+- Direct3D 12: +13.2% at 720p and +3.5% at 1600p.
 
 **We are not tuning Direct3D 11 at the moment.** Our performance work now goes into Vulkan and Direct3D 12.
 Direct3D 11 works, but it is slower than the stock AMD driver at both resolutions. Read its numbers as the present state, not as its limit.
@@ -12,8 +14,8 @@ Direct3D 11 works, but it is slower than the stock AMD driver at both resolution
 
 We measured on 29 December 2026 on one Legion Go. The test is synthetic. Game performance can differ.
 
-**These are development builds, not a release.** The Vulkan result uses a newer Vulkan library than the Direct3D results.
-We have not measured Direct3D with that library yet.
+**These are development builds, not a release.** The Vulkan and Direct3D 12 results use newer user-mode modules than the installed driver.
+In Direct3D 12, the window now uses a tiled back buffer. The Direct3D 11 results use the installed driver.
 
 ## GPU tests
 
@@ -23,15 +25,17 @@ The change compares the mean FPS of the runs.
 | Resolution | API | Nagi runs | AMD runs | Nagi mean | AMD mean | Change |
 |---|---|---:|---:|---:|---:|---:|
 | 2560 x 1600 | Vulkan | 39.8 / 39.8 / 39.8 | 37.8 / 37.7 | 39.8 | 37.8 | +5.4% |
-| 2560 x 1600 | D3D12 | 35.8 / 35.8 | 37.0 / 37.0 | 35.8 | 37.0 | -3.2% |
+| 2560 x 1600 | D3D12 | 38.4 / 38.3 | 37.0 / 37.0 | 38.3 | 37.0 | +3.5% |
 | 2560 x 1600 | D3D11 | 35.4 / 35.3 | 39.1 / 38.5 | 35.3 | 38.8 | -9.0% |
 | 2560 x 1600 | Vulkan, build .163 | 36.9 / 36.8 | 37.8 / 37.7 | 36.8 | 37.8 | -2.5% |
+| 2560 x 1600 | D3D12, build .163 | 35.8 / 35.8 | 37.0 / 37.0 | 35.8 | 37.0 | -3.2% |
 | 1280 x 720 | Vulkan | 84.9 / 84.5 / 84.4 | 71.8 / 71.7 | 84.6 | 71.7 | +17.9% |
-| 1280 x 720 | D3D12 | 71.5 / 71.6 | 71.5 / 71.5 | 71.5 | 71.5 | +0.1% |
+| 1280 x 720 | D3D12 | 81.0 / 80.9 | 71.5 / 71.5 | 80.9 | 71.5 | +13.2% |
 | 1280 x 720 | D3D11 | 69.1 / 69.0 | 74.4 / 74.4 | 69.0 | 74.4 | -7.2% |
 | 1280 x 720 | Vulkan, build .163 | 73.6 / 73.5 | 71.8 / 71.7 | 73.6 | 71.7 | +2.5% |
+| 1280 x 720 | D3D12, build .163 | 71.5 / 71.6 | 71.5 / 71.5 | 71.5 | 71.5 | +0.1% |
 
-The rows "Vulkan, build .163" show the Vulkan library from the installed driver, before the newer library.
+The rows "build .163" show the installed driver with its own modules, before the newer ones.
 The D3D11 rows are for reference, because we are not tuning that API at the moment.
 
 ## Frame times
@@ -42,10 +46,10 @@ For 1% low FPS, we took the slowest 1% of the frames and divided 1000 by their m
 | Resolution | API | Nagi 95% | AMD 95% | Nagi 99% | AMD 99% | Nagi 1% low | AMD 1% low |
 |---|---|---:|---:|---:|---:|---:|---:|
 | 2560 x 1600 | Vulkan | 27.0 ms | 28.2 ms | 27.9 ms | 28.7 ms | 35.5 FPS | 34.6 FPS |
-| 2560 x 1600 | D3D12 | 29.5 ms | 28.7 ms | 29.9 ms | 29.2 ms | 33.2 FPS | 34.0 FPS |
+| 2560 x 1600 | D3D12 | 27.6 ms | 28.7 ms | 28.3 ms | 29.2 ms | 35.1 FPS | 34.0 FPS |
 | 2560 x 1600 | D3D11 | 29.9 ms | 28.0 ms | 30.9 ms | 28.7 ms | 32.2 FPS | 34.6 FPS |
 | 1280 x 720 | Vulkan | 12.7 ms | 15.3 ms | 13.1 ms | 15.5 ms | 75.5 FPS | 63.9 FPS |
-| 1280 x 720 | D3D12 | 15.5 ms | 15.3 ms | 15.7 ms | 15.5 ms | 62.9 FPS | 64.0 FPS |
+| 1280 x 720 | D3D12 | 13.4 ms | 15.3 ms | 13.8 ms | 15.5 ms | 71.3 FPS | 64.0 FPS |
 | 1280 x 720 | D3D11 | 15.0 ms | 13.9 ms | 15.3 ms | 14.2 ms | 64.9 FPS | 69.8 FPS |
 
 ## Test conditions for the GPU tests
@@ -57,17 +61,21 @@ For 1% low FPS, we took the slowest 1% of the frames and divided 1000 by their m
 - Each run took 30 s. The device permits more power at the start of a load, so we used only the frames after 13 s.
 - Each run started below 60 C, after a pause of 50 s.
 - Vulkan and Direct3D 12 used mesh shaders. The test selected Shader Model 6.8 with AMD and 6.9 with Nagi. Direct3D 11 used Shader Model 5.0.
-- The newer Vulkan library ran on the same installed Nagi driver. Its shader cache on the disk was off.
+- The newer modules ran on the same installed Nagi kernel driver. In the Vulkan runs, the shader cache on the disk was off.
+- We measured the AMD driver first, and Direct3D 12 with the newer modules later on the same day.
 
 | Component | Revision | SHA-256 prefix |
 |---|---|---|
 | AMD driver | `32.0.23044.19` | - |
 | Nagi KMD | lab build `40.7.216.163` | `F41686E7` |
-| Mesa RADV, newer Vulkan library | `mesa-amdgpu-wddm@2219749d4bc9` | `9623487F` |
+| Mesa RADV, newer library, Vulkan runs | `mesa-amdgpu-wddm@2219749d4bc9` | `9623487F` |
+| Mesa RADV, newer library, Direct3D 12 runs | development build | `88E3803A` |
 | Mesa RADV, build .163 | Nagi lab build | `34CA077C` |
-| vkd3d-proton | Nagi lab build | `FA48471B` |
+| vkd3d-proton, newer, Direct3D 12 runs | `vkd3d-proton@868a589b414b` | `95D43856` |
+| Direct3D 12 shell, newer, Direct3D 12 runs | development build | `5279714D` |
+| vkd3d-proton, build .163 | Nagi lab build | `FA48471B` |
 | DXVK | `dxvk@9e42e9bf2` | `28F8A071` |
-| Direct3D 12 shell | Nagi lab build | `572204E6` |
+| Direct3D 12 shell, build .163 | Nagi lab build | `572204E6` |
 | Direct3D 11 shell | Nagi lab build | `C3B5242A` |
 
 ## CPU tests from 26 December 2026
