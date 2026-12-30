@@ -200,8 +200,14 @@ void CpuPicture::FillMidGrey() {
 
 bool CpuPicture::ImportFromFrame(const Frame &src) {
     if ((src.width & 15u) || (src.height & 15u) || !src.width || !src.height) return false;
-    const uint16_t wMbs = static_cast<uint16_t>(src.width / 16u);
-    const uint16_t hMbs = static_cast<uint16_t>(src.height / 16u);
+    const uint64_t wMbs64 = uint64_t(src.width) / 16u;
+    const uint64_t hMbs64 = uint64_t(src.height) / 16u;
+    if (wMbs64 > 0xFFFFu || hMbs64 > 0xFFFFu || wMbs64 * hMbs64 > 36864u) return false;
+    const uint64_t needY = uint64_t(src.width) * uint64_t(src.height);
+    const uint64_t needC = uint64_t(src.width / 2u) * uint64_t(src.height / 2u);
+    if (src.y.size() < needY || src.cb.size() < needC || src.cr.size() < needC) return false;
+    const uint16_t wMbs = static_cast<uint16_t>(wMbs64);
+    const uint16_t hMbs = static_cast<uint16_t>(hMbs64);
     if (!Allocate(wMbs, hMbs)) return false;
     for (int y = 0; y < m_heightY; ++y)
         memcpy(m_y + ptrdiff_t(y) * m_strideY, src.y.data() + size_t(y) * size_t(m_widthY), size_t(m_widthY));

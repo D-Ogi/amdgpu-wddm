@@ -259,6 +259,44 @@ inline unsigned CpuReconstructorSelfTest() {
         check(store.Slot(0)->Y()[0] == 42, "slot 0 updated after commit");
     }
 
+    // 1b. ImportFromFrame input-bounds negative tests (empty/truncated planes and MB-count wrap).
+    {
+        Frame emptyPlanes;
+        emptyPlanes.width = 16;
+        emptyPlanes.height = 16;
+        cpu::CpuPicture pic;
+        check(!pic.ImportFromFrame(emptyPlanes) && !pic.Valid(),
+              "ImportFromFrame rejects 16x16 frame with empty planes");
+
+        Frame badY = MakeRefFrame(1, 1, 5);
+        badY.y.pop_back();
+        check(!pic.ImportFromFrame(badY) && !pic.Valid(),
+              "ImportFromFrame rejects truncated Y plane");
+
+        Frame badCb = MakeRefFrame(1, 1, 7);
+        badCb.cb.pop_back();
+        check(!pic.ImportFromFrame(badCb) && !pic.Valid(),
+              "ImportFromFrame rejects truncated Cb plane");
+
+        Frame badCr = MakeRefFrame(1, 1, 9);
+        badCr.cr.pop_back();
+        check(!pic.ImportFromFrame(badCr) && !pic.Valid(),
+              "ImportFromFrame rejects truncated Cr plane");
+
+        Frame wrapWidth = MakeRefFrame(1, 1, 11);
+        wrapWidth.width = 0x10001u * 16u;
+        check(!pic.ImportFromFrame(wrapWidth) && !pic.Valid(),
+              "ImportFromFrame rejects width exceeding 16-bit MB range");
+
+        Frame good = MakeRefFrame(1, 1, 13);
+        Frame roundTrip;
+        check(pic.ImportFromFrame(good) && pic.Valid(), "ImportFromFrame accepts valid 16x16 frame");
+        check(!pic.ImportFromFrame(emptyPlanes) && pic.Valid(),
+              "ImportFromFrame failure preserves prior valid picture");
+        pic.ExportToFrame(roundTrip);
+        check(FramesEqual(good, roundTrip), "ImportFromFrame round-trip matches source frame");
+    }
+
     // 2. Extreme int16_t [-32768, 32767] 4x4 & 8x8 IDCT bit-exactness vs reference.
     for (unsigned is8 : {0u, 1u}) {
         DecodedPicture pic;
