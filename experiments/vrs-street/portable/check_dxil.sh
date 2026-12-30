@@ -20,3 +20,8 @@ compile() {
 for name in Probe Classify ExpandDetail; do compile vrs_map cs_6_0 "$name"; done
 compile vrs_observe vs_6_4 VS_WorldScene
 compile vrs_observe ps_6_4 PS_Observe
+# The Windows build uses FXC for these two shaders. This checks the
+# same HLSL with DXC and does not replace the SM 5.0 build.
+for name in PS_BloomBlurH PS_BloomBlurV; do
+    compile shaders_post_concert ps_6_0 "$name"
+done
