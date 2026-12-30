@@ -774,19 +774,19 @@ static BenchResult RunApiSession(ApiKind api,
             res.valid = false;
             res.invalidReason = "vrs_missing_image_samples";
         }
-        if (res.valid && cfg.vrsStreetMap && !backend->ReadRateMap(res)) {
+        if (res.valid && cfg.UseRateMap() && !backend->ReadRateMap(res)) {
             res.valid = false;
             res.invalidReason = "vrs_missing_or_invalid_rate_map";
         }
         if (res.valid && (res.observedRateMasks.size() != kRateCount ||
                 res.coarsePositions.size() != kRateCount ||
-                (cfg.vrsStreetMap && res.coarseTiles.size() != kRateCount))) {
+                (cfg.UseRateMap() && res.coarseTiles.size() != kRateCount))) {
             res.valid = false;
             res.invalidReason = "vrs_missing_shader_observations";
         }
         for (size_t i = 0; res.valid && i < kRateCount; ++i) {
             const auto mask = res.observedRateMasks[i];
-            const bool allowCoarse = cfg.vrsStreetMap && res.coarseTiles[i] != 0;
+            const bool allowCoarse = cfg.UseRateMap() && res.coarseTiles[i] != 0;
             const bool observed = (mask & 2u) != 0;
             if (!mask || mask > 3 || (!allowCoarse && mask != 1) ||
                 observed != (res.coarsePositions[i] != 0)) {
@@ -842,6 +842,7 @@ static void PrintUsage() {
         "  --vrs-diagnostics              Separate street replay for opaque pixel shader counts, no FPS score\n"
         "  --foliage off|a|b              Street only: none (default), cutout sprigs, opaque leaves\n"
         "  --vrs-compare                  D3D12 street only, timed frames 60..179, outside score\n"
+        "  --vrs-order A,B                Timed pair of distinct passes from off, 1x1, on (default off,on)\n"
         "  --fixed-step                   Deterministic 60Hz camera step\n"
         "  --model <path.npack>           Path to cooked Nagi Studio asset pack (auto-detected)\n"
         "  --no-model                     Run procedural stage without Nagi Studio model\n"
@@ -879,6 +880,7 @@ int main(int argc, char** argv) {
     std::vector<ApiKind> apis = { ApiKind::D3D11, ApiKind::D3D12, ApiKind::Vulkan };
     bool listAdapters = false;
     bool compareRates = false;
+    std::optional<vrs::PassOrder> rateOrder;
     bool segmentExplicit = false;
     bool windowRequested = false;
     std::vector<CrowdConfig> segments = { { "dance" } };
@@ -913,6 +915,13 @@ int main(int argc, char** argv) {
             else { std::fprintf(stderr, "Expected --foliage off|a|b.\n"); return 2; }
         }
         else if (a == "--vrs-compare") compareRates = true;
+        else if (a == "--vrs-order") {
+            rateOrder = vrs::ParseOrder(nextVal());
+            if (!rateOrder) {
+                std::fprintf(stderr, "Expected two distinct passes from off, 1x1 and on, e.g. --vrs-order on,off.\n");
+                return 2;
+            }
+        }
         else if (a == "--vrs-diagnostics") {
             compareRates = true;
             cfg.vrsDiagnostics = true;
@@ -1065,6 +1074,10 @@ int main(int argc, char** argv) {
         segments = { { sc->id == SceneId::S1_Street ? "drive" : "dance" } };
     }
 
+    if (rateOrder && (!compareRates || cfg.vrsDiagnostics)) {
+        std::fprintf(stderr, "Use --vrs-order only with a timed --vrs-compare pair.\n");
+        return 2;
+    }
     if (compareRates) {
         if (cfg.mode != BenchMode::Single || segmentExplicit || cfg.offscreen || cfg.geomOnly ||
             cfg.driveFrames || cfg.warmupExplicit || cfg.secondsExplicit || cfg.fromSeconds != 0 ||
@@ -1178,16 +1191,20 @@ int main(int argc, char** argv) {
     std::vector<BenchResult> results;
     if (compareRates) {
         const std::vector<const SceneDesc*> street = {FindSceneById(SceneId::S1_Street)};
-        for (bool enabled : {false, true}) {
-            cfg.vrsStreetMap = enabled;
+        const vrs::PassOrder defaults{vrs::StreetPass::Off, vrs::StreetPass::On};
+        for (const auto pass : rateOrder.value_or(defaults)) {
+            cfg.streetPass = pass;
+            const bool enabled = cfg.UseRateMap();
+            const bool control = pass == vrs::StreetPass::Map1x1;
+            const bool second = !results.empty();
             auto run = RunApiSession(ApiKind::D3D12, cfg, street, nullptr, nullptr, {}, nullptr);
             run.segment = cfg.vrsDiagnostics
                 ? (enabled ? "diagnostic_requested" : "diagnostic_off")
-                : (enabled ? "vrs_requested" : "vrs_off");
+                : (control ? "vrs_map_1x1" : enabled ? "vrs_requested" : "vrs_off");
 
             if (run.ok && run.valid) {
                 bool same = run.driveSamples.size() == kRateCount;
-                if (enabled) {
+                if (second) {
                     const auto& base = results.front();
                     same = same && base.vendorId == run.vendorId && base.deviceId == run.deviceId &&
                            base.gpuName == run.gpuName && base.shaderModel == run.shaderModel &&
@@ -1196,12 +1213,12 @@ int main(int argc, char** argv) {
                 for (size_t i = 0; same && i < run.driveSamples.size(); ++i) {
                     const auto& sample = run.driveSamples[i];
                     same = sample.frame == kRateStart + i && sample.step == sample.frame && !sample.capture;
-                    if (enabled) same = same && sample.step == results.front().driveSamples[i].step;
+                    if (second) same = same && sample.step == results.front().driveSamples[i].step;
                 }
                 if (!same) {
                     run.valid = false;
                     run.invalidReason = "vrs_unmatched_frames_or_device";
-                } else if (enabled && cfg.vrsDiagnostics) {
+                } else if (second && cfg.vrsDiagnostics) {
                     const auto& base = results.front();
                     const size_t row = size_t(run.width) * 4;
                     vrs::ImageError error;
@@ -1221,7 +1238,7 @@ int main(int argc, char** argv) {
                     run.rateImages.clear();
                 }
             }
-            std::printf("VRS %s (frames 60..179): %s\n", enabled ? "requested" : "off",
+            std::printf("VRS %s (frames 60..179): %s\n", control ? "map 1x1" : enabled ? "requested" : "off",
                         run.ok && run.valid ? "complete" : "incomplete");
             if (cfg.vrsDiagnostics)
                 std::printf("  Shader rate: %s | Execution: unknown\n", RateUsage(run));

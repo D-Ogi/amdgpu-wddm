@@ -70,7 +70,17 @@ these files alone. We measure proposed changes on the hardware.
 
     nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-compare --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json result.json
 
-Run the diagnostic pair separately. Use the same settings as the timed pair.
+The timed pair defaults to `off,on`. Add `--vrs-order "on,off"` to reverse
+it. To measure the cost of the map alone, use `"off,1x1"` and `"1x1,off"`.
+To measure the effect of coarse shading, use `"1x1,on"` and `"on,1x1"`.
+Run each pair from a cool start with the same background load.
+
+The `1x1` control runs all three dispatches and binds the image. Only
+the final rate code changes. Look for `vrs_map_1x1` in the JSON segment.
+A timed pass with a bound map reports unverified usage.
+
+Run the diagnostic pair separately. It always runs `off,on`. Use the same
+scene settings as the timed pair.
 
     nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-diagnostics --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json diagnostic.json
     python check_vrs_pair.py diagnostic.json
@@ -117,4 +127,4 @@ about 4 % of the tiles are coarse, and pixel shader work falls by 0.3 %. A usefu
 the map cheaper, or find many more tiles that can be coarse without a visible fault.
 Six later runs of the same series are left out: another measurement ran on the board at the same
 time by mistake, so the two parts of one run did not have the same load.
-The third part is not in this source yet. It sets the stored rate to 1x1 at the end of the map shader.
+The table predates the new map. The 1x1 control above repeats the same test on the new path.

@@ -998,7 +998,8 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
         const auto& r = results[i];
         jf << "    {\n";
         if (cfg.vrsPair) {
-            const bool requested = r.segment == "vrs_requested" || r.segment == "diagnostic_requested";
+            const bool requested = r.segment == "vrs_requested" || r.segment == "diagnostic_requested" ||
+                                   r.segment == "vrs_map_1x1";
             jf << "      \"vrs_diagnostics\": " << (cfg.vrsDiagnostics ? "true" : "false") << ",\n"
                << "      \"vrs_first_frame\": " << kRateStart << ",\n"
                << "      \"vrs_measured_frames\": " << r.driveSamples.size() << ",\n"

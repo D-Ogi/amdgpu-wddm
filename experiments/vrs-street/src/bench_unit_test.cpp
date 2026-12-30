@@ -498,8 +498,47 @@ void TestValidateJsonNullAvgFpsAndSuiteHash() {
     EXPECT(json.find("\"suite_hash\": \"" + h1 + "\"") != std::string::npos);
 }
 
+void TestVrsReport() {
+    using namespace nagi;
+    BenchConfig cfg{};
+    cfg.vrsPair = true;
+    BenchResult run{};
+    run.ok = run.valid = true;
+    run.api = ApiKind::D3D12;
+    auto report = [&]() {
+        std::ostringstream stream;
+        WriteBenchResultsJson(stream, cfg, { run }, false);
+        return stream.str();
+    };
+
+    // The configuration can be off after a reversed pair. Use the result's segment.
+    run.segment = "vrs_map_1x1";
+    const auto control = report();
+    EXPECT(control.find("\"vrs_requested\": true") != std::string::npos);
+    EXPECT(control.find("\"vrs_map_cost_included\": true") != std::string::npos);
+    EXPECT(control.find("\"vrs_usage\": \"unverified\"") != std::string::npos);
+    EXPECT(control.find("\"vrs_map_interval_us\": null") != std::string::npos);
+
+    cfg.vrsDiagnostics = true;
+    run.segment = "diagnostic_off";
+    run.mapIntervalUs.assign(kRateCount, 1.25);
+    EXPECT(report().find("\"vrs_map_interval_us\": [1.25, 1.25") != std::string::npos);
+    run.mapIntervalUs.pop_back();
+    EXPECT(report().find("\"vrs_map_interval_us\": null") != std::string::npos);
+}
+
 void TestVrsEvidence() {
     using namespace nagi::vrs;
+    using P = StreetPass;
+    EXPECT((ParseOrder("off,on") == PassOrder{P::Off, P::On}));
+    EXPECT((ParseOrder("on,off") == PassOrder{P::On, P::Off}));
+    EXPECT((ParseOrder("off,1x1") == PassOrder{P::Off, P::Map1x1}));
+    EXPECT((ParseOrder("1x1,off") == PassOrder{P::Map1x1, P::Off}));
+    EXPECT((ParseOrder("1x1,on") == PassOrder{P::Map1x1, P::On}));
+    EXPECT((ParseOrder("on,1x1") == PassOrder{P::On, P::Map1x1}));
+    for (auto bad : {"", "off", "off,on,1x1", "on,on", "off,off", "1x1,1x1", "off,2x2", ",on", "on,"})
+        EXPECT(!ParseOrder(bad));
+
     Evidence e{};
     auto result = [&]() { return Compare(e, 80., 100.); };
     EXPECT(result().use == Use::Unsupported);
@@ -750,6 +789,7 @@ int main() {
     TestFixed120HzClockAnd10FpsLimit();
     TestValidateJsonNullAvgFpsAndSuiteHash();
     TestVrsEvidence();
+    TestVrsReport();
     TestStubSceneAndSuiteValidity();
     TestGpuPassLogLegacyAndMultiScene();
 

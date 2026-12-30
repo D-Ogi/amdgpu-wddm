@@ -106,7 +106,7 @@ struct StreetRateMap {
     }
 
     void Build(D3D12_GPU_VIRTUAL_ADDRESS frame, D3D12_GPU_DESCRIPTOR_HANDLE inputs,
-               D3D12_GPU_DESCRIPTOR_HANDLE outputs) {
+               D3D12_GPU_DESCRIPTOR_HANDLE outputs, D3D12_SHADING_RATE coarseCode) {
         constexpr auto rw = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         constexpr auto rate = D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE;
         D3D12_RESOURCE_BARRIER sync{};
@@ -120,7 +120,8 @@ struct StreetRateMap {
         list->SetComputeRootConstantBufferView(0, frame);
         const UINT values[] = {width, height, tile, 0};
         list->SetComputeRoot32BitConstants(1, 4, values, 0);
-        list->SetComputeRoot32BitConstant(2, D3D12_SHADING_RATE_2X2, 0);
+        // The 1x1 control changes only the final rate stored by ExpandDetail.
+        list->SetComputeRoot32BitConstant(2, coarseCode, 0);
         list->SetComputeRootDescriptorTable(3, inputs);
         list->SetComputeRootDescriptorTable(4, outputs);
         list->SetPipelineState(probe);
