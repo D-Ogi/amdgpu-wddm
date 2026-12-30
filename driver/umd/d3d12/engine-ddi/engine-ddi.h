@@ -42,7 +42,9 @@
 #include <d3d12umddi.h>
 #include <vulkan/vulkan_core.h>
 #include "bc250_vkd3d_engine.h"
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 #include "ddi-modern-core.h"
 #include "ddi-modern-list.h"
@@ -82,16 +84,72 @@ inline native12::ModernCoreEntries modern_core_entries() noexcept {
 #endif
 
 inline constexpr uint32_t kBoundaryRevision = 5;
+inline constexpr uint32_t kEngineAbi117 = (BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 17u;
+
+// Engine ABI 1.17 Linear Algebra conversion entry points appended strictly after QueryQueueSubmissionState.
+using PfnEngineGetLinearAlgebraMatrixConversionDestinationInfo =
+    void (APIENTRY*)(void* device, void* desc);
+using PfnEngineConvertLinearAlgebraMatrix =
+    HRESULT (APIENTRY*)(void* commandList, const void* descs, UINT32 descCount);
+
+struct LinearAlgebraEngineFuncs {
+    PfnEngineGetLinearAlgebraMatrixConversionDestinationInfo get_dest_info = nullptr;
+    PfnEngineConvertLinearAlgebraMatrix convert_matrix = nullptr;
+    bool valid() const noexcept { return get_dest_info != nullptr && convert_matrix != nullptr; }
+};
+
+#if defined(BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17)
+using EngineFuncs117 = BC250_VKD3D_ENGINE_FUNCS;
+inline constexpr size_t kEngineFuncsSize117 = BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17;
+inline BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(EngineFuncs117* f) noexcept { return f; }
+inline const BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(const EngineFuncs117* f) noexcept { return f; }
+inline LinearAlgebraEngineFuncs linear_algebra_engine_funcs(const BC250_VKD3D_ENGINE_FUNCS* funcs) noexcept {
+    LinearAlgebraEngineFuncs out{};
+    if (!funcs || funcs->AbiVersion < kEngineAbi117 || funcs->Size < kEngineFuncsSize117) return out;
+    out.get_dest_info = funcs->GetLinearAlgebraMatrixConversionDestinationInfo;
+    out.convert_matrix = funcs->ConvertLinearAlgebraMatrix;
+    return out;
+}
+#else
+struct EngineFuncs117 {
+    BC250_VKD3D_ENGINE_FUNCS base;
+    PfnEngineGetLinearAlgebraMatrixConversionDestinationInfo GetLinearAlgebraMatrixConversionDestinationInfo;
+    PfnEngineConvertLinearAlgebraMatrix ConvertLinearAlgebraMatrix;
+};
+inline constexpr size_t kEngineFuncsSize117 = sizeof(EngineFuncs117);
+static_assert(offsetof(EngineFuncs117, base) == 0u, "ABI 1.17 table begins with ABI 1.16 prefix");
+static_assert(offsetof(EngineFuncs117, GetLinearAlgebraMatrixConversionDestinationInfo) ==
+                  sizeof(BC250_VKD3D_ENGINE_FUNCS),
+              "ABI 1.17 appends GetLinearAlgebraMatrixConversionDestinationInfo right after ABI 1.16");
+static_assert(offsetof(EngineFuncs117, ConvertLinearAlgebraMatrix) ==
+                  sizeof(BC250_VKD3D_ENGINE_FUNCS) + sizeof(void*),
+              "ABI 1.17 appends ConvertLinearAlgebraMatrix right after GetLinearAlgebraMatrixConversionDestinationInfo");
+static_assert(sizeof(EngineFuncs117) == sizeof(BC250_VKD3D_ENGINE_FUNCS) + 2 * sizeof(void*),
+              "ABI 1.17 adds exactly two pointer slots");
+inline BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(EngineFuncs117* f) noexcept { return f ? &f->base : nullptr; }
+inline const BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(const EngineFuncs117* f) noexcept {
+    return f ? &f->base : nullptr;
+}
+inline LinearAlgebraEngineFuncs linear_algebra_engine_funcs(const BC250_VKD3D_ENGINE_FUNCS* funcs) noexcept {
+    LinearAlgebraEngineFuncs out{};
+    if (!funcs || funcs->AbiVersion < kEngineAbi117 || funcs->Size < kEngineFuncsSize117) return out;
+    const auto* raw = reinterpret_cast<const uint8_t*>(funcs);
+    std::memcpy(&out.get_dest_info, raw + sizeof(BC250_VKD3D_ENGINE_FUNCS), sizeof(out.get_dest_info));
+    std::memcpy(&out.convert_matrix, raw + sizeof(BC250_VKD3D_ENGINE_FUNCS) + sizeof(void*), sizeof(out.convert_matrix));
+    return out;
+}
+#endif
 
 // Minimum BC250_VKD3D_ENGINE_FUNCS::Size required for an engine ABI 1.x version.
 inline size_t min_engine_funcs_size(uint32_t abi_version) noexcept {
+    if (abi_version >= kEngineAbi117) return kEngineFuncsSize117;
     if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u)) return sizeof(BC250_VKD3D_ENGINE_FUNCS);
     if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 15u)) return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
     if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 14u)) return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14;
     return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
 }
 
-// Validates major version, minimum minor, structure size, and mandatory ABI 1.16 timeline hooks (fail closed).
+// Validates major version, minimum minor, structure size, and mandatory ABI 1.16/1.17 hooks (fail closed).
 inline bool engine_funcs_abi_valid(const BC250_VKD3D_ENGINE_FUNCS* funcs, uint32_t min_abi) noexcept {
     if (!funcs) return false;
     if ((funcs->AbiVersion >> 16) != BC250_VKD3D_ENGINE_ABI_MAJOR) return false;
@@ -99,6 +157,8 @@ inline bool engine_funcs_abi_valid(const BC250_VKD3D_ENGINE_FUNCS* funcs, uint32
     if (funcs->Size < min_engine_funcs_size(funcs->AbiVersion)) return false;
     if (funcs->AbiVersion >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u) &&
         (!funcs->GetQueueSubmissionTimeline || !funcs->QueryQueueSubmissionState))
+        return false;
+    if (funcs->AbiVersion >= kEngineAbi117 && !linear_algebra_engine_funcs(funcs).valid())
         return false;
     return true;
 }
@@ -831,6 +891,12 @@ bool make_list_0094(const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& from, D3D12DDI_CO
 // table_size is not sizeof(D3D12DDI_RENDER_PASS_FUNCS_0053).
 HRESULT fill_render_pass(D3D12DDI_RENDER_PASS_FUNCS_0053* table, SIZE_T table_size, const FillInfo* info) noexcept;
 
+// Fills both slots of the Linear Algebra table (table type 29 / 0x1d, Feature 15 v5):
+// pfnGetLinearAlgebraMatrixConversionDestinationInfo and pfnConvertLinearAlgebraMatrix.
+// Fails with E_INVALIDARG if table is null or table_size is not sizeof(LinearAlgebraDdiTable).
+HRESULT fill_linear_algebra(native12::sm610::LinearAlgebraDdiTable* table, SIZE_T table_size,
+                            const FillInfo* info) noexcept;
+
 // The owner of a command list, for the shell's own command-list slots (whose first argument is the list, not the
 // device): ShellHooks::shell of the device context that created the list. Null for storage that holds no live
 // engine-ddi command list: not yet constructed by CreateCommandList, or already destroyed by DestroyCommandList
@@ -1120,6 +1186,12 @@ bool caps_type_reads_engine(UINT type) noexcept;
 // fills D3D12DDI_TABLE_TYPE_0043_RENDER_PASS, so the cap and the table can never disagree. False for null caps.
 // Thread-safe: it only reads caps.
 bool render_pass_supported(const AdapterCaps* caps) noexcept;
+
+// Whether this adapter advertises Linear Algebra Tier 1.0 (Feature 15 v5 and table 29) at ddi_version.
+// True only when report_linear_algebra is enabled, the engine provides ABI 1.17 conversion entry points,
+// SM 6.10 is listed at ddi_version, the engine reports Tier 1.0, and its 0x45b/0x45a capabilities pass
+// validation. False for null caps. Thread-safe: it only reads caps.
+bool linear_algebra_supported(const AdapterCaps* caps, uint32_t ddi_version) noexcept;
 
 // Memory architecture policy of GetCaps 1002 (INTEGRATION.md, "Memory architecture policy"). Whether the GPU's
 // accesses to system memory are I/O coherent is host and kernel-driver policy the engine cannot see; so may be UMA,

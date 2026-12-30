@@ -73,12 +73,34 @@ inline constexpr uint32_t kCapsLinearAlgebraSupportMinDdi = 115u;
 
 // Linear Algebra _0115_2+ extended feature, table, and caps IDs.
 inline constexpr UINT kLinearAlgebraFeatureId = 15u;                        // D3D12DDI_FEATURE_0115_LINEAR_ALGEBRA
+inline constexpr UINT kLinearAlgebraFeatureVersion = 5u;                    // v5: retail Agility 1.621 layout parity
 inline constexpr UINT kLinearAlgebraTableType = 29u;                        // 0x1d, two function slots
 inline constexpr UINT kCapsLinearAlgebraMatrixOperationSupport = 0x457u;    // 1111, 48 B (ver 3..4) / 40 B (ver >= 5)
 inline constexpr UINT kCapsLinearAlgebraOperationEnumeration = 0x45au;      // 1114, header of 16 B (x64) / 12 B (x86)
 inline constexpr UINT kCapsLinearAlgebraQueryForms = 0x45bu;                // 1115, 24 B
 inline constexpr size_t kLinearAlgebraMatrixOpSizeV3 = 48u;
 inline constexpr size_t kLinearAlgebraMatrixOpSizeV5 = 40u;
+inline constexpr UINT kBarrierSyncConvertLinearAlgebraMatrix = 0x20000000u; // D3D12_BARRIER_SYNC_CONVERT_LINEAR_ALGEBRA_MATRIX
+
+// Linear Algebra operation types (D3D12_LINEAR_ALGEBRA_OPERATION_TYPE, 0..5) and 0x45a entry byte strides.
+inline constexpr UINT kLinearAlgebraOpMatrixConstruction = 0u;
+inline constexpr UINT kLinearAlgebraOpWaveMatrixMultiply = 1u;
+inline constexpr UINT kLinearAlgebraOpThreadGroupMatrixMultiply = 2u;
+inline constexpr UINT kLinearAlgebraOpThreadVectorMatrixMultiply = 3u;
+inline constexpr UINT kLinearAlgebraOpThreadOuterProduct = 4u;
+inline constexpr UINT kLinearAlgebraOpAtomicAccumulateStore = 5u;
+inline constexpr UINT kLinearAlgebraOperationTypeCount = 6u;
+inline constexpr size_t kLinearAlgebraOperationEntryStrides[kLinearAlgebraOperationTypeCount] = {
+    36u, 36u, 48u, 20u, 8u, 12u,
+};
+
+// Query-form bitmask values for each entry of 0x45b (D3D12DDI_LINEAR_ALGEBRA_QUERY_FORMS_0115_2).
+// Any entry >= 4 is rejected by D3D12Core during device creation with DXGI_ERROR_DRIVER_INTERNAL_ERROR.
+inline constexpr UINT kLinearAlgebraQueryFormNone = 0u;
+inline constexpr UINT kLinearAlgebraQueryFormGranular = 1u;
+inline constexpr UINT kLinearAlgebraQueryFormEnumeration = 2u;
+inline constexpr UINT kLinearAlgebraQueryFormBoth = 3u;
+inline constexpr UINT kLinearAlgebraQueryFormMaxValid = 3u;
 
 // ---- Baseline D3D12 Variable GroupShared memory minimum limits (bytes) ---------------------------------------------
 inline constexpr UINT kMinGroupSharedBytesCS = 32768u;        // D3D12_CS_TGSM_BYTES_MINIMUM_SUPPORT
@@ -144,10 +166,52 @@ struct LinearAlgebraSupportData {
     UINT LinearAlgebraTier;
 };
 
-// Cap 0x45b (1115): Linear Algebra _0115_2+ query forms (24 B, reserved).
+// Cap 0x45b (1115): Linear Algebra _0115_2+ query forms (24 B, six UINT bitmasks).
+// For Tier 1.0, indices 0 (MatrixConstruction), 1 (WaveMatrixMultiply), and 3 (ThreadVectorMatrixMultiply)
+// must be in 1..3, and no entry may exceed 3.
 struct LinearAlgebraQueryFormsData {
-    UINT Reserved[6];
+    UINT MatrixConstruction;         // +0x00
+    UINT WaveMatrixMultiply;         // +0x04
+    UINT ThreadGroupMatrixMultiply;  // +0x08
+    UINT ThreadVectorMatrixMultiply; // +0x0C
+    UINT ThreadOuterProduct;         // +0x10
+    UINT AtomicAccumulateStore;      // +0x14
 };
+
+constexpr UINT linear_algebra_query_form_of(const LinearAlgebraQueryFormsData& q, UINT op) noexcept {
+    switch (op) {
+    case kLinearAlgebraOpMatrixConstruction: return q.MatrixConstruction;
+    case kLinearAlgebraOpWaveMatrixMultiply: return q.WaveMatrixMultiply;
+    case kLinearAlgebraOpThreadGroupMatrixMultiply: return q.ThreadGroupMatrixMultiply;
+    case kLinearAlgebraOpThreadVectorMatrixMultiply: return q.ThreadVectorMatrixMultiply;
+    case kLinearAlgebraOpThreadOuterProduct: return q.ThreadOuterProduct;
+    case kLinearAlgebraOpAtomicAccumulateStore: return q.AtomicAccumulateStore;
+    default: return 0u;
+    }
+}
+
+constexpr void set_linear_algebra_query_form(LinearAlgebraQueryFormsData& q, UINT op, UINT form) noexcept {
+    switch (op) {
+    case kLinearAlgebraOpMatrixConstruction: q.MatrixConstruction = form; break;
+    case kLinearAlgebraOpWaveMatrixMultiply: q.WaveMatrixMultiply = form; break;
+    case kLinearAlgebraOpThreadGroupMatrixMultiply: q.ThreadGroupMatrixMultiply = form; break;
+    case kLinearAlgebraOpThreadVectorMatrixMultiply: q.ThreadVectorMatrixMultiply = form; break;
+    case kLinearAlgebraOpThreadOuterProduct: q.ThreadOuterProduct = form; break;
+    case kLinearAlgebraOpAtomicAccumulateStore: q.AtomicAccumulateStore = form; break;
+    default: break;
+    }
+}
+
+constexpr bool linear_algebra_query_forms_valid_for_tier1(const LinearAlgebraQueryFormsData& q) noexcept {
+    if (q.MatrixConstruction < 1u || q.MatrixConstruction > kLinearAlgebraQueryFormMaxValid) return false;
+    if (q.WaveMatrixMultiply < 1u || q.WaveMatrixMultiply > kLinearAlgebraQueryFormMaxValid) return false;
+    if (q.ThreadGroupMatrixMultiply > kLinearAlgebraQueryFormMaxValid) return false;
+    if (q.ThreadVectorMatrixMultiply < 1u || q.ThreadVectorMatrixMultiply > kLinearAlgebraQueryFormMaxValid)
+        return false;
+    if (q.ThreadOuterProduct > kLinearAlgebraQueryFormMaxValid) return false;
+    if (q.AtomicAccumulateStore > kLinearAlgebraQueryFormMaxValid) return false;
+    return true;
+}
 
 // Cap 0x45a (1114): the header of the Linear Algebra _0115_2+ operation enumeration. It is the one payload of this
 // file that holds a pointer, so its size follows the architecture: 16 bytes on x64 and 12 bytes on x86. A constant
@@ -160,23 +224,244 @@ struct LinearAlgebraOperationEnumerationHeader {
 
 inline constexpr size_t kLinearAlgebraOperationEnumHeaderSize = sizeof(LinearAlgebraOperationEnumerationHeader);
 
+// Cap 0x45a (1114) enumeration entry structs (exact 1:1 layout of retail Agility 1.621 d3d12.h).
+struct LinearAlgebraMatrixShape {
+    UINT M;
+    UINT K;
+    UINT N;
+};
+
+struct LinearAlgebraMatrixConstructionShape {
+    UINT M;
+    UINT N;
+};
+
+struct LinearAlgebraMatrixConstructionEnumEntry {
+    UINT ComponentType;
+    UINT Use;
+    UINT Scope;
+    UINT MinWaveSize;
+    UINT MaxWaveSize;
+    UINT MinThreadGroupSize;
+    UINT MaxThreadGroupSize;
+    LinearAlgebraMatrixConstructionShape Shape;
+};
+
+struct LinearAlgebraWaveMatrixMultiplyEnumEntry {
+    UINT MinWaveSize;
+    UINT MaxWaveSize;
+    UINT MatrixAComponentType;
+    UINT MatrixBComponentType;
+    UINT AccumulatorComponentType;
+    UINT SupportFlags;
+    LinearAlgebraMatrixShape Shape;
+};
+
+struct LinearAlgebraThreadGroupMatrixMultiplyEnumEntry {
+    UINT MinWaveSize;
+    UINT MaxWaveSize;
+    UINT MatrixAComponentType;
+    UINT MatrixBComponentType;
+    UINT AccumulatorComponentType;
+    UINT SupportFlags;
+    LinearAlgebraMatrixShape Shape;
+    UINT MinThreadGroupSize;
+    UINT MaxThreadGroupSize;
+    UINT PreferredThreadGroupSize;
+};
+
+struct LinearAlgebraThreadVectorMatrixMultiplyEnumEntry {
+    UINT VectorInputType;
+    UINT MatrixInputType;
+    UINT BiasInputType;
+    UINT VectorResultType;
+    UINT SupportFlags;
+};
+
+struct LinearAlgebraThreadOuterProductEnumEntry {
+    UINT InputComponentType;
+    UINT ResultComponentType;
+};
+
+struct LinearAlgebraAtomicAccumulateStoreEnumEntry {
+    UINT ComponentType;
+    BOOL RWByteAddressBufferSupported;
+    BOOL GroupSharedSupported;
+};
+
+// Cap 0x457 (1111) at Feature 15 v5 (40 B): verbatim pass-through of
+// D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT.
+struct LinearAlgebraMatrixConstructionSupport {
+    UINT ComponentType;
+    UINT Use;
+    UINT Scope;
+    UINT WaveSize;
+    UINT ThreadGroupSize;
+    LinearAlgebraMatrixConstructionShape Shape;
+    BOOL Supported;
+};
+
+struct LinearAlgebraWaveMatrixMultiplyInputs {
+    UINT WaveSize;
+    UINT MatrixAComponentType;
+    UINT MatrixBComponentType;
+    UINT AccumulatorComponentType;
+};
+
+struct LinearAlgebraWaveMatrixMultiplySupport {
+    LinearAlgebraWaveMatrixMultiplyInputs Inputs;
+    LinearAlgebraMatrixShape Shape;
+    UINT SupportFlags;
+};
+
+struct LinearAlgebraThreadGroupMatrixMultiplySupport {
+    LinearAlgebraWaveMatrixMultiplyInputs WaveInputs;
+    LinearAlgebraMatrixShape Shape;
+    UINT ThreadGroupSize;
+    UINT SupportFlags;
+};
+
+struct LinearAlgebraThreadVectorMatrixMultiplySupport {
+    UINT VectorInputType;
+    UINT MatrixInputType;
+    UINT BiasInputType;
+    UINT VectorResultType;
+    UINT SupportFlags;
+};
+
+struct LinearAlgebraThreadOuterProductSupport {
+    UINT InputComponentType;
+    UINT ResultComponentType;
+    BOOL Supported;
+};
+
+struct LinearAlgebraAtomicAccumulateStoreSupport {
+    UINT ComponentType;
+    BOOL RWByteAddressBufferSupported;
+    BOOL GroupSharedSupported;
+};
+
+struct LinearAlgebraMatrixOperationSupportData {
+    UINT OperationType;
+    union {
+        LinearAlgebraMatrixConstructionSupport MatrixConstruction;
+        LinearAlgebraWaveMatrixMultiplySupport WaveMatrixMultiply;
+        LinearAlgebraThreadGroupMatrixMultiplySupport ThreadGroupMatrixMultiply;
+        LinearAlgebraThreadVectorMatrixMultiplySupport ThreadVectorMatrixMultiply;
+        LinearAlgebraThreadOuterProductSupport ThreadOuterProductSupport;
+        LinearAlgebraAtomicAccumulateStoreSupport AccumulateStore;
+    };
+};
+
+// Table 29 (0x1d) conversion payloads (exact 1:1 layout of retail Agility 1.621 d3d12.h).
+// Note SrcInfo field order: SrcDataType is at +0x04 and SrcLayout is at +0x08.
+struct LinearAlgebraMatrixConversionDestInfo {
+    UINT DestSize;      // +0x00
+    UINT DestLayout;    // +0x04
+    UINT DestStride;    // +0x08
+    UINT NumRows;       // +0x0C
+    UINT NumColumns;    // +0x10
+    UINT DestDataType;  // +0x14
+};
+
+struct LinearAlgebraMatrixConversionSrcInfo {
+    UINT SrcSize;       // +0x00
+    UINT SrcDataType;   // +0x04
+    UINT SrcLayout;     // +0x08
+    UINT SrcStride;     // +0x0C
+};
+
+struct LinearAlgebraMatrixConversionDataDesc {
+    D3DGPU_VIRTUAL_ADDRESS DestVA;  // +0x00
+    D3DGPU_VIRTUAL_ADDRESS SrcVA;   // +0x08
+};
+
+struct LinearAlgebraMatrixConversionInfo {
+    LinearAlgebraMatrixConversionDestInfo DestInfo;  // +0x00 (24 B)
+    LinearAlgebraMatrixConversionSrcInfo SrcInfo;    // +0x18 (16 B)
+    LinearAlgebraMatrixConversionDataDesc DataDesc;  // +0x28 (16 B)
+};
+
+// Table 29 (0x1d): two void APIENTRY slots (16 B on x64, 8 B on x86).
+using PfnGetLinearAlgebraMatrixConversionDestinationInfo =
+    void (APIENTRY*)(D3D12DDI_HDEVICE hDrvDevice, LinearAlgebraMatrixConversionDestInfo* pDesc);
+using PfnConvertLinearAlgebraMatrix =
+    void (APIENTRY*)(D3D12DDI_HCOMMANDLIST hDrvCommandList,
+                     const LinearAlgebraMatrixConversionInfo* pDesc, UINT DescCount);
+
+struct LinearAlgebraDdiTable {
+    PfnGetLinearAlgebraMatrixConversionDestinationInfo pfnGetLinearAlgebraMatrixConversionDestinationInfo;
+    PfnConvertLinearAlgebraMatrix pfnConvertLinearAlgebraMatrix;
+};
+
 static_assert(sizeof(VariableGroupSharedLimitsData) == 12u, "0x450 (1104) VariableGroupSharedLimitsData is 12 bytes");
 static_assert(sizeof(DebugBreakData) == 12u, "0x452 (1106) DebugBreakData is 12 bytes");
 static_assert(sizeof(UavOfDepthStencilData) == 8u, "0x454 (1108) UavOfDepthStencilData is 8 bytes");
 static_assert(sizeof(LinearAlgebraSupportData) == 4u, "0x456 (1110) LinearAlgebraSupportData is 4 bytes");
-static_assert(sizeof(LinearAlgebraQueryFormsData) == 24u, "0x45b (1115) LinearAlgebraQueryFormsData is 24 bytes");
+static_assert(sizeof(LinearAlgebraQueryFormsData) == 24u &&
+                  offsetof(LinearAlgebraQueryFormsData, MatrixConstruction) == 0u &&
+                  offsetof(LinearAlgebraQueryFormsData, WaveMatrixMultiply) == 4u &&
+                  offsetof(LinearAlgebraQueryFormsData, ThreadGroupMatrixMultiply) == 8u &&
+                  offsetof(LinearAlgebraQueryFormsData, ThreadVectorMatrixMultiply) == 12u &&
+                  offsetof(LinearAlgebraQueryFormsData, ThreadOuterProduct) == 16u &&
+                  offsetof(LinearAlgebraQueryFormsData, AtomicAccumulateStore) == 20u,
+              "0x45b (1115) LinearAlgebraQueryFormsData is 24 bytes (6 UINT masks)");
 static_assert(offsetof(LinearAlgebraOperationEnumerationHeader, NumEntries) == 4u &&
                   offsetof(LinearAlgebraOperationEnumerationHeader, pEntries) == 8u,
               "0x45a (1114) enumeration header: two UINTs, then the entry pointer");
 static_assert(kLinearAlgebraOperationEnumHeaderSize == (sizeof(void*) == 8u ? 16u : 12u),
               "0x45a (1114) enumeration header is 16 bytes on x64 and 12 bytes on x86");
+static_assert(sizeof(LinearAlgebraMatrixConstructionEnumEntry) == kLinearAlgebraOperationEntryStrides[0] &&
+                  sizeof(LinearAlgebraWaveMatrixMultiplyEnumEntry) == kLinearAlgebraOperationEntryStrides[1] &&
+                  sizeof(LinearAlgebraThreadGroupMatrixMultiplyEnumEntry) == kLinearAlgebraOperationEntryStrides[2] &&
+                  sizeof(LinearAlgebraThreadVectorMatrixMultiplyEnumEntry) == kLinearAlgebraOperationEntryStrides[3] &&
+                  sizeof(LinearAlgebraThreadOuterProductEnumEntry) == kLinearAlgebraOperationEntryStrides[4] &&
+                  sizeof(LinearAlgebraAtomicAccumulateStoreEnumEntry) == kLinearAlgebraOperationEntryStrides[5],
+              "0x45a enumeration entry sizes must match 36/36/48/20/8/12 bytes");
+static_assert(sizeof(LinearAlgebraMatrixOperationSupportData) == kLinearAlgebraMatrixOpSizeV5 &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, OperationType) == 0u &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, MatrixConstruction) == 4u,
+              "0x457 (1111) LinearAlgebraMatrixOperationSupportData is 40 bytes at Feature 15 v5");
+static_assert(sizeof(LinearAlgebraMatrixConversionDestInfo) == 24u &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, DestSize) == 0u &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, DestLayout) == 4u &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, DestStride) == 8u &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, NumRows) == 12u &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, NumColumns) == 16u &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, DestDataType) == 20u,
+              "LinearAlgebraMatrixConversionDestInfo is 24 bytes with exact field offsets");
+static_assert(sizeof(LinearAlgebraMatrixConversionSrcInfo) == 16u &&
+                  offsetof(LinearAlgebraMatrixConversionSrcInfo, SrcSize) == 0u &&
+                  offsetof(LinearAlgebraMatrixConversionSrcInfo, SrcDataType) == 4u &&
+                  offsetof(LinearAlgebraMatrixConversionSrcInfo, SrcLayout) == 8u &&
+                  offsetof(LinearAlgebraMatrixConversionSrcInfo, SrcStride) == 12u,
+              "LinearAlgebraMatrixConversionSrcInfo is 16 bytes (SrcDataType +0x04, SrcLayout +0x08)");
+static_assert(sizeof(LinearAlgebraMatrixConversionDataDesc) == 16u &&
+                  offsetof(LinearAlgebraMatrixConversionDataDesc, DestVA) == 0u &&
+                  offsetof(LinearAlgebraMatrixConversionDataDesc, SrcVA) == 8u,
+              "LinearAlgebraMatrixConversionDataDesc is 16 bytes");
+static_assert(sizeof(LinearAlgebraMatrixConversionInfo) == 56u &&
+                  offsetof(LinearAlgebraMatrixConversionInfo, DestInfo) == 0u &&
+                  offsetof(LinearAlgebraMatrixConversionInfo, SrcInfo) == 24u &&
+                  offsetof(LinearAlgebraMatrixConversionInfo, DataDesc) == 40u,
+              "LinearAlgebraMatrixConversionInfo is 56 bytes");
+static_assert(sizeof(LinearAlgebraDdiTable) == (sizeof(void*) == 8u ? 16u : 8u) &&
+                  offsetof(LinearAlgebraDdiTable, pfnGetLinearAlgebraMatrixConversionDestinationInfo) == 0u &&
+                  offsetof(LinearAlgebraDdiTable, pfnConvertLinearAlgebraMatrix) == sizeof(void*),
+              "Table 29 (0x1d) is two pointer slots (16 B x64, 8 B x86)");
 
 static_assert(std::is_trivially_copyable_v<VariableGroupSharedLimitsData> &&
                   std::is_trivially_copyable_v<DebugBreakData> &&
                   std::is_trivially_copyable_v<UavOfDepthStencilData> &&
                   std::is_trivially_copyable_v<LinearAlgebraSupportData> &&
-                  std::is_trivially_copyable_v<LinearAlgebraQueryFormsData>,
-              "Agility 1.621 cap structs must be trivially copyable PODs");
+                  std::is_trivially_copyable_v<LinearAlgebraQueryFormsData> &&
+                  std::is_trivially_copyable_v<LinearAlgebraMatrixOperationSupportData> &&
+                  std::is_trivially_copyable_v<LinearAlgebraMatrixConversionDestInfo> &&
+                  std::is_trivially_copyable_v<LinearAlgebraMatrixConversionSrcInfo> &&
+                  std::is_trivially_copyable_v<LinearAlgebraMatrixConversionDataDesc> &&
+                  std::is_trivially_copyable_v<LinearAlgebraMatrixConversionInfo> &&
+                  std::is_trivially_copyable_v<LinearAlgebraDdiTable>,
+              "Agility 1.621 cap and conversion structs must be trivially copyable PODs");
 
 static_assert(kCapsVariableGroupSharedLimits == 1104u && kCapsDebugBreak == 1106u &&
                   kCapsUavOfDepthStencil == 1108u && kCapsLinearAlgebraSupport == 1110u &&
@@ -249,6 +534,96 @@ static_assert(sizeof(LinearAlgebraOperationEnumerationHeader) ==
                   offsetof(LinearAlgebraOperationEnumerationHeader, pEntries) ==
                       offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_OPERATION_ENUMERATION, MatrixConstruction),
               "LinearAlgebraOperationEnumerationHeader layout matches Agility 1.621 d3d12.h");
+static_assert(kBarrierSyncConvertLinearAlgebraMatrix ==
+                  static_cast<UINT>(D3D12_BARRIER_SYNC_CONVERT_LINEAR_ALGEBRA_MATRIX),
+              "Agility 1.621 ConvertLinearAlgebraMatrix barrier sync bit");
+static_assert(kLinearAlgebraOpMatrixConstruction ==
+                      static_cast<UINT>(D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_MATRIX_CONSTRUCTION) &&
+                  kLinearAlgebraOpWaveMatrixMultiply ==
+                      static_cast<UINT>(D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_WAVE_MATRIX_MULTIPLY) &&
+                  kLinearAlgebraOpThreadGroupMatrixMultiply ==
+                      static_cast<UINT>(D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_THREADGROUP_MATRIX_MULTIPLY) &&
+                  kLinearAlgebraOpThreadVectorMatrixMultiply ==
+                      static_cast<UINT>(D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_THREAD_VECTOR_MATRIX_MULTIPLY) &&
+                  kLinearAlgebraOpThreadOuterProduct ==
+                      static_cast<UINT>(D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_THREAD_OUTER_PRODUCT) &&
+                  kLinearAlgebraOpAtomicAccumulateStore ==
+                      static_cast<UINT>(D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_ATOMIC_ACCUMULATE_STORE),
+              "Agility 1.621 Linear Algebra operation type enum values");
+static_assert(sizeof(LinearAlgebraMatrixConstructionEnumEntry) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_MATRIX_CONSTRUCTION_ENUMERATION_ENTRY) &&
+                  sizeof(LinearAlgebraWaveMatrixMultiplyEnumEntry) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_WAVE_MATRIX_MULTIPLY_ENUMERATION_ENTRY) &&
+                  sizeof(LinearAlgebraThreadGroupMatrixMultiplyEnumEntry) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_THREADGROUP_MATRIX_MULTIPLY_ENUMERATION_ENTRY) &&
+                  sizeof(LinearAlgebraThreadVectorMatrixMultiplyEnumEntry) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_THREAD_VECTOR_MATRIX_MULTIPLY_ENUMERATION_ENTRY) &&
+                  sizeof(LinearAlgebraThreadOuterProductEnumEntry) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_THREAD_OUTER_PRODUCT_ENUMERATION_ENTRY) &&
+                  sizeof(LinearAlgebraAtomicAccumulateStoreEnumEntry) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_ATOMIC_ACCUMULATE_STORE_ENUMERATION_ENTRY),
+              "Agility 1.621 0x45a enumeration entry sizes match d3d12.h");
+static_assert(sizeof(LinearAlgebraMatrixOperationSupportData) ==
+                      sizeof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT) &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, OperationType) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT, OperationType) &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, MatrixConstruction) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT, MatrixConstruction) &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, WaveMatrixMultiply) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT, WaveMatrixMultiply) &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, ThreadGroupMatrixMultiply) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT, ThreadGroupMatrixMultiply) &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, ThreadVectorMatrixMultiply) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT,
+                               ThreadVectorMatrixMultiply) &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, ThreadOuterProductSupport) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT,
+                               ThreadOuterProductSupport) &&
+                  offsetof(LinearAlgebraMatrixOperationSupportData, AccumulateStore) ==
+                      offsetof(D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT, AccumulateStore),
+              "0x457 LinearAlgebraMatrixOperationSupportData layout matches Agility 1.621 d3d12.h");
+static_assert(sizeof(LinearAlgebraMatrixConversionDestInfo) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO) &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, DestSize) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO, DestSize) &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, DestLayout) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO, DestLayout) &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, DestStride) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO, DestStride) &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, NumRows) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO, NumRows) &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, NumColumns) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO, NumColumns) &&
+                  offsetof(LinearAlgebraMatrixConversionDestInfo, DestDataType) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO, DestDataType),
+              "LinearAlgebraMatrixConversionDestInfo layout matches Agility 1.621 d3d12.h");
+static_assert(sizeof(LinearAlgebraMatrixConversionSrcInfo) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_SRC_INFO) &&
+                  offsetof(LinearAlgebraMatrixConversionSrcInfo, SrcSize) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_SRC_INFO, SrcSize) &&
+                  offsetof(LinearAlgebraMatrixConversionSrcInfo, SrcDataType) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_SRC_INFO, SrcDataType) &&
+                  offsetof(LinearAlgebraMatrixConversionSrcInfo, SrcLayout) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_SRC_INFO, SrcLayout) &&
+                  offsetof(LinearAlgebraMatrixConversionSrcInfo, SrcStride) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_SRC_INFO, SrcStride),
+              "LinearAlgebraMatrixConversionSrcInfo layout matches Agility 1.621 d3d12.h");
+static_assert(sizeof(LinearAlgebraMatrixConversionDataDesc) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DATA) &&
+                  offsetof(LinearAlgebraMatrixConversionDataDesc, DestVA) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DATA, DestVA) &&
+                  offsetof(LinearAlgebraMatrixConversionDataDesc, SrcVA) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DATA, SrcVA),
+              "LinearAlgebraMatrixConversionDataDesc layout matches Agility 1.621 d3d12.h");
+static_assert(sizeof(LinearAlgebraMatrixConversionInfo) ==
+                      sizeof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO) &&
+                  offsetof(LinearAlgebraMatrixConversionInfo, DestInfo) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO, DestInfo) &&
+                  offsetof(LinearAlgebraMatrixConversionInfo, SrcInfo) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO, SrcInfo) &&
+                  offsetof(LinearAlgebraMatrixConversionInfo, DataDesc) ==
+                      offsetof(D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO, DataDesc),
+              "LinearAlgebraMatrixConversionInfo layout matches Agility 1.621 d3d12.h");
 #endif
 
 } // namespace native12::sm610

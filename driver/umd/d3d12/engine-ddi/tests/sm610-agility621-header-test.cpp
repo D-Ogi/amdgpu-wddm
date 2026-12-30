@@ -23,12 +23,23 @@
 static_assert(native12::kDdiMax == 122u && native12::kDdiMax == native12::sm610::kRequiredDdiMax,
               "kDdiMax must stay 122 for Agility SDK 1.621 / SM 6.10");
 
-// Explicit POD struct size checks (12, 12, 8, 4, 24 bytes).
+// Explicit POD struct size checks (12, 12, 8, 4, 24, 40, 24, 16, 16, 56 bytes and Table 29).
 static_assert(sizeof(native12::sm610::VariableGroupSharedLimitsData) == 12u, "0x450 payload size");
 static_assert(sizeof(native12::sm610::DebugBreakData) == 12u, "0x452 payload size");
 static_assert(sizeof(native12::sm610::UavOfDepthStencilData) == 8u, "0x454 payload size");
 static_assert(sizeof(native12::sm610::LinearAlgebraSupportData) == 4u, "0x456 payload size");
 static_assert(sizeof(native12::sm610::LinearAlgebraQueryFormsData) == 24u, "0x45b payload size");
+static_assert(sizeof(native12::sm610::LinearAlgebraMatrixOperationSupportData) == 40u, "0x457 v5 payload size");
+static_assert(sizeof(native12::sm610::LinearAlgebraMatrixConversionDestInfo) == 24u, "Table 29 DestInfo size");
+static_assert(sizeof(native12::sm610::LinearAlgebraMatrixConversionSrcInfo) == 16u, "Table 29 SrcInfo size");
+static_assert(sizeof(native12::sm610::LinearAlgebraMatrixConversionDataDesc) == 16u, "Table 29 DataDesc size");
+static_assert(sizeof(native12::sm610::LinearAlgebraMatrixConversionInfo) == 56u, "Table 29 ConversionInfo size");
+static_assert(sizeof(native12::sm610::LinearAlgebraDdiTable) == (sizeof(void*) == 8u ? 16u : 8u),
+              "Table 29 is 16 bytes on x64 and 8 bytes on x86");
+static_assert(native12::sm610::linear_algebra_query_forms_valid_for_tier1({2u, 2u, 0u, 2u, 2u, 2u}) &&
+                  !native12::sm610::linear_algebra_query_forms_valid_for_tier1({0u, 2u, 0u, 2u, 0u, 0u}) &&
+                  !native12::sm610::linear_algebra_query_forms_valid_for_tier1({2u, 2u, 4u, 2u, 0u, 0u}),
+              "0x45b query forms validator enforces mandatory bits 0/1/3 and <= 3 cap");
 
 // The 0x45a (1114) enumeration header holds the pointer to the entry array, so its size follows the architecture:
 // 16 bytes on x64 and 12 bytes on x86. This test compiles for the architecture of the build, so a constant of 16
