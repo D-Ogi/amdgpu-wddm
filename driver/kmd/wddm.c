@@ -14472,6 +14472,40 @@ NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM
 }
 #endif
 
+// The pending teardown record (PendingScanoutObject and PendingScanoutAddress) belongs to these three functions
+// and to nothing else. Its life has exactly three events:
+//   Take     a flip was accepted while no route of the source ran, so the plane did not receive that surface and
+//            only a later restore will program it. ScanoutObject is not touched: stopping a route writes no
+//            register, so the plane still reads the surface of the last programmed flip and still needs its own
+//            record (WddmAllocationScanned matches either record, so a destroy of either is found).
+//   Promote  a restore programmed the pending address, so the plane reads that surface from now on.
+//   Drop     the pending restore died, whatever killed it. A record that outlives its restore is worse than no
+//            record, because the next Promote would install it over the record of the surface the plane has.
+// Every caller is one of those three events. Before you write the pair anywhere else, say which event it is.
+static void WddmPendingScanoutDrop(_Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    Source->PendingScanoutAddress = 0ULL;
+    InterlockedExchange64(&Source->PendingScanoutObject, 0);
+}
+
+static void WddmPendingScanoutTake(_Inout_ BC250_SOURCE_SCANOUT* Source, ULONGLONG Serial, ULONGLONG Address)
+{
+    Source->PendingScanoutAddress = Address;
+    InterlockedExchange64(&Source->PendingScanoutObject, (LONG64)Serial);
+}
+
+// Promote only for the address the record was taken for. A deposit, a software flip or an inherited flip can
+// replace what the plane shows while a pending record still stands; promoting then would name the wrong object
+// and hide the one the plane really has. The restore has happened either way, so the record goes.
+static void WddmPendingScanoutPromote(_Inout_ BC250_SOURCE_SCANOUT* Source, ULONGLONG Address)
+{
+    const LONG64 pending = InterlockedCompareExchange64(&Source->PendingScanoutObject, 0, 0);
+
+    if (pending != 0 && Address != 0ULL && Source->PendingScanoutAddress == Address)
+        InterlockedExchange64(&Source->ScanoutObject, pending);
+    WddmPendingScanoutDrop(Source);
+}
+
 // The fields DestroyAllocation and an invalidating End reset when the plane goes back to the firmware surface, the
 // plane format included (M15.14): the firmware surface is ARGB8888 (DcnFlipToFirmwareSurface).
 static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
@@ -14483,16 +14517,9 @@ static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
     Source->PrimaryPlaneFormat = 0;
     Source->StoppedRouteEpoch = 0u;
     InterlockedExchange64(&Source->ScanoutObject, 0);
-    InterlockedExchange64(&Source->PendingScanoutObject, 0);
+    // Drop: this takes the plane back to the firmware surface, so no restore of the pending address is left.
+    WddmPendingScanoutDrop(Source);
     Bc250Mpo3Invalidate(&Source->Mpo3);
-}
-
-// A restore programmed the pending surface, so the plane reads it from now on. Only then does the pending
-// record become the plane's own; until then both have to stand, because both objects are still in use.
-static void WddmPromotePendingScanout(_Inout_ BC250_SOURCE_SCANOUT* Source)
-{
-    const LONG64 pending = InterlockedExchange64(&Source->PendingScanoutObject, 0);
-    if (pending != 0) InterlockedExchange64(&Source->ScanoutObject, pending);
 }
 
 static BOOLEAN WddmOtgHasStoppedBoundLocked(_In_ const BC250_DEVICE* Device, ULONG SourceId)
@@ -14767,6 +14794,8 @@ static BOOLEAN WddmDetachOtgSourceLocked(_Inout_ BC250_DEVICE* Device, _Inout_ B
     if (boundAfter == 0u)
     {
         InterlockedExchange64(&src->ScanoutObject, 0);
+        // Drop: the address this block clears is the one a pending restore would have programmed.
+        WddmPendingScanoutDrop(src);
         src->PrimaryNeedsRestore = FALSE;
         InterlockedExchange64(&src->PrimaryAddress.QuadPart, 0);
         src->PrimaryPitch = 0u;
@@ -14975,7 +15004,8 @@ static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req
     Req->PrimaryPlaneFormat = Src->PrimaryPlaneFormat;
     Req->ProgramStatus = WddmOtgProgramRestoreLocked(device, Req, Src, Otg);
     if (!NT_SUCCESS(Req->ProgramStatus)) return;
-    WddmPromotePendingScanout(Src);
+    // Promote: this restore programmed Src->PrimaryAddress on Pipe 1.
+    WddmPendingScanoutPromote(Src, (ULONGLONG)Src->PrimaryAddress.QuadPart);
     Bc250OtgSetRunning(device->Otg, Req->OtgIndex, TRUE);
     if (WddmDisplayReadyPictureAllowed(device) &&
         Bc250OtgBoundCloneCount(device->Otg, SrcId) == 1u)
@@ -15064,8 +15094,8 @@ static BOOLEAN WddmOtgSetRunningFinishLocked(_In_ PVOID Context)
         Bc250OtgSetRunning(device->Otg, req->OtgIndex, TRUE);
         if (programmed) {
             InterlockedExchange(&src->PrimaryProgrammedSequence, (LONG)(req->Claim.Generation + 2u));
-            // The plane has the surface now, so the pending record becomes the plane's own.
-            WddmPromotePendingScanout(src);
+            // Promote: this restore programmed src->PrimaryAddress, so the plane has that surface now.
+            WddmPendingScanoutPromote(src, (ULONGLONG)src->PrimaryAddress.QuadPart);
             if (!deposited && WddmDisplayReadyPictureAllowed(device) &&
                 !WddmOtgHasStoppedBoundLocked(device, req->SourceId))
                 src->PrimaryNeedsRestore = FALSE;
@@ -15436,10 +15466,13 @@ static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
     if ((ULONGLONG)source->ScanoutObject != d->Serial) {
         // Only the restore's surface is going away. The plane never received it, so nothing is written and no
         // writer is needed: dropping the pending restore is enough, and the next flip programs the plane again.
+        // The plane's own record is NOT touched here. It names the surface the plane is still reading, and this
+        // branch claims no writer, so nothing parks the plane: clearing it would free that surface unseen.
         if ((ULONGLONG)source->PendingScanoutObject == d->Serial) {
-            source->DesiredOwed = FALSE;
-            source->WriterDeposit = FALSE;
-            WddmPrimaryInvalidate(source);
+            // Drop: the address of the dying surface must not stay armed for the restore either.
+            WddmPendingScanoutDrop(source);
+            InterlockedExchange64(&source->PrimaryAddress.QuadPart, 0);
+            source->PrimaryNeedsRestore = TRUE;
             d->Taken = TRUE;
         }
         return TRUE;
@@ -15454,10 +15487,10 @@ static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
             InterlockedExchange64(&source->ScanoutObject, 0);
             source->PrimaryNeedsRestore = TRUE;
         } else {
-            source->DesiredOwed = FALSE;
-            source->WriterDeposit = FALSE;
             WddmPrimaryInvalidate(source);
         }
+        // An owed flip stays owed: a destroy is not the D3 flush, and only that flush ends a debt without a
+        // report (docs/design/vidpn-flip.md section 7.2). The existing report paths retire it.
         d->Taken = TRUE;
         return TRUE;
     }
@@ -15902,6 +15935,8 @@ static NTSTATUS WddmFlipInherited(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC25
     source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     InterlockedIncrement(&wddm->Flips);
     InterlockedExchange64(&source->ScanoutObject, 0);
+    // Drop: this publish replaced the address a pending restore was taken for.
+    WddmPendingScanoutDrop(source);
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 2u));
     return STATUS_SUCCESS;
 }
@@ -15973,6 +16008,9 @@ static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ cons
     }
     InterlockedExchange64(&source->ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
     WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
+    // Drop: the deposit replaced the address a pending restore was taken for, and it already named the deposited
+    // surface in the plane's own record above.
+    WddmPendingScanoutDrop(source);
     source->PrimaryNeedsRestore = TRUE;
     source->WriterDeposit = TRUE;
     source->DepositSequence++;
@@ -16116,6 +16154,9 @@ static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_
         InterlockedCompareExchange64(&source->ScanoutObject, previous, record);
         return WddmFlipRefuse(Flip, status);
     }
+    // Drop: the write sequence ran, so the plane holds this surface and not the pending one. This also covers
+    // FAULT_PROGRAM below, where the plane may already read the new object.
+    WddmPendingScanoutDrop(source);
     if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)
     {
         // The write sequence ran and failed: unknown, never proof that nothing was written. E5; the record keeps
@@ -16136,6 +16177,8 @@ static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC
     if (WddmDisplayReadyPictureAllowed(Flip->Device)) source->PrimaryNeedsRestore = FALSE;
     source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     WddmLiftSoftwareBlank(Flip->Device);
+    // Drop: this publish replaced the address a pending restore was taken for.
+    WddmPendingScanoutDrop(source);
     if (Changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&source->ScanoutObject, 0); }
     return STATUS_SUCCESS;
 }
@@ -16177,8 +16220,9 @@ static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ co
     device->PendingVrrVTotalMax = 0u;
     Flip->EffectiveImmediate = immediateComplete;
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
-    InterlockedExchange64(&source->PendingScanoutObject,
-                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
+    // Take: nothing is written here, so this surface waits for a restore of its address.
+    WddmPendingScanoutTake(source, Surface->Scanout ? Surface->Scanout->Serial : 0ull,
+                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);
     WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
     source->PrimaryNeedsRestore = TRUE;
     source->DesiredOwed = immediateComplete ? FALSE : TRUE;

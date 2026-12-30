@@ -60,11 +60,13 @@ typedef struct _BC250_SOURCE_SCANOUT {
      * never used again, so DestroyAllocation can only match the object that the plane reads. */
     volatile LONG64 ScanoutObject;
 
-    /* The same serial for a flip that was accepted while no route of this source runs: the plane has not
-     * received it yet, and the restore that programs it can be minutes away. Both records are live at once,
-     * because both objects must survive: the plane still names the one it last received, and the restore still
-     * needs the one it will program. A successful restore moves this one into ScanoutObject. */
+    /* The same serial for a flip that was accepted while no route of this source runs, with the address its
+     * restore has to program. The plane has not received that surface yet, and the restore can be minutes away,
+     * so both records are live at once: the plane still names the one it last received, and the restore still
+     * needs the one it will program. Only WddmPendingScanoutTake, WddmPendingScanoutPromote and
+     * WddmPendingScanoutDrop (wddm.c) write this pair; read the rule above them before you add a fourth. */
     volatile LONG64 PendingScanoutObject;
+    ULONGLONG PendingScanoutAddress;
 
     /* Per-source committed mode dimensions (0 = unset; falls back to adapter display dimensions). */
     ULONG ModeWidth;

@@ -85,6 +85,8 @@ param(
                  'writer-skip-stale-epoch-end',
                  'otg-bind-skips-last-target', 'otg-bind-swallows-sync-failure', 'stopped-route-drops-record',
                  'stopped-route-overwrites-plane-record', 'destroy-waits-for-stopped-latch',
+                 'destroy-clears-live-record', 'destroy-ends-a-debt-without-a-report',
+                 'detach-keeps-pending-record', 'promote-ignores-pending-address',
                  'destroy-skip-section-failure',
                  'tdr-skip-otg-invalidate',
                  'tdr-skip-epoch-advance',
@@ -447,13 +449,29 @@ $mutations = [ordered]@{
         with = '        (void)count;'
         why = 'WddmOtgBindLocked fails to seed Source[SourceId].LastTargetId on route acceptance' }
     'stopped-route-drops-record' = @{
-        find = "    InterlockedExchange64(&source->PendingScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
-        with = "    InterlockedExchange64(&source->PendingScanoutObject, 0);`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
+        find = "    WddmPendingScanoutTake(source, Surface->Scanout ? Surface->Scanout->Serial : 0ull,`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);"
+        with = "    WddmPendingScanoutTake(source, 0ull,`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);"
         why = 'a flip deferred by a stopped route loses the teardown record of the surface its restore programs' }
     'stopped-route-overwrites-plane-record' = @{
-        find = "    InterlockedExchange64(&source->PendingScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));"
-        with = "    InterlockedExchange64(&source->ScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));"
+        find = "    WddmPendingScanoutTake(source, Surface->Scanout ? Surface->Scanout->Serial : 0ull,`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
+        with = "    WddmPendingScanoutTake(source, Surface->Scanout ? Surface->Scanout->Serial : 0ull,`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);`n    InterlockedExchange64(&source->ScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
         why = 'a flip deferred by a stopped route takes the record of the surface the plane is still reading' }
+    'destroy-clears-live-record' = @{
+        find = "            WddmPendingScanoutDrop(source);`n            InterlockedExchange64(&source->PrimaryAddress.QuadPart, 0);`n            source->PrimaryNeedsRestore = TRUE;"
+        with = "            WddmPrimaryInvalidate(source);"
+        why = 'destroying the pending surface also clears the record of the surface the plane still reads' }
+    'destroy-ends-a-debt-without-a-report' = @{
+        find = "            source->PrimaryNeedsRestore = TRUE;`n            d->Taken = TRUE;"
+        with = "            source->PrimaryNeedsRestore = TRUE;`n            source->DesiredOwed = FALSE;`n            d->Taken = TRUE;"
+        why = 'the pending destroy cancels an owed flip instead of leaving its report to the report paths' }
+    'detach-keeps-pending-record' = @{
+        find = "        // Drop: the address this block clears is the one a pending restore would have programmed.`n        WddmPendingScanoutDrop(src);`n"
+        with = ''
+        why = 'the detach leaves a pending record whose restore it just killed' }
+    'promote-ignores-pending-address' = @{
+        find = "    if (pending != 0 && Address != 0ULL && Source->PendingScanoutAddress == Address)"
+        with = "    if (pending != 0 && Address != 0xFFFFFFFFFFFFFFFFULL)"
+        why = 'a restore promotes a pending record that was taken for another address' }
     'destroy-waits-for-stopped-latch' = @{
         find = "    if (d->Device != NULL && Bc250OtgRunningCloneCount(d->Device->Otg, d->SourceId) == 0u) {"
         with = "    if (d->Device != NULL && Bc250OtgRunningCloneCount(d->Device->Otg, d->SourceId) == 0xFFFFFFFFu) {"

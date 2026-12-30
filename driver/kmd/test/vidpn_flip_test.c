@@ -2487,20 +2487,85 @@ static void DestroyWriter(void)
         CHECK(plane_card==(LONGLONG)BRIDGE_CARD && freed==1 && w.ScanoutTeardowns==1 &&
               w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
               w.Source[0].PrimaryNeedsRestore);
-        /* A destroy BEFORE the restore invalidates the pending restore instead of leaving the address armed.
-         * The plane never received that surface, so nothing is written and no writer is claimed. */
-        Setup(&d,&w,0);
-        Bc250OtgSetRunning(d.Otg,0u,FALSE);
-        request.PrimaryAddress.QuadPart=0x37000;
-        CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
-              w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
-        sections=syncs;
-        CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
-        CHECK(freed==1 && w.Source[0].ScanoutObject==0 && w.Source[0].PendingScanoutObject==0 &&
-              w.Source[0].PrimaryAddress.QuadPart==0 &&
-              w.Source[0].PrimaryNeedsRestore && !w.Source[0].DesiredOwed && !w.Source[0].WriterActive);
-        CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
-        CHECK(plane_card!=0x37000 && Bc250OtgIsRunning(&d.Otg[0]));
+        /* A destroy BEFORE the restore invalidates the pending restore instead of leaving the address armed. The
+         * plane never received that surface, so nothing is written and no writer is claimed - and for the same
+         * reason the record of the surface the plane IS reading must survive this destroy untouched. The start
+         * state is therefore a programmed surface A, not a fresh one: with A already gone the assertion that the
+         * live record is still A would hold for the wrong reason. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            BOOLEAN owedBefore;
+            programmed=game[0];programmed.Serial=0x8013;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x37000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && plane_card==0x37000 &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            /* A next-VSync flip, so the owed report is part of the case: a destroy is not the D3 flush, and only
+             * that flush ends a debt without a report. */
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x3C000;
+            request.Flags.Value=0;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            CHECK(w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            owedBefore=w.Source[0].DesiredOwed;
+            planeBefore=plane_card;sections=syncs;freed=0;
+            CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
+            CHECK(freed==1 && plane_card==planeBefore && !w.Source[0].WriterActive &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
+                  w.Source[0].PrimaryNeedsRestore && w.Source[0].DesiredOwed==owedBefore);
+            /* The route returns with no address to restore, so the OTG runs again on the surface the plane never
+             * stopped naming. That surface must still be found when it is freed. */
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+            CHECK(plane_card==planeBefore && Bc250OtgIsRunning(&d.Otg[0]) &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            freed=0;
+            CHECK(Destroy(&d,&programmed)==STATUS_SUCCESS);
+            CHECK(freed==1 && plane_card==(LONGLONG)BRIDGE_CARD && w.Source[0].ScanoutObject==0);
+        }
+
+        /* A detach takes the whole route away, so the pending restore of that source is dead with it. A record
+         * left behind would make the next destroy of that serial take the branch above and wipe the live record,
+         * and a later restore would install the stale serial over the surface it just programmed. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            BOOLEAN ran=FALSE;
+            ULONG retiredMask=0;
+            programmed=game[0];programmed.Serial=0x8014;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x3A000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x3D000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            CHECK(WddmDetachOtgMaskChecked(&d,1ul,&ran,&retiredMask)==STATUS_SUCCESS && ran);
+            CHECK(w.Source[0].PendingScanoutObject==0 && w.Source[0].PendingScanoutAddress==0 &&
+                  w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].ScanoutObject==0);
+        }
+
+        /* A restore promotes only the record it was taken for. The invariant above forbids every path that would
+         * leave a record armed for another address, so the stale pair is injected here: without the address check
+         * the promotion would name a surface the plane never received and hide the one it has. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            programmed=game[0];programmed.Serial=0x8015;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x3B000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            w.Source[0].PendingScanoutObject=(LONGLONG)0x9911u;
+            w.Source[0].PendingScanoutAddress=0xDEAD000ull;
+            w.Source[0].PrimaryNeedsRestore=TRUE;
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+            CHECK(plane_card==0x3B000 && w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==0 && w.Source[0].PendingScanoutAddress==0);
+        }
 
         /* The surface the plane is really reading keeps its record for as long as the route stays stopped, which
          * is as long as the monitor is away. A destroy of it is found, and because no route runs the record is
