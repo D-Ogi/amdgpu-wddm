@@ -39,8 +39,10 @@ function Edit-Count([string]$text, [string]$old, [string]$new, [int]$expected, [
 
 $h = Get-Content "$repo\driver\kmd\phoenix_dcn314_scanout.h" -Raw
 if ($SkipDmuVersionCheck) {
-    $h = Edit-Count $h 'if ((block->Version & 0xFFFFFF00u) != BC250_IP_VERSION(3, 1, 4)) {' `
-        'if (0 && (block->Version & 0xFFFFFF00u) != BC250_IP_VERSION(3, 1, 4)) {' 1 'SkipDmuVersionCheck'
+    # One helper now enforces the IP version of every extractor, so the control exempts the DMU hardware id from
+    # it alone and leaves MMHUB and NBIO as they are.
+    $h = Edit-Count $h 'if ((block->Version & 0xFFFFFF00u) != ExpectedVersion) {' `
+        'if (HwId != (uint16_t)NAGI_PHX_HWID_DMU && (block->Version & 0xFFFFFF00u) != ExpectedVersion) {' 1 'SkipDmuVersionCheck'
 }
 if ($AllowHarvestedBlock) {
     $h = Edit-Count $h 'if (block->Harvest == BC250_IP_PRESENT) {' `
