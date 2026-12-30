@@ -261,9 +261,16 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         amdgpu_wddm_log::print("d3d12-caps experiment feature-level-12-2-off result=%08lx\n",static_cast<unsigned long>(hr));
         amdgpu_wddm_log::flush();
     }
-    // Linear Algebra Tier 1.0 requires engine ABI 1.17 conversion entry points; ABI <= 1.16 fails closed to Tier 0.
+    // Linear Algebra Tier 1.0 stays gated to Tier 0 until mandatory conformance tests pass.
+    // Lab builds may opt in with the Lab-class "linear-algebra-tier1" switch (still requiring ABI 1.17).
     if(SUCCEEDED(hr)){
-        hr=engine_ddi::set_linear_algebra_reporting(owner.caps,la_funcs.valid());
+        const bool allow_la=la_funcs.valid() && ddi_experiment("linear-algebra-tier1");
+        hr=engine_ddi::set_linear_algebra_reporting(owner.caps,allow_la);
+        if(allow_la){
+            amdgpu_wddm_log::print("d3d12-caps experiment linear-algebra-tier1 result=%08lx\n",
+                static_cast<unsigned long>(hr));
+            amdgpu_wddm_log::flush();
+        }
     }
     if(SUCCEEDED(hr))owner.access={funcs,get,owner.caps,la_funcs};
     return hr;

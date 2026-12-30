@@ -334,6 +334,30 @@ int main() {
         assert(std::strcmp(row.name, "feature-level-12-2-force") != 0);
     }
 
+    // linear-algebra-tier1 is SwitchClass::Lab: dropped in release (always Tier 0), opt-in in lab only when
+    // paired with ABI 1.17 conversion entry points (still Tier 0 by default and on ABI <= 1.16).
+    {
+        const native12::SwitchRow* row = native12::switch_row(native12::kD3D12Switches, "linear-algebra-tier1");
+        assert(row && row->cls == native12::SwitchClass::Lab && !row->parameter);
+        auto allow_la = [](bool la_valid, const char* sw, bool lab_build) {
+            const Admitted a = admit(sw, lab_build);
+            return la_valid && native12::ddi_experiment_listed(a.kept.c_str(), "linear-algebra-tier1");
+        };
+        // 1. Default (no switch, ABI 1.17): Tier 0 in both release and lab.
+        assert(!allow_la(true, "", false));
+        assert(!allow_la(true, "", true));
+        // 2. Release (lab_build=false) + switch + ABI 1.17: dropped as lab-only -> Tier 0.
+        const Admitted rel = admit("linear-algebra-tier1", false);
+        assert(rel.kept.empty() && rel.dropped == "linear-algebra-tier1" && rel.count.lab == 1u);
+        assert(!allow_la(true, "linear-algebra-tier1", false));
+        // 3. Lab (lab_build=true) + switch + ABI 1.17: admitted -> Tier 1.0.
+        const Admitted lab = admit("linear-algebra-tier1", true);
+        assert(lab.kept == "linear-algebra-tier1" && lab.dropped.empty() && lab.count.kept == 1u);
+        assert(allow_la(true, "linear-algebra-tier1", true));
+        // 4. Lab (lab_build=true) + switch + ABI 1.16 (!la_valid): still fails closed -> Tier 0.
+        assert(!allow_la(false, "linear-algebra-tier1", true));
+    }
+
     // Without the variable: this image has no profile and the build machine has no machine-wide value.
     assert(SetEnvironmentVariableA(kVariable, nullptr));
     v = detail::resolve_experiment();
