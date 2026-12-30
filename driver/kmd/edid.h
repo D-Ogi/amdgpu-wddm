@@ -4,7 +4,8 @@
 // plain integers with no WDK header, so that driver\kmd\test\edid_test.c compiles this file as the miniport does.
 //
 // The layout is VESA E-EDID 1.4 (base block), CTA-861 (extension tag 0x02), and VESA DisplayID 1.2/1.3/2.0
-// (extension tag 0x70, Type I and Type VII detailed timings). The parser takes only what the driver uses: the identity (manufacturer, product,
+// (extension tag 0x70, Type I and Type VII timings and color capabilities in embedded CTA blocks).
+// The parser takes only what the driver uses: the identity (manufacturer, product,
 // monitor name), the preferred detailed timing, the sizes of the detailed, standard and established timings and of
 // the CTA video data block, the range limits, and the audio data (short audio descriptors and the speaker allocation)
 // that DP audio step 4 programs into the Azalia endpoint. modeset.c is the owner in the miniport.
@@ -129,7 +130,7 @@ typedef struct _BC250_EDID_INFO {
     BC250_EDID_MODE Modes[BC250_EDID_MAX_MODES];
     unsigned long TargetCount;
     BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
-    unsigned long CtaBlocks;
+    unsigned long CtaBlocks;            // CTA extensions (0x02), excluding collections in DisplayID (0x81)
     unsigned long DisplayIdBlocks;      // valid DisplayID 1.2/1.3/2.0 extension blocks (extension tag 0x70)
     int Hdmi;                          // HDMI Licensing VSDB (OUI 000C03), not merely a CTA block
     int HasCecPhysAddr;                // HDMI VSDB bytes 4-5 carry a valid CEC physical address (!= 0xFFFF)

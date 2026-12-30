@@ -15,7 +15,7 @@ $env:PATH="$Mingw;$env:PATH"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $code=[IO.File]::ReadAllText("$kmd\edid.c").Replace("`r`n","`n")
 $control=@{
-    'block-bound'=@('        if (i + 1 + len > dtdStart) break;','        if (i + 1 > dtdStart) break;')
+    'block-bound'=@('        if (i + 1 + len > size) return 0;','        if (i + 1 > size) return 0;')
     'vic-bound'  =@('        if (Info->CtaVicCount < BC250_EDID_MAX_CTA_VICS)','        if (Info->CtaVicCount <= BC250_EDID_MAX_CTA_VICS)')
     'old-answer' =@('    for (i = 0; i < sizeof(*Info); i++) clear[i] = 0;','    for (i = 0; i + 1 < sizeof(*Info); i++) clear[i] = 0;')
     'no-freesync'=@('#define BC250_OUI_AMD 0x00001Aul','#define BC250_OUI_AMD 0x00001Bul')
