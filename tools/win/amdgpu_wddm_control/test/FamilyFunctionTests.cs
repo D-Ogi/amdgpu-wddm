@@ -46,6 +46,10 @@ static partial class UnitTests
             }
         }
         Check(EfiStageControl.CanRead(known), "confirmed board can show the EFI card");
+        Check(EfiStageControl.IsCurrentRead(known, 7, 1, 7, 1), "EFI read still matches the selection");
+        Check(!EfiStageControl.IsCurrentRead(known, 7, 1, -1, 1), "discard EFI read after disk selection changes");
+        Check(!EfiStageControl.IsCurrentRead(known, -1, 1, -1, 2), "discard default disk read after board eligibility returns");
+        Check(EfiStageControl.IsCurrentRead(known, -1, 2, -1, 2), "accept the replacement default disk read");
         Check(EfiStageControl.CanUseSavedOptions(known), "confirmed board allows the saved EFI options");
         foreach (var verb in EfiStageControl.ValidVerbs)
             CheckEfiDispatch(known, new EfiStageCliRequest { Verb = verb }, true);
@@ -96,6 +100,7 @@ static partial class UnitTests
     static void CheckEfiRefusal(BoardCapabilities board, string name)
     {
         Check(!EfiStageControl.CanRead(board), name + " hides the EFI card");
+        Check(!EfiStageControl.IsCurrentRead(board, -1, 1, -1, 1), name + " discards a pending EFI read");
         Check(!EfiStageControl.CanUseSavedOptions(board), name + " cannot use saved EFI options");
         foreach (var verb in EfiStageControl.ValidVerbs)
             foreach (bool dry in new[] { false, true })

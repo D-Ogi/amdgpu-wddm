@@ -631,6 +631,7 @@ namespace AmdgpuWddmControl
                 _efiStage = null;
                 _bootOrderDraft = null;
                 _efiSelectedDisk = -1;
+                ++_efiReadEpoch; // Invalidate even a pending read of the default disk.
             }
             _inv = r.Inventory;
             _snap = r.Snapshot;
