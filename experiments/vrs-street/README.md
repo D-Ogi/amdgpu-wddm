@@ -63,6 +63,11 @@ it before any copy or rewrite.
 
 ## Build and run
 
+The [portable tests](portable/README.md) compile the shaders and
+compare the two maps on a Linux CPU without scene assets. They check
+rate codes and logical sample counts. Use the Windows build below to
+measure frame times and image error on the board.
+
 Set `BC250_ROOT` to a directory that holds the tools named in `build.ps1`. Run
 `build.ps1 -Plan`, then `build.ps1`. `build.ps1 -ShadersOnly` checks the shaders
 alone. The textures are not in this branch, so a full run is not possible with
