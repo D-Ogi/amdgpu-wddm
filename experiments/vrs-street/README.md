@@ -3,11 +3,64 @@
 
 # Variable rate shading in the street scene
 
-Experimental branch. The goal is a net gain from D3D12 Tier 2 variable rate
-shading (VRS) in the street scene. The table shows the original version
-(`dc73bf7`). The new map needs a hardware test.
+The goal is a net gain from D3D12 variable rate shading (VRS) in the
+street scene. Keep the scene, camera and preset the same for each pass.
+The default test uses the opaque map. Use `--vrs-bloom` for the new test.
 
-## Original result on a BC-250
+## Bloom without a rate image
+
+Test whether shading fewer pixels in the four bloom blur draws improves
+frame time against VRS off. This test skips the map completely.
+It leaves geometry, bloom extraction, the last blur and final composition
+at full rate.
+It keeps the same render targets and the same 13 samples per shader call.
+
+The [D3D12 per-draw rate](https://microsoft.github.io/DirectX-Specs/d3d/VariableRateShading.html)
+uses the default pass-through combiners. The test requires Tier 2 for
+the 1x2 rate guarantee.
+
+| Blur draw | Requested rate | Reason |
+|---|---|---|
+| Horizontal 1 | 2x1 | Blur along a row and write each column pair together. |
+| Vertical 1 | 2x2 | Reuse the column pairs and blur along Y. |
+| Horizontal 2 | 1x2 | Filter each column and reuse the row pairs. |
+| Vertical 2 | 1x1 | Filter every row and keep full rate for all later draws. |
+
+At 1920x1080 the blur targets have 960x540 pixels.
+Counting complete blocks gives 1,166,400 calls across the four draws
+instead of 2,073,600. This estimate excludes helper lanes and GPU overhead.
+The [portable check](portable/README.md) tests the reuse of pairs on a CPU.
+
+### Run the bloom test
+
+Build as described [below](#build-and-run). Run from a cool start each time.
+Keep the background load the same. Run the diagnostic separately.
+
+    nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-compare --vrs-bloom --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json bloom-forward.json
+    nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-compare --vrs-bloom --vrs-order "on,off" --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json bloom-reverse.json
+    nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-diagnostics --vrs-bloom --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json bloom-diagnostic.json
+    python check_vrs_pair.py bloom-diagnostic.json
+
+The `1x1` control makes the same four rate calls with full rate.
+Use `--vrs-order "off,1x1"` to check their cost. Use `"1x1,on"` to check
+the effect of coarse shading. Reverse both orders to check for drift.
+
+The report labels both passes with `vrs_target` set to `bloom`.
+The diagnostic uses the same shaders as the timed pair.
+It counts pixel shader calls in `vrs_bloom_ps_invocations`.
+The optional `vrs_bloom_interval_us` covers the four draws and the
+barriers between the blur targets. It excludes extraction and composition.
+The shaders do not report `SV_ShadingRate`, so usage remains unverified.
+
+Inspect lights and thin highlights for block edges and flicker.
+Check RGB errors on frames 60, 120 and 179, including the peak channel
+error and its frame. Reject a visible fault or a loss against off.
+A drop in shader calls alone does not establish a frame time gain.
+
+## Original opaque map result on a BC-250
+
+The first table covers the original map (`dc73bf7`). The commands below
+use the opaque map from the current build.
 
 1920x1080, Ultra preset, foliage off, 120 timed frames in each pass. Each pair
 runs in one process. The pass without VRS is always first, so the order is not
