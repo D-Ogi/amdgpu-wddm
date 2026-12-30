@@ -6456,26 +6456,10 @@ static void CheckStopSetAndHotplugContinuity(void)
     }
 }
 
-static void TestInterposeEpochAdvance(BC250_DEVICE *d)
-{
-    (void)WddmWriterGatePause(d, BC250_WRITER_BARRIER_NONE, 0ul, TRUE, NULL);
-}
-
 static void TestArmNextSyncRefusal(BC250_DEVICE *d)
 {
     (void)d;
     sync_refusals = 1u;
-}
-
-static void TestInterposeD3BetweenSources(BC250_DEVICE *d)
-{
-    (void)WddmWriterGatePause(d, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, NULL);
-}
-
-static void TestInterposeTdrBetweenSources(BC250_DEVICE *d)
-{
-    (void)WddmTdrWriterBarrierEnter(d, NULL);
-    WddmTdrPreserveDisplayState(d);
 }
 
 static BC250_WRITER_CLAIM g_retireHookClaimB;
@@ -6901,13 +6885,13 @@ int main(void)
         CHECK(WddmDetachOtgChecked(&dd, 1u, &ran, &retired) == STATUS_SUCCESS && ran && !retired);
         CHECK(dd.Otg[0].LatchedGenToken == 11u && dd.Otg[1].LatchedGenToken == 0u);
 
-        /* 3. Direct per-source flush and synchronization-error certainty tracking (before and after callback). */
+        /* 3. A flush of one source (its bit in the mask) and synchronization-error certainty tracking
+         *    (before and after callback). */
         Setup(&dd, &dw, 0);
         dw.SourceCount = 2u;
         dw.Source[0].DesiredOwed = TRUE; dw.Source[0].PreviousPrimaryAddress.QuadPart = 0x11000;
         dw.Source[1].DesiredOwed = TRUE; dw.Source[1].PreviousPrimaryAddress.QuadPart = 0x21000;
-        CHECK(WddmFlipFlushedSourceChecked(&dd, 2u, &ran) == STATUS_INVALID_PARAMETER && !ran);
-        CHECK(WddmFlipFlushedSourceChecked(&dd, 1u, &ran) == STATUS_SUCCESS && ran);
+        CHECK(WddmFlipFlushedChecked(&dd, 1ul << 1u, &ran) == STATUS_SUCCESS && ran);
         CHECK(!dw.Source[1].DesiredOwed && dw.Source[1].PreviousPrimaryAddress.QuadPart == 0);
         CHECK(dw.Source[0].DesiredOwed && dw.Source[0].PreviousPrimaryAddress.QuadPart == 0x11000);
         /* Sync failure before callback sets BEFORE_CB; per-source flush MUST NOT clear adapter-wide uncertainty;
@@ -6917,7 +6901,7 @@ int main(void)
         CHECK(WddmSyncUncertainAny(&dd));
         CHECK((dd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0L);
         CHECK(dw.Source[0].DesiredOwed);
-        CHECK(WddmFlipFlushedSourceChecked(&dd, 1u, &ran) == STATUS_SUCCESS && ran);
+        CHECK(WddmFlipFlushedChecked(&dd, 1ul << 1u, &ran) == STATUS_SUCCESS && ran);
         CHECK(WddmSyncUncertainAny(&dd) &&
               (dd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0L);
         sync_fail_after_callback = 1;
@@ -6940,7 +6924,6 @@ int main(void)
         BC250_WDDM gw; BC250_DEVICE gd;
         BOOLEAN untouched = FALSE, ran = FALSE;
         unsigned hwBefore;
-        BC250_WDDM_MULTI_CLAIM claim;
         BC250_WRITER_CLAIM claimA, claimB, claimTmp;
 
         /* Point 1: D3 closes writer admission BEFORE WddmPrimaryExclusiveBeginClaim -> non-exempt writer refused,
@@ -7095,63 +7078,12 @@ int main(void)
             CHECK(Bc250WriterGateEpoch(&gd.DisplayLifecycle.WriterGate) != ep0);
             CHECK(!WddmSyncUncertainAny(&gd));
         }
-
-        /* Multi-source claim: normal 2-source claim/release + 2nd-claim failure deterministic rollback. */
-        Setup(&gd, &gw, 0);
-        gw.SourceCount = 2u;
-        CHECK(WddmPrimaryExclusiveBeginSources(&gd, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim) &&
-              claim.ClaimedMask == 0x3ul && gw.Source[0].WriterActive && gw.Source[1].WriterActive);
-        CHECK(WddmPrimaryExclusiveEndSources(&gd, &claim, FALSE) == STATUS_SUCCESS &&
-              claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && !gw.Source[1].WriterActive);
-
-        /* Inject 2nd-claim failure (source 1 already held by another writer): source 0 must roll back cleanly. */
-        gw.Source[1].PrimarySequence = 1;
-        gw.Source[1].WriterActive = TRUE;
-        CHECK(!WddmPrimaryExclusiveBeginSources(&gd, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim));
-        CHECK(claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && (gw.Source[0].PrimarySequence & 1) == 0 &&
-              gw.Faulting == 0);
-        gw.Source[1].WriterActive = FALSE;
-        gw.Source[1].PrimarySequence = 2;
-
-        /* Interpose D3 (close + epoch advance) between source 0 claim and source 1 claim via after_section:
-         * source 1 is refused, source 0 rolls back via stale-epoch zero-HW-write release with zero Faulting. */
-        Setup(&gd, &gw, 0);
-        gw.SourceCount = 2u;
-        gw.Source[0].PrimaryAddress.QuadPart = 0x56000;
-        gw.Source[0].PrimaryPitch = 5632;
-        gw.Source[0].PrimaryBytes = 5632ull * 768;
-        gw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
-        after_section_routine = WddmWriterRetiredLocked;
-        after_section = TestInterposeD3BetweenSources;
-        hwBefore = hardware;
-        CHECK(!WddmPrimaryExclusiveBeginSources(&gd, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim));
-        CHECK(claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && !gw.Source[1].WriterActive &&
-              (gw.Source[0].PrimarySequence & 1) == 0 && (gw.Source[1].PrimarySequence & 1) == 0 &&
-              hardware == hwBefore && gw.Faulting == 0 && gw.WriterRecovery == 0);
-        CHECK(WddmWriterGateResume(&gd, BC250_WRITER_BARRIER_D3, &ran) && ran);
-
-        /* Interpose completed epoch advance (barrier already reopened) between source 0 and source 1 claim:
-         * epoch consistency check catches source 0 != source 1 epoch and rolls back both cleanly. */
-        Setup(&gd, &gw, 0);
-        gw.SourceCount = 2u;
-        gw.Source[0].PrimaryAddress.QuadPart = 0x57000;
-        gw.Source[0].PrimaryPitch = 5632;
-        gw.Source[0].PrimaryBytes = 5632ull * 768;
-        gw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
-        after_section_routine = WddmWriterRetiredLocked;
-        after_section = TestInterposeEpochAdvance;
-        hwBefore = hardware;
-        CHECK(!WddmPrimaryExclusiveBeginSources(&gd, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim));
-        CHECK(claim.ClaimedMask == 0ul && !gw.Source[0].WriterActive && !gw.Source[1].WriterActive &&
-              (gw.Source[0].PrimarySequence & 1) == 0 && (gw.Source[1].PrimarySequence & 1) == 0 &&
-              hardware == hwBefore && gw.Faulting == 0 && gw.WriterRecovery == 0);
     }
 
     /* TDR multi-source display state preservation, writer barrier, Case (a)/(b) sync faults, recovery, and 3-point interposition. */
     {
         BC250_WDDM tw; BC250_DEVICE td;
         DXGKARG_SETVIDPNSOURCEADDRESS flip;
-        BC250_WDDM_MULTI_CLAIM claim;
         BC250_WRITER_CLAIM claimA, claimB, claimTmp, reusedA, zeroClaim;
         LONG oldGen0, oldGen1, flushesBefore;
         unsigned long epochBefore;
@@ -7381,23 +7313,6 @@ int main(void)
             CHECK(WddmPrimaryExclusiveEndClaim(&td, &pB, FALSE) == STATUS_SUCCESS);
         }
 #endif
-
-        /* 6. Multi-source partial-claim rollback during TDR between source 0 claim and source 1 claim. */
-        Setup(&td, &tw, 0);
-        tw.SourceCount = 2u;
-        tw.Source[0].PrimaryAddress.QuadPart = 0x67000;
-        tw.Source[0].PrimaryPitch = 5632;
-        tw.Source[0].PrimaryBytes = 5632ull * 768;
-        tw.Source[0].PrimaryPlaneFormat = BC250_PLANE_FORMAT_ARGB8888;
-        after_section_routine = WddmWriterRetiredLocked;
-        after_section = TestInterposeTdrBetweenSources;
-        hwBefore = hardware;
-        CHECK(!WddmPrimaryExclusiveBeginSources(&td, 0x3ul, BC250_WRITER_MODESET_COMMIT, &claim));
-        CHECK(claim.ClaimedMask == 0ul && !tw.Source[0].WriterActive && !tw.Source[1].WriterActive &&
-              (tw.Source[0].PrimarySequence & 1) == 0 && (tw.Source[1].PrimarySequence & 1) == 0 &&
-              hardware == hwBefore && tw.Faulting == 0 && tw.WriterRecovery == 0);
-        CHECK(WddmTdrWriterBarrierRelease(&td));
-        CHECK((td.DisplayLifecycle.WriterGate.AdmissionClosed & BC250_WRITER_BARRIER_TDR) == 0ul);
 
         /* 7. Drain timeout in WddmTdrWriterBarrierEnter advances LifecycleEpoch BEFORE HW reset,
          *    retiring stuck writer so late ResumeClaim/EndClaim reject even before PreserveDisplayState. */

@@ -89,12 +89,6 @@ typedef struct _BC250_WRITER_CLAIM {
     unsigned long Epoch;
 } BC250_WRITER_CLAIM;
 
-typedef struct _BC250_WDDM_MULTI_CLAIM {
-    unsigned long SourceMask;
-    unsigned long ClaimedMask;
-    BC250_WRITER_CLAIM Claims[BC250_SCANOUT_SOURCES];
-} BC250_WDDM_MULTI_CLAIM;
-
 typedef struct _BC250_POST_TARGET {
     unsigned long Flags;
     unsigned long TargetId;

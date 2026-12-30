@@ -13871,10 +13871,8 @@ typedef struct _BC250_WDDM_WRITER {
     BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
     BC250_SOURCE_SCANOUT* Source;
-    const BC250_WDDM_MULTI_CLAIM* MultiClaim;
     ULONG Kind;
     ULONG Generation;
-    ULONG SourceMask;
     ULONG WriterEpoch;
     ULONG ClaimEpoch;
     BOOLEAN Invalidate;
@@ -14535,92 +14533,6 @@ NTSTATUS WddmPrimaryExclusiveEndClaim(_Inout_ BC250_DEVICE* Device, _In_ const B
     return w.Status;
 }
 
-_Function_class_(KSYNCHRONIZE_ROUTINE)
-static BOOLEAN WddmWriterSourcesEpochConsistentLocked(_In_ PVOID Context)
-{
-    BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
-    BC250_WDDM* wddm = w->Wddm;
-    const ULONG count = WddmActiveSources(wddm);
-    ULONG s;
-
-    w->Claimed = TRUE;
-    if (w->MultiClaim == NULL) {
-        w->Claimed = FALSE;
-        return TRUE;
-    }
-    for (s = 0u; s < count; s++) {
-        const BC250_WRITER_CLAIM* c;
-        if ((w->SourceMask & (1ul << s)) == 0ul) continue;
-        c = &w->MultiClaim->Claims[s];
-        if (!wddm->Source[s].WriterActive ||
-            (ULONG)wddm->Source[s].PrimarySequence != c->Generation + 1u ||
-            wddm->Source[s].WriterEpoch != c->Epoch ||
-            !Bc250WriterGateEpochMatches(&w->Device->DisplayLifecycle.WriterGate, c->Epoch)) {
-            w->Claimed = FALSE;
-            return TRUE;
-        }
-    }
-    return TRUE;
-}
-
-NTSTATUS WddmPrimaryExclusiveEndSources(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM_MULTI_CLAIM* Claim,
-                                        BOOLEAN Invalidate)
-{
-    NTSTATUS first = STATUS_SUCCESS;
-    ULONG s;
-
-    if (Claim == NULL) return STATUS_INVALID_PARAMETER;
-    for (s = BC250_SCANOUT_SOURCES; s > 0u; s--) {
-        const ULONG idx = s - 1u;
-        NTSTATUS st;
-        if ((Claim->ClaimedMask & (1ul << idx)) == 0ul) continue;
-        st = WddmPrimaryExclusiveEndClaim(Device, &Claim->Claims[idx], Invalidate);
-        Claim->ClaimedMask &= ~(1ul << idx);
-        if (!NT_SUCCESS(st) && NT_SUCCESS(first)) first = st;
-    }
-    Claim->SourceMask = 0ul;
-    return first;
-}
-
-BOOLEAN WddmPrimaryExclusiveBeginSources(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, ULONG Kind,
-                                         _Out_ BC250_WDDM_MULTI_CLAIM* Claim)
-{
-    BC250_WDDM* wddm = WddmOf(Device);
-    ULONG s, count, validMask;
-
-    if (Claim == NULL) return FALSE;
-    RtlZeroMemory(Claim, sizeof(*Claim));
-    if (wddm == NULL) {
-        Claim->SourceMask = SourceMask;
-        return TRUE;
-    }
-    count = WddmActiveSources(wddm);
-    validMask = (count >= 32u) ? 0xFFFFFFFFul : ((1ul << count) - 1ul);
-    if (SourceMask == 0ul || (SourceMask & ~validMask) != 0ul) return FALSE;
-    Claim->SourceMask = SourceMask;
-    for (s = 0u; s < count; s++) {
-        if ((SourceMask & (1ul << s)) == 0ul) continue;
-        if (!WddmPrimaryExclusiveBeginClaim(Device, s, Kind, &Claim->Claims[s], NULL)) {
-            (void)WddmPrimaryExclusiveEndSources(Device, Claim, FALSE);
-            return FALSE;
-        }
-        Claim->ClaimedMask |= (1ul << s);
-    }
-    {
-        BC250_WDDM_WRITER check;
-        RtlZeroMemory(&check, sizeof(check));
-        check.Device = Device;
-        check.Wddm = wddm;
-        check.MultiClaim = Claim;
-        check.SourceMask = Claim->ClaimedMask;
-        if (!NT_SUCCESS(WddmSection(Device, WddmWriterSourcesEpochConsistentLocked, &check)) || !check.Claimed) {
-            (void)WddmPrimaryExclusiveEndSources(Device, Claim, FALSE);
-            return FALSE;
-        }
-    }
-    return TRUE;
-}
-
 typedef struct _BC250_WDDM_FLUSH_REQ {
     BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
@@ -14681,16 +14593,6 @@ NTSTATUS WddmFlipFlushedChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, 
 void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device)
 {
     (void)WddmFlipFlushedChecked(Device, 0xFFFFFFFFul, NULL);
-}
-
-NTSTATUS WddmFlipFlushedSourceChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _Out_opt_ BOOLEAN* CallbackRan)
-{
-    BC250_WDDM* wddm = WddmOf(Device);
-
-    if (CallbackRan != NULL) *CallbackRan = FALSE;
-    if (wddm == NULL) return STATUS_SUCCESS;
-    if (WddmSource(wddm, SourceId) == NULL || SourceId >= 32u) return STATUS_INVALID_PARAMETER;
-    return WddmFlipFlushedChecked(Device, 1ul << SourceId, CallbackRan);
 }
 
 typedef struct _BC250_WDDM_OTG_DETACH {

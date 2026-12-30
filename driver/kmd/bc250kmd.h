@@ -1964,10 +1964,7 @@ BOOLEAN WddmPrimaryExclusiveBeginClaim(_Inout_ BC250_DEVICE* Device, ULONG Sourc
 NTSTATUS WddmWriterResumeClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim);
 NTSTATUS WddmPrimaryExclusiveEndClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim,
                                       BOOLEAN Invalidate);
-BOOLEAN WddmPrimaryExclusiveBeginSources(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, ULONG Kind,
-                                         _Out_ BC250_WDDM_MULTI_CLAIM* Claim);
-NTSTATUS WddmPrimaryExclusiveEndSources(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM_MULTI_CLAIM* Claim,
-                                        BOOLEAN Invalidate);
+
 BOOLEAN WddmWriterGatePause(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
                             BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan);
 BOOLEAN WddmWriterGatePauseEx(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
@@ -1981,10 +1978,10 @@ BOOLEAN WddmWriterGateResume(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, _O
 // display recovery before End, so failed cleanup cannot restore an app buffer.
 NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim, BOOLEAN Fail);
 #endif
-// Adapter-wide flip flush for Stop/D3/TDR, plus per-source and per-OTG hot-unplug flush helpers.
+// Adapter-wide flip flush for Stop/D3/TDR, plus the per-OTG hot-unplug flush helpers. A flush of one source is
+// WddmFlipFlushedChecked with that source's bit in the mask.
 void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device);
 NTSTATUS WddmFlipFlushedChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, _Out_opt_ BOOLEAN* CallbackRan);
-NTSTATUS WddmFlipFlushedSourceChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _Out_opt_ BOOLEAN* CallbackRan);
 NTSTATUS WddmDetachOtgMaskChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgMask,
                                   _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ ULONG* RetiredSourceMask);
 NTSTATUS WddmDetachOtgChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
