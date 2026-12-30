@@ -834,13 +834,15 @@ struct TestRig {
     D3D12DDI_HCOMMANDRECORDER_0040 hrec{};
 
     explicit TestRig(bool with_abi16 = false, uint64_t initial_timeline = 0,
-                     uint32_t abi_version = BC250_VKD3D_ENGINE_ABI_VERSION) {
+                     uint32_t abi_version = ((1u << 16) | 16u)) {
         g_eng = &eng;
         eng.enable_abi16 = with_abi16;
         eng.timeline_submitted = initial_timeline;
         eng.timeline_completed = initial_timeline;
         BC250_VKD3D_ENGINE_FUNCS funcs{};
-        funcs.Size = abi_version >= ((1u << 16) | 16u) ? sizeof(funcs) : BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
+        funcs.Size = abi_version >= ((1u << 16) | 16u)
+                         ? static_cast<UINT32>(engine_ddi::kEngineFuncsSize116)
+                         : BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
         funcs.AbiVersion = abi_version;
         funcs.CreateCommandQueue = fake_create_queue;
         funcs.CreateHeapFromMemory = fake_create_heap_from_mem;
@@ -1521,8 +1523,8 @@ void test_abi16_timeline_fusion_and_history_wait() {
     {
         FakeEngine bad_eng;
         BC250_VKD3D_ENGINE_FUNCS bad_funcs{};
-        bad_funcs.Size = sizeof(bad_funcs);
-        bad_funcs.AbiVersion = BC250_VKD3D_ENGINE_ABI_VERSION;
+        bad_funcs.Size = static_cast<UINT32>(engine_ddi::kEngineFuncsSize116);
+        bad_funcs.AbiVersion = (1u << 16) | 16u;
         bad_funcs.CreateCommandQueue = fake_create_queue;
         bad_funcs.CreateHeapFromMemory = fake_create_heap_from_mem;
         bad_funcs.MapHeap = fake_map_heap;
@@ -1553,7 +1555,7 @@ void test_abi16_timeline_fusion_and_history_wait() {
         engine_ddi::AdapterCaps* bad_caps = nullptr;
         check(engine_ddi::query_adapter_caps(&bad_funcs, &dci, &bad_caps) == E_INVALIDARG && bad_caps == nullptr,
               "wrong major ABI 2.0: query_adapter_caps fails closed");
-        bad_funcs.AbiVersion = BC250_VKD3D_ENGINE_ABI_VERSION;
+        bad_funcs.AbiVersion = (1u << 16) | 16u;
         bad_funcs.QueryQueueSubmissionState = nullptr;
         check(engine_ddi::query_adapter_caps(&bad_funcs, &dci, &bad_caps) == E_INVALIDARG && bad_caps == nullptr,
               "corrupted ABI 1.16 table: query_adapter_caps fails closed");

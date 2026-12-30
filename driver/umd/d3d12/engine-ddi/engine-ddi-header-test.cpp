@@ -277,10 +277,14 @@ static_assert(std::is_same_v<PFND3D12DDI_COPYTILEMAPPINGS,
                                               const D3D12DDI_TILED_RESOURCE_COORDINATE*,
                                               const D3D12DDI_TILE_REGION_SIZE*, D3D12DDI_TILE_MAPPING_FLAGS)>,
               "Q4 slot the shell forwards");
-// The engine header this revision is built against is ABI 1.16 (GetQueueSubmissionTimeline and
-// QueryQueueSubmissionState appended after ExecuteCommandListsWithMarkers; 1.15/1.14/1.13/1.11/1.10/1.3 prefixes
-// are retained).
+// Support compiling cleanly against both the ABI 1.16 engine header and the widened ABI 1.17 header
+// (GetLinearAlgebraMatrixConversionDestinationInfo and ConvertLinearAlgebraMatrix appended after
+// QueryQueueSubmissionState; all 1.16/1.15/1.14/1.13/1.11/1.10/1.3 prefixes are retained).
+#if defined(BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17)
+static_assert(BC250_VKD3D_ENGINE_ABI_VERSION == ((1u << 16) | 17u), "engine ABI 1.17 linear algebra conversion");
+#else
 static_assert(BC250_VKD3D_ENGINE_ABI_VERSION == ((1u << 16) | 16u), "engine ABI 1.16 submission timeline fusion");
+#endif
 static_assert(std::is_same_v<decltype(&engine_ddi::set_submission_timeline_hooks),
                              HRESULT (*)(engine_ddi::DeviceContext*, VkDevice, PFN_vkGetSemaphoreCounterValue,
                                          PFN_vkWaitSemaphores) noexcept>,
@@ -309,7 +313,17 @@ static_assert(std::is_same_v<decltype(&engine_ddi::set_surface_layouts),
                              HRESULT (*)(engine_ddi::DeviceContext*, const engine_ddi::AdapterCaps*) noexcept>,
               "set_surface_layouts");
 #ifdef _WIN64
-static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 24 && sizeof(BC250_VKD3D_ENGINE_FUNCS) == 184 &&
+#if defined(BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17)
+static_assert(sizeof(BC250_VKD3D_ENGINE_FUNCS) == 200 && BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17 == 200 &&
+                  BC250_VKD3D_ENGINE_FUNCS_SIZE_1_16 == 184 &&
+                  offsetof(BC250_VKD3D_ENGINE_FUNCS, GetLinearAlgebraMatrixConversionDestinationInfo) == 184 &&
+                  offsetof(BC250_VKD3D_ENGINE_FUNCS, ConvertLinearAlgebraMatrix) == 192,
+              "ABI 1.17 x64 size and Linear Algebra entry point offsets");
+#else
+static_assert(sizeof(BC250_VKD3D_ENGINE_FUNCS) == 184, "ABI 1.16 x64 engine function table size");
+#endif
+static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 24 && engine_ddi::kEngineFuncsSize116 == 184 &&
+                  engine_ddi::kEngineFuncsSize117 == 200 &&
                   offsetof(BC250_VKD3D_ENGINE_FUNCS, GetQueueSubmissionTimeline) == 168 &&
                   offsetof(BC250_VKD3D_ENGINE_FUNCS, QueryQueueSubmissionState) == 176 &&
                   BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15 == 168 &&
@@ -321,15 +335,24 @@ static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 24 && sizeof(BC250_VKD3D_ENGI
                   BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13 == 136 &&
                   BC250_VKD3D_ENGINE_FUNCS_SIZE_1_11 == 128 && BC250_VKD3D_ENGINE_FUNCS_SIZE_1_10 == 112 &&
                   BC250_VKD3D_ENGINE_FUNCS_SIZE_1_3 == 80 && sizeof(BC250_VKD3D_LINEAR_IMAGE_INFO) == 48,
-              "ABI 1.16 x64 sizes, timeline/marker offsets, and 1.15/1.14/1.13/1.11/1.10/1.3 prefixes");
+              "ABI 1.16/1.17 x64 sizes, timeline/marker offsets, and 1.15/1.14/1.13/1.11/1.10/1.3 prefixes");
 // r4 (V12): the create info carries InstanceMode, which engine-ddi's callers set to PRIVATE.
 static_assert(sizeof(BC250_VKD3D_DEVICE_CREATE_INFO) == 48 &&
                   offsetof(BC250_VKD3D_DEVICE_CREATE_INFO, InstanceMode) == 40 && BC250_VKD3D_INSTANCE_MODE_PRIVATE == 1u,
               "ABI 1.2 r4 create info");
 #else
-// The x86 engine (WoW64) is built from the same header, which pins its sizes only for x64. The function table is
-// two UINT32 and twenty-two pointers.
-static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 20 && sizeof(BC250_VKD3D_ENGINE_FUNCS) == 96 &&
+// The x86 engine (WoW64) is built from the same header, which pins its sizes only for x64.
+#if defined(BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17)
+static_assert(sizeof(BC250_VKD3D_ENGINE_FUNCS) == 104 && BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17 == 104 &&
+                  BC250_VKD3D_ENGINE_FUNCS_SIZE_1_16 == 96 &&
+                  offsetof(BC250_VKD3D_ENGINE_FUNCS, GetLinearAlgebraMatrixConversionDestinationInfo) == 96 &&
+                  offsetof(BC250_VKD3D_ENGINE_FUNCS, ConvertLinearAlgebraMatrix) == 100,
+              "ABI 1.17 x86 size and Linear Algebra entry point offsets");
+#else
+static_assert(sizeof(BC250_VKD3D_ENGINE_FUNCS) == 96, "ABI 1.16 x86 engine function table size");
+#endif
+static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 20 && engine_ddi::kEngineFuncsSize116 == 96 &&
+                  engine_ddi::kEngineFuncsSize117 == 104 &&
                   offsetof(BC250_VKD3D_ENGINE_FUNCS, GetQueueSubmissionTimeline) == 88 &&
                   offsetof(BC250_VKD3D_ENGINE_FUNCS, QueryQueueSubmissionState) == 92 &&
                   BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15 == 88 &&
@@ -341,7 +364,7 @@ static_assert(sizeof(BC250_VKD3D_FEATURE_QUERY) == 20 && sizeof(BC250_VKD3D_ENGI
                   BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13 == 72 &&
                   BC250_VKD3D_ENGINE_FUNCS_SIZE_1_11 == 68 && BC250_VKD3D_ENGINE_FUNCS_SIZE_1_10 == 60 &&
                   BC250_VKD3D_ENGINE_FUNCS_SIZE_1_3 == 44 && sizeof(BC250_VKD3D_LINEAR_IMAGE_INFO) == 48,
-              "ABI 1.16 x86 sizes, timeline/marker offsets, and 1.15/1.14/1.13/1.11/1.10/1.3 prefixes");
+              "ABI 1.16/1.17 x86 sizes, timeline/marker offsets, and 1.15/1.14/1.13/1.11/1.10/1.3 prefixes");
 static_assert(sizeof(BC250_VKD3D_DEVICE_CREATE_INFO) == 36 &&
                   offsetof(BC250_VKD3D_DEVICE_CREATE_INFO, InstanceMode) == 32 && BC250_VKD3D_INSTANCE_MODE_PRIVATE == 1u,
               "ABI 1.2 r4 create info, x86");

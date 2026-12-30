@@ -264,6 +264,7 @@ struct MockCaps {
     bool corrupt_pass2_count = false;
     bool overflow_pass1_count = false;
     bool empty_mandatory_op = false;
+    bool fail_op4_enum = false;
 
     std::vector<sm::LinearAlgebraMatrixConstructionEnumEntry> op0;
     std::vector<sm::LinearAlgebraWaveMatrixMultiplyEnumEntry> op1;
@@ -394,7 +395,11 @@ HRESULT APIENTRY mock_query_adapter_caps(const BC250_VKD3D_DEVICE_CREATE_INFO*, 
                 fill_enum(q, h, m.op3, false, false);
                 break;
             case sm::kLinearAlgebraOpThreadOuterProduct:
-                fill_enum(q, h, m.op4, false, false);
+                if (m.fail_op4_enum) {
+                    q.Result = DXGI_ERROR_UNSUPPORTED;
+                } else {
+                    fill_enum(q, h, m.op4, false, false);
+                }
                 break;
             case sm::kLinearAlgebraOpAtomicAccumulateStore:
                 fill_enum(q, h, m.op5, false, false);
@@ -459,7 +464,7 @@ HRESULT APIENTRY dummy_query_state(void*, UINT64*) { return E_NOTIMPL; }
 EngineFuncs117 make_engine_funcs(bool abi117) {
     EngineFuncs117 f{};
     auto* b = engine_funcs_ptr(&f);
-    b->Size = static_cast<UINT32>(abi117 ? kEngineFuncsSize117 : sizeof(BC250_VKD3D_ENGINE_FUNCS));
+    b->Size = static_cast<UINT32>(abi117 ? kEngineFuncsSize117 : kEngineFuncsSize116);
     b->AbiVersion = abi117 ? kEngineAbi117 : ((1u << 16) | 16u);
     b->CreateCommandQueue = dummy_create_queue;
     b->CreateHeapFromMemory = dummy_create_heap;
@@ -480,10 +485,25 @@ EngineFuncs117 make_engine_funcs(bool abi117) {
 
 // ---- Test 1: ABI 1.16 vs ABI 1.17 function table validation ----------------------------------------------------
 void test_abi_validation() {
+    constexpr uint32_t kAbi116 = (1u << 16) | 16u;
+    static_assert(kEngineFuncsSize116 < kEngineFuncsSize117,
+                  "ABI 1.16 minimum size stays strictly smaller than widened ABI 1.17 table");
+    check(min_engine_funcs_size(kAbi116) == kEngineFuncsSize116 &&
+              min_engine_funcs_size(kEngineAbi117) == kEngineFuncsSize117,
+          "min_engine_funcs_size returns kEngineFuncsSize116 for ABI 1.16 and kEngineFuncsSize117 for ABI 1.17");
+
+    // ABI 1.16 engine sized strictly to kEngineFuncsSize116 (< sizeof(EngineFuncs117)) must still pass validation
+    // and expose no ABI 1.17 Linear Algebra conversion entry points.
     const EngineFuncs117 f116 = make_engine_funcs(false);
-    check(engine_funcs_abi_valid(engine_funcs_ptr(&f116), (1u << 16) | 12u) &&
+    check(engine_funcs_ptr(&f116)->Size == kEngineFuncsSize116 &&
+              engine_funcs_abi_valid(engine_funcs_ptr(&f116), (1u << 16) | 12u) &&
               !linear_algebra_engine_funcs(engine_funcs_ptr(&f116)).valid(),
-          "ABI 1.16 table is valid and exposes no ABI 1.17 conversion entry points");
+          "ABI 1.16 narrow table (kEngineFuncsSize116) is valid and fails closed for Linear Algebra");
+
+    EngineFuncs117 short_116 = f116;
+    engine_funcs_ptr(&short_116)->Size = static_cast<UINT32>(kEngineFuncsSize116 - 1u);
+    check(!engine_funcs_abi_valid(engine_funcs_ptr(&short_116), (1u << 16) | 12u),
+          "ABI 1.16 table smaller than kEngineFuncsSize116 fails closed");
 
     const EngineFuncs117 f117 = make_engine_funcs(true);
     check(engine_funcs_abi_valid(engine_funcs_ptr(&f117), (1u << 16) | 12u) &&
@@ -491,7 +511,7 @@ void test_abi_validation() {
           "ABI 1.17 table with both conversion entry points is valid");
 
     EngineFuncs117 bad_size = f117;
-    engine_funcs_ptr(&bad_size)->Size = static_cast<UINT32>(sizeof(BC250_VKD3D_ENGINE_FUNCS));
+    engine_funcs_ptr(&bad_size)->Size = static_cast<UINT32>(kEngineFuncsSize116);
     check(!engine_funcs_abi_valid(engine_funcs_ptr(&bad_size), (1u << 16) | 12u),
           "ABI 1.17 table with truncated Size fails closed");
 
@@ -735,6 +755,12 @@ void test_caps() {
         MockCaps overflow = make_valid_mock_caps();
         overflow.overflow_pass1_count = true;
         check_fails_closed(overflow, "0x45a pass-1 excessive count");
+
+        MockCaps single_op_no_enum = make_valid_mock_caps();
+        single_op_no_enum.provide_explicit_query_forms = true;
+        single_op_no_enum.query_forms = {2u, 2u, 2u, 2u, 1u, 2u};
+        single_op_no_enum.fail_op4_enum = true;
+        check_fails_closed(single_op_no_enum, "0x45b non-zero form (1) with failed 0x45a enum");
     }
 }
 
@@ -908,11 +934,18 @@ void test_table29() {
             check(g_t29.convert_calls == 2u && shell.list_err_count == 3u && shell.last_list_err == E_INVALIDARG,
                   "ABI 1.17 Table 29 slot 1 rejects BUNDLE command list");
 
-            // Engine failure propagates via report_list_error.
+            // Closed (non-recording) list must be rejected locally before calling engine.
             rec.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            rec.recording = false;
+            t29.pfnConvertLinearAlgebraMatrix({&rec}, conv, 1u);
+            check(g_t29.convert_calls == 2u && shell.list_err_count == 4u && shell.last_list_err == E_INVALIDARG,
+                  "ABI 1.17 Table 29 slot 1 rejects closed (non-recording) command list");
+            rec.recording = true;
+
+            // Engine failure propagates via report_list_error.
             g_t29.convert_hr = E_OUTOFMEMORY;
             t29.pfnConvertLinearAlgebraMatrix({&rec}, conv, 1u);
-            check(g_t29.convert_calls == 3u && shell.list_err_count == 4u && shell.last_list_err == E_OUTOFMEMORY,
+            check(g_t29.convert_calls == 3u && shell.list_err_count == 5u && shell.last_list_err == E_OUTOFMEMORY,
                   "ABI 1.17 Table 29 slot 1 propagates engine FAILED(hr) to report_list_error");
             g_t29.convert_hr = S_OK;
 

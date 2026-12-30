@@ -100,7 +100,10 @@ struct LinearAlgebraEngineFuncs {
 
 #if defined(BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17)
 using EngineFuncs117 = BC250_VKD3D_ENGINE_FUNCS;
+inline constexpr size_t kEngineFuncsSize116 = BC250_VKD3D_ENGINE_FUNCS_SIZE_1_16;
 inline constexpr size_t kEngineFuncsSize117 = BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17;
+static_assert(kEngineFuncsSize117 == kEngineFuncsSize116 + 2 * sizeof(void*),
+              "ABI 1.17 adds exactly two pointer slots after ABI 1.16");
 inline BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(EngineFuncs117* f) noexcept { return f; }
 inline const BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(const EngineFuncs117* f) noexcept { return f; }
 inline LinearAlgebraEngineFuncs linear_algebra_engine_funcs(const BC250_VKD3D_ENGINE_FUNCS* funcs) noexcept {
@@ -116,6 +119,7 @@ struct EngineFuncs117 {
     PfnEngineGetLinearAlgebraMatrixConversionDestinationInfo GetLinearAlgebraMatrixConversionDestinationInfo;
     PfnEngineConvertLinearAlgebraMatrix ConvertLinearAlgebraMatrix;
 };
+inline constexpr size_t kEngineFuncsSize116 = sizeof(BC250_VKD3D_ENGINE_FUNCS);
 inline constexpr size_t kEngineFuncsSize117 = sizeof(EngineFuncs117);
 static_assert(offsetof(EngineFuncs117, base) == 0u, "ABI 1.17 table begins with ABI 1.16 prefix");
 static_assert(offsetof(EngineFuncs117, GetLinearAlgebraMatrixConversionDestinationInfo) ==
@@ -143,7 +147,7 @@ inline LinearAlgebraEngineFuncs linear_algebra_engine_funcs(const BC250_VKD3D_EN
 // Minimum BC250_VKD3D_ENGINE_FUNCS::Size required for an engine ABI 1.x version.
 inline size_t min_engine_funcs_size(uint32_t abi_version) noexcept {
     if (abi_version >= kEngineAbi117) return kEngineFuncsSize117;
-    if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u)) return sizeof(BC250_VKD3D_ENGINE_FUNCS);
+    if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u)) return kEngineFuncsSize116;
     if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 15u)) return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
     if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 14u)) return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14;
     return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;

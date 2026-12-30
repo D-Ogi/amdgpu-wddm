@@ -176,7 +176,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
     funcs_ptr->Size=static_cast<UINT32>(engine_ddi::kEngineFuncsSize117);
     HRESULT hr=getter(engine_ddi::kEngineAbi117,funcs_ptr);
     if(hr==E_NOINTERFACE){
-        funcs117={};funcs_ptr->Size=sizeof(BC250_VKD3D_ENGINE_FUNCS);
+        funcs117={};funcs_ptr->Size=static_cast<UINT32>(engine_ddi::kEngineFuncsSize116);
         hr=getter(abi_1_16,funcs_ptr);
     }
     if(hr==E_NOINTERFACE){

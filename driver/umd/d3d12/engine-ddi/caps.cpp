@@ -496,9 +496,9 @@ void query_linear_algebra_enumerations(const BC250_VKD3D_ENGINE_FUNCS* funcs,
         }
         for (UINT op = 0; op < kOps; ++op) {
             const UINT form = sm::linear_algebra_query_form_of(c.linear_algebra_query_forms, op);
-            if ((form & sm::kLinearAlgebraQueryFormEnumeration) != 0u && !enum_ok[op]) {
-                log_line("QueryAdapterCaps: 0x45b requests enumeration for op %u but pass 1/2 failed; failing closed",
-                         op);
+            if (form != 0u && !enum_ok[op]) {
+                log_line("QueryAdapterCaps: 0x45b reports non-zero form %u for op %u but pass 1/2 failed; failing closed",
+                         form, op);
                 clear_linear_algebra_cache(c);
                 return;
             }

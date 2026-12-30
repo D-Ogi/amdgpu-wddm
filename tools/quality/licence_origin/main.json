@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6025,
+  "ours": 6026,
   "mixed": 79,
   "foreign": 120
  },
@@ -35,6 +35,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/common/umd-dll-entry.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/linear-algebra-ddi-test.cpp": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

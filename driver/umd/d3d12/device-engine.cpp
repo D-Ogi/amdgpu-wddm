@@ -615,7 +615,7 @@ public:
                 }
             }
             const bool abi116=access_.functions.AbiVersion>=((1u<<16)|16u) &&
-                access_.functions.Size>=sizeof(BC250_VKD3D_ENGINE_FUNCS) &&
+                access_.functions.Size>=engine_ddi::kEngineFuncsSize116 &&
                 access_.functions.GetQueueSubmissionTimeline &&
                 access_.functions.QueryQueueSubmissionState;
             if(abi116){

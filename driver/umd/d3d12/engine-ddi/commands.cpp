@@ -1524,6 +1524,10 @@ void APIENTRY convert_linear_algebra_matrix(
         c->report_list(l->rt, drained);
         return;
     }
+    if (!l->recording) {
+        c->report_list(l->rt, E_INVALIDARG);
+        return;
+    }
     ID3D12GraphicsCommandList* engine_list = l->list();
     if (!engine_list) {
         c->report_list(l->rt, E_INVALIDARG);
