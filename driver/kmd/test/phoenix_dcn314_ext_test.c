@@ -147,7 +147,7 @@ static PHX_PORTS make_five_phx_ports(void)
         p.Items[i].Encoder = (uint16_t)(0x2120u + (i << 8));
         p.Items[i].DeviceTag = (uint16_t)(1u << i);
         p.Items[i].Hpd = kHpd[i]; p.Items[i].Aux = kAux[i];
-        p.Items[i].PlugState = (i == 4u) ? 0u : 1u;
+        p.Items[i].PlugState = (i == 4u) ? 1u : 0u;
         p.Items[i].HasCaps = (i == 4u) ? 0u : 1u;
         p.Items[i].EncoderCaps = kCaps[i];
     }
@@ -234,10 +234,44 @@ static void test_bar5_loss_desired_pwr_and_toctou(void)
     CHECK(regs.ReadCount == readsBefore);
 }
 
+static void test_active_high_five_path_hpd_polarity(void)
+{
+    static const uint32_t kRawHpdStatus[PHX_DDC_ENGINES] = {
+        0x12u, 0x00u, 0x00u, 0x12u, 0x00u
+    };
+    FAKE_SEG2 regs;
+    PHX_PORTS ports = make_five_phx_ports();
+    PHX_EXT_SNAPSHOT snap;
+    unsigned i;
+
+    populate_baseline_regs(&regs);
+    for (i = 0u; i < PHX_DDC_ENGINES; i++) {
+        ports.Items[i].PlugState = 0u;
+        fake_set(&regs, PHX_EXT_REG_HPD0_INT_STATUS + i * PHX_EXT_REG_HPD_STRIDE, kRawHpdStatus[i]);
+        fake_set(&regs, PHX_EXT_REG_HPD0_CONTROL + i * PHX_EXT_REG_HPD_STRIDE, PHX_EXT_HPD_EN_MASK);
+    }
+
+    CHECK(PhxExtCaptureSnapshot(fake_read_seg2, &regs, &ports, 8u, &snap) == 1);
+    CHECK(snap.Valid == 1u && snap.PortCount == 5u);
+    CHECK(snap.RouteResolved[0] == 1u && snap.Routes[0].HpdEngine == 0u && snap.PortStatus[0].Hpd == PHX_HPD_HIGH);
+    CHECK(snap.RouteResolved[1] == 1u && snap.Routes[1].HpdEngine == 1u && snap.PortStatus[1].Hpd == PHX_HPD_LOW);
+    CHECK(snap.RouteResolved[2] == 1u && snap.Routes[2].HpdEngine == 2u && snap.PortStatus[2].Hpd == PHX_HPD_LOW);
+    CHECK(snap.RouteResolved[3] == 1u && snap.Routes[3].HpdEngine == 3u && snap.PortStatus[3].Hpd == PHX_HPD_HIGH);
+    CHECK(snap.RouteResolved[4] == 1u && snap.Routes[4].HpdEngine == 4u && snap.PortStatus[4].Hpd == PHX_HPD_LOW);
+
+    /* PlugState != 0 means active-low: 0x12 inverts to LOW, 0x00 inverts to HIGH. */
+    ports.Items[3].PlugState = 1u;
+    ports.Items[4].PlugState = 1u;
+    CHECK(PhxExtCaptureSnapshot(fake_read_seg2, &regs, &ports, 9u, &snap) == 1);
+    CHECK(snap.PortStatus[3].Hpd == PHX_HPD_LOW);
+    CHECK(snap.PortStatus[4].Hpd == PHX_HPD_HIGH);
+}
+
 int main(void)
 {
     test_baseline_crb_dmub_and_ports();
     test_bar5_loss_desired_pwr_and_toctou();
+    test_active_high_five_path_hpd_polarity();
     printf("phoenix dcn314 ext: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

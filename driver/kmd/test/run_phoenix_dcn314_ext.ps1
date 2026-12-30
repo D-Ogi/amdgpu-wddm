@@ -57,7 +57,7 @@ $mutations = [ordered]@{
         why  = 'checking undocumented bit 0x2000 instead of PHX_PORT_USB_C misclassifies ports'
     }
     'drop-plug-polarity' = @{
-        find = "    if (Port->PlugState == 0u) {`n        sense ^= 1u;`n        senseDelayed ^= 1u;`n    }"
+        find = "    if (Port->PlugState != 0u) {`n        sense ^= 1u;`n        senseDelayed ^= 1u;`n    }"
         with = '    if (Port->PlugState == 99u) { sense ^= 1u; senseDelayed ^= 1u; }'
         why  = 'ignoring PlugState polarity reports active-low HPD sense backwards'
     }

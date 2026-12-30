@@ -115,7 +115,8 @@ static inline int PhxExtObservePort(const PHX_PORT *Port, const PHX_EXT_SNAPSHOT
     hpdCtrl = Snap->HpdControl[OutRoute->HpdEngine];
     sense = (hpdInt & PHX_EXT_HPD_SENSE_MASK) != 0u ? 1u : 0u;
     senseDelayed = (hpdInt & PHX_EXT_HPD_SENSE_DELAYED_MASK) != 0u ? 1u : 0u;
-    if (Port->PlugState == 0u) {
+    /* Linux link_factory.c: hpd_active_high = (hpd_info.hpd_active == 0). */
+    if (Port->PlugState != 0u) {
         sense ^= 1u;
         senseDelayed ^= 1u;
     }
