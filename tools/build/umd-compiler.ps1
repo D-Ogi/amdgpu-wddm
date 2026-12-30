@@ -300,6 +300,7 @@ function Assert-Bc250NoCrtImport {
     $imports = & $Dumpbin '/nologo' '/imports' $Binary 2>&1 |
         Where-Object { $_ -match '\.dll$' -and $_ -notmatch '^Dump of file' } |
         ForEach-Object { $_.Trim() } | Sort-Object -Unique
+    if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports failed for $Binary ($LASTEXITCODE)" }
     $bad = $imports | Where-Object { $_ -match '(?i)^(vcruntime|msvcp|msvcr|api-ms-win-crt)' }
     $leaf = [IO.Path]::GetFileName($Binary)
     if ($bad) {
