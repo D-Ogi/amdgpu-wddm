@@ -117,6 +117,10 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
         Result->Outcome = BC250_PATH_REFUSED;
         Result->Picture = BC250_PATH_PICTURE_KEPT;
     }
+    // A failed commit closes presentation (display.c, the commit of the display path), so the single inherited
+    // route closes the mode before it reads the VidPN: a commit that cannot be read never programmed anything.
+    // The DCN 3.1.4 multi-path route below computes its own display state from its timing generators.
+    if (Commit && Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) Device->ModeActive = FALSE;
     if (!Handle) {
         status = DisplayInheritedEmpty(Device, Commit, Supported, Result);
         goto done;
