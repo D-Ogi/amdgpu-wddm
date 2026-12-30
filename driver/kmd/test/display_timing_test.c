@@ -49,6 +49,7 @@ static void GuardLog(const char* fmt,...)
 #define PASSIVE_LEVEL 0
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 #define RtlZeroMemory(p,n) memset(p,0,n)
+#define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define D3DKMDT_FREQUENCY_NOTSPECIFIED 0xFFFFFFFEu
 #define D3DKMDT_VSS_OTHER 255u
 #define D3DDDI_VSSLO_PROGRESSIVE 1u
@@ -262,7 +263,9 @@ static void Mode(BC250_DEVICE* d,ULONG w,ULONG h,ULONG ht,ULONG vt,ULONG pixel)
     qpc=0;polls=0;period=200000;frameBase=0;
     stopped=unstable=routeTear=modeTear=skipEdge=frozenQpc=0;stallExtra=0;
     memset(routes,0,sizeof(routes));d->InheritedTmds=FALSE;
-    d->Mmio=d;d->FullWddm=1;d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Post.Width=w;d->Post.Height=h;
+    /* pnp.c pairs the backend with the display IP row of the identity, so DCN 2.01 never runs with a NULL row. */
+    d->Mmio=d;d->FullWddm=1;d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->DcnCaps=&Bc250DcnCaps201;
+    d->Post.Width=w;d->Post.Height=h;
     d->Post.Pitch=w*4;PipeFixture(w,h,w,h);
     values[TimingControl]=OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK;
     values[TimingPixelControl]=OTG0_PIXEL_RATE_CNTL__DP_DTO0_ENABLE_MASK;
@@ -643,23 +646,31 @@ int main(int argc,char** argv)
             wire.OutputColorSpace=BC250_WIRE_CS_SDR;
             CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
         }
-        /* An identity that no row matches admits nothing above 8 bpc SDR, and the plain tuple still commits. */
+        /* An identity that no row matches leaves no display backend at all: pnp.c asks the production selector for
+         * the pair, and that selector answers NONE for a NULL row. So such a board carries no path, above 8 bpc
+         * SDR or not, and the commit refuses before the wire decode. */
         d.PciId=0;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
+        d.DisplayBackend=Bc250DisplayBackendSelect(1u,d.DcnCaps);
+        CHECK(d.DisplayBackend==BC250_DISPLAY_BACKEND_NONE && d.DcnCaps==NULL);
         wire.WireFormat=BC250_WIRE_FMT_RGB10;wire.OutputColorSpace=BC250_WIRE_CS_HDR10;
         testConnectorCommits=0;
-        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
-        CHECK(!testConnectorCommits);
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_NOT_SUPPORTED);
         wire.WireFormat=BC250_WIRE_FMT_DEFAULT;wire.OutputColorSpace=BC250_WIRE_CS_SDR;
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_NOT_SUPPORTED);
+        CHECK(!testConnectorCommits);
+        /* Back on the board's own row: the plain tuple commits, and the target and the count are refused before the
+         * wire decode reaches the connector. */
+        d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
+        d.DisplayBackend=Bc250DisplayBackendSelect(1u,d.DcnCaps);
+        CHECK(d.DisplayBackend==BC250_DISPLAY_BACKEND_DCN_2_01);
         testConnectorCommitFlags=0xFFFFFFFFul;
         CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_SUCCESS && testConnectorCommits==1);
         CHECK(!(testConnectorCommitFlags & (BC250_PATH_WIRE_10BPC|BC250_PATH_WIRE_HDR10)));
-        /* The target and the count are refused before the wire decode reaches the connector. */
         wire.TargetId=BC250_CHILD_UID+1u;testConnectorCommits=0;
         CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
         wire.TargetId=BC250_CHILD_UID;
         CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,0,&wireResult)==STATUS_INVALID_PARAMETER);
         CHECK(!testConnectorCommits);
-        d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
         testConnectorEnabled=FALSE;testSinkConnected=FALSE;testConnectorCommitStatus=STATUS_SUCCESS;
     }
     {
