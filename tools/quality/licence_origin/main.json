@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6038,
+  "ours": 6039,
   "mixed": 79,
   "foreign": 120
  },
@@ -50,6 +50,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/present-test-kernel.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-radv-header-maps.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

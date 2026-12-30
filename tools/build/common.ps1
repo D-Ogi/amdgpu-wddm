@@ -408,6 +408,49 @@ function Add-MesonVariants([string[]]$Options, $ConfigsFile, [string]$Compiler, 
     return @($Options)
 }
 
+# With /Brepro the two include forms of vulkan_core.h can give VkStructureType
+# two CodeView file names even with -gline-tables-only. ThinLTO then imports
+# two enum definitions and LLVM 23.1.4 can loop while it writes the PDB.
+# Keep these maps after the general source map. The last matching prefix wins.
+function Get-VulkanHeaderDebugMaps([string]$Source, [string]$Build) {
+    $src = $Source.TrimEnd('\', '/')
+    $relative = [IO.Path]::GetRelativePath($Build, $Source).TrimEnd('\', '/')
+    foreach ($sub in 'include\vulkan', 'khronos\Vulkan-Headers\include\vulkan', 'include\vulkan\include\vulkan') {
+        $header = Join-Path $src "$sub\vulkan_core.h"
+        if (Test-Path -LiteralPath $header -PathType Leaf) {
+            "/clang:-fdebug-prefix-map=$src\$sub/vulkan_core.h=$src\$sub\vulkan_core.h"
+            if ($relative -ne $src) {
+                "/clang:-fdebug-prefix-map=$relative\$sub/vulkan_core.h=$src\$sub\vulkan_core.h"
+            }
+        }
+    }
+}
+
+# Check what Meson gave the compiler. A list of object names goes stale when
+# Mesa adds a file. Check all Vulkan compile commands before Ninja starts.
+function Test-RadvHeaderMaps([string]$Source, [string]$Build) {
+    $maps = @(Get-VulkanHeaderDebugMaps $Source $Build)
+    if (!$maps.Count) { throw 'No vulkan_core.h debug path map for RADV ThinLTO' }
+    $relative = [IO.Path]::GetRelativePath($Build, $Source)
+    if ($relative -ne $Source) { $maps = @("/clang:-fdebug-prefix-map=$relative=$Source") + $maps }
+    $commands = Get-Content -LiteralPath (Join-Path $Build 'compile_commands.json') -Raw | ConvertFrom-Json
+    $counts = [ordered]@{ radv = 0; vulkan = 0 }
+    foreach ($c in $commands) {
+        $path = $c.output.Replace('\', '/')
+        if ($path.StartsWith('src/amd/vulkan/')) { $counts.radv++ }
+        elseif ($path.StartsWith('src/vulkan/')) { $counts.vulkan++ }
+        else { continue }
+        $actual = @([regex]::Matches($c.command, '"[^"]*"|\S+') |
+            ForEach-Object { $_.Value.Trim('"') } | Where-Object { $_ -clike '/clang:-fdebug-prefix-map=*' })
+        if ($actual.Count -lt $maps.Count -or
+                ($actual[-$maps.Count..-1] -join ' ') -cne ($maps -join ' ')) {
+            throw "Missing or out-of-order vulkan_core.h debug path map for $path"
+        }
+    }
+    if (!$counts.radv -or !$counts.vulkan) { throw 'Missing RADV or Vulkan compile commands for ThinLTO' }
+    return [ordered]@{ maps = $maps; commands = $counts }
+}
+
 # The MSVC switches that make a meson build give the same bytes from the same commit in another directory
 # (docs/archive/design/reproducible-builds.md). /Brepro: no clock in the objects and the image. /PDBALTPATH:%_PDB%: the
 # CodeView record names the PDB file only. /FC with /d1trimfile: __FILE__ and the hash in the name of an anonymous
@@ -452,24 +495,7 @@ function Add-ReproducibleMesonOptions([string[]]$Options, [string]$Source, [stri
         $compile = '/Brepro' + (($prefixes | ForEach-Object { " /clang:-fmacro-prefix-map=$_=" }) -join '')
         $compile += " /clang:-fdebug-prefix-map=$Build=$token"
         if ($relative -ne $Source) { $compile += " /clang:-fdebug-prefix-map=$relative=$Source" }
-        # With /Brepro, clang-cl skips path canonicalization and keeps the forward slash from
-        # #include <vulkan/vulkan_core.h>, while #include <vulkan/vulkan.h> -> #include "vulkan_core.h"
-        # produces a backslash. Even under -gline-tables-only, clang-cl -gcodeview still emits the full
-        # VkStructureType enum when a function signature takes it, so two DIFile spellings stop ThinLTO
-        # from deduplicating VkStructureType and LLVM 23.1.4 writes a self-referencing LF_FIELDLIST
-        # continuation record that hangs lld-link during PDB emission. Normalize vulkan_core.h to one
-        # backslash spelling after the base prefix map (clang evaluates -fdebug-prefix-map last-match-wins).
-        $srcTrim = $Source.TrimEnd('\', '/')
-        $relTrim = $relative.TrimEnd('\', '/')
-        foreach ($vkSub in 'include\vulkan', 'khronos\Vulkan-Headers\include\vulkan', 'include\vulkan\include\vulkan') {
-            $vkHeader = Join-Path $srcTrim "$vkSub\vulkan_core.h"
-            if (Test-Path -LiteralPath $vkHeader -PathType Leaf) {
-                $compile += " /clang:-fdebug-prefix-map=$srcTrim\$vkSub/vulkan_core.h=$srcTrim\$vkSub\vulkan_core.h"
-                if ($relTrim -ne $srcTrim) {
-                    $compile += " /clang:-fdebug-prefix-map=$relTrim\$vkSub/vulkan_core.h=$srcTrim\$vkSub\vulkan_core.h"
-                }
-            }
-        }
+        foreach ($map in (Get-VulkanHeaderDebugMaps $Source $Build)) { $compile += " $map" }
     } else {
         $compile = "/Brepro /FC /d1trimfile:$Source /d1trimfile:$Build"
     }
