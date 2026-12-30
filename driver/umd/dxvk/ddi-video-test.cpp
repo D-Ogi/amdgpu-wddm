@@ -1108,6 +1108,7 @@ struct LifetimeHarness {
     static inline UINT64 pagingFence=1;
     static inline D3DKMT_HANDLE nextAlloc=100,nextKm=200;
     static inline UINT64 nextImage=10,nextMem=100;
+    static inline UINT lastWidth=64,lastHeight=16;
     static inline unsigned errors=0;
 
     static VkResult VKAPI_PTR vkCreateInstance(const VkInstanceCreateInfo *,const VkAllocationCallbacks *,VkInstance *o) { *o=reinterpret_cast<VkInstance>(1); return VK_SUCCESS; }
@@ -1122,15 +1123,27 @@ struct LifetimeHarness {
     static VkResult VKAPI_PTR vkCreateDevice(VkPhysicalDevice,const VkDeviceCreateInfo *,const VkAllocationCallbacks *,VkDevice *o) { *o=reinterpret_cast<VkDevice>(3); return VK_SUCCESS; }
     static void VKAPI_PTR vkDestroyDevice(VkDevice,const VkAllocationCallbacks *) {}
     static void VKAPI_PTR vkGetDeviceQueue(VkDevice,uint32_t,uint32_t,VkQueue *o) { *o=reinterpret_cast<VkQueue>(4); }
-    static VkResult VKAPI_PTR vkCreateImage(VkDevice,const VkImageCreateInfo *,const VkAllocationCallbacks *,VkImage *o) { *o=reinterpret_cast<VkImage>(nextImage++); return VK_SUCCESS; }
+    static VkResult VKAPI_PTR vkCreateImage(VkDevice,const VkImageCreateInfo *ci,const VkAllocationCallbacks *,VkImage *o) {
+        if (ci) { lastWidth=ci->extent.width; lastHeight=ci->extent.height; }
+        *o=reinterpret_cast<VkImage>(nextImage++); return VK_SUCCESS;
+    }
     static void VKAPI_PTR vkDestroyImage(VkDevice,VkImage,const VkAllocationCallbacks *) {}
     static void VKAPI_PTR vkGetImageSubresourceLayout(VkDevice,VkImage,const VkImageSubresource *s,VkSubresourceLayout *l) {
         *l={};
-        if (s->aspectMask==VK_IMAGE_ASPECT_PLANE_0_BIT) { l->offset=0; l->size=4096; l->rowPitch=256; }
-        else { l->offset=6144; l->size=2048; l->rowPitch=256; }
+        const UINT64 pitch=(UINT64(lastWidth)+255ull)&~255ull;
+        const UINT64 p0=pitch*UINT64(lastHeight);
+        const UINT64 p1=pitch*UINT64((lastHeight+1u)/2u);
+        const UINT64 p1Off=(p0+4095ull)&~4095ull;
+        if (s->aspectMask==VK_IMAGE_ASPECT_PLANE_0_BIT) { l->offset=0; l->size=p0; l->rowPitch=pitch; }
+        else { l->offset=p1Off; l->size=p1; l->rowPitch=pitch; }
     }
     static void VKAPI_PTR vkGetImageMemoryRequirements(VkDevice,VkImage,VkMemoryRequirements *r) {
-        *r={}; r->size=8192; r->alignment=256; r->memoryTypeBits=1;
+        *r={};
+        const UINT64 pitch=(UINT64(lastWidth)+255ull)&~255ull;
+        const UINT64 p0=pitch*UINT64(lastHeight);
+        const UINT64 p1=pitch*UINT64((lastHeight+1u)/2u);
+        const UINT64 p1Off=(p0+4095ull)&~4095ull;
+        r->size=(p1Off+p1+4095ull)&~4095ull; r->alignment=4096; r->memoryTypeBits=1;
     }
     static VkResult VKAPI_PTR vkAllocateMemory(VkDevice,const VkMemoryAllocateInfo *,const VkAllocationCallbacks *,VkDeviceMemory *o) { *o=reinterpret_cast<VkDeviceMemory>(nextMem++); return VK_SUCCESS; }
     static VkResult VKAPI_PTR vkBindImageMemory(VkDevice,VkImage,VkDeviceMemory,VkDeviceSize) { return VK_SUCCESS; }
@@ -1186,6 +1199,23 @@ struct LifetimeHarness {
 #endif
 
 void test_video_decode_lifetime() {
+    // Pure NV12 output view dimension rules: exact sample area and MB-aligned coded size pass;
+    // smaller (truncating) or larger (unwritten trailing area) views are refused.
+    CHECK(decoder_output_view_size_allowed(1920,1080,1920,1080));
+    CHECK(decoder_output_view_size_allowed(1920,1080,1920,1088));
+    CHECK(!decoder_output_view_size_allowed(1920,1080,16,16));
+    CHECK(!decoder_output_view_size_allowed(1920,1080,1920,1072));
+    CHECK(!decoder_output_view_size_allowed(1920,1080,1920,1078));
+    CHECK(!decoder_output_view_size_allowed(1920,1080,1920,1104));
+    CHECK(!decoder_output_view_size_allowed(1920,1080,1936,1088));
+    CHECK(!decoder_output_view_size_allowed(1920,1080,3840,2160));
+    CHECK(!decoder_output_view_size_allowed(1920,1080,0,1080));
+    CHECK(!decoder_output_view_size_allowed(1920,1080,1920,0));
+    CHECK(decoder_output_view_size_allowed(854,480,854,480));
+    CHECK(decoder_output_view_size_allowed(854,480,864,480));
+    CHECK(!decoder_output_view_size_allowed(854,480,848,480));
+    CHECK(!decoder_output_view_size_allowed(854,480,880,480));
+
     // (e) Host decoder_bytes is freed cleanly even after device loss (owner.context() == nullptr).
     {
         D3D11_1DDI_DEVICEFUNCS resTable{};
@@ -1473,6 +1503,109 @@ void test_video_decode_lifetime() {
                 CHECK(lossOwner.close()==S_OK && !lossOwner.has_live_objects());
             }
             CHECK(texSlotA.refs==0);
+        }
+
+        // (f) OutputView NV12 dimension check in BeginFrame: exact 1920x1080 and MB-aligned 1920x1088
+        // succeed for a 1920x1080 decoder, while too-small (16x16, 1920x1072) and too-large
+        // (1920x1104, 3840x2160) views fail cleanly before binding or initializing FrameDecoder.
+        {
+            DeviceOwner dimOwner; DdiDeviceHandle dimStorage{&dimOwner};
+            D3D10DDI_HDEVICE hDim{&dimStorage};
+            {
+                RuntimeDomain::Scope scope(dimOwner.runtime().domain);
+                CHECK(dimOwner.initialize(args,1,LifetimeHarness::vkGetInstanceProc,funcs,D3D_FEATURE_LEVEL_11_1,services)==S_OK);
+            }
+            LifetimeHarness::errors=0;
+            auto makeSizedNv12=[&](DdiResource &res,int &rtTok,UINT w,UINT h,bool useOther) {
+                eng.useOtherTex=useOther;
+                D3D10DDI_MIPINFO mip{}; mip.TexelWidth=w; mip.TexelHeight=h; mip.TexelDepth=1;
+                D3D11DDIARG_CREATERESOURCE cr{};
+                cr.pMipInfoList=&mip; cr.MipLevels=1; cr.ArraySize=1;
+                cr.ResourceDimension=D3D10DDIRESOURCE_TEXTURE2D;
+                cr.Format=DXGI_FORMAT_NV12; cr.SampleDesc={1,0}; cr.Usage=D3D10_DDI_USAGE_DEFAULT;
+                cr.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE|D3D11_DDI_BIND_DECODER;
+                cr.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED;
+                resTable.pfnCreateResource(hDim,&cr,D3D10DDI_HRESOURCE{&res},D3D10DDI_HRTRESOURCE{&rtTok});
+                CHECK(LifetimeHarness::errors==0 && res.object!=nullptr && res.identity!=0);
+            };
+
+            D3D11_1DDIARG_CREATEVIDEODECODER hdArgs{};
+            hdArgs.Desc.Guid=kDecoderProfileH264;
+            hdArgs.Desc.SampleWidth=1920; hdArgs.Desc.SampleHeight=1080;
+            hdArgs.Desc.OutputFormat=DXGI_FORMAT_NV12;
+            hdArgs.Config=decoder_config_at(0);
+            void *hdSlot=nullptr;
+            D3D11_1DDI_HDECODE hHd{&hdSlot};
+            CHECK(vtable.pfnCreateVideoDecoder(hDim,&hdArgs,hHd,{})==S_OK && hdSlot!=nullptr);
+
+            // Too-small (16x16, 1920x1072) and too-large (1920x1104, 3840x2160) views must all be refused.
+            const UINT badSizes[][2]={{16,16},{1920,1072},{1920,1104},{3840,2160}};
+            int rtTok=20;
+            for (const auto &sz : badSizes) {
+                DdiResource badTex{};
+                makeSizedNv12(badTex,rtTok,sz[0],sz[1],false);
+                ++rtTok;
+                void *bvSlot=nullptr;
+                D3D11_1DDI_HVIDEODECODEROUTPUTVIEW hBv{&bvSlot};
+                D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW va{};
+                va.hDrvResource.pDrvPrivate=&badTex;
+                va.DecodeProfile=kDecoderProfileH264;
+                va.MipSlice=0; va.FirstArraySlice=0; va.ArraySize=1;
+                CHECK(vtable.pfnCreateVideoDecoderOutputView(hDim,&va,hBv,{})==S_OK && bvSlot!=nullptr);
+                D3D11_1DDIARG_VIDEODECODERBEGINFRAME ba{}; ba.hOutputView=hBv;
+                CHECK(vtable.pfnVideoDecoderBeginFrame(hDim,hHd,&ba)==E_OUTOFMEMORY);
+                vtable.pfnDestroyVideoDecoderOutputView(hDim,hBv);
+                resTable.pfnDestroyResource(hDim,D3D10DDI_HRESOURCE{&badTex});
+                CHECK(dev.liveViewUavs==0 && texSlotA.refs==0);
+            }
+
+            // Legal MB-aligned 1920x1088 view MUST succeed on the same 1920x1080 decoder.
+            {
+                DdiResource alignedTex{};
+                makeSizedNv12(alignedTex,rtTok,1920,1088,false);
+                ++rtTok;
+                void *avSlot=nullptr;
+                D3D11_1DDI_HVIDEODECODEROUTPUTVIEW hAv{&avSlot};
+                D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW va{};
+                va.hDrvResource.pDrvPrivate=&alignedTex;
+                va.DecodeProfile=kDecoderProfileH264;
+                va.MipSlice=0; va.FirstArraySlice=0; va.ArraySize=1;
+                CHECK(vtable.pfnCreateVideoDecoderOutputView(hDim,&va,hAv,{})==S_OK && avSlot!=nullptr);
+                D3D11_1DDIARG_VIDEODECODERBEGINFRAME ba{}; ba.hOutputView=hAv;
+                CHECK(vtable.pfnVideoDecoderBeginFrame(hDim,hHd,&ba)==S_OK);
+                vtable.pfnVideoDecoderEndFrame(hDim,hHd);
+                vtable.pfnDestroyVideoDecoderOutputView(hDim,hAv);
+                resTable.pfnDestroyResource(hDim,D3D10DDI_HRESOURCE{&alignedTex});
+                CHECK(dev.liveViewUavs==0 && texSlotA.refs==0);
+            }
+            vtable.pfnDestroyVideoDecoder(hDim,hHd);
+            CHECK(hdSlot==nullptr);
+
+            // Legal exact 1920x1080 view MUST succeed on a fresh 1920x1080 decoder.
+            {
+                CHECK(vtable.pfnCreateVideoDecoder(hDim,&hdArgs,hHd,{})==S_OK && hdSlot!=nullptr);
+                DdiResource exactTex{};
+                makeSizedNv12(exactTex,rtTok,1920,1080,false);
+                void *evSlot=nullptr;
+                D3D11_1DDI_HVIDEODECODEROUTPUTVIEW hEv{&evSlot};
+                D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW va{};
+                va.hDrvResource.pDrvPrivate=&exactTex;
+                va.DecodeProfile=kDecoderProfileH264;
+                va.MipSlice=0; va.FirstArraySlice=0; va.ArraySize=1;
+                CHECK(vtable.pfnCreateVideoDecoderOutputView(hDim,&va,hEv,{})==S_OK && evSlot!=nullptr);
+                D3D11_1DDIARG_VIDEODECODERBEGINFRAME ba{}; ba.hOutputView=hEv;
+                CHECK(vtable.pfnVideoDecoderBeginFrame(hDim,hHd,&ba)==S_OK);
+                vtable.pfnVideoDecoderEndFrame(hDim,hHd);
+                vtable.pfnDestroyVideoDecoderOutputView(hDim,hEv);
+                resTable.pfnDestroyResource(hDim,D3D10DDI_HRESOURCE{&exactTex});
+                vtable.pfnDestroyVideoDecoder(hDim,hHd);
+                CHECK(dev.liveViewUavs==0 && texSlotA.refs==0 && hdSlot==nullptr);
+            }
+
+            {
+                RuntimeDomain::Scope scope(dimOwner.runtime().domain);
+                CHECK(dimOwner.close()==S_OK && !dimOwner.has_live_objects());
+            }
         }
     }
 #endif

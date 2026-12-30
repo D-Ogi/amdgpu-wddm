@@ -32,6 +32,8 @@ using h264dec::dxva::SliceForm;
 // One decoder output view: one array slice of an NV12 texture, and the two plane views the export writes.
 struct OutputView {
     uint64_t textureId=0;          // non-owning DdiResource::identity captured at view creation
+    UINT width=0;                  // texture luma width (mip 0)
+    UINT height=0;                 // texture luma height (mip 0)
     UINT slice=0;
     UINT arraySize=0;              // of the whole texture, which sizes the decoder's store
     ID3D11UnorderedAccessView1 *luma=nullptr;   // plane 0, R8_UINT
@@ -217,6 +219,9 @@ HRESULT APIENTRY lab_decoder_begin(D3D10DDI_HDEVICE,D3D11_1DDI_HDECODE hDecode,c
     OutputView *view=view_of(begin->hOutputView);
     if (!view || !view->textureId || !view->luma || !view->chroma)
         return ddi_status_note(entry,video_refusal(entry),DdiInputs("no output view"));
+    if (!decoder_output_view_size_allowed(d->desc.SampleWidth,d->desc.SampleHeight,view->width,view->height))
+        return ddi_status_note(entry,video_refusal(entry),DdiInputs("view=%ux%u decoder=%ux%u",
+            view->width,view->height,d->desc.SampleWidth,d->desc.SampleHeight));
     try {
         std::string error;
         if (!d->frames) {
@@ -325,12 +330,14 @@ HRESULT APIENTRY lab_decoder_view_create(D3D10DDI_HDEVICE h,const D3D11_1DDIARG_
     D3D11_TEXTURE2D_DESC td{};
     texture->GetDesc(&td);
     texture->Release();
-    if (td.Format!=DXGI_FORMAT_NV12 || args->FirstArraySlice>=td.ArraySize)
-        return ddi_status_note(entry,video_refusal(entry),DdiInputs("format=%u slice=%u of %u",UINT(td.Format),
-            args->FirstArraySlice,td.ArraySize));
+    if (td.Format!=DXGI_FORMAT_NV12 || !td.Width || !td.Height || args->FirstArraySlice>=td.ArraySize)
+        return ddi_status_note(entry,video_refusal(entry),DdiInputs("format=%u size=%ux%u slice=%u of %u",UINT(td.Format),
+            td.Width,td.Height,args->FirstArraySlice,td.ArraySize));
     auto view=std::unique_ptr<OutputView>(new (std::nothrow) OutputView);
     if (!view) return ddi_status_note(entry,E_OUTOFMEMORY,DdiInputs("view"));
     view->textureId=resource->identity;
+    view->width=td.Width;
+    view->height=td.Height;
     view->slice=args->FirstArraySlice;
     view->arraySize=td.ArraySize;
     // The UINT views of the two planes: gpu/shaders/cs_export.hlsl writes the samples as integers.

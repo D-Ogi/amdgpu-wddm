@@ -57,6 +57,18 @@ constexpr bool decoder_size_allowed(UINT width,UINT height) {
     return ((width+15u)/16u)*((height+15u)/16u)<=kDecoderMaxMbs;
 }
 
+// Allowed NV12 output view dimensions for a decoder of `sampleWidth x sampleHeight`:
+// the view must cover the declared sample area and not exceed the macroblock-aligned coded
+// picture size (for example 1920x1080 and 1920x1088 both pass for a 1080p decoder, while
+// smaller views truncate output and larger views leave trailing samples unwritten).
+constexpr bool decoder_output_view_size_allowed(UINT sampleWidth,UINT sampleHeight,UINT viewWidth,UINT viewHeight) {
+    if (!decoder_size_allowed(sampleWidth,sampleHeight) || !viewWidth || !viewHeight) return false;
+    const UINT codedWidth=((sampleWidth+15u)/16u)*16u;
+    const UINT codedHeight=((sampleHeight+15u)/16u)*16u;
+    return viewWidth>=sampleWidth && viewWidth<=codedWidth &&
+        viewHeight>=sampleHeight && viewHeight<=codedHeight;
+}
+
 // The configurations. Two, and the order is the shell's preference: ConfigBitstreamRaw 2 is the short slice
 // control (DXVA_Slice_H264_Short) and 1 is the long one (DXVA_Slice_H264_Long). Both go through the same parser,
 // because the long format still carries the slice NAL unit in the bitstream buffer and the decoder parses the
