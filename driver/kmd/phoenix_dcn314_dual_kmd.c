@@ -2171,6 +2171,44 @@ PhoenixDcn314SetSourceVisibilityForSource(_Inout_ BC250_DEVICE *Device,
 
 /* ---- Race-Free KSPIN_LOCK + KEVENT HPD1..4 Worker & M2 IRQ Gate ----------- */
 
+/* Sets the interrupt enables of one port. Returns the bit of the port when its cached state needs a refresh. */
+static ULONG
+PhxDualKmdConfigurePortHpdIrq(_In_ PHX_DUAL_KMD_CTX *IoCtx, uint32_t HpdEngine, BOOLEAN Enable)
+{
+    ULONG ctlReg, stReg;
+    uint32_t ctlVal = 0u, stVal = 0u;
+    ULONG refresh = 0u;
+
+    stReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_STATUS + HpdEngine * BC250_PHX_DCN314_HPD_STRIDE;
+    ctlReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_CONTROL + HpdEngine * BC250_PHX_DCN314_HPD_STRIDE;
+    if (PhxDualKmdReadSeg2(IoCtx, ctlReg, &ctlVal) != 0 || ctlVal == 0xFFFFFFFFu) {
+        return 0u;
+    }
+    if (Enable) {
+        const BOOLEAN cached = (IoCtx->Dcn->ExtPipe.State == PHX_EXT_STATE_ACTIVE ||
+                                IoCtx->Dcn->ExtPipe.State == PHX_EXT_STATE_CONNECTED) &&
+                               IoCtx->Dcn->ExtPipe.Port.HpdEngine == HpdEngine;
+        BOOLEAN sense;
+        if (PhxDualKmdReadSeg2(IoCtx, stReg, &stVal) != 0 || stVal == 0xFFFFFFFFu) return 0u;
+        sense = (stVal & BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK) != 0u;
+        // Enabling clears the latched edge. Reconcile missed edges at PASSIVE_LEVEL.
+        if (sense != cached || (stVal & BC250_PHX_DCN314_HPD_INT_STATUS_MASK) != 0u) {
+            refresh = 1ul << HpdEngine;
+        }
+        if (sense) {
+            ctlVal &= ~BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
+        } else {
+            ctlVal |= BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
+        }
+        ctlVal |= BC250_PHX_DCN314_HPD_INT_EN_MASK | BC250_PHX_DCN314_HPD_RX_INT_EN_MASK |
+                  BC250_PHX_DCN314_HPD_INT_ACK_MASK | BC250_PHX_DCN314_HPD_RX_INT_ACK_MASK;
+    } else {
+        ctlVal &= ~(BC250_PHX_DCN314_HPD_INT_EN_MASK | BC250_PHX_DCN314_HPD_RX_INT_EN_MASK);
+    }
+    (void)PhxDualKmdWriteSeg2(IoCtx, ctlReg, ctlVal);
+    return refresh;
+}
+
 static ULONG
 PhxDualKmdConfigureExternalHpdIrq(_In_ BC250_DEVICE *Device,
                                   _In_ PHOENIX_KMD_STATE *Kmd,
@@ -2195,39 +2233,11 @@ PhxDualKmdConfigureExternalHpdIrq(_In_ BC250_DEVICE *Device,
     ioCtx.Dcn = Dcn;
     for (i = 1u; i < Kmd->DisplayPorts.Count && i < PHX_DDC_ENGINES; i++) {
         PHX_PORT_ROUTE route;
-        ULONG ctlReg, stReg;
-        uint32_t ctlVal = 0u, stVal = 0u;
         if (!Phx314ResolvePins(&Kmd->DisplayPorts.Items[i], &route) ||
             route.HpdEngine == 0u || route.HpdEngine >= PHX_DDC_ENGINES) {
             continue;
         }
-        stReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_STATUS + route.HpdEngine * BC250_PHX_DCN314_HPD_STRIDE;
-        ctlReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_CONTROL + route.HpdEngine * BC250_PHX_DCN314_HPD_STRIDE;
-        if (PhxDualKmdReadSeg2((void *)&ioCtx, ctlReg, &ctlVal) != 0 || ctlVal == 0xFFFFFFFFu) {
-            continue;
-        }
-        if (Enable) {
-            const BOOLEAN cached = (Dcn->ExtPipe.State == PHX_EXT_STATE_ACTIVE ||
-                                    Dcn->ExtPipe.State == PHX_EXT_STATE_CONNECTED) &&
-                                   Dcn->ExtPipe.Port.HpdEngine == route.HpdEngine;
-            BOOLEAN sense;
-            if (PhxDualKmdReadSeg2((void *)&ioCtx, stReg, &stVal) != 0 || stVal == 0xFFFFFFFFu) continue;
-            sense = (stVal & BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK) != 0u;
-            // Enabling clears the latched edge. Reconcile missed edges at PASSIVE_LEVEL.
-            if (sense != cached || (stVal & BC250_PHX_DCN314_HPD_INT_STATUS_MASK) != 0u) {
-                refresh |= 1ul << route.HpdEngine;
-            }
-            if (sense) {
-                ctlVal &= ~BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
-            } else {
-                ctlVal |= BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
-            }
-            ctlVal |= BC250_PHX_DCN314_HPD_INT_EN_MASK | BC250_PHX_DCN314_HPD_RX_INT_EN_MASK |
-                      BC250_PHX_DCN314_HPD_INT_ACK_MASK | BC250_PHX_DCN314_HPD_RX_INT_ACK_MASK;
-        } else {
-            ctlVal &= ~(BC250_PHX_DCN314_HPD_INT_EN_MASK | BC250_PHX_DCN314_HPD_RX_INT_EN_MASK);
-        }
-        (void)PhxDualKmdWriteSeg2((void *)&ioCtx, ctlReg, ctlVal);
+        refresh |= PhxDualKmdConfigurePortHpdIrq(&ioCtx, route.HpdEngine, Enable);
     }
     Dcn->HpdIrqEnabled = Enable;
     return refresh;
