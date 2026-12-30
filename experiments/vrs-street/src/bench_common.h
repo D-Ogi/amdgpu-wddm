@@ -572,8 +572,10 @@ struct BenchConfig {
     bool              enableMeshShaders = true;
     bool              vrsPair = false;
     bool              vrsDiagnostics = false;
+    bool              vrsBloom = false;
     vrs::StreetPass   streetPass = vrs::StreetPass::Off;
-    bool UseRateMap() const { return streetPass != vrs::StreetPass::Off; }
+    bool UseRateMap() const { return !vrsBloom && streetPass != vrs::StreetPass::Off; }
+    bool UseBloomRate() const { return vrsBloom && streetPass != vrs::StreetPass::Off; }
     bool              meshletView = false;
     bool              geomOnly = false;
     ShaderModelTarget smTarget = ShaderModelTarget::Auto;

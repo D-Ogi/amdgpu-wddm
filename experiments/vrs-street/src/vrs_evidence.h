@@ -51,6 +51,8 @@ struct ImageError {
     uint32_t imageWidth = 0;
     uint32_t imageHeight = 0;
     uint32_t worstFrame = 0;
+    int peak = 0;
+    uint32_t peakFrame = 0;
     uint32_t count = 0;
     double mean = 0;
     double worst = 0;
@@ -64,14 +66,22 @@ struct ImageError {
         if (offPitch < row || onPitch < row || offBytes < row || onBytes < row ||
             (offBytes - row) / offPitch < height - 1 ||
             (onBytes - row) / onPitch < height - 1) return false;
+        // A small but bright highlight can disappear in a whole-frame mean.
+        if (!count) peakFrame = offFrame;
         double total = 0;
         for (size_t y = 0; y < height; ++y) {
             const auto* a = off + y * offPitch;
             const auto* b = on + y * onPitch;
             uint64_t error = 0;
             for (size_t x = 0; x < row; x += 4)
-                for (size_t c = 0; c < 3; ++c)
-                    error += std::abs(int(a[x+c]) - int(b[x+c]));
+                for (size_t c = 0; c < 3; ++c) {
+                    const int delta = std::abs(int(a[x+c]) - int(b[x+c]));
+                    error += delta;
+                    if (delta > peak) {
+                        peak = delta;
+                        peakFrame = offFrame;
+                    }
+                }
             total += double(error);
         }
         const double value = total / (double(width) * height * 3);

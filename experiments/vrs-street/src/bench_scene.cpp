@@ -20,7 +20,7 @@ namespace nagi {
 const char* RateUsage(const BenchResult& r) {
     if (r.error == "vrs_tier2_unsupported") return "unsupported";
     if (!r.ok || !r.valid) return "incomplete";
-    if (r.segment == "diagnostic_off" || r.segment == "vrs_off") return "off";
+    if (r.segment.ends_with("_off")) return "off";
     if (r.segment != "diagnostic_requested" || r.coarseTiles.size() != kRateCount)
         return "unverified";
     if (r.coarseObserved) return "observed_2x2";
@@ -998,12 +998,13 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
         const auto& r = results[i];
         jf << "    {\n";
         if (cfg.vrsPair) {
-            const bool requested = r.segment == "vrs_requested" || r.segment == "diagnostic_requested" ||
-                                   r.segment == "vrs_map_1x1";
+            // cfg.streetPass holds the last pass, even when writing the first result.
+            const bool requested = r.segment.ends_with("_requested") || r.segment.ends_with("_1x1");
+            if (cfg.vrsBloom) jf << "      \"vrs_target\": \"bloom\",\n";
             jf << "      \"vrs_diagnostics\": " << (cfg.vrsDiagnostics ? "true" : "false") << ",\n"
                << "      \"vrs_first_frame\": " << kRateStart << ",\n"
                << "      \"vrs_measured_frames\": " << r.driveSamples.size() << ",\n"
-               << "      \"vrs_opaque_ps_invocations\": ";
+               << (cfg.vrsBloom ? "      \"vrs_bloom_ps_invocations\": " : "      \"vrs_opaque_ps_invocations\": ");
             if (r.ratePsInvocations.empty()) {
                 jf << "null";
             } else {
@@ -1013,7 +1014,7 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
                 jf << "]";
             }
             jf << ",\n";
-            jf << "      \"vrs_map_interval_us\": ";
+            jf << (cfg.vrsBloom ? "      \"vrs_bloom_interval_us\": " : "      \"vrs_map_interval_us\": ");
             if (r.rateIntervalUs.size() == kRateCount) {
                 jf << "[";
                 for (size_t j = 0; j < r.rateIntervalUs.size(); ++j)
@@ -1029,7 +1030,9 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
                     jf << (j ? "," : "") << kRateFrames[j];
                 jf << "],\"mean_rgb_mae_8bit\":" << r.rateError.mean
                    << ",\"worst_rgb_mae_8bit\":" << r.rateError.worst
-                   << ",\"worst_frame\":" << r.rateError.worstFrame << "},\n";
+                   << ",\"worst_frame\":" << r.rateError.worstFrame
+                   << ",\"max_channel_error_8bit\":" << r.rateError.peak
+                   << ",\"max_channel_frame\":" << r.rateError.peakFrame << "},\n";
             } else {
                 jf << "null,\n";
             }
@@ -1070,11 +1073,12 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
                 jf << "]";
             }
             jf << ",\n";
-            const bool verified = cfg.vrsDiagnostics && requested && r.ok && r.valid && r.coarseObserved;
+            const bool map = !cfg.vrsBloom && requested && r.ok && r.valid;
+            const bool verified = cfg.vrsDiagnostics && map && r.coarseObserved;
             const char* usage = RateUsage(r);
             jf << "      \"vrs_usage\": \"" << usage << "\",\n"
                << "      \"vrs_execution\": \"unknown\",\n"
-               << "      \"vrs_map_cost_included\": " << (requested && r.ok && r.valid ? "true" : "false") << ",\n";
+               << "      \"vrs_map_cost_included\": " << (map ? "true" : "false") << ",\n";
             jf << "      \"vrs_requested\": " << (requested ? "true" : "false") << ",\n"
                << "      \"vrs_usage_verified\": "
                << (verified ? "true" : "false") << ",\n"
