@@ -529,7 +529,8 @@ function Invoke-EfiStageRevert {
         [bool]$DryRun = $false,
         $EspCandidates = $null,
         $TpmWitnessProvider = $null,
-        $BcdRunner = $null
+        $BcdRunner = $null,
+        $RecordedStage = $null
     )
     Initialize-EfiStage
     $effectiveDryRun = [bool]($DryRun -or $script:DryRunMode)
@@ -548,6 +549,19 @@ function Invoke-EfiStageRevert {
     if (-not $espRes.Ok) {
         $out.refusal = $espRes.Reason
         return $out
+    }
+    if ($null -ne $RecordedStage) {
+        # A disk number can be reused after a reboot. Require the original, unique volume on that disk
+        # before touching either the boot entry or the files, even if the new disk has no stage.
+        $record = [pscustomobject]$RecordedStage
+        $expected = $record.PSObject.Properties['esp_identity']
+        $identity = $espRes.Selected.Identity.Format()
+        if (-not $expected -or $expected.Value -isnot [string] -or $expected.Value -cne $identity -or
+            $record.disk_number -ne $espRes.Selected.DiskNumber -or $record.media_route -cne $espRes.MediaRoute -or
+            @($espRes.Candidates | Where-Object { $_.Identity.Format() -ceq $identity }).Count -ne 1) {
+            $out.refusal = 'Cannot confirm the recorded EFI partition. Keep the recovery record and check the original disk.'
+            return $out
+        }
     }
     if ($espRes.MediaRoute -eq 'mbr-usb') {
         $l2 = [AmdgpuWddm.EfiStage]::RevertMbrUsbBootLoader($espRes.Selected.VolumeRoot, $effectiveDryRun)

@@ -608,6 +608,12 @@ if ($failed.Count) {
     Exit-Engine -Code 2 -Outcome 'refused' -MessageId 'result.preflight-refused' -Detail (($failed | ForEach-Object { "$($_.check): $($_.detail)" }) -join ' | ')
 }
 
+# Completing a rollback changes the trust available on the next boot. Include Phase 1 in the plan
+# even when this version was verified before the rollback request.
+if ($action.action -eq 'already' -and $efiRecovery.Valid -and $efiRecovery.Action -eq 'rollback' -and $script:EfiBoardDecision.Allowed) {
+    $action = [ordered]@{ action = 'install'; message = $null }
+    $script:EngineAction = $action.action
+}
 $state = $early
 if (-not $state) { $state = [pscustomobject]@{ schema = 1; phase = 'new'; created_utc = [DateTime]::UtcNow.ToString('o'); updated_utc = $null } }
 }
@@ -1344,7 +1350,16 @@ $script:HasFullCksKit = $false
 $script:EfiStageSelected = $false
 $script:EfiStagePhase2 = $false
 $script:ResetWarningShown = $false
-$script:EfiStagePlan = [pscustomobject]@{ selected = $false; stage_in_phase2 = $false; cks_code52 = $false; requires_reset_warning = $false; reason = 'not-evaluated' }
+# A pending recovery blocks discovery, but cannot make a current Code 52 disappear.
+$deviceProblemCode = 0
+$discDev = Get-Variable -Scope Script -Name Device -ValueOnly -ErrorAction SilentlyContinue
+$discSvc = [string](Get-Variable -Scope Script -Name DeviceService -ValueOnly -ErrorAction SilentlyContinue)
+$discExpectedSvc = [string](Get-Variable -Scope Script -Name ServiceName -ValueOnly -ErrorAction SilentlyContinue)
+if ($discDev -and $discExpectedSvc -and $discSvc -eq $discExpectedSvc -and
+    $discDev.PSObject.Properties['ConfigManagerErrorCode'] -and $null -ne $discDev.ConfigManagerErrorCode) {
+    $deviceProblemCode = [int]$discDev.ConfigManagerErrorCode
+}
+$script:EfiStagePlan = Resolve-EfiStagePlan -KernelTrustRoute ([string]$script:KernelTrust.route) -DeviceProblemCode $deviceProblemCode
 $script:EfiDiskChoices = @()
 $script:EfiSelectedDisk = $EfiTargetDisk
 $script:EfiStageProbeEspRoot = ''
@@ -1372,14 +1387,6 @@ try {
                 [bool](($es0.PSObject.Properties['boot_entry_permanent'] -and $es0.boot_entry_permanent) -or
                        ($es0.PSObject.Properties['cks_policy_staged'] -and $es0.cks_policy_staged))
             }
-        }
-        $deviceProblemCode = 0
-        $discDev = Get-Variable -Scope Script -Name Device -ValueOnly -ErrorAction SilentlyContinue
-        $discSvc = [string](Get-Variable -Scope Script -Name DeviceService -ValueOnly -ErrorAction SilentlyContinue)
-        $discExpectedSvc = [string](Get-Variable -Scope Script -Name ServiceName -ValueOnly -ErrorAction SilentlyContinue)
-        if ($discDev -and $discExpectedSvc -and $discSvc -eq $discExpectedSvc -and
-            $discDev.PSObject.Properties['ConfigManagerErrorCode'] -and $null -ne $discDev.ConfigManagerErrorCode) {
-            $deviceProblemCode = [int]$discDev.ConfigManagerErrorCode
         }
         $script:EfiStagePlan = Resolve-EfiStagePlan `
             -Action ([string]$action.action) `
@@ -1436,9 +1443,12 @@ if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
     }
     $isEfiCksTakeoverPlan = ($action.action -eq 'install' -and [string]$state.phase -eq 'efi-cks-pending' -and
         $state.PSObject.Properties['package_version'] -and [string]$state.package_version -and ([string]$state.package_version -ne $packageVersion))
-    $willAbandonEfiCks = ([string]$state.phase -eq 'efi-cks-pending') -and (
-        [bool]$NoEfiStage -or
-        ($isEfiCksTakeoverPlan -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
+    $willAbandonEfiCks = $efiRecovery.Valid -and $script:EfiBoardDecision.Allowed -and (
+        $efiRecovery.Action -eq 'rollback' -or
+        (-not $efiRecovery.Action -and [string]$state.phase -eq 'efi-cks-pending' -and (
+            [bool]$NoEfiStage -or
+            ($isEfiCksTakeoverPlan -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
+        ))
     )
     $abandonEfiUnderSecureBoot = ($willAbandonEfiCks -and $script:SecureBoot -eq 'on')
     $needsPhase1TrustRestart = ($state.phase -in @('new', 'recovered-for-uninstall', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending') -and -not $script:TestSigningActive -and $script:KernelTrust.route -ne 'custom-kernel-signers')
@@ -1780,10 +1790,10 @@ if (-not $efiRecovery.Valid) {
             $revDesc = "revert pending EFI stage boot entry and stage files before switching to test signing ($abandonWhy)"
             if ($script:DryRunMode) {
                 [void](Invoke-Change $revDesc { })
-                $revRes = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -DryRun $true
+                $revRes = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -RecordedStage $state.efi_stage -DryRun $true
             } else {
                 $revRes = Invoke-Change $revDesc {
-                    Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -DryRun $false
+                    Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -RecordedStage $state.efi_stage -DryRun $false
                 }
             }
         } catch {
@@ -1791,27 +1801,34 @@ if (-not $efiRecovery.Valid) {
         }
         if ($revErr -or -not $revRes -or $revRes.ok -isnot [bool] -or -not $revRes.ok) {
             $whyRev = $(if ($revErr) { $revErr } elseif ($revRes -and $revRes.refusal) { [string]$revRes.refusal } else { 'EFI stage revert did not succeed' })
-            Write-Fail "EFI stage revert failed while abandoning efi-cks-pending: $whyRev"
+            Write-Fail "EFI stage revert failed ($abandonWhy): $whyRev"
             Exit-Engine -Code 5 -Outcome 'failed' -MessageId 'result.efi-stage-failed' -Detail $whyRev
         }
         if (-not $script:DryRunMode) {
             Set-StateValue $state 'efi_stage' $null
             Set-StateValue $state 'efi_deferred' $null
-            if (-not $pendingCks) { Save-InstallState $state }
         }
     }
-    $revertedPendingEfiStage = $pendingCks
+    # The current boot can still report CKS after its policy was removed. Persist the cleared stage,
+    # continuation switches and Phase 1 together, including after a repair or an upgrade.
+    $revertedPendingEfiStage = $true
     $NoEfiStage = [switch]$true
     $EfiStage = [switch]$false
     $script:EfiStageSelected = $false
     $script:EfiStagePhase2 = $false
-    if ($pendingCks -and $null -ne $installInputs) {
+    if ($null -ne $installInputs) {
         $nextSwitches = @(@($installInputs.switches) | Where-Object { $_ -ne 'EfiStage' })
         if ($nextSwitches -notcontains 'NoEfiStage') { $nextSwitches += 'NoEfiStage' }
         $installInputs.switches = $nextSwitches
         Save-InstallInputs $state $installInputs
     }
-    if ($pendingCks) { Save-Phase 'new' }
+    if ($script:SecureBoot -eq 'on') {
+        # Keep the boot boundary on disk even if Phase 1 is interrupted before it arms continuation.
+        Save-Phase 'efi-revert-pending'
+        Set-StateValue $state 'phase' 'new'
+    } else {
+        Save-Phase 'new'
+    }
 } elseif ($state.phase -eq 'efi-cks-pending' -and $efiCksTakeover) {
     Save-Phase 'new'
 }

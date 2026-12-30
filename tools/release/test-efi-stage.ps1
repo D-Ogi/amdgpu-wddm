@@ -488,6 +488,20 @@ try {
     Check (-not $mbrL2.ok -and $mbrL2.refusal -match 'no firmware NVRAM boot entry') 'MBR USB refuses Layer 2 NVRAM write'
 
     # 13. Revert removes Layer 2 boot entry + Layer 1 stage files while PRESERVING \EFI\BC250\tpm!
+    # Reused disk number, missing identity and duplicate partition identity all stop before Layer 2.
+    $savedEsp = [pscustomobject]@{ disk_number = $gptCand.DiskNumber; media_route = 'gpt-nvme'; esp_identity = $gptId.Format() }
+    $retry = @{ TargetDisk = $gptCand.DiskNumber; RecordedStage = $savedEsp; EspCandidates = @($gptCand)
+                TpmWitnessProvider = (New-FakeWitnessProvider 'absent'); BcdRunner = $bcdRunner; DryRun = $true }
+    Check ((Invoke-EfiStageRevert @retry).ok) 'revert accepts the recorded partition'
+    foreach ($wrong in $null, $mbrId.Format()) {
+        $savedEsp.esp_identity = $wrong
+        $rejected = Invoke-EfiStageRevert @retry
+        Check (-not $rejected.ok -and $null -eq $rejected.layer2 -and $null -eq $rejected.layer1) 'revert refuses a different or unknown partition before cleanup'
+    }
+    $savedEsp.esp_identity = $gptId.Format()
+    $retry.EspCandidates = @($gptCand, $gptCand)
+    Check (-not (Invoke-EfiStageRevert @retry).ok) 'revert refuses duplicate volume identities'
+
     $revDry = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -DryRun $true -EspCandidates @($gptCand) `
         -TpmWitnessProvider (New-FakeWitnessProvider 'absent') -BcdRunner $bcdRunner
     Check ($revDry.ok -and $null -ne $bcdState.stageGuid -and (Test-Path -LiteralPath (Join-Path $gptEspDir 'EFI\BC250\bc250-stage.efi'))) 'Revert DryRun leaves boot entry and files untouched'
@@ -1518,7 +1532,8 @@ try {
                 component_source_dir = $null
                 command_line_parameters = $null
                 install_switches = @($installInputs.switches)
-                efi_stage = $(if ($StartPhase -eq 'efi-cks-pending') { [pscustomobject]@{ disk_number = 1; media_route = 'gpt-nvme'; boot_entry_pending = $true } } else { $null })
+                efi_stage = $(if ($StartPhase -in 'efi-cks-pending','verified') { [pscustomobject]@{ disk_number = 1; esp_identity = 'GPT:test'; media_route = 'gpt-nvme'; boot_entry_pending = $true } } else { $null })
+                efi_deferred = $(if ($StartPhase -eq 'verified') { 'rollback' } else { $null })
             }
             $action = @{ action = 'install' }
             $efiRecovery = Get-EfiRecoveryState -State $state
@@ -1554,7 +1569,8 @@ try {
                 return [pscustomobject]@{ code = 0; text = 'OK' }
             }
             function Invoke-EfiStageRevert {
-                param($ConfirmRemoveTpmState, $TargetDisk = -1, $DryRun)
+                param($ConfirmRemoveTpmState, $TargetDisk = -1, $DryRun, $RecordedStage)
+                if ($RecordedStage.esp_identity -cne 'GPT:test') { throw 'Missing EFI identity' }
                 [void]$script:MockRevertCalls.Add([int]$TargetDisk)
                 if ($RevertMode -eq 'throw') { throw 'simulated revert exception' }
                 if ($RevertMode -eq 'refuse') { return [pscustomobject]@{ ok = $false; refusal = 'ESP locked' } }
@@ -1622,6 +1638,12 @@ try {
             -and $null -ne $rSbOn.exit_info -and $rSbOn.exit_info.code -eq 0 -and $rSbOn.exit_info.outcome -ceq 'restart-required') `
             'MUST-FIX #2a: reverting efi-cks-pending under SecureBoot=on skips bcdedit, saves efi-revert-pending + NoEfiStage, arms RunOnce, and requests restart'
 
+        $completed = Invoke-MockPhase1Recovery -StartPhase 'verified' -SecureBoot 'on'
+        Check ($completed.reverted -and $completed.phase -ceq 'efi-revert-pending' -and
+            $completed.saved_phases[0] -ceq 'efi-revert-pending' -and
+            $completed.state.kernel_trust_route -ceq 'testsigning' -and $completed.state.install_switches -contains 'NoEfiStage' -and
+            $completed.restarts -contains 'restart.efi-revert' -and -not $completed.native_calls.Count) 'a verified install also waits for replacement trust after rollback'
+
         # Non-EFI takeover under SecureBoot=on also persists NoEfiStage and enters efi-revert-pending safely.
         $rTakeoverSbOn = Invoke-MockPhase1Recovery -NoEfi $false -Takeover $true -HasEfiKit $false -SecureBoot 'on' -KernelRoute 'custom-kernel-signers' -RevertMode 'ok'
         Check ($rTakeoverSbOn.reverted -and $rTakeoverSbOn.phase -ceq 'efi-revert-pending' -and @($rTakeoverSbOn.native_calls).Count -eq 0 `
@@ -1663,6 +1685,28 @@ try {
             'install.ps1 guards Phase 2 EFI stage entry against EfiStagePhase2 and revertedPendingEfiStage'
         Check ($installText -match 'if\s*\(\$abandonEfiUnderSecureBoot\)\s*\{\s*\$restarts\s*\+=\s*2\s*\}\r?\n\s*elseif\s*\(') `
             'install.ps1 makes BitLocker restart count branches mutually exclusive (if/elseif)'
+    }
+
+    # A deferred action suppresses discovery, but the live device warning still belongs in the plan.
+    $discovery = [regex]::Match($installText, '(?ms)^\$script:EfiStagePayload = \$null.*?(?=^\$restarts = 0)')
+    Check $discovery.Success 'found the EFI discovery block'
+    if ($discovery.Success) {
+        & {
+            $script:KernelTrust = [pscustomobject]@{ route = 'custom-kernel-signers' }
+            $script:ServiceName = $script:DeviceService = 'nagyu'
+            $script:Device = [pscustomobject]@{ ConfigManagerErrorCode = 52 }
+            $script:BoardFunctions = @('efi-stage','tpm')
+            $EfiTargetDisk = -1
+            function Write-Info {}
+            function Write-Log($Message) { throw $Message }
+            function Get-EfiStagePayload { throw 'Unexpected EFI discovery during recovery' }
+            foreach ($intent in 'promote','rollback') {
+                $efiRecovery = [pscustomobject]@{ Valid = $true; Action = $intent }
+                . ([scriptblock]::Create($discovery.Value))
+                Check ($script:EfiStagePlan.cks_code52 -and $script:EfiStagePlan.requires_reset_warning -and
+                    -not $script:EfiStageSelected -and -not $script:EfiStagePhase2) "Code 52 remains visible during $intent"
+            }
+        }
     }
 
     # 26. Repair and upgrade preserve the active Windows trust route (test mode stays test mode; CKS stays CKS);

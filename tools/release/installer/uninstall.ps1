@@ -456,16 +456,17 @@ if (-not $efiRecovery.Valid) {
     Write-Warn2 "EFI stage removal skipped. $($efiDecision.Warning)"
 } elseif ($hasEfiState) {
     Write-Step 'EFI stage'
-    $efiTargetDisk = if ($efiRecovery.HasStage) { [int]$state.efi_stage.disk_number } else { -1 }
+    $recordedStage = if ($efiRecovery.HasStage) { $state.efi_stage } else { $null }
+    $efiTargetDisk = if ($recordedStage) { [int]$recordedStage.disk_number } else { -1 }
     $efiRevertDesc = "revert EFI stage boot entry and \\EFI\\BC250 stage files ($(if ($RemoveEfiTpmState) { 'removing \\EFI\\BC250\\tpm as requested' } else { 'preserving \\EFI\\BC250\\tpm state' }))"
     $efiRevert = $null
     try {
         if ($DryRun) {
             [void](Invoke-Change $efiRevertDesc { })
-            $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -DryRun $true
+            $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -RecordedStage $recordedStage -DryRun $true
         } else {
             $efiRevert = Invoke-Change $efiRevertDesc {
-                Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -DryRun $false
+                Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -RecordedStage $recordedStage -DryRun $false
             }
         }
         if ($efiRevert -and $efiRevert.ok -is [bool] -and $efiRevert.ok) {
@@ -519,6 +520,14 @@ foreach ($leaf in 'control', 'control.new', 'control.prev') {
     }
 }
 if ($keepEfiRecovery) {
+    # Retain EFI recovery data, not a claim that the removed driver is still installed.
+    # An unrecognized record must remain intact for manual recovery.
+    if ($state -and $efiRecovery.Valid -and -not $DryRun) {
+        Set-StateValue $state 'phase' 'new'
+        Set-StateValue $state 'package_version' $null
+        Set-StateValue $state 'driver_set' $null
+        Save-InstallState $state
+    }
     Write-Warn2 'EFI removal is incomplete. The installer and its state are kept for recovery.'
     Invoke-Change "remove the payload under $root and keep the installer for EFI recovery" {
         if (Test-Path -LiteralPath $root -PathType Container) {
