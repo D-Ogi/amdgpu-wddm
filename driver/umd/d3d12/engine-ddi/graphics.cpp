@@ -617,10 +617,9 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
     X(pfnIASetIndexBuffer, ia_set_index_buffer)                                                                        \
     X(pfnIASetVertexBuffers, ia_set_vertex_buffers)
 
-// Graphics scoped direct slots (installed on kGraphicsListTable = 0 in BOTH install_direct_list and
-// install_direct_list_pure): run inline under destructor-free RuntimeDomain::DirectGuard (inline domain +
-// BD-592 MXCSR/x87 check + optional TLS PoolTagGuard) when inline_budget > 0, and encode directly into the
-// replay ring once promoted.
+// Graphics scoped direct slots (installed on kGraphicsListTable = 0 by install_direct_list): run inline under
+// destructor-free RuntimeDomain::DirectGuard (inline domain + MXCSR/x87 check + optional TLS PoolTagGuard) when
+// inline_budget > 0, and encode directly into the replay ring once promoted.
 #define ENGINE_DDI_DIRECT_GRAPHICS_SCOPED_SLOTS(X)                                                                     \
     X(pfnDrawInstanced, draw_instanced)                                                                                \
     X(pfnDrawIndexedInstanced, draw_indexed_instanced)                                                                 \
@@ -640,7 +639,7 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
     X(pfnSetComputeRootShaderResourceView, set_compute_root_srv)                                                       \
     X(pfnSetComputeRootUnorderedAccessView, set_compute_root_uav)
 
-// Compute scoped direct slots (installed on both tables in BOTH install_direct_list and install_direct_list_pure).
+// Compute scoped direct slots (installed on both tables by install_direct_list).
 #define ENGINE_DDI_DIRECT_COMPUTE_SCOPED_SLOTS(X)                                                                      \
     X(pfnDispatch, dispatch)                                                                                           \
     X(pfnExecuteIndirect, execute_indirect)                                                                            \
@@ -649,7 +648,7 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
     X(pfnSetPipelineState, set_pipeline_state)                                                                         \
     X(pfnSetDescriptorHeaps, set_descriptor_heaps)
 
-template <class Table, uint32_t TableIndex, bool PureOnly = false> struct DirectTable {
+template <class Table, uint32_t TableIndex> struct DirectTable {
     using Handle = typename DirectFirstArg<decltype(Table{}.pfnDispatch)>::type;
     using HeapListHandle = typename DirectFirstArg<decltype(Table{}.pfnSetDescriptorHeaps)>::type;
     using MeshListHandle = typename DirectFirstArg<decltype(Table{}.pfnDispatchMesh)>::type;
@@ -1235,49 +1234,31 @@ void fill_list_graphics(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_i
 }
 
 namespace {
-template <class Table, bool PureOnly = false> bool install_direct(Table* t, uint32_t table_index) noexcept {
-    if (table_index == kGraphicsListTable) return DirectTable<Table, kGraphicsListTable, PureOnly>::install(t);
-    if (table_index == kComputeListTable) return DirectTable<Table, kComputeListTable, PureOnly>::install(t);
+template <class Table> bool install_direct(Table* t, uint32_t table_index) noexcept {
+    if (table_index == kGraphicsListTable) return DirectTable<Table, kGraphicsListTable>::install(t);
+    if (table_index == kComputeListTable) return DirectTable<Table, kComputeListTable>::install(t);
     return false;
 }
 } // namespace
 
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0092, false>(t, table_index);
+    return install_direct(t, table_index);
 }
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0094, false>(t, table_index);
-}
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0092, true>(t, table_index);
-}
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0094, true>(t, table_index);
+    return install_direct(t, table_index);
 }
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0095, false>(t, table_index);
+    return install_direct(t, table_index);
 }
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0099, false>(t, table_index);
+    return install_direct(t, table_index);
 }
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0108, false>(t, table_index);
+    return install_direct(t, table_index);
 }
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0114, false>(t, table_index);
-}
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0095, true>(t, table_index);
-}
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0099, true>(t, table_index);
-}
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0108, true>(t, table_index);
-}
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* t, uint32_t table_index) noexcept {
-    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0114, true>(t, table_index);
+    return install_direct(t, table_index);
 }
 #endif
 

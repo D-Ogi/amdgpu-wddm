@@ -782,22 +782,11 @@ inline constexpr uint32_t kComputeListTable = 1u;
 // (else false: that table keeps them).
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
-// Fast-Path 1D / 1F / 1G / 1O: installs direct entries for the 20 verified pure-CPU zero-FP state setters plus the 13
-// DirectGuard-guarded direct slots (DrawInstanced, DrawIndexedInstanced, Dispatch, DispatchMesh, RsSetViewports,
-// ClearRenderTargetView, ClearDepthStencilView, ExecuteIndirect, ResourceBarrier, Barrier, SetPipelineState,
-// SetDescriptorHeaps, OMSetRenderTargets: 33 slots on table 0, 13 compute/barrier/indirect slots on table 1).
-// RsSetViewports enters RuntimeDomain::DirectGuard (BD-592 MXCSR/x87 check) without PoolTagGuard.
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* table, uint32_t table_index) noexcept;
 #endif
 // The direct entry records only for a context the shell admits as it admits its own fast entry (the recording
 // binding published): on after that is published, off before it is cleared.

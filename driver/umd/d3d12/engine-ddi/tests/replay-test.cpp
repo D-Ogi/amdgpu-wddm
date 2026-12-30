@@ -2834,6 +2834,43 @@ struct Fp1dSpy {
         fallback_hits.fetch_add(1, std::memory_order_relaxed);
         g_list.pfnBarrier(h, n, b);
     }
+    static D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 make_table() {
+        D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 t = g_list;
+        t.pfnIaSetTopology = fb_topology;
+        t.pfnRsSetScissorRects = fb_scissors;
+        t.pfnOmSetBlendFactor = fb_blend;
+        t.pfnOmSetStencilRef = fb_stencil;
+        t.pfnSetGraphicsRootSignature = fb_grs;
+        t.pfnSetGraphicsRootDescriptorTable = fb_gtable;
+        t.pfnSetGraphicsRoot32BitConstant = fb_gconst;
+        t.pfnSetGraphicsRoot32BitConstants = fb_gconsts;
+        t.pfnSetGraphicsRootConstantBufferView = fb_gcbv;
+        t.pfnSetGraphicsRootShaderResourceView = fb_gsrv;
+        t.pfnSetGraphicsRootUnorderedAccessView = fb_guav;
+        t.pfnIASetIndexBuffer = fb_ib;
+        t.pfnIASetVertexBuffers = fb_vb;
+        t.pfnSetComputeRootSignature = fb_crs;
+        t.pfnSetComputeRootDescriptorTable = fb_ctable;
+        t.pfnSetComputeRoot32BitConstant = fb_cconst;
+        t.pfnSetComputeRoot32BitConstants = fb_cconsts;
+        t.pfnSetComputeRootConstantBufferView = fb_ccbv;
+        t.pfnSetComputeRootShaderResourceView = fb_csrv;
+        t.pfnSetComputeRootUnorderedAccessView = fb_cuav;
+        t.pfnDrawInstanced = fb_draw;
+        t.pfnDrawIndexedInstanced = fb_draw_idx;
+        t.pfnDispatch = fb_dispatch;
+        t.pfnRsSetViewports = fb_viewports;
+        t.pfnSetPipelineState = fb_pso;
+        t.pfnSetDescriptorHeaps = fb_heaps;
+        t.pfnOMSetRenderTargets = fb_rtvs;
+        t.pfnDispatchMesh = fb_mesh;
+        t.pfnClearRenderTargetView = fb_clear_rtv;
+        t.pfnClearDepthStencilView = fb_clear_dsv;
+        t.pfnExecuteIndirect = fb_exec_ind;
+        t.pfnResourceBarrier = fb_res_barrier;
+        t.pfnBarrier = fb_barrier88;
+        return t;
+    }
 };
 
 int main() {
@@ -9683,7 +9720,7 @@ int main() {
         // 31c. DirectTable (0092) + adaptive replay: first K calls execute inline directly via record_direct_scoped,
         //      then op K+1..N promote and encode straight into the replay ring!
         {
-            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = g_list;
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = Fp1dSpy::make_table();
             check(install_direct_list(&dt0, kGraphicsListTable), "adaptive replay: install_direct_list(0092)");
             set_direct_entry(&f.context, true);
             ListBox& dl = f.list();
@@ -9779,7 +9816,7 @@ int main() {
               "invalid ExecuteIndirect still refused");
         // DirectTable(0092) direct entries also drop DrawInstanced, DrawIndexedInstanced and Dispatch cleanly.
         {
-            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = g_list;
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = Fp1dSpy::make_table();
             check(install_direct_list(&dt0, kGraphicsListTable), "null-draw-ceiling (lab): DirectTable(0092) reuse");
             set_direct_entry(&f.context, true);
             ListBox& dl = f.list();
@@ -9844,45 +9881,9 @@ int main() {
     //      ordering across inline -> ring promotion at inline_threshold, fall back on traced/lost/invalid inputs,
     //      and zero-call TLS PoolTagScope tags allocating ops.
     {
-        auto make_spy_table = [] {
-            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 t = g_list;
-            t.pfnIaSetTopology = Fp1dSpy::fb_topology;
-            t.pfnRsSetScissorRects = Fp1dSpy::fb_scissors;
-            t.pfnOmSetBlendFactor = Fp1dSpy::fb_blend;
-            t.pfnOmSetStencilRef = Fp1dSpy::fb_stencil;
-            t.pfnSetGraphicsRootSignature = Fp1dSpy::fb_grs;
-            t.pfnSetGraphicsRootDescriptorTable = Fp1dSpy::fb_gtable;
-            t.pfnSetGraphicsRoot32BitConstant = Fp1dSpy::fb_gconst;
-            t.pfnSetGraphicsRoot32BitConstants = Fp1dSpy::fb_gconsts;
-            t.pfnSetGraphicsRootConstantBufferView = Fp1dSpy::fb_gcbv;
-            t.pfnSetGraphicsRootShaderResourceView = Fp1dSpy::fb_gsrv;
-            t.pfnSetGraphicsRootUnorderedAccessView = Fp1dSpy::fb_guav;
-            t.pfnIASetIndexBuffer = Fp1dSpy::fb_ib;
-            t.pfnIASetVertexBuffers = Fp1dSpy::fb_vb;
-            t.pfnSetComputeRootSignature = Fp1dSpy::fb_crs;
-            t.pfnSetComputeRootDescriptorTable = Fp1dSpy::fb_ctable;
-            t.pfnSetComputeRoot32BitConstant = Fp1dSpy::fb_cconst;
-            t.pfnSetComputeRoot32BitConstants = Fp1dSpy::fb_cconsts;
-            t.pfnSetComputeRootConstantBufferView = Fp1dSpy::fb_ccbv;
-            t.pfnSetComputeRootShaderResourceView = Fp1dSpy::fb_csrv;
-            t.pfnSetComputeRootUnorderedAccessView = Fp1dSpy::fb_cuav;
-            t.pfnDrawInstanced = Fp1dSpy::fb_draw;
-            t.pfnDrawIndexedInstanced = Fp1dSpy::fb_draw_idx;
-            t.pfnDispatch = Fp1dSpy::fb_dispatch;
-            t.pfnRsSetViewports = Fp1dSpy::fb_viewports;
-            t.pfnSetPipelineState = Fp1dSpy::fb_pso;
-            t.pfnSetDescriptorHeaps = Fp1dSpy::fb_heaps;
-            t.pfnOMSetRenderTargets = Fp1dSpy::fb_rtvs;
-            t.pfnDispatchMesh = Fp1dSpy::fb_mesh;
-            t.pfnClearRenderTargetView = Fp1dSpy::fb_clear_rtv;
-            t.pfnClearDepthStencilView = Fp1dSpy::fb_clear_dsv;
-            t.pfnExecuteIndirect = Fp1dSpy::fb_exec_ind;
-            t.pfnResourceBarrier = Fp1dSpy::fb_res_barrier;
-            t.pfnBarrier = Fp1dSpy::fb_barrier88;
-            return t;
-        };
+        auto make_spy_table = [] { return Fp1dSpy::make_table(); };
 
-        // 31e-1: deferred-replay-off + install_direct_list_pure(0092): all 20 pure-CPU state setters bypass fallback
+        // 31e-1: deferred-replay-off + install_direct_list(0092): all 20 pure-CPU state setters bypass fallback
         //        and skip PoolTagScope completely; DrawInstanced runs inline via record_direct_scoped (0 fallback,
         //        still tags); RsSetViewports runs inline via record_direct_scoped<false, false> (0 fallback, 0 tags,
         //        still protected by RuntimeDomain::DirectScope MXCSR masking).
@@ -9895,8 +9896,8 @@ int main() {
                   "FP1D: tag query hook installed to verify pure setters skip PoolTagScope");
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
             const auto vp_before = dt_pure.pfnRsSetViewports;
-            check(install_direct_list_pure(&dt_pure, kGraphicsListTable) && dt_pure.pfnRsSetViewports != vp_before,
-                  "FP1D/1G: install_direct_list_pure installs all pure+scoped slots including RsSetViewports");
+            check(install_direct_list(&dt_pure, kGraphicsListTable) && dt_pure.pfnRsSetViewports != vp_before,
+                  "FP1D/1G: install_direct_list installs all pure+scoped slots including RsSetViewports");
             set_direct_entry(&f.context, true);
             ListBox& l = f.list();
             l.engine.caller = self;
@@ -10157,8 +10158,8 @@ int main() {
             set_direct_domain(&f.context, &dom);
             set_direct_entry(&f.context, true);
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
-            check(install_direct_list_pure(&dt_pure, kGraphicsListTable),
-                  "FP1F: install_direct_list_pure(0092) reuse");
+            check(install_direct_list(&dt_pure, kGraphicsListTable),
+                  "FP1F: install_direct_list(0092) reuse");
 
             struct DomainTagProbe {
                 bc250::umd::RuntimeDomain* dom;
@@ -10375,8 +10376,8 @@ int main() {
             set_direct_domain(&f.context, &dom);
             set_direct_entry(&f.context, true);
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
-            check(install_direct_list_pure(&dt_pure, kGraphicsListTable),
-                  "FP1G: install_direct_list_pure(0092) reuse");
+            check(install_direct_list(&dt_pure, kGraphicsListTable),
+                  "FP1G: install_direct_list(0092) reuse");
 
             // 31g-1: Cached list6/list7 via ListBox (qi_cached=false fallback vs qi_cached=true zero-QI direct).
             ListBox& l = f.list();
