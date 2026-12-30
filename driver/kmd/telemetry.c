@@ -84,12 +84,6 @@ static void TelemetryCollectHwmon(BC250_DEVICE* Device, struct nagi_bc250_teleme
 
 static BOOLEAN TelemetryEnterReader(BC250_DEVICE* Device, const DXGKARG_ESCAPE* Escape, unsigned int Cap)
 {
-    D3DDDI_ESCAPEFLAGS expectedFlags = {0};
-    expectedFlags.NoAdapterSynchronization = 1;
-    if (Escape->Flags.Value != expectedFlags.Value) {
-        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_INVALID_PARAMETER);
-        return FALSE;
-    }
     if (!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
         TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, Cap, STATUS_DELETE_PENDING);
         return FALSE;
@@ -243,6 +237,7 @@ static __declspec(noinline) NTSTATUS TelemetryDispatchPhoenix(_In_ BC250_DEVICE*
 
 NTSTATUS TelemetryEscapeDispatch(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_ESCAPE* Escape)
 {
+    D3DDDI_ESCAPEFLAGS expectedFlags = {0};
     unsigned int cap = 0u;
     BC250_START_PROCEDURE proc;
 
@@ -250,6 +245,12 @@ NTSTATUS TelemetryEscapeDispatch(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_E
         return STATUS_INVALID_PARAMETER;
     if (!nagi_telemetry_buffer_capacity(Escape->PrivateDriverDataSize, &cap))
         return STATUS_INVALID_PARAMETER;
+
+    expectedFlags.NoAdapterSynchronization = 1;
+    if (Escape->Flags.Value != expectedFlags.Value) {
+        TelemetryWriteRefused(Escape->pPrivateDriverData, Escape->PrivateDriverDataSize, cap, STATUS_INVALID_PARAMETER);
+        return STATUS_SUCCESS;
+    }
 
     proc = Bc250StartProcedureOf(Device->Profile);
     if (proc == BC250_PROCEDURE_GC_10_1_3)
