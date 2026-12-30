@@ -196,9 +196,12 @@ class InfGates(unittest.TestCase):
         self.assertEqual([], self.failures(lines, parameters))
 
     def test_the_repository_names_neither_the_properties_nor_the_setting(self):
-        inf = REPO / "driver" / "kmd" / "bc250kmd.inf"
         defaults = REPO / "tools" / "release" / "installer" / "registry-defaults.json"
-        self.assertEqual([], g.check_installation_state(inf, defaults))
+        infs = g.release_infs(REPO)
+        self.assertGreaterEqual(len(infs), 2)
+        for inf in infs:
+            with self.subTest(inf=inf.name):
+                self.assertEqual([], g.check_installation_state(inf, defaults))
 
     # ---- the repository itself -----------------------------------------------------------------
     def test_schema2_report_counts_defaults_and_does_not_claim_runtime_overwrite(self):
@@ -321,15 +324,20 @@ class InfGates(unittest.TestCase):
                 self.assertEqual(list(g.lab_record_lines(text)), [])
 
     def test_the_repository_agrees(self):
-        inf = REPO / "driver" / "kmd" / "bc250kmd.inf"
         defaults = REPO / "tools" / "release" / "installer" / "registry-defaults.json"
-        self.assertEqual([], g.check(inf, defaults))
+        infs = g.release_infs(REPO)
+        self.assertGreaterEqual(len(infs), 2)
+        for inf in infs:
+            with self.subTest(inf=inf.name):
+                self.assertEqual([], g.check(inf, defaults))
 
     def test_the_repository_inf_keeps_crlf(self):
         # The gate reads the INF as text; the file itself must stay CRLF, or the release's Reboot
         # directive and Inf2Cat work on a file Windows does not accept as an INF.
-        data = (REPO / "driver" / "kmd" / "bc250kmd.inf").read_bytes()
-        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+        for inf in g.release_infs(REPO):
+            with self.subTest(inf=inf.name):
+                data = inf.read_bytes()
+                self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
 
 
 if __name__ == "__main__":

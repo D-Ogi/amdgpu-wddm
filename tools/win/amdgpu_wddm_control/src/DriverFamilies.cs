@@ -18,6 +18,8 @@ namespace AmdgpuWddmControl
         public readonly string Status;
         public readonly string Vendor;
         public readonly string Device;
+        public readonly string Subsystem;
+        public readonly string Revision;
         public readonly string AudioDevice;
         public readonly string Name;
         public readonly bool BoardFeatures;
@@ -29,18 +31,22 @@ namespace AmdgpuWddmControl
         public readonly string AudioSubKeyToken;
 
         public DriverFamilyPciEntry(string familyId, string status, string vendor, string device,
-            string audioDevice, string name, bool boardFeatures, string boardProvider = "", string[] functions = null)
+            string audioDevice, string name, bool boardFeatures, string boardProvider = "", string[] functions = null,
+            string subsystem = "", string revision = "")
         {
             FamilyId = familyId ?? "";
             Status = status ?? "";
             Vendor = vendor ?? "";
             Device = device ?? "";
+            Subsystem = subsystem ?? "";
+            Revision = revision ?? "";
             AudioDevice = audioDevice ?? "";
             Name = name ?? "";
             BoardFeatures = boardFeatures;
             BoardProvider = boardProvider;
             Functions = Array.AsReadOnly(functions == null ? new string[0] : (string[])functions.Clone());
-            HardwareIdPrefix = @"PCI\VEN_" + Vendor + "&DEV_" + Device;
+            HardwareIdPrefix = @"PCI\VEN_" + Vendor + "&DEV_" + Device +
+                (string.IsNullOrEmpty(Subsystem) ? "" : "&SUBSYS_" + Subsystem + "&REV_" + Revision);
             HardwareIdPrefixLower = HardwareIdPrefix.ToLowerInvariant();
             AudioIdPrefix = string.IsNullOrEmpty(AudioDevice) ? "" : (@"PCI\VEN_" + Vendor + "&DEV_" + AudioDevice);
             AudioSubKeyToken = string.IsNullOrEmpty(AudioDevice) ? "" : ("VEN_" + Vendor + "&DEV_" + AudioDevice);
@@ -252,15 +258,26 @@ namespace AmdgpuWddmControl
                     string dev = pci.ContainsKey("device") ? Convert.ToString(pci["device"]).ToUpperInvariant() : "";
                     if (!IsHex4(ven) || !IsHex4(dev))
                         throw new InvalidOperationException("Invalid PCI ID in families.json: " + ven + ":" + dev);
+                    bool hasSub = pci.ContainsKey("subsystem") && pci["subsystem"] != null;
+                    bool hasRev = pci.ContainsKey("revision") && pci["revision"] != null;
+                    if (hasSub != hasRev)
+                        throw new InvalidOperationException("Invalid PCI subsystem or revision in families.json.");
+                    string sub = "";
+                    string rev = "";
+                    if (hasSub)
+                    {
+                        string rawSub = pci["subsystem"] as string;
+                        string rawRev = pci["revision"] as string;
+                        if (rawSub == null || rawRev == null || rawSub.Length != 8 || !IsHex4(rawSub.Substring(0, 4)) || !IsHex4(rawSub.Substring(4)) ||
+                            rawRev.Length != 2 || !IsHex4("00" + rawRev))
+                            throw new InvalidOperationException("Invalid PCI subsystem or revision in families.json.");
+                        sub = rawSub.ToUpperInvariant();
+                        rev = rawRev.ToUpperInvariant();
+                    }
                     if (status == "lab-only")
                     {
                         // Only an explicit subsystem and revision participate in the ownership check.
-                        if (!pci.ContainsKey("subsystem") && !pci.ContainsKey("revision")) continue;
-                        string sub = pci.ContainsKey("subsystem") ? pci["subsystem"] as string : null;
-                        string rev = pci.ContainsKey("revision") ? pci["revision"] as string : null;
-                        if (sub == null || rev == null || sub.Length != 8 || !IsHex4(sub.Substring(0, 4)) || !IsHex4(sub.Substring(4)) ||
-                            rev.Length != 2 || !IsHex4("00" + rev))
-                            throw new InvalidOperationException("Invalid lab PCI subsystem or revision in families.json.");
+                        if (!hasSub) continue;
                         ownerOnly.Add(@"PCI\VEN_" + ven + "&DEV_" + dev + "&SUBSYS_" + sub + "&REV_" + rev);
                         continue;
                     }
@@ -275,7 +292,7 @@ namespace AmdgpuWddmControl
                     var entry = new DriverFamilyPciEntry(
                         fid, status, ven, dev, aud,
                         pci.ContainsKey("name") ? Convert.ToString(pci["name"]) : "",
-                        bf, provider, functions);
+                        bf, provider, functions, sub, rev);
                     list.Add(entry);
                     if (!string.IsNullOrEmpty(entry.AudioIdPrefix))
                     {

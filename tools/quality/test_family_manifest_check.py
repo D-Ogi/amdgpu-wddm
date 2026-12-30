@@ -16,13 +16,18 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def _copy_fixture(dst: Path) -> None:
+    manifest_data = json.loads((REPO / "driver/families.json").read_text(encoding="utf-8"))
+    release_infs = [
+        fam["inf"] for fam in manifest_data.get("families", [])
+        if fam.get("status") == "release" and fam.get("inf")
+    ]
     rel_files = [
         "driver/families.json",
-        "driver/kmd/bc250kmd.inf",
+        *release_infs,
         "driver/kmd/device_profile.h",
         *fmc._collect_tool_files(REPO),
     ]
-    for rel in rel_files:
+    for rel in dict.fromkeys(rel_files):
         src = REPO / rel
         out = dst / rel
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -178,9 +183,49 @@ class FamilyManifestCheckTest(unittest.TestCase):
         # These tests supply their own Phoenix row. A duplicate would mask the intended error.
         data = json.loads(manifest.read_text(encoding="utf-8"))
         phoenix, = [f for f in data["families"] if f["id"] == "phoenix"]
-        self.assertEqual(phoenix["status"], "lab-only")
+        self.assertEqual(phoenix["status"], "release")
         data["families"].remove(phoenix)
         return data
+
+    def test_phoenix_subsystem_mismatch_in_inf_fails(self) -> None:
+        inf = self.tmp / "driver/phoenix/inf/bc250kmd_phoenix.inf"
+        txt = inf.read_text(encoding="utf-8")
+        replaced = txt.replace("SUBSYS_381217AA&REV_04", "SUBSYS_380317AA&REV_04", 1)
+        self.assertNotEqual(txt, replaced)
+        inf.write_text(replaced, encoding="utf-8")
+        errs = fmc.check_repo(self.tmp, check_hardcoded=False)
+        self.assertTrue(any("1002:15BF:380317AA:04" in e for e in errs), errs)
+        self.assertTrue(any("1002:15BF:381217AA:04" in e for e in errs), errs)
+
+    def test_phoenix_revision_mismatch_in_inf_fails(self) -> None:
+        inf = self.tmp / "driver/phoenix/inf/bc250kmd_phoenix.inf"
+        txt = inf.read_text(encoding="utf-8")
+        replaced = txt.replace("SUBSYS_381217AA&REV_04", "SUBSYS_381217AA&REV_05", 1)
+        self.assertNotEqual(txt, replaced)
+        inf.write_text(replaced, encoding="utf-8")
+        errs = fmc.check_repo(self.tmp, check_hardcoded=False)
+        self.assertTrue(any("1002:15BF:381217AA:05" in e for e in errs), errs)
+
+    def test_phoenix_bare_dev_id_without_subsys_rev_fails(self) -> None:
+        inf = self.tmp / "driver/phoenix/inf/bc250kmd_phoenix.inf"
+        txt = inf.read_text(encoding="utf-8")
+        replaced = txt.replace("DEV_15BF&SUBSYS_381217AA&REV_04", "DEV_15BF", 1)
+        self.assertNotEqual(txt, replaced)
+        inf.write_text(replaced, encoding="utf-8")
+        errs = fmc.check_repo(self.tmp, check_hardcoded=False)
+        self.assertTrue(any("1002:15BF" in e for e in errs), errs)
+
+    def test_manifest_partial_subsystem_or_revision_fails(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        original = manifest.read_text(encoding="utf-8")
+        for drop in ("revision", "subsystem"):
+            with self.subTest(drop=drop):
+                data = json.loads(original)
+                phoenix, = [f for f in data["families"] if f["id"] == "phoenix"]
+                del phoenix["pci_ids"][0][drop]
+                manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                errs = fmc.check_repo(self.tmp, check_hardcoded=False)
+                self.assertTrue(any("both subsystem and revision" in e for e in errs), errs)
 
     def test_second_release_inf_missing_fails(self) -> None:
         manifest = self.tmp / "driver/families.json"

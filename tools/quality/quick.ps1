@@ -384,7 +384,7 @@ Check 'pdb-repro' { & pwsh -NoProfile -File "$repo\tools\build\test-pdb-repro.ps
  Check 'version-stamp-records' { & python -m unittest discover -s "$repo\tools\build" -p 'test_versionstamp_records.py' }
  # The driver package's own AddReg against the release defaults table (BD-091): every setting the INF writes is the
  # released value and carries NOCLOBBER, so no install outside our installer closes a gate while another stays open.
- Check 'inf-gates' { & python "$repo\tools\quality\inf_gates.py" --inf "$repo\driver\kmd\bc250kmd.inf" --defaults "$repo\tools\release\installer\registry-defaults.json" --out "$Out\inf-gates" }
+ Check 'inf-gates' { & python "$repo\tools\quality\inf_gates.py" --defaults "$repo\tools\release\installer\registry-defaults.json" --out "$Out\inf-gates" }
 Check 'family-manifest' { & python -B "$repo\tools\quality\family_manifest_check.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_family_manifest_check.py' }; if($LASTEXITCODE -eq 0){ & powershell -NoProfile -NonInteractive -File "$repo\tools\release\test-families.ps1" } }
  # BD-190: every setting the KMD reads is a catalog entry with the same code default. A name outside the catalog
  # reads as 0 at run time, which turned the boot logo and the lab diagnostics off without a log line.
@@ -430,7 +430,13 @@ Check 'bd167probe' { & pwsh -NoProfile -File "$repo\tools\win\bd167probe\test-ho
  Check 'driver-state-infverif' {
   $infverif=Join-Path $Kits 'microsoft.windows.wdk.x64\c\tools\10.0.26100.0\x64\infverif.exe'
   if(-not (Test-Path -LiteralPath $infverif)){throw "InfVerif is required: $infverif"}
-  & $infverif /h /v "$repo\driver\kmd\bc250kmd.inf"
+  $famDoc = Get-Content -LiteralPath "$repo\driver\families.json" -Raw | ConvertFrom-Json
+  $relInfs = @($famDoc.families | Where-Object { $_.status -eq 'release' } | ForEach-Object { $_.inf } | Select-Object -Unique)
+  if ($relInfs.Count -eq 0) { throw 'driver/families.json declares no release INFs' }
+  foreach ($relInf in $relInfs) {
+   & $infverif /h /v (Join-Path $repo $relInf)
+   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
  }
  # Upgrade defaults and explicit clock choices must survive the same registry writes as an installation.
  Check 'registry-defaults' { & powershell -NoProfile -File "$repo\tools\release\test-registry-defaults.ps1" }

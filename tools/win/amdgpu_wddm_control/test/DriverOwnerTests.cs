@@ -36,25 +36,38 @@ static partial class UnitTests
         blocked(select(new string[0]), "empty enumeration");
         blocked(select(new[] { other }), "unrelated card");
         Check(calls.Count == 0, "does not query unrelated packages");
-        foreach (var ids in new[] { new[] { legion }, new[] { other, legion }, new[] { cyan, legion }, new[] { legion, cyan } })
+        foreach (var ids in new[] { new[] { legion }, new[] { other, legion } })
         {
             calls.Clear();
             var owner = select(ids);
-            string label = string.Join("+", ids.Select(i => i == legion ? "Legion" : i == cyan ? "release" : "other"));
-            Check(calls.Count(i => i == legion) == 1 && !calls.Contains(other), label + " reads the correct adapter");
+            string label = string.Join("+", ids.Select(i => i == legion ? "Legion" : "other"));
+            Check(calls.SequenceEqual(new[] { legion }), label + " reads the Phoenix adapter");
+            Check(owner.State == DriverOwnerState.Foreign && owner.Provider == amd.Provider, label + " identifies stock AMD");
+            Check(!owner.AllowsChange && owner.RepairNotice(false) != null && owner.RepairNotice(true) == null, label + " blocks update/repair but allows stopped-install resume");
+        }
+        foreach (var ids in new[] { new[] { cyan, legion }, new[] { legion, cyan } })
+        {
+            calls.Clear();
+            var owner = select(ids);
+            string label = string.Join("+", ids.Select(i => i == legion ? "Legion" : "Cyan"));
+            Check(calls.Count(i => i == legion) == 1 && calls.Count(i => i == cyan) == 1, label + " reads both release adapters");
             Check(owner.State == DriverOwnerState.Foreign && owner.Provider == amd.Provider, label + " identifies stock AMD");
             blocked(owner, label);
         }
-        foreach (var entry in new[] { lab, basic, failed })
+        foreach (var entry in new[] { lab, basic })
         {
             map[legion] = entry;
             calls.Clear();
             string lower = legion.ToLowerInvariant();
             var card = select(new[] { lower });
             Check(calls.SequenceEqual(new[] { lower }) && card.State == entry.State, "reads lower-case ID for " + entry.State);
-            blocked(card, "lab-only " + entry.State);
+            Check(card.AllowsChange && card.RepairNotice(false) == null, "Phoenix release allows change on " + entry.State);
         }
-        Check(!DriverFamilies.MatchesHardwareId(legion) && !DriverFamilies.BuildPnpWqlWhere().Contains("DEV_15BF"), "ownership does not enable release installation");
+        map[legion] = failed;
+        calls.Clear();
+        var failedPhoenix = select(new[] { legion.ToLowerInvariant() });
+        Check(failedPhoenix.State == DriverOwnerState.Unknown && !failedPhoenix.AllowsChange && failedPhoenix.RepairNotice(false) != null, "failed reading blocks Phoenix");
+        Check(DriverFamilies.MatchesHardwareId(legion) && DriverFamilies.BuildPnpWqlWhere().Contains("DEV_15BF&SUBSYS_381217AA&REV_04"), "Phoenix Legion Go is a release target");
         Check(select(new[] { cyan, other }).AllowsChange, "release beside unrelated card");
         map[cyan] = basic;
         Check(select(new[] { cyan }).AllowsChange, "release on BasicDisplay");
@@ -63,23 +76,24 @@ static partial class UnitTests
         blocked(select(new[] { other }), "release card removed before launch");
         map[cyan] = release;
         map[legion] = lab;
-        blocked(select(new[] { cyan, legion }), "release and lab share the service");
-        blocked(select(new[] { legion, cyan }), "shared service in reverse order");
+        blocked(select(new[] { cyan, legion }), "two release targets are ambiguous");
+        blocked(select(new[] { legion, cyan }), "two release targets in reverse order");
         blocked(select(new[] { cyan, cyan.ToLowerInvariant() }), "ambiguous release targets");
         foreach (var id in new[] { legion.Replace("381217AA", "380317AA"), legion.Replace("REV_04", "REV_05"),
-                                    legion.Replace("REV_04", "REV_040"), legion.Replace("DEV_15BF", "DEV_15BF0") })
+                                    legion.Replace("REV_04", "REV_040"), legion.Replace("DEV_15BF", "DEV_15BF0"),
+                                    @"PCI\VEN_1002&DEV_15BF\A" })
         {
             calls.Clear();
             Check(select(new[] { id, cyan }).AllowsChange && calls.SequenceEqual(new[] { cyan }), "wrong subsystem, revision or boundary: " + id);
         }
         map[legion] = amd;
-        foreach (var ids in new[] { new[] { legion }, new string[0], new[] { cyan } })
+        foreach (var ids in new[] { new[] { legion, cyan }, new string[0], new[] { cyan }, new[] { legion } })
         {
             var owner = select(ids);
-            bool repair = ids.Contains(cyan);
+            bool repair = ids.Length == 1;
             var card = HomeStatus.Compute(new StatusInputs { Driver = new DriverCardView { InstallStopped = true }, Owner = owner });
             var line = card.Items.Single(i => i.Text == Strings.T("status.install-stopped"));
-            string label = ids.Length == 0 ? "removed" : ids[0];
+            string label = ids.Length == 0 ? "removed" : string.Join("+", ids);
             Check(repair ? line.Action == "repair" && line.ActionLabel != null : line.Action == null && line.ActionLabel == null, "stopped action " + label);
             Check(line.Next == (repair ? Strings.T("status.install-stopped.next") : owner.RepairNotice(true)), "stopped reason " + label);
             Check(card.Causes.Contains(GuideCause.InstallStopped) == repair, "stopped cause " + label);
@@ -87,7 +101,7 @@ static partial class UnitTests
         foreach (string language in Strings.Languages)
         {
             Strings.Language = language;
-            string notice = select(new[] { legion }).Notice;
+            string notice = select(new[] { cyan, legion }).Notice;
             Check(notice.Contains(amd.Provider) && !notice.Contains("Nagi") && notice.Contains(Strings.T("drv.owner.no-target")), "neutral provider in " + language);
             var missing = select(new string[0]);
             Check(missing.Notice == Strings.T("drv.owner.no-target") && !string.IsNullOrEmpty(missing.Notice), "no target in " + language);

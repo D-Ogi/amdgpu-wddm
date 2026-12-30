@@ -71,7 +71,7 @@
       "id": "phoenix",
       "name": "AMD Phoenix",
       "inf": "driver/phoenix/inf/bc250kmd_phoenix.inf",
-      "status": "lab-only",
+      "status": "release",
       "board_provider": "none",
       "functions": [],
       "pci_ids": [

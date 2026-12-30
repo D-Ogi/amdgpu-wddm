@@ -395,37 +395,69 @@ def report(inf_path, defaults_path, rows, defaults):
     return "\n".join(out)
 
 
+def release_infs(repo):
+    """Return every status == 'release' family INF declared in driver/families.json."""
+    manifest = json.loads((repo / "driver" / "families.json").read_text(encoding="utf-8"))
+    paths = []
+    seen = set()
+    for family in manifest.get("families", []):
+        if family.get("status") != "release":
+            continue
+        inf_rel = family.get("inf")
+        if inf_rel and inf_rel not in seen:
+            seen.add(inf_rel)
+            paths.append(repo / inf_rel)
+    if not paths:
+        raise SystemExit("driver/families.json declares no release INFs")
+    return paths
+
+
 def main(argv=None):
     repo = pathlib.Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--inf", default=str(repo / "driver" / "kmd" / "bc250kmd.inf"))
+    parser.add_argument("--inf", action="append", default=None,
+                        help="INF path to check (repeat for multiple; defaults to all release family INFs)")
     parser.add_argument("--defaults",
                         default=str(repo / "tools" / "release" / "installer" / "registry-defaults.json"))
     parser.add_argument("--out", help="directory for the report of every setting")
     arguments = parser.parse_args(argv)
-    inf_path = pathlib.Path(arguments.inf)
+    inf_paths = [pathlib.Path(p) for p in arguments.inf] if arguments.inf else release_infs(repo)
     defaults_path = pathlib.Path(arguments.defaults)
-    for path in (inf_path, defaults_path):
-        if not path.is_file():
-            print("FAIL %s does not exist" % path)
+    if not defaults_path.is_file():
+        print("FAIL %s does not exist" % defaults_path)
+        return 1
+    for inf_path in inf_paths:
+        if not inf_path.is_file():
+            print("FAIL %s does not exist" % inf_path)
             return 1
-    failures = check(inf_path, defaults_path)
-    rows, _ = read_inf(inf_path)
     defaults = read_defaults(defaults_path)
-    text = report(inf_path, defaults_path, rows, defaults)
+    reports = []
+    total_failures = 0
+    for inf_path in inf_paths:
+        failures = check(inf_path, defaults_path)
+        rows, _ = read_inf(inf_path)
+        text = report(inf_path, defaults_path, rows, defaults)
+        if len(inf_paths) > 1:
+            reports.append("=== %s ===\n%s" % (inf_path.name, text))
+        else:
+            reports.append(text)
+        print("=== %s ===" % inf_path.name if len(inf_paths) > 1 else text)
+        if len(inf_paths) > 1:
+            print(text)
+        if failures:
+            total_failures += len(failures)
+            print()
+            for line in failures:
+                print("FAIL " + line)
+            print("\n%d setting(s) disagree between %s and %s" % (len(failures), inf_path.name, defaults_path.name))
+        else:
+            print("\nPASS %d INF setting(s), %d release default(s), all agreed (%s)"
+                  % (len(rows), len(defaults), inf_path.name))
     if arguments.out:
         directory = pathlib.Path(arguments.out)
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "inf-gates.txt").write_text(text + "\n", encoding="ascii")
-    print(text)
-    if failures:
-        print()
-        for line in failures:
-            print("FAIL " + line)
-        print("\n%d setting(s) disagree between %s and %s" % (len(failures), inf_path.name, defaults_path.name))
-        return 1
-    print("\nPASS %d INF setting(s), %d release default(s), all agreed" % (len(rows), len(defaults)))
-    return 0
+        (directory / "inf-gates.txt").write_text("\n\n".join(reports) + "\n", encoding="ascii")
+    return 1 if total_failures else 0
 
 
 if __name__ == "__main__":
