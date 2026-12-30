@@ -1825,7 +1825,6 @@ if (-not $efiRecovery.Valid) {
     if ($script:SecureBoot -eq 'on') {
         # Keep the boot boundary on disk even if Phase 1 is interrupted before it arms continuation.
         Save-Phase 'efi-revert-pending'
-        Set-StateValue $state 'phase' 'new'
     } else {
         Save-Phase 'new'
     }
@@ -1840,7 +1839,8 @@ if ($action.action -eq 'already') {
     Exit-Engine -Code 0 -Outcome 'already' -MessageId 'result.already'
 }
 if ($SeenDriverOwner -or -not $LogonContinuation) { Set-StateValue $state 'accepted_driver_owner' (Get-DriverOwnerKey $script:DriverOwner) }
-if ($state.phase -in @('new', 'recovered-for-uninstall')) {
+# Offline staging can save the shared state again. Keep the restart phase until the next boot.
+if ($revertedPendingEfiStage -or $state.phase -in @('new', 'recovered-for-uninstall')) {
     Enter-Stage 'test-signing' 'Phase 1: save state, restore point, kernel trust'
     Set-StateValue $state 'previous_service' $script:DeviceService
     Set-StateValue $state 'previous_testsigning' $script:TestSigningConfigured

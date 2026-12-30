@@ -1476,7 +1476,8 @@ try {
                 [string]$KernelRoute = 'custom-kernel-signers',
                 [string]$SecureBoot = 'on',
                 [bool]$TsActive = $false,
-                [string]$RevertMode = 'ok' # 'ok', 'refuse', 'throw'
+                [string]$RevertMode = 'ok', # 'ok', 'refuse', 'throw'
+                [switch]$CancelAfterStaging
             )
             $script:DryRunMode = $false
             $script:KernelTrust = [pscustomobject]@{ route = $KernelRoute; policy_name = 'test-cks' }
@@ -1537,7 +1538,7 @@ try {
             }
             $action = @{ action = 'install' }
             $efiRecovery = Get-EfiRecoveryState -State $state
-            function Save-InstallState($Value) { }
+            function Save-InstallState($Value) { [void]$script:MockSavedPhases.Add($Value.phase) }
             $script:MockRevertCalls = New-Object System.Collections.ArrayList
             $script:MockNativeCalls = New-Object System.Collections.ArrayList
             $script:MockSavedPhases = New-Object System.Collections.ArrayList
@@ -1552,7 +1553,13 @@ try {
             function Write-EngineEvent([string]$k, $v) { }
             function Enter-Stage([string]$id, [string]$t) { }
             function New-RestorePoint { }
-            function Initialize-Closure { }
+            function Initialize-Closure {
+                if ($CancelAfterStaging) {
+                    # Offline firmware updates the saved state immediately before the cancellation point.
+                    Save-InstallState $state
+                    Exit-Engine -Code 1 -Outcome 'cancelled' -MessageId 'after-staging'
+                }
+            }
             function Set-CancelAvailable([bool]$v, [string]$k) { }
             function Set-ResumeAtLogon([string]$a) { [void]$script:MockResumeArgs.Add($a) }
             function Request-Restart([string]$w, [string]$id) { [void]$script:MockRestarts.Add($id) }
@@ -1643,6 +1650,13 @@ try {
             $completed.saved_phases[0] -ceq 'efi-revert-pending' -and
             $completed.state.kernel_trust_route -ceq 'testsigning' -and $completed.state.install_switches -contains 'NoEfiStage' -and
             $completed.restarts -contains 'restart.efi-revert' -and -not $completed.native_calls.Count) 'a verified install also waits for replacement trust after rollback'
+
+        $cancelled = Invoke-MockPhase1Recovery -StartPhase 'verified' -SecureBoot 'on' -CancelAfterStaging
+        Check ($null -ne $cancelled.exit_info -and $cancelled.exit_info.message_id -ceq 'after-staging' -and $cancelled.saved_phases.Count -ge 2 -and
+            $cancelled.saved_phases[-1] -ceq 'efi-revert-pending' -and $cancelled.state.install_switches -contains 'NoEfiStage' -and
+            -not $cancelled.resume_args.Count -and -not $cancelled.restarts.Count) 'offline staging cancellation preserves the revert restart'
+        $retry = Invoke-MockPhase1Recovery -StartPhase $cancelled.saved_phases[-1] -NoEfi $true -SecureBoot 'on'
+        Check ($null -ne $retry.exit_info -and $retry.exit_info.message_id -ceq 'result.testsigning-secureboot' -and -not $retry.native_calls.Count) 'a same-boot retry cannot reuse the old CKS route'
 
         # Non-EFI takeover under SecureBoot=on also persists NoEfiStage and enters efi-revert-pending safely.
         $rTakeoverSbOn = Invoke-MockPhase1Recovery -NoEfi $false -Takeover $true -HasEfiKit $false -SecureBoot 'on' -KernelRoute 'custom-kernel-signers' -RevertMode 'ok'
