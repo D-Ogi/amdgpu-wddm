@@ -16,6 +16,7 @@
 // the gate measures what exists without the rest of the work hiding it.
 #include "../syntax/bitreader.h"
 #include "../syntax/cabac_reader.h"
+#include "../../h264/cabac_tables.h"
 #include "../syntax/cavlc.h"
 #include "../syntax/scaling.h"
 #include "../gpu/d3d11_executor.h"
@@ -51,6 +52,96 @@ bool ReadFile(const char *path, std::vector<uint8_t> &out) {
     return true;
 }
 
+// Exercises CabacRegState directly without per-bin BitReader synchronisation over the full
+// size/alignment matrix and across an I_PCM restart.
+bool CabacRegWindowTest() {
+    using namespace bc250h264;
+    uint8_t bytes[512];
+    uint32_t seed = 131;
+    auto random = [&] { seed = seed * 1664525u + 1013904223u; return seed; };
+    for (unsigned size = 0; size <= 96; ++size) for (unsigned start = 0; start < 8; ++start) {
+        for (auto &v : bytes) v = uint8_t(random() >> 24);
+        BitReader slow(bytes, size), fast(bytes, size);
+        slow.Skip(start);
+        fast.Skip(start);
+        const unsigned t = size & 3, qp = (size + start) % 52;
+        unsigned range = 510, offset = slow.Bits(9);
+        CabacRegState reg;
+        const bool ok = reg.InitFromBitReader(fast);
+        if (ok != (!slow.Error() && offset < 510)) return false;
+        if (!ok) {
+            reg.SyncToBitReader(fast);
+            if (fast.Position() != slow.Position() || !reg.Error()) return false;
+            continue;
+        }
+        uint8_t states[32], state[32], mps[32];
+        for (unsigned i = 0; i < 32; ++i) {
+            const auto &mn = kCabacInitMN[i][t];
+            int value = ((mn[0] * int(qp)) >> 4) + mn[1];
+            value = value < 1 ? 1 : value > 126 ? 126 : value;
+            state[i] = uint8_t(value < 64 ? 63 - value : value - 64);
+            mps[i] = uint8_t(value >= 64);
+            states[i] = uint8_t((state[i] << 1) | mps[i]);
+        }
+        auto normalize = [&] {
+            while (range < 256) {
+                range *= 2;
+                offset = 2 * offset + slow.Bit();
+            }
+        };
+        for (unsigned n = 0; n < 4096 && !slow.Error(); ++n) {
+            const unsigned r = random() >> 16;
+            if (!(r & 15)) {
+                range -= 2;
+                const bool end = offset >= range;
+                if (reg.Terminate() != unsigned(end)) return false;
+                if (end) {
+                    if (reg.Error() != slow.Error()) return false;
+                    break;
+                }
+                normalize();
+            } else if (!(r & 3)) {
+                offset = 2 * offset + slow.Bit();
+                if (reg.Bypass() != unsigned(offset >= range)) return false;
+                if (offset >= range) offset -= range;
+            } else {
+                const unsigned i = (r >> 4) & 31;
+                const unsigned lps = kRangeTabLps[state[i]][(range >> 6) & 3];
+                range -= lps;
+                if (reg.Decision(states, i) != (mps[i] ^ unsigned(offset >= range))) return false;
+                if (offset < range) state[i] = kTransIdxMps[state[i]];
+                else {
+                    offset -= range;
+                    range = lps;
+                    if (!state[i]) mps[i] ^= 1;
+                    state[i] = kTransIdxLps[state[i]];
+                }
+                normalize();
+            }
+            if (reg.Error() != slow.Error()) return false;
+        }
+        reg.SyncToBitReader(fast);
+        if (fast.Position() != slow.Position() || fast.Error() != slow.Error()) return false;
+    }
+
+    for (unsigned bit = 0; bit < 2; ++bit) {
+        memset(bytes, 0, sizeof(bytes));
+        bytes[387] = uint8_t(bit << 6);
+        BitReader r(bytes, sizeof(bytes));
+        CabacRegState reg;
+        if (!reg.InitFromBitReader(r) || reg.Bypass()) return false;
+        reg.SyncToBitReader(r);
+        r.AlignToByte();
+        r.Skip(384 * 8);
+        if (!reg.InitFromBitReader(r)) return false;
+        for (unsigned i = 0; i < 9; ++i) if (reg.Bypass()) return false;
+        if (reg.Bypass() != bit || reg.Error()) return false;
+        reg.SyncToBitReader(r);
+        if (r.Error() || r.Position() != 386 * 8 + 19) return false;
+    }
+    return true;
+}
+
 int SelfTest() {
     unsigned failures = 0;
     auto check = [&](bool ok, const char *what) {
@@ -59,6 +150,7 @@ int SelfTest() {
     };
     check(tests::DecoderBounds() == 0, "picture, reference motion and crop limits");
     check(CavlcSelfTest() == 0, "CAVLC tables decode back to their own entries");
+    check(CabacRegWindowTest(), "CABAC register engine, EOF padding and PCM restart");
     check(CabacSelfTest() == 0, "CABAC tables have their known structure");
     check(ScalingSelfTest() == 0, "scaling tables and fall-back rules");
     check(gpu::PassPlanSelfTest() == 0, "the GPU pass plan of a picture");

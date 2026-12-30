@@ -1,10 +1,11 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// The syntax library's entry: the slices of one picture in, the records of DecodedPicture out.
-// docs/design/h264-compute-decoder.md, "The syntax library".
+// The syntax library's entry: the slices of one picture in, either flat DecodedPicture records
+// or streaming MbRowPacket rows out.
 #pragma once
 #include "params.h"
 #include "records.h"
+#include "row_syntax.h"
 #include <stddef.h>
 #include <span>
 
@@ -43,17 +44,26 @@ public:
     PictureDecoder(const PictureDecoder &) = delete;
     PictureDecoder &operator=(const PictureDecoder &) = delete;
 
-    // Decodes one picture. `slices` are the slice NAL units without start codes, in bitstream order. Each entry of
-    // `motion` that a reference list names holds the MbCount() motion records of that picture.
+    // Decodes one picture into a flat DecodedPicture. `slices` are the slice NAL units without start codes,
+    // in bitstream order. Each entry of `motion` that a reference list names holds the MbCount() motion records.
     PictureStatus Decode(const PictureParams &pp, const ScalingLists &scaling, const ReferenceMotion &motion,
                          const SliceNal *slices, size_t count, DecodedPicture &out);
 
+    // Decodes one picture emitting completed row spans directly into `sink`.
+    // When `outColMotion` is non-null, fills compact co-located motion if `pp.refPic` is true and clears it otherwise.
+    PictureStatus DecodeRows(const PictureParams &pp, const ScalingLists &scaling,
+                             const CompactReferenceMotion &motion,
+                             const SliceNal *slices, size_t count,
+                             RowSinkInterface &sink,
+                             CompactRefMotion *outColMotion,
+                             PictureRowSummary &summary);
+
     // The first reason of the last refusal or syntax error, for a bounded diagnostic line.
     const char *LastReason() const { return m_reason; }
-    // True when that first reason is a feature this decoder does not decode yet (the 8x8 transform).
+    // True when that first reason is a feature this decoder does not decode yet.
     bool LastReasonIsUnimplemented() const { return m_unimplemented; }
 
-    struct State; // the per-picture grids, private to picture_decoder.cpp
+    struct State; // single-row scratch state, private to picture_decoder.cpp
 
 private:
     State *m_state;

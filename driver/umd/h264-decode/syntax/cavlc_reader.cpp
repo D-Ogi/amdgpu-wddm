@@ -3,25 +3,20 @@
 #include "cavlc_reader.h"
 #include "cavlc.h"
 #include "h264_tables.h"
+#include <string.h>
 
 namespace bc250::h264dec {
 using namespace bc250h264;
 
-void CavlcPictureState::Reset(unsigned widthMbs, unsigned heightMbs) {
-    w4 = widthMbs * 4;
-    w2 = widthMbs * 2;
-    luma.assign(size_t(w4) * heightMbs * 4, 0);
-    for (auto &c : chroma) c.assign(size_t(w2) * heightMbs * 2, 0);
-    mbFlags.assign(size_t(widthMbs) * heightMbs, 0);
+void CavlcReader::BeginMb(uint32_t addr, unsigned mbx, uint8_t availMask) {
+    m_addr = addr;
+    m_mbx = mbx;
+    m_avail = availMask;
 }
 
-void CavlcReader::StartMb() {
-    for (unsigned y = 0; y < 4; ++y)
-        for (unsigned x = 0; x < 4; ++x) m_st.luma[size_t(m_pos.mby * 4 + y) * m_st.w4 + m_pos.mbx * 4 + x] = 0;
-    for (auto &c : m_st.chroma)
-        for (unsigned y = 0; y < 2; ++y)
-            for (unsigned x = 0; x < 2; ++x) c[size_t(m_pos.mby * 2 + y) * m_st.w2 + m_pos.mbx * 2 + x] = 0;
-    m_st.mbFlags[m_pos.addr] = 0;
+void CavlcReader::PrepareCodedMb() {
+    memset(m_curLuma, 0, sizeof(m_curLuma));
+    memset(m_curChroma, 0, sizeof(m_curChroma));
 }
 
 bool CavlcReader::MbSkip(bool &skipped) {
@@ -34,7 +29,7 @@ bool CavlcReader::MbSkip(bool &skipped) {
     }
     if (m_run == kNone) {
         const uint32_t run = m_r.Ue();
-        if (m_r.Error() || run > uint32_t(m_pos.widthMbs) * m_pos.heightMbs - m_pos.addr) return false;
+        if (m_r.Error() || run > m_mbCount - m_addr) return false;
         m_run = int32_t(run);
     }
     if (m_run > 0) {
@@ -111,32 +106,44 @@ bool CavlcReader::MbQpDelta(int &delta) {
 }
 
 // Clause 9.2.1: nC from the blocks to the left (A) and above (B). (bx, by) is the 4x4 position inside the
-// macroblock. nN is TotalCoeff of the block, 0 in a skipped macroblock, 16 in an I_PCM one.
+// macroblock. Edge strips already hold 0 for skipped macroblocks and 16 for I_PCM macroblocks.
 int CavlcReader::Nc(int bx, int by, int comp) const {
-    const unsigned size = comp < 0 ? 4 : 2;
-    const std::vector<uint8_t> &grid = comp < 0 ? m_st.luma : m_st.chroma[comp];
-    const unsigned w = comp < 0 ? m_st.w4 : m_st.w2;
-    int n[2] = {0, 0};
-    bool avail[2] = {false, false};
-    for (unsigned k = 0; k < 2; ++k) {
-        const int dx = k == 0 ? bx - 1 : bx, dy = k == 0 ? by : by - 1;
-        if (dx >= 0 && dy >= 0) {
-            avail[k] = true;
-            n[k] = grid[size_t(m_pos.mby * size + unsigned(dy)) * w + m_pos.mbx * size + unsigned(dx)];
-            continue;
+    int nA = 0, nB = 0;
+    bool availA = false, availB = false;
+    if (comp < 0) {
+        if (bx > 0) {
+            availA = true;
+            nA = m_curLuma[unsigned(by) * 4u + unsigned(bx - 1)];
+        } else if (m_avail & 1u) {
+            availA = true;
+            nA = m_left.luma[by];
         }
-        const int32_t a = m_pos.Neighbour(dx < 0 ? -1 : 0, dy < 0 ? -1 : 0);
-        if (a < 0) continue;
-        avail[k] = true;
-        const uint8_t f = m_st.mbFlags[uint32_t(a)];
-        if (f & CavlcPictureState::kPcm) { n[k] = 16; continue; }
-        if (f & CavlcPictureState::kSkipped) { n[k] = 0; continue; }
-        const int gx = int(m_pos.mbx * size) + dx, gy = int(m_pos.mby * size) + dy;
-        n[k] = grid[size_t(gy) * w + size_t(gx)];
+        if (by > 0) {
+            availB = true;
+            nB = m_curLuma[unsigned(by - 1) * 4u + unsigned(bx)];
+        } else if (m_avail & 2u) {
+            availB = true;
+            nB = m_topRow[m_mbx].luma[bx];
+        }
+    } else {
+        if (bx > 0) {
+            availA = true;
+            nA = m_curChroma[comp][unsigned(by) * 2u + unsigned(bx - 1)];
+        } else if (m_avail & 1u) {
+            availA = true;
+            nA = m_left.chroma[comp][by];
+        }
+        if (by > 0) {
+            availB = true;
+            nB = m_curChroma[comp][unsigned(by - 1) * 2u + unsigned(bx)];
+        } else if (m_avail & 2u) {
+            availB = true;
+            nB = m_topRow[m_mbx].chroma[comp][bx];
+        }
     }
-    if (avail[0] && avail[1]) return (n[0] + n[1] + 1) >> 1;
-    if (avail[0]) return n[0];
-    if (avail[1]) return n[1];
+    if (availA && availB) return (nA + nB + 1) >> 1;
+    if (availA) return nA;
+    if (availB) return nB;
     return 0;
 }
 
@@ -146,24 +153,58 @@ bool CavlcReader::Residual(BlockCat cat, unsigned comp, unsigned blkIdx, unsigne
     unsigned bx = 0, by = 0;
     switch (cat) {
     case kCatChromaDc: nC = -1; break;
-    case kCatChromaAc: bx = blkIdx & 1; by = blkIdx >> 1; nC = Nc(int(bx), int(by), int(comp)); break;
+    case kCatChromaAc: bx = blkIdx & 1u; by = blkIdx >> 1; nC = Nc(int(bx), int(by), int(comp)); break;
     case kCatLumaDc: nC = Nc(0, 0, -1); break;
     default: bx = kBlk4x4X[blkIdx]; by = kBlk4x4Y[blkIdx]; nC = Nc(int(bx), int(by), -1); break;
     }
     unsigned total = 0;
     if (!ReadResidualBlockCavlc(m_r, nC, startIdx, endIdx, maxNumCoeff, levels, total)) return false;
     if (cat == kCatChromaAc)
-        m_st.chroma[comp][size_t(m_pos.mby * 2 + by) * m_st.w2 + m_pos.mbx * 2 + bx] = uint8_t(total);
+        m_curChroma[comp][by * 2u + bx] = uint8_t(total);
     else if (cat == kCatLumaAc || cat == kCatLuma4x4)
-        m_st.luma[size_t(m_pos.mby * 4 + by) * m_st.w4 + m_pos.mbx * 4 + bx] = uint8_t(total);
+        m_curLuma[by * 4u + bx] = uint8_t(total);
     return true;
 }
 
-void CavlcReader::EndMb(const MbSummary &s) {
-    uint8_t f = 0;
-    if (s.skip) f |= CavlcPictureState::kSkipped;
-    if (s.pcm) f |= CavlcPictureState::kPcm;
-    m_st.mbFlags[m_pos.addr] = f;
+bool CavlcReader::ChromaAc(unsigned comp, unsigned blkIdx, int32_t *levels, bool &hasCoeffs) {
+    const unsigned bx = blkIdx & 1u, by = blkIdx >> 1;
+    const int nC = Nc(int(bx), int(by), int(comp));
+    unsigned total = 0;
+    if (!ReadResidualBlockCavlc(m_r, nC, 0, 14, 15, levels, total)) return false;
+    m_curChroma[comp][by * 2u + bx] = uint8_t(total);
+    hasCoeffs = total != 0;
+    return true;
+}
+
+void CavlcReader::CommitSkip() {
+    memset(&m_topRow[m_mbx], 0, sizeof(CavlcEdge));
+    memset(&m_left, 0, sizeof(CavlcEdge));
+}
+
+void CavlcReader::CommitPcm() {
+    memset(&m_topRow[m_mbx], 16, sizeof(CavlcEdge));
+    memset(&m_left, 16, sizeof(CavlcEdge));
+}
+
+void CavlcReader::CommitCoded() {
+    CavlcEdge &top = m_topRow[m_mbx];
+    top.luma[0] = m_curLuma[12];
+    top.luma[1] = m_curLuma[13];
+    top.luma[2] = m_curLuma[14];
+    top.luma[3] = m_curLuma[15];
+    for (unsigned c = 0; c < 2; ++c) {
+        top.chroma[c][0] = m_curChroma[c][2];
+        top.chroma[c][1] = m_curChroma[c][3];
+    }
+
+    m_left.luma[0] = m_curLuma[3];
+    m_left.luma[1] = m_curLuma[7];
+    m_left.luma[2] = m_curLuma[11];
+    m_left.luma[3] = m_curLuma[15];
+    for (unsigned c = 0; c < 2; ++c) {
+        m_left.chroma[c][0] = m_curChroma[c][1];
+        m_left.chroma[c][1] = m_curChroma[c][3];
+    }
 }
 
 } // namespace bc250::h264dec

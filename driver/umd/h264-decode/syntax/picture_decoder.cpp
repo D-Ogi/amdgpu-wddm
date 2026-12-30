@@ -10,7 +10,9 @@
 #include "ref_lists.h"
 #include "scaling.h"
 #include "slice_header.h"
+#include <bit>
 #include <string.h>
+#include <type_traits>
 #include <vector>
 
 namespace bc250::h264dec {
@@ -46,7 +48,7 @@ void BuildLevelScale(const uint8_t list[16], LevelScale4 &out) {
     for (unsigned k = 0; k < 16; ++k) weight[kZigZag4x4[k]] = list[k]; // clause 8.5.6, frame scan
     for (unsigned m = 0; m < 6; ++m) {
         for (unsigned pos = 0; pos < 16; ++pos) {
-            const unsigned i = pos >> 2, j = pos & 3; // row, column
+            const unsigned i = pos >> 2, j = pos & 3;
             const unsigned cls = ((i & 1) == 0 && (j & 1) == 0) ? 0 : ((i & 1) && (j & 1)) ? 1 : 2;
             out.v[m][pos] = weight[pos] * kNormAdjust4x4[m][cls];
         }
@@ -71,9 +73,8 @@ int ChromaQp(int qpY, int offset) {
 
 // Clause 8.4.2.3.1: w1 of the implicit mode for every pair (refIdxL0, refIdxL1) of the slice, 32 x 32 entries.
 // w0 is 64 - w1, logWD 5 and both offsets 0.
-void ImplicitWeights(const PictureParams &pp, const RefLists &lists, std::vector<int16_t> &table) {
-    const size_t base = table.size();
-    table.resize(base + 32 * 32, 32);
+void BuildImplicitWeights(const PictureParams &pp, const RefLists &lists, int16_t table[32 * 32]) {
+    for (unsigned i = 0; i < 32 * 32; ++i) table[i] = 32;
     const int64_t curr = CurrentFramePoc(pp);
     for (unsigned i = 0; i < lists.count[0]; ++i) {
         for (unsigned j = 0; j < lists.count[1]; ++j) {
@@ -87,21 +88,10 @@ void ImplicitWeights(const PictureParams &pp, const RefLists &lists, std::vector
             const int tx = (16384 + (td / 2 < 0 ? -(td / 2) : td / 2)) / td;
             const int dsf = Clip3(-1024, 1023, (tb * tx + 32) >> 6);
             if ((dsf >> 2) < -64 || (dsf >> 2) > 128) continue;
-            table[base + i * 32 + j] = static_cast<int16_t>(dsf >> 2);
+            table[i * 32 + j] = static_cast<int16_t>(dsf >> 2);
         }
     }
 }
-enum : uint8_t { kPartNone = 0xFF };
-
-struct MbInfo {
-    int32_t slice = -1;     // index of the slice that decoded it, -1 for not decoded
-    uint8_t kind = kMbConcealed;
-    bool skip = false;
-    bool intra = false;
-    bool pcm = false;
-    uint8_t cbp = 0;
-    uint8_t qpY = 0;
-};
 
 struct SliceContext {
     SliceHeader h;
@@ -110,215 +100,23 @@ struct SliceContext {
     uint16_t index = 0;
 };
 
-} // namespace
-
-struct PictureDecoder::State {
-    // The picture being decoded.
-    const PictureParams *pp = nullptr;
-    DecodedPicture *out = nullptr;
-    unsigned w4 = 0, h4 = 0, w2 = 0;
-    std::vector<MbInfo> mb;
-    std::vector<int8_t> ipred;        // Intra4x4PredMode or Intra8x8PredMode per 4x4 block, -1 when none
-    CavlcPictureState cavlc;          // the nC state of the CAVLC slices
-    CabacPictureState cabac;          // the context derivation state of the CABAC slices
-    std::vector<int16_t> mv[2];       // per luma 4x4 block, x and y
-    std::vector<int8_t> ref[2];       // per luma 4x4 block
-    LevelScale4 scale4[6];
-    LevelScale8 scale8[2];            // intra Y, inter Y
-    const ReferenceMotion *motion = nullptr; // the co-located pictures of the direct prediction
-
-    void Reset(const PictureParams &p, const ReferenceMotion &m, DecodedPicture &o) {
-        pp = &p;
-        motion = &m;
-        out = &o;
-        w4 = p.widthMbs * 4u;
-        h4 = p.heightMbs * 4u;
-        w2 = p.widthMbs * 2u;
-        const size_t n = p.MbCount();
-        mb.assign(n, MbInfo{});
-        ipred.assign(size_t(w4) * h4, -1);
-        if (p.entropyCodingMode) cabac.Reset(unsigned(n));
-        else cavlc.Reset(p.widthMbs, p.heightMbs);
-        for (auto &m : mv) m.assign(size_t(w4) * h4 * 2u, 0);
-        for (auto &r : ref) r.assign(size_t(w4) * h4, -1);
-    }
+struct ColSample {
+    int mv[2];
+    int refIdx;
+    uint8_t surface;
 };
 
-namespace {
+struct FullColMotionAdapter {
+    const ReferenceMotion &rm;
+    using Handle = const MbMotion *;
 
-// The decoding of one slice. One object per slice, so slices can run on separate threads later: it writes only
-// the macroblocks of its own slice, and reads only macroblocks of its own slice through Available().
-class SliceDecoder {
-public:
-    SliceDecoder(PictureDecoder::State &s, SliceContext &c, EntropyReader &e, MbPosition &pos)
-        : m_s(s), m_c(c), m_e(e), m_pos(pos), m_pp(*s.pp), m_out(*s.out) {}
-
-    // Returns false at a syntax error. Macroblocks decoded before it stay decoded.
-    bool Run(const char *&reason);
-    // True when the slice stopped at a feature that this decoder does not decode yet, not at a syntax error.
-    bool Unimplemented() const { return m_unimplemented; }
-
-private:
-    PictureDecoder::State &m_s;
-    SliceContext &m_c;
-    EntropyReader &m_e;
-    MbPosition &m_pos; // shared with the entropy reader
-    const PictureParams &m_pp;
-    DecodedPicture &m_out;
-
-    uint32_t m_curr = 0;
-    bool m_unimplemented = false;
-    unsigned m_mbx = 0, m_mby = 0;
-    int m_qp = 0;          // QPY of the previous macroblock in decoding order (QPY,PRED)
-    uint8_t m_order[16];   // decoding order of the partition that covers each 4x4 block of the current macroblock
-
-    // Clause 6.4.8 and 6.4.9 for this slice: a macroblock is available when it is inside the picture, belongs to
-    // this slice and comes before the current macroblock.
-    bool Available(int mbx, int mby) const {
-        if (mbx < 0 || mby < 0 || mbx >= static_cast<int>(m_pp.widthMbs) || mby >= static_cast<int>(m_pp.heightMbs))
-            return false;
-        const uint32_t a = uint32_t(mby) * m_pp.widthMbs + uint32_t(mbx);
-        return a >= m_c.firstMb && a < m_curr;
+    bool Fetch(unsigned surface, uint32_t mbCount, uint32_t addr, Handle &out) const {
+        return rm.Colocated(surface, mbCount, addr, out);
     }
-    size_t G4(unsigned gx, unsigned gy) const { return size_t(gy) * m_s.w4 + gx; }
-
-    // A neighbouring luma 4x4 block (clause 6.4.11.4). (dx, dy) is the 4x4 position relative to the current
-    // macroblock and can be -1 or 4. Returns false when it is not available. Inside the current macroblock a
-    // block is available only when its partition comes earlier in decoding order than `order`.
-    bool Neighbour4x4(int dx, int dy, unsigned order, size_t &g, uint32_t &mbAddr) const {
-        if (dx >= 0 && dx < 4 && dy >= 0 && dy < 4) {
-            if (m_order[kBlkAt[dy][dx]] >= order) return false;
-            g = G4(m_mbx * 4 + unsigned(dx), m_mby * 4 + unsigned(dy));
-            mbAddr = m_curr;
-            return true;
-        }
-        if (dy >= 4) return false;
-        if (dx >= 4 && dy >= 0) return false; // the macroblock to the right is not decoded yet
-        const int mbx = int(m_mbx) + (dx < 0 ? -1 : dx >= 4 ? 1 : 0);
-        const int mby = int(m_mby) + (dy < 0 ? -1 : 0);
-        if (!Available(mbx, mby)) return false;
-        const int gx = int(m_mbx) * 4 + dx, gy = int(m_mby) * 4 + dy;
-        g = G4(unsigned(gx), unsigned(gy));
-        mbAddr = uint32_t(mby) * m_pp.widthMbs + uint32_t(mbx);
-        return true;
-    }
-
-    bool DecodeMacroblock(const char *&reason);
-    bool DecodeSkip(const char *&reason);
-    void ClearMbGrids();
-    // intraMxMPredModeN of clauses 8.3.1.1 and 8.3.2.1 for the 4x4 block at (dx, dy) relative to the macroblock.
-    // The grid holds Intra4x4PredMode, or Intra8x8PredMode in each 4x4 block of an 8x8 block, so the block next to
-    // the top-left 4x4 block of the current block is the one that both clauses name (n = 1 for A, 2 for B).
-    int NeighbourIntraMode(int dx, int dy, bool &dcFlag) const;
-    bool IntraModes4x4(const char *&reason);
-    bool IntraModes8x8(const char *&reason);
-    bool InterPrediction(unsigned mbType, const char *&reason);
-    // Clause 8.4.1.2: the direct prediction of the 8x8 quadrants in `quads` (bit i for quadrant i).
-    bool DirectMotion(unsigned quads, const char *&reason);
-    bool PutMotion(unsigned x4, unsigned y4, unsigned list, int refIdx, int64_t mvx, int64_t mvy);
-    bool Residual(bool intra16, unsigned cbp, const char *&reason);
-    void ClearLevels() {
-        for (auto &l : m_luma) for (auto &v : l) v = 0;
-        for (auto &l : m_luma8) for (auto &v : l) v = 0;
-        for (auto &v : m_dc) v = 0;
-        for (auto &c : m_cdc) for (auto &v : c) v = 0;
-        for (auto &c : m_cac) for (auto &b : c) for (auto &v : b) v = 0;
-    }
-    void PredictMv(unsigned list, int refIdx, unsigned x4, unsigned y4, unsigned w4, unsigned order,
-                   unsigned shape, unsigned part, int mvp[2]);
-    void FinishRecord(MbRecord &rec, MbMotion &mot, bool intra);
-    void BeginMb();
-    void EndMb(bool skip, bool pcm, bool intra, bool qpDeltaNonZero);
-
-    // The levels of the current macroblock, as the residual syntax delivers them.
-    int32_t m_dc[16];             // Intra16x16DCLevel
-    int32_t m_luma[16][16];       // by luma4x4BlkIdx, in scan order (index 0 is the DC position)
-    int32_t m_luma8[4][64];       // LumaLevel8x8 by luma8x8BlkIdx, in 8x8 scan order
-    int32_t m_cdc[2][4];          // ChromaDCLevel
-    int32_t m_cac[2][4][16];      // ChromaACLevel, index 0 unused
-    uint8_t m_kind = kMbConcealed;
-    uint8_t m_cbp = 0;
-    uint8_t m_i16mode = 0;
-    uint8_t m_chromaMode = 0;
-    int8_t m_modes[16];
-    bool m_direct16 = false; // B_Skip or B_Direct_16x16
-    bool m_t8 = false;       // transform_size_8x8_flag
-    bool m_noSmall = true;   // noSubMbPartSizeLessThan8x8Flag of clause 7.3.5
-    // The spatial direct prediction of the current macroblock (clause 8.4.1.2.2), the same for all its quadrants.
-    bool m_spatialReady = false;
-    bool m_directZero = false;
-    int m_spatialRef[2] = {0, 0};
-    int m_spatialMv[2][2] = {};
-};
-
-bool SliceDecoder::Run(const char *&reason) {
-    const auto &h = m_c.h;
-    m_qp = static_cast<int>(h.SliceQp(m_pp));
-    m_curr = h.firstMbInSlice;
-    const uint32_t count = m_pp.MbCount();
-    for (bool more = true; more;) {
-        if (m_curr >= count) { reason = "macroblock address past the picture"; return false; }
-        if (m_s.mb[m_curr].slice >= 0) { reason = "overlapping macroblock"; return false; }
-        BeginMb();
-        bool skipped = false;
-        if (!h.IsI() && !m_e.MbSkip(skipped)) { reason = "mb_skip_run or mb_skip_flag"; return false; }
-        if (skipped ? !DecodeSkip(reason) : !DecodeMacroblock(reason)) return false;
-        ++m_curr;
-        if (!m_e.MoreData(skipped, more)) { reason = "end of the slice data"; return false; }
-    }
-    return true;
-}
-
-void SliceDecoder::BeginMb() {
-    m_mbx = m_curr % m_pp.widthMbs;
-    m_mby = m_curr / m_pp.widthMbs;
-    m_pos.Set(m_curr);
-    for (auto &o : m_order) o = 0;
-    m_direct16 = false;
-    m_t8 = false;
-    m_noSmall = true;
-    m_spatialReady = false;
-    m_e.StartMb();
-}
-
-void SliceDecoder::ClearMbGrids() {
-    // A neighbour derivation inside the macroblock reads only blocks that are written after this.
-    for (unsigned y = 0; y < 4; ++y)
-        for (unsigned x = 0; x < 4; ++x) {
-            const size_t g = G4(m_mbx * 4 + x, m_mby * 4 + y);
-            m_s.ipred[g] = -1;
-            for (unsigned l = 0; l < 2; ++l) { m_s.ref[l][g] = -1; m_s.mv[l][g * 2] = m_s.mv[l][g * 2 + 1] = 0; }
-        }
-}
-
-bool SliceDecoder::PutMotion(unsigned x4, unsigned y4, unsigned list, int refIdx, int64_t mvx, int64_t mvy) {
-    if (mvx < -32768 || mvx > 32767 || mvy < -32768 || mvy > 32767) return false;
-    const size_t g = G4(m_mbx * 4 + x4, m_mby * 4 + y4);
-    m_s.ref[list][g] = static_cast<int8_t>(refIdx);
-    m_s.mv[list][g * 2] = static_cast<int16_t>(mvx);
-    m_s.mv[list][g * 2 + 1] = static_cast<int16_t>(mvy);
-    return true;
-}
-
-bool SliceDecoder::DirectMotion(unsigned quads, const char *&reason) {
-    const auto &L = m_c.lists;
-    const int e1 = L.list[1][0];
-    if (e1 < 0) { reason = "RefPicList1[0] names no reference picture"; return false; }
-    const RefFrame &pic1 = m_pp.refs[e1];
-    const MbMotion *col = nullptr;
-    if (!m_s.motion->Colocated(pic1.surface, m_pp.MbCount(), m_curr, col)) {
-        reason = "reference motion size";
-        return false;
-    }
-
-    // Clause 8.4.1.2.1 for frames: the co-located 4x4 block, the corner block of its quadrant with
-    // direct_8x8_inference_flag. An intra co-located block gives mvCol 0 and refIdxCol -1.
-    struct Col { int mv[2]; int refIdx; uint8_t surface; };
-    auto colocated = [&](unsigned x, unsigned y) {
-        Col c{{0, 0}, -1, kNoSurface};
-        if (m_pp.direct8x8Inference) { x = (x >> 1) * 3; y = (y >> 1) * 3; }
+    ColSample Read(Handle col, unsigned x, unsigned y) const {
+        ColSample c{{0, 0}, -1, kNoSurface};
         if (!col) return c;
-        const unsigned q = (y >> 1) * 2 + (x >> 1), blk = kBlkAt[y][x];
+        const unsigned q = (y >> 1) * 2u + (x >> 1), blk = kBlkAt[y][x];
         const int l = col->refIdx[0][q] >= 0 ? 0 : col->refIdx[1][q] >= 0 ? 1 : -1;
         if (l < 0) return c;
         c.mv[0] = col->mv[l][blk][0];
@@ -326,24 +124,699 @@ bool SliceDecoder::DirectMotion(unsigned quads, const char *&reason) {
         c.refIdx = col->refIdx[l][q];
         c.surface = col->refSurface[l][q];
         return c;
+    }
+};
+
+struct CompactColMotionAdapter {
+    const CompactReferenceMotion &rm;
+    struct Handle {
+        const CompactRefMotion *pic = nullptr;
+        const ColMbCompact *mb = nullptr;
+    };
+
+    bool Fetch(unsigned surface, uint32_t mbCount, uint32_t addr, Handle &out) const {
+        out = {};
+        if (surface >= 128 || addr >= mbCount) return false;
+        const CompactRefMotion *pic = rm.bySurface[surface];
+        if (!pic || pic->mbs.empty()) return true;
+        if (pic->mbs.size() != mbCount) return false;
+        const ColMbCompact &cm = pic->mbs[addr];
+        if (cm.kind == kColFull && cm.fullIdx >= pic->full.size()) return false;
+        out = {pic, &cm};
+        return true;
+    }
+    ColSample Read(Handle h, unsigned x, unsigned y) const {
+        ColSample c{{0, 0}, -1, kNoSurface};
+        if (!h.mb || h.mb->kind == kColIntra) return c;
+        if (h.mb->kind == kColUniform) {
+            c.mv[0] = h.mb->u.mvx;
+            c.mv[1] = h.mb->u.mvy;
+            c.refIdx = h.mb->refIdx;
+            c.surface = h.mb->refSurface;
+            return c;
+        }
+        const ColMbFull &cf = h.pic->full[h.mb->fullIdx];
+        const unsigned q = (y >> 1) * 2u + (x >> 1), blk = kBlkAt[y][x];
+        if (cf.refIdx[q] < 0) return c;
+        c.mv[0] = cf.mv[blk][0];
+        c.mv[1] = cf.mv[blk][1];
+        c.refIdx = cf.refIdx[q];
+        c.surface = cf.refSurface[q];
+        return c;
+    }
+};
+
+} // namespace
+
+// Single-row L1-resident parser state (~10 KiB touched at 1080p).
+struct PictureDecoder::State {
+    static constexpr unsigned kInlineMaxWidthMbs = 256;
+    static constexpr unsigned kMaxMbWords = (36864u + 63u) / 64u; // 576 words (1,024 B touched at 1080p)
+
+    alignas(64) EdgeMbState topRowInline[kInlineMaxWidthMbs];
+    alignas(64) CavlcEdge cavlcTopInline[kInlineMaxWidthMbs];
+    uint64_t decodedMbBits[kMaxMbWords];
+    LevelScale4 scale4[6];
+    LevelScale8 scale8[2];
+    ScalingLists cachedScaling{};
+    bool scalingReady = false;
+    Rbsp rbsp;
+    MbRowPacket rowPacket;
+
+    // Fallback for pictures wider than 256 macroblocks (degenerate 1D shapes within MbCount <= 36864).
+    std::vector<EdgeMbState> topRowOverflow;
+    std::vector<CavlcEdge> cavlcTopOverflow;
+
+    EdgeMbState *TopRow(unsigned widthMbs) {
+        if (widthMbs <= kInlineMaxWidthMbs) [[likely]] return topRowInline;
+        if (topRowOverflow.size() < widthMbs) topRowOverflow.resize(widthMbs);
+        return topRowOverflow.data();
+    }
+    CavlcEdge *CavlcTop(unsigned widthMbs) {
+        if (widthMbs <= kInlineMaxWidthMbs) [[likely]] return cavlcTopInline;
+        if (cavlcTopOverflow.size() < widthMbs) cavlcTopOverflow.resize(widthMbs);
+        return cavlcTopOverflow.data();
+    }
+    void PreparePicture(uint32_t mbCount, const ScalingLists &scaling) {
+        const size_t words = (size_t(mbCount) + 63u) / 64u;
+        memset(decodedMbBits, 0, words * sizeof(uint64_t));
+        if (!scalingReady || memcmp(&cachedScaling, &scaling, sizeof(ScalingLists)) != 0) {
+            cachedScaling = scaling;
+            scalingReady = true;
+            for (unsigned i = 0; i < 6; ++i) BuildLevelScale(scaling.list4x4[i], scale4[i]);
+            for (unsigned i = 0; i < 2; ++i) BuildLevelScale8(scaling.list8x8[i], scale8[i]);
+        }
+    }
+};
+
+namespace {
+
+// Devirtualized, single-row slice decoder.
+// Commits neighbour edge state, decoded bitmap, and co-located motion only after a macroblock succeeds,
+// so a failed macroblock leaves no partial state for a subsequent slice.
+template<class Reader, class RowSink, class ColRef>
+class SliceDecoder {
+public:
+    static constexpr bool kIsCabac = std::is_same_v<Reader, CabacReader>;
+
+    SliceDecoder(PictureDecoder::State &s, const PictureParams &pp, EdgeMbState *topRow, EdgeMbState &left,
+                 SliceContext &c, Reader &e, RowSink &sink, const ColRef &colRef, CompactRefMotion *outColMotion)
+        : m_s(s), m_pp(pp), m_topRow(topRow), m_left(left), m_c(c), m_e(e), m_sink(sink), m_colRef(colRef),
+          m_outColMotion(outColMotion), m_widthMbs(pp.widthMbs), m_mbCount(pp.MbCount()) {
+        const int e0 = m_c.lists.list[0][0];
+        m_ref0Surface = e0 >= 0 ? m_pp.refs[e0].surface : kNoSurface;
+    }
+
+    bool Run(const char *&reason);
+    bool Unimplemented() const { return m_unimplemented; }
+
+private:
+    PictureDecoder::State &m_s;
+    const PictureParams &m_pp;
+    EdgeMbState *m_topRow;
+    EdgeMbState &m_left;
+    TopLeftCell m_topLeft{};
+    SliceContext &m_c;
+    Reader &m_e;
+    RowSink &m_sink;
+    ColRef m_colRef;
+    CompactRefMotion *m_outColMotion;
+
+    uint32_t m_widthMbs = 0;
+    uint32_t m_mbCount = 0;
+    uint8_t m_ref0Surface = kNoSurface;
+
+    uint32_t m_curr = 0;
+    unsigned m_mbx = 0, m_mby = 0;
+    uint8_t m_avail = 0;
+    bool m_unimplemented = false;
+    int m_qp = 0, m_qpCb = 0, m_qpCr = 0;
+
+    // Per-macroblock working state on the stack (not cleared on P_Skip).
+    uint8_t m_order[16];
+    int16_t m_curMv[2][16][2];
+    int8_t m_curRef[2][4];
+    int8_t m_modes[16];
+    int32_t m_dc[16];
+    int32_t m_luma[16][16];
+    int32_t m_luma8[4][64];
+    int32_t m_cdc[2][4];
+    int32_t m_cac[2][4][16];
+    uint8_t m_kind = kMbConcealed;
+    uint8_t m_cbp = 0;
+    uint8_t m_i16mode = 0;
+    uint8_t m_chromaMode = 0;
+    uint8_t m_chromaAcCoded = 0;
+    bool m_direct16 = false;
+    bool m_t8 = false;
+    bool m_noSmall = true;
+    bool m_hasAbsMvd = false;
+    bool m_uniformL0 = false;
+    bool m_uniformCol = false;
+    bool m_spatialReady = false;
+    bool m_directZero = false;
+    int m_spatialRef[2] = {0, 0};
+    int m_spatialMv[2][2] = {};
+
+    inline void UpdateChromaQp() {
+        m_qpCb = ChromaQp(m_qp, m_pp.chromaQpIndexOffset);
+        m_qpCr = ChromaQp(m_qp, m_pp.secondChromaQpIndexOffset);
+    }
+
+    inline uint8_t ComputeAvailMask() const {
+        const uint32_t first = m_c.firstMb;
+        uint8_t a = 0;
+        if (m_mbx > 0 && m_curr > first) a |= 1u;
+        if (m_mby > 0) {
+            const uint32_t topAddr = m_curr - m_widthMbs;
+            if (topAddr >= first) a |= 2u;
+            if (m_mbx + 1u < m_widthMbs && topAddr + 1u >= first) a |= 4u;
+            if (m_mbx > 0 && topAddr >= first + 1u) a |= 8u;
+        }
+        return a;
+    }
+
+    inline uint8_t ComputeNeighbours() const {
+        uint8_t nb = 0;
+        if (!m_pp.constrainedIntraPred) {
+            nb = m_avail;
+        } else {
+            if ((m_avail & 1u) && (m_left.flags & EdgeMbState::kIntra)) nb |= kIntraAvailA;
+            if ((m_avail & 2u) && (m_topRow[m_mbx].flags & EdgeMbState::kIntra)) nb |= kIntraAvailB;
+            if ((m_avail & 4u) && (m_topRow[m_mbx + 1u].flags & EdgeMbState::kIntra)) nb |= kIntraAvailC;
+            if ((m_avail & 8u) && (m_topLeft.flags & EdgeMbState::kIntra)) nb |= kIntraAvailD;
+        }
+        const unsigned idc = m_c.h.disableDeblockingFilterIdc;
+        if (idc != 1u) {
+            nb |= kFilterInternalEdges;
+            if (m_mbx > 0 && (idc == 0 || (m_avail & 1u))) nb |= kFilterLeftEdge;
+            if (m_mby > 0 && (idc == 0 || (m_avail & 2u))) nb |= kFilterTopEdge;
+        }
+        return nb;
+    }
+
+    inline void SaveTopLeftFromTopRow() {
+        const EdgeMbState &oldTop = m_topRow[m_mbx];
+        m_topLeft.mv[0][0] = oldTop.mv[0][3][0];
+        m_topLeft.mv[0][1] = oldTop.mv[0][3][1];
+        m_topLeft.mv[1][0] = oldTop.mv[1][3][0];
+        m_topLeft.mv[1][1] = oldTop.mv[1][3][1];
+        m_topLeft.ref[0] = oldTop.ref[0][1];
+        m_topLeft.ref[1] = oldTop.ref[1][1];
+        m_topLeft.flags = oldTop.flags;
+    }
+
+    inline void MarkDecoded() {
+        m_s.decodedMbBits[m_curr >> 6] |= uint64_t(1) << (m_curr & 63u);
+    }
+
+    inline bool IsDecoded(uint32_t addr) const {
+        return ((m_s.decodedMbBits[addr >> 6] >> (addr & 63u)) & 1ull) != 0;
+    }
+
+    struct MotionNeighbour {
+        bool avail;
+        int ref;
+        int mv[2];
+    };
+
+    MotionNeighbour FetchMotion(unsigned list, int dx, int dy, unsigned order) const {
+        if (dx >= 0 && dx < 4 && dy >= 0 && dy < 4) {
+            const unsigned blk = kBlkAt[dy][dx];
+            if (m_order[blk] >= order) return {false, -1, {0, 0}};
+            const unsigned q = (unsigned(dy) >> 1) * 2u + (unsigned(dx) >> 1);
+            const int r = m_curRef[list][q];
+            if (r >= 0) return {true, r, {m_curMv[list][blk][0], m_curMv[list][blk][1]}};
+            return {true, -1, {0, 0}};
+        }
+        if (dy >= 4 || (dx >= 4 && dy >= 0)) return {false, -1, {0, 0}};
+        if (dx < 0 && dy >= 0) { // Left MB (A)
+            if (!(m_avail & 1u)) return {false, -1, {0, 0}};
+            const int r = m_left.ref[list][unsigned(dy) >> 1];
+            if (r >= 0) return {true, r, {m_left.mv[list][dy][0], m_left.mv[list][dy][1]}};
+            return {true, -1, {0, 0}};
+        }
+        if (dy < 0 && dx >= 0 && dx < 4) { // Top MB (B)
+            if (!(m_avail & 2u)) return {false, -1, {0, 0}};
+            const EdgeMbState &top = m_topRow[m_mbx];
+            const int r = top.ref[list][unsigned(dx) >> 1];
+            if (r >= 0) return {true, r, {top.mv[list][dx][0], top.mv[list][dx][1]}};
+            return {true, -1, {0, 0}};
+        }
+        if (dy < 0 && dx >= 4) { // Top-right MB (C)
+            if (!(m_avail & 4u)) return {false, -1, {0, 0}};
+            const EdgeMbState &tr = m_topRow[m_mbx + 1u];
+            const int r = tr.ref[list][0];
+            if (r >= 0) return {true, r, {tr.mv[list][0][0], tr.mv[list][0][1]}};
+            return {true, -1, {0, 0}};
+        }
+        // Top-left MB (D): dx < 0 && dy < 0
+        if (!(m_avail & 8u)) return {false, -1, {0, 0}};
+        const int r = m_topLeft.ref[list];
+        if (r >= 0) return {true, r, {m_topLeft.mv[list][0], m_topLeft.mv[list][1]}};
+        return {true, -1, {0, 0}};
+    }
+
+    void PredictMv(unsigned list, int refIdx, unsigned x4, unsigned y4, unsigned w4,
+                   unsigned order, unsigned shape, unsigned part, int mvp[2]) const {
+        MotionNeighbour A = FetchMotion(list, int(x4) - 1, int(y4), order);
+        MotionNeighbour B = FetchMotion(list, int(x4), int(y4) - 1, order);
+        MotionNeighbour C = FetchMotion(list, int(x4 + w4), int(y4) - 1, order);
+        if (!C.avail) C = FetchMotion(list, int(x4) - 1, int(y4) - 1, order);
+        if (shape == 1u) {
+            if (part == 0 && B.ref == refIdx) { mvp[0] = B.mv[0]; mvp[1] = B.mv[1]; return; }
+            if (part == 1 && A.ref == refIdx) { mvp[0] = A.mv[0]; mvp[1] = A.mv[1]; return; }
+        } else if (shape == 2u) {
+            if (part == 0 && A.ref == refIdx) { mvp[0] = A.mv[0]; mvp[1] = A.mv[1]; return; }
+            if (part == 1 && C.ref == refIdx) { mvp[0] = C.mv[0]; mvp[1] = C.mv[1]; return; }
+        }
+        if (!B.avail && !C.avail && A.avail) { B = A; C = A; }
+        const int matches = (A.ref == refIdx) + (B.ref == refIdx) + (C.ref == refIdx);
+        if (matches == 1) {
+            const MotionNeighbour &m = A.ref == refIdx ? A : B.ref == refIdx ? B : C;
+            mvp[0] = m.mv[0];
+            mvp[1] = m.mv[1];
+            return;
+        }
+        mvp[0] = Median(A.mv[0], B.mv[0], C.mv[0]);
+        mvp[1] = Median(A.mv[1], B.mv[1], C.mv[1]);
+    }
+
+    bool PutMotion(unsigned x4, unsigned y4, unsigned list, int refIdx, int64_t mvx, int64_t mvy) {
+        if (mvx < -32768 || mvx > 32767 || mvy < -32768 || mvy > 32767) return false;
+        const unsigned blk = kBlkAt[y4][x4];
+        const unsigned q = (y4 >> 1) * 2u + (x4 >> 1);
+        m_curRef[list][q] = static_cast<int8_t>(refIdx);
+        m_curMv[list][blk][0] = static_cast<int16_t>(mvx);
+        m_curMv[list][blk][1] = static_cast<int16_t>(mvy);
+        return true;
+    }
+
+    int NeighbourIntraMode(int dx, int dy, bool &dcFlag) const {
+        if (dx >= 0 && dy >= 0) return m_modes[kBlkAt[dy][dx]];
+        if (dx < 0) {
+            if (!(m_avail & 1u)) { dcFlag = true; return 2; }
+            if (!(m_left.flags & EdgeMbState::kIntra) && m_pp.constrainedIntraPred) { dcFlag = true; return 2; }
+            const int8_t m = m_left.ipred[dy];
+            return m < 0 ? 2 : m;
+        }
+        if (!(m_avail & 2u)) { dcFlag = true; return 2; }
+        const EdgeMbState &top = m_topRow[m_mbx];
+        if (!(top.flags & EdgeMbState::kIntra) && m_pp.constrainedIntraPred) { dcFlag = true; return 2; }
+        const int8_t m = top.ipred[dx];
+        return m < 0 ? 2 : m;
+    }
+
+    void DecodePSkip(MbRowPacket &pkt, MbCompact &mb);
+    bool DecodeBSkip(MbRowPacket &pkt, MbCompact &mb, const char *&reason);
+    bool DecodePL016x16(MbRowPacket &pkt, MbCompact &mb, const char *&reason);
+    bool DecodeMacroblock(MbRowPacket &pkt, MbCompact &mb, const char *&reason);
+    bool IntraModes4x4(const char *&reason);
+    bool IntraModes8x8(const char *&reason);
+    bool DirectMotion(unsigned quads, const char *&reason);
+    bool InterPrediction(unsigned mbType, const char *&reason);
+    bool Residual(bool intra16, unsigned cbp, std::vector<int16_t> &coeffs,
+                  uint32_t &codedMask, uint32_t &nonZeroLuma, const char *&reason);
+    void ScaleResidual(bool intra, std::vector<int16_t> &coeffs, uint32_t &coded, uint32_t &nonZero);
+    void EmitAndCommit(MbRowPacket &pkt, MbCompact &mb, uint32_t coeffStart,
+                       uint32_t codedMask, uint32_t nonZeroLuma, bool intra, bool skip, bool pcm,
+                       bool qpDeltaNonZero);
+};
+
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::Run(const char *&reason) {
+    const auto &h = m_c.h;
+    m_qp = static_cast<int>(h.SliceQp(m_pp));
+    UpdateChromaQp();
+    m_curr = h.firstMbInSlice;
+    if (m_curr >= m_mbCount) {
+        reason = "macroblock address past the picture";
+        return false;
+    }
+    m_mbx = m_curr % m_widthMbs;
+    m_mby = m_curr / m_widthMbs;
+
+    MbRowPacket *pkt = nullptr;
+    auto flushOpenRow = [&]() {
+        if (pkt && pkt->mbEnd > pkt->mbStart) m_sink.CommitRow(*pkt);
+        pkt = nullptr;
+    };
+
+    for (bool more = true; more;) {
+        if (m_curr >= m_mbCount) {
+            flushOpenRow();
+            reason = "macroblock address past the picture";
+            return false;
+        }
+        if (IsDecoded(m_curr)) {
+            flushOpenRow();
+            reason = "overlapping macroblock";
+            return false;
+        }
+        if (!pkt) {
+            pkt = &m_sink.AcquireRow(static_cast<uint16_t>(m_mby), static_cast<uint16_t>(m_widthMbs),
+                                     static_cast<uint16_t>(m_mbx));
+        }
+
+        m_avail = ComputeAvailMask();
+        m_e.BeginMb(m_curr, m_mbx, m_avail);
+        bool skipped = false;
+        if (!h.IsI() && !m_e.MbSkip(skipped)) {
+            flushOpenRow();
+            reason = "mb_skip_run or mb_skip_flag";
+            return false;
+        }
+
+        MbCompact &mb = pkt->mbs[m_mbx - pkt->mbStart];
+        bool ok = true;
+        if (skipped) {
+            if (h.IsP()) DecodePSkip(*pkt, mb);
+            else ok = DecodeBSkip(*pkt, mb, reason);
+        } else {
+            ok = DecodeMacroblock(*pkt, mb, reason);
+        }
+        if (!ok) {
+            flushOpenRow();
+            return false;
+        }
+
+        ++pkt->mbEnd;
+        ++m_curr;
+        ++m_mbx;
+        if (m_mbx == m_widthMbs) {
+            m_sink.CommitRow(*pkt);
+            pkt = nullptr;
+            m_mbx = 0;
+            ++m_mby;
+        } else if (pkt->mbEnd - pkt->mbStart == kMaxRowPacketMbs) {
+            m_sink.CommitRow(*pkt);
+            pkt = nullptr;
+        }
+
+        if (!m_e.MoreData(skipped, more)) {
+            flushOpenRow();
+            reason = "end of the slice data";
+            return false;
+        }
+    }
+    flushOpenRow();
+    return true;
+}
+
+template<class Reader, class RowSink, class ColRef>
+void SliceDecoder<Reader, RowSink, ColRef>::DecodePSkip(MbRowPacket &pkt, MbCompact &mb) {
+    // Clause 8.4.1.1: P_Skip motion prediction directly from single-row edge state.
+    int16_t mvx = 0, mvy = 0;
+    if ((m_avail & 3u) == 3u) {
+        const int rA = m_left.ref[0][0];
+        const int16_t ax = rA >= 0 ? m_left.mv[0][0][0] : 0;
+        const int16_t ay = rA >= 0 ? m_left.mv[0][0][1] : 0;
+        const EdgeMbState &top = m_topRow[m_mbx];
+        const int rB = top.ref[0][0];
+        const int16_t bx = rB >= 0 ? top.mv[0][0][0] : 0;
+        const int16_t by = rB >= 0 ? top.mv[0][0][1] : 0;
+        const bool aZero = (rA == 0 && (ax | ay) == 0);
+        const bool bZero = (rB == 0 && (bx | by) == 0);
+        if (!aZero && !bZero) {
+            int rC = -1;
+            int16_t cx = 0, cy = 0;
+            if (m_avail & 4u) {
+                const EdgeMbState &tr = m_topRow[m_mbx + 1u];
+                rC = tr.ref[0][0];
+                if (rC >= 0) { cx = tr.mv[0][0][0]; cy = tr.mv[0][0][1]; }
+            } else if (m_avail & 8u) {
+                rC = m_topLeft.ref[0];
+                if (rC >= 0) { cx = m_topLeft.mv[0][0]; cy = m_topLeft.mv[0][1]; }
+            }
+            const int matches = (rA == 0) + (rB == 0) + (rC == 0);
+            if (matches == 1) {
+                if (rA == 0) { mvx = ax; mvy = ay; }
+                else if (rB == 0) { mvx = bx; mvy = by; }
+                else { mvx = cx; mvy = cy; }
+            } else {
+                mvx = static_cast<int16_t>(Median(ax, bx, cx));
+                mvy = static_cast<int16_t>(Median(ay, by, cy));
+            }
+        }
+    }
+
+    mb.kind = kMbInter;
+    mb.flags = kMbFlagUniformL0;
+    mb.intra16Mode = m_i16mode;
+    mb.chromaMode = 0;
+    mb.cbp = 0;
+    mb.qpY = static_cast<uint8_t>(m_qp);
+    mb.qpCb = static_cast<uint8_t>(m_qpCb);
+    mb.qpCr = static_cast<uint8_t>(m_qpCr);
+    mb.slice = m_c.index;
+    mb.neighbours = ComputeNeighbours();
+    mb.reserved0 = 0;
+    mb.inter.mvx = mvx;
+    mb.inter.mvy = mvy;
+    mb.inter.refSurface = m_ref0Surface;
+    mb.inter.refIdx = 0;
+    mb.inter.motionIdx = 0;
+    mb.codedMask = 0;
+    mb.coeffOffset = static_cast<uint32_t>(pkt.coeffs.size());
+    mb.nonZeroLuma = 0;
+
+    SaveTopLeftFromTopRow();
+    EdgeMbState edge{};
+    for (unsigned k = 0; k < 4; ++k) {
+        edge.mv[0][k][0] = mvx;
+        edge.mv[0][k][1] = mvy;
+        edge.ipred[k] = -1;
+    }
+    edge.ref[0][0] = edge.ref[0][1] = 0;
+    edge.ref[1][0] = edge.ref[1][1] = -1;
+    edge.flags = EdgeMbState::kSkip;
+    m_left = edge;
+    m_topRow[m_mbx] = edge;
+
+    if constexpr (kIsCabac) m_e.OnSkipCommitted();
+    else m_e.CommitSkip();
+    MarkDecoded();
+
+    if (m_outColMotion) {
+        ColMbCompact cm{};
+        cm.kind = kColUniform;
+        cm.refSurface = m_ref0Surface;
+        cm.refIdx = 0;
+        cm.u.mvx = mvx;
+        cm.u.mvy = mvy;
+        m_outColMotion->mbs[m_curr] = cm;
+    }
+}
+
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::DecodeBSkip(MbRowPacket &pkt, MbCompact &mb, const char *&reason) {
+    m_e.PrepareCodedMb();
+    memset(m_order, 0, sizeof(m_order));
+    memset(m_curMv, 0, sizeof(m_curMv));
+    memset(m_curRef, -1, sizeof(m_curRef));
+    m_kind = kMbInter;
+    m_cbp = 0;
+    m_chromaMode = 0;
+    m_chromaAcCoded = 0;
+    m_direct16 = true;
+    m_t8 = false;
+    m_hasAbsMvd = false;
+    m_uniformL0 = false;
+    m_uniformCol = false;
+    m_spatialReady = false;
+    if (!DirectMotion(0xFu, reason)) return false;
+    const uint32_t coeffStart = static_cast<uint32_t>(pkt.coeffs.size());
+    EmitAndCommit(pkt, mb, coeffStart, 0, 0, false, true, false, false);
+    return true;
+}
+
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::DecodePL016x16(MbRowPacket &pkt, MbCompact &mb, const char *&reason) {
+    unsigned r = 0;
+    const unsigned numRef = m_c.h.numRefIdxActive[0];
+    if (numRef > 1u) {
+        if (!m_e.RefIdx(0, 0, 0, 4, 4, numRef, r)) { reason = "ref_idx_l0"; return false; }
+    }
+    if (r >= numRef || m_c.lists.list[0][r] < 0) {
+        reason = "ref_idx names no reference picture";
+        return false;
+    }
+
+    int mvd[2] = {0, 0};
+    uint8_t absMvd[2] = {0, 0};
+    if constexpr (kIsCabac) {
+        if (!m_e.Mvd16x16L0(mvd, absMvd)) { reason = "mvd_l0"; return false; }
+    } else {
+        if (!m_e.Mvd(0, 0, 0, 4, 4, mvd)) { reason = "mvd_l0"; return false; }
+    }
+
+    // Clause 8.4.1.3: 16x16 L0 motion vector prediction directly from edge state.
+    const bool availA = (m_avail & 1u) != 0;
+    const bool availB = (m_avail & 2u) != 0;
+    bool availC = (m_avail & 4u) != 0;
+    int rA = -1, rB = -1, rC = -1;
+    int ax = 0, ay = 0, bx = 0, by = 0, cx = 0, cy = 0;
+    if (availA) {
+        rA = m_left.ref[0][0];
+        if (rA >= 0) { ax = m_left.mv[0][0][0]; ay = m_left.mv[0][0][1]; }
+    }
+    if (availB) {
+        const EdgeMbState &top = m_topRow[m_mbx];
+        rB = top.ref[0][0];
+        if (rB >= 0) { bx = top.mv[0][0][0]; by = top.mv[0][0][1]; }
+    }
+    if (availC) {
+        const EdgeMbState &tr = m_topRow[m_mbx + 1u];
+        rC = tr.ref[0][0];
+        if (rC >= 0) { cx = tr.mv[0][0][0]; cy = tr.mv[0][0][1]; }
+    } else if (m_avail & 8u) {
+        availC = true;
+        rC = m_topLeft.ref[0];
+        if (rC >= 0) { cx = m_topLeft.mv[0][0]; cy = m_topLeft.mv[0][1]; }
+    }
+    if (!availB && !availC && availA) {
+        rB = rC = rA;
+        bx = cx = ax;
+        by = cy = ay;
+    }
+    const int refI = static_cast<int>(r);
+    const int matches = (rA == refI) + (rB == refI) + (rC == refI);
+    int mvpx, mvpy;
+    if (matches == 1) {
+        if (rA == refI) { mvpx = ax; mvpy = ay; }
+        else if (rB == refI) { mvpx = bx; mvpy = by; }
+        else { mvpx = cx; mvpy = cy; }
+    } else {
+        mvpx = Median(ax, bx, cx);
+        mvpy = Median(ay, by, cy);
+    }
+
+    const int64_t mvx64 = int64_t(mvpx) + mvd[0];
+    const int64_t mvy64 = int64_t(mvpy) + mvd[1];
+    if (mvx64 < -32768 || mvx64 > 32767 || mvy64 < -32768 || mvy64 > 32767) {
+        reason = "motion vector range";
+        return false;
+    }
+    const int16_t mvx = static_cast<int16_t>(mvx64);
+    const int16_t mvy = static_cast<int16_t>(mvy64);
+
+    unsigned cbp = 0;
+    if (!m_e.CodedBlockPattern(false, cbp)) { reason = "coded_block_pattern"; return false; }
+    bool t8 = false;
+    if ((cbp & 15u) && m_pp.transform8x8Mode) {
+        if (!m_e.TransformSize8x8Flag(t8)) { reason = "transform_size_8x8_flag"; return false; }
+    }
+
+    const uint32_t coeffStart = static_cast<uint32_t>(pkt.coeffs.size());
+    int delta = 0;
+    uint32_t codedMask = 0, nonZeroLuma = 0;
+    m_kind = kMbInter;
+    m_cbp = static_cast<uint8_t>(cbp);
+    m_t8 = t8;
+    m_chromaAcCoded = 0;
+    if (cbp) {
+        if (!m_e.MbQpDelta(delta) || delta < -26 || delta > 25) { reason = "mb_qp_delta"; return false; }
+        if (delta != 0) {
+            m_qp = (m_qp + delta + 52) % 52;
+            UpdateChromaQp();
+        }
+        if (!Residual(false, cbp, pkt.coeffs, codedMask, nonZeroLuma, reason)) {
+            pkt.coeffs.resize(coeffStart);
+            return false;
+        }
+        ScaleResidual(false, pkt.coeffs, codedMask, nonZeroLuma);
+    }
+
+    const int e = m_c.lists.list[0][r];
+    const uint8_t refSurf = e >= 0 ? m_pp.refs[e].surface : kNoSurface;
+
+    mb.kind = kMbInter;
+    mb.flags = static_cast<uint8_t>((t8 ? kMbCompactTransform8x8 : 0u) | kMbFlagUniformL0);
+    mb.intra16Mode = 0;
+    mb.chromaMode = 0;
+    mb.cbp = static_cast<uint8_t>(cbp);
+    mb.qpY = static_cast<uint8_t>(m_qp);
+    mb.qpCb = static_cast<uint8_t>(m_qpCb);
+    mb.qpCr = static_cast<uint8_t>(m_qpCr);
+    mb.slice = m_c.index;
+    mb.neighbours = ComputeNeighbours();
+    mb.reserved0 = 0;
+    mb.inter.mvx = mvx;
+    mb.inter.mvy = mvy;
+    mb.inter.refSurface = refSurf;
+    mb.inter.refIdx = static_cast<int8_t>(r);
+    mb.inter.motionIdx = 0;
+    mb.codedMask = codedMask;
+    mb.coeffOffset = coeffStart;
+    mb.nonZeroLuma = nonZeroLuma;
+
+    SaveTopLeftFromTopRow();
+    EdgeMbState &top = m_topRow[m_mbx];
+    for (unsigned k = 0; k < 4; ++k) {
+        top.mv[0][k][0] = m_left.mv[0][k][0] = mvx;
+        top.mv[0][k][1] = m_left.mv[0][k][1] = mvy;
+        top.mv[1][k][0] = m_left.mv[1][k][0] = 0;
+        top.mv[1][k][1] = m_left.mv[1][k][1] = 0;
+        top.ipred[k] = m_left.ipred[k] = -1;
+    }
+    top.ref[0][0] = top.ref[0][1] = m_left.ref[0][0] = m_left.ref[0][1] = static_cast<int8_t>(r);
+    top.ref[1][0] = top.ref[1][1] = m_left.ref[1][0] = m_left.ref[1][1] = -1;
+    top.pad[0] = top.pad[1] = top.pad[2] = 0;
+    m_left.pad[0] = m_left.pad[1] = m_left.pad[2] = 0;
+
+    if constexpr (kIsCabac) {
+        MbSummary sum{};
+        sum.cbp = static_cast<uint8_t>(cbp);
+        sum.transform8x8 = t8;
+        sum.qpDeltaNonZero = delta != 0;
+        m_e.CommitUniformL0(sum, absMvd, r > 0, top, m_left);
+    } else {
+        top.flags = m_left.flags = t8 ? EdgeMbState::kTransform8x8 : 0u;
+        top.cbp = m_left.cbp = static_cast<uint8_t>(cbp);
+        top.chromaMode = m_left.chromaMode = 0;
+        top.cbfEdge = m_left.cbfEdge = 0;
+        top.cbfDcAndRefGt0 = m_left.cbfDcAndRefGt0 = 0;
+        m_e.CommitCoded();
+    }
+    MarkDecoded();
+
+    if (m_outColMotion) {
+        ColMbCompact cm{};
+        cm.kind = kColUniform;
+        cm.refSurface = refSurf;
+        cm.refIdx = static_cast<int8_t>(r);
+        cm.u.mvx = mvx;
+        cm.u.mvy = mvy;
+        m_outColMotion->mbs[m_curr] = cm;
+    }
+    return true;
+}
+
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::DirectMotion(unsigned quads, const char *&reason) {
+    const auto &L = m_c.lists;
+    const int e1 = L.list[1][0];
+    if (e1 < 0) { reason = "RefPicList1[0] names no reference picture"; return false; }
+    const RefFrame &pic1 = m_pp.refs[e1];
+    typename ColRef::Handle col{};
+    if (!m_colRef.Fetch(pic1.surface, m_mbCount, m_curr, col)) {
+        reason = "reference motion size";
+        return false;
+    }
+
+    auto colocated = [&](unsigned x, unsigned y) -> ColSample {
+        if (m_pp.direct8x8Inference) { x = (x >> 1) * 3u; y = (y >> 1) * 3u; }
+        return m_colRef.Read(col, x, y);
     };
 
     if (m_c.h.directSpatialMvPred && !m_spatialReady) {
-        // Clause 8.4.1.2.2: the reference indices from the neighbours A, B and C (D when C is not available) of the
-        // macroblock, then the 16x16 vector prediction for each list.
         auto minPositive = [](int a, int b) { return a >= 0 && b >= 0 ? (a < b ? a : b) : (a > b ? a : b); };
         for (unsigned l = 0; l < 2; ++l) {
-            auto refAt = [&](int dx, int dy, bool &avail) {
-                size_t g = 0;
-                uint32_t a = 0;
-                avail = Neighbour4x4(dx, dy, 0, g, a);
-                return avail ? int(m_s.ref[l][g]) : -1;
-            };
-            bool av = false;
-            const int rA = refAt(-1, 0, av), rB = refAt(0, -1, av);
-            int rC = refAt(4, -1, av);
-            if (!av) rC = refAt(-1, -1, av);
-            m_spatialRef[l] = minPositive(rA, minPositive(rB, rC));
+            const MotionNeighbour nA = FetchMotion(l, -1, 0, 0);
+            const MotionNeighbour nB = FetchMotion(l, 0, -1, 0);
+            MotionNeighbour nC = FetchMotion(l, 4, -1, 0);
+            if (!nC.avail) nC = FetchMotion(l, -1, -1, 0);
+            m_spatialRef[l] = minPositive(nA.ref, minPositive(nB.ref, nC.ref));
         }
         m_directZero = m_spatialRef[0] < 0 && m_spatialRef[1] < 0;
         if (m_directZero) m_spatialRef[0] = m_spatialRef[1] = 0;
@@ -356,8 +829,8 @@ bool SliceDecoder::DirectMotion(unsigned quads, const char *&reason) {
 
     for (unsigned y = 0; y < 4; ++y) {
         for (unsigned x = 0; x < 4; ++x) {
-            if (!(quads & (1u << ((y >> 1) * 2 + (x >> 1))))) continue;
-            const Col c = colocated(x, y);
+            if (!(quads & (1u << ((y >> 1) * 2u + (x >> 1))))) continue;
+            const ColSample c = colocated(x, y);
             if (m_c.h.directSpatialMvPred) {
                 const bool colZero = !pic1.longTerm && c.refIdx == 0 && c.mv[0] >= -1 && c.mv[0] <= 1 &&
                                      c.mv[1] >= -1 && c.mv[1] <= 1;
@@ -368,7 +841,6 @@ bool SliceDecoder::DirectMotion(unsigned quads, const char *&reason) {
                 }
                 continue;
             }
-            // Clause 8.4.1.2.3: refIdxL0 is the lowest index of RefPicList0 that names the picture of refIdxCol.
             int refL0 = 0;
             if (c.refIdx >= 0) {
                 refL0 = -1;
@@ -403,115 +875,8 @@ bool SliceDecoder::DirectMotion(unsigned quads, const char *&reason) {
     return true;
 }
 
-void SliceDecoder::EndMb(bool skip, bool pcm, bool intra, bool qpDeltaNonZero) {
-    MbSummary sum;
-    sum.skip = skip;
-    sum.pcm = pcm;
-    sum.intra = intra;
-    sum.intraNxN = m_kind == kMbIntra4x4 || m_kind == kMbIntra8x8;
-    sum.cbp = m_cbp;
-    sum.chromaMode = m_chromaMode;
-    sum.qpDeltaNonZero = qpDeltaNonZero;
-    sum.direct16 = m_direct16;
-    sum.transform8x8 = m_t8;
-    m_e.EndMb(sum);
-}
-
-bool SliceDecoder::DecodeSkip(const char *&reason) {
-    auto &info = m_s.mb[m_curr];
-    info = MbInfo{};
-    ClearMbGrids();
-    if (m_c.h.IsB()) {
-        // B_Skip: the direct prediction of the whole macroblock, no residual.
-        m_direct16 = true;
-        if (!DirectMotion(0xF, reason)) return false;
-    } else {
-        // Clause 8.4.1.1: P_Skip. The motion vector is 0 when A or B is not available, or when A or B uses
-        // reference index 0 with a zero vector. Otherwise it is the 16x16 prediction for reference index 0.
-        int mvp[2] = {0, 0};
-        size_t gA = 0, gB = 0;
-        uint32_t aA = 0, aB = 0;
-        const bool availA = Neighbour4x4(-1, 0, 0, gA, aA);
-        const bool availB = Neighbour4x4(0, -1, 0, gB, aB);
-        bool zero = !availA || !availB;
-        if (!zero) {
-            const bool aZero = m_s.ref[0][gA] == 0 && m_s.mv[0][gA * 2] == 0 && m_s.mv[0][gA * 2 + 1] == 0;
-            const bool bZero = m_s.ref[0][gB] == 0 && m_s.mv[0][gB * 2] == 0 && m_s.mv[0][gB * 2 + 1] == 0;
-            zero = aZero || bZero;
-        }
-        if (!zero) PredictMv(0, 0, 0, 0, 4, 0, 0, 0, mvp);
-        for (unsigned y = 0; y < 4; ++y)
-            for (unsigned x = 0; x < 4; ++x) PutMotion(x, y, 0, 0, mvp[0], mvp[1]);
-    }
-    info.slice = m_c.index;
-    info.kind = kMbInter;
-    info.skip = true;
-    info.qpY = static_cast<uint8_t>(m_qp);
-    auto &rec = m_out.mbs[m_curr];
-    rec = MbRecord{};
-    rec.kind = kMbInter;
-    m_cbp = 0;
-    m_chromaMode = 0;
-    m_kind = kMbInter;
-    ClearLevels();
-    FinishRecord(rec, m_out.motion[m_curr], false);
-    EndMb(true, false, false, false);
-    return true;
-}
-
-// Clause 8.4.1.3: the motion vector predictor of one partition at 4x4 position (x4, y4), w4 blocks wide.
-// shape: 0 for a square or sub-macroblock partition, 1 for 16x8, 2 for 8x16. part: mbPartIdx for 16x8 and 8x16.
-void SliceDecoder::PredictMv(unsigned list, int refIdx, unsigned x4, unsigned y4, unsigned w4,
-                             unsigned order, unsigned shape, unsigned part, int mvp[2]) {
-    struct N { bool avail; int ref; int mv[2]; };
-    auto fetch = [&](int dx, int dy) {
-        N n{false, -1, {0, 0}};
-        size_t g = 0;
-        uint32_t a = 0;
-        if (!Neighbour4x4(dx, dy, order, g, a)) return n;
-        n.avail = true;
-        // An intra macroblock or a partition without this list gives reference -1 and a zero vector.
-        if (a != m_curr && m_s.mb[a].intra) return n;
-        n.ref = m_s.ref[list][g];
-        if (n.ref >= 0) { n.mv[0] = m_s.mv[list][g * 2]; n.mv[1] = m_s.mv[list][g * 2 + 1]; }
-        return n;
-    };
-    N A = fetch(int(x4) - 1, int(y4));
-    N B = fetch(int(x4), int(y4) - 1);
-    N C = fetch(int(x4 + w4), int(y4) - 1);
-    if (!C.avail) C = fetch(int(x4) - 1, int(y4) - 1); // D replaces C (clause 8.4.1.3.2)
-    if (shape == 1) {
-        if (part == 0 && B.ref == refIdx) { mvp[0] = B.mv[0]; mvp[1] = B.mv[1]; return; }
-        if (part == 1 && A.ref == refIdx) { mvp[0] = A.mv[0]; mvp[1] = A.mv[1]; return; }
-    } else if (shape == 2) {
-        if (part == 0 && A.ref == refIdx) { mvp[0] = A.mv[0]; mvp[1] = A.mv[1]; return; }
-        if (part == 1 && C.ref == refIdx) { mvp[0] = C.mv[0]; mvp[1] = C.mv[1]; return; }
-    }
-    // Clause 8.4.1.3.1.
-    if (!B.avail && !C.avail && A.avail) { B = A; C = A; }
-    const int matches = (A.ref == refIdx) + (B.ref == refIdx) + (C.ref == refIdx);
-    if (matches == 1) {
-        const N &m = A.ref == refIdx ? A : B.ref == refIdx ? B : C;
-        mvp[0] = m.mv[0]; mvp[1] = m.mv[1];
-        return;
-    }
-    mvp[0] = Median(A.mv[0], B.mv[0], C.mv[0]);
-    mvp[1] = Median(A.mv[1], B.mv[1], C.mv[1]);
-}
-
-int SliceDecoder::NeighbourIntraMode(int dx, int dy, bool &dcFlag) const {
-    if (dx >= 0 && dy >= 0) return m_modes[kBlkAt[dy][dx]];
-    const int mbx = int(m_mbx) + (dx < 0 ? -1 : 0), mby = int(m_mby) + (dy < 0 ? -1 : 0);
-    if (!Available(mbx, mby)) { dcFlag = true; return 2; }
-    const auto &info = m_s.mb[size_t(mby) * m_pp.widthMbs + size_t(mbx)];
-    if (!info.intra && m_pp.constrainedIntraPred) { dcFlag = true; return 2; }
-    // A macroblock that is not I_NxN has no modes in the grid: Intra_4x4_DC or Intra_8x8_DC.
-    const int8_t m = m_s.ipred[G4(unsigned(int(m_mbx) * 4 + dx), unsigned(int(m_mby) * 4 + dy))];
-    return m < 0 ? 2 : m;
-}
-
-bool SliceDecoder::IntraModes4x4(const char *&reason) {
-    // Clause 8.3.1.1 for each luma4x4BlkIdx in order.
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::IntraModes4x4(const char *&reason) {
     for (unsigned blk = 0; blk < 16; ++blk) {
         const unsigned bx = kBlk4x4X[blk], by = kBlk4x4Y[blk];
         bool prevFlag = false;
@@ -523,15 +888,14 @@ bool SliceDecoder::IntraModes4x4(const char *&reason) {
         const int pred = dcFlag ? 2 : (a < b ? a : b);
         const int mode = prevFlag ? pred : (int(rem) < pred ? int(rem) : int(rem) + 1);
         m_modes[blk] = static_cast<int8_t>(mode);
-        m_s.ipred[G4(m_mbx * 4 + bx, m_mby * 4 + by)] = static_cast<int8_t>(mode);
     }
     return true;
 }
 
-bool SliceDecoder::IntraModes8x8(const char *&reason) {
-    // Clause 8.3.2.1 for each luma8x8BlkIdx in order. The mode goes to the four 4x4 blocks of the 8x8 block.
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::IntraModes8x8(const char *&reason) {
     for (unsigned b8 = 0; b8 < 4; ++b8) {
-        const unsigned bx = (b8 & 1) * 2, by = (b8 >> 1) * 2;
+        const unsigned bx = (b8 & 1u) * 2u, by = (b8 >> 1) * 2u;
         bool prevFlag = false;
         unsigned rem = 0;
         if (!m_e.IntraPredMode(prevFlag, rem)) { reason = "intra 8x8 modes"; return false; }
@@ -540,40 +904,38 @@ bool SliceDecoder::IntraModes8x8(const char *&reason) {
         const int b = NeighbourIntraMode(int(bx), int(by) - 1, dcFlag);
         const int pred = dcFlag ? 2 : (a < b ? a : b);
         const int mode = prevFlag ? pred : (int(rem) < pred ? int(rem) : int(rem) + 1);
-        for (unsigned y = by; y < by + 2; ++y)
-            for (unsigned x = bx; x < bx + 2; ++x) {
+        for (unsigned y = by; y < by + 2u; ++y)
+            for (unsigned x = bx; x < bx + 2u; ++x)
                 m_modes[kBlkAt[y][x]] = static_cast<int8_t>(mode);
-                m_s.ipred[G4(m_mbx * 4 + x, m_mby * 4 + y)] = static_cast<int8_t>(mode);
-            }
     }
     return true;
 }
 
-bool SliceDecoder::InterPrediction(unsigned mbType, const char *&reason) {
-    // mb_pred() and sub_mb_pred() of clauses 7.3.5.1 and 7.3.5.2 for P and B macroblocks, with the macroblock
-    // types of Tables 7-13 and 7-14 and the sub-macroblock types of Tables 7-17 and 7-18.
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::InterPrediction(unsigned mbType, const char *&reason) {
     const auto &h = m_c.h;
     const bool bSlice = h.IsB();
     enum : uint8_t { kL0 = 1, kL1 = 2, kBi = 3, kDirect = 4 };
-    // The prediction of each area: the mb partitions, or the four sub-macroblocks.
     uint8_t pred[4] = {kL0, kL0, kL0, kL0};
-    unsigned shape = 0; // 0 16x16, 1 16x8, 2 8x16
+    unsigned shape = 0;
     bool sub8x8 = false, refZero = false;
     if (!bSlice) {
-        if (mbType >= 3) { sub8x8 = true; refZero = mbType == 4; } // P_8x8, P_8x8ref0
+        if (mbType >= 3u) { sub8x8 = true; refZero = mbType == 4u; }
         else shape = mbType;
-    } else if (mbType == 22) {
-        sub8x8 = true; // B_8x8
-    } else if (mbType <= 3) {
-        pred[0] = static_cast<uint8_t>(mbType); // B_L0_16x16, B_L1_16x16, B_Bi_16x16
+    } else if (mbType == 22u) {
+        sub8x8 = true;
+    } else if (mbType <= 3u) {
+        pred[0] = static_cast<uint8_t>(mbType);
+        if (mbType == 1u) m_uniformL0 = true;
+        m_uniformCol = true;
     } else {
         static const uint8_t kPairs[9][2] = {{kL0, kL0}, {kL1, kL1}, {kL0, kL1}, {kL1, kL0}, {kL0, kBi},
                                              {kL1, kBi}, {kBi, kL0}, {kBi, kL1}, {kBi, kBi}};
-        shape = 1 + (mbType - 4) % 2;
-        pred[0] = kPairs[(mbType - 4) / 2][0];
-        pred[1] = kPairs[(mbType - 4) / 2][1];
+        shape = 1u + (mbType - 4u) % 2u;
+        pred[0] = kPairs[(mbType - 4u) / 2u][0];
+        pred[1] = kPairs[(mbType - 4u) / 2u][1];
     }
-    // Sub-macroblock shapes: 0 8x8, 1 8x4, 2 4x8, 3 4x4.
+
     unsigned subShape[4] = {0, 0, 0, 0};
     if (sub8x8) {
         for (unsigned i = 0; i < 4; ++i) {
@@ -582,34 +944,35 @@ bool SliceDecoder::InterPrediction(unsigned mbType, const char *&reason) {
             if (!bSlice) { subShape[i] = t; continue; }
             static const uint8_t kPred4[6] = {kL0, kL0, kL1, kL1, kBi, kBi};
             if (t == 0) pred[i] = kDirect;
-            else if (t <= 3) pred[i] = static_cast<uint8_t>(t);
-            else if (t <= 9) { pred[i] = kPred4[t - 4]; subShape[i] = (t - 4) % 2 ? 2 : 1; }
-            else { pred[i] = static_cast<uint8_t>(t - 9); subShape[i] = 3; }
+            else if (t <= 3u) pred[i] = static_cast<uint8_t>(t);
+            else if (t <= 9u) { pred[i] = kPred4[t - 4u]; subShape[i] = (t - 4u) % 2u ? 2u : 1u; }
+            else { pred[i] = static_cast<uint8_t>(t - 9u); subShape[i] = 3u; }
         }
-        // noSubMbPartSizeLessThan8x8Flag: a sub-macroblock with more than one partition, or B_Direct_8x8 without
-        // direct_8x8_inference_flag, clears it.
         for (unsigned i = 0; i < 4; ++i)
             if (subShape[i] != 0 || (pred[i] == kDirect && !m_pp.direct8x8Inference)) m_noSmall = false;
     }
-    const unsigned areas = sub8x8 ? 4 : shape ? 2 : 1;
+
+    const unsigned areas = sub8x8 ? 4u : shape ? 2u : 1u;
     static const uint8_t kArea[3][2][4] = {{{0, 0, 4, 4}, {0, 0, 0, 0}}, {{0, 0, 4, 2}, {0, 2, 4, 2}},
                                            {{0, 0, 2, 4}, {2, 0, 2, 4}}};
     auto areaOf = [&](unsigned i, unsigned a[4]) {
-        if (sub8x8) { a[0] = (i & 1) * 2; a[1] = (i >> 1) * 2; a[2] = a[3] = 2; return; }
+        if (sub8x8) { a[0] = (i & 1u) * 2u; a[1] = (i >> 1) * 2u; a[2] = a[3] = 2u; return; }
         for (unsigned k = 0; k < 4; ++k) a[k] = kArea[shape][i][k];
     };
 
-    // ref_idx_l0 of every area, then ref_idx_l1. An area without the list keeps -1; a single reference infers 0.
     int refIdx[2][4] = {{-1, -1, -1, -1}, {-1, -1, -1, -1}};
     for (unsigned l = 0; l < (bSlice ? 2u : 1u); ++l) {
         const unsigned numRef = h.numRefIdxActive[l];
         for (unsigned i = 0; i < areas; ++i) {
             if (pred[i] == kDirect || !(pred[i] & (1u << l))) continue;
             unsigned r = 0;
-            if (numRef > 1 && !refZero) {
+            if (numRef > 1u && !refZero) {
                 unsigned a[4];
                 areaOf(i, a);
-                if (!m_e.RefIdx(l, a[0], a[1], a[2], a[3], numRef, r)) { reason = l ? "ref_idx_l1" : "ref_idx_l0"; return false; }
+                if (!m_e.RefIdx(l, a[0], a[1], a[2], a[3], numRef, r)) {
+                    reason = l ? "ref_idx_l1" : "ref_idx_l0";
+                    return false;
+                }
             }
             if (r >= numRef || m_c.lists.list[l][r] < 0) {
                 reason = "ref_idx names no reference picture";
@@ -619,7 +982,6 @@ bool SliceDecoder::InterPrediction(unsigned mbType, const char *&reason) {
         }
     }
 
-    // The partitions in decoding order, and the order of each 4x4 block for the neighbour availability.
     struct Part { unsigned x, y, w, h, shape, part, order, area; };
     Part list[16];
     unsigned n = 0;
@@ -631,21 +993,27 @@ bool SliceDecoder::InterPrediction(unsigned mbType, const char *&reason) {
         }
     } else {
         for (unsigned i = 0; i < 4; ++i) {
-            const unsigned x0 = (i & 1) * 2, y0 = (i >> 1) * 2, o = i * 4;
+            const unsigned x0 = (i & 1u) * 2u, y0 = (i >> 1) * 2u, o = i * 4u;
             if (pred[i] == kDirect) {
-                for (unsigned y = y0; y < y0 + 2; ++y)
-                    for (unsigned x = x0; x < x0 + 2; ++x) m_order[kBlkAt[y][x]] = static_cast<uint8_t>(o);
+                for (unsigned y = y0; y < y0 + 2u; ++y)
+                    for (unsigned x = x0; x < x0 + 2u; ++x) m_order[kBlkAt[y][x]] = static_cast<uint8_t>(o);
                 continue;
             }
             switch (subShape[i]) {
             case 0: list[n++] = {x0, y0, 2, 2, 0, 0, o, i}; break;
-            case 1: list[n++] = {x0, y0, 2, 1, 0, 0, o, i}; list[n++] = {x0, y0 + 1, 2, 1, 0, 0, o + 1, i}; break;
-            case 2: list[n++] = {x0, y0, 1, 2, 0, 0, o, i}; list[n++] = {x0 + 1, y0, 1, 2, 0, 0, o + 1, i}; break;
+            case 1:
+                list[n++] = {x0, y0, 2, 1, 0, 0, o, i};
+                list[n++] = {x0, y0 + 1u, 2, 1, 0, 0, o + 1u, i};
+                break;
+            case 2:
+                list[n++] = {x0, y0, 1, 2, 0, 0, o, i};
+                list[n++] = {x0 + 1u, y0, 1, 2, 0, 0, o + 1u, i};
+                break;
             default:
                 list[n++] = {x0, y0, 1, 1, 0, 0, o, i};
-                list[n++] = {x0 + 1, y0, 1, 1, 0, 0, o + 1, i};
-                list[n++] = {x0, y0 + 1, 1, 1, 0, 0, o + 2, i};
-                list[n++] = {x0 + 1, y0 + 1, 1, 1, 0, 0, o + 3, i};
+                list[n++] = {x0 + 1u, y0, 1, 1, 0, 0, o + 1u, i};
+                list[n++] = {x0, y0 + 1u, 1, 1, 0, 0, o + 2u, i};
+                list[n++] = {x0 + 1u, y0 + 1u, 1, 1, 0, 0, o + 3u, i};
                 break;
             }
         }
@@ -655,14 +1023,16 @@ bool SliceDecoder::InterPrediction(unsigned mbType, const char *&reason) {
             for (unsigned x = list[i].x; x < list[i].x + list[i].w; ++x)
                 m_order[kBlkAt[y][x]] = static_cast<uint8_t>(list[i].order);
 
-    // The direct sub-macroblocks first: their motion depends only on the co-located picture and on neighbours
-    // outside the macroblock, and later partitions predict from it.
     unsigned directQuads = 0;
     for (unsigned i = 0; i < 4; ++i)
         if (sub8x8 && pred[i] == kDirect) directQuads |= 1u << i;
     if (directQuads && !DirectMotion(directQuads, reason)) return false;
 
-    // mvd_l0 of every partition, then mvd_l1.
+    if constexpr (kIsCabac) {
+        m_e.ClearCurAbsMvd();
+        m_hasAbsMvd = true;
+    }
+
     for (unsigned l = 0; l < (bSlice ? 2u : 1u); ++l) {
         for (unsigned i = 0; i < n; ++i) {
             const Part &p = list[i];
@@ -683,209 +1053,89 @@ bool SliceDecoder::InterPrediction(unsigned mbType, const char *&reason) {
     return true;
 }
 
-bool SliceDecoder::Residual(bool intra16, unsigned cbp, const char *&reason) {
-    // Clause 7.3.5.3. residual_luma() with startIdx 0 and endIdx 15.
-    const unsigned cbpLuma = cbp & 15, cbpChroma = cbp >> 4;
-    ClearLevels();
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::Residual(bool intra16, unsigned cbp, std::vector<int16_t> &coeffs,
+                                                     uint32_t &codedMask, uint32_t &nonZeroLuma,
+                                                     const char *&reason) {
+    const unsigned cbpLuma = cbp & 15u, cbpChroma = cbp >> 4;
     if (intra16 && !m_e.Residual(kCatLumaDc, 0, 0, 0, 15, 16, m_dc)) { reason = "Intra16x16DCLevel"; return false; }
     for (unsigned blk = 0; blk < 16; ++blk) {
         if (!(cbpLuma & (1u << (blk >> 2)))) continue;
-        if (m_t8 && m_pp.entropyCodingMode) {
-            // CABAC reads the 64 levels of an 8x8 block as one block.
-            if ((blk & 3) == 0 && !m_e.Residual(kCatLuma8x8, 0, blk >> 2, 0, 63, 64, m_luma8[blk >> 2])) {
-                reason = "LumaLevel8x8";
+        if (m_t8) {
+            if constexpr (kIsCabac) {
+                if ((blk & 3u) == 0) {
+                    const auto &scale8 = m_s.scale8[m_kind == kMbInter ? 1 : 0];
+                    if (!m_e.Luma8(blk >> 2, m_qp, scale8.v[m_qp % 6], coeffs, codedMask, nonZeroLuma)) {
+                        reason = "LumaLevel8x8";
+                        return false;
+                    }
+                }
+            } else {
+                int32_t l4[16];
+                if (!m_e.Residual(kCatLuma4x4, 0, blk, 0, 15, 16, l4)) { reason = "LumaLevel8x8"; return false; }
+                for (unsigned i = 0; i < 16; ++i) m_luma8[blk >> 2][4u * i + (blk & 3u)] = l4[i];
+            }
+        } else if (intra16) {
+            if (!m_e.Residual(kCatLumaAc, 0, blk, 0, 14, 15, m_luma[blk] + 1)) {
+                reason = "Intra16x16ACLevel";
                 return false;
             }
-        } else if (m_t8) {
-            // CAVLC reads four 4x4 blocks, and the 8x8 block takes every fourth level from each of them.
-            int32_t l4[16];
-            if (!m_e.Residual(kCatLuma4x4, 0, blk, 0, 15, 16, l4)) { reason = "LumaLevel8x8"; return false; }
-            for (unsigned i = 0; i < 16; ++i) m_luma8[blk >> 2][4 * i + (blk & 3)] = l4[i];
-        } else if (intra16) {
-            int32_t ac[15];
-            if (!m_e.Residual(kCatLumaAc, 0, blk, 0, 14, 15, ac)) { reason = "Intra16x16ACLevel"; return false; }
-            for (unsigned k = 0; k < 15; ++k) m_luma[blk][k + 1] = ac[k];
-        } else if (!m_e.Residual(kCatLuma4x4, 0, blk, 0, 15, 16, m_luma[blk])) {
-            reason = "LumaLevel4x4";
-            return false;
+        } else {
+            if constexpr (kIsCabac) {
+                const auto &scale = m_s.scale4[m_kind == kMbInter ? 3 : 0];
+                if (!m_e.Luma4(blk, m_qp, scale.v[m_qp % 6], coeffs, codedMask, nonZeroLuma)) {
+                    reason = "LumaLevel4x4";
+                    return false;
+                }
+            } else {
+                if (!m_e.Residual(kCatLuma4x4, 0, blk, 0, 15, 16, m_luma[blk])) {
+                    reason = "LumaLevel4x4";
+                    return false;
+                }
+            }
         }
     }
     if (cbpChroma) {
         for (unsigned c = 0; c < 2; ++c)
             if (!m_e.Residual(kCatChromaDc, c, 0, 0, 3, 4, m_cdc[c])) { reason = "ChromaDCLevel"; return false; }
     }
-    if (cbpChroma & 2) {
+    if (cbpChroma & 2u) {
         for (unsigned c = 0; c < 2; ++c) {
             for (unsigned blk = 0; blk < 4; ++blk) {
-                int32_t ac[15];
-                if (!m_e.Residual(kCatChromaAc, c, blk, 0, 14, 15, ac)) { reason = "ChromaACLevel"; return false; }
-                for (unsigned k = 0; k < 15; ++k) m_cac[c][blk][k + 1] = ac[k];
+                bool hasCoeffs = false;
+                if (!m_e.ChromaAc(c, blk, m_cac[c][blk] + 1, hasCoeffs)) { reason = "ChromaACLevel"; return false; }
+                if (hasCoeffs) m_chromaAcCoded |= static_cast<uint8_t>(1u << (c * 4u + blk));
             }
         }
     }
     return true;
 }
 
-bool SliceDecoder::DecodeMacroblock(const char *&reason) {
-    auto &info = m_s.mb[m_curr];
-    info = MbInfo{};
-    const auto &h = m_c.h;
-    unsigned mbType = 0;
-    if (!m_e.MbType(mbType)) { reason = "mb_type"; return false; }
-    bool intra = h.IsI();
-    if (h.IsP() && mbType >= 5) { intra = true; mbType -= 5; }
-    if (h.IsB() && mbType >= 23) { intra = true; mbType -= 23; }
-    if (intra ? mbType > 25 : mbType > (h.IsB() ? 22u : 4u)) { reason = "mb_type"; return false; }
-    info.intra = intra;
-    m_cbp = 0;
-    m_i16mode = 0;
-    m_chromaMode = 0;
-    for (auto &m : m_modes) m = -1;
-
-    ClearMbGrids();
-
-    auto &rec = m_out.mbs[m_curr];
-    rec = MbRecord{};
-    if (intra && mbType == 25) {
-        // I_PCM: pcm_alignment_zero_bit, then 384 samples (clause 7.3.5).
-        info.pcm = true;
-        const size_t off = m_out.pcm.size();
-        m_out.pcm.resize(off + 384);
-        if (!m_e.PcmSamples(m_out.pcm.data() + off)) {
-            m_out.pcm.resize(off);
-            reason = "pcm samples";
-            return false;
-        }
-        info.slice = m_c.index;
-        info.kind = kMbIntraPcm;
-        info.qpY = static_cast<uint8_t>(m_qp);
-        m_kind = kMbIntraPcm;
-        rec.kind = kMbIntraPcm;
-        rec.coeffOffset = static_cast<uint32_t>(off);
-        FinishRecord(rec, m_out.motion[m_curr], true);
-        EndMb(false, true, true, false);
-        return true;
-    }
-
-    bool intra16 = false;
-    if (intra) {
-        if (mbType == 0) { // I_NxN
-            if (m_pp.transform8x8Mode && !m_e.TransformSize8x8Flag(m_t8)) { reason = "transform_size_8x8_flag"; return false; }
-            m_kind = m_t8 ? kMbIntra8x8 : kMbIntra4x4;
-            if (m_t8 ? !IntraModes8x8(reason) : !IntraModes4x4(reason)) return false;
-        } else {
-            intra16 = true;
-            m_kind = kMbIntra16x16;
-            m_i16mode = static_cast<uint8_t>((mbType - 1) % 4);
-            const unsigned chroma = ((mbType - 1) / 4) % 3;
-            const unsigned luma = mbType >= 13 ? 15 : 0;
-            m_cbp = static_cast<uint8_t>(luma | (chroma << 4));
-        }
-        unsigned cm = 0;
-        if (!m_e.IntraChromaPredMode(cm)) { reason = "intra_chroma_pred_mode"; return false; }
-        m_chromaMode = static_cast<uint8_t>(cm);
-    } else {
-        m_kind = kMbInter;
-        if (h.IsB() && mbType == 0) { // B_Direct_16x16
-            m_direct16 = true;
-            m_noSmall = m_pp.direct8x8Inference;
-            if (!DirectMotion(0xF, reason)) return false;
-        } else if (!InterPrediction(mbType, reason)) {
-            return false;
-        }
-    }
-    if (!intra16) {
-        unsigned cbp = 0;
-        if (!m_e.CodedBlockPattern(intra, cbp)) { reason = "coded_block_pattern"; return false; }
-        m_cbp = static_cast<uint8_t>(cbp);
-        // Clause 7.3.5: an inter macroblock reads transform_size_8x8_flag after coded_block_pattern.
-        if (!intra && (m_cbp & 15) && m_pp.transform8x8Mode && m_noSmall && !m_e.TransformSize8x8Flag(m_t8)) {
-            reason = "transform_size_8x8_flag";
-            return false;
-        }
-    }
-    int delta = 0;
-    if ((m_cbp & 15) || (m_cbp >> 4) || intra16) {
-        if (!m_e.MbQpDelta(delta) || delta < -26 || delta > 25) { reason = "mb_qp_delta"; return false; }
-        m_qp = ((m_qp + delta + 52) % 52);
-        if (!Residual(intra16, m_cbp, reason)) return false;
-    } else {
-        ClearLevels();
-    }
-    info.slice = m_c.index;
-    info.kind = m_kind;
-    info.cbp = m_cbp;
-    info.qpY = static_cast<uint8_t>(m_qp);
-    rec.kind = m_kind;
-    FinishRecord(rec, m_out.motion[m_curr], intra);
-    EndMb(false, false, intra, delta != 0);
-    return true;
-}
-
-// The scaled coefficients, the masks and the motion of the record (clause 8.5).
-void SliceDecoder::FinishRecord(MbRecord &rec, MbMotion &mot, bool intra) {
+template<class Reader, class RowSink, class ColRef>
+void SliceDecoder<Reader, RowSink, ColRef>::ScaleResidual(bool intra, std::vector<int16_t> &coeffs,
+                                                          uint32_t &coded, uint32_t &nonZero) {
+    // CABAC scales non-Intra16x16 luma 4x4 and 8x8 blocks directly into coeffs during Residual().
+    const bool directLuma = kIsCabac && (m_cbp & 15u) && m_kind != kMbIntra16x16;
     const int qpY = m_qp;
-    const int qpCb = ChromaQp(qpY, m_pp.chromaQpIndexOffset);
-    const int qpCr = ChromaQp(qpY, m_pp.secondChromaQpIndexOffset);
-    rec.cbp = m_cbp;
-    rec.qpY = static_cast<uint8_t>(m_kind == kMbIntraPcm ? 0 : qpY);
-    // Clause 8.7.2.4: for chroma edges of an I_PCM macroblock, QPc derives from QPY 0.
-    rec.qpCb = static_cast<uint8_t>(m_kind == kMbIntraPcm ? ChromaQp(0, m_pp.chromaQpIndexOffset) : qpCb);
-    rec.qpCr = static_cast<uint8_t>(m_kind == kMbIntraPcm ? ChromaQp(0, m_pp.secondChromaQpIndexOffset) : qpCr);
-    rec.slice = m_c.index;
-    rec.intra16Mode = m_i16mode;
-    rec.chromaMode = m_chromaMode;
-    rec.intraModes[0] = rec.intraModes[1] = 0;
-    if (m_kind == kMbIntra4x4)
-        for (unsigned b = 0; b < 16; ++b) rec.intraModes[b >> 3] |= uint32_t(m_modes[b] & 15) << ((b & 7) * 4);
-    if (m_kind == kMbIntra8x8)
-        for (unsigned b8 = 0; b8 < 4; ++b8) rec.intraModes[0] |= uint32_t(m_modes[b8 * 4] & 15) << (b8 * 4);
-    rec.flags = m_t8 ? kMbTransform8x8 : 0;
-
-    // Neighbour flags.
-    const bool cip = m_pp.constrainedIntraPred;
-    auto intraAvail = [&](int dx, int dy) {
-        const int mbx = int(m_mbx) + dx, mby = int(m_mby) + dy;
-        if (!Available(mbx, mby)) return false;
-        return !cip || m_s.mb[size_t(mby) * m_pp.widthMbs + size_t(mbx)].intra;
-    };
-    uint8_t nb = 0;
-    if (intraAvail(-1, 0)) nb |= kIntraAvailA;
-    if (intraAvail(0, -1)) nb |= kIntraAvailB;
-    if (intraAvail(1, -1)) nb |= kIntraAvailC;
-    if (intraAvail(-1, -1)) nb |= kIntraAvailD;
-    const unsigned idc = m_c.h.disableDeblockingFilterIdc;
-    if (idc != 1) {
-        nb |= kFilterInternalEdges;
-        if (m_mbx > 0 && (idc == 0 || Available(int(m_mbx) - 1, int(m_mby)))) nb |= kFilterLeftEdge;
-        if (m_mby > 0 && (idc == 0 || Available(int(m_mbx), int(m_mby) - 1))) nb |= kFilterTopEdge;
-    }
-    rec.neighbours = nb;
-
-    // Clause 8.5.12.1 for 4x4 luma blocks, 8.5.10 for the Intra16x16 DC, 8.5.11 for the chroma DC.
+    const int qm = qpY % 6, qd = qpY / 6;
     int32_t d[24][16];
     int32_t d8[4][64];
-    for (auto &b : d) for (auto &v : b) v = 0;
-    for (auto &b : d8) for (auto &v : b) v = 0;
-    uint32_t coded = 0, nonZero = 0;
-    if (m_kind != kMbIntraPcm) rec.coeffOffset = static_cast<uint32_t>(m_out.coeffs.size());
-    // Intra16x16 can carry luma DC even when the coded block pattern is zero.
-    if (m_kind != kMbIntraPcm && (m_cbp || m_kind == kMbIntra16x16)) {
+
+    if (!directLuma && ((m_cbp & 15u) || m_kind == kMbIntra16x16)) {
         const LevelScale4 &lsY = m_s.scale4[intra ? 0 : 3];
-        const int qm = qpY % 6, qd = qpY / 6;
         int64_t dcY[16] = {};
         if (m_kind == kMbIntra16x16) {
             int64_t c[16];
             for (unsigned k = 0; k < 16; ++k) c[kZigZag4x4[k]] = m_dc[k];
             int64_t f[16], t[16];
-            for (unsigned i = 0; i < 4; ++i) { // rows
+            for (unsigned i = 0; i < 4; ++i) {
                 const int64_t *r = c + i * 4;
                 t[i * 4 + 0] = r[0] + r[1] + r[2] + r[3];
                 t[i * 4 + 1] = r[0] + r[1] - r[2] - r[3];
                 t[i * 4 + 2] = r[0] - r[1] - r[2] + r[3];
                 t[i * 4 + 3] = r[0] - r[1] + r[2] - r[3];
             }
-            for (unsigned j = 0; j < 4; ++j) { // columns
+            for (unsigned j = 0; j < 4; ++j) {
                 f[0 * 4 + j] = t[0 * 4 + j] + t[1 * 4 + j] + t[2 * 4 + j] + t[3 * 4 + j];
                 f[1 * 4 + j] = t[0 * 4 + j] + t[1 * 4 + j] - t[2 * 4 + j] - t[3 * 4 + j];
                 f[2 * 4 + j] = t[0 * 4 + j] - t[1 * 4 + j] - t[2 * 4 + j] + t[3 * 4 + j];
@@ -898,8 +1148,8 @@ void SliceDecoder::FinishRecord(MbRecord &rec, MbMotion &mot, bool intra) {
                                    : (prod + (int64_t(1) << (5 - qd))) >> (6 - qd);
             }
         }
-        // Clause 8.5.13.1 for the 8x8 luma blocks. An 8x8 block sets the bits of its four 4x4 blocks.
         for (unsigned b8 = 0; m_t8 && b8 < 4; ++b8) {
+            if (!(m_cbp & (1u << b8))) continue;
             const LevelScale8 &ls8 = m_s.scale8[intra ? 0 : 1];
             int32_t c[64];
             for (unsigned k = 0; k < 64; ++k) c[kZigZag8x8[k]] = m_luma8[b8][k];
@@ -913,17 +1163,22 @@ void SliceDecoder::FinishRecord(MbRecord &rec, MbMotion &mot, bool intra) {
                 d8[b8][pos] = static_cast<int32_t>(Clip3I64(-32768, 32767, v));
                 if (d8[b8][pos]) any = true;
             }
-            if (any) coded |= 0xFu << (b8 * 4);
-            if (anyLevel) nonZero |= 0xFu << (b8 * 4);
+            if (any) coded |= 0xFu << (b8 * 4u);
+            if (anyLevel) nonZero |= 0xFu << (b8 * 4u);
         }
         for (unsigned blk = 0; !m_t8 && blk < 16; ++blk) {
-            int32_t c[16];
-            for (unsigned k = 0; k < 16; ++k) c[kZigZag4x4[k]] = m_luma[blk][k];
+            const bool codedGroup = (m_cbp & (1u << (blk >> 2))) != 0;
+            const bool intra16 = m_kind == kMbIntra16x16;
+            if (!codedGroup && !intra16) continue;
+            int32_t c[16] = {};
+            if (codedGroup) {
+                for (unsigned k = intra16 ? 1u : 0u; k < 16; ++k) c[kZigZag4x4[k]] = m_luma[blk][k];
+            }
             bool any = false, anyLevel = false;
             for (unsigned pos = 0; pos < 16; ++pos) {
                 int64_t v;
-                if (pos == 0 && m_kind == kMbIntra16x16) {
-                    v = dcY[kBlk4x4Y[blk] * 4 + kBlk4x4X[blk]];
+                if (pos == 0 && intra16) {
+                    v = dcY[kBlk4x4Y[blk] * 4u + kBlk4x4X[blk]];
                 } else {
                     const int32_t lv = c[pos];
                     if (lv) anyLevel = true;
@@ -937,68 +1192,496 @@ void SliceDecoder::FinishRecord(MbRecord &rec, MbMotion &mot, bool intra) {
             if (any) coded |= 1u << blk;
             if (anyLevel) nonZero |= 1u << blk;
         }
-        for (unsigned comp = 0; comp < 2; ++comp) {
-            const int qpc = comp ? qpCr : qpCb;
-            const LevelScale4 &ls = m_s.scale4[(intra ? 1 : 4) + comp];
-            const int cm = qpc % 6, cd = qpc / 6;
-            const int32_t *c = m_cdc[comp];
-            const int64_t f[4] = {
-                int64_t(c[0]) + c[1] + c[2] + c[3], int64_t(c[0]) - c[1] + c[2] - c[3],
-                int64_t(c[0]) + c[1] - c[2] - c[3], int64_t(c[0]) - c[1] - c[2] + c[3]};
-            for (unsigned blk = 0; blk < 4; ++blk) {
-                int32_t cc[16];
-                for (unsigned k = 0; k < 16; ++k) cc[kZigZag4x4[k]] = m_cac[comp][blk][k];
-                bool any = false;
-                for (unsigned pos = 0; pos < 16; ++pos) {
-                    int64_t v;
-                    if (pos == 0) {
-                        v = (f[blk] * ls.v[cm][0] * (int64_t(1) << cd)) >> 5;
-                    } else {
-                        const int64_t prod = int64_t(cc[pos]) * ls.v[cm][pos];
-                        v = qpc >= 24 ? prod * (int64_t(1) << (cd - 4))
-                                      : (prod + (int64_t(1) << (3 - cd))) >> (4 - cd);
-                    }
-                    d[16 + comp * 4 + blk][pos] = static_cast<int32_t>(Clip3I64(-32768, 32767, v));
-                    if (d[16 + comp * 4 + blk][pos]) any = true;
+    }
+
+    const unsigned cbpChroma = m_cbp >> 4;
+    for (unsigned comp = 0; cbpChroma && comp < 2; ++comp) {
+        const int qpc = comp ? m_qpCr : m_qpCb;
+        const LevelScale4 &ls = m_s.scale4[(intra ? 1 : 4) + comp];
+        const int cm = qpc % 6, cd = qpc / 6;
+        const int32_t *c = m_cdc[comp];
+        const int64_t f[4] = {
+            int64_t(c[0]) + c[1] + c[2] + c[3], int64_t(c[0]) - c[1] + c[2] - c[3],
+            int64_t(c[0]) + c[1] - c[2] - c[3], int64_t(c[0]) - c[1] - c[2] + c[3]};
+        for (unsigned blk = 0; blk < 4; ++blk) {
+            const unsigned index = 16u + comp * 4u + blk;
+            if (!(m_chromaAcCoded & (1u << (comp * 4u + blk)))) {
+                const int64_t dc = (f[blk] * ls.v[cm][0] * (int64_t(1) << cd)) >> 5;
+                const int32_t v = static_cast<int32_t>(Clip3I64(-32768, 32767, dc));
+                if (v) {
+                    d[index][0] = v;
+                    for (unsigned pos = 1; pos < 16; ++pos) d[index][pos] = 0;
+                    coded |= 1u << index;
                 }
-                if (any) coded |= 1u << (16 + comp * 4 + blk);
-            }
-        }
-        for (unsigned b = 0; b < 24; ++b) {
-            if (!(coded & (1u << b))) continue;
-            if (b < 16 && m_t8) { // 64 values in raster order at the first 4x4 block of the 8x8 block
-                if ((b & 3) == 0)
-                    for (unsigned pos = 0; pos < 64; ++pos) m_out.coeffs.push_back(static_cast<int16_t>(d8[b >> 2][pos]));
                 continue;
             }
-            for (unsigned pos = 0; pos < 16; ++pos) m_out.coeffs.push_back(static_cast<int16_t>(d[b][pos]));
+            // Keep the contiguous 16-element staging buffer so vectorization is preserved for
+            // both chroma and luma scaling loops.
+            int32_t cc[16] = {};
+            for (unsigned k = 1; k < 16; ++k) cc[kZigZag4x4[k]] = m_cac[comp][blk][k];
+            bool any = false;
+            for (unsigned pos = 0; pos < 16; ++pos) {
+                int64_t v;
+                if (pos == 0) {
+                    v = (f[blk] * ls.v[cm][0] * (int64_t(1) << cd)) >> 5;
+                } else {
+                    const int64_t prod = int64_t(cc[pos]) * ls.v[cm][pos];
+                    v = qpc >= 24 ? prod * (int64_t(1) << (cd - 4))
+                                  : (prod + (int64_t(1) << (3 - cd))) >> (4 - cd);
+                }
+                d[index][pos] = static_cast<int32_t>(Clip3I64(-32768, 32767, v));
+                if (d[index][pos]) any = true;
+            }
+            if (any) coded |= 1u << index;
         }
     }
-    rec.codedMask = coded;
-    rec.nonZeroLuma = nonZero;
 
-    // Motion: by list, luma4x4BlkIdx and 8x8 partition.
-    memset(&mot, 0, sizeof(mot));
-    for (unsigned l = 0; l < 2; ++l)
-        for (unsigned p = 0; p < 4; ++p) { mot.refSurface[l][p] = kNoSurface; mot.refIdx[l][p] = -1; }
-    if (!intra) {
-        for (unsigned l = 0; l < 2; ++l) {
-            for (unsigned blk = 0; blk < 16; ++blk) {
-                const size_t g = G4(m_mbx * 4 + kBlk4x4X[blk], m_mby * 4 + kBlk4x4Y[blk]);
-                mot.mv[l][blk][0] = m_s.mv[l][g * 2];
-                mot.mv[l][blk][1] = m_s.mv[l][g * 2 + 1];
+    for (unsigned b = directLuma ? 16u : 0u; b < 24u; ++b) {
+        if (!(coded & (1u << b))) continue;
+        if (b < 16u && m_t8) {
+            if ((b & 3u) == 0)
+                for (unsigned pos = 0; pos < 64; ++pos) coeffs.push_back(static_cast<int16_t>(d8[b >> 2][pos]));
+            continue;
+        }
+        for (unsigned pos = 0; pos < 16; ++pos) coeffs.push_back(static_cast<int16_t>(d[b][pos]));
+    }
+}
+
+template<class Reader, class RowSink, class ColRef>
+bool SliceDecoder<Reader, RowSink, ColRef>::DecodeMacroblock(MbRowPacket &pkt, MbCompact &mb, const char *&reason) {
+    m_e.PrepareCodedMb();
+    const auto &h = m_c.h;
+    unsigned mbType = 0;
+    if (!m_e.MbType(mbType)) { reason = "mb_type"; return false; }
+
+    // Fast path for P_L0_16x16 (no 144-byte MbMotion, no absMvd grid clear).
+    if (h.IsP() && mbType == 0) {
+        m_i16mode = 0;
+        return DecodePL016x16(pkt, mb, reason);
+    }
+
+    bool intra = h.IsI();
+    if (h.IsP() && mbType >= 5u) { intra = true; mbType -= 5u; }
+    if (h.IsB() && mbType >= 23u) { intra = true; mbType -= 23u; }
+    if (intra ? mbType > 25u : mbType > (h.IsB() ? 22u : 4u)) { reason = "mb_type"; return false; }
+
+    m_cbp = 0;
+    m_i16mode = 0;
+    m_chromaMode = 0;
+    m_chromaAcCoded = 0;
+    m_direct16 = false;
+    m_t8 = false;
+    m_noSmall = true;
+    m_hasAbsMvd = false;
+    m_uniformL0 = false;
+    m_uniformCol = false;
+    m_spatialReady = false;
+
+    if (intra && mbType == 25u) {
+        const uint32_t pcmOff = static_cast<uint32_t>(pkt.pcm.size());
+        pkt.pcm.resize(size_t(pcmOff) + 384u);
+        if (!m_e.PcmSamples(pkt.pcm.data() + pcmOff)) {
+            pkt.pcm.resize(pcmOff);
+            reason = "pcm samples";
+            return false;
+        }
+        m_kind = kMbIntraPcm;
+        EmitAndCommit(pkt, mb, pcmOff, 0, 0, true, false, true, false);
+        return true;
+    }
+
+    bool intra16 = false;
+    if (intra) {
+        if (mbType == 0) {
+            if (m_pp.transform8x8Mode && !m_e.TransformSize8x8Flag(m_t8)) {
+                reason = "transform_size_8x8_flag";
+                return false;
             }
-            for (unsigned p = 0; p < 4; ++p) {
-                const size_t g = G4(m_mbx * 4 + (p & 1) * 2, m_mby * 4 + (p >> 1) * 2);
-                const int r = m_s.ref[l][g];
-                mot.refIdx[l][p] = static_cast<int8_t>(r);
-                if (r >= 0) {
-                    const int e = m_c.lists.list[l][r];
-                    mot.refSurface[l][p] = e >= 0 ? m_pp.refs[e].surface : kNoSurface;
+            m_kind = m_t8 ? kMbIntra8x8 : kMbIntra4x4;
+            if (m_t8 ? !IntraModes8x8(reason) : !IntraModes4x4(reason)) return false;
+        } else {
+            intra16 = true;
+            m_kind = kMbIntra16x16;
+            m_i16mode = static_cast<uint8_t>((mbType - 1u) % 4u);
+            const unsigned chroma = ((mbType - 1u) / 4u) % 3u;
+            const unsigned luma = mbType >= 13u ? 15u : 0u;
+            m_cbp = static_cast<uint8_t>(luma | (chroma << 4));
+        }
+        unsigned cm = 0;
+        if (!m_e.IntraChromaPredMode(cm)) { reason = "intra_chroma_pred_mode"; return false; }
+        m_chromaMode = static_cast<uint8_t>(cm);
+    } else {
+        memset(m_order, 0, sizeof(m_order));
+        memset(m_curMv, 0, sizeof(m_curMv));
+        memset(m_curRef, -1, sizeof(m_curRef));
+        m_kind = kMbInter;
+        if (h.IsB() && mbType == 0) {
+            m_direct16 = true;
+            m_noSmall = m_pp.direct8x8Inference;
+            if (!DirectMotion(0xFu, reason)) return false;
+        } else if (!InterPrediction(mbType, reason)) {
+            return false;
+        }
+    }
+
+    if (!intra16) {
+        unsigned cbp = 0;
+        if (!m_e.CodedBlockPattern(intra, cbp)) { reason = "coded_block_pattern"; return false; }
+        m_cbp = static_cast<uint8_t>(cbp);
+        if (!intra && (m_cbp & 15u) && m_pp.transform8x8Mode && m_noSmall && !m_e.TransformSize8x8Flag(m_t8)) {
+            reason = "transform_size_8x8_flag";
+            return false;
+        }
+    }
+
+    const uint32_t coeffStart = static_cast<uint32_t>(pkt.coeffs.size());
+    int delta = 0;
+    uint32_t codedMask = 0, nonZeroLuma = 0;
+    if ((m_cbp & 15u) || (m_cbp >> 4) || intra16) {
+        if (!m_e.MbQpDelta(delta) || delta < -26 || delta > 25) { reason = "mb_qp_delta"; return false; }
+        if (delta != 0) {
+            m_qp = (m_qp + delta + 52) % 52;
+            UpdateChromaQp();
+        }
+        if (!Residual(intra16, m_cbp, pkt.coeffs, codedMask, nonZeroLuma, reason)) {
+            pkt.coeffs.resize(coeffStart);
+            return false;
+        }
+        ScaleResidual(intra, pkt.coeffs, codedMask, nonZeroLuma);
+    }
+
+    EmitAndCommit(pkt, mb, coeffStart, codedMask, nonZeroLuma, intra, false, false, delta != 0);
+    return true;
+}
+
+template<class Reader, class RowSink, class ColRef>
+void SliceDecoder<Reader, RowSink, ColRef>::EmitAndCommit(MbRowPacket &pkt, MbCompact &mb, uint32_t coeffStart,
+                                                          uint32_t codedMask, uint32_t nonZeroLuma,
+                                                          bool intra, bool skip, bool pcm, bool qpDeltaNonZero) {
+    mb.kind = m_kind;
+    mb.flags = m_t8 ? kMbCompactTransform8x8 : 0u;
+    mb.intra16Mode = m_i16mode;
+    mb.chromaMode = m_chromaMode;
+    mb.cbp = m_cbp;
+    mb.qpY = static_cast<uint8_t>(pcm ? 0 : m_qp);
+    mb.qpCb = static_cast<uint8_t>(pcm ? ChromaQp(0, m_pp.chromaQpIndexOffset) : m_qpCb);
+    mb.qpCr = static_cast<uint8_t>(pcm ? ChromaQp(0, m_pp.secondChromaQpIndexOffset) : m_qpCr);
+    mb.slice = m_c.index;
+    mb.neighbours = ComputeNeighbours();
+    mb.reserved0 = 0;
+    mb.intraModes[0] = 0;
+    mb.intraModes[1] = 0;
+    if (m_kind == kMbIntra4x4) {
+        for (unsigned b = 0; b < 16; ++b)
+            mb.intraModes[b >> 3] |= static_cast<uint32_t>(m_modes[b] & 15) << ((b & 7u) * 4u);
+    } else if (m_kind == kMbIntra8x8) {
+        for (unsigned b8 = 0; b8 < 4; ++b8)
+            mb.intraModes[0] |= static_cast<uint32_t>(m_modes[b8 * 4u] & 15) << (b8 * 4u);
+    }
+    mb.codedMask = codedMask;
+    mb.coeffOffset = coeffStart;
+    mb.nonZeroLuma = nonZeroLuma;
+
+    // Emit compact or full motion record.
+    if (!intra) {
+        if (m_uniformL0) {
+            const int r0 = m_curRef[0][0];
+            const int e0 = r0 >= 0 ? m_c.lists.list[0][r0] : -1;
+            mb.flags |= kMbFlagUniformL0;
+            mb.inter.mvx = m_curMv[0][0][0];
+            mb.inter.mvy = m_curMv[0][0][1];
+            mb.inter.refSurface = e0 >= 0 ? m_pp.refs[e0].surface : kNoSurface;
+            mb.inter.refIdx = static_cast<int8_t>(r0);
+            mb.inter.motionIdx = 0;
+        } else {
+            mb.flags |= kMbFlagFullMotion;
+            mb.inter.motionIdx = static_cast<uint16_t>(pkt.fullMotion.size());
+            MbMotion &mot = pkt.fullMotion.emplace_back();
+            for (unsigned l = 0; l < 2; ++l) {
+                for (unsigned blk = 0; blk < 16; ++blk) {
+                    mot.mv[l][blk][0] = m_curMv[l][blk][0];
+                    mot.mv[l][blk][1] = m_curMv[l][blk][1];
+                }
+                for (unsigned p = 0; p < 4; ++p) {
+                    const int r = m_curRef[l][p];
+                    mot.refIdx[l][p] = static_cast<int8_t>(r);
+                    if (r >= 0) {
+                        const int e = m_c.lists.list[l][r];
+                        mot.refSurface[l][p] = e >= 0 ? m_pp.refs[e].surface : kNoSurface;
+                    } else {
+                        mot.refSurface[l][p] = kNoSurface;
+                    }
                 }
             }
         }
     }
+
+    // Commit neighbour edge state (topLeft saved before overwriting topRow[m_mbx]).
+    SaveTopLeftFromTopRow();
+    EdgeMbState &top = m_topRow[m_mbx];
+    if (intra) {
+        memset(top.mv, 0, sizeof(top.mv));
+        memset(m_left.mv, 0, sizeof(m_left.mv));
+        top.ref[0][0] = top.ref[0][1] = top.ref[1][0] = top.ref[1][1] = -1;
+        m_left.ref[0][0] = m_left.ref[0][1] = m_left.ref[1][0] = m_left.ref[1][1] = -1;
+        if (m_kind == kMbIntra4x4 || m_kind == kMbIntra8x8) {
+            for (unsigned k = 0; k < 4; ++k) {
+                top.ipred[k] = m_modes[kBlkAt[3][k]];
+                m_left.ipred[k] = m_modes[kBlkAt[k][3]];
+            }
+        } else {
+            for (unsigned k = 0; k < 4; ++k) top.ipred[k] = m_left.ipred[k] = -1;
+        }
+    } else {
+        for (unsigned l = 0; l < 2; ++l) {
+            for (unsigned k = 0; k < 4; ++k) {
+                const unsigned botBlk = kBlkAt[3][k];
+                const unsigned rgtBlk = kBlkAt[k][3];
+                top.mv[l][k][0] = m_curMv[l][botBlk][0];
+                top.mv[l][k][1] = m_curMv[l][botBlk][1];
+                m_left.mv[l][k][0] = m_curMv[l][rgtBlk][0];
+                m_left.mv[l][k][1] = m_curMv[l][rgtBlk][1];
+            }
+            top.ref[l][0] = m_curRef[l][2];
+            top.ref[l][1] = m_curRef[l][3];
+            m_left.ref[l][0] = m_curRef[l][1];
+            m_left.ref[l][1] = m_curRef[l][3];
+        }
+        for (unsigned k = 0; k < 4; ++k) top.ipred[k] = m_left.ipred[k] = -1;
+    }
+    top.pad[0] = top.pad[1] = top.pad[2] = 0;
+    m_left.pad[0] = m_left.pad[1] = m_left.pad[2] = 0;
+
+    MbSummary sum;
+    sum.skip = skip;
+    sum.pcm = pcm;
+    sum.intra = intra;
+    sum.intraNxN = m_kind == kMbIntra4x4 || m_kind == kMbIntra8x8;
+    sum.cbp = m_cbp;
+    sum.chromaMode = m_chromaMode;
+    sum.qpDeltaNonZero = qpDeltaNonZero;
+    sum.direct16 = m_direct16;
+    sum.transform8x8 = m_t8;
+
+    if constexpr (kIsCabac) {
+        if (pcm) {
+            memset(top.absMvd, 0, sizeof(top.absMvd));
+            memset(m_left.absMvd, 0, sizeof(m_left.absMvd));
+            top.flags = m_left.flags = EdgeMbState::kPcm | EdgeMbState::kIntra;
+            top.cbp = m_left.cbp = 0;
+            top.chromaMode = m_left.chromaMode = 0;
+            top.cbfEdge = m_left.cbfEdge = 0;
+            top.cbfDcAndRefGt0 = m_left.cbfDcAndRefGt0 = 0;
+            m_e.OnPcmCommitted();
+        } else {
+            m_e.CommitCoded(sum, m_hasAbsMvd, top, m_left);
+        }
+    } else {
+        uint8_t f = 0;
+        if (skip) f |= EdgeMbState::kSkip;
+        if (pcm) f |= EdgeMbState::kPcm;
+        if (intra) f |= EdgeMbState::kIntra;
+        if (intra && !pcm && !sum.intraNxN) f |= EdgeMbState::kIntra16;
+        if (sum.intraNxN) f |= EdgeMbState::kIntraNxN;
+        if (m_t8) f |= EdgeMbState::kTransform8x8;
+        if (m_direct16) f |= EdgeMbState::kDirect16;
+        top.flags = m_left.flags = f;
+        top.cbp = m_left.cbp = m_cbp;
+        top.chromaMode = m_left.chromaMode = m_chromaMode;
+        top.cbfEdge = m_left.cbfEdge = 0;
+        top.cbfDcAndRefGt0 = m_left.cbfDcAndRefGt0 = 0;
+        if (pcm) m_e.CommitPcm();
+        else if (skip) m_e.CommitSkip();
+        else m_e.CommitCoded();
+    }
+
+    MarkDecoded();
+
+    // Write compact co-located motion only for reference pictures.
+    if (m_outColMotion) {
+        if (intra) {
+            ColMbCompact cm{};
+            cm.kind = kColIntra;
+            cm.refSurface = kNoSurface;
+            cm.refIdx = -1;
+            m_outColMotion->mbs[m_curr] = cm;
+        } else if (m_uniformL0 || m_uniformCol) {
+            const int l = m_curRef[0][0] >= 0 ? 0 : m_curRef[1][0] >= 0 ? 1 : -1;
+            ColMbCompact cm{};
+            if (l < 0) {
+                cm.kind = kColIntra;
+                cm.refSurface = kNoSurface;
+                cm.refIdx = -1;
+            } else {
+                const int r = m_curRef[l][0];
+                const int e = m_c.lists.list[l][r];
+                cm.kind = kColUniform;
+                cm.refSurface = e >= 0 ? m_pp.refs[e].surface : kNoSurface;
+                cm.refIdx = static_cast<int8_t>(r);
+                cm.u.mvx = m_curMv[l][0][0];
+                cm.u.mvy = m_curMv[l][0][1];
+            }
+            m_outColMotion->mbs[m_curr] = cm;
+        } else {
+            ColMbFull cf{};
+            for (unsigned q = 0; q < 4; ++q) {
+                const int l = m_curRef[0][q] >= 0 ? 0 : m_curRef[1][q] >= 0 ? 1 : -1;
+                if (l < 0) {
+                    cf.refIdx[q] = -1;
+                    cf.refSurface[q] = kNoSurface;
+                } else {
+                    const int r = m_curRef[l][q];
+                    const int e = m_c.lists.list[l][r];
+                    cf.refIdx[q] = static_cast<int8_t>(r);
+                    cf.refSurface[q] = e >= 0 ? m_pp.refs[e].surface : kNoSurface;
+                    for (unsigned sub = 0; sub < 4; ++sub) {
+                        const unsigned blk = q * 4u + sub;
+                        cf.mv[blk][0] = m_curMv[l][blk][0];
+                        cf.mv[blk][1] = m_curMv[l][blk][1];
+                    }
+                }
+            }
+            const uint32_t fullIdx = static_cast<uint32_t>(m_outColMotion->full.size());
+            m_outColMotion->full.push_back(cf);
+            ColMbCompact cm{};
+            cm.kind = kColFull;
+            cm.refSurface = kNoSurface;
+            cm.refIdx = -1;
+            cm.fullIdx = fullIdx;
+            m_outColMotion->mbs[m_curr] = cm;
+        }
+    }
+}
+
+template<class RowSink, class ColRef>
+void DecodeSlicesCore(PictureDecoder::State &s, const PictureParams &pp, const ScalingLists &scaling,
+                      const ColRef &colRef, const SliceNal *slices, size_t count,
+                      RowSink &sink, CompactRefMotion *outColMotion,
+                      uint32_t &decodedSlices, uint32_t &failedSlices, uint32_t &skippedSlices,
+                      const char *&reason, bool &unimplemented) {
+    const uint32_t n = pp.MbCount();
+    s.PreparePicture(n, scaling);
+    EdgeMbState *topRow = s.TopRow(pp.widthMbs);
+    CavlcEdge *cavlcTop = pp.entropyCodingMode ? nullptr : s.CavlcTop(pp.widthMbs);
+
+    uint16_t sliceIndex = 0;
+    const size_t maxSlices = n;
+    const size_t limit = count < maxSlices ? count : maxSlices;
+    int16_t implicitBuf[32 * 32];
+
+    for (size_t i = 0; i < limit; ++i) {
+        if (!ExtractRbsp(slices[i].data, slices[i].size, s.rbsp)) { ++failedSlices; continue; }
+        BitReader r(s.rbsp.bytes.data(), s.rbsp.bytes.size());
+        SliceContext c;
+        const SliceStatus st = ParseSliceHeader(r, s.rbsp.nalUnitType, s.rbsp.nalRefIdc, pp, c.h);
+        if (st != SliceStatus::ok) {
+            ++failedSlices;
+            if (!*reason) {
+                reason = st == SliceStatus::unsupported ? "slice type or NAL type" : "slice header";
+                unimplemented = st == SliceStatus::unsupported;
+            }
+            continue;
+        }
+        if (c.h.redundantPicCnt > 0) { ++skippedSlices; continue; }
+        if (c.h.sliceType == kSliceSP || c.h.sliceType == kSliceSI) {
+            ++failedSlices;
+            if (!*reason) reason = "SP or SI slice";
+            continue;
+        }
+        if (!BuildRefLists(pp, c.h, c.lists)) {
+            ++failedSlices;
+            if (!*reason) reason = "reference list modification";
+            continue;
+        }
+        c.firstMb = c.h.firstMbInSlice;
+        c.index = sliceIndex++;
+
+        SliceRecord sr{};
+        sr.sliceType = c.h.sliceType;
+        sr.disableDeblockingFilterIdc = static_cast<uint8_t>(c.h.disableDeblockingFilterIdc);
+        sr.filterOffsetA = static_cast<int8_t>(c.h.sliceAlphaC0OffsetDiv2 * 2);
+        sr.filterOffsetB = static_cast<int8_t>(c.h.sliceBetaOffsetDiv2 * 2);
+        sr.chromaQpIndexOffset = pp.chromaQpIndexOffset;
+        sr.secondChromaQpIndexOffset = pp.secondChromaQpIndexOffset;
+        sr.weightMode = kWeightDefault;
+        const int16_t *implicitPtr = nullptr;
+        size_t implicitCount = 0;
+        if (c.h.hasWeightTable) {
+            sr.weightMode = kWeightExplicit;
+            sr.lumaLog2Wd = c.h.lumaLog2WeightDenom;
+            sr.chromaLog2Wd = c.h.chromaLog2WeightDenom;
+            for (unsigned l = 0; l < (c.h.IsB() ? 2u : 1u); ++l) {
+                for (unsigned i2 = 0; i2 < c.h.numRefIdxActive[l]; ++i2) {
+                    const auto &w = c.h.weights[l][i2];
+                    sr.weights[l][i2][0][0] = w.lumaWeight;
+                    sr.weights[l][i2][0][1] = w.lumaOffset;
+                    for (unsigned j = 0; j < 2; ++j) {
+                        sr.weights[l][i2][1 + j][0] = w.chromaWeight[j];
+                        sr.weights[l][i2][1 + j][1] = w.chromaOffset[j];
+                    }
+                }
+            }
+        } else if (c.h.IsB() && pp.weightedBipredIdc == 2) {
+            sr.weightMode = kWeightImplicit;
+            BuildImplicitWeights(pp, c.lists, implicitBuf);
+            implicitPtr = implicitBuf;
+            implicitCount = 32 * 32;
+        }
+        sink.OnSliceHeader(sr, implicitPtr, implicitCount);
+
+        EdgeMbState left{};
+        const char *why = "";
+        bool ok = false, sliceUnimpl = false;
+        if (pp.entropyCodingMode) {
+            CabacReader reader(r, topRow, left, c.h);
+            if (reader.Start(static_cast<int>(c.h.SliceQp(pp)))) {
+                SliceDecoder<CabacReader, RowSink, ColRef> d(s, pp, topRow, left, c, reader, sink, colRef, outColMotion);
+                ok = d.Run(why);
+                sliceUnimpl = d.Unimplemented();
+            } else {
+                why = "cabac_alignment_one_bit or the CABAC initialisation";
+            }
+        } else {
+            CavlcEdge cavlcLeft{};
+            CavlcReader reader(r, n, cavlcTop, cavlcLeft, c.h.IsI());
+            SliceDecoder<CavlcReader, RowSink, ColRef> d(s, pp, topRow, left, c, reader, sink, colRef, outColMotion);
+            ok = d.Run(why);
+            sliceUnimpl = d.Unimplemented();
+        }
+        if (ok) {
+            ++decodedSlices;
+        } else {
+            ++failedSlices;
+            if (!*reason) { reason = why; unimplemented = sliceUnimpl; }
+        }
+    }
+    if (count > maxSlices) {
+        const size_t excess = count - maxSlices;
+        const uint32_t room = UINT32_MAX - failedSlices;
+        failedSlices += static_cast<uint32_t>(excess > room ? room : excess);
+        if (!*reason) reason = "too many slices";
+    }
+}
+
+uint32_t CountConcealedMbs(uint32_t mbCount, const uint64_t *decodedMbBits) {
+    uint32_t decoded = 0;
+    const uint32_t fullWords = mbCount >> 6;
+    for (uint32_t w = 0; w < fullWords; ++w)
+        decoded += static_cast<uint32_t>(std::popcount(decodedMbBits[w]));
+    const uint32_t rem = mbCount & 63u;
+    if (rem) {
+        const uint64_t mask = (uint64_t(1) << rem) - 1ull;
+        decoded += static_cast<uint32_t>(std::popcount(decodedMbBits[fullWords] & mask));
+    }
+    return mbCount - decoded;
+}
+
+const char *CheckUnsupportedPicture(const PictureParams &pp) {
+    if (pp.fieldPic || pp.mbaff || !pp.frameMbsOnly) return "field or MBAFF coding";
+    if (pp.chromaFormatIdc != 1) return "chroma format other than 4:2:0";
+    if (pp.bitDepthLuma != 8 || pp.bitDepthChroma != 8) return "bit depth above 8";
+    if (pp.numSliceGroupsMinus1 > 0) return "slice groups (FMO)";
+    return nullptr;
 }
 
 } // namespace
@@ -1022,7 +1705,6 @@ PictureStatus PictureDecoder::Decode(const PictureParams &pp, const ScalingLists
     if (out.widthMbs != pp.widthMbs || out.heightMbs != pp.heightMbs) {
         out = DecodedPicture{};
     } else {
-        // The assignments below replace every macroblock and motion record.
         out.coeffs.clear();
         out.pcm.clear();
         out.slices.clear();
@@ -1032,137 +1714,81 @@ PictureStatus PictureDecoder::Decode(const PictureParams &pp, const ScalingLists
     out.widthMbs = pp.widthMbs;
     out.heightMbs = pp.heightMbs;
     const uint32_t n = pp.MbCount();
-    out.mbs.assign(n, MbRecord{});
-    out.motion.assign(n, MbMotion{});
-    for (auto &m : out.motion)
-        for (unsigned l = 0; l < 2; ++l)
-            for (unsigned p = 0; p < 4; ++p) { m.refSurface[l][p] = kNoSurface; m.refIdx[l][p] = -1; }
-    for (auto &r : out.mbs) r.kind = kMbConcealed;
+    out.mbs.resize(n);
+    out.motion.resize(n);
 
-    const char *unsupported = nullptr;
-    if (pp.fieldPic || pp.mbaff || !pp.frameMbsOnly) unsupported = "field or MBAFF coding";
-    else if (pp.chromaFormatIdc != 1) unsupported = "chroma format other than 4:2:0";
-    else if (pp.bitDepthLuma != 8 || pp.bitDepthChroma != 8) unsupported = "bit depth above 8";
-    else if (pp.numSliceGroupsMinus1 > 0) unsupported = "slice groups (FMO)";
-    if (unsupported) {
+    if (const char *unsupported = CheckUnsupportedPicture(pp)) {
+        for (auto &r : out.mbs) { r = MbRecord{}; r.kind = kMbConcealed; }
+        for (auto &m : out.motion) FillDefaultMotion(m);
         m_reason = unsupported;
-        m_unimplemented = true; // a feature outside this decoder, not a defect of it
+        m_unimplemented = true;
         out.concealedMbs = n;
         return PictureStatus::unsupported;
     }
 
     State &s = *m_state;
-    s.Reset(pp, motion, out);
-    for (unsigned i = 0; i < 6; ++i) BuildLevelScale(scaling.list4x4[i], s.scale4[i]);
-    for (unsigned i = 0; i < 2; ++i) BuildLevelScale8(scaling.list8x8[i], s.scale8[i]);
+    RowToDecodedPictureSink sink(out, s.rowPacket);
+    FullColMotionAdapter colAdapter{motion};
+    DecodeSlicesCore(s, pp, scaling, colAdapter, slices, count, sink, nullptr,
+                     out.decodedSlices, out.failedSlices, out.skippedSlices, m_reason, m_unimplemented);
 
-    PictureStatus status = PictureStatus::ok;
-    // Cap submitted slices at the picture's macroblock count (<= 36864 < 65536), which bounds
-    // out.slices, out.implicitWeights, and keeps MbRecord::slice (uint16_t) free of wrap.
-    const size_t maxSlices = n;
-    const size_t limit = count < maxSlices ? count : maxSlices;
-    for (size_t i = 0; i < limit; ++i) {
-        Rbsp rbsp;
-        if (!ExtractRbsp(slices[i].data, slices[i].size, rbsp)) { ++out.failedSlices; continue; }
-        BitReader r(rbsp.bytes.data(), rbsp.bytes.size());
-        SliceContext c;
-        const SliceStatus st = ParseSliceHeader(r, rbsp.nalUnitType, rbsp.nalRefIdc, pp, c.h);
-        if (st != SliceStatus::ok) {
-            ++out.failedSlices;
-            // The first problem decides, as in the macroblock loop below: a syntax error is a defect of this
-            // decoder, SliceStatus::unsupported is a feature outside it (data partitioning, 4:4:4, slice groups).
-            if (!*m_reason) {
-                m_reason = st == SliceStatus::unsupported ? "slice type or NAL type" : "slice header";
-                m_unimplemented = st == SliceStatus::unsupported;
-            }
-            continue;
-        }
-        if (c.h.redundantPicCnt > 0) { ++out.skippedSlices; continue; } // clause 8: a decoder may ignore them
-        if (c.h.sliceType == kSliceSP || c.h.sliceType == kSliceSI) {
-            ++out.failedSlices;
-            if (!*m_reason) m_reason = "SP or SI slice";
-            continue;
-        }
-        if (!BuildRefLists(pp, c.h, c.lists)) {
-            ++out.failedSlices;
-            if (!*m_reason) m_reason = "reference list modification";
-            continue;
-        }
-        c.firstMb = c.h.firstMbInSlice;
-        c.index = static_cast<uint16_t>(out.slices.size());
-        SliceRecord sr{};
-        sr.sliceType = c.h.sliceType;
-        sr.disableDeblockingFilterIdc = static_cast<uint8_t>(c.h.disableDeblockingFilterIdc);
-        sr.filterOffsetA = static_cast<int8_t>(c.h.sliceAlphaC0OffsetDiv2 * 2);
-        sr.filterOffsetB = static_cast<int8_t>(c.h.sliceBetaOffsetDiv2 * 2);
-        sr.chromaQpIndexOffset = pp.chromaQpIndexOffset;
-        sr.secondChromaQpIndexOffset = pp.secondChromaQpIndexOffset;
-        sr.weightMode = kWeightDefault;
-        if (c.h.hasWeightTable) {
-            // Explicit weights (clause 8.4.2.3): weighted_pred_flag for P, weighted_bipred_idc 1 for B.
-            sr.weightMode = kWeightExplicit;
-            sr.lumaLog2Wd = c.h.lumaLog2WeightDenom;
-            sr.chromaLog2Wd = c.h.chromaLog2WeightDenom;
-            for (unsigned l = 0; l < (c.h.IsB() ? 2u : 1u); ++l) {
-                for (unsigned i2 = 0; i2 < c.h.numRefIdxActive[l]; ++i2) {
-                    const auto &w = c.h.weights[l][i2];
-                    sr.weights[l][i2][0][0] = w.lumaWeight;
-                    sr.weights[l][i2][0][1] = w.lumaOffset;
-                    for (unsigned j = 0; j < 2; ++j) {
-                        sr.weights[l][i2][1 + j][0] = w.chromaWeight[j];
-                        sr.weights[l][i2][1 + j][1] = w.chromaOffset[j];
-                    }
-                }
-            }
-        } else if (c.h.IsB() && pp.weightedBipredIdc == 2) {
-            sr.weightMode = kWeightImplicit;
-            sr.implicitOffset = static_cast<uint32_t>(out.implicitWeights.size());
-            ImplicitWeights(pp, c.lists, out.implicitWeights);
-        }
-        out.slices.push_back(sr);
-        MbPosition pos;
-        pos.widthMbs = pp.widthMbs;
-        pos.heightMbs = pp.heightMbs;
-        pos.firstMb = c.firstMb;
-        const char *why = "";
-        bool ok = false, unimplemented = false;
-        auto run = [&](EntropyReader &reader) {
-            SliceDecoder d(s, c, reader, pos);
-            ok = d.Run(why);
-            unimplemented = d.Unimplemented();
-        };
-        if (pp.entropyCodingMode) {
-            CabacReader reader(r, pos, s.cabac, c.h);
-            if (reader.Start(static_cast<int>(c.h.SliceQp(pp)))) run(reader);
-            else why = "cabac_alignment_one_bit or the CABAC initialisation";
-        } else {
-            CavlcReader reader(r, pos, s.cavlc, c.h.IsI());
-            run(reader);
-        }
-        if (ok) {
-            ++out.decodedSlices;
-        } else {
-            ++out.failedSlices;
-            if (!*m_reason) { m_reason = why; m_unimplemented = unimplemented; }
-        }
+    const uint32_t concealed = CountConcealedMbs(n, s.decodedMbBits);
+    if (concealed) {
+        sink.FillConcealed(n, s.decodedMbBits);
+        return PictureStatus::concealed;
     }
-    if (count > maxSlices) {
-        const size_t excess = count - maxSlices;
-        const uint32_t room = UINT32_MAX - out.failedSlices;
-        out.failedSlices += static_cast<uint32_t>(excess > room ? room : excess);
-        if (!*m_reason) m_reason = "too many slices";
+    out.concealedMbs = 0;
+    return PictureStatus::ok;
+}
+
+PictureStatus PictureDecoder::DecodeRows(const PictureParams &pp, const ScalingLists &scaling,
+                                         const CompactReferenceMotion &motion,
+                                         const SliceNal *slices, size_t count,
+                                         RowSinkInterface &sink,
+                                         CompactRefMotion *outColMotion,
+                                         PictureRowSummary &summary) {
+    m_reason = "";
+    m_unimplemented = false;
+    summary = PictureRowSummary{};
+    const bool validSize = pp.widthMbs && pp.heightMbs && pp.MbCount() <= 36864;
+    if (!validSize || !pp.ValidReferenceCounts() || !ValidLog2Limits(pp) || (count && !slices)) {
+        if (outColMotion) outColMotion->Clear();
+        m_reason = !validSize ? "picture size"
+                 : !pp.ValidReferenceCounts() ? "reference index count"
+                 : !ValidLog2Limits(pp) ? "log2 frame or POC limit"
+                 : "slice array";
+        return PictureStatus::invalid;
     }
 
-    // Every macroblock that no slice decoded is concealed.
-    for (uint32_t a = 0; a < n; ++a) {
-        if (s.mb[a].slice >= 0) continue;
-        ++out.concealedMbs;
-        auto &rec = out.mbs[a];
-        rec = MbRecord{};
-        rec.kind = kMbConcealed;
+    const uint32_t n = pp.MbCount();
+    summary.widthMbs = pp.widthMbs;
+    summary.heightMbs = pp.heightMbs;
+
+    if (const char *unsupported = CheckUnsupportedPicture(pp)) {
+        if (outColMotion) outColMotion->Clear();
+        m_reason = unsupported;
+        m_unimplemented = true;
+        summary.concealedMbs = n;
+        return PictureStatus::unsupported;
     }
-    if (out.concealedMbs) status = PictureStatus::concealed;
-    return status;
+
+    CompactRefMotion *colOut = nullptr;
+    if (outColMotion) {
+        if (pp.refPic) {
+            outColMotion->Reset(n);
+            colOut = outColMotion;
+        } else {
+            outColMotion->Clear();
+        }
+    }
+
+    State &s = *m_state;
+    CompactColMotionAdapter colAdapter{motion};
+    DecodeSlicesCore(s, pp, scaling, colAdapter, slices, count, sink, colOut,
+                     summary.decodedSlices, summary.failedSlices, summary.skippedSlices, m_reason, m_unimplemented);
+
+    summary.concealedMbs = CountConcealedMbs(n, s.decodedMbBits);
+    return summary.concealedMbs ? PictureStatus::concealed : PictureStatus::ok;
 }
 
 } // namespace bc250::h264dec

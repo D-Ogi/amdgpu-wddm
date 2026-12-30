@@ -1,9 +1,14 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// Clause 9.3 of ITU-T Rec. H.264 for frame macroblocks of I and P slices with 4x4 transforms.
+// Clause 9.3 of ITU-T Rec. H.264 for frame macroblocks of I, P, and B slices.
 #include "cabac_reader.h"
 #include "cabac_tables.h"
 #include "h264_tables.h"
+#include "scaling.h"
+#include <cstring>
+#if defined(_MSC_VER)
+#include <cstdlib>
+#endif
 
 namespace bc250::h264dec {
 using namespace bc250h264;
@@ -11,6 +16,25 @@ using namespace bc250h264;
 namespace {
 
 int Clip3(int lo, int hi, int v) { return v < lo ? lo : v > hi ? hi : v; }
+
+inline uint32_t ByteSwap32(uint32_t v) {
+    if constexpr (std::endian::native == std::endian::little) {
+#if defined(_MSC_VER)
+        return _byteswap_ulong(v);
+#else
+        return __builtin_bswap32(v);
+#endif
+    }
+    return v;
+}
+
+#if defined(_MSC_VER)
+#define H264_NOINLINE __declspec(noinline)
+#define H264_FORCEINLINE __forceinline
+#else
+#define H264_NOINLINE __attribute__((noinline))
+#define H264_FORCEINLINE inline __attribute__((always_inline))
+#endif
 
 // ctxIdxOffset of Table 9-34 for the syntax elements of frame macroblocks.
 enum : unsigned {
@@ -57,11 +81,97 @@ const uint8_t kLast8x8[63] = {
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8};
 
+// Register-resident CABAC cursor for hot inner loops.
+// Keeping low, range, bitsLeft, and ptr in local non-address-taken variables guarantees SROA
+// register allocation across significance map, level, and MVD loops.
+template<bool kInlineFastRefill>
+struct CabacLocal {
+    uint64_t low;
+    uint32_t range;
+    int32_t bitsLeft;
+    const uint8_t *ptr;
+    const uint8_t *const end;
+    CabacRegState &backing;
+
+    explicit CabacLocal(CabacRegState &st)
+        : low(st.low), range(st.range), bitsLeft(st.bitsLeft), ptr(st.ptr), end(st.end), backing(st) {}
+
+    H264_FORCEINLINE void Flush() const {
+        backing.low = low;
+        backing.range = range;
+        backing.bitsLeft = bitsLeft;
+        backing.ptr = ptr;
+    }
+
+    H264_FORCEINLINE void RefillIfNeeded() {
+        if (bitsLeft < 0) [[unlikely]] {
+            if constexpr (kInlineFastRefill) {
+                if (static_cast<size_t>(end - ptr) >= 4u) [[likely]] {
+                    uint32_t v;
+                    std::memcpy(&v, ptr, 4);
+                    ptr += 4;
+                    v = ByteSwap32(v);
+                    low |= static_cast<uint64_t>(v) << (15 - bitsLeft);
+                    bitsLeft += 32;
+                    return;
+                }
+            }
+            backing.low = low;
+            backing.bitsLeft = bitsLeft;
+            backing.ptr = ptr;
+            if constexpr (kInlineFastRefill) backing.RefillTail();
+            else backing.Refill32();
+            low = backing.low;
+            bitsLeft = backing.bitsLeft;
+            ptr = backing.ptr;
+        }
+    }
+
+    H264_FORCEINLINE unsigned Decision(uint8_t *__restrict states, unsigned ctxIdx) {
+        const uint32_t context = states[ctxIdx];
+        const uint32_t lps = kRangeTabLps[context >> 1][(range >> 6) & 3u];
+        const uint32_t mps = range - lps;
+        const uint64_t split = static_cast<uint64_t>(mps) << CabacRegState::kFraction;
+        const bool rare = low >= split;
+        const uint32_t nextRange = rare ? lps : mps;
+        low -= rare ? split : 0;
+        states[ctxIdx] = rare ? kNextLps[context] : kNextMps[context];
+        const uint32_t shift = static_cast<uint32_t>(std::countl_zero(nextRange)) - 23u;
+        range = nextRange << shift;
+        low <<= shift;
+        bitsLeft -= static_cast<int32_t>(shift);
+        RefillIfNeeded();
+        return (context & 1u) ^ static_cast<uint32_t>(rare);
+    }
+
+    H264_FORCEINLINE unsigned Bypass() {
+        low <<= 1;
+        --bitsLeft;
+        const uint64_t split = static_cast<uint64_t>(range) << CabacRegState::kFraction;
+        const uint32_t bin = static_cast<uint32_t>(low >= split);
+        low -= bin ? split : 0;
+        RefillIfNeeded();
+        return bin;
+    }
+
+    H264_FORCEINLINE unsigned Terminate() {
+        range -= 2u;
+        if (low >= (static_cast<uint64_t>(range) << CabacRegState::kFraction)) return 1u;
+        const uint32_t shift = static_cast<uint32_t>(std::countl_zero(range)) - 23u;
+        range <<= shift;
+        low <<= shift;
+        bitsLeft -= static_cast<int32_t>(shift);
+        RefillIfNeeded();
+        return 0u;
+    }
+
+    H264_FORCEINLINE bool Error() const { return backing.bad || (bitsLeft + 7 < backing.padBits); }
+};
+
 } // namespace
 
 int CabacSelfTest() {
-    // Structural checks of the transcribed tables: the known first and last rows of Table 9-44, rows that do not
-    // grow with pStateIdx, the MPS transition of Table 9-45, and the ctxIdx 276 of the terminate bin.
+    // Structural checks of the transcribed tables and precomputed 128-entry state transitions.
     int failures = 0;
     const uint8_t first[4] = {128, 176, 208, 240}, last[4] = {2, 2, 2, 2};
     for (unsigned q = 0; q < 4; ++q) {
@@ -72,6 +182,11 @@ int CabacSelfTest() {
     for (unsigned s = 0; s < 64; ++s) {
         if (kTransIdxMps[s] != (s < 62 ? s + 1 : s)) ++failures;
         if (kTransIdxLps[s] > s) ++failures;
+        for (unsigned m = 0; m < 2; ++m) {
+            const unsigned c = (s << 1) | m;
+            if (kNextMps[c] != uint8_t((kTransIdxMps[s] << 1) | m)) ++failures;
+            if (kNextLps[c] != uint8_t((kTransIdxLps[s] << 1) | (m ^ (s == 0 ? 1u : 0u)))) ++failures;
+        }
     }
     for (unsigned t = 0; t < 4; ++t)
         if (kCabacInitMN[276][t][0] != 0 || kCabacInitMN[276][t][1] != 0) ++failures;
@@ -80,85 +195,113 @@ int CabacSelfTest() {
 
 // ---- The arithmetic decoding engine ----
 
+bool CabacRegState::InitFromBitReader(BitReader &r) {
+    low = 0;
+    range = 510;
+    bitsLeft = -7;
+    ptr = r.Data();
+    end = r.Data() ? r.Data() + (r.SizeBits() >> 3) : nullptr;
+    padBits = 0;
+    bad = false;
+    eof = false;
+    const unsigned offset = r.Bits(9);
+    if (r.Error() || offset >= 510) {
+        bad = true;
+        return false;
+    }
+    const size_t pos = r.Position();
+    const size_t byte = pos >> 3;
+    const unsigned bitInByte = static_cast<unsigned>(pos & 7u);
+    if (bitInByte != 0) {
+        const unsigned rem = 8u - bitInByte;
+        const uint8_t tail = static_cast<uint8_t>(static_cast<uint8_t>(ptr[byte] << bitInByte) >> bitInByte);
+        low = (static_cast<uint64_t>(offset) << kFraction) | (static_cast<uint64_t>(tail) << (kFraction - rem));
+        ptr = r.Data() + byte + 1;
+        bitsLeft = static_cast<int32_t>(rem) - 7;
+    } else {
+        low = static_cast<uint64_t>(offset) << kFraction;
+        ptr = r.Data() + byte;
+        bitsLeft = -7;
+    }
+    if (bitsLeft < 0) Refill32();
+    return true;
+}
+
+void CabacRegState::SyncToBitReader(BitReader &r) {
+    if (eof || bitsLeft + 7 < padBits) {
+        eof = true;
+        bad = true;
+        r.SyncFrom(r.SizeBits(), true);
+        return;
+    }
+    if (bad) return;
+    const size_t fetched = static_cast<size_t>(ptr - r.Data()) * 8u + static_cast<size_t>(padBits);
+    const size_t valid = static_cast<size_t>(bitsLeft + 7);
+    r.SyncFrom(fetched - valid, false);
+}
+
+H264_NOINLINE void CabacRegState::RefillTail() {
+    if (bad || bitsLeft + 7 < padBits) {
+        if (bitsLeft + 7 < padBits) eof = true;
+        bad = true;
+        bitsLeft = 31;
+        return;
+    }
+    uint32_t v = 0;
+    const size_t n = static_cast<size_t>(end - ptr);
+    for (size_t i = 0; i < n; ++i)
+        v |= static_cast<uint32_t>(ptr[i]) << (24u - 8u * static_cast<unsigned>(i));
+    ptr = end;
+    low |= static_cast<uint64_t>(v) << (15 - bitsLeft);
+    bitsLeft += 32;
+    padBits += static_cast<int32_t>(32u - n * 8u);
+}
+
+H264_NOINLINE void CabacRegState::Refill32() {
+    if (static_cast<size_t>(end - ptr) >= 4u) [[likely]] {
+        uint32_t v;
+        std::memcpy(&v, ptr, 4);
+        ptr += 4;
+        v = ByteSwap32(v);
+        low |= static_cast<uint64_t>(v) << (15 - bitsLeft);
+        bitsLeft += 32;
+        return;
+    }
+    RefillTail();
+}
+
 bool CabacEngine::Start(int sliceQp, unsigned initType) {
-    // Clause 9.3.1.1.
+    // Clause 9.3.1.1 over the 460 frame macroblock contexts.
     const int qp = Clip3(0, 51, sliceQp);
-    for (unsigned i = 0; i < 1024; ++i) {
+    for (unsigned i = 0; i < kCabacContextCount; ++i) {
         const int m = kCabacInitMN[i][initType][0], n = kCabacInitMN[i][initType][1];
         const int pre = Clip3(1, 126, ((m * qp) >> 4) + n);
-        if (pre <= 63) { m_state[i] = uint8_t(63 - pre); m_mps[i] = 0; }
-        else { m_state[i] = uint8_t(pre - 64); m_mps[i] = 1; }
+        m_state[i] = static_cast<uint8_t>(pre <= 63 ? 2 * (63 - pre) : 2 * (pre - 64) + 1);
     }
     return Restart();
 }
 
 bool CabacEngine::Restart() {
     // Clause 9.3.1.2.
-    m_range = 510;
-    m_offset = m_r.Bits(9);
-    if (m_offset >= 510) m_bad = true;
-    return !Error();
-}
-
-void CabacEngine::Renorm() {
-    // Clause 9.3.3.2.2.
-    while (m_range < 256) {
-        m_range <<= 1;
-        m_offset = (m_offset << 1) | m_r.Bit();
-    }
+    return m_reg.InitFromBitReader(m_r) && !Error();
 }
 
 unsigned CabacEngine::Decision(unsigned ctxIdx) {
-    // Clause 9.3.3.2.1.
-    const unsigned s = m_state[ctxIdx];
-    const uint32_t lps = kRangeTabLps[s][(m_range >> 6) & 3];
-    m_range -= lps;
-    unsigned bin;
-    if (m_offset >= m_range) {
-        bin = 1u - m_mps[ctxIdx];
-        m_offset -= m_range;
-        m_range = lps;
-        if (s == 0) m_mps[ctxIdx] = uint8_t(1u - m_mps[ctxIdx]);
-        m_state[ctxIdx] = kTransIdxLps[s];
-    } else {
-        bin = m_mps[ctxIdx];
-        m_state[ctxIdx] = kTransIdxMps[s];
-    }
-    Renorm();
-    return bin;
+    const unsigned b = m_reg.Decision(m_state, ctxIdx);
+    m_reg.SyncToBitReader(m_r);
+    return b;
 }
 
 unsigned CabacEngine::Bypass() {
-    // Clause 9.3.3.2.3.
-    m_offset = (m_offset << 1) | m_r.Bit();
-    if (m_offset >= m_range) { m_offset -= m_range; return 1; }
-    return 0;
+    const unsigned b = m_reg.Bypass();
+    m_reg.SyncToBitReader(m_r);
+    return b;
 }
 
 unsigned CabacEngine::Terminate() {
-    // Clause 9.3.3.2.4. On 1 there is no renormalisation: the last bit read is the rbsp_stop_one_bit or the bit
-    // before the pcm_alignment_zero_bit.
-    m_range -= 2;
-    if (m_offset >= m_range) return 1;
-    Renorm();
-    return 0;
-}
-
-// ---- Neighbours ----
-
-const CabacMbState *CabacReader::Mb(int dx, int dy) const {
-    const int32_t a = m_pos.Neighbour(dx, dy);
-    return a < 0 ? nullptr : &m_st.mb[uint32_t(a)];
-}
-
-const CabacMbState *CabacReader::Block(unsigned n, int x, int y, int dx, int dy, unsigned &blk) const {
-    const int nx = x + dx, ny = y + dy;
-    if (nx >= 0 && ny >= 0) {
-        blk = unsigned(ny) * n + unsigned(nx);
-        return &m_st.mb[m_pos.addr];
-    }
-    blk = unsigned((ny + int(n)) % int(n)) * n + unsigned((nx + int(n)) % int(n));
-    return Mb(nx < 0 ? -1 : 0, ny < 0 ? -1 : 0);
+    const unsigned b = m_reg.Terminate();
+    m_reg.SyncToBitReader(m_r);
+    return b;
 }
 
 // ---- The slice and the macroblock ----
@@ -171,376 +314,697 @@ bool CabacReader::Start(int sliceQp) {
     return m_e.Start(sliceQp, m_h.IsI() ? 0u : 1u + m_h.cabacInitIdc);
 }
 
-void CabacReader::StartMb() {
-    Cur() = CabacMbState{};
-    m_curIntra = m_h.IsI();
-}
-
-bool CabacReader::MbSkip(bool &skipped) {
-    // Clause 9.3.3.1.1.1: condTermFlagN is 0 when mbAddrN is not available or mb_skip_flag of it is 1.
-    const CabacMbState *a = Mb(-1, 0), *b = Mb(0, -1);
-    const unsigned inc = unsigned(a && !(a->flags & CabacMbState::kSkip)) + unsigned(b && !(b->flags & CabacMbState::kSkip));
-    skipped = m_e.Decision((m_h.IsB() ? kCtxMbSkipB : kCtxMbSkipP) + inc) != 0;
-    return !m_e.Error();
-}
-
-bool CabacReader::MoreData(bool, bool &more) {
-    more = m_e.Terminate() == 0; // end_of_slice_flag
-    return !m_e.Error();
+void CabacReader::ClearCurAbsMvd() {
+    std::memset(m_cur.absMvd, 0, sizeof(m_cur.absMvd));
 }
 
 bool CabacReader::IntraType(unsigned offset, unsigned &type) {
     // Table 9-36 after b0 = 1, with the ctxIdxInc of clause 9.3.3.1.2 and Table 9-39.
-    if (m_e.Terminate()) { type = 25; return !m_e.Error(); } // I_PCM
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *states = m_e.States();
+    if (reg.Terminate()) {
+        type = 25;
+        reg.Flush();
+        return !reg.Error();
+    } // I_PCM
     const bool slice = offset == kCtxMbTypeI;
-    const unsigned luma = m_e.Decision(offset + (slice ? 3 : 1));
+    const unsigned luma = reg.Decision(states, offset + (slice ? 3u : 1u));
     unsigned chroma = 0;
-    if (m_e.Decision(offset + (slice ? 4 : 2))) chroma = 1 + m_e.Decision(offset + (slice ? 5 : 2));
-    const unsigned p1 = m_e.Decision(offset + (slice ? 6 : 3));
-    const unsigned p0 = m_e.Decision(offset + (slice ? 7 : 3));
-    type = 1 + (p1 * 2 + p0) + 4 * chroma + 12 * luma;
-    return !m_e.Error();
+    if (reg.Decision(states, offset + (slice ? 4u : 2u)))
+        chroma = 1u + reg.Decision(states, offset + (slice ? 5u : 2u));
+    const unsigned p1 = reg.Decision(states, offset + (slice ? 6u : 3u));
+    const unsigned p0 = reg.Decision(states, offset + (slice ? 7u : 3u));
+    type = 1u + (p1 * 2u + p0) + 4u * chroma + 12u * luma;
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::MbType(unsigned &mbType) {
     if (m_h.IsI()) {
         // Clause 9.3.3.1.1.3: condTermFlagN is 0 when mbAddrN is not available or its mb_type is I_NxN.
-        const CabacMbState *a = Mb(-1, 0), *b = Mb(0, -1);
-        const unsigned inc = unsigned(a && !(a->flags & CabacMbState::kIntraNxN)) +
-                             unsigned(b && !(b->flags & CabacMbState::kIntraNxN));
+        const unsigned condA = (m_avail & 1u) && !(m_left.flags & EdgeMbState::kIntraNxN);
+        const unsigned condB = (m_avail & 2u) && !(m_topRow[m_mbx].flags & EdgeMbState::kIntraNxN);
         m_curIntra = true;
-        if (!m_e.Decision(kCtxMbTypeI + inc)) { mbType = 0; return !m_e.Error(); }
+        if (!m_e.Reg().Decision(m_e.States(), kCtxMbTypeI + condA + condB)) {
+            mbType = 0;
+            return !m_e.Reg().Error();
+        }
         return IntraType(kCtxMbTypeI, mbType);
     }
     if (m_h.IsB()) return MbTypeB(mbType);
     // Table 9-37 for P slices: the prefix, then the suffix of an intra type.
-    if (m_e.Decision(kCtxMbTypeP)) {
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *states = m_e.States();
+    if (reg.Decision(states, kCtxMbTypeP)) {
         m_curIntra = true;
         unsigned t = 0;
-        if (m_e.Decision(kCtxMbTypeIInP) && !IntraType(kCtxMbTypeIInP, t)) return false;
-        mbType = 5 + t;
-        return !m_e.Error();
+        const bool suffix = reg.Decision(states, kCtxMbTypeIInP) != 0;
+        reg.Flush();
+        if (suffix && !IntraType(kCtxMbTypeIInP, t)) return false;
+        mbType = 5u + t;
+        return !m_e.Reg().Error();
     }
     m_curIntra = false;
-    if (!m_e.Decision(kCtxMbTypeP + 1)) mbType = m_e.Decision(kCtxMbTypeP + 2) ? 3 : 0; // P_8x8 : P_L0_16x16
-    else mbType = m_e.Decision(kCtxMbTypeP + 3) ? 1 : 2;                                // P_L0_L0_16x8 : 8x16
-    return !m_e.Error();
+    if (!reg.Decision(states, kCtxMbTypeP + 1)) mbType = reg.Decision(states, kCtxMbTypeP + 2) ? 3u : 0u;
+    else mbType = reg.Decision(states, kCtxMbTypeP + 3) ? 1u : 2u;
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::MbTypeB(unsigned &mbType) {
-    // Table 9-37 for B slices. Bin 0: clause 9.3.3.1.1.3, condTermFlagN is 0 when mbAddrN is not available or is
-    // B_Skip or B_Direct_16x16. Bin 1 has ctxIdxInc 3, bin 2 is 4 or 5 by b1 (Table 9-41), later bins 5.
-    const CabacMbState *a = Mb(-1, 0), *b = Mb(0, -1);
-    auto cond = [](const CabacMbState *m) { return unsigned(m && !(m->flags & (CabacMbState::kSkip | CabacMbState::kDirect16))); };
+    // Table 9-37 for B slices.
+    const unsigned condA = (m_avail & 1u) && !(m_left.flags & (EdgeMbState::kSkip | EdgeMbState::kDirect16));
+    const unsigned condB = (m_avail & 2u) && !(m_topRow[m_mbx].flags & (EdgeMbState::kSkip | EdgeMbState::kDirect16));
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *states = m_e.States();
     m_curIntra = false;
-    if (!m_e.Decision(kCtxMbTypeB + cond(a) + cond(b))) { mbType = 0; return !m_e.Error(); } // B_Direct_16x16
-    if (!m_e.Decision(kCtxMbTypeB + 3)) { mbType = 1 + m_e.Decision(kCtxMbTypeB + 5); return !m_e.Error(); }
-    const unsigned b2 = m_e.Decision(kCtxMbTypeB + 4);
-    const unsigned b3 = m_e.Decision(kCtxMbTypeB + 5);
-    const unsigned b4 = m_e.Decision(kCtxMbTypeB + 5);
-    const unsigned b5 = m_e.Decision(kCtxMbTypeB + 5);
+    if (!reg.Decision(states, kCtxMbTypeB + condA + condB)) {
+        mbType = 0;
+        reg.Flush();
+        return !reg.Error();
+    }
+    if (!reg.Decision(states, kCtxMbTypeB + 3)) {
+        mbType = 1u + reg.Decision(states, kCtxMbTypeB + 5);
+        reg.Flush();
+        return !reg.Error();
+    }
+    const unsigned b2 = reg.Decision(states, kCtxMbTypeB + 4);
+    const unsigned b3 = reg.Decision(states, kCtxMbTypeB + 5);
+    const unsigned b4 = reg.Decision(states, kCtxMbTypeB + 5);
+    const unsigned b5 = reg.Decision(states, kCtxMbTypeB + 5);
     if (!b2) {
-        mbType = 3 + (b3 << 2) + (b4 << 1) + b5;
+        mbType = 3u + (b3 << 2) + (b4 << 1) + b5;
     } else if (b3 && b4) {
-        mbType = b5 ? 22 : 11; // B_8x8, B_L1_L0_8x16
+        mbType = b5 ? 22u : 11u;
     } else if (b3 && b5) {
-        // The prefix of an intra type: the suffix of Table 9-36 with ctxIdxOffset 32.
         m_curIntra = true;
         unsigned t = 0;
-        if (m_e.Decision(kCtxMbTypeIInB) && !IntraType(kCtxMbTypeIInB, t)) return false;
-        mbType = 23 + t;
+        const bool suffix = reg.Decision(states, kCtxMbTypeIInB) != 0;
+        reg.Flush();
+        if (suffix && !IntraType(kCtxMbTypeIInB, t)) return false;
+        mbType = 23u + t;
+        return !m_e.Reg().Error();
     } else {
-        const unsigned b6 = m_e.Decision(kCtxMbTypeB + 5);
-        mbType = b3 ? 20 + b6 : 12 + (b4 << 2) + (b5 << 1) + b6;
+        const unsigned b6 = reg.Decision(states, kCtxMbTypeB + 5);
+        mbType = b3 ? 20u + b6 : 12u + (b4 << 2) + (b5 << 1) + b6;
     }
-    return !m_e.Error();
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::PcmSamples(uint8_t samples[384]) {
+    m_e.SyncToBitReader();
     BitReader &r = m_e.Reader();
+    if (r.Error()) return false;
     r.AlignToByte(); // pcm_alignment_zero_bit
-    for (unsigned i = 0; i < 384; ++i) samples[i] = static_cast<uint8_t>(r.Bits(8));
+    if (r.BitsLeft() < 384u * 8u) {
+        r.Skip(384u * 8u);
+        return false;
+    }
+    std::memcpy(samples, r.Data() + (r.Position() >> 3), 384);
+    r.Skip(384u * 8u);
     return !r.Error() && m_e.Restart();
 }
 
 bool CabacReader::TransformSize8x8Flag(bool &flag) {
-    const CabacMbState *a = Mb(-1, 0), *b = Mb(0, -1);
-    const unsigned inc = unsigned(a && (a->flags & CabacMbState::kTransform8x8)) +
-                         unsigned(b && (b->flags & CabacMbState::kTransform8x8));
-    flag = m_e.Decision(kCtxTransform8x8 + inc) != 0;
-    return !m_e.Error();
+    const unsigned condA = (m_avail & 1u) && (m_left.flags & EdgeMbState::kTransform8x8);
+    const unsigned condB = (m_avail & 2u) && (m_topRow[m_mbx].flags & EdgeMbState::kTransform8x8);
+    flag = m_e.Reg().Decision(m_e.States(), kCtxTransform8x8 + condA + condB) != 0;
+    return !m_e.Reg().Error();
 }
 
 bool CabacReader::IntraPredMode(bool &prevFlag, unsigned &rem) {
-    prevFlag = m_e.Decision(kCtxPrevIntraMode) != 0;
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *states = m_e.States();
+    prevFlag = reg.Decision(states, kCtxPrevIntraMode) != 0;
     rem = 0;
-    if (!prevFlag) { // FL with cMax 7, the least significant bit first
-        rem = m_e.Decision(kCtxRemIntraMode);
-        rem |= m_e.Decision(kCtxRemIntraMode) << 1;
-        rem |= m_e.Decision(kCtxRemIntraMode) << 2;
+    if (!prevFlag) { // FL with cMax 7, least significant bit first
+        rem = reg.Decision(states, kCtxRemIntraMode);
+        rem |= reg.Decision(states, kCtxRemIntraMode) << 1;
+        rem |= reg.Decision(states, kCtxRemIntraMode) << 2;
     }
-    return !m_e.Error();
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::IntraChromaPredMode(unsigned &mode) {
     // Clause 9.3.3.1.1.8: condTermFlagN is 0 when mbAddrN is not available, inter, I_PCM or has mode 0.
-    auto cond = [](const CabacMbState *m) {
-        return unsigned(m && (m->flags & CabacMbState::kIntra) && !(m->flags & CabacMbState::kPcm) && m->chromaMode != 0);
+    auto cond = [](bool avail, const EdgeMbState &m) {
+        return static_cast<unsigned>(avail && (m.flags & EdgeMbState::kIntra) &&
+                                     !(m.flags & EdgeMbState::kPcm) && m.chromaMode != 0);
     };
+    const unsigned inc = cond((m_avail & 1u) != 0, m_left) + cond((m_avail & 2u) != 0, m_topRow[m_mbx]);
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *states = m_e.States();
     mode = 0;
-    if (m_e.Decision(kCtxIntraChroma + cond(Mb(-1, 0)) + cond(Mb(0, -1)))) { // TU with cMax 3
+    if (reg.Decision(states, kCtxIntraChroma + inc)) { // TU with cMax 3
         mode = 1;
-        if (m_e.Decision(kCtxIntraChroma + 3)) mode = m_e.Decision(kCtxIntraChroma + 3) ? 3 : 2;
+        if (reg.Decision(states, kCtxIntraChroma + 3)) mode = reg.Decision(states, kCtxIntraChroma + 3) ? 3u : 2u;
     }
-    return !m_e.Error();
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::SubMbType(unsigned &type) {
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *states = m_e.States();
     if (m_h.IsB()) {
-        // Table 9-38 for B slices, ctxIdxInc of Tables 9-39 and 9-41.
-        if (!m_e.Decision(kCtxSubMbTypeB)) { type = 0; return !m_e.Error(); } // B_Direct_8x8
-        if (!m_e.Decision(kCtxSubMbTypeB + 1)) { type = 1 + m_e.Decision(kCtxSubMbTypeB + 3); return !m_e.Error(); }
-        if (!m_e.Decision(kCtxSubMbTypeB + 2)) {
-            const unsigned b3 = m_e.Decision(kCtxSubMbTypeB + 3);
-            type = 3 + (b3 << 1) + m_e.Decision(kCtxSubMbTypeB + 3);
-        } else if (m_e.Decision(kCtxSubMbTypeB + 3)) {
-            type = 11 + m_e.Decision(kCtxSubMbTypeB + 3);
-        } else {
-            const unsigned b4 = m_e.Decision(kCtxSubMbTypeB + 3);
-            type = 7 + (b4 << 1) + m_e.Decision(kCtxSubMbTypeB + 3);
+        if (!reg.Decision(states, kCtxSubMbTypeB)) { type = 0; reg.Flush(); return !reg.Error(); }
+        if (!reg.Decision(states, kCtxSubMbTypeB + 1)) {
+            type = 1u + reg.Decision(states, kCtxSubMbTypeB + 3);
+            reg.Flush();
+            return !reg.Error();
         }
-        return !m_e.Error();
+        if (!reg.Decision(states, kCtxSubMbTypeB + 2)) {
+            const unsigned b3 = reg.Decision(states, kCtxSubMbTypeB + 3);
+            type = 3u + (b3 << 1) + reg.Decision(states, kCtxSubMbTypeB + 3);
+        } else if (reg.Decision(states, kCtxSubMbTypeB + 3)) {
+            type = 11u + reg.Decision(states, kCtxSubMbTypeB + 3);
+        } else {
+            const unsigned b4 = reg.Decision(states, kCtxSubMbTypeB + 3);
+            type = 7u + (b4 << 1) + reg.Decision(states, kCtxSubMbTypeB + 3);
+        }
+        reg.Flush();
+        return !reg.Error();
     }
-    // Table 9-38 for P slices.
-    if (m_e.Decision(kCtxSubMbTypeP)) type = 0;                                   // P_L0_8x8
-    else if (!m_e.Decision(kCtxSubMbTypeP + 1)) type = 1;                         // P_L0_8x4
-    else type = m_e.Decision(kCtxSubMbTypeP + 2) ? 2 : 3;                         // P_L0_4x8 : P_L0_4x4
-    return !m_e.Error();
+    if (reg.Decision(states, kCtxSubMbTypeP)) type = 0;
+    else if (!reg.Decision(states, kCtxSubMbTypeP + 1)) type = 1;
+    else type = reg.Decision(states, kCtxSubMbTypeP + 2) ? 2u : 3u;
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::RefIdx(unsigned list, unsigned x4, unsigned y4, unsigned w4, unsigned h4, unsigned numRefActive,
                          unsigned &refIdx) {
-    // Clause 9.3.3.1.1.6: condTermFlagN is 1 when the partition N uses list X with ref_idx_lX above 0. Skipped
-    // and intra macroblocks keep refGt0 at 0.
-    auto cond = [&](int dx, int dy) {
-        unsigned blk = 0;
-        const CabacMbState *m = Block(4, int(x4), int(y4), dx, dy, blk);
-        const unsigned b8 = (blk >> 3) * 2 + ((blk & 3) >> 1);
-        return m ? unsigned((m->refGt0[list] >> b8) & 1) : 0u;
-    };
-    const unsigned inc = cond(-1, 0) + 2 * cond(0, -1);
+    // Clause 9.3.3.1.1.6: condTermFlagN is 1 only when partition N explicitly coded ref_idx_lX > 0.
+    unsigned condA = 0, condB = 0;
+    if (x4 > 0) {
+        const unsigned b8 = (y4 >> 1) * 2u + ((x4 - 1u) >> 1);
+        condA = (m_cur.refGt0[list] >> b8) & 1u;
+    } else if (m_avail & 1u) {
+        condA = (m_left.cbfDcAndRefGt0 >> (4u + list * 2u + (y4 >> 1))) & 1u;
+    }
+    if (y4 > 0) {
+        const unsigned b8 = ((y4 - 1u) >> 1) * 2u + (x4 >> 1);
+        condB = (m_cur.refGt0[list] >> b8) & 1u;
+    } else if (m_avail & 2u) {
+        condB = (m_topRow[m_mbx].cbfDcAndRefGt0 >> (4u + list * 2u + (x4 >> 1))) & 1u;
+    }
+
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *states = m_e.States();
     unsigned v = 0;
-    if (m_e.Decision(kCtxRefIdx + inc)) { // U binarisation
+    if (reg.Decision(states, kCtxRefIdx + condA + 2u * condB)) {
         v = 1;
-        while (m_e.Decision(kCtxRefIdx + (v == 1 ? 4 : 5))) {
-            if (++v >= numRefActive || m_e.Error()) return false;
+        while (reg.Decision(states, kCtxRefIdx + (v == 1 ? 4u : 5u))) {
+            if (++v >= numRefActive || reg.Error()) {
+                reg.Flush();
+                return false;
+            }
         }
     }
+    reg.Flush();
+    if (reg.Error()) return false;
     refIdx = v;
-    if (v > 0)
+    if (v > 0) {
         for (unsigned y = y4; y < y4 + h4; ++y)
-            for (unsigned x = x4; x < x4 + w4; ++x) Cur().refGt0[list] |= uint8_t(1u << ((y >> 1) * 2 + (x >> 1)));
-    return !m_e.Error();
+            for (unsigned x = x4; x < x4 + w4; ++x)
+                m_cur.refGt0[list] |= static_cast<uint8_t>(1u << ((y >> 1) * 2u + (x >> 1)));
+    }
+    return true;
 }
 
 bool CabacReader::Mvd(unsigned list, unsigned x4, unsigned y4, unsigned w4, unsigned h4, int mvd[2]) {
+    CabacLocal<true> reg(m_e.Reg());
+    uint8_t *__restrict states = m_e.States();
+    const EdgeMbState &top = m_topRow[m_mbx];
     for (unsigned comp = 0; comp < 2; ++comp) {
-        // Clause 9.3.3.1.1.7: the sum of Abs( mvd ) of the partitions A and B.
-        unsigned blkA = 0, blkB = 0;
-        const CabacMbState *a = Block(4, int(x4), int(y4), -1, 0, blkA);
-        const CabacMbState *b = Block(4, int(x4), int(y4), 0, -1, blkB);
-        const unsigned sum = (a ? a->absMvd[list][blkA][comp] : 0u) + (b ? b->absMvd[list][blkB][comp] : 0u);
+        const unsigned valA = x4 > 0 ? m_cur.absMvd[list][y4 * 4u + (x4 - 1u)][comp]
+                                     : ((m_avail & 1u) ? m_left.absMvd[list][y4][comp] : 0u);
+        const unsigned valB = y4 > 0 ? m_cur.absMvd[list][(y4 - 1u) * 4u + x4][comp]
+                                     : ((m_avail & 2u) ? top.absMvd[list][x4][comp] : 0u);
+        const unsigned sum = valA + valB;
         const unsigned base = comp ? kCtxMvdY : kCtxMvdX;
-        // UEG3 with signedValFlag 1 and uCoff 9 (clause 9.3.2.3). Prefix bins 1, 2, 3 and 4+ use ctxIdxInc 3 to 6.
         unsigned v = 0;
-        if (m_e.Decision(base + (sum < 3 ? 0 : sum <= 32 ? 1 : 2))) {
+        if (reg.Decision(states, base + (sum < 3u ? 0u : sum <= 32u ? 1u : 2u))) {
             v = 1;
-            while (v < 9 && m_e.Decision(base + (v < 4 ? v + 2 : 6))) ++v;
+            while (v < 9 && reg.Decision(states, base + (v < 4 ? v + 2u : 6u))) ++v;
             if (v == 9) {
                 unsigned k = 3;
-                while (m_e.Bypass()) {
+                while (reg.Bypass()) {
                     v += 1u << k;
-                    if (++k > 24 || m_e.Error()) return false;
+                    if (++k > 24 || reg.Error()) {
+                        reg.Flush();
+                        return false;
+                    }
                 }
-                while (k--) v += m_e.Bypass() << k;
+                while (k--) v += reg.Bypass() << k;
             }
         }
-        const int value = v && m_e.Bypass() ? -int(v) : int(v);
+        const int value = v && reg.Bypass() ? -static_cast<int>(v) : static_cast<int>(v);
         mvd[comp] = value;
-        const uint8_t stored = static_cast<uint8_t>(v > 127 ? 127 : v);
+        const uint8_t stored = static_cast<uint8_t>(v > 127u ? 127u : v);
         for (unsigned y = y4; y < y4 + h4; ++y)
-            for (unsigned x = x4; x < x4 + w4; ++x) Cur().absMvd[list][y * 4 + x][comp] = stored;
+            for (unsigned x = x4; x < x4 + w4; ++x)
+                m_cur.absMvd[list][y * 4u + x][comp] = stored;
     }
-    return !m_e.Error();
+    reg.Flush();
+    return !reg.Error();
+}
+
+bool CabacReader::Mvd16x16L0(int mvd[2], uint8_t absOut[2]) {
+    CabacLocal<true> reg(m_e.Reg());
+    uint8_t *__restrict states = m_e.States();
+    const EdgeMbState &top = m_topRow[m_mbx];
+    const bool availA = (m_avail & 1u) != 0;
+    const bool availB = (m_avail & 2u) != 0;
+    for (unsigned comp = 0; comp < 2; ++comp) {
+        const unsigned sum = (availA ? m_left.absMvd[0][0][comp] : 0u) +
+                             (availB ? top.absMvd[0][0][comp] : 0u);
+        const unsigned base = comp ? kCtxMvdY : kCtxMvdX;
+        unsigned v = 0;
+        if (reg.Decision(states, base + (sum < 3u ? 0u : sum <= 32u ? 1u : 2u))) {
+            v = 1;
+            while (v < 9 && reg.Decision(states, base + (v < 4 ? v + 2u : 6u))) ++v;
+            if (v == 9) {
+                unsigned k = 3;
+                while (reg.Bypass()) {
+                    v += 1u << k;
+                    if (++k > 24 || reg.Error()) {
+                        reg.Flush();
+                        return false;
+                    }
+                }
+                while (k--) v += reg.Bypass() << k;
+            }
+        }
+        mvd[comp] = v && reg.Bypass() ? -static_cast<int>(v) : static_cast<int>(v);
+        absOut[comp] = static_cast<uint8_t>(v > 127u ? 127u : v);
+    }
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::CodedBlockPattern(bool, unsigned &cbp) {
-    // Clause 9.3.3.1.1.4. The prefix: one bin per 8x8 luma block, luma8x8BlkIdx = binIdx.
+    // Clause 9.3.3.1.1.4.
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *__restrict states = m_e.States();
+    const EdgeMbState &top = m_topRow[m_mbx];
+    const bool availA = (m_avail & 1u) != 0;
+    const bool availB = (m_avail & 2u) != 0;
+    auto condEdge = [](bool avail, const EdgeMbState &m, unsigned b8N) -> unsigned {
+        if (!avail || (m.flags & EdgeMbState::kPcm)) return 0;
+        if (!(m.flags & EdgeMbState::kSkip) && ((m.cbp >> b8N) & 1u)) return 0;
+        return 1;
+    };
     unsigned luma = 0;
     for (unsigned b8 = 0; b8 < 4; ++b8) {
-        auto cond = [&](bool inside, unsigned b8N, int dx, int dy) -> unsigned {
-            if (inside) return ((luma >> b8N) & 1) ? 0u : 1u;
-            const CabacMbState *m = Mb(dx, dy);
-            if (!m || (m->flags & CabacMbState::kPcm)) return 0;
-            if (!(m->flags & CabacMbState::kSkip) && ((m->cbp >> b8N) & 1)) return 0;
-            return 1;
-        };
-        const unsigned condA = (b8 & 1) ? cond(true, b8 - 1, 0, 0) : cond(false, b8 + 1, -1, 0);
-        const unsigned condB = (b8 & 2) ? cond(true, b8 - 2, 0, 0) : cond(false, b8 + 2, 0, -1);
-        luma |= m_e.Decision(kCtxCbpLuma + condA + 2 * condB) << b8;
+        const unsigned condA = (b8 & 1u) ? (((luma >> (b8 - 1u)) & 1u) ? 0u : 1u)
+                                         : condEdge(availA, m_left, b8 + 1u);
+        const unsigned condB = (b8 & 2u) ? (((luma >> (b8 - 2u)) & 1u) ? 0u : 1u)
+                                         : condEdge(availB, top, b8 + 2u);
+        luma |= reg.Decision(states, kCtxCbpLuma + condA + 2u * condB) << b8;
     }
-    // The suffix: TU with cMax 2.
-    auto condC = [&](const CabacMbState *m, unsigned bin) -> unsigned {
-        if (m && (m->flags & CabacMbState::kPcm)) return 1;
-        if (!m || (m->flags & CabacMbState::kSkip)) return 0;
-        const unsigned c = m->cbp >> 4;
-        return bin == 0 ? unsigned(c != 0) : unsigned(c == 2);
+    auto condC = [](bool avail, const EdgeMbState &m, unsigned bin) -> unsigned {
+        if (avail && (m.flags & EdgeMbState::kPcm)) return 1;
+        if (!avail || (m.flags & EdgeMbState::kSkip)) return 0;
+        const unsigned c = m.cbp >> 4;
+        return bin == 0 ? static_cast<unsigned>(c != 0) : static_cast<unsigned>(c == 2);
     };
-    const CabacMbState *a = Mb(-1, 0), *b = Mb(0, -1);
     unsigned chroma = 0;
-    if (m_e.Decision(kCtxCbpChroma + condC(a, 0) + 2 * condC(b, 0)))
-        chroma = 1 + m_e.Decision(kCtxCbpChroma + condC(a, 1) + 2 * condC(b, 1) + 4);
-    cbp = luma | chroma << 4;
-    return !m_e.Error();
+    if (reg.Decision(states, kCtxCbpChroma + condC(availA, m_left, 0) + 2u * condC(availB, top, 0)))
+        chroma = 1u + reg.Decision(states, kCtxCbpChroma + condC(availA, m_left, 1) + 2u * condC(availB, top, 1) + 4u);
+    cbp = luma | (chroma << 4);
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::MbQpDelta(int &delta) {
-    // Clause 9.3.3.1.1.5 for bin 0; bin 1 has ctxIdxInc 2 and the later bins 3. The value k maps to
-    // (-1)^(k+1) * Ceil( k / 2 ) (Table 9-3).
+    CabacLocal<false> reg(m_e.Reg());
+    uint8_t *states = m_e.States();
     unsigned k = 0;
-    if (m_e.Decision(kCtxMbQpDelta + (m_prevQpDeltaNonZero ? 1 : 0))) {
+    if (reg.Decision(states, kCtxMbQpDelta + (m_prevQpDeltaNonZero ? 1u : 0u))) {
         k = 1;
-        while (m_e.Decision(kCtxMbQpDelta + (k == 1 ? 2 : 3))) {
-            if (++k > 52 || m_e.Error()) return false;
+        while (reg.Decision(states, kCtxMbQpDelta + (k == 1 ? 2u : 3u))) {
+            if (++k > 52 || reg.Error()) {
+                reg.Flush();
+                return false;
+            }
         }
     }
-    delta = (k & 1) ? int(k + 1) / 2 : -int(k / 2);
-    return !m_e.Error();
+    delta = (k & 1u) ? static_cast<int>(k + 1u) / 2 : -static_cast<int>(k / 2u);
+    reg.Flush();
+    return !reg.Error();
 }
 
-bool CabacReader::CodedBlockFlag(BlockCat cat, unsigned comp, unsigned raster, unsigned &flag) {
-    // Clause 9.3.3.1.1.9. A block that was not coded has coded_block_flag 0 in the state, so "transBlockN not
-    // available" and "coded_block_flag of transBlockN" read the same bit. Slice data partitioning does not use
-    // CABAC, so its condition does not apply.
-    auto cond = [&](const CabacMbState *m, unsigned blk, bool current) -> unsigned {
-        if (!m) return m_curIntra ? 1u : 0u;
-        if (!current && (m->flags & CabacMbState::kPcm)) return 1;
-        switch (cat) {
-        case kCatLumaDc: return m->cbfDc & 1u;
-        case kCatLumaAc:
-        case kCatLuma4x4: return (m->cbfLuma >> blk) & 1u;
-        case kCatChromaDc: return (m->cbfDc >> (1 + comp)) & 1u;
-        default: return (m->cbfChroma[comp] >> blk) & 1u;
-        }
-    };
-    const CabacMbState *cur = &m_st.mb[m_pos.addr];
+unsigned CabacReader::CodedBlockFlagCtx(BlockCat cat, unsigned comp, unsigned raster) const {
+    const unsigned def = m_curIntra ? 1u : 0u;
+    const EdgeMbState &top = m_topRow[m_mbx];
     unsigned condA, condB;
     if (cat == kCatLumaDc || cat == kCatChromaDc) {
-        condA = cond(Mb(-1, 0), 0, false);
-        condB = cond(Mb(0, -1), 0, false);
+        const unsigned bit = (cat == kCatLumaDc) ? 0u : (1u + comp);
+        condA = !(m_avail & 1u) ? def
+              : (m_left.flags & EdgeMbState::kPcm) ? 1u
+              : ((m_left.cbfDcAndRefGt0 >> bit) & 1u);
+        condB = !(m_avail & 2u) ? def
+              : (top.flags & EdgeMbState::kPcm) ? 1u
+              : ((top.cbfDcAndRefGt0 >> bit) & 1u);
+    } else if (cat == kCatChromaAc) {
+        const unsigned x = raster & 1u, y = raster >> 1;
+        if (x > 0) {
+            condA = (m_cur.cbfChroma[comp] >> (y * 2u)) & 1u;
+        } else {
+            condA = !(m_avail & 1u) ? def
+                  : (m_left.flags & EdgeMbState::kPcm) ? 1u
+                  : ((m_left.cbfEdge >> (4u + comp * 2u + y)) & 1u);
+        }
+        if (y > 0) {
+            condB = (m_cur.cbfChroma[comp] >> x) & 1u;
+        } else {
+            condB = !(m_avail & 2u) ? def
+                  : (top.flags & EdgeMbState::kPcm) ? 1u
+                  : ((top.cbfEdge >> (4u + comp * 2u + x)) & 1u);
+        }
     } else {
-        const unsigned n = cat == kCatChromaAc ? 2 : 4;
-        const int x = int(raster % n), y = int(raster / n);
-        unsigned blkA = 0, blkB = 0;
-        const CabacMbState *a = Block(n, x, y, -1, 0, blkA), *b = Block(n, x, y, 0, -1, blkB);
-        condA = cond(a, blkA, a == cur);
-        condB = cond(b, blkB, b == cur);
+        const unsigned x = raster & 3u, y = raster >> 2;
+        if (x > 0) {
+            condA = (m_cur.cbfLuma >> (y * 4u + (x - 1u))) & 1u;
+        } else {
+            condA = !(m_avail & 1u) ? def
+                  : (m_left.flags & EdgeMbState::kPcm) ? 1u
+                  : ((m_left.cbfEdge >> y) & 1u);
+        }
+        if (y > 0) {
+            condB = (m_cur.cbfLuma >> ((y - 1u) * 4u + x)) & 1u;
+        } else {
+            condB = !(m_avail & 2u) ? def
+                  : (top.flags & EdgeMbState::kPcm) ? 1u
+                  : ((top.cbfEdge >> x) & 1u);
+        }
     }
-    flag = m_e.Decision(kCtxCodedBlockFlag + kCbfCatOffset[cat] + condA + 2 * condB);
-    return !m_e.Error();
+    return kCtxCodedBlockFlag + kCbfCatOffset[cat] + condA + 2u * condB;
+}
+
+template<class Store>
+bool CabacReader::ReadBlock4x4(BlockCat cat, unsigned comp, unsigned blkIdx, unsigned startIdx, unsigned endIdx,
+                               Store store, bool *codedOut) {
+    unsigned raster = 0;
+    if (cat == kCatLumaAc || cat == kCatLuma4x4) raster = kBlk4x4Y[blkIdx] * 4u + kBlk4x4X[blkIdx];
+    else if (cat == kCatChromaAc) raster = blkIdx;
+
+    const unsigned cbfCtx = CodedBlockFlagCtx(cat, comp, raster);
+    CabacLocal<true> reg(m_e.Reg());
+    uint8_t *__restrict states = m_e.States();
+    const unsigned cbf = reg.Decision(states, cbfCtx);
+    switch (cat) {
+    case kCatLumaDc: m_cur.cbfDc = static_cast<uint8_t>(m_cur.cbfDc | cbf); break;
+    case kCatChromaDc: m_cur.cbfDc = static_cast<uint8_t>(m_cur.cbfDc | (cbf << (1u + comp))); break;
+    case kCatChromaAc: m_cur.cbfChroma[comp] = static_cast<uint8_t>(m_cur.cbfChroma[comp] | (cbf << raster)); break;
+    default: m_cur.cbfLuma = static_cast<uint16_t>(m_cur.cbfLuma | (cbf << raster)); break;
+    }
+    if (codedOut) *codedOut = cbf != 0;
+    if (!cbf) {
+        reg.Flush();
+        return !reg.Error();
+    }
+
+    uint8_t positions[16];
+    unsigned count = 0;
+    unsigned last = endIdx;
+    uint8_t *__restrict sigStates = states + kCtxSignificant + kSigCatOffset[cat];
+    uint8_t *__restrict lastStates = states + kCtxLast + kSigCatOffset[cat];
+    if (cat == kCatChromaDc) {
+        for (unsigned i = startIdx; i < endIdx; ++i) {
+            const unsigned inc = i > 2u ? 2u : i;
+            if (!reg.Decision(sigStates, inc)) continue;
+            if (reg.Decision(lastStates, inc)) {
+                last = i;
+                break;
+            }
+            positions[count++] = static_cast<uint8_t>(i);
+        }
+    } else {
+        for (unsigned i = startIdx; i < endIdx; ++i) {
+            if (!reg.Decision(sigStates, i)) continue;
+            if (reg.Decision(lastStates, i)) {
+                last = i;
+                break;
+            }
+            positions[count++] = static_cast<uint8_t>(i);
+        }
+    }
+    positions[count++] = static_cast<uint8_t>(last);
+
+    unsigned eq1 = 0, gt1 = 0;
+    uint8_t *__restrict absStates = states + kCtxAbsLevel + kAbsCatOffset[cat];
+    const unsigned limit = 4u - (cat == kCatChromaDc ? 1u : 0u);
+    while (count) {
+        const unsigned i = positions[--count];
+        unsigned v = 0;
+        if (reg.Decision(absStates, gt1 ? 0u : (eq1 + 1u < 4u ? eq1 + 1u : 4u))) {
+            const unsigned ctx = 5u + (gt1 < limit ? gt1 : limit);
+            v = 1;
+            while (v < 14 && reg.Decision(absStates, ctx)) ++v;
+            if (v == 14) {
+                unsigned k = 0;
+                while (reg.Bypass()) {
+                    v += 1u << k;
+                    if (++k > 24 || reg.Error()) {
+                        reg.Flush();
+                        return false;
+                    }
+                }
+                while (k--) v += reg.Bypass() << k;
+            }
+        }
+        const int32_t level = static_cast<int32_t>(v + 1u);
+        store(i, reg.Bypass() ? -level : level);
+        if (v == 0) ++eq1;
+        else ++gt1;
+    }
+    reg.Flush();
+    return !reg.Error();
+}
+
+template<class Store>
+bool CabacReader::ReadBlock8x8(unsigned b8, Store store) {
+    // 4:2:0 has no coded_block_flag for an 8x8 block: it is 1 (clause 7.4.5.3.3).
+    const unsigned r0 = (b8 >> 1) * 8u + (b8 & 1u) * 2u;
+    m_cur.cbfLuma = static_cast<uint16_t>(m_cur.cbfLuma | (0x33u << r0));
+
+    CabacLocal<true> reg(m_e.Reg());
+    uint8_t *__restrict states = m_e.States();
+    uint8_t *__restrict sigStates = states + kCtxSignificant8x8;
+    uint8_t *__restrict lastStates = states + kCtxLast8x8;
+    uint8_t positions[64];
+    unsigned count = 0;
+    unsigned last = 63;
+    for (unsigned i = 0; i < 63; ++i) {
+        if (!reg.Decision(sigStates, kSig8x8Frame[i])) continue;
+        if (reg.Decision(lastStates, kLast8x8[i])) {
+            last = i;
+            break;
+        }
+        positions[count++] = static_cast<uint8_t>(i);
+    }
+    positions[count++] = static_cast<uint8_t>(last);
+
+    unsigned eq1 = 0, gt1 = 0;
+    uint8_t *__restrict absStates = states + kCtxAbsLevel8x8;
+    while (count) {
+        const unsigned i = positions[--count];
+        unsigned v = 0;
+        if (reg.Decision(absStates, gt1 ? 0u : (eq1 + 1u < 4u ? eq1 + 1u : 4u))) {
+            const unsigned ctx = 5u + (gt1 < 4u ? gt1 : 4u);
+            v = 1;
+            while (v < 14 && reg.Decision(absStates, ctx)) ++v;
+            if (v == 14) {
+                unsigned k = 0;
+                while (reg.Bypass()) {
+                    v += 1u << k;
+                    if (++k > 24 || reg.Error()) {
+                        reg.Flush();
+                        return false;
+                    }
+                }
+                while (k--) v += reg.Bypass() << k;
+            }
+        }
+        const int32_t level = static_cast<int32_t>(v + 1u);
+        store(i, reg.Bypass() ? -level : level);
+        if (v == 0) ++eq1;
+        else ++gt1;
+    }
+    reg.Flush();
+    return !reg.Error();
 }
 
 bool CabacReader::Residual(BlockCat cat, unsigned comp, unsigned blkIdx, unsigned startIdx, unsigned endIdx,
                            unsigned maxNumCoeff, int32_t *levels) {
-    const bool b8 = cat == kCatLuma8x8;
-    if (maxNumCoeff > (b8 ? 64u : 16u) || (b8 && blkIdx > 3) || endIdx >= maxNumCoeff || startIdx > endIdx) return false;
+    if (maxNumCoeff > (cat == kCatLuma8x8 ? 64u : 16u) || (cat == kCatLuma8x8 && blkIdx > 3u) ||
+        endIdx >= maxNumCoeff || startIdx > endIdx) return false;
     for (unsigned i = 0; i < maxNumCoeff; ++i) levels[i] = 0;
-    unsigned raster = 0;
-    if (cat == kCatLumaAc || cat == kCatLuma4x4) raster = kBlk4x4Y[blkIdx] * 4u + kBlk4x4X[blkIdx];
-    else if (cat == kCatChromaAc) raster = blkIdx;
-    CabacMbState &st = Cur();
-    unsigned cbf = 1;
-    if (b8) {
-        // 4:2:0 has no coded_block_flag for an 8x8 block: it is 1 (clause 7.4.5.3.3). The 4x4 blocks of the 8x8 block
-        // carry it for the neighbours of later macroblocks (clause 9.3.3.1.1.9).
-        const unsigned r0 = (blkIdx >> 1) * 8u + (blkIdx & 1) * 2u;
-        st.cbfLuma = uint16_t(st.cbfLuma | (0x33u << r0));
-    } else {
-        if (!CodedBlockFlag(cat, comp, raster, cbf)) return false;
-        switch (cat) {
-        case kCatLumaDc: st.cbfDc = uint8_t(st.cbfDc | cbf); break;
-        case kCatChromaDc: st.cbfDc = uint8_t(st.cbfDc | (cbf << (1 + comp))); break;
-        case kCatChromaAc: st.cbfChroma[comp] = uint8_t(st.cbfChroma[comp] | (cbf << raster)); break;
-        default: st.cbfLuma = uint16_t(st.cbfLuma | (cbf << raster)); break;
-        }
-        if (!cbf) return true;
-    }
-
-    // The significance map (clause 7.3.5.3.3), ctxIdxInc of clause 9.3.3.1.3: levelListIdx, Min( i, 2 ) for
-    // chroma DC in 4:2:0, or Table 9-43 for 8x8 blocks.
-    uint8_t sig[64] = {};
-    unsigned numCoeff = endIdx + 1;
-    for (unsigned i = startIdx; i + 1 < numCoeff; ++i) {
-        if (b8) {
-            sig[i] = uint8_t(m_e.Decision(kCtxSignificant8x8 + kSig8x8Frame[i]));
-            if (sig[i] && m_e.Decision(kCtxLast8x8 + kLast8x8[i])) {
-                numCoeff = i + 1;
-                break;
-            }
-            continue;
-        }
-        const unsigned inc = cat == kCatChromaDc ? (i < 2 ? i : 2) : i;
-        sig[i] = uint8_t(m_e.Decision(kCtxSignificant + kSigCatOffset[cat] + inc));
-        if (sig[i] && m_e.Decision(kCtxLast + kSigCatOffset[cat] + inc)) {
-            numCoeff = i + 1;
-            break;
-        }
-    }
-    sig[numCoeff - 1] = 1;
-
-    // The levels in reverse scan order: coeff_abs_level_minus1 as UEG0 with uCoff 14 (clause 9.3.2.3) and the
-    // ctxIdxInc of clause 9.3.3.1.3, then coeff_sign_flag in bypass.
-    unsigned eq1 = 0, gt1 = 0;
-    const unsigned absBase = b8 ? unsigned(kCtxAbsLevel8x8) : kCtxAbsLevel + kAbsCatOffset[cat];
-    for (unsigned i = numCoeff; i-- > startIdx;) {
-        if (!sig[i]) continue;
-        unsigned v = 0;
-        if (m_e.Decision(absBase + (gt1 ? 0 : (eq1 + 1 < 4 ? eq1 + 1 : 4)))) {
-            const unsigned limit = 4 - (cat == kCatChromaDc ? 1u : 0u);
-            const unsigned ctx = absBase + 5 + (gt1 < limit ? gt1 : limit);
-            v = 1;
-            while (v < 14 && m_e.Decision(ctx)) ++v;
-            if (v == 14) {
-                unsigned k = 0;
-                while (m_e.Bypass()) {
-                    v += 1u << k;
-                    if (++k > 24 || m_e.Error()) return false;
-                }
-                while (k--) v += m_e.Bypass() << k;
-            }
-        }
-        const int32_t level = int32_t(v + 1);
-        levels[i] = m_e.Bypass() ? -level : level;
-        if (v == 0) ++eq1;
-        else ++gt1;
-        if (m_e.Error()) return false;
-    }
-    return !m_e.Error();
+    if (cat == kCatLuma8x8)
+        return ReadBlock8x8(blkIdx, [&](unsigned i, int32_t value) { levels[i] = value; });
+    return ReadBlock4x4(cat, comp, blkIdx, startIdx, endIdx,
+                        [&](unsigned i, int32_t value) { levels[i] = value; });
 }
 
-void CabacReader::EndMb(const MbSummary &s) {
-    CabacMbState &st = Cur();
+bool CabacReader::Luma4(unsigned blk, int qp, const int32_t *scale, std::vector<int16_t> &out,
+                        uint32_t &coded, uint32_t &nonZero) {
+    const size_t base = out.size();
+    const int qd = qp / 6;
+    bool any = false, raw = false;
+    auto store = [&](unsigned i, int32_t level) {
+        raw = true;
+        const unsigned pos = kZigZag4x4[i];
+        const int64_t prod = static_cast<int64_t>(level) * scale[pos];
+        const int64_t v = qp >= 24 ? prod * (int64_t(1) << (qd - 4))
+                                   : (prod + (int64_t(1) << (3 - qd))) >> (4 - qd);
+        if (!v) return;
+        if (!any) out.resize(base + 16, 0);
+        any = true;
+        out[base + pos] = static_cast<int16_t>(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+    };
+    if (!ReadBlock4x4(kCatLuma4x4, 0, blk, 0, 15, store)) return false;
+    if (raw) nonZero |= 1u << blk;
+    if (any) coded |= 1u << blk;
+    return true;
+}
+
+bool CabacReader::Luma8(unsigned b8, int qp, const int32_t *scale, std::vector<int16_t> &out,
+                        uint32_t &coded, uint32_t &nonZero) {
+    const size_t base = out.size();
+    const int qd = qp / 6;
+    bool any = false, raw = false;
+    auto store = [&](unsigned i, int32_t level) {
+        raw = true;
+        const unsigned pos = kZigZag8x8[i];
+        const int64_t prod = static_cast<int64_t>(level) * scale[pos];
+        const int64_t v = qp >= 36 ? prod * (int64_t(1) << (qd - 6))
+                                   : (prod + (int64_t(1) << (5 - qd))) >> (6 - qd);
+        if (!v) return;
+        if (!any) out.resize(base + 64, 0);
+        any = true;
+        out[base + pos] = static_cast<int16_t>(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+    };
+    if (!ReadBlock8x8(b8, store)) return false;
+    if (raw) nonZero |= 0xFu << (b8 * 4u);
+    if (any) coded |= 0xFu << (b8 * 4u);
+    return true;
+}
+
+bool CabacReader::ChromaAc(unsigned comp, unsigned blkIdx, int32_t *levels, bool &hasCoeffs) {
+    hasCoeffs = false;
+    bool cleared = false;
+    bool cbf = false;
+    auto store = [&](unsigned i, int32_t value) {
+        if (!cleared) {
+            for (unsigned k = 0; k < 15; ++k) levels[k] = 0;
+            cleared = true;
+        }
+        levels[i] = value;
+    };
+    if (!ReadBlock4x4(kCatChromaAc, comp, blkIdx, 0, 14, store, &cbf)) return false;
+    hasCoeffs = cbf;
+    return true;
+}
+
+void CabacReader::CommitCoded(const MbSummary &s, bool hasAbsMvd, EdgeMbState &topOut, EdgeMbState &leftOut) {
     uint8_t f = 0;
-    if (s.skip) f |= CabacMbState::kSkip;
-    if (s.pcm) f |= CabacMbState::kPcm;
-    if (s.intra) f |= CabacMbState::kIntra;
-    if (s.intra && !s.pcm && !s.intraNxN) f |= CabacMbState::kIntra16;
-    if (s.intraNxN) f |= CabacMbState::kIntraNxN;
-    if (s.transform8x8) f |= CabacMbState::kTransform8x8;
-    if (s.direct16) f |= CabacMbState::kDirect16;
-    st.flags = f;
-    st.cbp = s.cbp;
-    st.chromaMode = s.chromaMode;
+    if (s.skip) f |= EdgeMbState::kSkip;
+    if (s.pcm) f |= EdgeMbState::kPcm;
+    if (s.intra) f |= EdgeMbState::kIntra;
+    if (s.intra && !s.pcm && !s.intraNxN) f |= EdgeMbState::kIntra16;
+    if (s.intraNxN) f |= EdgeMbState::kIntraNxN;
+    if (s.transform8x8) f |= EdgeMbState::kTransform8x8;
+    if (s.direct16) f |= EdgeMbState::kDirect16;
+
+    topOut.flags = leftOut.flags = f;
+    topOut.cbp = leftOut.cbp = s.cbp;
+    topOut.chromaMode = leftOut.chromaMode = s.chromaMode;
+
+    // Bottom edge CBF (y=3 luma: bits 12..15; y=1 chroma: bits 2..3).
+    topOut.cbfEdge = static_cast<uint8_t>(((m_cur.cbfLuma >> 12) & 0xFu) |
+                                          (((m_cur.cbfChroma[0] >> 2) & 0x3u) << 4) |
+                                          (((m_cur.cbfChroma[1] >> 2) & 0x3u) << 6));
+    // Right edge CBF (x=3 luma: bits 3,7,11,15; x=1 chroma: bits 1,3).
+    const uint16_t cl = m_cur.cbfLuma;
+    const uint8_t c0 = m_cur.cbfChroma[0], c1 = m_cur.cbfChroma[1];
+    leftOut.cbfEdge = static_cast<uint8_t>(((cl >> 3) & 1u) |
+                                           (((cl >> 7) & 1u) << 1) |
+                                           (((cl >> 11) & 1u) << 2) |
+                                           (((cl >> 15) & 1u) << 3) |
+                                           (((c0 >> 1) & 1u) << 4) |
+                                           (((c0 >> 3) & 1u) << 5) |
+                                           (((c1 >> 1) & 1u) << 6) |
+                                           (((c1 >> 3) & 1u) << 7));
+
+    // DC CBF (bits 0..2) + explicit refGt0 on edge 8x8 quadrants (bottom: b8=2,3; right: b8=1,3).
+    const uint8_t dc = m_cur.cbfDc & 7u;
+    const uint8_t r0 = m_cur.refGt0[0], r1 = m_cur.refGt0[1];
+    topOut.cbfDcAndRefGt0 = static_cast<uint8_t>(dc |
+                                                 (((r0 >> 2) & 3u) << 4) |
+                                                 (((r1 >> 2) & 3u) << 6));
+    leftOut.cbfDcAndRefGt0 = static_cast<uint8_t>(dc |
+                                                  (((r0 >> 1) & 1u) << 4) |
+                                                  (((r0 >> 3) & 1u) << 5) |
+                                                  (((r1 >> 1) & 1u) << 6) |
+                                                  (((r1 >> 3) & 1u) << 7));
+
+    if (hasAbsMvd) {
+        for (unsigned l = 0; l < 2; ++l) {
+            for (unsigned k = 0; k < 4; ++k) {
+                topOut.absMvd[l][k][0] = m_cur.absMvd[l][12 + k][0];
+                topOut.absMvd[l][k][1] = m_cur.absMvd[l][12 + k][1];
+                leftOut.absMvd[l][k][0] = m_cur.absMvd[l][k * 4 + 3][0];
+                leftOut.absMvd[l][k][1] = m_cur.absMvd[l][k * 4 + 3][1];
+            }
+        }
+    } else {
+        std::memset(topOut.absMvd, 0, sizeof(topOut.absMvd));
+        std::memset(leftOut.absMvd, 0, sizeof(leftOut.absMvd));
+    }
+
+    m_prevQpDeltaNonZero = s.qpDeltaNonZero;
+}
+
+void CabacReader::CommitUniformL0(const MbSummary &s, const uint8_t absMvdL0[2], bool refGt0L0,
+                                  EdgeMbState &topOut, EdgeMbState &leftOut) {
+    const uint8_t f = s.transform8x8 ? EdgeMbState::kTransform8x8 : 0u;
+    topOut.flags = leftOut.flags = f;
+    topOut.cbp = leftOut.cbp = s.cbp;
+    topOut.chromaMode = leftOut.chromaMode = 0;
+
+    if (s.cbp) {
+        topOut.cbfEdge = static_cast<uint8_t>(((m_cur.cbfLuma >> 12) & 0xFu) |
+                                              (((m_cur.cbfChroma[0] >> 2) & 0x3u) << 4) |
+                                              (((m_cur.cbfChroma[1] >> 2) & 0x3u) << 6));
+        const uint16_t cl = m_cur.cbfLuma;
+        const uint8_t c0 = m_cur.cbfChroma[0], c1 = m_cur.cbfChroma[1];
+        leftOut.cbfEdge = static_cast<uint8_t>(((cl >> 3) & 1u) |
+                                               (((cl >> 7) & 1u) << 1) |
+                                               (((cl >> 11) & 1u) << 2) |
+                                               (((cl >> 15) & 1u) << 3) |
+                                               (((c0 >> 1) & 1u) << 4) |
+                                               (((c0 >> 3) & 1u) << 5) |
+                                               (((c1 >> 1) & 1u) << 6) |
+                                               (((c1 >> 3) & 1u) << 7));
+        const uint8_t dcRef = static_cast<uint8_t>((m_cur.cbfDc & 7u) | (refGt0L0 ? 0x30u : 0u));
+        topOut.cbfDcAndRefGt0 = leftOut.cbfDcAndRefGt0 = dcRef;
+    } else {
+        topOut.cbfEdge = leftOut.cbfEdge = 0;
+        const uint8_t dcRef = refGt0L0 ? 0x30u : 0u;
+        topOut.cbfDcAndRefGt0 = leftOut.cbfDcAndRefGt0 = dcRef;
+    }
+
+    for (unsigned k = 0; k < 4; ++k) {
+        topOut.absMvd[0][k][0] = leftOut.absMvd[0][k][0] = absMvdL0[0];
+        topOut.absMvd[0][k][1] = leftOut.absMvd[0][k][1] = absMvdL0[1];
+        topOut.absMvd[1][k][0] = leftOut.absMvd[1][k][0] = 0;
+        topOut.absMvd[1][k][1] = leftOut.absMvd[1][k][1] = 0;
+    }
+
     m_prevQpDeltaNonZero = s.qpDeltaNonZero;
 }
 
