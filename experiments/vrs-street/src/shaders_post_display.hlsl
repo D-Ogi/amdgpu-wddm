@@ -324,6 +324,25 @@ float4 EvalHudOverlay(float2 uv)
     return overlay;
 }
 
+float4 FinishWorldComposite(float2 uv, float r2, float3 col)
+{
+    if (gSun.w > 0.0) {
+        // Deepen dark contact regions while preserving sky detail.
+        float peak = max(col.r, max(col.g, col.b));
+        col *= gSurface.x * lerp(0.64, 1.0, smoothstep(0.002, 0.085, peak));
+    } else if (gTrafficOptions.w > 0.5) {
+        // Attenuate the ambient wash without clipping reflected highlights.
+        float peak = max(col.r, max(col.g, col.b));
+        col *= lerp(0.54, 1.0, smoothstep(0.005, 0.22, peak));
+    }
+
+    col *= saturate(1.06 - r2 * 0.44);
+
+    float4 hudOverlay = EvalHudOverlay(uv);
+    uint displayMode = (uint)round(max(gDisplayParams.x, 0.0));
+    return float4(EncodeDisplay(col, hudOverlay, displayMode), 1.0);
+}
+
 float4 PS_Composite_World(VSFullOut i) : SV_Target
 {
     float2 fromCenter = i.uv - 0.5;
@@ -338,22 +357,17 @@ float4 PS_Composite_World(VSFullOut i) : SV_Target
     float3 bloom = gTex1.Sample(gLinearClamp, i.uv).rgb;
     float3 flare = gTex2.Sample(gLinearClamp, i.uv).rgb;
     float3 col = hdr + bloom * gBloomParams.y + flare * (gPostParams0.w * 0.42);
+    return FinishWorldComposite(i.uv, r2, col);
+}
 
-    if (gSun.w > 0.0) {
-        // Deepen dark contact regions while preserving sky detail.
-        float peak = max(col.r, max(col.g, col.b));
-        col *= gSurface.x * lerp(0.64, 1.0, smoothstep(0.002, 0.085, peak));
-    } else if (gTrafficOptions.w > 0.5) {
-        // Attenuate the ambient wash without clipping reflected highlights.
-        float peak = max(col.r, max(col.g, col.b));
-        col *= lerp(0.54, 1.0, smoothstep(0.005, 0.22, peak));
-    }
-
-    col *= saturate(1.06 - r2 * 0.44);
-
-    float4 hudOverlay = EvalHudOverlay(i.uv);
-    uint displayMode = (uint)round(max(gDisplayParams.x, 0.0));
-    return float4(EncodeDisplay(col, hudOverlay, displayMode), 1.0);
+// With zero flare strength and chromatic offset all three HDR channels share a UV.
+// Keep t3 out of this entry point so the renderer can skip the flare draws.
+float4 PS_Composite_WorldSimple(VSFullOut i) : SV_Target
+{
+    float2 fromCenter = i.uv - 0.5;
+    float3 hdr = gTex0.Sample(gLinearClamp, i.uv).rgb;
+    float3 bloom = gTex1.Sample(gLinearClamp, i.uv).rgb;
+    return FinishWorldComposite(i.uv, dot(fromCenter, fromCenter), hdr + bloom * gBloomParams.y);
 }
 
 #endif

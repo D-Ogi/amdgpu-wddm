@@ -45,6 +45,7 @@ $shaders = @(
     # World S1..S6 Post-Processing & Display Encoding (gMotion + RoadOptics + EncodeDisplay)
     @{ Name = 'PS_OpticsDofMotion_World';   DxProfile = 'ps_5_0'; VkStage = 'frag'; Src = $postDisplayHlsl },
     @{ Name = 'PS_Composite_World';         DxProfile = 'ps_5_0'; VkStage = 'frag'; Src = $postDisplayHlsl },
+    @{ Name = 'PS_Composite_WorldSimple';   DxProfile = 'ps_5_0'; VkStage = 'frag'; Src = $postDisplayHlsl },
 
     # Concert CPU-limited Crowd segment
     @{ Name = 'VS_Crowd';                   DxProfile = 'vs_5_0'; VkStage = 'vert'; Src = $crowdHlsl },
@@ -71,6 +72,7 @@ $meshShaders = @(
     @{ Name = 'PS_Composite_Concert_SM69';      Profile = 'ps_6_9'; Src = $postHlsl;      MeshExt = $false },
     @{ Name = 'PS_OpticsDofMotion_World_SM69';  Profile = 'ps_6_9'; Src = $postWorldHlsl; MeshExt = $false },
     @{ Name = 'PS_Composite_World_SM69';        Profile = 'ps_6_9'; Src = $postWorldHlsl; MeshExt = $false },
+    @{ Name = 'PS_Composite_WorldSimple_SM69';  Profile = 'ps_6_9'; Src = $postWorldHlsl; MeshExt = $false },
     @{ Name = 'VS_Shadow_SM69';                 Profile = 'vs_6_9'; Src = $worldHlsl;     MeshExt = $false },
     @{ Name = 'PS_Shadow_SM69';                 Profile = 'ps_6_9'; Src = $worldHlsl;     MeshExt = $false }
 )

@@ -1779,7 +1779,12 @@ public:
         Stamp(fi, GpuPass::BloomBlur);
 
         // ---- Pass 2D: Anamorphic Lens Flare + Ghosts + Halo + Starburst (half-res) ----
-        {
+        const bool simpleWorld = m_psoCompositeWorldSimple && UseSimpleWorldComposite(isWorld, frameCb);
+        if (simpleWorld) {
+            Stamp(fi, GpuPass::FlareExtract);
+            Stamp(fi, GpuPass::FlareBlur);
+            Stamp(fi, GpuPass::FlareGhosts);
+        } else {
             D3D12_CPU_DESCRIPTOR_HANDLE rtvFlareA = RtvCpu(kRtvFlareA);
             D3D12_CPU_DESCRIPTOR_HANDLE rtvFlareB = RtvCpu(kRtvFlareB);
             D3D12_RESOURCE_BARRIER bFl0[2] = {
@@ -1817,9 +1822,12 @@ public:
         }
 
         // ---- Pass 3: Final Display Composite + GPU Glass HUD -> Backbuffer (split Concert vs World) ----
+        // Without flare draws, Bloom A is still the render target. Transition it
+        // with the back buffer and leave both flare textures in their read state.
         D3D12_RESOURCE_BARRIER bComp[2] = {
-            MakeBarrier(m_flareA,      D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
-            MakeBarrier(m_back[bbIdx], D3D12_RESOURCE_STATE_PRESENT,       D3D12_RESOURCE_STATE_RENDER_TARGET),
+            MakeBarrier(simpleWorld ? m_bloomA : m_flareA,
+                        D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+            MakeBarrier(m_back[bbIdx], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET),
         };
         m_cmd->ResourceBarrier(2, bComp);
         D3D12_CPU_DESCRIPTOR_HANDLE rtvBack = RtvCpu(kRtvBack0 + bbIdx);
@@ -1828,8 +1836,12 @@ public:
         m_cmd->OMSetRenderTargets(1, &rtvBack, FALSE, nullptr);
         m_cmd->SetGraphicsRootConstantBufferView(1, hudCbGpu);
         m_cmd->SetGraphicsRootDescriptorTable(2, SrvGpu(kSrvPairPostBloom));
-        m_cmd->SetGraphicsRootDescriptorTable(5, SrvGpu(kSrvFlareA));
-        m_cmd->SetPipelineState(isWorld ? m_psoCompositeWorld : m_psoCompositeConcert);
+        if (simpleWorld) {
+            m_cmd->SetPipelineState(m_psoCompositeWorldSimple);
+        } else {
+            m_cmd->SetGraphicsRootDescriptorTable(5, SrvGpu(kSrvFlareA));
+            m_cmd->SetPipelineState(isWorld ? m_psoCompositeWorld : m_psoCompositeConcert);
+        }
         m_cmd->DrawInstanced(3, 1, 0, 0);
         Stamp(fi, GpuPass::Composite);
 
@@ -2006,6 +2018,7 @@ public:
         SafeRel12(m_meshRootSig);
         m_meshPipelineReady = false;
 
+        SafeRel12(m_psoCompositeWorldSimple);
         SafeRel12(m_psoCompositeWorld);
         SafeRel12(m_psoCompositeConcert);
         SafeRel12(m_psoAnamGhosts);
@@ -2968,6 +2981,8 @@ private:
             const size_t   compCSz = useSm69 ? kDxil_PS_Composite_Concert_SM69_Size      : kDxil_SM68_PS_Composite_Concert_SM69_Size;
             const uint8_t* compW   = useSm69 ? kDxil_PS_Composite_World_SM69             : kDxil_SM68_PS_Composite_World_SM69;
             const size_t   compWSz = useSm69 ? kDxil_PS_Composite_World_SM69_Size        : kDxil_SM68_PS_Composite_World_SM69_Size;
+            const uint8_t* simpleW = useSm69 ? kDxil_PS_Composite_WorldSimple_SM69       : kDxil_SM68_PS_Composite_WorldSimple_SM69;
+            const size_t   simpleWSz = useSm69 ? kDxil_PS_Composite_WorldSimple_SM69_Size  : kDxil_SM68_PS_Composite_WorldSimple_SM69_Size;
             const uint8_t* shVs    = useSm69 ? kDxil_VS_Shadow_SM69                      : kDxil_SM68_VS_Shadow_SM69;
             const size_t   shVsSz  = useSm69 ? kDxil_VS_Shadow_SM69_Size                 : kDxil_SM68_VS_Shadow_SM69_Size;
             const uint8_t* shPs    = useSm69 ? kDxil_PS_Shadow_SM69                      : kDxil_SM68_PS_Shadow_SM69;
@@ -2988,6 +3003,9 @@ private:
                 makePso(vs, vsSz, compW, compWSz,
                         nullptr, 0, D3D12_CULL_MODE_NONE, false, false, BlendKind::Opaque, DXGI_FORMAT_B8G8R8A8_UNORM, m_psoCompositeWorld) &&
                 makeShadowPso(shVs, shVsSz, shPs, shPsSz, m_psoShadow)) {
+                // An optional composite must not downgrade the other post effects.
+                makePso(vs, vsSz, simpleW, simpleWSz, nullptr, 0, D3D12_CULL_MODE_NONE, false, false,
+                        BlendKind::Opaque, DXGI_FORMAT_B8G8R8A8_UNORM, m_psoCompositeWorldSimple);
                 return true;
             }
             SafeRel12(m_psoSsssH);
@@ -3038,7 +3056,11 @@ private:
                 outError = "CreateGraphicsPipelineState(optical post / shadow) failed";
                 return false;
             }
+            makePso(kDxbc_VS_Fullscreen, kDxbc_VS_Fullscreen_Size, kDxbc_PS_Composite_WorldSimple, kDxbc_PS_Composite_WorldSimple_Size,
+                    nullptr, 0, D3D12_CULL_MODE_NONE, false, false, BlendKind::Opaque, DXGI_FORMAT_B8G8R8A8_UNORM, m_psoCompositeWorldSimple);
         }
+        if (!m_psoCompositeWorldSimple)
+            std::fprintf(stderr, "  [D3D12] Using the full World composite because the simple pipeline failed to load.\n");
         return true;
     }
 
@@ -3140,6 +3162,7 @@ private:
     ID3D12PipelineState* m_psoAnamGhosts = nullptr;
     ID3D12PipelineState* m_psoCompositeConcert = nullptr;
     ID3D12PipelineState* m_psoCompositeWorld = nullptr;
+    ID3D12PipelineState* m_psoCompositeWorldSimple = nullptr;
 
     // Command execution & sync
     ID3D12CommandAllocator*    m_alloc[kFrames]{};
