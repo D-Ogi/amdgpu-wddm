@@ -360,6 +360,8 @@ Check 'wddm-contract-tests' { & python -B "$repo\tools\wddm_contract_check\test_
  Check 'd3d12-build-queue' { & pwsh -NoProfile -File "$repo\tools\build\test-d3d12-build.ps1" -OutputDir "$Out\d3d12-build-queue" }
  Check 'sdk-compiler-arguments' { & pwsh -NoProfile -File "$repo\tools\build\test-sdk-compiler.ps1" }
 # One image from two trees and two output directories with the reproducible flags of umd-compiler.ps1 (BD-268).
+# The debug path maps of the Vulkan headers in a RADV build: a missing or different map makes the link hang.
+Check 'radv-header-maps' { & pwsh -NoProfile -File "$repo\tools\build\test-radv-header-maps.ps1" -Out "$Out\radv-header-maps" }
 Check 'pdb-repro' { & pwsh -NoProfile -File "$repo\tools\build\test-pdb-repro.ps1" -Out (New-Item -ItemType Directory -Force "$Out\pdb-repro").FullName }
  Check 'release-flavour' { & python -m unittest discover -s "$repo\tools\release" -p 'test_release_flavour.py' }
  # BD-167: the source lookup of the flavour byte check (tools/release/flavour_bytes.py) on a throwaway repository. A
