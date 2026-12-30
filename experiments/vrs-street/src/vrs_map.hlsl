@@ -24,6 +24,7 @@ uint2 ProbeAddress(uint2 tile) {
     return tile + uint2((sizePx.x + tileSize - 1) / tileSize, 0);
 }
 
+// Monotone in d only when 0 < planes.y < planes.z.
 float LinearDepth(float d) {
     return planes.y * planes.z / max(planes.z - d * (planes.z - planes.y), 1e-4);
 }
@@ -79,7 +80,7 @@ void Probe(uint3 tid : SV_DispatchThreadID) {
     }
     uint2 center = min(start + tileSize / 2, sizePx - 1u);
     float d = depth[center];
-    [branch] if (!Blurred(LinearDepth(d)) || !Stable(center, d)) {
+    [branch] if (!isfinite(d) || !Blurred(LinearDepth(d)) || !Stable(center, d)) {
         candidates[dst] = 0;
         return;
     }
