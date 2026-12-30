@@ -24,7 +24,7 @@ def main():
     display = args.display.read_text(encoding="utf-8")
     admin = "static BOOLEAN CallerIsAdmin(void)"
     begin_display = "static void WaveEscape("
-    end_display = "NTSTATUS Bc250Escape("
+    end_display = "static NTSTATUS Bc250VariableEscape("
     if any(display.count(anchor) != 1 for anchor in (admin, begin_display, end_display)):
         raise SystemExit("Wave escape extraction anchors changed")
     offset = display.index(admin)
