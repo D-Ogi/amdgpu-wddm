@@ -17,6 +17,7 @@
 #define BC250HSA_KMT_BLOBS_H
 
 #include <stdint.h>
+#include "../../../driver/contract/bc250_caps_query.h"
 
 /* "BC2A", "BC2C", "BC2S", "BC25", little endian. */
 #define BC250HSA_ALLOC_MAGIC   0x41324342u
@@ -136,7 +137,7 @@ static __inline uint32_t bc250hsa_pdata_checksum(const uint32_t* data, uint32_t 
  * The capability blob, KMTQAITYPE_UMDRIVERPRIVATE
  * ------------------------------------------------------------------------ */
 
-/* Version 3 of driver/contract/bc250_umd_private.h is 1472 bytes. The offsets below
+/* Versions 3 and 4 of driver/contract/bc250_umd_private.h are 1472 bytes. The offsets below
  * are the ones this library reads; the names are the contract's own. The device half
  * is the kernel's 448-byte struct drm_amdgpu_info_device at blob offset 16, so a
  * field offset is 16 + its offset inside that structure. */
@@ -182,7 +183,7 @@ static __inline uint32_t bc250hsa_caps_word(const uint8_t* p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* A newer writer can append fields. Check the known prefix in both sizes. */
+/* Accept only contract-supported caps versions (3 and 4) via driver/contract/bc250_caps_query.h. */
 static __inline uint32_t bc250hsa_caps_discovery(const uint8_t* caps, uint32_t bytes)
 {
     uint32_t size;
@@ -192,7 +193,7 @@ static __inline uint32_t bc250hsa_caps_discovery(const uint8_t* caps, uint32_t b
     size = bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_SIZE);
     if (size < BC250HSA_CAPS_BYTES ||
         bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_MAGIC) != BC250HSA_CAPS_MAGIC ||
-        bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_VERSION) < 3u ||
+        !bc250_umd_private_version_supported(bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_VERSION)) ||
         !(bc250hsa_caps_word(caps + BC250HSA_CAPS_OFF_HW_IP_MASK) & (1u << BC250HSA_IP_GFX))) {
         return 0;
     }

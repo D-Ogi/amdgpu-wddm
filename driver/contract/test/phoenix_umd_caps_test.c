@@ -567,6 +567,15 @@ test_vcn_v4(void)
     CHECK(bc250_umd_caps_build_phoenix(&in, &out) == BC250_PHX_CAPS_OK);
     CHECK(out.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] == 16u);
 
+    /* Shared version gate: only versions 3 and 4 are accepted. */
+    CHECK(!bc250_umd_private_version_supported(0u));
+    CHECK(!bc250_umd_private_version_supported(1u));
+    CHECK(!bc250_umd_private_version_supported(2u));
+    CHECK(bc250_umd_private_version_supported(BC250_UMD_PRIVATE_VERSION));
+    CHECK(bc250_umd_private_version_supported(BC250_UMD_PRIVATE_VERSION_VCN));
+    CHECK(!bc250_umd_private_version_supported(5u));
+    CHECK(!bc250_umd_private_version_supported(0xFFFFFFFFu));
+
     /* Fail closed on invalid expose_vcn_ip or bit 3 without VCN active. */
     make_legion_go_input(&in, 1);
     in.expose_vcn_ip = 2u;
