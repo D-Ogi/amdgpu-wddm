@@ -120,6 +120,7 @@ function Invoke-Bc250BuildBatch([object[]]$Commands, [int]$Jobs, $Producer) {
             $running.Add($pending)
             $limit = $Jobs - $Producer.Jobs + 1
         }
+        # spawn-loop-ok: a work queue; it starts each command one time and only waits for the ones that run
         while ($next -lt $Commands.Count -or $running.Count) {
             for ($i = $running.Count-1; $i -ge 0; --$i) {
                 $job = $running[$i]
