@@ -488,6 +488,15 @@ void query_linear_algebra_enumerations(const BC250_VKD3D_ENGINE_FUNCS* funcs,
         }
         for (UINT op = 0; op < kOps; ++op) {
             const UINT form = sm::linear_algebra_query_form_of(c.linear_algebra_query_forms, op);
+            const bool mandatory = op == sm::kLinearAlgebraOpMatrixConstruction ||
+                                   op == sm::kLinearAlgebraOpWaveMatrixMultiply ||
+                                   op == sm::kLinearAlgebraOpThreadVectorMatrixMultiply;
+            if (mandatory && (form & sm::kLinearAlgebraQueryFormEnumeration) &&
+                !c.linear_algebra_enum[op].count) {
+                log_line("QueryAdapterCaps: empty mandatory Linear Algebra enumeration for op %u", op);
+                clear_linear_algebra_cache(c);
+                return;
+            }
             if (form != 0u && !enum_ok[op]) {
                 log_line("QueryAdapterCaps: 0x45b reports non-zero form %u for op %u but pass 1/2 failed; failing closed",
                          form, op);
