@@ -1,23 +1,11 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Compile the portable sensor cache and check the C layout in Rust. No device access.
-param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Out,
-      [string]$VsInstall = '', [switch]$Plan)
+param([Parameter(Mandatory)][string]$Root, [string]$Out = "$Root\scratch\build\sensor-snapshot",
+      [string]$VsInstall = '')
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
-$inputs = @($PSCommandPath, "$PSScriptRoot\..\sensor_snapshot.h", "$PSScriptRoot\..\sensor_cache.h",
-            "$PSScriptRoot\..\nagi_telemetry_phoenix.h", "$repo\driver\contract\nagi_telemetry.h",
-            "$PSScriptRoot\sensor_layout_test.c", "$PSScriptRoot\sensor_cache_test.c",
-            "$PSScriptRoot\..\phoenix_sensors.h", "$PSScriptRoot\..\phoenix_power_bridge.h",
-            "$repo\driver\phoenix\include\nagi_phoenix_api.h")
-$stamp = (Get-FileHash -LiteralPath $inputs).Hash -join ''
-if ($Plan) {
-    if (Test-Path -LiteralPath $Out) { throw 'Select a new output directory' }
-    New-Item -ItemType Directory -ErrorAction Stop -Path $Out | Out-Null
-    $stamp | Set-Content -LiteralPath "$Out\inputs.txt" -Encoding ascii
-    return
-}
-if ((Get-Content -LiteralPath "$Out\inputs.txt") -cne $stamp) { throw 'Inputs changed after the plan' }
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
 $env:TMP = $env:TEMP = $Out
 . "$repo\tools\build\umd-compiler.ps1"
