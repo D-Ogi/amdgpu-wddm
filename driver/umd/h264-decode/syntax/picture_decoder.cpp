@@ -141,6 +141,7 @@ struct CompactColMotionAdapter {
         if (!pic || pic->mbs.empty()) return true;
         if (pic->mbs.size() != mbCount) return false;
         const ColMbCompact &cm = pic->mbs[addr];
+        if (cm.kind > kColFull) return false;
         if (cm.kind == kColFull && cm.fullIdx >= pic->full.size()) return false;
         out = {pic, &cm};
         return true;
@@ -316,6 +317,7 @@ private:
     }
 
     inline void SaveTopLeftFromTopRow() {
+        if (m_mby == 0) return;
         const EdgeMbState &oldTop = m_topRow[m_mbx];
         m_topLeft.mv[0][0] = oldTop.mv[0][3][0];
         m_topLeft.mv[0][1] = oldTop.mv[0][3][1];
@@ -1686,7 +1688,7 @@ const char *CheckUnsupportedPicture(const PictureParams &pp) {
 
 } // namespace
 
-PictureDecoder::PictureDecoder() : m_state(new State) {}
+PictureDecoder::PictureDecoder() : m_state(new State()) {}
 PictureDecoder::~PictureDecoder() { delete m_state; }
 
 PictureStatus PictureDecoder::Decode(const PictureParams &pp, const ScalingLists &scaling, const ReferenceMotion &motion,

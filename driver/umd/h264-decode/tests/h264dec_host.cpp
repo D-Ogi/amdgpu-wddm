@@ -18,6 +18,7 @@
 #include "../syntax/cabac_reader.h"
 #include "../../h264/cabac_tables.h"
 #include "../syntax/cavlc.h"
+#include "../syntax/picture_decoder.h"
 #include "../syntax/scaling.h"
 #include "../gpu/d3d11_executor.h"
 #include "../gpu/decoder.h"
@@ -142,6 +143,146 @@ bool CabacRegWindowTest() {
     return true;
 }
 
+// Verifies CompactColMotionAdapter::Fetch() fails closed on out-of-range ColMbCompact::kind
+// and out-of-bounds fullIdx during B-slice direct/skip co-located motion fetches.
+bool CompactColMotionBoundsTest() {
+    PictureParams bp;
+    bp.widthMbs = 2;
+    bp.heightMbs = 1;
+    bp.log2MaxFrameNum = 4;
+    bp.picOrderCntType = 2;
+    bp.currPoc[0] = bp.currPoc[1] = 2;
+    bp.refs[0].surface = 0;
+    bp.refs[0].usedTop = bp.refs[0].usedBottom = true;
+    bp.refs[0].frameNum = 0;
+    bp.refs[0].poc[0] = bp.refs[0].poc[1] = 0;
+    bp.refs[1].surface = 1;
+    bp.refs[1].usedTop = bp.refs[1].usedBottom = true;
+    bp.refs[1].frameNum = 1;
+    bp.refs[1].poc[0] = bp.refs[1].poc[1] = 4;
+
+    tests::detail::BitWriter w;
+    w.Ue(0);      // first_mb_in_slice
+    w.Ue(1);      // slice_type = B
+    w.Ue(0);      // pic_parameter_set_id
+    w.Bits(0, 4); // frame_num
+    w.Bit(1);     // direct_spatial_mv_pred_flag
+    w.Bit(0);     // num_ref_idx_active_override_flag
+    w.Bit(0);     // ref_pic_list_modification_flag_l0
+    w.Bit(0);     // ref_pic_list_modification_flag_l1
+    w.Se(0);      // slice_qp_delta
+    w.Ue(2);      // mb_skip_run = 2 (both MBs are B_Skip)
+    w.FinishRbsp();
+    std::vector<uint8_t> nal;
+    nal.push_back(0x01); // non-IDR slice, nal_ref_idc = 0
+    nal.insert(nal.end(), w.bytes.begin(), w.bytes.end());
+    const SliceNal slice{nal.data(), uint32_t(nal.size())};
+
+    struct TestRowSink final : RowSinkInterface {
+        MbRowPacket pkt;
+        uint32_t committedMbs = 0;
+        void OnSliceHeader(const SliceRecord &, const int16_t *, size_t) override {}
+        MbRowPacket &AcquireRow(uint16_t mby, uint16_t widthMbs, uint16_t startX) override {
+            pkt.Reset(mby, widthMbs, startX);
+            return pkt;
+        }
+        void CommitRow(MbRowPacket &p) override {
+            committedMbs += uint32_t(p.mbEnd) - uint32_t(p.mbStart);
+        }
+    };
+
+    auto run = [&](const CompactRefMotion &colPic, PictureStatus &st, PictureRowSummary &sum,
+                   uint32_t &committed, std::string &reason) {
+        PictureDecoder dec;
+        CompactReferenceMotion rm{};
+        rm.bySurface[1] = &colPic;
+        TestRowSink sink;
+        st = dec.DecodeRows(bp, ScalingLists::Flat(), rm, &slice, 1, sink, nullptr, sum);
+        committed = sink.committedMbs;
+        reason = dec.LastReason();
+    };
+
+    // Corrupt kind (kColFull + 1) with an in-range fullIdx must still fail closed.
+    {
+        CompactRefMotion col;
+        col.Reset(2);
+        col.full.push_back(ColMbFull{});
+        col.mbs[0].kind = static_cast<uint8_t>(kColFull + 1);
+        col.mbs[0].fullIdx = 0;
+        PictureStatus st = PictureStatus::ok;
+        PictureRowSummary sum{};
+        uint32_t committed = 0;
+        std::string reason;
+        run(col, st, sum, committed, reason);
+        if (st != PictureStatus::concealed || sum.decodedSlices != 0 || sum.failedSlices != 1 ||
+            sum.concealedMbs != 2 || committed != 0 || reason != "reference motion size")
+            return false;
+    }
+
+    // Corrupt kind (0xFF) with an empty full table and out-of-bounds fullIdx must fail closed
+    // before Read() can index full[].
+    {
+        CompactRefMotion col;
+        col.Reset(2);
+        col.mbs[0].kind = 0xFFu;
+        col.mbs[0].fullIdx = 0x12345678u;
+        PictureStatus st = PictureStatus::ok;
+        PictureRowSummary sum{};
+        uint32_t committed = 0;
+        std::string reason;
+        run(col, st, sum, committed, reason);
+        if (st != PictureStatus::concealed || sum.decodedSlices != 0 || sum.failedSlices != 1 ||
+            sum.concealedMbs != 2 || committed != 0 || reason != "reference motion size")
+            return false;
+    }
+
+    // Valid kColFull with out-of-bounds fullIdx (== full.size()) must fail closed.
+    {
+        CompactRefMotion col;
+        col.Reset(2);
+        col.full.push_back(ColMbFull{});
+        col.mbs[0].kind = kColFull;
+        col.mbs[0].fullIdx = 1;
+        PictureStatus st = PictureStatus::ok;
+        PictureRowSummary sum{};
+        uint32_t committed = 0;
+        std::string reason;
+        run(col, st, sum, committed, reason);
+        if (st != PictureStatus::concealed || sum.decodedSlices != 0 || sum.failedSlices != 1 ||
+            sum.concealedMbs != 2 || committed != 0 || reason != "reference motion size")
+            return false;
+    }
+
+    // Positive control: valid kColUniform and kColFull entries decode cleanly on row 0.
+    {
+        CompactRefMotion col;
+        col.Reset(2);
+        ColMbFull cf{};
+        for (unsigned q = 0; q < 4; ++q) {
+            cf.refIdx[q] = 0;
+            cf.refSurface[q] = 0;
+        }
+        col.full.push_back(cf);
+        col.mbs[0].kind = kColUniform;
+        col.mbs[0].refSurface = 0;
+        col.mbs[0].refIdx = 0;
+        col.mbs[0].u.mvx = 0;
+        col.mbs[0].u.mvy = 0;
+        col.mbs[1].kind = kColFull;
+        col.mbs[1].fullIdx = 0;
+        PictureStatus st = PictureStatus::invalid;
+        PictureRowSummary sum{};
+        uint32_t committed = 0;
+        std::string reason;
+        run(col, st, sum, committed, reason);
+        if (st != PictureStatus::ok || sum.decodedSlices != 1 || sum.failedSlices != 0 ||
+            sum.concealedMbs != 0 || committed != 2 || !reason.empty())
+            return false;
+    }
+
+    return true;
+}
+
 int SelfTest() {
     unsigned failures = 0;
     auto check = [&](bool ok, const char *what) {
@@ -149,6 +290,7 @@ int SelfTest() {
         if (!ok) ++failures;
     };
     check(tests::DecoderBounds() == 0, "picture, reference motion and crop limits");
+    check(CompactColMotionBoundsTest(), "compact co-located motion rejects invalid kind/index");
     check(CavlcSelfTest() == 0, "CAVLC tables decode back to their own entries");
     check(CabacRegWindowTest(), "CABAC register engine, EOF padding and PCM restart");
     check(CabacSelfTest() == 0, "CABAC tables have their known structure");
