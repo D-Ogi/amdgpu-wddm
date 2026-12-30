@@ -352,6 +352,24 @@ static LONG InterlockedExchange(volatile LONG *Target, LONG Value)
     return oldVal;
 }
 
+/* The interrupt time stamps of the VSync ISR. The clock only has to move forward. */
+typedef long long LONG64;
+
+static LONG64 g_interrupt_time = 1000000LL;
+
+static LONG64 KeQueryInterruptTime(void)
+{
+    g_interrupt_time += 10000LL;
+    return g_interrupt_time;
+}
+
+static LONG64 InterlockedExchange64(volatile LONG64 *Target, LONG64 Value)
+{
+    LONG64 oldVal = *Target;
+    *Target = Value;
+    return oldVal;
+}
+
 static LONG InterlockedCompareExchange(volatile LONG *Dest, LONG Exchange, LONG Comperand)
 {
     LONG oldVal = *Dest;
@@ -470,6 +488,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN MonitorSavedVsyncArmed;
 #endif
     volatile LONG VsyncArmed;
+    volatile LONG VsyncCount;
     ULONG DmuSeg1Dw;
     ULONG DmuSeg2Dw;
     ULONG DmuSeg3Dw;
@@ -544,6 +563,11 @@ typedef struct _BC250_DEVICE {
     BOOLEAN DcnWriteEnabled;
     volatile LONG CommitBlankPending;
     volatile LONG DcnVsyncArmed;
+    /* Witnesses of the real PhoenixDcn314VsyncInterrupt, in the order that function touches them. */
+    volatile LONGLONG DcnVsyncEntryTime, DcnVsyncAckTime;
+    volatile LONG DcnVsyncNoMmio, DcnVsyncFlipDisabled, DcnVsyncUnarmed, DcnVsyncNoEvent;
+    volatile LONG DcnVsyncReadFailed, DcnVsyncAckFailed, DcnVsyncRefused, DcnVsyncLastStatus;
+    volatile LONG DcnVsyncAckNoToken, DcnVsyncTicks;
     volatile LONG OtgActiveMask;
     BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     volatile LONG DcnFlipsHardware;
@@ -573,6 +597,7 @@ typedef struct _BC250_DEVICE {
         NTSTATUS (*DxgkCbSynchronizeExecution)(HANDLE, PKSYNCHRONIZE_ROUTINE, PVOID, ULONG, BOOLEAN *);
         NTSTATUS (*DxgkCbIndicateChildStatus)(HANDLE, DXGK_CHILD_STATUS *);
         NTSTATUS (*DxgkCbQueryVidPnInterface)(D3DKMDT_HVIDPN, ULONG, const DXGK_VIDPN_INTERFACE **);
+        void (*DxgkCbQueueDpc)(HANDLE);
     } Dxgk;
 } BC250_DEVICE;
 
@@ -717,6 +742,7 @@ typedef struct _TEST_CTX {
     BOOLEAN inject_teardown_override;
     NTSTATUS inject_teardown_status;
     ULONG teardown_spy_calls;
+    ULONG queue_dpc_calls;
     ULONG otg_bind_stopped_calls;
     ULONG otg_set_running_calls;
     ULONG otg_detach_calls;
@@ -1955,6 +1981,13 @@ static NTSTATUS test_indicate_child_status(HANDLE Handle, DXGK_CHILD_STATUS *Chi
     return STATUS_SUCCESS;
 }
 
+/* The DPC request of the VSync ISR. Only the count matters: whether the ISR asked for a report at all. */
+static void test_queue_dpc(HANDLE Handle)
+{
+    UNREFERENCED_PARAMETER(Handle);
+    g_test.queue_dpc_calls++;
+}
+
 NTSTATUS WddmRunSection(BC250_DEVICE *Device, PKSYNCHRONIZE_ROUTINE Routine, PVOID Context)
 {
     BOOLEAN returned = FALSE;
@@ -2674,6 +2707,7 @@ static void fixture_init(void)
     g_dev.Dxgk.DxgkCbSynchronizeExecution = test_sync_exec;
     g_dev.Dxgk.DxgkCbIndicateChildStatus = test_indicate_child_status;
     g_dev.Dxgk.DxgkCbQueryVidPnInterface = test_query_vidpn_iface_stub;
+    g_dev.Dxgk.DxgkCbQueueDpc = test_queue_dpc;
     Bc250DisplayLifecycleReset(&g_dev.DisplayLifecycle);
     Bc250DisplaySetSourceVisible(&g_dev.DisplayLifecycle, 0ul, 1);
     Bc250DisplaySetSourceVisible(&g_dev.DisplayLifecycle, 1ul, 1);
@@ -4474,6 +4508,77 @@ static void test_v1_vsync_isolation_and_reconcile(void)
 }
 
 /* ============================================================================
+ * Scenario VISR: the two answers of the DCN 3.1.4 VSync ISR. "Handled" belongs
+ * to the hardware acknowledgment, the DPC request to the generation token. The
+ * interrupt line is shared, so an event this driver dismissed must never be
+ * answered as somebody else's.
+ * ========================================================================== */
+
+static void test_vsync_isr_answers_handled_without_a_token(void)
+{
+    const ULONG otg0Gss = BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS;
+    const ULONG occurred = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_OCCURRED;
+    const ULONG enBit = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN;
+    const ULONG clearBit = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_EVENT_CLEAR;
+    uint32_t writesBefore;
+    ULONG dpcBefore;
+
+    fixture_init();
+    Bc250OtgSetRunning(g_dev.Otg, 0u, TRUE);
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit;
+
+    /* (a) An armed OTG with an accepted token: handled, one acknowledgment write, one DPC request. */
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit | occurred;
+    writesBefore = g_hw.otg0_gss_writes;
+    dpcBefore = g_test.queue_dpc_calls;
+    CHECK(PhoenixDcn314VsyncInterrupt(&g_dev) &&
+          g_hw.otg0_gss_writes == writesBefore + 1u &&
+          g_test.queue_dpc_calls == dpcBefore + 1u &&
+          g_dev.DcnVsyncTicks == 1L && g_dev.DcnVsyncAckNoToken == 0L &&
+          (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & clearBit) == clearBit,
+          "VISR_A_ACCEPTED_TOKEN_REPORTS");
+
+    /* (b) The same event with the token refused, which is what a route change leaves behind. The event is
+     * dismissed in hardware all the same, so the answer stays "handled" and only the DPC is suppressed. */
+    Bc250OtgMarkInvalidationPending(g_dev.Otg, 0u);
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit | occurred;
+    writesBefore = g_hw.otg0_gss_writes;
+    dpcBefore = g_test.queue_dpc_calls;
+    CHECK(PhoenixDcn314VsyncInterrupt(&g_dev) &&
+          g_hw.otg0_gss_writes == writesBefore + 1u &&
+          (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & clearBit) == clearBit &&
+          g_test.queue_dpc_calls == dpcBefore &&
+          g_dev.DcnVsyncAckNoToken == 1L && g_dev.DcnVsyncTicks == 1L &&
+          g_dev.Otg[0].EpochInvalidationPending == 1L,
+          "VISR_B_REFUSED_TOKEN_STILL_HANDLED");
+
+    /* (c) No event of ours at all: not handled, nothing written, and the reason is counted. */
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit;
+    writesBefore = g_hw.otg0_gss_writes;
+    dpcBefore = g_test.queue_dpc_calls;
+    g_dev.DcnVsyncNoEvent = 0L;
+    CHECK(!PhoenixDcn314VsyncInterrupt(&g_dev) &&
+          g_hw.otg0_gss_writes == writesBefore &&
+          g_test.queue_dpc_calls == dpcBefore &&
+          g_dev.DcnVsyncNoEvent == 1L,
+          "VISR_C_NO_EVENT_NOT_HANDLED");
+
+    /* (d) The acknowledgment write failed, so the event may still stand and claiming it would invite the same
+     * interrupt without end. */
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit | occurred;
+    g_hw.vsync_fail_write_reg = otg0Gss;
+    g_hw.vsync_fail_write_nth = g_hw.otg0_gss_writes + 1u;
+    dpcBefore = g_test.queue_dpc_calls;
+    g_dev.DcnVsyncAckFailed = 0L;
+    CHECK(!PhoenixDcn314VsyncInterrupt(&g_dev) &&
+          g_test.queue_dpc_calls == dpcBefore &&
+          g_dev.DcnVsyncAckFailed == 1L,
+          "VISR_D_ACK_WRITE_FAILED_NOT_HANDLED");
+    g_hw.vsync_fail_write_reg = 0u;
+    g_hw.vsync_fail_write_nth = 0u;
+}
+
+/* ============================================================================
  * Scenario EXTD0: External D0 Retry Reset on Unplug/Replug & 2->1->2
  * While Preserving Explicit OS PowerDeviceD3
  * ========================================================================== */
@@ -5533,6 +5638,7 @@ int main(void)
     test_m3_toctou_probe_races();
     test_m4_read_raw_all_ones_and_hpd_guard();
     test_v1_vsync_isolation_and_reconcile();
+    test_vsync_isr_answers_handled_without_a_token();
     test_external_d0_retry_reset();
     test_vsync_os_intent_and_hpd_races();
     test_dmub_ready_gate_refuses_unready();

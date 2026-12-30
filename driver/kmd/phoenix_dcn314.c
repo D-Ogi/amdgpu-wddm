@@ -5612,7 +5612,8 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
     PHOENIX_DCN314_STATE *dcn;
     ULONG otgMask;
     ULONG k;
-    BOOLEAN anyAck = FALSE;
+    BOOLEAN anyAck = FALSE;   /* an event was dismissed in hardware: the interrupt is this driver's */
+    BOOLEAN queueDpc = FALSE; /* an OTG accepted the generation token: a report is due */
 
     if (Device == NULL) {
         return FALSE;
@@ -5664,8 +5665,11 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
             InterlockedIncrement(&Device->DcnVsyncRefused);
             continue;
         }
+        anyAck = TRUE;
         if (Bc250OtgAckIsr(&Device->Otg[k])) {
-            anyAck = TRUE;
+            queueDpc = TRUE;
+        } else {
+            InterlockedIncrement(&Device->DcnVsyncAckNoToken);
         }
     }
     if (!anyAck) {
@@ -5673,6 +5677,12 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
         return FALSE;
     }
     InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
+    /* No OTG accepted the generation token, so there is nothing for the DPC to report. The write above already
+     * dismissed the event in hardware, so the interrupt was this driver's and is answered as handled: on a
+     * shared line "not handled" sends the kernel looking for another owner of an interrupt nobody else raised. */
+    if (!queueDpc) {
+        return TRUE;
+    }
     InterlockedIncrement(&dcn->VsyncCount);
     InterlockedIncrement(&Device->DcnVsyncTicks);
     if (Device->Dxgk.DxgkCbQueueDpc != NULL) {

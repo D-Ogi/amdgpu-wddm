@@ -10,7 +10,10 @@ param(
     [string]$DualSource = '',
     [string]$DualHeaderDir = '',
     [string]$DcnSource = '',
-    [switch]$ExpectRed
+    [switch]$ExpectRed,
+    # Negative control: put the hardware acknowledgment back under the generation token, so the ISR answers
+    # "not handled" for an event it dismissed. The tests of that answer must fail.
+    [switch]$DropIsrDpcSplit
 )
 # Real-code host unit test runner for driver/kmd/phoenix_dcn314_dual_kmd.c.
 # Compiles the actual unmodified phoenix_dcn314_dual_kmd.c translation unit
@@ -117,6 +120,19 @@ try {
         $vsyncInc += $mRec[0].Value
     } elseif (-not $ExpectRed) {
         throw "Expected one definition of PhoenixDcn314VsyncReconcile in $DcnSource"
+    }
+    # The ISR itself, so the handled/DPC answer of the DCN 3.1.4 path is the production code under test.
+    $mIsr = [regex]::Matches($dcnText, '(?ms)^BOOLEAN\r?\nPhoenixDcn314VsyncInterrupt\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($mIsr.Count -ne 1) { throw "Expected one definition of PhoenixDcn314VsyncInterrupt in $DcnSource" }
+    if ($DropIsrDpcSplit) {
+        $find = "        anyAck = TRUE;`n        if (Bc250OtgAckIsr(&Device->Otg[k])) {`n            queueDpc = TRUE;"
+        $with = "        if (Bc250OtgAckIsr(&Device->Otg[k])) {`n            anyAck = TRUE;`n            queueDpc = TRUE;"
+        if (([regex]::Matches($mIsr[0].Value, [regex]::Escape($find))).Count -ne 1) {
+            throw 'negative control (DropIsrDpcSplit): expected exactly one match in PhoenixDcn314VsyncInterrupt'
+        }
+        $vsyncInc += $mIsr[0].Value.Replace($find, $with)
+    } else {
+        $vsyncInc += $mIsr[0].Value
     }
     [IO.File]::WriteAllLines((Join-Path $shimDir 'phoenix_dcn314_vsync_actual.inc'), [string[]]$vsyncInc)
 
