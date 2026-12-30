@@ -109,6 +109,22 @@ int main(void){
  {unsigned preCursor=cursor_dpcs;Bc250DpcRoutine(&dev);CHECK(acks==0&&reports==0&&cursor_dpcs==preCursor&&connector_calls==0&&fault_dpcs==1);}
  reset();event_pending[0]=1;vector_pending=1;dev.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;synchronized=1;CHECK(!DcnVsyncInterrupt(&dev) && acks==0 && event_pending[0]==1);synchronized=0;
  {unsigned preCursor=cursor_dpcs;Bc250DpcRoutine(&dev);CHECK(acks==0&&reports==0&&cursor_dpcs==preCursor&&connector_calls==0&&fault_dpcs==1);}
+ /* A pending invalidation rejects the token, but the shared interrupt is ours if the ACK succeeded. */
+ reset();Bc250OtgMarkInvalidationPending(dev.Otg,0u);
+ event_pending[0]=1;synchronized=1;fail_write=1;
+ CHECK(!DcnVsyncInterrupt(&dev) && event_pending[0] && acks==0 && queues==0);
+ fail_write=0;
+ CHECK(DcnVsyncInterrupt(&dev) && !event_pending[0] && acks==1 && queues==0);
+ CHECK(dev.DcnVsyncTicks==0 && dev.Otg[0].PendingAckGen==0 && !DcnVsyncInterrupt(&dev));
+ synchronized=0;Bc250DpcRoutine(&dev);
+ CHECK(reports==0 && queues==0);
+ /* A valid sibling still queues exactly one DPC and reports only its own event. */
+ Bc250OtgBind(dev.Otg,&dev.OtgActiveMask,1u,0x250002u,1u);
+ event_pending[0]=event_pending[1]=1;synchronized=1;
+ CHECK(DcnVsyncInterrupt(&dev));synchronized=0;
+ CHECK(acks_by_otg[0]==2 && acks_by_otg[1]==1 && queues==1 && dev.DcnVsyncTicks==1);
+ Bc250DpcRoutine(&dev);
+ CHECK(reports==1 && reports_by_otg[1]==1 && stale_drops==0);
  /* Step 5a: simultaneous OTG 0 and OTG 1 events in one ISR/DPC pass -> both ACKed and both delivered. */
  reset();
  Bc250OtgBind(dev.Otg,&dev.OtgActiveMask,1u,0x250002u,1u);

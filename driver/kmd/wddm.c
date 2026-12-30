@@ -15834,6 +15834,17 @@ static NTSTATUS WddmFlipRefuse(_In_ const BC250_WDDM_FLIP* Flip, NTSTATUS Status
     return Status;
 }
 
+// Under L, an address-only repeat can reprogram a primary or leave it pending on a stopped
+// route. Keep its teardown record only while both the segment and the address still match.
+static LONG64 WddmFlipScanoutSerial(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface)
+{
+    if (Surface->Scanout) return (LONG64)Surface->Scanout->Serial;
+    if (!Flip->Args->hAllocation && Flip->Args->PrimarySegment == Flip->Source->PrimarySegment &&
+        Flip->Args->PrimaryAddress.QuadPart == Flip->Source->PrimaryAddress.QuadPart)
+        return Flip->Source->ScanoutObject;
+    return 0;
+}
+
 // A request while a writer owns the pipe. A safe bridge does not implement the requested flip, so neither an immediate
 // nor a next-VSync presentation is promised: the refusal keeps the ownership with the OS and is ordinary contention,
 // not E5. With the flip gate closed the request goes to Desired, which the software timer reports.
@@ -15848,7 +15859,7 @@ static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ cons
         if (source->WriterKind < BC250_WRITER_KINDS) InterlockedIncrement(&wddm->WriterBusyByKind[source->WriterKind]);
         return STATUS_DEVICE_BUSY;
     }
-    InterlockedExchange64(&source->ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
+    InterlockedExchange64(&source->ScanoutObject, WddmFlipScanoutSerial(Flip, Surface));
     WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
     source->PrimaryNeedsRestore = TRUE;
     source->WriterDeposit = TRUE;
@@ -15944,7 +15955,7 @@ static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_
     // leave a window in which DestroyAllocation frees a buffer the plane reads, with no way back on a part with no GPU
     // reset (facts M53). A record taken for a buffer the plane has not reached yet only restores the firmware surface
     // early, which the next flip undoes.
-    const LONG64 record = (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull);
+    const LONG64 record = WddmFlipScanoutSerial(Flip, Surface);
     const LONG64 previous = InterlockedExchange64(&source->ScanoutObject, record);
     LONGLONG programStart;
     BOOLEAN wrote = FALSE;
@@ -16049,7 +16060,7 @@ static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ co
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
     // As with a writer deposit, protect the allocation before publishing the address. Destroy
     // must find it even if it runs before the route resumes and writes the deferred primary.
-    InterlockedExchange64(&source->ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
+    InterlockedExchange64(&source->ScanoutObject, WddmFlipScanoutSerial(Flip, Surface));
     WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
     source->PrimaryNeedsRestore = TRUE;
     source->DesiredOwed = immediateComplete ? FALSE : TRUE;
