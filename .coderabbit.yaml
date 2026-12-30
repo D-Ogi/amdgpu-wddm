@@ -6,6 +6,7 @@ reviews:
   high_level_summary: true
   poem: false
   path_filters:
+    - "driver/kmd/**"
     - "!evidence/**"
     - "!docs/**"
     - "!driver/state/history/**"
