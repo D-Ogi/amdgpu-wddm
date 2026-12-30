@@ -12,7 +12,9 @@ $last=$source.IndexOf('static NTSTATUS OfferSourceMode(',$first)
 $code=$source.Substring($first,$last-$first)
 [IO.File]::WriteAllText((Join-Path $Out 'display_timing_actual.inc'),$code)
 $vidpn=''
-foreach($signature in @('static ULONG ScalingFromPath(','static BOOLEAN ScalingPinned(','static void DisplayRecordRotation(','static const char* DisplayInheritedModeRefusal(','static NTSTATUS DisplayStaticRouteStatus(','static ULONG DisplayScalingForSource(','NTSTATUS Bc250UpdateActiveVidPnPresentPath(')){
+# Bc250UpdateActiveVidPnPresentPath answers through DisplayUpdateActiveRouteStatus, which normalises the source of a
+# second route before it asks DisplayStaticRouteStatus, so that helper comes out between the two.
+foreach($signature in @('static ULONG ScalingFromPath(','static BOOLEAN ScalingPinned(','static void DisplayRecordRotation(','static const char* DisplayInheritedModeRefusal(','static NTSTATUS DisplayStaticRouteStatus(','static ULONG DisplayScalingForSource(','static NTSTATUS DisplayUpdateActiveRouteStatus(','NTSTATUS Bc250UpdateActiveVidPnPresentPath(')){
     $first=$source.IndexOf($signature)
     $last=$source.IndexOf("`n}",$first)+3
     if($first -lt 0 -or $last -lt $first){throw "Missing body: $signature"}
@@ -33,10 +35,14 @@ foreach($signature in @('static NTSTATUS DisplayStaticModeStatus(','static NTSTA
     $ddi+=$source.Substring($first,$last-$first)+"`n"
 }
 [IO.File]::WriteAllText((Join-Path $Out 'inherited_ddi_actual.inc'),$ddi)
-$first=$source.IndexOf('static NTSTATUS DisplayPathCommitLocked(')
-$last=$source.IndexOf("`n}",$first)+3
-if($first -lt 0 -or $last -lt $first){throw 'DisplayPathCommitLocked not found'}
-$commit=$source.Substring($first,$last-$first)
+# The commit of the display path checks every input of the transaction first, in a helper of its own.
+$commit=''
+foreach($signature in @('static NTSTATUS DisplayPathValidateInputs(','static NTSTATUS DisplayPathCommitLocked(')){
+    $first=$source.IndexOf($signature)
+    $last=$source.IndexOf("`n}",$first)+3
+    if($first -lt 0 -or $last -lt $first){throw "Missing body: $signature"}
+    $commit+=$source.Substring($first,$last-$first)
+}
 # BD-195 mutation control: every path power transition answers power-only again, as before 0.7.216.65. The power-on
 # over a detached link with a connected sink then never reaches the connector commit, and its case must fail.
 if($OldPowerReturn){
@@ -58,14 +64,14 @@ $commit=(Get-Content (Join-Path $repo 'driver\kmd\display_path.h') -Raw)+"`n"+$c
 # that ignores a power-off, the display state that ignores the connector route, and the audio endpoint that is
 # told about a failed transition.
 $commitMutations=@{
-    HealthIgnoresPowerOff=@('&& Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);','&& Device->ModeActive);')
-    HealthIgnoresConnector=@('(NT_SUCCESS(status) || ConnectorIsEnabled(Device)) &&','NT_SUCCESS(status) &&')
+    HealthIgnoresPowerOff=@('Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);','Device->ModeActive);')
+    HealthIgnoresConnector=@('NT_SUCCESS(status) || ConnectorIsEnabled(Device) ||','NT_SUCCESS(status) ||')
     AudioOnFailure=@('if (NT_SUCCESS(status) && (Paths->Flags & BC250_PATH_POWER_ONLY) != 0)','if ((Paths->Flags & BC250_PATH_POWER_ONLY) != 0)')
     # The entry of the path commit: a call for a target that the board does not have, and a result with no owner
     # of the connector route.
     # The wire test of 2026-12-21 became the decode call on the lines below this one, so the anchor is the target
     # conjunct alone. Dropping it leaves the decode as the first conjunct of the same condition.
-    PathAdmitsAnyTarget=@('else if (Paths->TargetId != BC250_CHILD_UID ||','else if (')
+    PathAdmitsAnyTarget=@('if (!Bc250DisplayHasChild(Device->DisplayBackend, Device->DcnCaps, Paths[i].TargetId) ||','if (')
     OwnerAlwaysStatic=@("        Result->Owner = BC250_PATH_OWNER_CONNECTOR;",'')
 }
 if($CommitMutation){
