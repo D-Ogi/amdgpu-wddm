@@ -5255,6 +5255,30 @@ static void test_inherited_commit_refresh_step(void)
     g_ivpn.On = FALSE;
 }
 
+static void test_detached_panel_visibility(void)
+{
+    fixture_init();
+    Bc250OtgBind(g_dev.Otg, &g_dev.OtgActiveMask, 0u, BC250_CHILD_UID, 1u);
+    Bc250OtgBind(g_dev.Otg, &g_dev.OtgActiveMask, 1u, BC250_DISPLAY_FIRST_UID + 1u, 0u);
+    Bc250DisplaySetSourceVisible(&g_dev.DisplayLifecycle, 0ul, 0);
+    CHECK(NT_SUCCESS(PhxMultiDetachPanelOtg(&g_dev)) && !Bc250OtgIsBound(&g_dev.Otg[0]) &&
+          Bc250OtgIsRunning(&g_dev.Otg[1]) && !g_dev.SourceVisible &&
+          PhxDualKmdWantPipe1Blank(&g_dev, 0u, -1), "DETACH_VISIBLE_PANEL_KEEPS_EXTERNAL_HIDDEN");
+
+    fixture_init();
+    Bc250OtgBind(g_dev.Otg, &g_dev.OtgActiveMask, 0u, BC250_CHILD_UID, 1u);
+    Bc250DisplaySetSourceVisible(&g_dev.DisplayLifecycle, 1ul, 0);
+    g_dev.SourceVisible = FALSE;
+    CHECK(NT_SUCCESS(PhxMultiDetachPanelOtg(&g_dev)) && g_dev.SourceVisible &&
+          NT_SUCCESS(PhxInheritedOnSingleCommit(&g_dev, 1600u, 2560u)) && g_test.last_pipe0_vis,
+          "DETACH_HIDDEN_PANEL_RESTORES_VISIBLE_SOURCE0");
+
+    fixture_init();
+    g_dev.DisplayLifecycle.TargetVisibleMask = 0ul;
+    CHECK(NT_SUCCESS(PhxMultiDetachPanelOtg(&g_dev)) && !PhxDualKmdWantPipe1Blank(&g_dev, 0u, -1),
+          "DETACH_ORIGINAL_SOURCE0_KEEPS_INITIAL_VISIBILITY");
+}
+
 /* One panel on DCN 3.1.4 goes through the single inherited path, so a commit of it can be refused before the
  * first write of the display. The picture of the inherited route is then still on the screen and the mode of
  * that route is still the mode, which is why the start health of display.c admits this backend with a failed
@@ -5329,6 +5353,7 @@ int main(void)
     test_vsync_os_intent_and_hpd_races();
     test_dmub_ready_gate_refuses_unready();
     test_inherited_commit_refresh_step();
+    test_detached_panel_visibility();
     test_inherited_commit_refused_before_a_write_keeps_the_mode();
 
     printf("phoenix_dual_kmd_test: %u checks, %u failures\n", g_checks, g_failures);

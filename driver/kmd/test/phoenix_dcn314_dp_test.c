@@ -1228,6 +1228,17 @@ static void test_enable_training_dp_dto_stream_and_rollback(void)
               "STREAM_UNBLANK_DIG_FIFO_ENABLED_AFTER_VID_STREAM");
     }
 
+    /* A cached sink can reject the wake request on recommit. No fallback
+     * rate or lane count can train the link until the sink accepts D0. */
+    mock_dp_init(&hw);
+    hw.dpcd_600 = 0x02u;
+    hw.nack_dpcd_600 = 1;
+    hw.use_dynamic_training = 1;
+    res = PhxExtLinkEnable(&ops, &port, &sink, &timing, mock_otg_ready_cb, mock_otg_stop_cb, &hw, &active);
+    CHECK(res.Status == PHX_EXT_LINK_ERR_AUX && res.Stage == PHX_EXT_STAGE_PHY_ENABLE &&
+          hw.fallback_seq_count && hw.dpcd_100[0] == 0u && hw.otg_cb_calls == 0,
+          "RECOMMIT_FAILED_WAKE_NEVER_STARTS_TRAINING");
+
     /* Bandwidth-descending fallback order + post-idle link-loss fallback:
      * 4L HBR3 fails post-idle -> disables PHY & clears LT_COMPLETE -> tries 4L HBR2 -> succeeds! */
     mock_dp_init(&hw);
