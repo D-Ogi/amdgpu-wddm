@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6035,
+  "ours": 6038,
   "mixed": 79,
   "foreign": 120
  },
@@ -9510,6 +9510,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/tpm/core/log_stream.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/core/log_stream.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/tpm/core/posix/clock_gettime.c": {
    "state": "tracked",
    "class": "ours",
@@ -9641,6 +9651,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/tpm/test/espstate_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/test/log_stream_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
