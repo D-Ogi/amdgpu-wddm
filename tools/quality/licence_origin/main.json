@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6007,
+  "ours": 6008,
   "mixed": 79,
   "foreign": 120
  },
@@ -1971,6 +1971,11 @@
    "reason": "no sign of content of another author"
   },
   "docs/research/bc250-llm-reference-numbers.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "docs/research/gfx10-vrs-export-contraction.md": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
