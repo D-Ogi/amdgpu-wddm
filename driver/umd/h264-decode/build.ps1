@@ -11,8 +11,8 @@
 #   1. every source compiles with /W4 /WX;
 #   2. h264dec_host.exe imports no C runtime DLL;
 #   3. h264dec_host --selftest passes;
-#   4. with -Streams, every stream directory below each given root decodes and matches its reference decode. A
-#      stream that uses a feature the decoder does not decode yet is listed as such and does not fail the gate.
+#   4. with -Streams, every supported picture matches its reference decode. An unsupported picture
+#      does not excuse a mismatch in a different picture of the same stream.
 #      -Streams takes several roots, so the conformance packages and the generated streams make one verdict.
 param(
     [ValidateSet('clang-cl', 'msvc')][string]$Compiler = 'clang-cl',
@@ -132,7 +132,12 @@ if ($Streams) {
         if ($GpuCompare) { $decodeArgs += '--gpu' }
         $log = & $exe @decodeArgs 2>&1
         $code = $LASTEXITCODE
-        $state = switch ($code) { 0 { 'pass' } 3 { 'not implemented yet' } default { 'FAIL' } }
+        # The host excludes unsupported pictures from every comparison. A reported difference
+        # therefore fails the stream even if a regressed host also returns the unsupported code.
+        $mismatch = $log -match '^(compare: .*fail |(gpu|store|export|dxva|cpu|pipe): .*differ )[1-9]'
+        $state = if ($mismatch) { 'FAIL' } else {
+            switch ($code) { 0 { 'pass' } 3 { 'not implemented yet' } default { 'FAIL' } }
+        }
         $compare = ($log | Select-String '^compare:' | Select-Object -Last 1).Line
         $problem = ($log | Select-String '^first problem:' | Select-Object -First 1).Line
         $gpuLine = ($log | Select-String '^gpu:' | Select-Object -Last 1).Line
