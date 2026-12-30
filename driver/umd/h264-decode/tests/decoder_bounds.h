@@ -60,15 +60,21 @@ inline void AppendAnnexBNal(std::vector<uint8_t> &stream, uint8_t header, const 
     }
 }
 
-inline std::vector<uint8_t> MakeMinimalStream(uint32_t widthMbs, uint32_t heightMbs, const uint32_t (&crop)[4]) {
+inline std::vector<uint8_t> MakeMinimalStream(uint32_t widthMbs, uint32_t heightMbs, const uint32_t (&crop)[4],
+                                              bool high10 = false) {
     std::vector<uint8_t> stream;
-    // SPS: Baseline profile 66, level 10, POC type 2, frame_mbs_only = 1.
+    // SPS: Baseline or High 10, level 10, POC type 2, frame_mbs_only = 1.
     {
         BitWriter w;
-        w.Bits(66, 8); // profile_idc
+        w.Bits(high10 ? 110 : 66, 8); // profile_idc
         w.Bits(0, 8);  // constraint flags
         w.Bits(10, 8); // level_idc
         w.Ue(0);       // seq_parameter_set_id
+        if (high10) {
+            w.Ue(1);             // 4:2:0
+            w.Ue(2); w.Ue(2);    // 10-bit luma and chroma
+            w.Bit(0); w.Bit(0);  // no transform bypass or scaling matrix
+        }
         w.Ue(0);       // log2_max_frame_num_minus4
         w.Ue(2);       // pic_order_cnt_type
         w.Ue(0);       // max_num_ref_frames
@@ -335,6 +341,21 @@ inline unsigned DecoderBounds() {
         });
         check(ok && emitted == 1 && okDec.Stats().pictures == 1, "end-to-end minimal stream");
 
+        // A feature gap in one picture must not hide a mismatch or decode error in another.
+        auto mixed = detail::MakeMinimalStream(1, 1, {0, 0, 0, 0}, true);
+        mixed.insert(mixed.end(), good.begin(), good.end());
+        host::StreamDecoder stream;
+        std::vector<bool> decoded, output;
+        stream.SetPictureWatcher([&](const DecodedPicture &, const host::PictureSurfaces &surf, const Frame &) {
+            decoded.push_back(surf.unimplemented);
+        });
+        stream.DecodeStream(mixed.data(), mixed.size(), [&](const host::OutputPicture &p) {
+            output.push_back(p.unimplemented);
+        });
+        check(decoded == std::vector<bool>{true, false} && output == decoded &&
+                  stream.Stats().ExitCode(true) == 3 && stream.Stats().ExitCode(false) == 1,
+              "only the unsupported picture is excluded from comparisons");
+
         const auto wideCrop = detail::MakeMinimalStream(1, 1, {0x80000000u, 0, 0, 0});
         host::StreamDecoder cropDec;
         unsigned wideEmitted = 0;
@@ -343,6 +364,12 @@ inline unsigned DecoderBounds() {
         check(!wideOk && wideEmitted == 0 && cropDec.Stats().pictures == 1 &&
               cropDec.Stats().firstProblem == "frame cropping outside the picture",
               "end-to-end StreamDecoder wide crop refused");
+
+        mixed.insert(mixed.end(), wideCrop.begin(), wideCrop.end());
+        host::StreamDecoder broken;
+        broken.DecodeStream(mixed.data(), mixed.size(), [](const host::OutputPicture &) {});
+        check(broken.Stats().unimplementedPictures == 1 && broken.Stats().ExitCode(true) == 1,
+              "an unsupported picture does not mask a later error");
 
         for (const auto &huge : std::vector<std::pair<uint32_t, uint32_t>>{{36865u, 1u}, {10000u, 10000u}}) {
             const auto big = detail::MakeMinimalStream(huge.first, huge.second, {0, 0, 0, 0});
@@ -598,6 +625,36 @@ inline unsigned DecoderBounds() {
         check(decoder.Decode(cp, ScalingLists::Flat(), {}, nullptr, 1, picture) == PictureStatus::invalid &&
               std::strcmp(decoder.LastReason(), "slice array") == 0,
               "C-1 Guard A: null slice array with count > 0 refused");
+    }
+
+    // A P-skip takes list 0, index 0 implicitly. Both decoders must conceal a missing reference.
+    {
+        PictureParams pp;
+        pp.widthMbs = pp.heightMbs = 1;
+        pp.log2MaxFrameNum = 4;
+        pp.picOrderCntType = 2;
+        detail::BitWriter w;
+        w.Ue(0); w.Ue(0); w.Ue(0); w.Bits(1, 4); w.Bit(0); w.Bit(0); w.Se(0);
+        w.Ue(1); // mb_skip_run
+        w.FinishRbsp();
+        std::vector<uint8_t> nal = {0x01};
+        nal.insert(nal.end(), w.bytes.begin(), w.bytes.end());
+        const SliceNal slice{nal.data(), uint32_t(nal.size())};
+        const auto status = decoder.Decode(pp, ScalingLists::Flat(), {}, &slice, 1, picture);
+        check(status == PictureStatus::concealed && picture.failedSlices == 1 && picture.concealedMbs == 1 &&
+                  picture.mbs[0].kind == kMbConcealed,
+              "P-skip without a reference is concealed");
+        MbRowPacket scratch;
+        RowToDecodedPictureSink sink(picture, scratch);
+        PictureRowSummary summary{};
+        const auto rows = decoder.DecodeRows(pp, ScalingLists::Flat(), {}, &slice, 1, sink, nullptr, summary);
+        check(rows == PictureStatus::concealed && summary.failedSlices == 1 && summary.concealedMbs == 1,
+              "P-skip without a reference fails before row commit");
+        pp.refs[0].surface = 5;
+        pp.refs[0].usedTop = pp.refs[0].usedBottom = true;
+        check(decoder.Decode(pp, ScalingLists::Flat(), {}, &slice, 1, picture) == PictureStatus::ok &&
+                  picture.motion[0].refSurface[0][0] == 5,
+              "P-skip with a valid list 0 entry keeps its surface");
     }
 
     // H-1: CAVLC ref_idx = 0x80000000u must not bypass validation via signed int wrap.

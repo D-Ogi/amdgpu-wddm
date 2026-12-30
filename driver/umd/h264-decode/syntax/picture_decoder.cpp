@@ -429,7 +429,7 @@ private:
         return m < 0 ? 2 : m;
     }
 
-    void DecodePSkip(MbRowPacket &pkt, MbCompact &mb);
+    bool DecodePSkip(MbRowPacket &pkt, MbCompact &mb, const char *&reason);
     bool DecodeBSkip(MbRowPacket &pkt, MbCompact &mb, const char *&reason);
     bool DecodePL016x16(MbRowPacket &pkt, MbCompact &mb, const char *&reason);
     bool DecodeMacroblock(MbRowPacket &pkt, MbCompact &mb, const char *&reason);
@@ -492,7 +492,7 @@ bool SliceDecoder<Reader, RowSink, ColRef>::Run(const char *&reason) {
         MbCompact &mb = pkt->mbs[m_mbx - pkt->mbStart];
         bool ok = true;
         if (skipped) {
-            if (h.IsP()) DecodePSkip(*pkt, mb);
+            if (h.IsP()) ok = DecodePSkip(*pkt, mb, reason);
             else ok = DecodeBSkip(*pkt, mb, reason);
         } else {
             ok = DecodeMacroblock(*pkt, mb, reason);
@@ -526,7 +526,11 @@ bool SliceDecoder<Reader, RowSink, ColRef>::Run(const char *&reason) {
 }
 
 template<class Reader, class RowSink, class ColRef>
-void SliceDecoder<Reader, RowSink, ColRef>::DecodePSkip(MbRowPacket &pkt, MbCompact &mb) {
+bool SliceDecoder<Reader, RowSink, ColRef>::DecodePSkip(MbRowPacket &pkt, MbCompact &mb, const char *&reason) {
+    if (!m_c.h.numRefIdxActive[0] || m_ref0Surface == kNoSurface) {
+        reason = "ref_idx names no reference picture";
+        return false;
+    }
     // Clause 8.4.1.1: P_Skip motion prediction directly from single-row edge state.
     int16_t mvx = 0, mvy = 0;
     if ((m_avail & 3u) == 3u) {
@@ -608,6 +612,7 @@ void SliceDecoder<Reader, RowSink, ColRef>::DecodePSkip(MbRowPacket &pkt, MbComp
         cm.u.mvy = mvy;
         m_outColMotion->mbs[m_curr] = cm;
     }
+    return true;
 }
 
 template<class Reader, class RowSink, class ColRef>

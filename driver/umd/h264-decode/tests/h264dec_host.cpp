@@ -646,7 +646,7 @@ struct GpuCompare {
     std::string firstProblem;
 
     void Picture(const DecodedPicture &pic, const host::PictureSurfaces &surf, const Frame &cpu) {
-        if (!surf.reconstructed) return; // the CPU reference did not run on it, so there is nothing to compare
+        if (!surf.reconstructed || surf.unimplemented) return;
         Frame out;
         gpu::Unsupported why = gpu::Unsupported::none;
         std::string error;
@@ -737,7 +737,7 @@ struct StoreCompare {
         if (!Ready(pic.widthMbs, pic.heightMbs, error)) { Fail("the store decoder: " + error); return; }
         // A picture this path cannot produce still has to reach its slot, or every later picture that
         // references it differs for a reason that is not the passes.
-        if (!surf.reconstructed || gpu::Decoder::Supported(pic) != gpu::Unsupported::none) {
+        if (!surf.reconstructed || surf.unimplemented || gpu::Decoder::Supported(pic) != gpu::Unsupported::none) {
             ++uploaded;
             if (!dec.Put(surf.current, cpu, error)) {
                 Fail("the store could not take a picture: " + error);
@@ -745,7 +745,7 @@ struct StoreCompare {
             }
             // The slot now holds the reference frame, so the export over it is still measured against
             // the same oracle. The export does not care which path filled the slot.
-            Export(surf.current, cpu);
+            if (!surf.unimplemented) Export(surf.current, cpu);
             return;
         }
         const unsigned conceal = surf.conceal ? surf.concealIndex : gpu::Decoder::kNoSurfaceIndex;
@@ -813,6 +813,8 @@ struct DxvaCompare {
                         error) &&
             dec->End(context, surface.Planes(), result, error);
         if (!ok) { Fail("the frame: " + error); return; }
+        // Run End even for an unsupported picture so later pictures see its reference state.
+        if (surf.unimplemented) return;
         // The same picture status as the host model's own decode of the same slices.
         if (result.concealedMbs != pic.concealedMbs || result.badSlices) {
             Fail("the frame decoder concealed " + std::to_string(result.concealedMbs) + " macroblocks and refused " +
@@ -892,6 +894,7 @@ struct CpuCompare {
         }
         if (surf.params->refPic) colMotion[surf.current] = std::move(newCol);
         else colMotion[surf.current].Clear();
+        if (surf.unimplemented) return;
 
         if (SameFrame(got, cpu)) {
             ++equal;
@@ -966,6 +969,7 @@ struct PipeCompare {
         }
         if (surf.params->refPic) colMotion[surf.current] = std::move(newCol);
         else colMotion[surf.current].Clear();
+        if (surf.unimplemented) return;
 
         if (SameFrame(got, cpu)) {
             ++equal;
@@ -1560,11 +1564,13 @@ int Decode(const char *stream, const char *refPath, const char *outPath, bool co
     }
     unsigned index = 0, matched = 0, differed = 0;
     size_t refOffset = 0;
-    const bool clean = dec.DecodeStream(data.data(), data.size(), [&](const host::OutputPicture &p) {
+    dec.DecodeStream(data.data(), data.size(), [&](const host::OutputPicture &p) {
         if (out) fwrite(p.i420.data(), 1, p.i420.size(), out);
         if (refPath) {
             const size_t n = p.i420.size();
-            if (refOffset + n > ref.size()) {
+            if (p.unimplemented) {
+                printf("  picture %3u: unsupported, comparison skipped\n", index);
+            } else if (refOffset > ref.size() || n > ref.size() - refOffset) {
                 printf("  picture %3u: the reference has no picture here\n", index);
                 ++differed;
             } else {
@@ -1598,7 +1604,7 @@ int Decode(const char *stream, const char *refPath, const char *outPath, bool co
     printf("coverage: scaled pictures %u, Intra_8x8 macroblocks %u, inter 8x8-transform macroblocks %u\n",
            st.scaledPictures, st.intra8x8Mbs, st.inter8x8Mbs);
     if (!st.firstProblem.empty()) printf("first problem: %s\n", st.firstProblem.c_str());
-    bool ok = clean;
+    bool ok = true;
     if (refPath) {
         if (refOffset != ref.size()) {
             printf("  the reference holds %zu bytes, the decode %zu\n", ref.size(), refOffset);
@@ -1651,9 +1657,7 @@ int Decode(const char *stream, const char *refPath, const char *outPath, bool co
             printf("first pipe problem: %s\n", pipeCompare->firstProblem.c_str());
         ok = ok && pipeCompare->differed == 0;
     }
-    // 3: the stream uses a feature that this decoder does not decode yet, so a mismatch is expected.
-    if (!ok && st.unimplementedPictures) return 3;
-    return ok ? 0 : 1;
+    return st.ExitCode(ok);
 }
 
 } // namespace
