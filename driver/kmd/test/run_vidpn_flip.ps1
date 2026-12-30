@@ -439,7 +439,7 @@ $mutations = [ordered]@{
     # The bind now runs inside a section, so the seeding reads the request and not the arguments.
     'otg-bind-skips-last-target' = @{ find = "        if (req->SourceId < count && req->TargetId != 0u &&`n            req->TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu) {`n            wddm->Source[req->SourceId].LastTargetId = req->TargetId;`n        }"
         with = '        (void)count;'
-        why = 'WddmOtgBind fails to seed Source[SourceId].LastTargetId on route acceptance' }
+        why = 'WddmOtgBindLocked fails to seed Source[SourceId].LastTargetId on route acceptance' }
     'destroy-skip-section-failure' = @{
         # The destroy path was split: the section after the claim now lives in WddmDestroyRestoreWithWriter.
         find = "    if (!NT_SUCCESS(status)) {`n        WddmWriterSectionFailure(Device, Wddm, status);`n        return status;`n    }`n    ended = WddmPrimaryExclusiveEndClaim(Device, &claim, D->Taken);"

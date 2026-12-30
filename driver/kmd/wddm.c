@@ -15212,12 +15212,6 @@ static void WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
     (void)WddmOtgBindLocked(&req);
 }
 
-void WddmOtgBind(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
-                 D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
-{
-    WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, TRUE);
-}
-
 void WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
                         D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
 {

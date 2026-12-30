@@ -1207,6 +1207,12 @@ static void StartHealthCompleted(BC250_DEVICE *d,ULONG sequence)
     if(sequence && sequence!=healthSequence){healthSequence=sequence;healthCompletions++;}
 }
 /* ACTUAL_SOURCE */
+/* The driver binds an OTG stopped and starts it afterwards (phoenix_dcn314_dual_kmd.c, display_phoenix_multipath.h),
+ * so it has no entry that does both. The cases below want one call for a bound and running OTG. */
+static void WddmOtgBind(BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+{
+    WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, TRUE);
+}
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 /* BD-223 Part Y: the WDDM side of the two-plane preflight (wddm_mpo_group.inc) is outside the extracted block; this
  * model counts the calls. Its answer only goes to the log: Check3 must refuse two planes whatever it says. */
