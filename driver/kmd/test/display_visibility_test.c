@@ -580,20 +580,22 @@ int main(void)
         // Fail-closed EpochInvalidationPending handling on DCN 2.01 ISR, DcnVsyncEnable, and WddmVSyncArm.
         {
             LONG oldGen;
-            unsigned queuesBefore;
+            unsigned queuesBefore, writesBefore;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
             d.Mmio=&model;d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.DcnVsyncArmed=1;
             w.Stopping=0;w.VSyncArmed=0;
             d.Dxgk.DxgkCbSynchronizeExecution=MockSync;model.sync_status=STATUS_SUCCESS;
             Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0x250001u,0u);
             oldGen=d.Otg[0].RouteGen;
-            // DcnVsyncInterrupt refuses ACK while EpochInvalidationPending != 0.
+            // DcnVsyncInterrupt refuses the ACK token while EpochInvalidationPending != 0, yet it dismissed the
+            // hardware event, so the shared-line answer is "handled" and only the DPC is suppressed.
             Bc250OtgMarkInvalidationPending(d.Otg,0u);
             model.sync=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK |
                        OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
-            queuesBefore=model.queues;
-            model.irq=1;CHECK(!DcnVsyncInterrupt(&d));model.irq=0;
-            CHECK(d.Otg[0].PendingAckGen==0 && model.queues==queuesBefore && d.Otg[0].EpochInvalidationPending==1);
+            queuesBefore=model.queues;writesBefore=model.writes;
+            model.irq=1;CHECK(DcnVsyncInterrupt(&d));model.irq=0;
+            CHECK(model.writes==writesBefore+1 && d.Otg[0].PendingAckGen==0 &&
+                  model.queues==queuesBefore && d.Otg[0].EpochInvalidationPending==1);
             // DcnVsyncEnable(TRUE) fails closed on failing sync, preserving pending state.
             d.DcnVsyncArmed=0;
             d.Otg[0].PendingAckGen=oldGen;
