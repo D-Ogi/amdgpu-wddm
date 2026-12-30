@@ -126,13 +126,6 @@ static NTSTATUS Dcn201OpsFlip(_Inout_ BC250_DEVICE* Device, _In_ const BC250_FLI
                                       PhysicalOut, Wrote);
 }
 
-static NTSTATUS Dcn201OpsSetVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN OsRequest,
-                                       _Out_opt_ BOOLEAN* Touched)
-{
-    if (Touched != NULL) *Touched = FALSE;
-    return OsRequest ? DcnSetSourceVisibility(Device, Visible) : DcnSetVisibility(Device, Visible);
-}
-
 static const BC250_DISPLAY_OPS g_NoDisplayOps = {
     DisplayOpsFlipUnsupported,
     DisplayOpsImmediateUnsupported,
@@ -149,7 +142,7 @@ static const BC250_DISPLAY_OPS g_NoDisplayOps = {
 static const BC250_DISPLAY_OPS g_Dcn201Ops = {
     Dcn201OpsFlip,
     DcnImmediateObserve,
-    Dcn201OpsSetVisibility,
+    Dcn201SetVisibilityCore,
     DcnWriterBridge,
     DisplayOpsNoopExternalHpd,
     DisplayOpsNoopOfferTargetModes,

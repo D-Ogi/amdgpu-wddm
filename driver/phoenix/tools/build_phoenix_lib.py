@@ -525,7 +525,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--flavour", choices=("release", "lab"), default="release")
     ap.add_argument("--lib-only", action="store_true",
-                    help="build and verify nagi_phoenix.lib without gate .sys link or host tests")
+                    help="build and verify nagi_phoenix.lib with Step 7 gate .sys link (skip host tests)")
     args = ap.parse_args()
     if not args.root:
         ap.error("set --root or the BC250_ROOT environment variable")

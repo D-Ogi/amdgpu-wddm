@@ -1260,6 +1260,14 @@ NTSTATUS DcnSetVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
     return DcnSetVisibilityCore(Device,Visible,FALSE,NULL);
 }
 
+NTSTATUS Dcn201SetVisibilityCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN OsRequest,
+                                 _Out_opt_ BOOLEAN* Touched)
+{
+    if (Touched != NULL) *Touched = FALSE;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    return DcnSetVisibilityCore(Device, Visible, OsRequest, Touched);
+}
+
 NTSTATUS DcnBeginStartVisibility(_Inout_ BC250_DEVICE* Device, _Out_ BOOLEAN* Touched)
 {
     ULONG active=0,peer=0;
