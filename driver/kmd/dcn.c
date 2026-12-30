@@ -2680,6 +2680,15 @@ NTSTATUS DcnWriterBridge(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG* Gener
     return STATUS_SUCCESS;
 }
 
+// A failed link commit leaves the OTG stopped (connector_link.c, ApplyPipe). It has no frame end then, so EARLIEST never
+// moves. The plane reads nothing when it is also drained, and it starts at the bridge address.
+static BOOLEAN DcnStoppedPlaneIdle(_In_ const BC250_DEVICE* Device, ULONGLONG Physical)
+{
+    ULONGLONG primary = 0;
+    return DcnOtgRunning(Device) == 0 && DcnHubpDrained(Device) == 1 &&
+        NT_SUCCESS(DcnReadPrimaryPhysical(Device, &primary)) && primary == Physical;
+}
+
 // EARLIEST can follow the immediate request at the next vblank (M902). Waiting for it under L within 50 us
 // falsely faulted a normal one-frame delay. Keep the writer's exclusion gate, but wait only at PASSIVE_LEVEL.
 // Every sample must fit the original deadline, including entry delay, read time and an overscheduled sleep.
@@ -2705,7 +2714,8 @@ NTSTATUS DcnWriterBridgeRetire(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG*
         elapsed = DcnQpcUs(now.QuadPart - Bridge->ProgramEndQpc, Device->DcnQpcFrequency);
         if (elapsed < 0 || elapsed >= (LONG)BC250_DCN_WRITER_RETIRE_US) break;
         if ((ULONG)InterlockedCompareExchange(Generation, 0, 0) != ExpectedGeneration) return STATUS_DEVICE_BUSY;
-        effective = DcnWriterBridgeCurrent(Device, Bridge->Physical, Bridge->Pitch);
+        effective = DcnWriterBridgeCurrent(Device, Bridge->Physical, Bridge->Pitch) ||
+            DcnStoppedPlaneIdle(Device, Bridge->Physical);
         now = KeQueryPerformanceCounter(NULL);
         elapsed = DcnQpcUs(now.QuadPart - Bridge->ProgramEndQpc, Device->DcnQpcFrequency);
         if (elapsed < 0 || elapsed > (LONG)BC250_DCN_WRITER_RETIRE_US) break;

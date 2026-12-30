@@ -29,7 +29,8 @@ for name in ['BOOLEAN DcnPlaneFormatsOpen(', 'void DcnPipeConnectorPlan(']:
 for name in ['static NTSTATUS DcnReadScanoutPhysical(', 'static BOOLEAN DcnWriterBridgeCurrent(',
              'static ULONG DcnRuntimeBridgePitch(', 'void DcnLinkSurfaceAdopt(',
              'static BOOLEAN DcnWriterBridgeFirmwareCurrent(',
-             'NTSTATUS DcnWriterBridge(', 'NTSTATUS DcnWriterBridgeRetire(']:
+             'NTSTATUS DcnWriterBridge(', 'static BOOLEAN DcnStoppedPlaneIdle(',
+             'NTSTATUS DcnWriterBridgeRetire(']:
     start = s.index(name)
     body += s[start:s.index('\n}\n', start)+3]
 start = s.index('#define DCN_WITNESS_EVENTS ')

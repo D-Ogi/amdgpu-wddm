@@ -214,6 +214,7 @@ static struct {
     LONGLONG qpc;
     ULONG frame, position, high_noise;
     ULONGLONG primary, primary_old, sample, earliest_old;
+    int otg_running, drained;   /* the answers of DcnOtgRunning and DcnHubpDrained */
     volatile LONG generation;
 } model;
 static int KeGetCurrentIrql(void) { return model.irql; }
@@ -460,6 +461,8 @@ static void DcnCursorPlaneChanged(BC250_DEVICE *d)
     CHECK(!(d->DcnSurfaceSequence & 1));
     shape_model.cursor_notifies++;
 }
+static int DcnOtgRunning(const BC250_DEVICE *d) { (void)d; return model.otg_running; }
+static int DcnHubpDrained(const BC250_DEVICE *d) { (void)d; return model.drained; }
 /* ACTUAL_SOURCE */
 /* BD-170: the flip type. Every bit of DCSURF_FLIP_CONTROL is kept, the stereo-sync fields included, and only
    SURFACE_FLIP_TYPE follows the request: 1 for an immediate flip, 0 for a vsync flip (the value 0.7.216.64 wrote).
@@ -885,7 +888,7 @@ static void BridgeDevice(BC250_DEVICE *d)
     d->Framebuffer=&model;d->RuntimeFramebuffer=&model;d->RuntimeFramebufferLength=4096;
     d->RuntimeFramebufferPhysical.QuadPart=0x202000;d->DcnQpcFrequency=10000000;
     model.bridge=1;model.generation=3;model.latched=0x203000;model.earliest_old=0x203000;
-    model.config=8;model.crossbar=0x00E40000;model.cnvc=8;
+    model.config=8;model.crossbar=0x00E40000;model.cnvc=8;model.otg_running=1;
 }
 static NTSTATUS BridgeProgram(BC250_DEVICE *d, BOOLEAN *wrote, BC250_DCN_WRITER_BRIDGE *bridge)
 {
@@ -964,6 +967,19 @@ static void WriterBridge(void)
     CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT);
     CHECK(model.primary==0x202000 && model.earliest_old==0x203000 && model.earliest_reads>0);
     CHECK(model.retire_stalls==900 && model.qpc==450000);
+    // A failed link commit leaves the OTG stopped. A stopped OTG has no frame end, so EARLIEST never moves; the plane is
+    // idle when it is blank with no request on the way and holds the bridge address. Each fact alone proves nothing.
+    for(n=0;n<5;n++) {
+        BridgeDevice(&d);model.earliest_lag=~0u;
+        model.otg_running=n==1 ? 1 : n==2 ? -1 : 0;model.drained=n==3 ? 0 : n==4 ? -1 : 1;
+        CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote);
+        CHECK(BridgeRetire(&d,&bridge)==(n==0 ? STATUS_SUCCESS : STATUS_IO_TIMEOUT));
+        CHECK(model.retire_stalls==(n==0 ? 0u : 900u));
+    }
+    BridgeDevice(&d);model.earliest_lag=~0u;model.otg_running=0;model.drained=1;
+    model.primary_old=0x203000;model.primary_lag=~0u;
+    CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote);
+    CHECK(BridgeRetire(&d,&bridge)==STATUS_IO_TIMEOUT);
     // One full frame at 60 Hz (16.7 ms), 30 Hz (33.4 ms) and 24 Hz (41.7 ms) are normal positive controls (BD-575).
     BridgeDevice(&d);model.earliest_ready_qpc=167000;
     CHECK(BridgeProgram(&d,&wrote,&bridge)==STATUS_SUCCESS && wrote && model.qpc==0);

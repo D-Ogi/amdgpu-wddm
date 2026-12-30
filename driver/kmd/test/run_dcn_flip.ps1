@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\m9\dcn-flip",[string]$Source='',[ValidateSet('','PendingOnly','AddressOnly','BoundAtStart','OverrunUncounted','PollAfterStall','PendingArmIgnored','SourceAddressLogs','BridgeProofIgnored','BridgeExtentIgnored','BridgeCurrentUnsafe','BridgeRetirePostStall','BridgeRetirePostDeadline','BridgeRetireAtDirql','BridgeRetireOneFrame','BridgeRetireOld30ms','BridgeAdoptIgnored','CursorPlaneLost','IpRowIgnored','ImmediateGuardDropped')][string]$Mutation='')
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\m9\dcn-flip",[string]$Source='',[ValidateSet('','PendingOnly','AddressOnly','BoundAtStart','OverrunUncounted','PollAfterStall','PendingArmIgnored','SourceAddressLogs','BridgeProofIgnored','BridgeExtentIgnored','BridgeCurrentUnsafe','BridgeRetirePostStall','BridgeRetirePostDeadline','BridgeRetireAtDirql','BridgeRetireOneFrame','BridgeRetireOld30ms','BridgeAdoptIgnored','CursorPlaneLost','IpRowIgnored','ImmediateGuardDropped','BridgeStoppedIgnored','BridgeStoppedAlone')][string]$Mutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 if(-not $Source){$Source="$repo\driver\kmd\dcn.c"}
@@ -26,7 +26,7 @@ if($Mutation) {
     $s='if (steps != 0 && (us - record.ProgramUs >= (LONG)BC250_DCN_IMMEDIATE_OBSERVE_US ||'
     $a='!((Arm->PendingBefore | Arm->PendingAfter) & HUBPREQ0_DCSURF_FLIP_CONTROL__SURFACE_FLIP_PENDING_MASK)'
     $l='InterlockedIncrement(&Device->DcnFlipsHardware);'
-    $q='effective = DcnWriterBridgeCurrent(Device, Bridge->Physical, Bridge->Pitch);'
+    $q='effective = DcnWriterBridgeCurrent(Device, Bridge->Physical, Bridge->Pitch) ||'
     $e='|| bytes > length ||'
     $c='scanned == Physical && again == Physical && primary == Physical &&'
     $r='if (elapsed < 0 || elapsed >= (LONG)BC250_DCN_WRITER_RETIRE_US) break;'
@@ -41,7 +41,7 @@ if($Mutation) {
          BoundAtStart=@($b,'if (us - record.ProgramUs >= (LONG)BC250_DCN_IMMEDIATE_OBSERVE_US ||');OverrunUncounted=@($o,'(void)0;')
          PollAfterStall=@($s,'if (steps > BC250_DCN_IMMEDIATE_OBSERVE_US && (us - record.ProgramUs >= (LONG)BC250_DCN_IMMEDIATE_OBSERVE_US ||')
          PendingArmIgnored=@($a,'TRUE');SourceAddressLogs=@($l,('GuardLog("flip source under L"); '+$l))
-         BridgeProofIgnored=@($q,'effective = TRUE;')
+         BridgeProofIgnored=@($q,'effective = TRUE ||')
          BridgeExtentIgnored=@($e,'|| length == 0 ||')
          BridgeCurrentUnsafe=@($c,'Physical != 0 && scanned == again && primary == scanned &&')
          BridgeRetirePostStall=@($r,'if (elapsed < 0) break;')
@@ -50,6 +50,8 @@ if($Mutation) {
          BridgeRetireOneFrame=@($f,'#define BC250_DCN_WRITER_RETIRE_US 50u')
          BridgeRetireOld30ms=@($f,'#define BC250_DCN_WRITER_RETIRE_US 30000u')
          BridgeAdoptIgnored=@($t,'if (Device != NULL || !Device->RuntimeFramebuffer'); CursorPlaneLost=@('if (cursorPlaneChanged) DcnCursorPlaneChanged(Device);','if (cursorPlaneChanged) (void)DcnCursorPlaneChanged;')
+         BridgeStoppedIgnored=@('return DcnOtgRunning(Device) == 0 &&','return FALSE && DcnOtgRunning(Device) == 0 &&')
+         BridgeStoppedAlone=@('DcnHubpDrained(Device) == 1 &&','((void)DcnHubpDrained(Device), 1) &&')
          IpRowIgnored=@($g,'0')
          ImmediateGuardDropped=@('if (Immediate && !DcnFlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat))','if (Immediate && ((void)DcnFlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat), 0))')}[$Mutation]
     $anchors=if($Mutation -eq 'OverrunUncounted'){2}else{1}
