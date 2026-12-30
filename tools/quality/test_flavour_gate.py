@@ -525,6 +525,17 @@ class ReleaseFlavour(unittest.TestCase):
                       g.RELEASE_COMPILES["compute/hip/build-runtime.ps1"])
         self.assertIn(("compute/hipblas/build-hipblas.ps1", "clang"),
                       g.RELEASE_COMPILES["compute/hip/build-runtime.ps1"])
+        self.assertIn(("driver/phoenix/tools/build_phoenix_lib.py", "cl"),
+                      g.RELEASE_COMPILES["driver/kmd/build.ps1"])
+        # kmd_gate_entry.c alone must not satisfy build_phoenix_lib.py's library /DNDEBUG check.
+        phx_path = "driver/phoenix/tools/build_phoenix_lib.py"
+        phx_head, phx_sep, phx_tail = read(phx_path).partition("kmd_gate_entry.c")
+        self.assertTrue(phx_sep)
+        phx_missing_lib_ndebug = phx_head.replace("'/DNDEBUG'", "'/DNOTHING'") + phx_sep + phx_tail
+        self.assertEqual(
+            g.release_recipe_findings(rows, lambda p: read(p, {phx_path: phx_missing_lib_ndebug})),
+            [("driver/kmd/build.ps1", "%s does not spell '/DNDEBUG'" % phx_path)],
+        )
         # The two shells compile with one flag set, in code and not only in a comment: the D3D11 shell built at /Od
         # until tester.31.
         for shell in ("tools/build/build-umd-d3d12.ps1", "tools/build/build-umd-dxvk.ps1"):

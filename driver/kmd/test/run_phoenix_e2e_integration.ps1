@@ -40,7 +40,7 @@ function Edit-Count([string]$text, [string]$old, [string]$new, [int]$expected, [
 if (-not $PhoenixLib) {
     $libOut = Join-Path $Out 'phx-lib'
     $libPath = Join-Path $libOut 'nagi_phoenix.lib'
-    & python -I -B "$repo\driver\phoenix\tools\build_phoenix_lib.py" --root "$Root" --out "$libOut"
+    & python -I -B "$repo\driver\phoenix\tools\build_phoenix_lib.py" --root "$Root" --out "$libOut" --flavour lab
     if ($LASTEXITCODE -ne 0) { throw 'build_phoenix_lib.py failed' }
 } else {
     $libPath = (Resolve-Path -LiteralPath $PhoenixLib).Path

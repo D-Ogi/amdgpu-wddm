@@ -41,6 +41,10 @@ driver/kmd/paging_permutation.c	PagingPermutationPlanBounded
 driver/kmd/paging_private.c	LegacyVisit
 driver/kmd/paging_private.c	PagingPrivateVisit
 driver/kmd/state_kernel.c	DriverStateAdapterClose
+driver/kmd/wddm.c	WddmFlipFlushedSourceChecked	staged multi-source flip flush helper (covered by vidpn_flip_test.c)
+driver/kmd/wddm.c	WddmPrimaryExclusiveBeginSources	staged multi-source exclusive writer begin helper (covered by vidpn_flip_test.c)
+driver/kmd/wddm.c	WddmPrimaryExclusiveEndSources	staged multi-source exclusive writer end helper (covered by vidpn_flip_test.c)
+driver/kmd/wddm.c	WddmWriterSourcesEpochConsistentLocked	staged locked epoch helper for multi-source exclusive writer
 driver/shim/bc250_atom.c	BatchCheck
 driver/shim/bc250_atom.c	Bc250AtomExecuteBatch
 driver/shim/bc250_dcn201_pipe.c	Bc250Dcn201GroupProgramBlanked

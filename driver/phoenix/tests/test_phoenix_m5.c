@@ -2403,8 +2403,13 @@ static void test_m5_full_bringup_and_runtime(void)
     EXPECT(rc == NAGI_PHX_OK && a != NULL, "M5_FULL_CREATE");
 
     /* Part A: IP block table & Vega10+ full-page doorbell geometry before start (M1: 0x800 = 2048 dwords). */
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+    EXPECT(nagi_phx_check_m5_runtime(a, "check_ip_block_mes", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 8u,
+           "M5_IP_BLOCK_MES_AND_KIQ_FLAG");
+#else
     EXPECT(nagi_phx_check_m5_runtime(a, "check_ip_block_mes", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 9u,
            "M5_IP_BLOCK_MES_AND_KIQ_FLAG");
+#endif
     EXPECT(nagi_phx_check_m5_runtime(a, "check_doorbell_geom", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 0x800u,
            "M5_VEGA10_FULL_PAGE_MES_DOORBELL_2048_DW");
     EXPECT(nagi_phx_check_m5_runtime(a, "mes_bad_bar2_refused", 0u, 0u, NULL) < 0,
@@ -6443,6 +6448,32 @@ static void test_m5_phoenix_vcn_v1a(void)
         free(h);
     }
 
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+    /* 2. Release negative control: VCN 4.0.2 is compiled out; enable_vcn=true and context acquire are refused. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+
+        init_m5_host(h, &ops, 251u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_REL_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_ERR_NOTSUPP &&
+               h->vcn_mmio_accesses == 0u &&
+               h->vcn_powerup_count == 0u &&
+               !h->psp_saw_vcn_fw,
+               "VCN_REL_REFUSED_NOTSUPP");
+        EXPECT(nagi_phx_vcn_context_acquire(a) == NAGI_PHX_ERR_NOTSUPP, "VCN_REL_CTX_ACQ_NOTSUPP");
+        nagi_phx_vcn_context_release(a);
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_REL_ZERO_LEAKS");
+        free(h);
+    }
+#else
     /* 2. Full Non-DPG VCN 4.0.2 start, IB self-tests, IH 0x10/0x77, and ordered teardown. */
     {
         M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
@@ -7301,6 +7332,7 @@ static void test_m5_phoenix_vcn_v1a(void)
         EXPECT(!h->trap_calls && host_has_zero_leaks(h), "VCN_LATE_CLEAN");
         free(h);
     }
+#endif /* !defined(NAGI_PHX_RELEASE_NO_VCN) */
 }
 
 /* Refuse every DMA buffer allocation of a full start once. Cleanup of partial
@@ -7322,7 +7354,11 @@ static void test_m5_start_dma_refusal_zero_leaks(void)
         }
         init_m5_host(h, &ops, 273u, 0u);
         make_m5_inventory(&inv, 0u);
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+        inv.enable_vcn = false;
+#else
         inv.enable_vcn = true;
+#endif
         EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "M5_DMA_REFUSAL_COUNT_CREATE");
         h->self_adapter = a;
         EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "M5_DMA_REFUSAL_COUNT_START");
@@ -7351,7 +7387,11 @@ static void test_m5_start_dma_refusal_zero_leaks(void)
         }
         init_m5_host(h, &ops, 273u, 0u);
         make_m5_inventory(&inv, 0u);
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+        inv.enable_vcn = false;
+#else
         inv.enable_vcn = true;
+#endif
         h->fail_dma_alloc_at = at;
         EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "M5_DMA_REFUSAL_CREATE");
         h->self_adapter = a;

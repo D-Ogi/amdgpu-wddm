@@ -255,7 +255,7 @@ def main() -> int:
                     continue
         blob = subprocess.check_output(
             ["git", "-C", str(linux_repo), "show", f"{commit}:{rel}"],
-            timeout=15,
+            timeout=60,
         )
         got_sha = hashlib.sha256(blob).hexdigest()
         if got_sha != expected_sha:
@@ -288,7 +288,7 @@ def main() -> int:
                             raise RuntimeError(f"Patch target {rel!r} not in vendor_manifest.json: {pf}")
                         dst = td_path / rel
                         if not dst.is_file():
-                            blob = subprocess.check_output(["git", "-C", str(linux_repo), "show", f"{commit}:{rel}"], timeout=15)
+                            blob = subprocess.check_output(["git", "-C", str(linux_repo), "show", f"{commit}:{rel}"], timeout=60)
                             dst.parent.mkdir(parents=True, exist_ok=True)
                             dst.write_bytes(blob)
                         break

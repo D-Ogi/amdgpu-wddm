@@ -385,6 +385,9 @@ int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
         return -ENOMEM;
     }
     outer = ring->count_dw == 0;
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+    vcn = false;
+#else
     vcn = ring->funcs && ring->funcs->type == AMDGPU_RING_TYPE_VCN_ENC;
     if (outer && vcn) {
         /* Finish a concurrent idle transition before the RPTR read. A fresh
@@ -394,6 +397,7 @@ int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
             return rc;
         }
     }
+#endif
     if (!restarted && ring->funcs && ring->funcs->get_rptr && ring_dw > 0ULL) {
         NagiPhxAdapter *a = ring->adev ? nagi_phx_from_adev(ring->adev) : NULL;
         uint64_t hw_rptr = ring->funcs->get_rptr(ring);
