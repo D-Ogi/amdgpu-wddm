@@ -241,8 +241,9 @@ $mutations = [ordered]@{
     # disjunction operator of the line before it any more.
     'shape-not-a-change' = @{ find = '!DcnPlaneShapeIs(device, Surface->Shape);'; with = '(DcnPlaneShapeIs(device, Surface->Shape), FALSE);'
         why = 'a flip to the same address in another pipe shape (BD-223) writes nothing' }
-    'null-drops-shape' = @{ find = 'DcnPlaneShapeCurrent(device, &Surface->Kept)) shape = &Surface->Kept;'
-        with = 'DcnPlaneShapeCurrent(device, &Surface->Kept)) shape = NULL;'
+    # The OTG0-only conjunct of the dual-display work put the kept shape on a line of its own.
+    'null-drops-shape' = @{ find = "DcnPlaneShapeCurrent(device, &Surface->Kept))`n        shape = &Surface->Kept;"
+        with = "DcnPlaneShapeCurrent(device, &Surface->Kept))`n        shape = NULL;"
         why = 'a flip with no allocation drops the shape of the plane and reads past its smaller surface' }
     'shape-without-allocation' = @{ find = 'if (flip->Shape && (args->hAllocation == NULL || !device->VidPnFlipEnabled)) status = STATUS_NOT_SUPPORTED;'
         with = ''
@@ -435,21 +436,25 @@ $mutations = [ordered]@{
     'writer-skip-stale-epoch-end' = @{ find = '    if (WddmWriterIsStaleLocked(device, w->ClaimEpoch)) {'
         with = '    if (0 && WddmWriterIsStaleLocked(device, w->ClaimEpoch)) {'
         why = 'WddmWriterEndLocked ignores stale lifecycle epoch and programs hardware on late End' }
-    'otg-bind-skips-last-target' = @{ find = "    if (SourceId < count && TargetId != 0u && TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)`n        wddm->Source[SourceId].LastTargetId = TargetId;"
-        with = '    (void)count;'
+    # The bind now runs inside a section, so the seeding reads the request and not the arguments.
+    'otg-bind-skips-last-target' = @{ find = "        if (req->SourceId < count && req->TargetId != 0u &&`n            req->TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu) {`n            wddm->Source[req->SourceId].LastTargetId = req->TargetId;`n        }"
+        with = '        (void)count;'
         why = 'WddmOtgBind fails to seed Source[SourceId].LastTargetId on route acceptance' }
     'destroy-skip-section-failure' = @{
-        find = "        status = WddmSection(Device, WddmDestroyTakeLocked, &d);`n        if (!NT_SUCCESS(status)) {`n            WddmWriterSectionFailure(Device, Wddm, status);`n            return status;`n        }"
-        with = "        status = WddmSection(Device, WddmDestroyTakeLocked, &d);`n        if (!NT_SUCCESS(status)) {`n            return status;`n        }"
-        why = 'WddmDestroyRestoreSource skips WddmWriterSectionFailure recovery handoff after successful BeginClaim' }
+        # The destroy path was split: the section after the claim now lives in WddmDestroyRestoreWithWriter.
+        find = "    if (!NT_SUCCESS(status)) {`n        WddmWriterSectionFailure(Device, Wddm, status);`n        return status;`n    }`n    ended = WddmPrimaryExclusiveEndClaim(Device, &claim, D->Taken);"
+        # Wddm is read only by the handoff, so the mutant keeps the parameter used and clang -Werror quiet.
+        with = "    if (!NT_SUCCESS(status)) {`n        (void)Wddm;`n        return status;`n    }`n    ended = WddmPrimaryExclusiveEndClaim(Device, &claim, D->Taken);"
+        why = 'WddmDestroyRestoreWithWriter skips WddmWriterSectionFailure recovery handoff after successful BeginClaim' }
     'tdr-skip-otg-invalidate' = @{ find = "    if (Device == NULL) return;`n    WddmOtgInvalidateAll(Device);"
         with = "    if (Device == NULL) return;"
         why = 'WddmTdrPreserveDisplayState skips multi-OTG epoch invalidation' }
     'tdr-skip-epoch-advance' = @{ find = '    if (!WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK, TRUE, &epochRan))'
         with = '    if (0 && !WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK, TRUE, &epochRan))'
         why = 'WddmTdrPreserveDisplayState skips LifecycleEpoch advance and lets stale End write hardware' }
-    'tdr-lift-while-uncertain' = @{ find = '    if (WddmDisplayReadyPictureAllowed(device)) DcnCommitBlankLift(device);'
-        with = '    DcnCommitBlankLift(device);'
+    # The dual-display work added the OTG0 conjunct and wrapped the call onto its own line.
+    'tdr-lift-while-uncertain' = @{ find = "    if (WddmDisplayReadyPictureAllowed(device) && WddmSourceDrivesOtg0(device, args->VidPnSourceId))`n        DcnCommitBlankLift(device);"
+        with = "    if (WddmSourceDrivesOtg0(device, args->VidPnSourceId))`n        DcnCommitBlankLift(device);"
         why = 'WddmFlipProgrammed lifts CommitBlankPending while scanout sync state is uncertain' }
     'tdr-timeout-skips-epoch' = @{ find = "        if (!WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK,`n                                 TRUE, &epochRan))"
         with = "        if (0 && !WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK,`n                                      TRUE, &epochRan))"
@@ -524,8 +529,9 @@ $labMutations = [ordered]@{
         why = 'SetAddress2 programs a scaled plane on a secondary source using source 0 approval' }}
 # BD-223: both flavours compile and test the same Check3, SetAddress3 and WITNESS start-gate implementation.
 $planeMutations = [ordered]@{
-    'flip-shape-lost' = @{ find = 'immediate, Surface->Shape, &physical, &wrote);'
-        with = 'immediate, NULL, &physical, &wrote);'
+    # The programming call takes one request structure now; the plan rides in its third field.
+    'flip-shape-lost' = @{ find = 'const BC250_FLIP_REQ flipReq = { (ULONGLONG)address, Surface->Bytes, Surface->Shape,'
+        with = 'const BC250_FLIP_REQ flipReq = { (ULONGLONG)address, Surface->Bytes, NULL,'
         why = 'A scaled flip loses the plan when it reaches the common programming call' }
     'vsync-program-clock' = @{ find = 'programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;'
         with = 'programStart = KeQueryPerformanceCounter(NULL).QuadPart;'
@@ -577,11 +583,12 @@ $planeMutations = [ordered]@{
     'mpo3-imm-cap-ignored' = @{ find = 'return (SupportMpo && FlipImmediateMmIo != 0u && Level >= BC250_WDDM_MPO3_DDI_LEVEL) ? TRUE : FALSE;'
         with = 'return (SupportMpo && FlipImmediateMmIo != 0u && ((void)Level, 1)) ? TRUE : FALSE;'
         why = 'WddmMpoImmediateFlipSupported ignores WDDM level gating' }
-    'mpo3-imm-guard-dropped' = @{ find = '(source->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
-        with = '(source->PrimaryNeedsRestore || ((void)DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat), 0)))'
+    # The dual-display work added a backend conjunct between the two, so each half has its own anchor now.
+    'mpo3-imm-guard-dropped' = @{ find = '!DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
+        with = '((void)DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat), 0)))'
         why = 'WddmFlipTransaction allows immediate flips across shape, pitch or format changes' }
-    'mpo3-imm-restore-dropped' = @{ find = '(source->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
-        with = '(((void)source->PrimaryNeedsRestore, 0) || !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))'
+    'mpo3-imm-restore-dropped' = @{ find = '(source->PrimaryNeedsRestore ||'
+        with = '(((void)source->PrimaryNeedsRestore, 0) ||'
         why = 'WddmFlipTransaction allows immediate flips while PrimaryNeedsRestore is pending' }
     'mpo3-imm-dcnfmt-dropped' = @{ find = 'return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && PlaneFormat == currentFormat)'
         with = 'return (pipeMatches && currentPitch != 0u && Pitch == currentPitch && ((void)PlaneFormat, (void)currentFormat, 1))'
@@ -646,13 +653,15 @@ $mutations['writer-untouched-after-write'] = @{
     find = '*Untouched = (BOOLEAN)(W->Answer == BC250_WRITER_BEGIN_REFUSED && !W->Wrote);'
     with = '*Untouched = TRUE;'
     why = 'a bridge failure after a write reports an unchanged picture' }
+# The claim token replaced the generation out-parameter, so the refusals of the claim attempt, the failed section
+# among them, now answer through the caller's untouched flag.
 $mutations['writer-untouched-section'] = @{
-    find = "    *Untouched = FALSE;`n    *Generation = 0;"
-    with = "    *Untouched = TRUE;`n    *Generation = 0;"
+    find = "        if (!WddmWriterTryClaim(&w)) return FALSE;"
+    with = "        if (!WddmWriterTryClaim(&w)) { *untouchedOut = TRUE; return FALSE; }"
     why = 'a failed section claims the picture is intact' }
 $mutations['writer-touched-retry'] = @{
-    find = "    *Untouched = TRUE;`n    WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY"
-    with = "    *Untouched = FALSE;`n    WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY"
+    find = "    *untouchedOut = TRUE;`n    WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY"
+    with = "    *untouchedOut = FALSE;`n    WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY"
     why = 'a busy writer invalidates the unchanged picture' }
 $mutations['writer-touched-irql'] = @{
     find = "        *Untouched = TRUE;`n        WddmWriterRefused(Wddm, W, BC250_WRITER_REFUSED_IRQL"
