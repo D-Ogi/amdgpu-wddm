@@ -51,6 +51,7 @@
 #include "../../../contract/amdgpu_wddm_surface_format.h"
 #include "../../../contract/bc250_shared_resource_alloc.h"
 #include "../../../contract/bc250_shared_surface.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -2386,6 +2387,37 @@ std::string difference(const std::string& a, const std::string& b) {
 bool starts(const std::string& line, const char* prefix) { return line.rfind(prefix, 0) == 0; }
 unsigned long long ull(uint64_t v) { return static_cast<unsigned long long>(v); }
 
+// Time each burst separately. A faster producer can leave the worker more to do at Close, so also
+// measure through the drain. Compute the total from each pair before taking the percentile.
+void measure_replay_bursts(Fixture& f) {
+    constexpr UINT warmup = 16, rounds = 512, draws = 1024;
+    std::vector<uint64_t> record(rounds), drain(rounds), total(rounds);
+    ListBox& l = f.list();
+    l.engine.quiet = true;
+    l.engine.ordered = true;
+    for (UINT i = 0; i < warmup + rounds; ++i) {
+        f.reset(l);
+        const uint64_t start = qpc();
+        f.draws(l, i * draws + 1, draws);
+        const uint64_t recorded = qpc();
+        f.close(l);
+        const uint64_t finished = qpc();
+        if (i < warmup) continue;
+        record[i - warmup] = recorded - start;
+        drain[i - warmup] = finished - recorded;
+        total[i - warmup] = finished - start;
+    }
+    check(l.engine.calls == (warmup + rounds) * (draws + 2) && !l.engine.disorder && !l.engine.crossed &&
+              !l.engine.unexpected,
+          "cost: replay bursts delivered every Reset, draw and Close in order");
+    auto p99_us = [](std::vector<uint64_t>& ticks) {
+        std::sort(ticks.begin(), ticks.end());
+        return ns_per(ticks[(ticks.size() * 99 - 1) / 100], 1) / 1000.0;
+    };
+    std::printf("measure  p99 over %u bursts of %u DrawInstanced: record %.1f us, Close + drain %.1f us, "
+                "total %.1f us\n", rounds, draws, p99_us(record), p99_us(drain), p99_us(total));
+}
+
 // Tier 1.2 sources: geometry descriptions of the three types, the triangles and linkages of the two OMM_TRIANGLES
 // geometries, an opacity micromap array with its histogram, and two AABB geometries. prepare(n) fills them with bytes
 // that depend on n and then makes valid what the slots validate; garble() overwrites them once the slot has
@@ -4557,6 +4589,7 @@ int main() {
         check(!allocations[0] && !allocations[1],
               "cost: no allocation while recording (off %llu, on %llu over %llu calls)", ull(allocations[0]),
               ull(allocations[1]), ull(kCalls));
+        measure_replay_bursts(f);
         check(f.off(), "cost: policy off");
     }
 
