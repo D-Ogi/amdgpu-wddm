@@ -205,6 +205,34 @@ HRESULT APIENTRY stub_query(const BC250_VKD3D_DEVICE_CREATE_INFO* info, UINT32 c
             if (!a.sm610_features_unsupported) answer(q, a.linear_algebra);
             continue;
         }
+        if (q.Feature == native12::sm610::kFeatureLinearAlgebraOperationEnumeration) {
+            if (!a.sm610_features_unsupported &&
+                a.linear_algebra.LinearAlgebraTier >= native12::sm610::kLinearAlgebraTier1_0 &&
+                q.DataSize == sizeof(native12::sm610::LinearAlgebraOperationEnumerationHeader) && q.pData) {
+                auto* h = static_cast<native12::sm610::LinearAlgebraOperationEnumerationHeader*>(q.pData);
+                if (h->OperationType == native12::sm610::kLinearAlgebraOpMatrixConstruction ||
+                    h->OperationType == native12::sm610::kLinearAlgebraOpWaveMatrixMultiply ||
+                    h->OperationType == native12::sm610::kLinearAlgebraOpThreadVectorMatrixMultiply) {
+                    if (h->pEntries && h->NumEntries < 1u) {
+                        h->NumEntries = 1u;
+                        q.Result = E_INVALIDARG;
+                    } else {
+                        if (h->pEntries) {
+                            std::memset(h->pEntries, 0,
+                                        native12::sm610::kLinearAlgebraOperationEntryStrides[h->OperationType]);
+                        }
+                        h->NumEntries = 1u;
+                        q.Result = S_OK;
+                    }
+                } else if (h->OperationType < native12::sm610::kLinearAlgebraOperationTypeCount) {
+                    h->NumEntries = 0u;
+                    q.Result = S_OK;
+                } else {
+                    q.Result = E_INVALIDARG;
+                }
+            }
+            continue;
+        }
         if (q.Feature == native12::sm610::kFeatureUavOfDepthStencil) {
             if (!a.sm610_features_unsupported) answer(q, a.uav_of_depth_stencil);
             continue;
@@ -420,13 +448,13 @@ void test_no_engine_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
               engine_ddi::caps_type_reads_engine(native12::sm610::kCapsDebugBreak) &&
               engine_ddi::caps_type_reads_engine(native12::sm610::kCapsUavOfDepthStencil) &&
               engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraSupport) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraMatrixOperationSupport) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraOperationEnumeration) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraQueryForms) &&
               !engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_EXECUTECOMMANDLISTS_PARALLELISM) &&
               !engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_TEXTURE_LAYOUT_SETS) &&
-              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraMatrixOperationSupport) &&
-              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraOperationEnumeration) &&
-              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraQueryForms) &&
               !engine_ddi::caps_type_reads_engine(1100),
-          "caps_type_reads_engine: 1074, 1007, 1012, 1071, 1099, 1104/1106/1108/1110 read the engine; 1069, 1003, 1100 and _0115_2+ do not");
+          "caps_type_reads_engine: 1074, 1007, 1012, 1071, 1099, 1104/1106/1108/1110/1111/1114/1115 read the engine; 1069, 1003, 1100 do not");
 }
 
 void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
@@ -1796,7 +1824,7 @@ void test_ladder_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         r.pData = nullptr;
         check(engine_ddi::build_caps(caps, 119, &r) == E_INVALIDARG,
               "Agility 721 linear algebra refuses a null payload");
-        for (const UINT type : {1100u, 1102u, 1111u, 1114u, 1115u, 0xffffu}) {
+        for (const UINT type : {1100u, 1102u, 0xffffu}) {
             unsigned char bytes[64]; std::memset(bytes, 0xEE, sizeof(bytes));
             for (const UINT size : {0u, 8u, 16u, 24u, 40u, 48u}) {
                 r = {static_cast<D3D12DDICAPS_TYPE>(type), nullptr, bytes + 8, size};
@@ -3266,21 +3294,51 @@ void test_sm610_agility621(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     }
 
     // 4. Multi-GPU Profile B: GFX11 / GFX12 / GFX13 - SM 6.10 + engine reports LinearAlgebraTier = TIER_1_0 (0x10).
-    // With report_linear_algebra false, its default, 0x456 safely stays NOT_SUPPORTED (0).
-    // After set_linear_algebra_reporting(true), 0x456 reports TIER_1_0 at DDI 0120+ with SM 6.10, and
-    // zeroes back to NOT_SUPPORTED if SM < 6.10 or DDI < 0120.
+    // With an ABI 1.16 engine (missing ABI 1.17 conversion entry points), 0x456 fails closed to NOT_SUPPORTED (0)
+    // even if set_linear_algebra_reporting(true) is called. With ABI 1.17 entry points and valid 0x45a/0x45b caps,
+    // 0x456 stays 0 by default and reports TIER_1_0 at DDI 0120+ with SM 6.10 once reporting is enabled.
     {
         Answers gfx12 = make_profile(kApiSm610, 65536u, 65536u, 28672u, sm::kLinearAlgebraTier1_0);
         gfx12.uav_of_depth_stencil = {TRUE, TRUE};
         gfx12.debug_break = {TRUE, FALSE, FALSE};
-        engine_ddi::AdapterCaps* caps = query_stub(gfx12, info, "SM6.10 GFX11/12/13 profile");
+        engine_ddi::AdapterCaps* caps116 = query_stub(gfx12, info, "SM6.10 GFX11/12/13 ABI 1.16 fail-closed");
+        if (caps116) {
+            check(engine_ddi::set_raytracing_tier12_reporting(caps116, true) == S_OK &&
+                      engine_ddi::set_linear_algebra_reporting(caps116, true) == S_OK,
+                  "GFX11/12/13 ABI 1.16: switches on");
+            sm::LinearAlgebraSupportData la{0xFFu};
+            D3D12DDIARG_GETCAPS r{static_cast<D3D12DDICAPS_TYPE>(sm::kCapsLinearAlgebraSupport), nullptr, &la, sizeof(la)};
+            check(engine_ddi::build_caps(caps116, 122u, &r) == S_OK &&
+                      la.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
+                  "GFX11/12/13 ABI 1.16: 0x456 fails closed to NOT_SUPPORTED without ABI 1.17 conversion entry points");
+            engine_ddi::free_adapter_caps(caps116);
+        }
+
+        engine_ddi::EngineFuncs117 f117{};
+        *engine_ddi::engine_funcs_ptr(&f117) = stub_funcs();
+        engine_ddi::engine_funcs_ptr(&f117)->Size = static_cast<UINT32>(engine_ddi::kEngineFuncsSize117);
+        engine_ddi::engine_funcs_ptr(&f117)->AbiVersion = engine_ddi::kEngineAbi117;
+        struct StubLaFuncs {
+            static HRESULT APIENTRY timeline(void*, VkSemaphore*, UINT64*) { return E_NOTIMPL; }
+            static HRESULT APIENTRY state(void*, UINT64*) { return E_NOTIMPL; }
+            static void APIENTRY dest(void*, void*) {}
+            static HRESULT APIENTRY convert(void*, const void*, UINT32) { return S_OK; }
+        };
+        engine_ddi::engine_funcs_ptr(&f117)->GetQueueSubmissionTimeline = &StubLaFuncs::timeline;
+        engine_ddi::engine_funcs_ptr(&f117)->QueryQueueSubmissionState = &StubLaFuncs::state;
+        f117.GetLinearAlgebraMatrixConversionDestinationInfo = &StubLaFuncs::dest;
+        f117.ConvertLinearAlgebraMatrix = &StubLaFuncs::convert;
+        g_answers = &gfx12;
+        engine_ddi::AdapterCaps* caps = nullptr;
+        const HRESULT qhr = engine_ddi::query_adapter_caps(engine_ddi::engine_funcs_ptr(&f117), &info, &caps);
+        check(qhr == S_OK && caps != nullptr, "SM6.10 GFX11/12/13 ABI 1.17 profile query");
         if (caps) {
             check(engine_ddi::set_raytracing_tier12_reporting(caps, true) == S_OK, "GFX11/12/13: tier 1.2 switch on");
             sm::LinearAlgebraSupportData la{0xFFu};
             D3D12DDIARG_GETCAPS r{static_cast<D3D12DDICAPS_TYPE>(sm::kCapsLinearAlgebraSupport), nullptr, &la, sizeof(la)};
             check(engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
                       la.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
-                  "GFX11/12/13 default: 0x456 stays NOT_SUPPORTED until table 29 is published");
+                  "GFX11/12/13 default: 0x456 stays NOT_SUPPORTED until reporting is enabled");
             check(engine_ddi::set_linear_algebra_reporting(caps, true) == S_OK &&
                       engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
                       la.LinearAlgebraTier == sm::kLinearAlgebraTier1_0,

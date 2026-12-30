@@ -369,6 +369,7 @@ try {
             New-Bc250TestBuild cl.exe @flags /analyze /analyze:external- /Fe:slab-pool-test.exe (Join-Path $src 'tests\slab-pool-test.cpp') engine-ddi.lib
             New-Bc250TestBuild cl.exe @flags /analyze /analyze:external- /Fe:init-queue-test.exe (Join-Path $src 'tests\init-queue-test.cpp') engine-ddi.lib
             New-Bc250TestBuild cl.exe @flags /analyze /analyze:external- /Fe:shadow-primary-test.exe (Join-Path $src 'tests\shadow-primary-test.cpp') engine-ddi.lib
+            New-Bc250TestBuild cl.exe @flags /analyze /analyze:external- /Fe:linear-algebra-ddi-test.exe (Join-Path $src 'tests\linear-algebra-ddi-test.cpp') engine-ddi.lib
             New-Bc250TestBuild cl.exe @flags /Fe:native-policy-test.exe (Join-Path $src 'tests\native-policy-test.cpp') engine-ddi.lib
             New-Bc250TestBuild cl.exe @flags /Fe:surface-layout-test.exe (Join-Path $src 'tests\surface-layout-test.cpp')
             New-Bc250TestBuild $compilerExe @nativeFlags /Fe:shared-resource-test.exe (Join-Path $src 'tests\shared-resource-test.cpp') engine-ddi.lib
@@ -392,6 +393,7 @@ try {
         Invoke-HostTest .\slab-pool-test.exe 'slab pool test'
         Invoke-HostTest .\init-queue-test.exe 'init queue test'
         Invoke-HostTest .\shadow-primary-test.exe 'shadow primary test'
+        Invoke-HostTest .\linear-algebra-ddi-test.exe 'linear algebra DDI test'
         Invoke-HostTest .\borrowed-release-test.exe 'borrowed release line test'
         Invoke-HostTest .\diag-refusal-test.exe 'diagnostic refusal line test'
         Invoke-HostTest .\replay-test.exe 'replay test'
