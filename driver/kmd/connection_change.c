@@ -191,13 +191,14 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (children > 1u && device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-            PhoenixDcn314SetExternalHpdIrq(device, TRUE);
             if (PhoenixDcn314ExternalConnected(device)) {
                 BOOLEAN extNotified = FALSE;
                 (void)ConnectionChangeReportMonitorInternal(device, BC250_DISPLAY_FIRST_UID + 1u,
                                                             TRUE, (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL, &extNotified);
                 if (extNotified) notified = TRUE;
             }
+            // Publish the snapshot before resuming the worker so its fresh sense wins.
+            PhoenixDcn314SetExternalHpdIrq(device, TRUE);
         }
 #endif
         if (!notified) {

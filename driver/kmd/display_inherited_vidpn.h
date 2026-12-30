@@ -1,17 +1,6 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-static NTSTATUS DisplayInheritedRefreshResult(NTSTATUS Status, BC250_PATH_RESULT* Result)
-{
-    // The scaler succeeded, but a failed refresh can leave a partial timing on the wire.
-    if (!NT_SUCCESS(Status) && Result) {
-        Result->Outcome = BC250_PATH_INCOMPLETE;
-        Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
-        Result->PrimaryPipes = 0;
-    }
-    return Status;
-}
-
 #include "display_phoenix_multipath.h"
 #endif
 
@@ -204,19 +193,31 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
             *Supported = TRUE; reason = "ok"; goto done;
         }
         reason = "commit-mode";
-        programmed = TRUE; // from here a step can write the display before it fails
-        status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
-            source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);
-        if (!NT_SUCCESS(status)) goto done;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (PhoenixDcn314IsActive(Device) && PhoenixDcn314RefreshModeCount(Device) > 1u) {
-            reason = "commit-refresh";
-            status = DisplayInheritedRefreshResult(PhoenixDcn314CommitRefreshMode(Device, &target), Result);
+        {
+            BC250_PATH_RESULT local = {0};
+            BC250_PATH_RESULT* out = Result ? Result : &local;
+            status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
+                source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), out);
+            programmed = out->Outcome != BC250_PATH_UNCHANGED && out->Outcome != BC250_PATH_REFUSED;
             if (!NT_SUCCESS(status)) goto done;
-        }
-        status = PhxInheritedOnSingleCommit(Device, source.Format.Graphics.PrimSurfSize.cx, source.Format.Graphics.PrimSurfSize.cy);
-        if (!NT_SUCCESS(status)) goto done;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+            if (PhoenixDcn314IsActive(Device) && PhoenixDcn314RefreshModeCount(Device) > 1u) {
+                reason = "commit-refresh";
+                status = PhxMultiCommitRefresh(Device, &target, out);
+                if (!NT_SUCCESS(status)) {
+                    programmed = out->Outcome == BC250_PATH_INCOMPLETE;
+                    goto done;
+                }
+            }
+            status = PhxInheritedOnSingleCommit(Device, source.Format.Graphics.PrimSurfSize.cx,
+                                                source.Format.Graphics.PrimSurfSize.cy);
+            if (!NT_SUCCESS(status)) {
+                programmed = TRUE;
+                PhxMultiMarkResult(out, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
+                goto done;
+            }
 #endif
+        }
         if (Result && (PathFlags & BC250_PATH_PRESERVE_INHERITED) != 0 && Result->Outcome == BC250_PATH_UNCHANGED)
             Result->Outcome = BC250_PATH_INHERITED;
         Device->CommittedSourceWidth = source.Format.Graphics.PrimSurfSize.cx;

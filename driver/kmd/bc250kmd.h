@@ -1922,6 +1922,7 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
                                    _Inout_ DXGKARG_SETTIMINGSFROMVIDPN* SetTimings);
 NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE* Device);
+BOOLEAN DisplayRecordFirmwarePost(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device);
 void DisplayLogFramebufferSample(_In_ BC250_DEVICE* Device);
 void DisplayDrawBootLogo(_In_ BC250_DEVICE* Device);    // the boot-screen mascot (boot_logo.h), start only
@@ -2030,7 +2031,8 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
 // Direct Bc250OtgInvalidateEpoch / Bc250OtgFlushPendingLocked / Bc250OtgSetRunning calls are permitted only
 // while holding L (or strictly before interrupts / after KeFlushQueuedDpcs teardown).
 // A bind leaves the OTG stopped; WddmOtgSetRunningChecked starts it when the pipe is programmed.
-void WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
+NTSTATUS WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                            D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
 NTSTATUS WddmRunSection(_Inout_ BC250_DEVICE* Device, _In_ PKSYNCHRONIZE_ROUTINE Routine, _In_ PVOID Context);
 NTSTATUS WddmOtgSetRunningChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, BOOLEAN Running, _Out_opt_ BOOLEAN* CallbackRan);
 NTSTATUS WddmOtgPauseForRecommitChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _Out_opt_ BOOLEAN* CallbackRan);

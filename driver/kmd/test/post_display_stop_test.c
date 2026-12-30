@@ -605,12 +605,12 @@ int main(void)
     /* End-to-end previous-owner firmware TargetId mapping through real DisplayLifecycleStartReset ->
        DisplayMapFramebuffer -> Bc250SystemDisplayEnable -> Bc250StopDeviceAndReleasePostDisplayOwnership.
        Single-child DCN 2.01 maps any foreign TargetId automatically; multi-child DCN 3.1.4 refuses to
-       guess a target until hardware admission records the verified OTG0 child UID. */
+       guess a target until hardware admission identifies OTG0 or the backend falls back to GOP. */
     {
         static const ULONG foreignTargets[] = {
             0u, 1u, 0x250000u, 0x250001u, 0x250002u, 0x250005u, 0x450000u, D3DDDI_ID_UNINITIALIZED
         };
-        unsigned t;
+        unsigned t, gopOnly;
         for (t = 0u; t < sizeof(foreignTargets) / sizeof(foreignTargets[0]); t++) {
             UINT sysW = 0u, sysH = 0u;
             D3DDDIFORMAT sysFmt = D3DDDIFMT_UNKNOWN;
@@ -656,10 +656,8 @@ int main(void)
             CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d, D3DDDI_ID_UNINITIALIZED, &info) == STATUS_SUCCESS);
             CHECK(info.TargetId == BC250_CHILD_UID && info.Width == 4u && info.Height == 4u);
 
-            /* Multi-child DCN 3.1.4: foreign TargetId is NOT guessed by DisplayMapFramebuffer alone;
-               once hardware admission records verified OTG0 child UID, system display and stop handover succeed. */
-            {
-                BC250_POST_TARGET hwRec;
+            /* Start with multiple children. Either admit hardware or keep only the inherited GOP. */
+            for (gopOnly = 0u; gopOnly <= 1u; ++gopOnly) {
                 init(&d, &w, &o);
                 d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
                 d.DcnCaps = NULL;
@@ -673,16 +671,24 @@ int main(void)
                 d.Post.TargetId = foreignTargets[t];
                 CHECK(DisplayMapFramebuffer(&d) == STATUS_SUCCESS);
                 CHECK(d.DisplayLifecycle.PostTarget.TargetId == 0u);
-                memset(&hwRec, 0, sizeof(hwRec));
-                hwRec.Flags = BC250_POST_TARGET_FLAG_CPU_VERIFIED;
-                hwRec.TargetId = BC250_CHILD_UID;
-                hwRec.Width = d.Post.Width;
-                hwRec.Height = d.Post.Height;
-                hwRec.Pitch = d.Post.Pitch;
-                hwRec.ColorFormat = (unsigned long)d.Post.ColorFormat;
-                hwRec.PhysicalAddress = (ULONGLONG)d.Post.PhysicAddress.QuadPart;
-                hwRec.CpuLength = (ULONGLONG)d.Post.Pitch * (ULONGLONG)d.Post.Height;
-                CHECK(Bc250PostTargetRecord(&d.DisplayLifecycle.PostTarget, &hwRec) == 1);
+                if (gopOnly) {
+                    d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP;
+                    CHECK(DisplayRecordFirmwarePost(&d));
+                    CHECK(d.DisplayLifecycle.PostTarget.TargetId == BC250_CHILD_UID);
+                    CHECK(Bc250SystemDisplayEnable(&d, BC250_CHILD_UID + 1u, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_NOT_SUPPORTED);
+                } else {
+                    BC250_POST_TARGET hwRec;
+                    memset(&hwRec, 0, sizeof(hwRec));
+                    hwRec.Flags = BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+                    hwRec.TargetId = BC250_CHILD_UID;
+                    hwRec.Width = d.Post.Width;
+                    hwRec.Height = d.Post.Height;
+                    hwRec.Pitch = d.Post.Pitch;
+                    hwRec.ColorFormat = (unsigned long)d.Post.ColorFormat;
+                    hwRec.PhysicalAddress = (ULONGLONG)d.Post.PhysicAddress.QuadPart;
+                    hwRec.CpuLength = (ULONGLONG)d.Post.Pitch * (ULONGLONG)d.Post.Height;
+                    CHECK(Bc250PostTargetRecord(&d.DisplayLifecycle.PostTarget, &hwRec) == 1);
+                }
                 CHECK(Bc250SystemDisplayEnable(&d, BC250_CHILD_UID, &sysFlags, &sysW, &sysH, &sysFmt) == STATUS_SUCCESS);
                 CHECK(sysW == 4u && sysH == 4u && sysFmt == D3DDDIFMT_X8R8G8B8 && d.SystemDisplayReady);
                 memset(&info, 0xcc, sizeof(info));

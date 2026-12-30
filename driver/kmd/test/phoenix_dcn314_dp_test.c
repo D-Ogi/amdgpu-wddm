@@ -153,6 +153,7 @@ typedef struct MockDpHw {
     int track_edp_bit12;
     int pipe0_touched;
     uint32_t dmub_tx_calls;
+    int fail_disable;
     uint32_t dmub_alt_calls;
     uint32_t last_tx_action;
     uint32_t last_tx_mode;
@@ -660,7 +661,7 @@ static int mock_dmub_tx(void *ctx, const NagiPhxDmubDig1TransmitterCmd *cmd)
         hw->last_vsemph_byte = cmd->mode_or_laneset;
     }
     mock_trace(hw, MTRACE_DMUB_TX, cmd->phy_id, cmd->action, cmd->mode_or_laneset);
-    return 0;
+    return (hw->fail_disable && cmd->action == PHX_ATOM_TX_ACTION_DISABLE) ? -1 : 0;
 }
 
 static int mock_dmub_alt(void *ctx, uint8_t phyId, NagiPhxDmubQueryDpAltReply *outRep)
@@ -1134,8 +1135,25 @@ static void test_enable_training_dp_dto_stream_and_rollback(void)
     hw.seg2[BC250_PHX_DCN314_DIG0_DIG_FE_CNTL + BC250_PHX_DCN314_DIG_STRIDE] |=
         BC250_PHX_DCN314_DIG_FE_SYMCLK_FE_ON_MASK;
     hw.trace_count = 0u;
+    hw.dpcd_600 = 0x02u; /* Recommit after D3, with no second probe. */
     res = PhxExtLinkEnable(&ops, &port, &sink, &timing, mock_otg_ready_cb, mock_otg_stop_cb, &hw, &active);
     CHECK(res.Status == PHX_EXT_LINK_OK && res.Stage == PHX_EXT_STAGE_COMPLETE, "ENABLE_FULL_OK");
+    {
+        int enable = -1, wake = -1, wait = -1, train = -1;
+        uint32_t i;
+        for (i = 0u; i < hw.trace_count; ++i) {
+            const MockTraceEntry *e = &hw.trace[i];
+            if (e->op == MTRACE_DMUB_TX && e->val == PHX_ATOM_TX_ACTION_ENABLE) enable = (int)i;
+            if (e->op == MTRACE_DPCD_WR && e->addr == PHX_DPCD_SET_POWER && e->extra == 1u) wake = (int)i;
+            if (e->op == MTRACE_SLEEP && e->val >= 1000u) wait = (int)i;
+            if (e->op == MTRACE_DPCD_WR && e->addr == PHX_DPCD_LINK_BW_SET) {
+                train = (int)i;
+                break;
+            }
+        }
+        CHECK(enable >= 0 && wake > enable && wait > wake && train > wait && hw.dpcd_600 == 1u,
+              "RECOMMIT_WAKES_D3_SINK_AFTER_PHY_AND_BEFORE_TRAINING");
+    }
     CHECK(active.LaneCount == 2u && active.LinkRate == PHX_DP_RATE_HBR3 &&
           active.UniformVoltSwing == 2u && active.UniformPreEmph == 1u,
           "ENABLE_ASYM_CR_MAXIMIZED_UNIFORM_VS2_PE1");
@@ -1476,6 +1494,16 @@ static void test_disable_strict_ordering(void)
           (hw.seg1[dtoReg] & BC250_PHX_DCN314_PIXRATE_DP_DTO0_EN) == 0u &&
           hw.sleep_calls >= 1u && hw.pipe0_touched == 0 && hw.hdcp_dpcd_touched == 0,
           "DISABLE_CLEARS_LT_FEBE_D3_DTO_YIELDING_NO_PIPE0");
+
+    mock_dp_init(&hw);
+    hw.fail_disable = 1;
+    hw.seg2[ltReg] = BC250_PHX_DCN314_DP_LINK_TRAINING_COMPLETE_MASK;
+    hw.seg1[dtoReg] = BC250_PHX_DCN314_PIXRATE_DP_DTO0_EN;
+    res = PhxExtLinkDisable(&ops, &port, mock_otg_stop_cb, &hw);
+    CHECK(res.Status == PHX_EXT_LINK_ERR_DMUB && res.Stage == PHX_EXT_STAGE_PHY_DISABLE &&
+          !(hw.seg2[ltReg] & BC250_PHX_DCN314_DP_LINK_TRAINING_COMPLETE_MASK) &&
+          !(hw.seg1[dtoReg] & BC250_PHX_DCN314_PIXRATE_DP_DTO0_EN),
+          "DISABLE_REPORTS_DMUB_FAILURE_AND_CONTINUES_CLEANUP");
 
     /* OnOtgStop failure: MUST leave DP_DTO enabled and return PHX_EXT_STAGE_OTG_STOP_CB! */
     mock_dp_init(&hw);

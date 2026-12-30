@@ -3258,7 +3258,7 @@ static NTSTATUS program_shorter(BOOLEAN serialized)
 {
     return PhxDcnProgramOtgVTiming(&dev, &testKmd, &display,
                                    display.GopOtgVTotal, display.GopOtgVTotalMin, display.GopOtgVTotalMax,
-                                   display.GopOtgVBlankStartEnd, display.GopOtgVSyncA, serialized);
+                                   display.GopOtgVBlankStartEnd, display.GopOtgVSyncA, serialized, NULL);
 }
 
 static void timing_paths(void)
@@ -3356,10 +3356,11 @@ static void refresh_retry(void)
         DCN(OTG0_V_SYNC_A), DCN(HUBPREQ0_BLANK_OFFSET_0)
     };
 
+    BOOLEAN timingWritten = TRUE;
     prepare_modes(&prior, &request);
     rejectMode = 1u;
-    check(PhoenixDcn314CommitRefreshMode(&dev, &request) == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
-              display.ActiveRefreshIndex == 0u && !attempts[total] && !display.OtgTimingModified,
+    check(PhoenixDcn314CommitRefreshMode(&dev, &request, &timingWritten) == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+              !timingWritten && display.ActiveRefreshIndex == 0u && !attempts[total] && !display.OtgTimingModified,
           "DML rejection keeps the confirmed mode");
     for (i = 0u; i != 10u; ++i) {
         ULONG written;
@@ -3378,7 +3379,8 @@ static void refresh_retry(void)
         } else if (i >= 5u) {
             failWrite = fields[i - 5u];
         }
-        status = PhoenixDcn314CommitRefreshMode(&dev, &request);
+        status = PhoenixDcn314CommitRefreshMode(&dev, &request, &timingWritten);
+        check(timingWritten, "the first accepted timing write survives later failure");
         if (!i) {
             check(status == STATUS_SUCCESS && display.ActiveRefreshIndex == 1u &&
                       display.SavedRefreshIndex == 1u && display.OtgTimingModified &&
@@ -3391,14 +3393,14 @@ static void refresh_retry(void)
         }
         written = attempts[total];
         syncResult = STATUS_SUCCESS;
-        check(written == 1u && PhoenixDcn314CommitRefreshMode(&dev, &prior) == STATUS_SUCCESS &&
+        check(written == 1u && PhoenixDcn314CommitRefreshMode(&dev, &prior, NULL) == STATUS_SUCCESS &&
                   attempts[total] == written + 1u && registers[total] == 2689u &&
                   VALUE(OTG0_V_TOTAL_MIN) == 2689u && VALUE(OTG0_V_TOTAL_MAX) == 2689u &&
                   VALUE(OTG0_V_BLANK_START_END) == display.GopOtgVBlankStartEnd &&
                   VALUE(OTG0_V_SYNC_A) == display.GopOtgVSyncA && !display.OtgTimingModified &&
                   !display.ActiveRefreshIndex && !display.SavedRefreshIndex,
               "retry the previous mode through hardware after an interrupted commit");
-        check(PhoenixDcn314CommitRefreshMode(&dev, &prior) == STATUS_SUCCESS &&
+        check(PhoenixDcn314CommitRefreshMode(&dev, &prior, NULL) == STATUS_SUCCESS &&
                   attempts[total] == written + 1u, "skip a confirmed unchanged mode");
     }
 }
@@ -3636,7 +3638,7 @@ static void master_handoff(void)
     stuckOtg = 1u;
     dropWrite = OTG_MASTER;
     nthDrop = 2u;
-    check(PhoenixDcn314CommitRefreshMode(&dev, &target) == STATUS_IO_TIMEOUT &&
+    check(PhoenixDcn314CommitRefreshMode(&dev, &target, NULL) == STATUS_IO_TIMEOUT &&
               !display.OtgTimingModified && !registers[OTG_MASTER],
           "an interrupted acquisition must release even before a timing write");
     stuckOtg = 0u;
@@ -3652,20 +3654,20 @@ static void timing_blank_offset(void)
     registers[reg] = 0x1234u;
     corruptRead = reg;
     corruptMask = UINT32_MAX ^ registers[reg];
-    check(PhoenixDcn314CommitRefreshMode(&dev, &target) == STATUS_DEVICE_DATA_ERROR &&
+    check(PhoenixDcn314CommitRefreshMode(&dev, &target, NULL) == STATUS_DEVICE_DATA_ERROR &&
               !attempts[reg] && registers[reg] == 0x1234u && !registers[OTG_MASTER] &&
               display.OtgTimingModified && display.ActiveRefreshIndex >= PHOENIX_DCN314_MAX_REFRESH_MODES,
           "never use all ones for a blank-offset read-modify-write");
-    check(!PhoenixDcn314CommitRefreshMode(&dev, &original) &&
+    check(!PhoenixDcn314CommitRefreshMode(&dev, &original, NULL) &&
               (registers[reg] & DCN(BLANK_OFF0_H_BLANK_END_MASK)) == 0x1234u && !display.OtgTimingModified,
           "the prior mode keeps its original horizontal offset");
     prepare_modes(&original, &target);
     registers[reg] = 0x80001234u;
     failRead = reg;
-    check(PhoenixDcn314CommitRefreshMode(&dev, &target) == FAULT && !attempts[reg] &&
+    check(PhoenixDcn314CommitRefreshMode(&dev, &target, NULL) == FAULT && !attempts[reg] &&
               registers[reg] == 0x80001234u && !registers[OTG_MASTER],
           "do not consume a failing blank-offset read");
-    check(!PhoenixDcn314CommitRefreshMode(&dev, &target) &&
+    check(!PhoenixDcn314CommitRefreshMode(&dev, &target, NULL) &&
               (registers[reg] & ~DCN(BLANK_OFF0_V_BLANK_END_MASK)) == 0x80001234u,
           "update only the vertical field after a valid retry");
 }
@@ -6345,6 +6347,11 @@ static void os_vsync_intent_and_ext_lock_tests(void)
     dev.DcnWriteEnabled = TRUE;
     display.Admitted = TRUE;
     Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 1u);
+    dev.SourceVisible = TRUE;
+    dev.DisplayLifecycle.TargetVisibleMask = 2ul;
+    check(!PhxDcnSourceVisible(&dev, 0u) && PhxDcnSourceVisible(&dev, 1u),
+          "Panel visibility on source 1 does not leak to source 0");
     dev.DisplayLifecycle.TargetVisibleMask = 0x3ul;
     Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
     check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&

@@ -68,6 +68,15 @@ PhxDchubRefclkFromGlobalTimer(uint32_t GlobalTimerCntl)
     return r;
 }
 
+/* HUBP stores ARGB8888 pitch in pixels minus one. Validate before any
+ * clone member writes so the two pipes cannot accept different strides. */
+BC250_PHX_DCN314_INLINE int
+PhxDualPitchFits(uint32_t Width, uint32_t PitchBytes)
+{
+    return Width != 0u && Width <= PitchBytes / 4u && (PitchBytes & 0xFFu) == 0u &&
+           PitchBytes / 4u <= BC250_PHX_DCN314_SURFACE_PITCH_MASK + 1u;
+}
+
 /* Single explicit lifecycle state for Pipe 1 (zero scattered paired booleans). */
 typedef enum _PHX_EXT_STATE {
     PHX_EXT_STATE_IDLE = 0,

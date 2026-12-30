@@ -2146,6 +2146,7 @@ typedef struct _PHX_DCN_OTG_VTIMING_CTX {
     ULONG VBlankStartEndReg;
     ULONG VSyncAReg;
     BOOLEAN PatchBlankOffset0;
+    BOOLEAN TimingWritten;
     ULONG CurrentLines;
     uint32_t SafeMinLine;
     uint32_t SafeMaxLine;
@@ -2216,7 +2217,7 @@ PhxDcnLockOtgMaster(_Inout_ BC250_DEVICE *Device,
 }
 
 static NTSTATUS
-PhxDcnWriteOtgTiming(_In_ const PHX_DCN_OTG_VTIMING_CTX *Ctx)
+PhxDcnWriteOtgTiming(_Inout_ PHX_DCN_OTG_VTIMING_CTX *Ctx)
 {
     const PHOENIX_KMD_STATE *Kmd = Ctx->Kmd;
     PHOENIX_DCN314_STATE *Dcn = Ctx->Dcn;
@@ -2226,6 +2227,7 @@ PhxDcnWriteOtgTiming(_In_ const PHX_DCN_OTG_VTIMING_CTX *Ctx)
     /* Only a fully verified commit can publish an active mode again.
      * Keep the saved request for resume. Synchronization can itself
      * report an error after this callback has changed the registers. */
+    Ctx->TimingWritten = TRUE;
     Dcn->ActiveRefreshIndex = PHOENIX_DCN314_MAX_REFRESH_MODES;
     Dcn->OtgTimingModified = TRUE;
     status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_V_TOTAL_MAX, Ctx->VTotalMaxReg);
@@ -2255,7 +2257,7 @@ PhxDcnWriteOtgTiming(_In_ const PHX_DCN_OTG_VTIMING_CTX *Ctx)
 
 /* The DIRQL path does not sleep, allocate memory or log. */
 static NTSTATUS
-PhxDcnProgramOtgVTimingCore(_In_ const PHX_DCN_OTG_VTIMING_CTX *Ctx)
+PhxDcnProgramOtgVTimingCore(_Inout_ PHX_DCN_OTG_VTIMING_CTX *Ctx)
 {
     BOOLEAN cleared = FALSE;
     NTSTATUS status;
@@ -2420,10 +2422,13 @@ PhxDcnProgramOtgVTiming(_Inout_ BC250_DEVICE *Device,
                         ULONG VTotalMaxReg,
                         ULONG VBlankStartEndReg,
                         ULONG VSyncAReg,
-                        BOOLEAN Serialized)
+                        BOOLEAN Serialized,
+                        _Out_opt_ BOOLEAN *TimingWritten)
 {
     PHX_DCN_OTG_VTIMING_CTX ctx;
     NTSTATUS status;
+
+    if (TimingWritten != NULL) *TimingWritten = FALSE;
 
     if (Device == NULL || Kmd == NULL || Dcn == NULL || Dcn->HwAccessLost) {
         return STATUS_DEVICE_NOT_READY;
@@ -2432,19 +2437,22 @@ PhxDcnProgramOtgVTiming(_Inout_ BC250_DEVICE *Device,
         return STATUS_DEVICE_NOT_READY;
     }
 
-        ctx.Device = Device;
-        ctx.Kmd = Kmd;
-        ctx.Dcn = Dcn;
-        ctx.VTotalReg = VTotalReg;
-        ctx.VTotalMinReg = VTotalMinReg;
-        ctx.VTotalMaxReg = VTotalMaxReg;
-        ctx.VBlankStartEndReg = VBlankStartEndReg;
-        ctx.VSyncAReg = VSyncAReg;
-        ctx.PatchBlankOffset0 = TRUE;
+    ctx.Device = Device;
+    ctx.Kmd = Kmd;
+    ctx.Dcn = Dcn;
+    ctx.VTotalReg = VTotalReg;
+    ctx.VTotalMinReg = VTotalMinReg;
+    ctx.VTotalMaxReg = VTotalMaxReg;
+    ctx.VBlankStartEndReg = VBlankStartEndReg;
+    ctx.VSyncAReg = VSyncAReg;
+    ctx.PatchBlankOffset0 = TRUE;
+    ctx.TimingWritten = FALSE;
     ctx.Status = STATUS_DEVICE_NOT_READY;
     status = PhxDcnSetOtgWindow(&ctx);
     if (!NT_SUCCESS(status)) return status;
-    return Serialized ? PhxDcnRestoreOtgSerialized(&ctx) : PhxDcnCommitOtgSynchronized(&ctx);
+    status = Serialized ? PhxDcnRestoreOtgSerialized(&ctx) : PhxDcnCommitOtgSynchronized(&ctx);
+    if (TimingWritten != NULL) *TimingWritten = ctx.TimingWritten;
+    return status;
 }
 
 /* ---- Core HUBP0 Locked Flip Write Sequence (DIRQL-Safe) ------------------- */
@@ -3865,7 +3873,8 @@ PhxDcnSourceVisible(_In_ const BC250_DEVICE *Device, ULONG SourceId)
         (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0ul) {
         return TRUE;
     }
-    return (SourceId == 0u) ? Device->SourceVisible : FALSE;
+    return (SourceId == 0u && (!Bc250OtgIsBound(&Device->Otg[0]) ||
+                              Device->Otg[0].SourceId == 0u)) ? Device->SourceVisible : FALSE;
 }
 
 static BOOLEAN
@@ -5658,7 +5667,7 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
     PHOENIX_DCN314_STATE *dcn;
     ULONG otgMask;
     ULONG k;
-    BOOLEAN anyAck = FALSE;
+    BOOLEAN handled = FALSE, anyAck = FALSE;
 
     if (Device == NULL) {
         return FALSE;
@@ -5710,13 +5719,14 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
             InterlockedIncrement(&Device->DcnVsyncRefused);
             continue;
         }
+        handled = TRUE;
         if (Bc250OtgAckIsr(&Device->Otg[k])) {
             anyAck = TRUE;
         }
     }
     if (!anyAck) {
-        InterlockedIncrement(&Device->DcnVsyncNoEvent);
-        return FALSE;
+        if (!handled) InterlockedIncrement(&Device->DcnVsyncNoEvent);
+        return handled;
     }
     InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
     InterlockedIncrement(&dcn->VsyncCount);
@@ -6202,7 +6212,7 @@ PhxDcnRestoreGopTiming(_Inout_ BC250_DEVICE *Device,
     if (Dcn->OtgTimingModified) {
         status = PhxDcnProgramOtgVTiming(Device, Kmd, Dcn,
                                          Dcn->GopOtgVTotal, Dcn->GopOtgVTotalMin, Dcn->GopOtgVTotalMax,
-                                         Dcn->GopOtgVBlankStartEnd, Dcn->GopOtgVSyncA, TRUE);
+                                         Dcn->GopOtgVBlankStartEnd, Dcn->GopOtgVSyncA, TRUE, NULL);
         if (!NT_SUCCESS(status)) {
             return status;
         }
@@ -7101,6 +7111,14 @@ PhoenixDcn314QueryBrightnessInterface(_Inout_ BC250_DEVICE *Device,
  * M6b Pillar 2B: Seamless 60 <-> 144 Hz Multi-Refresh Modeset (DML314 + OTG0)
  * ========================================================================== */
 
+BOOLEAN
+PhoenixDcn314PanelTimingUnknown(_In_ const BC250_DEVICE *Device)
+{
+    const PHOENIX_DCN314_STATE *dcn = PhxDcnState(Device);
+    // Set on the first successful timing write, cleared only on a verified commit or restore.
+    return (dcn != NULL && dcn->ActiveRefreshIndex == PHOENIX_DCN314_MAX_REFRESH_MODES) ? TRUE : FALSE;
+}
+
 ULONG
 PhoenixDcn314RefreshModeCount(_In_ const BC250_DEVICE *Device)
 {
@@ -7160,7 +7178,8 @@ PhoenixDcn314MatchRefreshSignal(_In_ const BC250_DEVICE *Device,
 
 NTSTATUS
 PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
-                               _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal)
+                               _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal,
+                               _Out_opt_ BOOLEAN *TimingWritten)
 {
     PHOENIX_KMD_STATE *kmd;
     PHOENIX_DCN314_STATE *dcn;
@@ -7179,6 +7198,7 @@ PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
     NTSTATUS status;
     int dmlRc;
 
+    if (TimingWritten != NULL) *TimingWritten = FALSE;
     if (Device == NULL || TargetSignal == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
@@ -7284,7 +7304,7 @@ PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
                                      (ULONG)vTotalReg,
                                      (ULONG)vBlankReg,
                                      (ULONG)vSyncReg,
-                                     FALSE);
+                                     FALSE, TimingWritten);
     if (!NT_SUCCESS(status)) {
         GuardLog("phx-dcn314: refresh modeset OTG0 write failed vtotal=%u status=0x%08X",
                  mode->VTotal, (ULONG)status);

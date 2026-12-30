@@ -755,7 +755,7 @@ PhxDualKmdTargetToExtTiming(_In_ const PHOENIX_DCN314_STATE *Dcn,
     Out->VSyncPolNeg = ((T->Flags & 0x04u) == 0u) ? 1u : 0u;
 }
 
-static void
+static BOOLEAN
 PhxDualKmdAckHpdEngine(_In_ const PHX_DUAL_KMD_CTX *Io,
                        ULONG HpdIdx,
                        BOOLEAN LongEvent,
@@ -765,16 +765,15 @@ PhxDualKmdAckHpdEngine(_In_ const PHX_DUAL_KMD_CTX *Io,
     const ULONG stReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_STATUS + HpdIdx * BC250_PHX_DCN314_HPD_STRIDE;
     const ULONG ctlReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_CONTROL + HpdIdx * BC250_PHX_DCN314_HPD_STRIDE;
     uint32_t stVal = 0u, ctlVal = 0u;
-    BOOLEAN sense = FALSE;
+    BOOLEAN sense;
 
-    if (PhxDualKmdReadSeg2((void *)Io, stReg, &stVal) == 0 && stVal != 0xFFFFFFFFu) {
-        sense = ((stVal & BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK) != 0u) ? TRUE : FALSE;
-    }
-    if (OutSense != NULL) {
-        *OutSense = sense;
-    }
+    if (OutSense != NULL) *OutSense = FALSE;
+    // A failed sense read is not a disconnect. Never reprogram polarity from an invalid sample.
+    if (PhxDualKmdReadSeg2((void *)Io, stReg, &stVal) != 0 || stVal == 0xFFFFFFFFu) return FALSE;
+    sense = (stVal & BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK) != 0u;
+    if (OutSense != NULL) *OutSense = sense;
     if (PhxDualKmdReadSeg2((void *)Io, ctlReg, &ctlVal) != 0 || ctlVal == 0xFFFFFFFFu) {
-        return;
+        return FALSE;
     }
     /* Linux irq_service.c:195-215: ack then flip polarity to prevent level IRQ storm. */
     if (LongEvent) {
@@ -791,6 +790,7 @@ PhxDualKmdAckHpdEngine(_In_ const PHX_DUAL_KMD_CTX *Io,
     if (RxEvent && PhxDualKmdReadSeg2((void *)Io, ctlReg, &ctlVal) == 0 && ctlVal != 0xFFFFFFFFu) {
         (void)PhxDualKmdWriteSeg2((void *)Io, ctlReg, ctlVal | BC250_PHX_DCN314_HPD_RX_INT_ACK_MASK);
     }
+    return TRUE;
 }
 
 static BOOLEAN
@@ -1319,7 +1319,8 @@ PhxDualKmdWantPipe1Blank(_In_ const BC250_DEVICE *Device,
                (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0ul) {
         srcVisible = TRUE;
     } else {
-        srcVisible = (SourceId == 0u) ? Device->SourceVisible : FALSE;
+        srcVisible = (SourceId == 0u && (!Bc250OtgIsBound(&Device->Otg[0]) ||
+                                         Device->Otg[0].SourceId == 0u)) ? Device->SourceVisible : FALSE;
     }
     return (dpmsOff || !srcVisible) ? TRUE : FALSE;
 }
@@ -1358,8 +1359,8 @@ PhxDualKmdPublishPipe1Locked(_Inout_ BC250_DEVICE *Device,
         if (RecommitInPlace) {
             status = WddmOtgResumeAfterRecommitChecked(Device, 1u, NULL);
         } else {
-            WddmOtgBindStopped(Device, 1u, Args->TargetId, Args->SourceId);
-            status = WddmOtgSetRunningChecked(Device, 1u, TRUE, NULL);
+            status = WddmOtgBindStopped(Device, 1u, Args->TargetId, Args->SourceId);
+            if (NT_SUCCESS(status)) status = WddmOtgSetRunningChecked(Device, 1u, TRUE, NULL);
         }
     }
     if (NT_SUCCESS(status)) {
@@ -1425,7 +1426,8 @@ PhxDualKmdCommitLocked(_Inout_ BC250_DEVICE *Device,
                        _In_ PHOENIX_KMD_STATE *Kmd,
                        _Inout_ PHOENIX_DCN314_STATE *Dcn,
                        _In_ const PHX_DUAL_KMD_COMMIT_ARGS *Args,
-                       _Inout_ PHX_DUAL_BRINGUP_REQ *Req)
+                       _Inout_ PHX_DUAL_BRINGUP_REQ *Req,
+                       _Inout_opt_ BOOLEAN *Changed)
 {
     PHX_DUAL_KMD_CTX ioCtx;
     PHX_DUAL_OPS ops;
@@ -1460,6 +1462,10 @@ PhxDualKmdCommitLocked(_Inout_ BC250_DEVICE *Device,
                           ? TRUE
                           : FALSE;
 
+    // A recommit retires the previous picture before reading the global timer.
+    if (Changed != NULL && (Dcn->ExtPipe.State == PHX_EXT_STATE_ACTIVE || Bc250OtgIsBound(&Device->Otg[1]))) {
+        *Changed = TRUE;
+    }
     status = PhxDualKmdPrepareCommitLocked(Device, Kmd, Dcn, &ioCtx, recommitInPlace, &globalTimer);
     if (!NT_SUCCESS(status)) {
         return status;
@@ -1481,7 +1487,10 @@ PhxDualKmdCommitLocked(_Inout_ BC250_DEVICE *Device,
     caps.TotalCrbSegments = PHX_ROUTE_CRB_TOTAL_SEGMENTS;
     caps.MinCompbufSegments = PHX_ROUTE_MIN_COMPBUF_SEGMENTS;
 
+    // Steps 1 and later can change hardware. Validation and DML run before step 1.
+    Dcn->ExtPipe.FailedStep = 0u;
     rc = PhxDualBringUpPipe1(&ops, &caps, &Dcn->ExtPipe, Req);
+    if (Changed != NULL && (rc == PHX_DUAL_OK || Dcn->ExtPipe.FailedStep != 0u)) *Changed = TRUE;
     if (rc != PHX_DUAL_OK) {
         GuardLog("phx-ext: pipe1 bring-up refused rc=%d step=%u err=%u dchub=%u kHz (pipe0 untouched)",
                  rc, Dcn->ExtPipe.FailedStep, Dcn->ExtPipe.LastError, Req->DchubRefclk.Khz);
@@ -1513,7 +1522,8 @@ PhoenixDcn314CommitExternalPath(_Inout_ BC250_DEVICE *Device,
                                 _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *Signal,
                                 _In_opt_ const PHX_EXT_LINK_TIMING *ValidatedTiming,
                                 ULONG Width,
-                                ULONG Height)
+                                ULONG Height,
+                                _Out_opt_ BOOLEAN *Changed)
 {
     PHOENIX_KMD_STATE *kmd;
     PHOENIX_DCN314_STATE *dcn;
@@ -1521,6 +1531,7 @@ PhoenixDcn314CommitExternalPath(_Inout_ BC250_DEVICE *Device,
     PHX_DUAL_KMD_COMMIT_ARGS args;
     NTSTATUS status;
 
+    if (Changed != NULL) *Changed = FALSE;
     if (Device == NULL || Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         return STATUS_NOT_SUPPORTED;
     }
@@ -1542,7 +1553,7 @@ PhoenixDcn314CommitExternalPath(_Inout_ BC250_DEVICE *Device,
     args.Height = Height;
     args.ForceRecommit = FALSE;
     PhxDualKmdExtLock(dcn);
-    status = PhxDualKmdCommitLocked(Device, kmd, dcn, &args, req);
+    status = PhxDualKmdCommitLocked(Device, kmd, dcn, &args, req, Changed);
     PhxDualKmdExtUnlock(dcn);
     ExFreePoolWithTag(req, PHOENIX_KMD_TAG);
     return status;
@@ -1579,7 +1590,7 @@ PhoenixDcn314RevalidateExternalForPanelRefresh(_Inout_ BC250_DEVICE *Device)
         args.Width = dcn->ExtPipe.Width;
         args.Height = dcn->ExtPipe.Height;
         args.ForceRecommit = FALSE;
-        status = PhxDualKmdCommitLocked(Device, kmd, dcn, &args, req);
+        status = PhxDualKmdCommitLocked(Device, kmd, dcn, &args, req, NULL);
     }
     PhxDualKmdExtUnlock(dcn);
     ExFreePoolWithTag(req, PHOENIX_KMD_TAG);
@@ -1744,11 +1755,8 @@ PhxDualKmdValidatePipe1Flip(_In_ const BC250_DEVICE *Device,
     if (Req->Shape != NULL || Req->PlaneFormat != BC250_PLANE_FORMAT_ARGB8888) {
         return STATUS_NOT_SUPPORTED;
     }
-    if (Dcn->ExtPipe.StartBlanked == 0u) {
-        if (Req->Pitch != Dcn->ExtPipe.CurrentPitchBytes) {
-            return STATUS_INVALID_PARAMETER;
-        }
-    } else if (Req->Pitch < (Dcn->ExtPipe.Width * 4u) || (Req->Pitch & 0xFFu) != 0u) {
+    if (!PhxDualPitchFits(Dcn->ExtPipe.Width, Req->Pitch) ||
+        (Dcn->ExtPipe.StartBlanked == 0u && Req->Pitch != Dcn->ExtPipe.CurrentPitchBytes)) {
         return STATUS_INVALID_PARAMETER;
     }
     plane = Bc250PlaneEncoding(Req->PlaneFormat);
@@ -2111,7 +2119,7 @@ PhoenixDcn314SetSourceVisibilityForSource(_Inout_ BC250_DEVICE *Device,
 
 /* ---- Race-Free KSPIN_LOCK + KEVENT HPD1..4 Worker & M2 IRQ Gate ----------- */
 
-static void
+static ULONG
 PhxDualKmdConfigureExternalHpdIrq(_In_ BC250_DEVICE *Device,
                                   _In_ PHOENIX_KMD_STATE *Kmd,
                                   _Inout_ PHOENIX_DCN314_STATE *Dcn,
@@ -2119,15 +2127,16 @@ PhxDualKmdConfigureExternalHpdIrq(_In_ BC250_DEVICE *Device,
 {
     PHX_DUAL_KMD_CTX ioCtx;
     unsigned i;
+    ULONG refresh = 0u;
 
     if (Kmd->DisplayPortsStatus != BC250_ATOM_OK || Dcn->HwAccessLost) {
         if (!Enable) {
             Dcn->HpdIrqEnabled = FALSE;
         }
-        return;
+        return 0u;
     }
     if (!Enable && !Dcn->HpdIrqEnabled) {
-        return;
+        return 0u;
     }
     ioCtx.Device = Device;
     ioCtx.Kmd = Kmd;
@@ -2146,11 +2155,16 @@ PhxDualKmdConfigureExternalHpdIrq(_In_ BC250_DEVICE *Device,
             continue;
         }
         if (Enable) {
-            BOOLEAN sense = (PhxDualKmdReadSeg2((void *)&ioCtx, stReg, &stVal) == 0 &&
-                             stVal != 0xFFFFFFFFu &&
-                             (stVal & BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK) != 0u)
-                                ? TRUE
-                                : FALSE;
+            const BOOLEAN cached = (Dcn->ExtPipe.State == PHX_EXT_STATE_ACTIVE ||
+                                    Dcn->ExtPipe.State == PHX_EXT_STATE_CONNECTED) &&
+                                   Dcn->ExtPipe.Port.HpdEngine == route.HpdEngine;
+            BOOLEAN sense;
+            if (PhxDualKmdReadSeg2((void *)&ioCtx, stReg, &stVal) != 0 || stVal == 0xFFFFFFFFu) continue;
+            sense = (stVal & BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK) != 0u;
+            // Enabling clears the latched edge. Reconcile missed edges at PASSIVE_LEVEL.
+            if (sense != cached || (stVal & BC250_PHX_DCN314_HPD_INT_STATUS_MASK) != 0u) {
+                refresh |= 1ul << route.HpdEngine;
+            }
             if (sense) {
                 ctlVal &= ~BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
             } else {
@@ -2164,6 +2178,7 @@ PhxDualKmdConfigureExternalHpdIrq(_In_ BC250_DEVICE *Device,
         (void)PhxDualKmdWriteSeg2((void *)&ioCtx, ctlReg, ctlVal);
     }
     Dcn->HpdIrqEnabled = Enable;
+    return refresh;
 }
 
 void
@@ -2171,14 +2186,16 @@ PhoenixDcn314SetExternalHpdIrq(_Inout_ BC250_DEVICE *Device, BOOLEAN Enable)
 {
     PHOENIX_KMD_STATE *kmd = (Device != NULL) ? (PHOENIX_KMD_STATE *)Device->PhoenixKmd : NULL;
     PHOENIX_DCN314_STATE *dcn = (kmd != NULL) ? &kmd->Dcn314 : NULL;
+    ULONG refresh = 0u;
     if (Device == NULL || kmd == NULL || dcn == NULL || !dcn->Initialized) {
         return;
     }
     PhxDualKmdExtLock(dcn);
     if (InterlockedCompareExchange(&dcn->HpdClosing, 0L, 0L) == 0L || !Enable) {
-        PhxDualKmdConfigureExternalHpdIrq(Device, kmd, dcn, Enable);
+        refresh = PhxDualKmdConfigureExternalHpdIrq(Device, kmd, dcn, Enable);
     }
     PhxDualKmdExtUnlock(dcn);
+    if (refresh) PhoenixDcn314QueueHpdWork(Device, refresh, 0u);
 }
 
 static void
@@ -2230,7 +2247,7 @@ PhxDualKmdRetrainActivePipe1(_Inout_ BC250_DEVICE *Device,
         args.Width = Dcn->ExtPipe.Width;
         args.Height = Dcn->ExtPipe.Height;
         args.ForceRecommit = TRUE;
-        reSt = PhxDualKmdCommitLocked(Device, Kmd, Dcn, &args, req);
+        reSt = PhxDualKmdCommitLocked(Device, Kmd, Dcn, &args, req, NULL);
         if (!NT_SUCCESS(reSt)) {
             GuardLog("phx-ext: short-HPD retrain commit failed st=0x%08X", (ULONG)reSt);
         }
@@ -2331,8 +2348,7 @@ PhxDualKmdHandleHpdRx(_Inout_ BC250_DEVICE *Device,
     for (hpdIdx = 1u; hpdIdx < BC250_PHX_DCN314_HPD_COUNT; hpdIdx++) {
         if ((RxMask & (1ul << hpdIdx)) != 0ul) {
             BOOLEAN sense = FALSE;
-            PhxDualKmdAckHpdEngine(&ioCtx, hpdIdx, FALSE, TRUE, &sense);
-            if (sense) {
+            if (PhxDualKmdAckHpdEngine(&ioCtx, hpdIdx, FALSE, TRUE, &sense) && sense) {
                 senseMask |= (1ul << hpdIdx);
             }
         }
@@ -2473,7 +2489,7 @@ PhxDualKmdHandleHpdLongOne(_Inout_ BC250_DEVICE *Device,
     PHX_EXT_STATE state;
     BOOLEAN samePort;
 
-    PhxDualKmdAckHpdEngine(&ioCtx, HpdIdx, TRUE, FALSE, &sense);
+    if (!PhxDualKmdAckHpdEngine(&ioCtx, HpdIdx, TRUE, FALSE, &sense)) return;
     if (!sense) {
         BOOLEAN notify = FALSE;
         PhxDualKmdExtLock(Dcn);
@@ -2553,6 +2569,15 @@ PhxDualKmdHpdWorkRoutine(_In_ PDEVICE_OBJECT DeviceObject, _In_opt_ PVOID Contex
         KeReleaseSpinLock(&dcn->HpdQueueLock, irql);
 
         PhxDualKmdHandleHpdRx(device, kmd, dcn, rxMask);
+        // A monitor can move to a lower-numbered port while reporting is off.
+        // Process a departure before probing another port for the sole external pipe.
+        PhxDualKmdExtLock(dcn);
+        hpdIdx = dcn->ExtPipe.Port.HpdEngine;
+        PhxDualKmdExtUnlock(dcn);
+        if (hpdIdx < BC250_PHX_DCN314_HPD_COUNT && (longMask & (1ul << hpdIdx)) != 0ul) {
+            PhxDualKmdHandleHpdLongOne(device, kmd, dcn, hpdIdx);
+            longMask &= ~(1ul << hpdIdx);
+        }
         for (hpdIdx = 1u; hpdIdx < BC250_PHX_DCN314_HPD_COUNT; hpdIdx++) {
             if ((longMask & (1ul << hpdIdx)) != 0ul) {
                 PhxDualKmdHandleHpdLongOne(device, kmd, dcn, hpdIdx);
@@ -2564,7 +2589,7 @@ PhxDualKmdHpdWorkRoutine(_In_ PDEVICE_OBJECT DeviceObject, _In_opt_ PVOID Contex
 /* Open the HPD worker and probe any external monitor already connected at boot.
  * M2 rule: performs ZERO MMIO writes when all external ports are HPD_LOW.
  * External HPD interrupts are enabled only when Windows calls ENABLEHPD. */
-void
+NTSTATUS
 PhoenixDcn314HpdOpen(_Inout_ BC250_DEVICE *Device)
 {
     PHOENIX_KMD_STATE *kmd = (Device != NULL) ? (PHOENIX_KMD_STATE *)Device->PhoenixKmd : NULL;
@@ -2574,13 +2599,13 @@ PhoenixDcn314HpdOpen(_Inout_ BC250_DEVICE *Device)
 
     if (Device == NULL || kmd == NULL || dcn == NULL || !dcn->Initialized ||
         Device->PhysicalDeviceObject == NULL) {
-        return;
+        return STATUS_DEVICE_NOT_READY;
     }
     if (dcn->HpdWorkItem == NULL) {
         dcn->HpdWorkItem = IoAllocateWorkItem(Device->PhysicalDeviceObject);
     }
     if (dcn->HpdWorkItem == NULL) {
-        return;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
     KeAcquireSpinLock(&dcn->HpdQueueLock, &irql);
     InterlockedExchange(&dcn->HpdClosing, 0L);
@@ -2595,7 +2620,7 @@ PhoenixDcn314HpdOpen(_Inout_ BC250_DEVICE *Device)
     PhxDualKmdExtLock(dcn);
     if (dcn->ExtPipe.State != PHX_EXT_STATE_IDLE) {
         PhxDualKmdExtUnlock(dcn);
-        return;
+        return STATUS_SUCCESS;
     }
     PhxDualKmdExtUnlock(dcn);
     (void)InterlockedExchange(&Device->PhxExtFaultTeardownLogged, 0L);
@@ -2610,6 +2635,7 @@ PhoenixDcn314HpdOpen(_Inout_ BC250_DEVICE *Device)
             break;
         }
     }
+    return STATUS_SUCCESS;
 }
 
 void
@@ -2638,7 +2664,7 @@ PhoenixDcn314HpdClose(_Inout_ BC250_DEVICE *Device)
     }
 
     PhxDualKmdExtLock(dcn);
-    PhxDualKmdConfigureExternalHpdIrq(Device, kmd, dcn, FALSE);
+    (void)PhxDualKmdConfigureExternalHpdIrq(Device, kmd, dcn, FALSE);
     PhxDualKmdExtUnlock(dcn);
 
     KeAcquireSpinLock(&dcn->HpdQueueLock, &irql);

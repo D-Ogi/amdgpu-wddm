@@ -3000,7 +3000,7 @@ void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device)
 // under this interrupt's synchronization, so it cannot lose a disable to this ACK.
 // Per-OTG GLOBAL_SYNC_STATUS register offset. On live DCN 2.0.1 hardware only OTG 0 is wired until
 // multi-stream hardware enablement; host tests may supply synthetic offsets for additional OTGs.
-static BOOLEAN DcnVsyncCheckOtg(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex)
+static BOOLEAN DcnVsyncCheckOtg(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _Inout_ BOOLEAN* Handled)
 {
     ULONG status;
     NTSTATUS readStatus, writeStatus;
@@ -3039,6 +3039,8 @@ static BOOLEAN DcnVsyncCheckOtg(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex)
         InterlockedIncrement(&Device->DcnVsyncRefused);
         return FALSE;
     }
+    // A dismissed interrupt is ours even if the route can no longer accept a token.
+    *Handled = TRUE;
     if (!Bc250OtgAckIsr(&Device->Otg[OtgIndex])) return FALSE;
     InterlockedIncrement(&Device->DcnVsyncTicks);
     return TRUE;
@@ -3048,7 +3050,7 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
 {
     ULONG active;
     ULONG k;
-    BOOLEAN anyAcked = FALSE;
+    BOOLEAN handled = FALSE, anyAcked = FALSE;
 
     InterlockedExchange64(&Device->DcnVsyncEntryTime, (LONG64)KeQueryInterruptTime());
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
@@ -3065,9 +3067,9 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
     for (k = 0u; k < BC250_OTG_COUNT; k++)
     {
         if ((active & (1u << k)) == 0u || !Bc250OtgIsRunning(&Device->Otg[k])) continue;
-        if (DcnVsyncCheckOtg(Device, k)) anyAcked = TRUE;
+        if (DcnVsyncCheckOtg(Device, k, &handled)) anyAcked = TRUE;
     }
-    if (!anyAcked) return FALSE;
+    if (!anyAcked) return handled;
     InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
     Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
     return TRUE;

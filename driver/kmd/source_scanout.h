@@ -55,9 +55,9 @@ typedef struct _BC250_SOURCE_SCANOUT {
     D3DDDI_VIDEO_PRESENT_TARGET_ID LastTargetId; /* last known bound target UID for this source; 0 = unset */
     BC250_MPO3_TRACK Mpo3;              /* plane 0 of the MPO3 DDIs, completed by its PresentId */
 
-    /* The BC250_WDDM_OBJECT::Serial of the application allocation that the plane reads; 0 = none. It is not the
-     * pointer: a refused programming restores the earlier value, and that object can be freed by then. A serial is
-     * never used again, so DestroyAllocation can only match the object that the plane reads. */
+    /* BC250_WDDM_OBJECT::Serial of the application allocation that the plane can read now or on restore.
+     * Zero means none. A refused write restores the previous serial. That object can be freed by then,
+     * so DestroyAllocation compares the unique serial instead of a pointer that could be reused. */
     volatile LONG64 ScanoutObject;
 
     /* Per-source committed mode dimensions (0 = unset; falls back to adapter display dimensions). */

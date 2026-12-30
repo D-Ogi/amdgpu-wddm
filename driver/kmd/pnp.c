@@ -410,6 +410,21 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
                     GuardLog("display: phoenix dcn314 start skipped/refused 0x%08X; keeping Phase 1 fallback",
                              (ULONG)dcnStatus);
                 }
+                if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && !PhoenixDcn314IsActive(device)) {
+                    if (displayBlankOwned || PhoenixDcn314HasFatalMutation(device)) {
+                        status = STATUS_DEVICE_NOT_READY;
+                        goto failed;
+                    }
+                    // Without DCN admission only the mapped GOP surface is owned. Reduce the
+                    // inventory before publishing it or resolving the firmware target identity.
+                    device->DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP;
+                    device->VidPnFlipEnabled = FALSE;
+                    device->DcnWriteEnabled = FALSE;
+                    if (!DisplayRecordFirmwarePost(device)) {
+                        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+                        goto failed;
+                    }
+                }
             }
         }
 

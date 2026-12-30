@@ -1709,6 +1709,7 @@ typedef struct _BC250_WDDM_NOTIFY {
 
 static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
 {
+    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) return FALSE;
 #if defined(WDDM_OTG_HW_ACTIVE_TEST_HOOK)
     return WDDM_OTG_HW_ACTIVE_TEST_HOOK(Device);
 #elif defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
@@ -1716,7 +1717,6 @@ static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
         return PhoenixDcn314IsActive(Device);
     return TRUE;
 #else
-    UNREFERENCED_PARAMETER(Device);
     return TRUE;
 #endif
 }
@@ -14614,8 +14614,9 @@ static BOOLEAN WddmDetachRetireNotifyLocked(_Inout_ BC250_DEVICE* Device,
     D3DDDI_VIDEO_PRESENT_TARGET_ID targetId;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
 
-    if (Device->Dxgk.DxgkCbNotifyInterrupt == NULL || Wddm->Faulting != 0 || Wddm->Stopping ||
-        InterlockedCompareExchange(&Wddm->VSyncEnabled, 0, 0) == 0)
+    // The caller has found an owed flip. As in WddmNotifyRoutine, disabling idle VSync reports
+    // must not suppress this completion. No later vblank can retire it on a detached route.
+    if (Device->Dxgk.DxgkCbNotifyInterrupt == NULL || Wddm->Faulting != 0 || Wddm->Stopping)
         return FALSE;
     targetId = DetachedTarget;
     if (targetId == 0u || targetId == (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
@@ -15086,14 +15087,14 @@ static BOOLEAN WddmOtgBindLocked(_In_ PVOID Context)
     return TRUE;
 }
 
-static void WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
-                                 D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
-                                 BOOLEAN Running)
+static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                     D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                     BOOLEAN Running)
 {
     BC250_WDDM* wddm;
     BC250_WDDM_OTG_BIND_REQ req;
 
-    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
     wddm = WddmOf(Device);
     RtlZeroMemory(&req, sizeof(req));
     req.Device = Device;
@@ -15102,22 +15103,23 @@ static void WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
     req.TargetId = TargetId;
     req.SourceId = SourceId;
     req.Running = Running;
-    if (wddm != NULL && Device->Dxgk.DxgkCbSynchronizeExecution != NULL) {
+    if (wddm != NULL) {
         const NTSTATUS st = WddmSection(Device, WddmOtgBindLocked, &req);
         if (!NT_SUCCESS(st)) {
             InterlockedIncrement(&wddm->WriterSyncFailed);
             WddmSyncUncertainSet(Device,
                                  req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
         }
-        return;
+        return st;
     }
     (void)WddmOtgBindLocked(&req);
+    return STATUS_SUCCESS;
 }
 
-void WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
-                        D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+NTSTATUS WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                            D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
 {
-    WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE);
+    return WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE);
 }
 
 static BOOLEAN WddmCommitBlankClearLocked(_In_ PVOID Context)
@@ -16045,7 +16047,9 @@ static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ co
     device->PendingVrrVTotalMax = 0u;
     Flip->EffectiveImmediate = immediateComplete;
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
-    InterlockedExchange64(&source->ScanoutObject, 0);
+    // As with a writer deposit, protect the allocation before publishing the address. Destroy
+    // must find it even if it runs before the route resumes and writes the deferred primary.
+    InterlockedExchange64(&source->ScanoutObject, (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
     WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
     source->PrimaryNeedsRestore = TRUE;
     source->DesiredOwed = immediateComplete ? FALSE : TRUE;
@@ -16083,7 +16087,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     flip->EffectiveImmediate = (BOOLEAN)(args->Flags.FlipImmediate != 0);
     WddmFlipCountFlags(wddm, args);
     status = WddmFlipKeptSurface(flip, &surface);
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && !device->VidPnFlipEnabled)
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend) && !device->VidPnFlipEnabled)
     {
         flip->Result = WddmFlipInherited(flip, &surface, status, generation);
         return TRUE;
@@ -17661,7 +17665,7 @@ static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ D
     // UsageHints is the input; the two output members are written in full.
     pArgs->MonitorLinkInfo.Capabilities.Value = 0;
     RtlZeroMemory(&pArgs->MonitorLinkInfo.DitheringSupport, sizeof(pArgs->MonitorLinkInfo.DitheringSupport));
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend))
         return STATUS_SUCCESS;
     if (slot != 0) return STATUS_SUCCESS;
     {
@@ -17694,7 +17698,7 @@ static NTSTATUS Bc250SetTargetGamma(_In_ const HANDLE hAdapter, _In_ const DXGKA
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->TargetId) < 0)
         return STATUS_INVALID_PARAMETER;
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) return STATUS_SUCCESS;
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend)) return STATUS_SUCCESS;
     // Wave D1c keeps CM/MPCC_OGAM in unity bypass; accept default/uninitialized ramps and refuse custom LUTs cleanly.
     if (pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_DEFAULT ||
         pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_UNINITIALIZED)
