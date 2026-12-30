@@ -489,6 +489,7 @@ _Static_assert(GFX_FW_TYPE_RLC_DRAM_BOOT == 48, "RLC_DRAM_BOOT must be 48");
 _Static_assert(GFX_FW_TYPE_RLC_G == 8, "RLC_G must be 8");
 _Static_assert(GFX_FW_TYPE_VCN == 13, "VCN must be 13");
 _Static_assert(GFX_FW_TYPE_VCN0_RAM == 49, "VCN0_RAM must be 49");
+_Static_assert(GFX_FW_TYPE_DMUB == 51, "DMUB must be 51");
 
 static void psp_record_load(NagiPhxAdapter *a, uint32_t fw_type)
 {
@@ -1248,6 +1249,62 @@ int nagi_phx_psp_get_load_trace(const NagiPhxAdapter *adapter,
         *out_autoload_issued = adapter->psp_autoload_issued;
     }
     return NAGI_PHX_OK;
+}
+
+int nagi_phx_psp_load_dmub_fw(NagiPhxAdapter *adapter,
+                              const uint8_t *ucode_data,
+                              uint32_t ucode_size)
+{
+    struct psp_context *psp;
+    struct psp_gfx_cmd_resp *cmd;
+    int rc;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC ||
+        !ucode_data || ucode_size == 0u || ucode_size > NAGI_PHX_PSP_FIXED_STAGING) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_psp_load_dmub_fw", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    psp = &adapter->adev.psp;
+    nagi_phx_mutex_lock_for(adapter, &adapter->psp_cmd_mutex);
+    if (!adapter->psp_ring_active || !psp->tmr_bo || !psp->fw_pri_bo || !psp->fw_pri_buf ||
+        nagi_phx_hw_access_lost(adapter) || nagi_phx_forward_op_blocked(adapter)) {
+        nagi_phx_mutex_unlock_for(adapter, &adapter->psp_cmd_mutex);
+        nagi_phx_scope_leave(adapter);
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    if ((size_t)ucode_size > psp->fw_pri_bo->tbo.base.size) {
+        nagi_phx_mutex_unlock_for(adapter, &adapter->psp_cmd_mutex);
+        nagi_phx_scope_leave(adapter);
+        return NAGI_PHX_ERR_NOMEM;
+    }
+
+    rc = psp_copy_fw(psp, (uint8_t *)(uintptr_t)ucode_data, ucode_size);
+    if (rc == 0) {
+        /* Ensure staged DMUB firmware bytes are visible to PSP DMA before submitting LOAD_IP_FW. */
+        mb();
+        cmd = &adapter->psp_cmd_buf;
+        memset(cmd, 0, sizeof(*cmd));
+        cmd->cmd_id = GFX_CMD_ID_LOAD_IP_FW;
+        cmd->cmd.cmd_load_ip_fw.fw_phy_addr_lo = lower_32_bits(psp->fw_pri_mc_addr);
+        cmd->cmd.cmd_load_ip_fw.fw_phy_addr_hi = upper_32_bits(psp->fw_pri_mc_addr);
+        cmd->cmd.cmd_load_ip_fw.fw_size = ucode_size;
+        cmd->cmd.cmd_load_ip_fw.fw_type = GFX_FW_TYPE_DMUB;
+        rc = psp_submit_cmd(adapter, cmd, &adapter->adev.firmware.ucode[AMDGPU_UCODE_ID_DMCUB]);
+        if (rc == 0) {
+            psp_record_load(adapter, (uint32_t)GFX_FW_TYPE_DMUB);
+        }
+    }
+    nagi_phx_mutex_unlock_for(adapter, &adapter->psp_cmd_mutex);
+    nagi_phx_scope_leave(adapter);
+    return rc;
 }
 
 int psp_execute_ip_fw_load(struct psp_context *psp, struct amdgpu_firmware_info *ucode)

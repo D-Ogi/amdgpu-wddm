@@ -805,6 +805,9 @@ int    nagi_phx_psp_get_load_trace(const NagiPhxAdapter *adapter,
                                    uint32_t max_entries,
                                    uint32_t *out_count,
                                    bool *out_autoload_issued);
+int    nagi_phx_psp_load_dmub_fw(NagiPhxAdapter *adapter,
+                                 const uint8_t *ucode_data,
+                                 uint32_t ucode_size);
 int    nagi_phx_queue_mes_build_map_legacy(const NagiPhxMesLegacyQueue *q,
                                            uint32_t out_dwords[64]);
 int    nagi_phx_queue_mes_build_unmap_legacy(const NagiPhxMesLegacyQueue *q,

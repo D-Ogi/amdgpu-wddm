@@ -159,6 +159,7 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_queue_reset_legacy,
     (const void *)nagi_phx_irq_drain_dpc,
     (const void *)nagi_phx_psp_get_load_trace,
+    (const void *)nagi_phx_psp_load_dmub_fw,
     (const void *)nagi_phx_queue_mes_build_map_legacy,
     (const void *)nagi_phx_queue_mes_build_unmap_legacy,
     (const void *)nagi_phx_queue_mes_build_reset_legacy,

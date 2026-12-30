@@ -7366,6 +7366,84 @@ static void test_m5_mes_partial_init_between_retries(void)
            dma_steps, pool_steps, end_dma, end_alloc);
 }
 
+static void test_m5_psp_load_dmub_fw(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    uint8_t payload[4096];
+    uint32_t fw_types[NAGI_PHX_MAX_PSP_CMDS];
+    uint32_t count_before = 0u, count_after = 0u;
+    bool autoload = false;
+
+    EXPECT(h != NULL, "M5_PSP_DMUB_HOST");
+    if (!h) {
+        return;
+    }
+    memset(payload, 0x5Au, sizeof(payload));
+    init_m5_host(h, &ops, 280u, 0u);
+    make_m5_inventory(&inv, 0u);
+    inv.enable_vcn = false;
+
+    EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+           "M5_PSP_DMUB_CREATE");
+    h->self_adapter = a;
+
+    /* Before order_start: psp_ring_active == false -> NOT_READY. */
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, payload, (uint32_t)sizeof(payload)) == NAGI_PHX_ERR_NOT_READY,
+           "M5_PSP_DMUB_REJECT_BEFORE_START");
+
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u,
+           "M5_PSP_DMUB_START_OK");
+    EXPECT(nagi_phx_psp_get_load_trace(a, fw_types, NAGI_PHX_MAX_PSP_CMDS, &count_before, &autoload) == NAGI_PHX_OK,
+           "M5_PSP_DMUB_TRACE_BEFORE");
+
+    /* Invalid args & oversize (> 2 MiB) rejected without trapping. */
+    EXPECT(nagi_phx_psp_load_dmub_fw(NULL, payload, 1024u) == NAGI_PHX_ERR_INVALID,
+           "M5_PSP_DMUB_NULL_ADAPTER");
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, NULL, 1024u) == NAGI_PHX_ERR_INVALID,
+           "M5_PSP_DMUB_NULL_DATA");
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, payload, 0u) == NAGI_PHX_ERR_INVALID,
+           "M5_PSP_DMUB_ZERO_SIZE");
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, payload, NAGI_PHX_PSP_FIXED_STAGING + 1u) == NAGI_PHX_ERR_INVALID,
+           "M5_PSP_DMUB_OVERSIZE_REJECTED");
+
+    /* Happy path: authenticated LOAD_IP_FW(51) succeeds and appends fw_type == 51. */
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, payload, (uint32_t)sizeof(payload)) == NAGI_PHX_OK &&
+           h->trap_calls == 0u,
+           "M5_PSP_DMUB_LOAD_51_OK");
+    EXPECT(nagi_phx_psp_get_load_trace(a, fw_types, NAGI_PHX_MAX_PSP_CMDS, &count_after, &autoload) == NAGI_PHX_OK &&
+           count_after == count_before + 1u &&
+           fw_types[count_after - 1u] == 51u,
+           "M5_PSP_DMUB_TRACE_RECORDS_51");
+
+    /* Non-PASSIVE IRQL rejected with ERR_IRQL. */
+    h->irql = NAGI_PHX_IRQL_DISPATCH;
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, payload, (uint32_t)sizeof(payload)) == NAGI_PHX_ERR_IRQL,
+           "M5_PSP_DMUB_DISPATCH_REJECTED");
+    h->irql = NAGI_PHX_IRQL_PASSIVE;
+
+    /* Forward-op blocked after trap -> NOT_READY. */
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, payload, (uint32_t)sizeof(payload)) == NAGI_PHX_ERR_NOT_READY,
+           "M5_PSP_DMUB_TRAPPED_BLOCKED");
+
+    /* Clean stop clears psp_ring_active -> subsequent load returns NOT_READY. */
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "M5_PSP_DMUB_STOP_OK");
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, payload, (uint32_t)sizeof(payload)) == NAGI_PHX_ERR_NOT_READY,
+           "M5_PSP_DMUB_REJECT_AFTER_STOP");
+
+    /* Restart -> D3 -> hw_access_lost rejects cleanly. */
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_PSP_DMUB_RESTART_OK");
+    EXPECT(nagi_phx_order_d3(a) == NAGI_PHX_OK, "M5_PSP_DMUB_D3_OK");
+    EXPECT(nagi_phx_psp_load_dmub_fw(a, payload, (uint32_t)sizeof(payload)) == NAGI_PHX_ERR_NOT_READY,
+           "M5_PSP_DMUB_REJECT_IN_D3");
+
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "M5_PSP_DMUB_ZERO_LEAKS");
+    free(h);
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -7386,6 +7464,7 @@ int main(void)
     test_m5_phoenix_vcn_v1a();
     test_m5_start_dma_refusal_zero_leaks();
     test_m5_mes_partial_init_between_retries();
+    test_m5_psp_load_dmub_fw();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;
