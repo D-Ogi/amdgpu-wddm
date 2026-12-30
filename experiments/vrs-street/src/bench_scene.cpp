@@ -1004,20 +1004,20 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
                << "      \"vrs_first_frame\": " << kRateStart << ",\n"
                << "      \"vrs_measured_frames\": " << r.driveSamples.size() << ",\n"
                << "      \"vrs_opaque_ps_invocations\": ";
-            if (r.opaquePsInvocations.empty()) {
+            if (r.ratePsInvocations.empty()) {
                 jf << "null";
             } else {
                 jf << "[";
-                for (size_t j = 0; j < r.opaquePsInvocations.size(); ++j)
-                    jf << (j ? ", " : "") << r.opaquePsInvocations[j];
+                for (size_t j = 0; j < r.ratePsInvocations.size(); ++j)
+                    jf << (j ? ", " : "") << r.ratePsInvocations[j];
                 jf << "]";
             }
             jf << ",\n";
             jf << "      \"vrs_map_interval_us\": ";
-            if (r.mapIntervalUs.size() == kRateCount) {
+            if (r.rateIntervalUs.size() == kRateCount) {
                 jf << "[";
-                for (size_t j = 0; j < r.mapIntervalUs.size(); ++j)
-                    jf << (j ? ", " : "") << r.mapIntervalUs[j];
+                for (size_t j = 0; j < r.rateIntervalUs.size(); ++j)
+                    jf << (j ? ", " : "") << r.rateIntervalUs[j];
                 jf << "],\n";
             } else {
                 jf << "null,\n";

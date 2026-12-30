@@ -612,8 +612,8 @@ struct BenchConfig {
 };
 
 struct BenchResult {
-    std::vector<uint64_t> opaquePsInvocations;
-    std::vector<double> mapIntervalUs; // GPU time for the transition to post-processing, including any map build
+    std::vector<uint64_t> ratePsInvocations;
+    std::vector<double> rateIntervalUs; // GPU time for the selected diagnostic interval
     std::vector<uint32_t> observedRateMasks; // bit 0: 1x1, bit 1: 2x2, bit 2: other
     uint32_t rateTileSize = 0;
     std::vector<uint32_t> coarsePositions; // 1 + (y << 16 | x), 0 if no 2x2 lane
@@ -752,7 +752,7 @@ public:
     virtual void WaitIdle() = 0;
     virtual void TakeRateImages(std::vector<RateImage>&) {}
     virtual bool ReadRateMap(BenchResult&) { return false; }
-    virtual bool ReadOpaqueCounts(BenchResult&) { return false; }
+    virtual bool ReadRateCounts(BenchResult&) { return false; }
     virtual void Shutdown() = 0;
 
     // Identity & capabilities
