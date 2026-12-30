@@ -273,6 +273,27 @@ bool dim_multiple_of(UINT query_dim, UINT native_dim) noexcept {
     return native_dim > 0u && query_dim > 0u && (query_dim % native_dim) == 0u;
 }
 
+// The component types, the wave size and the shape of a matrix multiply. The wave and the thread group form share them.
+template <class Entry, class Inputs, class Shape>
+bool matrix_multiply_matches(const Entry& e, const Inputs& in, const Shape& shape) noexcept {
+    return range_matches_or_any(in.WaveSize, e.MinWaveSize, e.MaxWaveSize) &&
+           e.MatrixAComponentType == in.MatrixAComponentType && e.MatrixBComponentType == in.MatrixBComponentType &&
+           e.AccumulatorComponentType == in.AccumulatorComponentType && dim_multiple_of(shape.M, e.Shape.M) &&
+           dim_multiple_of(shape.K, e.Shape.K) && dim_multiple_of(shape.N, e.Shape.N);
+}
+
+// The support flags of every cached entry that `match` admits, joined. An empty cache gives 0.
+template <class Entry, class Cache, class Match>
+UINT joined_support_flags(const Cache& cache, Match match) noexcept {
+    UINT flags = 0u;
+    for (uint32_t i = 0; i < cache.count; ++i) {
+        Entry e{};
+        std::memcpy(&e, cache.bytes.data() + static_cast<size_t>(i) * sizeof(Entry), sizeof(Entry));
+        if (match(e)) flags |= e.SupportFlags;
+    }
+    return flags;
+}
+
 // Evaluates 0x457 (LinearAlgebraMatrixOperationSupportData, 40 B at v5) against the cached 0x45a enumeration.
 // Preserves all caller input fields and writes only the operation's output fields.
 void evaluate_linear_algebra_op_support(const AdapterCaps& c, bool tier1_active,
@@ -303,62 +324,33 @@ void evaluate_linear_algebra_op_support(const AdapterCaps& c, bool tier1_active,
         return;
     }
     case sm::kLinearAlgebraOpWaveMatrixMultiply: {
-        d.WaveMatrixMultiply.SupportFlags = 0u;
+        auto& q = d.WaveMatrixMultiply;
+        q.SupportFlags = 0u;
         if (!has_entries) return;
-        UINT flags = 0u;
-        for (uint32_t i = 0; i < cache.count; ++i) {
-            sm::LinearAlgebraWaveMatrixMultiplyEnumEntry e{};
-            std::memcpy(&e, cache.bytes.data() + static_cast<size_t>(i) * stride, sizeof(e));
-            if (range_matches_or_any(d.WaveMatrixMultiply.Inputs.WaveSize, e.MinWaveSize, e.MaxWaveSize) &&
-                e.MatrixAComponentType == d.WaveMatrixMultiply.Inputs.MatrixAComponentType &&
-                e.MatrixBComponentType == d.WaveMatrixMultiply.Inputs.MatrixBComponentType &&
-                e.AccumulatorComponentType == d.WaveMatrixMultiply.Inputs.AccumulatorComponentType &&
-                dim_multiple_of(d.WaveMatrixMultiply.Shape.M, e.Shape.M) &&
-                dim_multiple_of(d.WaveMatrixMultiply.Shape.K, e.Shape.K) &&
-                dim_multiple_of(d.WaveMatrixMultiply.Shape.N, e.Shape.N)) {
-                flags |= e.SupportFlags;
-            }
-        }
-        d.WaveMatrixMultiply.SupportFlags = flags;
+        q.SupportFlags = joined_support_flags<sm::LinearAlgebraWaveMatrixMultiplyEnumEntry>(
+            cache, [&q](const auto& e) noexcept { return matrix_multiply_matches(e, q.Inputs, q.Shape); });
         return;
     }
     case sm::kLinearAlgebraOpThreadGroupMatrixMultiply: {
-        d.ThreadGroupMatrixMultiply.SupportFlags = 0u;
+        auto& q = d.ThreadGroupMatrixMultiply;
+        q.SupportFlags = 0u;
         if (!has_entries) return;
-        UINT flags = 0u;
-        for (uint32_t i = 0; i < cache.count; ++i) {
-            sm::LinearAlgebraThreadGroupMatrixMultiplyEnumEntry e{};
-            std::memcpy(&e, cache.bytes.data() + static_cast<size_t>(i) * stride, sizeof(e));
-            if (range_matches_or_any(d.ThreadGroupMatrixMultiply.WaveInputs.WaveSize, e.MinWaveSize, e.MaxWaveSize) &&
-                range_matches_or_any(d.ThreadGroupMatrixMultiply.ThreadGroupSize,
-                                     e.MinThreadGroupSize, e.MaxThreadGroupSize) &&
-                e.MatrixAComponentType == d.ThreadGroupMatrixMultiply.WaveInputs.MatrixAComponentType &&
-                e.MatrixBComponentType == d.ThreadGroupMatrixMultiply.WaveInputs.MatrixBComponentType &&
-                e.AccumulatorComponentType == d.ThreadGroupMatrixMultiply.WaveInputs.AccumulatorComponentType &&
-                dim_multiple_of(d.ThreadGroupMatrixMultiply.Shape.M, e.Shape.M) &&
-                dim_multiple_of(d.ThreadGroupMatrixMultiply.Shape.K, e.Shape.K) &&
-                dim_multiple_of(d.ThreadGroupMatrixMultiply.Shape.N, e.Shape.N)) {
-                flags |= e.SupportFlags;
-            }
-        }
-        d.ThreadGroupMatrixMultiply.SupportFlags = flags;
+        q.SupportFlags = joined_support_flags<sm::LinearAlgebraThreadGroupMatrixMultiplyEnumEntry>(
+            cache, [&q](const auto& e) noexcept {
+                return range_matches_or_any(q.ThreadGroupSize, e.MinThreadGroupSize, e.MaxThreadGroupSize) &&
+                       matrix_multiply_matches(e, q.WaveInputs, q.Shape);
+            });
         return;
     }
     case sm::kLinearAlgebraOpThreadVectorMatrixMultiply: {
-        d.ThreadVectorMatrixMultiply.SupportFlags = 0u;
+        auto& q = d.ThreadVectorMatrixMultiply;
+        q.SupportFlags = 0u;
         if (!has_entries) return;
-        UINT flags = 0u;
-        for (uint32_t i = 0; i < cache.count; ++i) {
-            sm::LinearAlgebraThreadVectorMatrixMultiplyEnumEntry e{};
-            std::memcpy(&e, cache.bytes.data() + static_cast<size_t>(i) * stride, sizeof(e));
-            if (e.VectorInputType == d.ThreadVectorMatrixMultiply.VectorInputType &&
-                e.MatrixInputType == d.ThreadVectorMatrixMultiply.MatrixInputType &&
-                e.BiasInputType == d.ThreadVectorMatrixMultiply.BiasInputType &&
-                e.VectorResultType == d.ThreadVectorMatrixMultiply.VectorResultType) {
-                flags |= e.SupportFlags;
-            }
-        }
-        d.ThreadVectorMatrixMultiply.SupportFlags = flags;
+        q.SupportFlags = joined_support_flags<sm::LinearAlgebraThreadVectorMatrixMultiplyEnumEntry>(
+            cache, [&q](const auto& e) noexcept {
+                return e.VectorInputType == q.VectorInputType && e.MatrixInputType == q.MatrixInputType &&
+                       e.BiasInputType == q.BiasInputType && e.VectorResultType == q.VectorResultType;
+            });
         return;
     }
     case sm::kLinearAlgebraOpThreadOuterProduct: {

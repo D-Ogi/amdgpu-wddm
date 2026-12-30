@@ -46,14 +46,14 @@ inline constexpr UINT kDdiShaderModelPreview = 0x000600A0u;   // preview only, n
 inline constexpr UINT kDdiShaderModelRelease = 0x000600A5u;   // D3D12DDI_SHADER_MODEL_6_10_RELEASE
 
 // ---- D3D12 API feature IDs (QueryAdapterCaps / CheckFeatureSupport) ------------------------------------------------
-inline constexpr UINT kFeatureVariableGroupSharedLimits = 72u;              // D3D12_FEATURE_VARIABLE_GROUPSHARED_LIMITS
-inline constexpr UINT kFeatureDebugBreak = 74u;                             // D3D12_FEATURE_DEBUG_BREAK
-inline constexpr UINT kFeatureLinearAlgebraSupport = 77u;                   // D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT
-// 78 is D3D12_FEATURE_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT and 80 is
-// D3D12_FEATURE_LINEAR_ALGEBRA_OPERATION_ENUMERATION.
-inline constexpr UINT kFeatureLinearAlgebraMatrixOperationSupport = 78u;
-inline constexpr UINT kFeatureLinearAlgebraOperationEnumeration = 80u;
-inline constexpr UINT kFeatureUavOfDepthStencil = 81u;                      // D3D12_FEATURE_UAV_OF_DEPTH_STENCIL
+enum ApiFeature : UINT {
+    kFeatureVariableGroupSharedLimits = 72u,          // D3D12_FEATURE_VARIABLE_GROUPSHARED_LIMITS
+    kFeatureDebugBreak = 74u,                         // D3D12_FEATURE_DEBUG_BREAK
+    kFeatureLinearAlgebraSupport = 77u,               // D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT
+    kFeatureLinearAlgebraMatrixOperationSupport = 78u, // D3D12_FEATURE_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT
+    kFeatureLinearAlgebraOperationEnumeration = 80u,  // D3D12_FEATURE_LINEAR_ALGEBRA_OPERATION_ENUMERATION
+    kFeatureUavOfDepthStencil = 81u,                  // D3D12_FEATURE_UAV_OF_DEPTH_STENCIL
+};
 
 // ---- D3D12 DDI GetCaps IDs and minimum negotiated DDI builds -------------------------------------------------------
 // Each minimum below is the gate of D3D12Core 1.621 on the negotiated index: index 0x51 is DDI build 0122 and index
@@ -83,13 +83,15 @@ inline constexpr size_t kLinearAlgebraMatrixOpSizeV5 = 40u;
 inline constexpr UINT kBarrierSyncConvertLinearAlgebraMatrix = 0x20000000u; // D3D12_BARRIER_SYNC_CONVERT_LINEAR_ALGEBRA_MATRIX
 
 // Linear Algebra operation types (D3D12_LINEAR_ALGEBRA_OPERATION_TYPE, 0..5) and 0x45a entry byte strides.
-inline constexpr UINT kLinearAlgebraOpMatrixConstruction = 0u;
-inline constexpr UINT kLinearAlgebraOpWaveMatrixMultiply = 1u;
-inline constexpr UINT kLinearAlgebraOpThreadGroupMatrixMultiply = 2u;
-inline constexpr UINT kLinearAlgebraOpThreadVectorMatrixMultiply = 3u;
-inline constexpr UINT kLinearAlgebraOpThreadOuterProduct = 4u;
-inline constexpr UINT kLinearAlgebraOpAtomicAccumulateStore = 5u;
-inline constexpr UINT kLinearAlgebraOperationTypeCount = 6u;
+enum LinearAlgebraOperation : UINT {
+    kLinearAlgebraOpMatrixConstruction,
+    kLinearAlgebraOpWaveMatrixMultiply,
+    kLinearAlgebraOpThreadGroupMatrixMultiply,
+    kLinearAlgebraOpThreadVectorMatrixMultiply,
+    kLinearAlgebraOpThreadOuterProduct,
+    kLinearAlgebraOpAtomicAccumulateStore,
+    kLinearAlgebraOperationTypeCount,
+};
 inline constexpr size_t kLinearAlgebraOperationEntryStrides[kLinearAlgebraOperationTypeCount] = {
     36u, 36u, 48u, 20u, 8u, 12u,
 };
