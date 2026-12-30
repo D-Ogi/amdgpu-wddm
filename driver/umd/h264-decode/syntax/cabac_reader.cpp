@@ -168,6 +168,75 @@ struct CabacLocal {
     H264_FORCEINLINE bool Error() const { return backing.bad || (bitsLeft + 7 < backing.padBits); }
 };
 
+H264_FORCEINLINE bool DecodeMvdComponent(CabacLocal<true> &reg, uint8_t *__restrict states, unsigned base,
+                                         unsigned sum, int &mvdOut, uint8_t &absOut) {
+    unsigned v = 0;
+    if (reg.Decision(states, base + (sum < 3u ? 0u : sum <= 32u ? 1u : 2u))) {
+        v = 1;
+        while (v < 9 && reg.Decision(states, base + (v < 4 ? v + 2u : 6u))) ++v;
+        if (v == 9) {
+            unsigned k = 3;
+            while (reg.Bypass()) {
+                v += 1u << k;
+                if (++k > 24 || reg.Error()) {
+                    reg.Flush();
+                    return false;
+                }
+            }
+            while (k--) v += reg.Bypass() << k;
+        }
+    }
+    mvdOut = v && reg.Bypass() ? -static_cast<int>(v) : static_cast<int>(v);
+    absOut = static_cast<uint8_t>(v > 127u ? 127u : v);
+    return true;
+}
+
+template<class Store>
+H264_FORCEINLINE bool DecodeCoeffLevels(CabacLocal<true> &reg, uint8_t *__restrict absStates, unsigned limit,
+                                        const uint8_t *positions, unsigned count, Store &store) {
+    unsigned eq1 = 0, gt1 = 0;
+    while (count) {
+        const unsigned i = positions[--count];
+        unsigned v = 0;
+        if (reg.Decision(absStates, gt1 ? 0u : (eq1 + 1u < 4u ? eq1 + 1u : 4u))) {
+            const unsigned ctx = 5u + (gt1 < limit ? gt1 : limit);
+            v = 1;
+            while (v < 14 && reg.Decision(absStates, ctx)) ++v;
+            if (v == 14) {
+                unsigned k = 0;
+                while (reg.Bypass()) {
+                    v += 1u << k;
+                    if (++k > 24 || reg.Error()) {
+                        reg.Flush();
+                        return false;
+                    }
+                }
+                while (k--) v += reg.Bypass() << k;
+            }
+        }
+        const int32_t level = static_cast<int32_t>(v + 1u);
+        store(i, reg.Bypass() ? -level : level);
+        if (v == 0) ++eq1;
+        else ++gt1;
+    }
+    reg.Flush();
+    return !reg.Error();
+}
+
+H264_FORCEINLINE void StoreDequantLuma(const uint8_t *zigZag, unsigned blockSize, int qp, int qd, int qpBase,
+                                       int qpShift, const int32_t *scale, size_t base, std::vector<int16_t> &out,
+                                       bool &any, bool &raw, unsigned i, int32_t level) {
+    raw = true;
+    const unsigned pos = zigZag[i];
+    const int64_t prod = static_cast<int64_t>(level) * scale[pos];
+    const int64_t v = qp >= qpBase ? prod * (int64_t(1) << (qd - qpShift))
+                                   : (prod + (int64_t(1) << (qpShift - 1 - qd))) >> (qpShift - qd);
+    if (!v) return;
+    if (!any) out.resize(base + blockSize, 0);
+    any = true;
+    out[base + pos] = static_cast<int16_t>(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+}
+
 } // namespace
 
 int CabacSelfTest() {
@@ -543,27 +612,9 @@ bool CabacReader::Mvd(unsigned list, unsigned x4, unsigned y4, unsigned w4, unsi
                                      : ((m_avail & 1u) ? m_left.absMvd[list][y4][comp] : 0u);
         const unsigned valB = y4 > 0 ? m_cur.absMvd[list][(y4 - 1u) * 4u + x4][comp]
                                      : ((m_avail & 2u) ? top.absMvd[list][x4][comp] : 0u);
-        const unsigned sum = valA + valB;
         const unsigned base = comp ? kCtxMvdY : kCtxMvdX;
-        unsigned v = 0;
-        if (reg.Decision(states, base + (sum < 3u ? 0u : sum <= 32u ? 1u : 2u))) {
-            v = 1;
-            while (v < 9 && reg.Decision(states, base + (v < 4 ? v + 2u : 6u))) ++v;
-            if (v == 9) {
-                unsigned k = 3;
-                while (reg.Bypass()) {
-                    v += 1u << k;
-                    if (++k > 24 || reg.Error()) {
-                        reg.Flush();
-                        return false;
-                    }
-                }
-                while (k--) v += reg.Bypass() << k;
-            }
-        }
-        const int value = v && reg.Bypass() ? -static_cast<int>(v) : static_cast<int>(v);
-        mvd[comp] = value;
-        const uint8_t stored = static_cast<uint8_t>(v > 127u ? 127u : v);
+        uint8_t stored = 0;
+        if (!DecodeMvdComponent(reg, states, base, valA + valB, mvd[comp], stored)) return false;
         for (unsigned y = y4; y < y4 + h4; ++y)
             for (unsigned x = x4; x < x4 + w4; ++x)
                 m_cur.absMvd[list][y * 4u + x][comp] = stored;
@@ -582,24 +633,7 @@ bool CabacReader::Mvd16x16L0(int mvd[2], uint8_t absOut[2]) {
         const unsigned sum = (availA ? m_left.absMvd[0][0][comp] : 0u) +
                              (availB ? top.absMvd[0][0][comp] : 0u);
         const unsigned base = comp ? kCtxMvdY : kCtxMvdX;
-        unsigned v = 0;
-        if (reg.Decision(states, base + (sum < 3u ? 0u : sum <= 32u ? 1u : 2u))) {
-            v = 1;
-            while (v < 9 && reg.Decision(states, base + (v < 4 ? v + 2u : 6u))) ++v;
-            if (v == 9) {
-                unsigned k = 3;
-                while (reg.Bypass()) {
-                    v += 1u << k;
-                    if (++k > 24 || reg.Error()) {
-                        reg.Flush();
-                        return false;
-                    }
-                }
-                while (k--) v += reg.Bypass() << k;
-            }
-        }
-        mvd[comp] = v && reg.Bypass() ? -static_cast<int>(v) : static_cast<int>(v);
-        absOut[comp] = static_cast<uint8_t>(v > 127u ? 127u : v);
+        if (!DecodeMvdComponent(reg, states, base, sum, mvd[comp], absOut[comp])) return false;
     }
     reg.Flush();
     return !reg.Error();
@@ -755,35 +789,9 @@ bool CabacReader::ReadBlock4x4(BlockCat cat, unsigned comp, unsigned blkIdx, uns
     }
     positions[count++] = static_cast<uint8_t>(last);
 
-    unsigned eq1 = 0, gt1 = 0;
     uint8_t *__restrict absStates = states + kCtxAbsLevel + kAbsCatOffset[cat];
     const unsigned limit = 4u - (cat == kCatChromaDc ? 1u : 0u);
-    while (count) {
-        const unsigned i = positions[--count];
-        unsigned v = 0;
-        if (reg.Decision(absStates, gt1 ? 0u : (eq1 + 1u < 4u ? eq1 + 1u : 4u))) {
-            const unsigned ctx = 5u + (gt1 < limit ? gt1 : limit);
-            v = 1;
-            while (v < 14 && reg.Decision(absStates, ctx)) ++v;
-            if (v == 14) {
-                unsigned k = 0;
-                while (reg.Bypass()) {
-                    v += 1u << k;
-                    if (++k > 24 || reg.Error()) {
-                        reg.Flush();
-                        return false;
-                    }
-                }
-                while (k--) v += reg.Bypass() << k;
-            }
-        }
-        const int32_t level = static_cast<int32_t>(v + 1u);
-        store(i, reg.Bypass() ? -level : level);
-        if (v == 0) ++eq1;
-        else ++gt1;
-    }
-    reg.Flush();
-    return !reg.Error();
+    return DecodeCoeffLevels(reg, absStates, limit, positions, count, store);
 }
 
 template<class Store>
@@ -809,34 +817,8 @@ bool CabacReader::ReadBlock8x8(unsigned b8, Store store) {
     }
     positions[count++] = static_cast<uint8_t>(last);
 
-    unsigned eq1 = 0, gt1 = 0;
     uint8_t *__restrict absStates = states + kCtxAbsLevel8x8;
-    while (count) {
-        const unsigned i = positions[--count];
-        unsigned v = 0;
-        if (reg.Decision(absStates, gt1 ? 0u : (eq1 + 1u < 4u ? eq1 + 1u : 4u))) {
-            const unsigned ctx = 5u + (gt1 < 4u ? gt1 : 4u);
-            v = 1;
-            while (v < 14 && reg.Decision(absStates, ctx)) ++v;
-            if (v == 14) {
-                unsigned k = 0;
-                while (reg.Bypass()) {
-                    v += 1u << k;
-                    if (++k > 24 || reg.Error()) {
-                        reg.Flush();
-                        return false;
-                    }
-                }
-                while (k--) v += reg.Bypass() << k;
-            }
-        }
-        const int32_t level = static_cast<int32_t>(v + 1u);
-        store(i, reg.Bypass() ? -level : level);
-        if (v == 0) ++eq1;
-        else ++gt1;
-    }
-    reg.Flush();
-    return !reg.Error();
+    return DecodeCoeffLevels(reg, absStates, 4u, positions, count, store);
 }
 
 bool CabacReader::Residual(BlockCat cat, unsigned comp, unsigned blkIdx, unsigned startIdx, unsigned endIdx,
@@ -856,15 +838,7 @@ bool CabacReader::Luma4(unsigned blk, int qp, const int32_t *scale, std::vector<
     const int qd = qp / 6;
     bool any = false, raw = false;
     auto store = [&](unsigned i, int32_t level) {
-        raw = true;
-        const unsigned pos = kZigZag4x4[i];
-        const int64_t prod = static_cast<int64_t>(level) * scale[pos];
-        const int64_t v = qp >= 24 ? prod * (int64_t(1) << (qd - 4))
-                                   : (prod + (int64_t(1) << (3 - qd))) >> (4 - qd);
-        if (!v) return;
-        if (!any) out.resize(base + 16, 0);
-        any = true;
-        out[base + pos] = static_cast<int16_t>(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+        StoreDequantLuma(kZigZag4x4, 16u, qp, qd, 24, 4, scale, base, out, any, raw, i, level);
     };
     if (!ReadBlock4x4(kCatLuma4x4, 0, blk, 0, 15, store)) return false;
     if (raw) nonZero |= 1u << blk;
@@ -878,15 +852,7 @@ bool CabacReader::Luma8(unsigned b8, int qp, const int32_t *scale, std::vector<i
     const int qd = qp / 6;
     bool any = false, raw = false;
     auto store = [&](unsigned i, int32_t level) {
-        raw = true;
-        const unsigned pos = kZigZag8x8[i];
-        const int64_t prod = static_cast<int64_t>(level) * scale[pos];
-        const int64_t v = qp >= 36 ? prod * (int64_t(1) << (qd - 6))
-                                   : (prod + (int64_t(1) << (5 - qd))) >> (6 - qd);
-        if (!v) return;
-        if (!any) out.resize(base + 64, 0);
-        any = true;
-        out[base + pos] = static_cast<int16_t>(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+        StoreDequantLuma(kZigZag8x8, 64u, qp, qd, 36, 6, scale, base, out, any, raw, i, level);
     };
     if (!ReadBlock8x8(b8, store)) return false;
     if (raw) nonZero |= 0xFu << (b8 * 4u);
