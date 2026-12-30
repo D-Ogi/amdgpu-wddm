@@ -96,6 +96,8 @@ def package_rule(path: str) -> tuple[str, str]:
         return "the record of the files of this package", ""
     if path == "compatibility.json":
         return "the compatibility record of this package", ""
+    if path.startswith("payload/kmd/") and path.endswith(".inf"):
+        return "the setup information of a driver set", ""
     if path.endswith(".cat"):
         return "the catalogue of a driver set", ""
     if path.endswith(".cmd"):

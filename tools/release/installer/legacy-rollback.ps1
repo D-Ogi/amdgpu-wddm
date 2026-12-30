@@ -30,10 +30,10 @@ function Get-LegacyRollbackOwnerRefusal($Owner,$State) {
     return "a rollback replaces our own driver package only: $(if($Owner){$Owner.detail}else{'no graphics card was found'})"
 }
 function Get-LegacyRollbackTarget {
-    param([string]$PackageRoot,[string]$FirmwareDir)
+    param([string]$PackageRoot,[string]$FirmwareDir,[string]$FamilyId = '')
     $integrity=Test-PackageManifest -PackageRoot $PackageRoot
     if(-not $integrity.ok){throw "rollback package integrity: $($integrity.detail)"}
-    $compat=Test-CompatibilityRecord -PackageRoot $PackageRoot -FirmwareDir $FirmwareDir -CheckedManifest $integrity.manifest
+    $compat=Test-CompatibilityRecord -PackageRoot $PackageRoot -FirmwareDir $FirmwareDir -CheckedManifest $integrity.manifest -FamilyId $FamilyId
     if(-not $compat.ok){throw "rollback package contract: $($compat.detail)"}
     $inf=Join-Path $PackageRoot 'payload\kmd\bc250kmd.inf'
     if($compat.record.no_live_rebind.method -ne 'di-install-as-set' -or

@@ -730,16 +730,21 @@ $DriverVer = $mappedQuad
 # tie: tester.29 and 29v2 both said 10/12/2026,0.7.216.100, and the 29v2 install left the tester.29 KMD on the GPU. The
 # date is pinned in the sources, not taken from the clock, so a rebuild gives the same INF.
 $rx = [regex]'(?m)^(DriverVer\s*=\s*)(\d\d/\d\d/\d{4}),(\d+\.\d+\.\d+\.\d+)(\s*)$'
-if ($rx.Matches($infText).Count -ne 1) { throw 'bc250kmd.inf: expected exactly one DriverVer line' }
 function ConvertFrom-InfDate([string]$Text, [string]$What) {
     $d = [DateTime]::MinValue
     if (-not [DateTime]::TryParseExact($Text, 'MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)) { throw "${What}: '$Text' is not an INF date (MM/dd/yyyy)" }
     return $d
 }
-$kmdDate = ConvertFrom-InfDate $rx.Match($infText).Groups[2].Value 'the KMD INF DriverVer date'
 if (-not $sources.driver_date) { throw 'release-sources.json: no driver_date (the DriverVer date of this release, MM/dd/yyyy)' }
 $driverDate = ConvertFrom-InfDate ([string]$sources.driver_date) 'release-sources.json driver_date'
-if ($driverDate -lt $kmdDate) { throw "driver_date $($sources.driver_date) is older than the KMD INF date $($kmdDate.ToString('MM/dd/yyyy'))" }
+foreach ($rf in $releaseFamilies) {
+    $rfCheckPath = Join-Path $pkg ("payload\kmd\$($rf.inf_name)")
+    $rfCheckText = [IO.File]::ReadAllText($rfCheckPath)
+    if (Test-InfHasReboot ($rfCheckText -split "`r?`n")) { throw "$($rf.inf_name): display INF must not contain Reboot (BD-152)" }
+    if ($rx.Matches($rfCheckText).Count -ne 1) { throw "$($rf.inf_name): expected exactly one DriverVer line" }
+    $rfDate = ConvertFrom-InfDate $rx.Match($rfCheckText).Groups[2].Value "$($rf.inf_name) DriverVer date"
+    if ($driverDate -lt $rfDate) { throw "driver_date $($sources.driver_date) is older than $($rf.inf_name) date $($rfDate.ToString('MM/dd/yyyy'))" }
+}
 # Inf2Cat refuses a DriverVer date after the build computer's local date (22.9.7, postdated DriverVer), so a date
 # that is tomorrow in local time fails at the catalog step after every other gate has run. Refuse it here.
 if ($driverDate -gt [DateTime]::Now.Date) { throw "driver_date $($sources.driver_date) is after today ($([DateTime]::Now.ToString('MM/dd/yyyy'))): Inf2Cat refuses a postdated DriverVer" }
@@ -1169,10 +1174,17 @@ if ($EfiKitDir) {
     '  efi kit: staged {0} file(s) into payload\efi ({1})' -f $efiCopied.Count, ($efiCopied -join ', ')
 }
 # Where each payload directory lands on the tester PC (install.ps1 does the copying).
+$familyInfByRelPath = @{}
+foreach ($rf in $releaseFamilies) {
+    $familyInfByRelPath["payload/kmd/$($rf.inf_name)"] = [string]$rf.inf_name
+    $familyInfByRelPath["payload/kmd/$($rf.cat_name)"] = [string]$rf.inf_name
+}
 function Get-InstallLocation([string]$PackagePath) {
     $leaf = Split-Path $PackagePath -Leaf
+    if ($familyInfByRelPath.ContainsKey($PackagePath)) {
+        return ('DriverStore (' + $familyInfByRelPath[$PackagePath] + ')\' + $leaf)
+    }
     switch -Regex ($PackagePath) {
-        '^payload/kmd/(bc250kmd_phoenix\.(?:inf|cat))$' { return ('DriverStore (bc250kmd_phoenix.inf)\' + $Matches[1]) }
         '^payload/kmd/(.+)$' { return ('DriverStore (bc250kmd.inf)\' + $Matches[1].Replace('/', '\')) }
         '^payload/tpm/driver/(.+)$' { return ('<InstallDir>\tpm\driver\' + $Matches[1].Replace('/', '\')) }
         '^payload/system32/' { return "%SystemRoot%\System32\$leaf" }
@@ -1206,20 +1218,27 @@ foreach ($f in $sources.files + $extra) {
     if ($driverMembersBySource.ContainsKey($packagePath)) { $packagePath = [string]$driverMembersBySource[$packagePath].path }
     $p = Join-Path $pkg ($packagePath -replace '/', '\')
     $ver = (Get-Item -LiteralPath $p).VersionInfo.FileVersion
-    $components += [ordered]@{ role = $f.component; package_path = $packagePath; source_path = [string]$f.path; install_path = (Get-InstallLocation $packagePath); version = $(if ($ver) { $ver.Trim() } else { $null }); sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+    $row = [ordered]@{ role = $f.component; package_path = $packagePath; source_path = [string]$f.path; install_path = (Get-InstallLocation $packagePath); version = $(if ($ver) { $ver.Trim() } else { $null }); sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+    if ($familyInfByRelPath.ContainsKey($packagePath)) { $row['driver_inf'] = $familyInfByRelPath[$packagePath] }
+    $components += $row
 }
 # Downloaded at install time: no package path, the same install path and SHA256 check in the control application.
-$fwInstallOwner = @{}
+$fwOwners = @{}
 foreach ($fid in $fwFamilies.Keys) {
     $ownerInf = [string]$fwFamilies[$fid].inf
     foreach ($ff in @($fwFamilies[$fid].files)) {
-        if ($ff.name -cne 'LICENSE.amdgpu' -and -not $fwInstallOwner.ContainsKey($ff.name)) { $fwInstallOwner[$ff.name] = $ownerInf }
+        if ($ff.name -ceq 'LICENSE.amdgpu') { continue }
+        if (-not $fwOwners.ContainsKey($ff.name)) { $fwOwners[$ff.name] = @() }
+        if ($fwOwners[$ff.name] -cnotcontains $ownerInf) { $fwOwners[$ff.name] += $ownerInf }
     }
 }
 foreach ($f in $fwFiles) {
+    $owners = if ($fwOwners.ContainsKey($f.name)) { @($fwOwners[$f.name]) } else { @() }
     $fwInstalled = if ($f.name -ceq 'LICENSE.amdgpu') { '<InstallDir>\licenses\LICENSE.amdgpu' }
-        else { "DriverStore ($($fwInstallOwner[$f.name]))\$($f.name)" }
-    $components += [ordered]@{ role = 'firmware'; package_path = $null; install_path = $fwInstalled; version = $null; sha256 = $f.sha256 }
+        else { "DriverStore ($($owners[0]))\$($f.name)" }
+    $fwRow = [ordered]@{ role = 'firmware'; package_path = $null; install_path = $fwInstalled; version = $null; sha256 = $f.sha256 }
+    if ($owners.Count -eq 1) { $fwRow['driver_inf'] = $owners[0] }
+    $components += $fwRow
 }
 # The optional components of this release (installer\components.ps1): our llama.cpp build and our Ollama build are
 # release assets, not package files. tools\release\components.json is the pinned list; this writes it into the package

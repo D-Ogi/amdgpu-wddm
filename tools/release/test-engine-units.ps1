@@ -56,8 +56,9 @@ $fwPin = [pscustomobject]@{ commit = ('0' * 40); install_dir = 'C:\BC250\firmwar
 $infGood = "[Version]`r`nSignature = `"`$Windows NT`$`"`r`n`r`n[Manufacturer]`r`n%P% = Models,NTamd64`r`n`r`n[Models.NTamd64]`r`n%D% = Bc250_Install, PCI\VEN_1002&DEV_13FE`r`n`r`n[Bc250_Install]`r`nCopyFiles = F`r`n"
 $infLegacy = $infGood -replace 'CopyFiles', "Reboot`r`nCopyFiles"
 function New-FakePackage {
-    param([string]$Dir, [string]$Version = '0.7.199.100-test.1', [string]$Inf = $infGood, [switch]$NoRecord, [scriptblock]$EditRecord, $Firmware = $fwPin, [AllowNull()][AllowEmptyString()][string]$RecordText = $null, [switch]$RawRecord, [switch]$Setup)
+    param([string]$Dir, [string]$Version = '0.7.199.100-test.1', [string]$Inf = $infGood, [string]$PhoenixInf = '', [switch]$NoRecord, [scriptblock]$EditRecord, $Firmware = $fwPin, [AllowNull()][AllowEmptyString()][string]$RecordText = $null, [switch]$RawRecord, [switch]$Setup)
     Write-Text (Join-Path $Dir 'payload\kmd\bc250kmd.inf') $Inf
+    if ($PhoenixInf) { Write-Text (Join-Path $Dir 'payload\kmd\bc250kmd_phoenix.inf') $PhoenixInf }
     Write-Text (Join-Path $Dir 'payload\kmd\bc250kmd.sys') "kmd image $Version"
     Write-Text (Join-Path $Dir 'installer\registry-defaults.json') '{ "schema": 1, "defaults": { "parameters": { "DpmMode": 1 }, "desktop_router": { "DwmForceCpu": 0 } } }'
     Write-Text (Join-Path $Dir 'installer\deferred-driver.ps1') ([IO.File]::ReadAllText((Join-Path $Installer 'deferred-driver.ps1')))
@@ -68,17 +69,17 @@ function New-FakePackage {
     elseif (-not $NoRecord) {
         $rec = New-CompatibilityRecord -PackageRoot $Dir -Version $Version -Firmware $Firmware -KmdBuild '0.7.199.1' -KmdAbi '0x000700C7' -DriverVer '0.7.199.100'
         if ($EditRecord) { & $EditRecord $rec }
-        Write-Text (Join-Path $Dir 'compatibility.json') ($rec | ConvertTo-Json -Depth 6)
+        Write-Text (Join-Path $Dir 'compatibility.json') ($rec | ConvertTo-Json -Depth 8)
     }
     $files = @(Get-ChildItem -LiteralPath $Dir -Recurse -File | Where-Object { $_.Name -ne 'manifest.json' } | Sort-Object FullName | ForEach-Object {
             [ordered]@{ path = ($_.FullName.Substring($Dir.TrimEnd('\').Length + 1) -replace '\\', '/'); sha256 = (Get-Sha256 $_.FullName); size = $_.Length } })
     $m = [ordered]@{ schema = 1; name = "pkg-$Version"; release = $Version; version = $Version; kmd_version = '0.7.199.100'; kmd_build = '0.7.199.1'; kmd_abi = '0x000700C7'
-        firmware = $fwPin; components = @([ordered]@{ role = 'kmd'; package_path = 'payload/kmd/bc250kmd.sys'; sha256 = (Get-Sha256 (Join-Path $Dir 'payload\kmd\bc250kmd.sys')) }); files = $files }
+        firmware = $Firmware; components = @([ordered]@{ role = 'kmd'; package_path = 'payload/kmd/bc250kmd.sys'; sha256 = (Get-Sha256 (Join-Path $Dir 'payload\kmd\bc250kmd.sys')) }); files = $files }
     if ($Setup) {
         $se = Join-Path (Split-Path -Parent $Dir.TrimEnd('\')) 'setup.exe'
         $m.setup = [ordered]@{ file = 'setup.exe'; sha256 = (Get-Sha256 $se); size = (Get-Item -LiteralPath $se).Length }
     }
-    Write-Text (Join-Path $Dir 'manifest.json') ($m | ConvertTo-Json -Depth 6)
+    Write-Text (Join-Path $Dir 'manifest.json') ($m | ConvertTo-Json -Depth 8)
     return (Get-Content -LiteralPath (Join-Path $Dir 'manifest.json') -Raw | ConvertFrom-Json)
 }
 $fwDir = Join-Path $work 'firmware-good'
@@ -609,6 +610,51 @@ foreach ($c in @(@{ name = 'JSON null'; text = 'null' }, @{ name = 'a number'; t
     [void](New-FakePackage -Dir $d -RawRecord -RecordText $c.text)
     $cv = Test-CompatibilityRecord -PackageRoot $d
     Check ((-not $cv.ok) -and ($null -eq $cv.record) -and (@($cv.reasons | Where-Object { $_ -in 'compat.unknown-schema', 'compat.unreadable' }).Count -ge 1)) "$($c.name) as the record: refused ($(@($cv.reasons) -join ', '))"
+}
+# Multi-family 2-INF compatibility record: firmware.families cross-check and strict -FamilyId folder validation.
+$cyanNames = @(Get-DriverStoreFirmwareNames -FamilyId 'cyan-skillfish')
+$phxNames = @(Get-DriverStoreFirmwareNames -FamilyId 'phoenix')
+$licRow = [ordered]@{ name = 'LICENSE.amdgpu'; path = 'LICENSE.amdgpu'; sha256 = (Get-TextSha 'licence-multi'); size = 'licence-multi'.Length }
+$cyanRows = @(foreach ($n in $cyanNames) { $txt = "blob-$n"; [ordered]@{ name = $n; path = "amdgpu/$n"; sha256 = (Get-TextSha $txt); size = $txt.Length } }) + @($licRow)
+$phxRows = @(foreach ($n in $phxNames) { $txt = "blob-$n"; [ordered]@{ name = $n; path = "amdgpu/$n"; sha256 = (Get-TextSha $txt); size = $txt.Length } }) + @($licRow)
+$unionRows = @($cyanRows | Where-Object { $_.name -cne 'LICENSE.amdgpu' }) + @($phxRows)
+$multiFwPin = [ordered]@{
+    delivery = 'driver-store-v1'; commit = ('a' * 40); install_dir = '%13%'
+    url_templates = @('https://example.invalid/{path}?id={commit}')
+    files = $unionRows
+    families = [ordered]@{
+        'cyan-skillfish' = [ordered]@{ inf = 'bc250kmd.inf'; cat = 'bc250kmd.cat'; files = $cyanRows }
+        'phoenix'        = [ordered]@{ inf = 'bc250kmd_phoenix.inf'; cat = 'bc250kmd_phoenix.cat'; files = $phxRows }
+    }
+}
+$infPhxGood = $infGood -replace 'DEV_13FE', 'DEV_15BF&SUBSYS_381217AA&REV_04'
+$multiPkg = Join-Path $work 'compat-multi-ok'
+[void](New-FakePackage -Dir $multiPkg -PhoenixInf $infPhxGood -Firmware $multiFwPin)
+$cyanFwDir = Join-Path $work 'fw-multi-cyan'
+$phxFwDir = Join-Path $work 'fw-multi-phx'
+$unionFwDir = Join-Path $work 'fw-multi-union'
+foreach ($n in $cyanNames) { Write-Text (Join-Path $cyanFwDir $n) "blob-$n"; Write-Text (Join-Path $unionFwDir $n) "blob-$n" }
+foreach ($n in $phxNames) { Write-Text (Join-Path $phxFwDir $n) "blob-$n"; Write-Text (Join-Path $unionFwDir $n) "blob-$n" }
+foreach ($fd in $cyanFwDir, $phxFwDir, $unionFwDir) { Write-Text (Join-Path $fd 'LICENSE.amdgpu') 'licence-multi' }
+Check (Test-CompatibilityRecord -PackageRoot $multiPkg).ok '2-INF compatibility record verifies without -FirmwareDir'
+Check (Test-CompatibilityRecord -PackageRoot $multiPkg -FirmwareDir $cyanFwDir -FamilyId 'cyan-skillfish').ok '2-INF compatibility: Cyan folder verifies with -FamilyId cyan-skillfish'
+Check (Test-CompatibilityRecord -PackageRoot $multiPkg -FirmwareDir $phxFwDir -FamilyId 'phoenix').ok '2-INF compatibility: Phoenix folder verifies with -FamilyId phoenix'
+Check (Test-CompatibilityRecord -PackageRoot $multiPkg -FirmwareDir $unionFwDir -FamilyId 'phoenix').ok '2-INF compatibility: union folder verifies with -FamilyId phoenix'
+$cv = Test-CompatibilityRecord -PackageRoot $multiPkg -FirmwareDir $cyanFwDir -FamilyId 'phoenix'
+Check ((-not $cv.ok) -and (@($cv.reasons) -contains 'compat.firmware-incomplete')) '2-INF compatibility: Cyan-only folder refused for -FamilyId phoenix'
+$cv = Test-CompatibilityRecord -PackageRoot $multiPkg -FirmwareDir $phxFwDir -FamilyId 'cyan-skillfish'
+Check ((-not $cv.ok) -and (@($cv.reasons) -contains 'compat.firmware-incomplete')) '2-INF compatibility: Phoenix-only folder refused for -FamilyId cyan-skillfish'
+$cv = Test-CompatibilityRecord -PackageRoot $multiPkg -FirmwareDir $cyanFwDir -FamilyId 'unknown-gpu'
+Check ((-not $cv.ok) -and (@($cv.reasons) -contains 'compat.firmware-incomplete')) '2-INF compatibility: unknown -FamilyId refused'
+foreach ($mc in @(
+        @{ name = 'missing firmware.families in record'; edit = { param($r) $r.firmware.Remove('families') } }
+        @{ name = 'mismatched family inf'; edit = { param($r) $r.firmware.families['phoenix'].inf = 'other.inf' } }
+        @{ name = 'mismatched family cat'; edit = { param($r) $r.firmware.families['phoenix'].cat = 'other.cat' } }
+        @{ name = 'mismatched family file hash'; edit = { param($r) $r.firmware.families['phoenix'].files[0].sha256 = ('0' * 64) } })) {
+    $md = Join-Path $work ('compat-multi-' + ($mc.name -replace '[^a-z0-9]+', '-'))
+    [void](New-FakePackage -Dir $md -PhoenixInf $infPhxGood -Firmware $multiFwPin -EditRecord $mc.edit)
+    $cv = Test-CompatibilityRecord -PackageRoot $md
+    Check ((-not $cv.ok) -and (@($cv.reasons) -contains 'compat.firmware')) "2-INF compatibility ($($mc.name)): refused ($(@($cv.reasons) -join ', '))"
 }
 
 '[G-STAGE] pending restarts: a phase advances only with positive evidence of a new boot (R1, Get-PendingRestart)'

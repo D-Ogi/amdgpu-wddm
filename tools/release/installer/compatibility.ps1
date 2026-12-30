@@ -80,7 +80,7 @@ function New-CompatibilityRecord {
 # (a kept repair set or a prepared folder). Package integrity (manifest.json) is checked first: the record is one of
 # its files.
 function Test-CompatibilityRecord {
-    param([Parameter(Mandatory)][string]$PackageRoot, [string]$FirmwareDir, $CheckedManifest)
+    param([Parameter(Mandatory)][string]$PackageRoot, [string]$FirmwareDir, $CheckedManifest, [string]$FamilyId = '')
     $reasons = New-Object System.Collections.ArrayList
     $details = New-Object System.Collections.ArrayList
     function Add-Reason([string]$Id, [string]$Detail) { [void]$reasons.Add($Id); [void]$details.Add("${Id}: $Detail") }
@@ -160,18 +160,46 @@ function Test-CompatibilityRecord {
                     $recordFile = @($rec.firmware.files | Where-Object { $_.name -ceq $f.name })[0]
                     if ($recordFile.size -ne $f.size) { throw 'firmware size differs from manifest' }
                 }
+                $mHasFam = Test-FirmwareProp $m.firmware 'families'
+                $rHasFam = Test-FirmwareProp $rec.firmware 'families'
+                if ($mHasFam -ne $rHasFam) { throw 'firmware families map presence differs from manifest' }
+                if ($mHasFam) {
+                    $mFamMap = Get-FirmwareProp $m.firmware 'families'
+                    $rFamMap = Get-FirmwareProp $rec.firmware 'families'
+                    $mKeys = @(Get-FirmwareFamilyKeys $mFamMap | Sort-Object)
+                    $rKeys = @(Get-FirmwareFamilyKeys $rFamMap | Sort-Object)
+                    if (($mKeys -join ';') -cne ($rKeys -join ';')) { throw 'firmware families keys differ from manifest' }
+                    foreach ($fid in $mKeys) {
+                        $mf = Get-FirmwareProp $mFamMap $fid
+                        $rf = Get-FirmwareProp $rFamMap $fid
+                        if ([string](Get-FirmwareProp $mf 'inf') -cne [string](Get-FirmwareProp $rf 'inf')) { throw "firmware family '$fid' INF differs from manifest" }
+                        if ([string](Get-FirmwareProp $mf 'cat') -cne [string](Get-FirmwareProp $rf 'cat')) { throw "firmware family '$fid' CAT differs from manifest" }
+                        $mFamFiles = @(@(Get-FirmwareProp $mf 'files') | ForEach-Object { "$($_.name)=$(([string]$_.sha256).ToUpperInvariant())=$([long]$_.size)" } | Sort-Object)
+                        $rFamFiles = @(@(Get-FirmwareProp $rf 'files') | ForEach-Object { "$($_.name)=$(([string]$_.sha256).ToUpperInvariant())=$([long]$_.size)" } | Sort-Object)
+                        if (-not $mFamFiles.Count -or (($mFamFiles -join ';') -cne ($rFamFiles -join ';'))) { throw "firmware family '$fid' file set differs from manifest" }
+                    }
+                }
             }
         } catch { Add-Reason 'compat.firmware' $_.Exception.Message }
         if ($FirmwareDir) {
-            $bad = Test-FirmwareFolder $m.firmware $FirmwareDir
-            if ($bad.Count -and (Test-FirmwareProp $m.firmware 'families')) {
-                $anyFamilyOk = $false
-                foreach ($fid in (Get-FirmwareFamilyKeys (Get-FirmwareProp $m.firmware 'families'))) {
-                    if ((Test-FirmwareFolder (Get-FamilyFirmware -Firmware $m.firmware -FamilyId $fid) $FirmwareDir).Count -eq 0) {
-                        $anyFamilyOk = $true; break
-                    }
+            if ($FamilyId) {
+                try {
+                    $targetFw = Get-FamilyFirmware -Firmware $m.firmware -FamilyId $FamilyId
+                    $bad = Test-FirmwareFolder $targetFw $FirmwareDir
+                } catch {
+                    $bad = @($_.Exception.Message)
                 }
-                if ($anyFamilyOk) { $bad = @() }
+            } else {
+                $bad = Test-FirmwareFolder $m.firmware $FirmwareDir
+                if ($bad.Count -and (Test-FirmwareProp $m.firmware 'families')) {
+                    $anyFamilyOk = $false
+                    foreach ($fid in (Get-FirmwareFamilyKeys (Get-FirmwareProp $m.firmware 'families'))) {
+                        if ((Test-FirmwareFolder (Get-FamilyFirmware -Firmware $m.firmware -FamilyId $fid) $FirmwareDir).Count -eq 0) {
+                            $anyFamilyOk = $true; break
+                        }
+                    }
+                    if ($anyFamilyOk) { $bad = @() }
+                }
             }
             if ($bad.Count) { Add-Reason 'compat.firmware-incomplete' "${FirmwareDir}: $($bad -join '; ')" }
         }

@@ -313,6 +313,8 @@ function Invoke-Preflight {
         $script:TargetFamilyId = [string]$targetFam.family_id
         $script:TargetInfName  = [string]$targetFam.inf_name
         $script:TargetCatName  = [string]$targetFam.cat_name
+    } elseif ($dev.Count -eq 1) {
+        Add-Check 'BC-250 GPU' 'fail' "detected device '$targetDevId' does not map to a release driver family" 'gpu.family-unknown'
     }
 
     # The detail names the source that decided; a firmware without Secure Boot reads "off (not built into the firmware)".
@@ -1478,10 +1480,10 @@ $notes = @(Get-ChildItem -LiteralPath $package -File -Filter 'RELEASE-NOTES*.md'
 # only when it verifies (G-RB, Ph 3).
 $compat = $null
 if ($action.action -ne 'verify' -and $script:Manifest) {
-    try { $cv = Test-CompatibilityRecord -PackageRoot $package -CheckedManifest $script:Manifest; $compat = [ordered]@{ ok = $cv.ok; reasons = @($cv.reasons) }; if (-not $cv.ok) { Write-Log "   compatibility record: $($cv.detail)" } } catch { Write-Log "   compatibility record: $($_.Exception.Message)" }
+    try { $cv = Test-CompatibilityRecord -PackageRoot $package -CheckedManifest $script:Manifest -FamilyId $script:TargetFamilyId; $compat = [ordered]@{ ok = $cv.ok; reasons = @($cv.reasons) }; if (-not $cv.ok) { Write-Log "   compatibility record: $($cv.detail)" } } catch { Write-Log "   compatibility record: $($_.Exception.Message)" }
 }
 if($legacyRollback) {
-    $script:RollbackTarget=Get-LegacyRollbackTarget -PackageRoot $package -FirmwareDir $FirmwareDir
+    $script:RollbackTarget=Get-LegacyRollbackTarget -PackageRoot $package -FirmwareDir $FirmwareDir -FamilyId $script:TargetFamilyId
     $refusal = if ($early) { Get-LegacyRollbackStateRefusal $early } else { Get-LegacyRollbackStateRefusal ([pscustomobject]@{}) }
     if (-not $refusal -and -not $script:DryRunMode) { $refusal = Get-LegacyRollbackOwnerRefusal $script:DriverOwner $early }
     if ($refusal) { throw $refusal }
