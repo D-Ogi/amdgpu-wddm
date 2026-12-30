@@ -3993,7 +3993,7 @@
   {
    "name": "RADV_BC250_SW_VRS_TIER2",
    "where": "mesa-wddm src/amd/vulkan/radv_physical_device.c (BC250_ENV_BOOL, unified RADV line)",
-   "does": "opt-in lab switch of the GFX1013 software VRS Tier 2 route, off by default: the release flavour has no lookup and takes the code default",
+   "does": "opt-out lab switch of the GFX1013 software VRS Tier 2 route, on by default: the release flavour has no lookup and takes the code default",
    "lab": {
     "every": [
      "d3d11/amdgpu_wddm_radv.dll",
