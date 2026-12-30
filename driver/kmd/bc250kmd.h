@@ -1914,9 +1914,6 @@ int ConnectionChangeApplyTargetState(_Inout_ BC250_DEVICE* Device, ULONG TargetI
 BOOLEAN ConnectionChangePathActiveForTarget(_In_ BC250_DEVICE* Device, ULONG TargetId);
 void ConnectionChangePathSetActiveForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Active);
 void ConnectionChangePathForgetForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId);
-BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device);
-void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active);
-void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device);
 void DisplayLifecycleStartReset(_Inout_ BC250_DEVICE* Device);
 NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
                                    _In_ CONST DXGKARG_DISPLAYDETECTCONTROL* Control);

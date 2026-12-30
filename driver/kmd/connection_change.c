@@ -156,21 +156,6 @@ void ConnectionChangePathForgetForTarget(_Inout_ BC250_DEVICE* Device, ULONG Tar
     KeReleaseSpinLock(&s->Lock, irql);
 }
 
-BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device)
-{
-    return ConnectionChangePathActiveForTarget(Device, BC250_CHILD_UID);
-}
-
-void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active)
-{
-    ConnectionChangePathSetActiveForTarget(Device, BC250_CHILD_UID, Active);
-}
-
-void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device)
-{
-    ConnectionChangePathForgetForTarget(Device, BC250_CHILD_UID);
-}
-
 NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
                                    _In_ CONST DXGKARG_DISPLAYDETECTCONTROL* Control)
 {

@@ -369,14 +369,14 @@ int main(void)
         dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
         dev.DcnCaps = &Bc250DcnCaps201;
         ConnectionChangeInitialize(&dev);
-        CHECK(!ConnectionChangePathActive(&dev));
-        ConnectionChangePathSetActive(&dev, TRUE);
-        CHECK(ConnectionChangePathActive(&dev));
+        CHECK(!ConnectionChangePathActiveForTarget(&dev, BC250_CHILD_UID));
+        ConnectionChangePathSetActiveForTarget(&dev, BC250_CHILD_UID, TRUE);
+        CHECK(ConnectionChangePathActiveForTarget(&dev, BC250_CHILD_UID));
         CHECK(dev.ConnectionChange.PathState[0] == 2ul && dev.ConnectionChange.PathState[1] == 0ul);
         dev.ConnectionChange.PathState[1] = 2ul;
         dev.ConnectionChange.PathState[2] = 1ul;
         ConnectionChangeStartReset(&dev);
-        CHECK(!ConnectionChangePathActive(&dev));
+        CHECK(!ConnectionChangePathActiveForTarget(&dev, BC250_CHILD_UID));
         CHECK(dev.ConnectionChange.PathState[0] == 0ul && dev.ConnectionChange.PathState[1] == 0ul &&
               dev.ConnectionChange.PathState[2] == 0ul && dev.ConnectionChange.PathState[3] == 0ul);
     }
