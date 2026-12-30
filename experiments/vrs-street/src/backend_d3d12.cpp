@@ -129,15 +129,15 @@ public:
     StreetRateMap m_rates;
     RateObservation m_observation;
     ID3D12PipelineState* m_observePso = nullptr;
-    ID3D12QueryHeap* m_opaqueStats = nullptr;
-    ID3D12Resource* m_opaqueReadback = nullptr;
-    UINT m_opaqueCount = 0;
-    // Optional diagnostic timestamps follow the opaque statistics in the same buffer.
-    static constexpr size_t kMapTickOffset = sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) * kRateCount;
-    static constexpr size_t kDiagnosticBytes = kMapTickOffset + 2 * kRateCount * sizeof(UINT64);
-    static_assert(kMapTickOffset % 8 == 0, "ResolveQueryData requires 8-byte alignment");
-    ID3D12QueryHeap* m_mapTimers = nullptr;
-    double m_mapTickUs = 0;
+    ID3D12QueryHeap* m_rateStats = nullptr;
+    ID3D12Resource* m_rateReadback = nullptr;
+    UINT m_rateCount = 0;
+    // Optional diagnostic timestamps follow the pipeline statistics in the same buffer.
+    static constexpr size_t kRateTickOffset = sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) * kRateCount;
+    static constexpr size_t kDiagnosticBytes = kRateTickOffset + 2 * kRateCount * sizeof(UINT64);
+    static_assert(kRateTickOffset % 8 == 0, "ResolveQueryData requires 8-byte alignment");
+    ID3D12QueryHeap* m_rateTimers = nullptr;
+    double m_rateTickUs = 0;
     ID3D12Resource* m_mapReadback = nullptr;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT m_mapLayout{};
     size_t m_mapStride = 0;
@@ -212,29 +212,48 @@ public:
         return true;
     }
 
-    bool ReadOpaqueCounts(BenchResult& result) override {
-        auto& out = result.opaquePsInvocations;
-        if (!m_opaqueReadback || m_opaqueCount != kRateCount) return false;
+    void ResolveRateCounts(UINT index) {
+        m_cmd->EndQuery(m_rateStats, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, index);
+        m_cmd->ResolveQueryData(m_rateStats, D3D12_QUERY_TYPE_PIPELINE_STATISTICS,
+            index, 1, m_rateReadback, sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) * index);
+        if (index == m_rateCount) ++m_rateCount;
+    }
+
+    void StartRateTimer(UINT index) {
+        if (m_rateTimers) m_cmd->EndQuery(m_rateTimers, D3D12_QUERY_TYPE_TIMESTAMP, 2 * index);
+    }
+
+    void StopRateTimer(UINT index) {
+        if (!m_rateTimers) return;
+        const UINT first = 2 * index;
+        m_cmd->EndQuery(m_rateTimers, D3D12_QUERY_TYPE_TIMESTAMP, first + 1);
+        m_cmd->ResolveQueryData(m_rateTimers, D3D12_QUERY_TYPE_TIMESTAMP, first, 2,
+                                m_rateReadback, kRateTickOffset + first * sizeof(UINT64));
+    }
+
+    bool ReadRateCounts(BenchResult& result) override {
+        auto& out = result.ratePsInvocations;
+        if (!m_rateReadback || m_rateCount != kRateCount) return false;
         using Stats = D3D12_QUERY_DATA_PIPELINE_STATISTICS;
         out.reserve(kRateCount);
         const D3D12_RANGE bytes{0, kDiagnosticBytes};
         void* data = nullptr;
-        if (FAILED(m_opaqueReadback->Map(0, &bytes, &data)) || !data) return false;
+        if (FAILED(m_rateReadback->Map(0, &bytes, &data)) || !data) return false;
         const auto* stats = static_cast<const Stats*>(data);
         for (UINT i = 0; i < kRateCount; ++i) out.push_back(stats[i].PSInvocations);
-        if (m_mapTimers) {
-            result.mapIntervalUs.reserve(kRateCount);
-            const auto* ticks = reinterpret_cast<const UINT64*>(static_cast<const uint8_t*>(data) + kMapTickOffset);
+        if (m_rateTimers) {
+            result.rateIntervalUs.reserve(kRateCount);
+            const auto* ticks = reinterpret_cast<const UINT64*>(static_cast<const uint8_t*>(data) + kRateTickOffset);
             for (UINT i = 0; i < 2 * kRateCount; i += 2) {
                 if (ticks[i + 1] < ticks[i]) {
-                    result.mapIntervalUs.clear();
+                    result.rateIntervalUs.clear();
                     break;
                 }
-                result.mapIntervalUs.push_back(static_cast<double>(ticks[i + 1] - ticks[i]) * m_mapTickUs);
+                result.rateIntervalUs.push_back(static_cast<double>(ticks[i + 1] - ticks[i]) * m_rateTickUs);
             }
         }
         const D3D12_RANGE noWrites{};
-        m_opaqueReadback->Unmap(0, &noWrites);
+        m_rateReadback->Unmap(0, &noWrites);
         return m_observation.Read(result);
     }
     double GetInitLoadMs() const override { return m_initLoadMs; }
@@ -618,20 +637,20 @@ public:
             D3D12_QUERY_HEAP_DESC desc{};
             desc.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS;
             desc.Count = kRateCount;
-            if (FAILED(m_dev->CreateQueryHeap(&desc, IID_PPV_ARGS(&m_opaqueStats))))
+            if (FAILED(m_dev->CreateQueryHeap(&desc, IID_PPV_ARGS(&m_rateStats))))
                 return fail("vrs_pipeline_statistics_unavailable");
             D3D12_HEAP_PROPERTIES heap{};
             heap.Type = D3D12_HEAP_TYPE_READBACK;
             const auto buffer = MakeBufferDesc(kDiagnosticBytes);
             if (FAILED(m_dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
-                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&m_opaqueReadback))))
+                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&m_rateReadback))))
                 return fail("vrs_statistics_readback_allocation_failed");
             desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
             desc.Count = 2 * kRateCount;
             UINT64 frequency = 0;
             if (SUCCEEDED(m_queue->GetTimestampFrequency(&frequency)) && frequency &&
-                SUCCEEDED(m_dev->CreateQueryHeap(&desc, IID_PPV_ARGS(&m_mapTimers))))
-                m_mapTickUs = 1e6 / static_cast<double>(frequency);
+                SUCCEEDED(m_dev->CreateQueryHeap(&desc, IID_PPV_ARGS(&m_rateTimers))))
+                m_rateTickUs = 1e6 / static_cast<double>(frequency);
         }
         if (cfg.UseRateMap() && !m_rates.Init(m_dev, m_cmd, m_width, m_height,
                 rates.ShadingRateImageTileSize, SrvCpu(kVrsUav), m_srvStride, outError)) {
@@ -1540,22 +1559,19 @@ public:
         // ---- Pass 1c: Opaque Geometry ----
         const bool buildRates = isWorld && m_rates.list && !m_tsSuppress;
         const bool useRates = buildRates && m_rates.ready && frameIdx != 0;
-        const bool measureOpaque = isWorld && m_opaqueStats && !m_tsSuppress &&
+        const bool measureOpaque = isWorld && m_rateStats && !m_tsSuppress &&
             frameIdx >= kRateStart && frameIdx < kRateStart + kRateCount;
         if (measureOpaque) m_observation.Bind(m_cmd, frameIdx - kRateStart);
         if (useRates) m_rates.Bind(true);
         if (measureOpaque)
-            m_cmd->BeginQuery(m_opaqueStats, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, frameIdx - kRateStart);
+            m_cmd->BeginQuery(m_rateStats, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, frameIdx - kRateStart);
         m_cmd->SetPipelineState(measureOpaque ? m_observePso : psoScene);
         for (const auto& sl : m_geom.solidSlices) {
             m_cmd->DrawIndexedInstanced(sl.indexCount, sl.instanceCount, sl.indexOffset, sl.vertexOffset, sl.instanceOffset);
         }
         if (measureOpaque) {
             const UINT index = frameIdx - kRateStart;
-            m_cmd->EndQuery(m_opaqueStats, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, index);
-            m_cmd->ResolveQueryData(m_opaqueStats, D3D12_QUERY_TYPE_PIPELINE_STATISTICS,
-                index, 1, m_opaqueReadback, sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) * index);
-            if (index == m_opaqueCount) ++m_opaqueCount;
+            ResolveRateCounts(index);
             if (index + 1 == kRateCount) m_observation.Finish(m_cmd);
         }
         if (useRates) m_rates.Bind(false);
@@ -1678,20 +1694,14 @@ public:
         };
         // Both diagnostic runs include the transition to post-processing.
         // Only the requested run also builds the map for the following frame.
-        const bool timeMap = measureOpaque && m_mapTimers;
-        if (timeMap) m_cmd->EndQuery(m_mapTimers, D3D12_QUERY_TYPE_TIMESTAMP, 2 * (frameIdx - kRateStart));
+        if (measureOpaque) StartRateTimer(frameIdx - kRateStart);
         m_cmd->ResourceBarrier(2, b2Start);
         if (buildRates) {
             const auto coarse = m_cfg.streetPass == vrs::StreetPass::Map1x1
                 ? D3D12_SHADING_RATE_1X1 : D3D12_SHADING_RATE_2X2;
             m_rates.Build(frameCbGpu, SrvGpu(kSrvPairSceneDepth), SrvGpu(kVrsUav), coarse);
         }
-        if (timeMap) {
-            const UINT first = 2 * (frameIdx - kRateStart);
-            m_cmd->EndQuery(m_mapTimers, D3D12_QUERY_TYPE_TIMESTAMP, first + 1);
-            m_cmd->ResolveQueryData(m_mapTimers, D3D12_QUERY_TYPE_TIMESTAMP, first, 2,
-                                    m_opaqueReadback, kMapTickOffset + first * sizeof(UINT64));
-        }
+        if (measureOpaque) StopRateTimer(frameIdx - kRateStart);
         m_cmd->RSSetViewports(1, &vpFull);
         m_cmd->RSSetScissorRects(1, &scFull);
 
@@ -1960,7 +1970,7 @@ public:
             m_crowdDraws.AbandonForUnsafeTeardown();
             m_rateImages.clear();
             m_mapCount = 0;
-            m_opaqueCount = 0;
+            m_rateCount = 0;
             m_sceneLoaded = false;
             m_studioLoaded = false;
             m_meshPipelineReady = false;
@@ -1990,13 +2000,13 @@ public:
         m_rates.Release();
         SafeRel12(m_observePso);
         m_observation.Release();
-        SafeRel12(m_opaqueStats);
-        SafeRel12(m_mapTimers);
-        SafeRel12(m_opaqueReadback);
+        SafeRel12(m_rateStats);
+        SafeRel12(m_rateTimers);
+        SafeRel12(m_rateReadback);
         SafeRel12(m_mapReadback);
         m_mapCount = 0;
         m_rateImages.clear();
-        m_opaqueCount = 0;
+        m_rateCount = 0;
         SafeRel12(m_cmd6);
         SafeRel12(m_cmd);
         for (uint32_t i = 0; i < kFrames; ++i) SafeRel12(m_alloc[i]);

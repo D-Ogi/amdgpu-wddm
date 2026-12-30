@@ -522,9 +522,9 @@ void TestVrsReport() {
 
     cfg.vrsDiagnostics = true;
     run.segment = "diagnostic_off";
-    run.mapIntervalUs.assign(kRateCount, 1.25);
+    run.rateIntervalUs.assign(kRateCount, 1.25);
     EXPECT(report().find("\"vrs_map_interval_us\": [1.25, 1.25") != std::string::npos);
-    run.mapIntervalUs.pop_back();
+    run.rateIntervalUs.pop_back();
     EXPECT(report().find("\"vrs_map_interval_us\": null") != std::string::npos);
 }
 

@@ -764,8 +764,8 @@ static BenchResult RunApiSession(ApiKind api,
     if (cfg.vrsDiagnostics) {
         res.nullAvgFps = true;
         for (auto& scene : res.scenes) scene.nullAvgFps = true;
-        if (res.valid && (!backend->ReadOpaqueCounts(res) || res.opaquePsInvocations.size() != kRateCount ||
-                std::find(res.opaquePsInvocations.begin(), res.opaquePsInvocations.end(), 0) != res.opaquePsInvocations.end())) {
+        if (res.valid && (!backend->ReadRateCounts(res) || res.ratePsInvocations.size() != kRateCount ||
+                std::find(res.ratePsInvocations.begin(), res.ratePsInvocations.end(), 0) != res.ratePsInvocations.end())) {
             res.valid = false;
             res.invalidReason = "vrs_missing_pipeline_statistics";
         }
