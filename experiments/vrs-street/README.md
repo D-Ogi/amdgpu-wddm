@@ -79,6 +79,6 @@ builds and binds the same rate image each frame, but every tile asks for 1x1.
 So the loss is the work that makes and binds the map, and the coarse 2x2 tiles give nothing back:
 about 4 % of the tiles are coarse, and pixel shader work falls by 0.3 %. A useful change must make
 the map cheaper, or find many more tiles that can be coarse without a visible fault.
-Later runs of the same series are left out: the board was warm, its clock fell, and the two parts
-of one run no longer had the same speed.
+Six later runs of the same series are left out: another measurement ran on the board at the same
+time by mistake, so the two parts of one run did not have the same load.
 The third part is not in this source yet. It sets the stored rate to 1x1 at the end of the map shader.
