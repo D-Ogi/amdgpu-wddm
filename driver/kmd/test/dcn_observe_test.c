@@ -47,8 +47,10 @@ static NTSTATUS MmioDcnRead(const BC250_DEVICE*d,ULONG reg,ULONG*out)
 }
 static NTSTATUS MmioRead(const BC250_DEVICE*d,ULONG reg,ULONG*out){return MmioDcnRead(d,reg,out);}
 /* The escapes the dispatcher answers ahead of the DCN observer: counted, never reached by an observe request. */
-static unsigned logs,journals,others,hipUploads;
+static unsigned logs,journals,others,hipUploads,telemetryReads;
 static NTSTATUS HipJournalEscape(void*d,const DXGKARG_ESCAPE*e){(void)d;(void)e;hipUploads++;return STATUS_ACCESS_DENIED;}
+/* The telemetry read takes the same variable-size route as a HIP upload, ahead of the fixed-size check. */
+static NTSTATUS TelemetryEscapeDispatch(BC250_DEVICE*d,const DXGKARG_ESCAPE*e){(void)d;(void)e;telemetryReads++;return STATUS_ACCESS_DENIED;}
 static NTSTATUS LogEscape(BC250_DEVICE*d,const DXGKARG_ESCAPE*e,BOOLEAN summary){(void)d;(void)e;CHECK(!summary);logs++;return STATUS_SUCCESS;}
 static NTSTATUS PagingJournalEscape(const BC250_DEVICE*d,const DXGKARG_ESCAPE*e){(void)d;(void)e;journals++;return STATUS_SUCCESS;}
 static void StartHealthRequest(BC250_DEVICE*d,BC250_ESCAPE_START_HEALTH*p,BOOLEAN a,ULONG f){(void)d;(void)p;(void)a;(void)f;others++;}
@@ -172,6 +174,16 @@ int main(void)
         CHECK(Bc250Escape(&d,&he)==STATUS_ACCESS_DENIED);CHECK(hipUploads==1 && reads==0);
         he.PrivateDriverDataSize=7;
         CHECK(Bc250Escape(&d,&he)==STATUS_INVALID_PARAMETER);CHECK(hipUploads==1 && reads==0);
+    }
+    /* The telemetry read shares that route and the same 8-byte floor, and reaches no register either. */
+    CHECK(telemetryReads==0);
+    {
+        BC250_ESCAPE t={0};DXGKARG_ESCAPE te={&t,sizeof(t),{8},0};
+        t.Magic=BC250_ESCAPE_MAGIC;t.Command=NAGI_ESCAPE_GET_TELEMETRY;
+        reads=0;d.RetainedPowerPhase=2;
+        CHECK(Bc250Escape(&d,&te)==STATUS_ACCESS_DENIED);CHECK(telemetryReads==1 && reads==0);
+        te.PrivateDriverDataSize=7;
+        CHECK(Bc250Escape(&d,&te)==STATUS_INVALID_PARAMETER);CHECK(telemetryReads==1 && reads==0);
     }
     /* No request of this gate belongs to the CEC surface, so none may land in its handler. A CEC packet of
        its own does land there, which keeps that check honest: the route exists and the gate stays off it. */

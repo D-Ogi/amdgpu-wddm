@@ -8,6 +8,8 @@ def function(s,sig):
     start=s.index(sig);return s[start:s.index('\n}\n',start)+3]
 s=(a.source/'dcn.c').read_text();parts=[function(s,'void DcnObserve(')]
 s=(a.source/'display.c').read_text();parts.append(function(s,'static BOOLEAN WddmDiagnosticAllowed('));parts.append(function(s,'static BOOLEAN SoftwareReadEscape('))
+# The variable-size commands are routed in a helper ahead of the fixed-size check, so the prefix needs it.
+parts.append(function(s,'static NTSTATUS Bc250VariableEscape('))
 start=s.index('NTSTATUS Bc250Escape(');end=s.index('    if (data->Command == BC250_ESCAPE_RUN_CLOCK)',start)
 parts.append(s[start:end]+'    return STATUS_NOT_SUPPORTED;\n}\n')
 f=Path(__file__).with_name('dcn_observe_test.c').read_text()
