@@ -131,6 +131,12 @@ public:
     ID3D12QueryHeap* m_opaqueStats = nullptr;
     ID3D12Resource* m_opaqueReadback = nullptr;
     UINT m_opaqueCount = 0;
+    // Optional diagnostic timestamps follow the opaque statistics in the same buffer.
+    static constexpr size_t kMapTickOffset = sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) * kRateCount;
+    static constexpr size_t kDiagnosticBytes = kMapTickOffset + 2 * kRateCount * sizeof(UINT64);
+    static_assert(kMapTickOffset % 8 == 0, "ResolveQueryData requires 8-byte alignment");
+    ID3D12QueryHeap* m_mapTimers = nullptr;
+    double m_mapTickUs = 0;
     ID3D12Resource* m_mapReadback = nullptr;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT m_mapLayout{};
     size_t m_mapStride = 0;
@@ -210,11 +216,22 @@ public:
         if (!m_opaqueReadback || m_opaqueCount != kRateCount) return false;
         using Stats = D3D12_QUERY_DATA_PIPELINE_STATISTICS;
         out.reserve(kRateCount);
-        const D3D12_RANGE bytes{0, sizeof(Stats) * kRateCount};
+        const D3D12_RANGE bytes{0, kDiagnosticBytes};
         void* data = nullptr;
         if (FAILED(m_opaqueReadback->Map(0, &bytes, &data)) || !data) return false;
         const auto* stats = static_cast<const Stats*>(data);
         for (UINT i = 0; i < kRateCount; ++i) out.push_back(stats[i].PSInvocations);
+        if (m_mapTimers) {
+            result.mapIntervalUs.reserve(kRateCount);
+            const auto* ticks = reinterpret_cast<const UINT64*>(static_cast<const uint8_t*>(data) + kMapTickOffset);
+            for (UINT i = 0; i < 2 * kRateCount; i += 2) {
+                if (ticks[i + 1] < ticks[i]) {
+                    result.mapIntervalUs.clear();
+                    break;
+                }
+                result.mapIntervalUs.push_back(static_cast<double>(ticks[i + 1] - ticks[i]) * m_mapTickUs);
+            }
+        }
         const D3D12_RANGE noWrites{};
         m_opaqueReadback->Unmap(0, &noWrites);
         return m_observation.Read(result);
@@ -228,8 +245,7 @@ public:
     void SetPassLog(GpuPassLog* log) override { m_passLog = log; }
 
     void FlushPassLog() override {
-        WaitIdle();
-        if (m_tsHeap) {
+        if (m_tsHeap && DrainQueue()) {
             for (uint32_t i = 0; i < kFrames; ++i) CollectPassTimes(i);
         }
     }
@@ -582,7 +598,7 @@ public:
             return fail("CreateCommandList failed");
         }
         // Leave command list closed outside recording scopes.
-        m_cmd->Close();
+        if (FAILED(m_cmd->Close())) return fail("D3D12 initial command list close failed");
 
         if (FAILED(m_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&m_fence))) {
             return fail("CreateFence failed");
@@ -605,10 +621,16 @@ public:
                 return fail("vrs_pipeline_statistics_unavailable");
             D3D12_HEAP_PROPERTIES heap{};
             heap.Type = D3D12_HEAP_TYPE_READBACK;
-            const auto buffer = MakeBufferDesc(sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) * kRateCount);
+            const auto buffer = MakeBufferDesc(kDiagnosticBytes);
             if (FAILED(m_dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
                     D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&m_opaqueReadback))))
                 return fail("vrs_statistics_readback_allocation_failed");
+            desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+            desc.Count = 2 * kRateCount;
+            UINT64 frequency = 0;
+            if (SUCCEEDED(m_queue->GetTimestampFrequency(&frequency)) && frequency &&
+                SUCCEEDED(m_dev->CreateQueryHeap(&desc, IID_PPV_ARGS(&m_mapTimers))))
+                m_mapTickUs = 1e6 / static_cast<double>(frequency);
         }
         if (cfg.vrsStreetMap && !m_rates.Init(m_dev, m_cmd, m_width, m_height,
                 rates.ShadingRateImageTileSize, SrvCpu(kVrsUav), m_srvStride, outError)) {
@@ -682,7 +704,7 @@ public:
         }
 
         // Ensure GPU is idle and drain any completed timestamps from the prior scene
-        WaitIdle();
+        if (!DrainQueue()) return fail(m_lastError);
         if (m_tsHeap) {
             for (uint32_t i = 0; i < kFrames; ++i) CollectPassTimes(i);
         }
@@ -1122,8 +1144,9 @@ public:
         }
         ID3D12CommandList* lists[] = { m_cmd };
         m_queue->ExecuteCommandLists(1, lists);
-        WaitIdle();
+        const bool uploaded = DrainQueue();
         for (ID3D12Resource* r : staging) SafeRel12(r);
+        if (!uploaded) return fail(m_lastError);
 
         m_cubeReady = false;
         m_passFrame = 0;
@@ -1138,12 +1161,12 @@ public:
         m_cubeReady = false;
 
         const bool ok = RenderFrame(input, batch, 0u, false, std::string());
-        WaitIdle();
+        const bool idle = DrainQueue();
 
         m_tsSuppress = false;
         m_passFrame = 0;
         m_cubeReady = false;
-        return ok;
+        return ok && idle;
     }
 
     bool RenderFrame(const FrameInput& input, const StreetStream::Batch& batch,
@@ -1159,10 +1182,7 @@ public:
             return false;
         }
         const uint64_t waitVal = std::max(m_frameFenceVal[fi], m_backFenceVal[bbIdx]);
-        if (waitVal != 0 && m_fence->GetCompletedValue() < waitVal) {
-            m_fence->SetEventOnCompletion(waitVal, m_fenceEvent);
-            WaitForSingleObject(m_fenceEvent, INFINITE);
-        }
+        if (waitVal && !WaitForFence(waitVal)) return false;
 
         m_times = {};
         m_times.waitMs = CrowdNowMs() - frameStart;
@@ -1223,8 +1243,10 @@ public:
         ID3D12PipelineState* psoParticles  = isWorld ? m_psoWorldParticles  : m_psoParticles;
 
         const double recordStart = CrowdNowMs();
-        m_alloc[fi]->Reset();
-        m_cmd->Reset(m_alloc[fi], nullptr);
+        if (FAILED(m_alloc[fi]->Reset()) || FAILED(m_cmd->Reset(m_alloc[fi], nullptr))) {
+            m_lastError = "D3D12 frame command list reset failed";
+            return false;
+        }
 
         ID3D12DescriptorHeap* heaps[] = { m_srvHeap };
         m_cmd->SetDescriptorHeaps(1, heaps);
@@ -1586,7 +1608,10 @@ public:
 
         // ---- CPU-limited Crowd segment ----
         if (m_crowd && m_crowdFrame) {
-            m_cmd->Close();
+            if (FAILED(m_cmd->Close())) {
+                m_lastError = "D3D12 scene command list close failed";
+                return false;
+            }
             ID3D12CommandList* sceneList[] = { m_cmd };
             const double t0 = CrowdNowMs();
             m_queue->ExecuteCommandLists(1, sceneList);
@@ -1596,7 +1621,10 @@ public:
                 m_lastError = crowdErr;
                 return false;
             }
-            m_cmd->Reset(m_alloc[fi], nullptr);
+            if (FAILED(m_cmd->Reset(m_alloc[fi], nullptr))) {
+                m_lastError = "D3D12 post-processing command list reset failed";
+                return false;
+            }
             m_cmd->SetDescriptorHeaps(1, heaps);
             m_cmd->SetGraphicsRootSignature(m_rootSig);
             bindViewCbAndCube(frameCbGpu, kSrvEnvCube);
@@ -1647,9 +1675,19 @@ public:
             MakeBarrier(m_sceneHdr, D3D12_RESOURCE_STATE_RENDER_TARGET, SceneReadState()),
             MakeBarrier(m_depth,    D3D12_RESOURCE_STATE_DEPTH_WRITE,   SceneReadState()),
         };
+        // Both diagnostic runs include the transition to post-processing.
+        // Only the requested run also builds the map for the following frame.
+        const bool timeMap = measureOpaque && m_mapTimers;
+        if (timeMap) m_cmd->EndQuery(m_mapTimers, D3D12_QUERY_TYPE_TIMESTAMP, 2 * (frameIdx - kRateStart));
         m_cmd->ResourceBarrier(2, b2Start);
         if (buildRates) {
             m_rates.Build(frameCbGpu, SrvGpu(kSrvPairSceneDepth), SrvGpu(kVrsUav));
+        }
+        if (timeMap) {
+            const UINT first = 2 * (frameIdx - kRateStart);
+            m_cmd->EndQuery(m_mapTimers, D3D12_QUERY_TYPE_TIMESTAMP, first + 1);
+            m_cmd->ResolveQueryData(m_mapTimers, D3D12_QUERY_TYPE_TIMESTAMP, first, 2,
+                                    m_opaqueReadback, kMapTickOffset + first * sizeof(UINT64));
         }
         m_cmd->RSSetViewports(1, &vpFull);
         m_cmd->RSSetScissorRects(1, &scFull);
@@ -1824,12 +1862,18 @@ public:
         if (m_tsHeap && !m_tsSuppress) {
             m_cmd->ResolveQueryData(m_tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, fi * kGpuStampCount, kGpuStampCount,
                                     m_tsReadback, (UINT64)fi * kGpuStampCount * sizeof(uint64_t));
+        }
+        // Close reports recording errors. Never submit that list or consume its queries.
+        if (FAILED(m_cmd->Close())) {
+            m_lastError = "D3D12 frame command list close failed";
+            return false;
+        }
+        if (m_tsHeap && !m_tsSuppress) {
             m_tsPending[fi] = true;
             m_tsFrameIdx[fi] = m_passFrame++;
             m_tsScene[fi] = m_passLog ? m_passLog->CurrentScene() : "concert";
         }
 
-        m_cmd->Close();
         m_times.recordMs = CrowdNowMs() - recordStart;
 
         ID3D12CommandList* lists[] = { m_cmd };
@@ -1838,7 +1882,7 @@ public:
         m_times.submitMs += CrowdNowMs() - submitStart;
 
         if (doCapture && m_readback) {
-            WaitIdle();
+            if (!DrainQueue()) return false;
             void* mapped = nullptr;
             if (SUCCEEDED(m_readback->Map(0, nullptr, &mapped)) && mapped) {
                 if (sampleImage) {
@@ -1865,36 +1909,57 @@ public:
                 m_lastError = "IDXGISwapChain3::Present(D3D12) failed";
                 return false;
             }
-            m_fenceCounter++;
-            m_queue->Signal(m_fence, m_fenceCounter);
-            m_frameFenceVal[fi] = m_fenceCounter;
-            m_backFenceVal[bbIdx] = m_fenceCounter;
-            m_frameCursor++;
-        } else {
-            m_fenceCounter++;
-            m_queue->Signal(m_fence, m_fenceCounter);
-            m_frameFenceVal[fi] = m_fenceCounter;
-            m_backFenceVal[bbIdx] = m_fenceCounter;
-            m_frameCursor++;
+        }
+        if (!SignalFence()) return false;
+        m_frameFenceVal[fi] = m_fenceCounter;
+        m_backFenceVal[bbIdx] = m_fenceCounter;
+        m_frameCursor++;
+        if (!m_swap) {
             m_offscreenIdx++;
-            if (!m_crowd) WaitIdle();
+            if (!m_crowd && !WaitForFence(m_fenceCounter)) return false;
         }
         return true;
     }
 
-    void WaitIdle() override {
-        if (!m_queue || !m_fence || !m_fenceEvent) return;
-        m_fenceCounter++;
-        m_queue->Signal(m_fence, m_fenceCounter);
-        if (m_fence->GetCompletedValue() < m_fenceCounter) {
-            m_fence->SetEventOnCompletion(m_fenceCounter, m_fenceEvent);
-            WaitForSingleObject(m_fenceEvent, INFINITE);
+    bool SignalFence() {
+        if (SUCCEEDED(m_queue->Signal(m_fence, m_fenceCounter + 1))) {
+            ++m_fenceCounter;
+            return true;
         }
+        m_lastError = "D3D12 queue signal failed";
+        return false;
     }
 
+    bool WaitForFence(uint64_t value) {
+        auto completed = m_fence->GetCompletedValue();
+        if (completed < value) {
+            if (FAILED(m_fence->SetEventOnCompletion(value, m_fenceEvent)) ||
+                WaitForSingleObject(m_fenceEvent, INFINITE) != WAIT_OBJECT_0) {
+                // Registering the event can fail while uploads are still in flight.
+                // Keep their resources alive until completion or device removal.
+                while (m_fence->GetCompletedValue() < value) Sleep(1);
+                m_lastError = "D3D12 fence wait failed";
+                return false;
+            }
+            completed = m_fence->GetCompletedValue();
+        }
+        // Device removal also wakes a fence event. The readback is invalid.
+        if (completed == UINT64_MAX || completed < value) {
+            m_lastError = "D3D12 fence did not complete";
+            return false;
+        }
+        return true;
+    }
+
+    bool DrainQueue() {
+        if (!m_queue || !m_fence || !m_fenceEvent) return true;
+        return SignalFence() && WaitForFence(m_fenceCounter);
+    }
+
+    void WaitIdle() override { DrainQueue(); }
+
     void Shutdown() override {
-        WaitIdle();
-        if (m_tsHeap) {
+        if (DrainQueue() && m_tsHeap) {
             for (uint32_t i = 0; i < kFrames; ++i) CollectPassTimes(i);
         }
         SafeRel12(m_tsReadback);
@@ -1919,6 +1984,7 @@ public:
         SafeRel12(m_observePso);
         m_observation.Release();
         SafeRel12(m_opaqueStats);
+        SafeRel12(m_mapTimers);
         SafeRel12(m_opaqueReadback);
         SafeRel12(m_mapReadback);
         m_mapCount = 0;

@@ -757,12 +757,15 @@ static BenchResult RunApiSession(ApiKind api,
 
     backend->WaitIdle();
     backend->FlushPassLog();
+    if (cfg.vrsPair && res.error.empty() && !backend->GetLastError().empty())
+        res.error = backend->GetLastError();
 
     FinalizeSuiteValidity(res);
     if (cfg.vrsDiagnostics) {
         res.nullAvgFps = true;
         for (auto& scene : res.scenes) scene.nullAvgFps = true;
-        if (res.valid && !backend->ReadOpaqueCounts(res)) {
+        if (res.valid && (!backend->ReadOpaqueCounts(res) || res.opaquePsInvocations.size() != kRateCount ||
+                std::find(res.opaquePsInvocations.begin(), res.opaquePsInvocations.end(), 0) != res.opaquePsInvocations.end())) {
             res.valid = false;
             res.invalidReason = "vrs_missing_pipeline_statistics";
         }
@@ -1187,7 +1190,8 @@ int main(int argc, char** argv) {
                 if (enabled) {
                     const auto& base = results.front();
                     same = same && base.vendorId == run.vendorId && base.deviceId == run.deviceId &&
-                           base.gpuName == run.gpuName && base.shaderModel == run.shaderModel;
+                           base.gpuName == run.gpuName && base.shaderModel == run.shaderModel &&
+                           base.width == run.width && base.height == run.height && base.suiteHash == run.suiteHash;
                 }
                 for (size_t i = 0; same && i < run.driveSamples.size(); ++i) {
                     const auto& sample = run.driveSamples[i];
@@ -1204,8 +1208,7 @@ int main(int argc, char** argv) {
                     for (size_t j = 0; j < std::size(kRateFrames); ++j) {
                         const auto& a = base.rateImages[j];
                         const auto& b = run.rateImages[j];
-                        if (base.width != run.width || base.height != run.height ||
-                            a.frame != kRateFrames[j] ||
+                        if (a.frame != kRateFrames[j] ||
                             !error.Add(a.frame, b.frame, a.bgra.data(), a.bgra.size(), row,
                                        b.bgra.data(), b.bgra.size(), row, run.width, run.height)) {
                             run.valid = false;

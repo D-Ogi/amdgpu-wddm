@@ -612,6 +612,7 @@ struct BenchConfig {
 
 struct BenchResult {
     std::vector<uint64_t> opaquePsInvocations;
+    std::vector<double> mapIntervalUs; // GPU time for the transition to post-processing, including any map build
     std::vector<uint32_t> observedRateMasks; // bit 0: 1x1, bit 1: 2x2, bit 2: other
     uint32_t rateTileSize = 0;
     std::vector<uint32_t> coarsePositions; // 1 + (y << 16 | x), 0 if no 2x2 lane
