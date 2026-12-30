@@ -20,14 +20,17 @@
 #include <windows.h>
 #include <winioctl.h>
 #include <cfgmgr32.h>
-#include <sddl.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
 #include <string.h>
 #include <wchar.h>
 #include <openssl/sha.h>
 #include "tpmcore.h"
 #include "espstate.h"
+#include "state_store.h"
 #include "../handoff.h"
 #include "../tpmserv_ioctl.h"
 
@@ -40,7 +43,7 @@ static SERVICE_STATUS g_status;
 static HANDLE g_stop;
 static int g_console;
 static FILE *g_log;
-static wchar_t g_dir[MAX_PATH];
+static struct tpm_state_store g_store;
 static struct espstate g_esp;	/* the state files of the pre-OS TPM, open after a resume */
 
 static void say(const char *fmt, ...)
@@ -61,24 +64,15 @@ static void say(const char *fmt, ...)
 	}
 }
 
-/* %ProgramData%\BC250\tpm with a protected DACL: full access for SYSTEM and Administrators, nobody else. */
-static int make_state_dir(void)
+static void open_log(void)
 {
-	static const wchar_t sddl[] = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-	wchar_t base[MAX_PATH], parent[MAX_PATH];
-	SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, FALSE};
-	DWORD n = GetEnvironmentVariableW(L"ProgramData", base, MAX_PATH);
-	int ok;
-
-	if (n == 0 || n >= MAX_PATH - 16) return 0;
-	if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
-		return 0;
-	_snwprintf(parent, MAX_PATH, L"%ls\\BC250", base);
-	_snwprintf(g_dir, MAX_PATH, L"%ls\\BC250\\tpm", base);
-	CreateDirectoryW(parent, NULL);
-	ok = CreateDirectoryW(g_dir, &sa) || GetLastError() == ERROR_ALREADY_EXISTS;
-	LocalFree(sa.lpSecurityDescriptor);
-	return ok;
+	HANDLE handle = NULL;
+	int fd;
+	if (tpm_state_store_open_log(&g_store, &handle) != ERROR_SUCCESS) return;
+	fd = _open_osfhandle((intptr_t)handle, _O_APPEND | _O_TEXT);
+	if (fd == -1) { CloseHandle(handle); return; }
+	g_log = _fdopen(fd, "a");
+	if (g_log == NULL) _close(fd);
 }
 
 /* Restarts every ACPI\MSFT0101 device node that has a problem. Returns the number of restarts asked for. */
@@ -254,7 +248,7 @@ static int start_core(HANDLE dev)
 		/* TAKEN: this service took the record in an earlier run and stopped. The PCRs of that run are lost; the
 		 * TPM continues from the permanent state that libtpms stored here. */
 		if (s.handoff == TPMSERV_HANDOFF_TAKEN) say("the handoff was taken by an earlier run: the PCRs start again");
-		r = tpmcore_start(g_dir, TPMSERV_MAX_COMMAND);
+		r = tpmcore_start(&g_store, TPMSERV_MAX_COMMAND);
 		say("core start rc=0x%x", r);
 		return r == 0;
 	}
@@ -276,7 +270,7 @@ static int start_core(HANDLE dev)
 	} else {
 		say("handoff: permanent %u bytes, volatile %u bytes, flags 0x%x, sequence %llu", view.permanent_bytes,
 		    view.volatile_bytes, view.flags, view.sequence);
-		r = tpmcore_resume(g_dir, TPMSERV_MAX_COMMAND, view.permanent, view.permanent_bytes, view.volatile_state,
+		r = tpmcore_resume(&g_store, TPMSERV_MAX_COMMAND, view.permanent, view.permanent_bytes, view.volatile_state,
 				   view.volatile_bytes);
 		say("core resume rc=0x%x", r);
 		if (r == 0) open_esp(&view);
@@ -289,13 +283,11 @@ static int start_core(HANDLE dev)
 static void run(void)
 {
 	int started = 0;
+	DWORD error;
 
-	if (!make_state_dir()) { say("state directory failed (%lu)", GetLastError()); return; }
-	{
-		wchar_t path[MAX_PATH];
-		_snwprintf(path, MAX_PATH, L"%ls\\core.log", g_dir);
-		g_log = _wfopen(path, L"a");
-	}
+	error = tpm_state_store_open(&g_store);
+	if (error != ERROR_SUCCESS) { say("state directory failed (%lu)", error); return; }
+	open_log();
 	while (WaitForSingleObject(g_stop, 0) != WAIT_OBJECT_0) {
 		HANDLE dev = CreateFileW(TPMSERV_USER_PATH, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
 					 FILE_FLAG_OVERLAPPED, NULL);
@@ -328,6 +320,8 @@ static void run(void)
 		espstate_close(&g_esp);
 		say("core stopped");
 	}
+	if (g_log != NULL) { fclose(g_log); g_log = NULL; }
+	tpm_state_store_close(&g_store);
 }
 
 static DWORD WINAPI control(DWORD code, DWORD type, LPVOID data, LPVOID context)
