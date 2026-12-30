@@ -63,7 +63,10 @@ if (-not $Mutation) {
         'ExInitializeFastMutex(&device->IommuLock);',
         'Bc250Wddm29IommuInit(&device->Iommu, Bc250DeviceProfileDmaAddressBits(profile));',
         'Bc250Wddm29SetAdapterStarted(&device->Iommu, 1u);',
-        'Bc250Wddm29SetAdapterStarted(&device->Iommu, 0u);'
+        # One function holds the IOMMU part of every stop, and every stop path calls it.
+        'static void IommuAdapterStop(_Inout_ BC250_DEVICE* Device)',
+        'Bc250Wddm29SetAdapterStarted(&Device->Iommu, 0u);',
+        'IommuAdapterStop(device);'
     )) {
         if (-not $pnpSrc.Contains($req)) { throw "pnp.c missing required WDDM 2.9 IOMMU lifecycle line: $req" }
     }
@@ -124,10 +127,13 @@ function Generate-ActualInc([string]$mutName, [string]$stageDir) {
     $submitCmdAnchor = "                 node, pSubmitCommand->Flags.Value, pSubmitCommand->DmaBufferSegmentId, pSubmitCommand->DmaBufferSize);`n"
     $submitCmdGuard = (SliceBetween $submitCmdBody $submitCmdAnchor '    // Physical submission offsets and private-record offsets' 'submit-cmd-guard').Substring($submitCmdAnchor.Length)
     $submitVirtGuard = SliceBetween $w '    // WDDM 2.9 IOMMU exclusive-access guard: never touch GPU hardware' '    // Node 1 retrieves commands only' 'submit-virt-guard'
-    $powerGuard = SliceBetween $p '    if (DeviceUid==DISPLAY_ADAPTER_HW_ID) {' '    if (DeviceUid==DISPLAY_ADAPTER_HW_ID && device->FullWddm && device->Started &&' 'power-guard'
+    # A power state of a child goes to its own path now, so the guard of the adapter starts at that branch.
+    $powerGuard = SliceBetween $p "    if (DeviceUid != DISPLAY_ADAPTER_HW_ID)`n        return PnpHandleChildPowerState(" '    if (DeviceUid==DISPLAY_ADAPTER_HW_ID && device->FullWddm && device->Started &&' 'power-guard'
     $startAnchor = "    if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_DEVICE_BUSY;`n"
     $startEntryGuard = (SliceBetween $p $startAnchor '    // M455: durable admission belongs to StartDevice' 'start-entry-guard').Substring($startAnchor.Length)
-    $stopIommuBlock = SliceBetween $p "    {`n        unsigned iommuPrevState = 0u, iommuPrevStarted = 0u;" '    device->GpuCounterFreqKhz = 0;' 'stop-iommu-cleanup'
+    # The stop block of pnp.c became one function. The whole function comes out, and the harness calls it under
+    # the name its own checks use.
+    $stopIommuBlock = SliceBetween $p "static void IommuAdapterStop(_Inout_ BC250_DEVICE* Device)`n{" "`nNTSTATUS Bc250StopDevice(" 'stop-iommu-cleanup'
 
     $inc = @"
 /* Generated from driver/kmd/wddm.c and driver/kmd/pnp.c by run_wddm29_iommu_wiring.ps1 */
@@ -161,8 +167,21 @@ $submitVirtGuard
     return STATUS_NOT_SUPPORTED;
 }
 
+/* The power state of a child is another contract. Here the path only shows that the guard did not refuse it. */
+typedef int HOST_POWER_ACTION_TYPE;
+static NTSTATUS PnpHandleChildPowerState(BC250_DEVICE *device, ULONG DeviceUid, DEVICE_POWER_STATE DevicePowerState,
+                                         HOST_POWER_ACTION_TYPE ActionType)
+{
+    (void)device;
+    (void)DeviceUid;
+    (void)DevicePowerState;
+    (void)ActionType;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS ProductionSetPowerExclusiveGuard(BC250_DEVICE *device, ULONG DeviceUid, DEVICE_POWER_STATE DevicePowerState)
 {
+    const HOST_POWER_ACTION_TYPE ActionType = 0;
 $powerGuard
     (void)device;
     (void)DeviceUid;
@@ -177,9 +196,11 @@ $startEntryGuard
     return STATUS_SUCCESS;
 }
 
+$stopIommuBlock
+
 static void ProductionStopIommuCleanup(BC250_DEVICE *device)
 {
-$stopIommuBlock
+    IommuAdapterStop(device);
 }
 "@
     [IO.File]::WriteAllText((Join-Path $stageDir 'wddm29_iommu_wiring_actual.inc'), $inc)
