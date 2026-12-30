@@ -68,7 +68,7 @@ typedef struct {
     ULONG VisibilityTrueCalls,VisibilityFalseCalls,VisibilityFailures;
     NTSTATUS VisibilityFirstTrueStatus,VisibilityLastTrueStatus;
     BC250_VISIBILITY_EVENT VisibilityHistory[BC250_VISIBILITY_HISTORY_COUNT];
-    volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks;
+    volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks,DcnVsyncAckNoToken;
     volatile LONG OtgActiveMask;
     BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
@@ -593,9 +593,13 @@ int main(void)
             model.sync=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK |
                        OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
             queuesBefore=model.queues;writesBefore=model.writes;
+            d.DcnVsyncAckNoToken=0;d.DcnVsyncTicks=0;d.DcnVsyncAckTime=0;
             model.irq=1;CHECK(DcnVsyncInterrupt(&d));model.irq=0;
             CHECK(model.writes==writesBefore+1 && d.Otg[0].PendingAckGen==0 &&
                   model.queues==queuesBefore && d.Otg[0].EpochInvalidationPending==1);
+            // The dismissed event leaves its trace: one counted token refusal, no tick, and the ack stamp of
+            // the vblank the driver really did claim.
+            CHECK(d.DcnVsyncAckNoToken==1 && d.DcnVsyncTicks==0 && d.DcnVsyncAckTime>0);
             // DcnVsyncEnable(TRUE) fails closed on failing sync, preserving pending state.
             d.DcnVsyncArmed=0;
             d.Otg[0].PendingAckGen=oldGen;

@@ -464,7 +464,9 @@ typedef struct _BC250_DEVICE {
     volatile LONG DcnVsyncNoEvent, DcnVsyncReadFailed, DcnVsyncAckFailed;
     volatile LONG DcnVsyncLastStatus; // raw OTG_GLOBAL_SYNC_STATUS, valid after a successful read
     volatile LONG DcnVsyncArmed;
-    volatile LONG DcnVsyncStaleEpoch;   // dropped ISR ACKs whose token no longer matches RouteGen
+    volatile LONG DcnVsyncStaleEpoch;   // DPC side: reports dropped because the token no longer matches RouteGen
+    volatile LONG DcnVsyncAckNoToken;   // ISR side: hardware events dismissed whose token Bc250OtgAckIsr refused,
+                                        // so the interrupt counts as handled and no DPC is requested
     volatile LONG OtgActiveMask;        // bitmask of currently bound OTGs (0..BC250_OTG_COUNT-1)
     BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     volatile LONG DcnVsyncDpcPolls, DcnVsyncDpcAcked, DcnVsyncDpcSyncFailures;

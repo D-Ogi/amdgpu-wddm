@@ -30,7 +30,7 @@ typedef struct {
  void *Mmio;BOOLEAN VidPnFlipEnabled;BC250_DISPLAY_BACKEND DisplayBackend;
  LONG DcnVsyncArmed,DcnVsyncNoMmio,DcnVsyncFlipDisabled,DcnVsyncUnarmed;
  LONG DcnVsyncReadFailed,DcnVsyncRefused,DcnVsyncLastStatus,DcnVsyncNoEvent;
- LONG DcnVsyncAckFailed,DcnVsyncTicks,DcnVsyncStaleEpoch;
+ LONG DcnVsyncAckFailed,DcnVsyncTicks,DcnVsyncStaleEpoch,DcnVsyncAckNoToken;
  volatile LONG OtgActiveMask;
  BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
  LONG DcnVsyncDpcPolls,DcnVsyncDpcAcked,DcnVsyncDpcSyncFailures;

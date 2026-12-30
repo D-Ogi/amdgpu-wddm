@@ -4848,6 +4848,11 @@ static void WddmSummaryCoreFlip(_In_ BC250_WDDM* Wddm)
     GuardLog("wddm summary: vidpn flip vsyncs %ld armed, %ld acked, %ld refused, %ld completion-deferred, %ld old-buffer-reports",
              device->DcnVsyncArmed, device->DcnVsyncTicks, device->DcnVsyncRefused,
              device->DcnVsyncDeferred, device->DcnVsyncOldBufferReports);
+    // Both sides of a refused generation token, in their own line: the ISR dismissed the event and claimed the
+    // interrupt, and the DPC dropped a report. Neither is a hardware failure, and without the two numbers an
+    // acknowledged vblank that never reached dxgkrnl is invisible here.
+    GuardLog("wddm summary: vsync token refused %ld isr, %ld dpc",
+             device->DcnVsyncAckNoToken, device->DcnVsyncStaleEpoch);
     GuardLog("wddm summary: immediate %ld programmed, %ld same-frame, %ld promoted; Present DMA flips refused %ld",
              device->DcnImmediateFlips, device->DcnImmediateSameFrame, Wddm->ImmediatePromotions,
              Wddm->DmaFlipsRefused);

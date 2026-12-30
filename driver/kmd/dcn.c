@@ -3065,7 +3065,13 @@ static BOOLEAN DcnVsyncCheckOtg(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _I
         InterlockedIncrement(&Device->DcnVsyncRefused);
         return FALSE;
     }
-    if (!Bc250OtgAckIsr(&Device->Otg[OtgIndex])) return TRUE;
+    if (!Bc250OtgAckIsr(&Device->Otg[OtgIndex]))
+    {
+        // Dismissed, but the token was refused. The count keeps the case visible in the summary: without it an
+        // acknowledged event that queues no DPC leaves no trace at all.
+        InterlockedIncrement(&Device->DcnVsyncAckNoToken);
+        return TRUE;
+    }
     InterlockedIncrement(&Device->DcnVsyncTicks);
     *QueueDpc = TRUE;
     return TRUE;
@@ -3096,10 +3102,11 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
         if (DcnVsyncCheckOtg(Device, k, &queueDpc)) anyAcked = TRUE;
     }
     if (!anyAcked) return FALSE;
+    // The stamp belongs to the acknowledgment, not to the DPC, so it is taken for every dismissed event.
+    InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
     // Dismissed, but no OTG accepted the token: the interrupt is this driver's and is reported as handled, and
     // the DPC that would report a stale generation is not requested.
     if (!queueDpc) return TRUE;
-    InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
     Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
     return TRUE;
 }
