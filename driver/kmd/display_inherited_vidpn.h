@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static NTSTATUS DisplayInheritedRefreshResult(NTSTATUS Status, BC250_PATH_RESULT* Result)
 {
     // The scaler succeeded, but a failed refresh can leave a partial timing on the wire.
@@ -67,7 +67,7 @@ static void DisplayInheritedLog(_In_ const BC250_IVPN_LOG* L)
 static NTSTATUS DisplayInheritedEmpty(BC250_DEVICE* Device, BOOLEAN Commit, BOOLEAN* Supported,
     BC250_PATH_RESULT* Result)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Commit && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         NTSTATUS st = PhxMultiTeardownAllPaths(Device);
         if (NT_SUCCESS(st)) {
@@ -142,7 +142,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
         status = DisplayInheritedEmpty(Device, Commit, Supported, Result);
         goto done;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && paths == 2u) {
         BC250_PHX_VIDPN_REQ mreq = { Handle, Enum, NULL, Result ? 1u : 0u, PathFlags, Result, Commit };
         return DisplayInheritedPhoenixMultiPath(Device, &mreq, Supported);
@@ -153,7 +153,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     status = topology->pfnAcquireFirstPathInfo(hTopology, &path);
     if (!NT_SUCCESS(status)) goto done;
     if (!path) { status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED; goto done; }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && (path->VidPnSourceId != 0 || path->VidPnTargetId != BC250_CHILD_UID)) {
         BC250_PHX_VIDPN_REQ mreq = { Handle, Enum, NULL, Result ? 1u : 0u, PathFlags, Result, Commit };
         topology->pfnReleasePathInfo(hTopology, path);
@@ -208,7 +208,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
         status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
             source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);
         if (!NT_SUCCESS(status)) goto done;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (PhoenixDcn314IsActive(Device) && PhoenixDcn314RefreshModeCount(Device) > 1u) {
             reason = "commit-refresh";
             status = DisplayInheritedRefreshResult(PhoenixDcn314CommitRefreshMode(Device, &target), Result);

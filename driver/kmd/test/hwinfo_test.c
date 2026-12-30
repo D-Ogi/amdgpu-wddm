@@ -249,7 +249,6 @@ int main(void)
     s = FindStringValue(L"HardwareInformation.BiosString");
     CHECK(s && !wcscmp(s, L"AMDGPU-WDDM"));
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     // Case 10: Phoenix live start explicit hardware info overwrites stale vendor strings
     ResetReg();
     dev.PhysicalDeviceObject = &pdo;
@@ -281,7 +280,6 @@ int main(void)
     dev.PhysicalDeviceObject = &pdo;
     HardwareInfoWriteExplicit(&dev, NULL, L"Chip", L"Nagi (amdgpu-wddm)");
     CHECK(regCount == 0);
-#endif
 
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

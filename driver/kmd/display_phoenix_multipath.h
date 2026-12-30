@@ -11,7 +11,7 @@
  * the exact validated external timing into commit, detaches OTG0 before
  * reusing Source 0 for external-only display, and propagates every error.
  */
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 typedef enum _BC250_PHX_TARGET_ACTION {
     PhxTargetOmitted = 0,
@@ -926,4 +926,4 @@ static NTSTATUS PhxInheritedOnSingleCommit(_Inout_ BC250_DEVICE* Device, ULONG W
     return STATUS_SUCCESS;
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

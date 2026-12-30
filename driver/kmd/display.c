@@ -25,7 +25,7 @@
 #include "gdi_admission.h"          // BD-296 part (b): Bc250CompositorAccount, the caller check of the compositor report
 #include "dcn_caps.h"               // per-IP display promotion gates (Hdr10, Vrr)
 #include "hdr10_policy.h"           // 10-bit RGB / HDR10 wire format admission
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_dcn314.h"
 #endif
 
@@ -1190,7 +1190,7 @@ NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device)
     Signal->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
     if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (PhoenixDcn314IsActive(Device)) {
             return PhoenixDcn314PrepareInheritedTiming(Device);
         }
@@ -1361,7 +1361,7 @@ static NTSTATUS OfferTargetMode(_In_ const BC250_DEVICE* Device, _In_ const DXGK
     status = VidPn->pfnCreateNewTargetModeSet(hVidPn, TargetId, &hSet, &set);
     if (!NT_SUCCESS(status)) return status;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixDcn314RefreshModeCount(Device) > 1u) {
         ULONG refreshCount = PhoenixDcn314RefreshModeCount(Device);
         ULONG idx;
@@ -1484,7 +1484,7 @@ static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
         Mode->Format.Graphics.VisibleRegionSize.cy != Device->Post.Height) return "source-visible";
     if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(Device),(ULONG)Mode->Format.Graphics.PixelFormat)) return "source-format";
     if (Mode->Format.Graphics.Stride != Bc250SourceModeStride((ULONG)Mode->Format.Graphics.PixelFormat,Device->Post.Pitch)) return "source-stride";
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixDcn314RefreshModeCount(Device) > 1u && PhoenixDcn314MatchRefreshSignal(Device, Target))
         return NULL;
 #endif
@@ -2178,7 +2178,7 @@ static void DisplayRetainVisibility(_Inout_ BC250_DEVICE* Device,
     event->EndQpc=KeQueryPerformanceCounter(NULL).QuadPart;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static NTSTATUS DisplaySetVisibilityPhoenix(_Inout_ BC250_DEVICE* Device,
                                             _In_ const DXGKARG_SETVIDPNSOURCEVISIBILITY* Visibility)
 {
@@ -2207,7 +2207,7 @@ static void DisplayUpdateSourceVisible(_Inout_ BC250_DEVICE* Device,
     // Visibility does not suppress requested VSync signals. A visible source
     // can queue a flip immediately, so ensure its report source is armed.
     WddmSourceVisibility(Device, Visibility->Visible);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Visibility->Visible && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         PhoenixDcn314NotifySourceVisible(Device, Visibility->VidPnSourceId);
     }
@@ -2238,7 +2238,7 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
         Visibility->VidPnSourceId >= Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Sources)
         status=STATUS_INVALID_PARAMETER;
     else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         status = DisplaySetVisibilityPhoenix(device, Visibility);
 #else
         // Phase 1 DCN 3.1.4 inherited SDR: accept visibility without touching DCN 2.01 MMIO.
@@ -2524,7 +2524,7 @@ static NTSTATUS DisplayPathValidateInputs(_In_ BC250_DEVICE* Device,
     return STATUS_SUCCESS;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static BOOLEAN DisplayPhoenixUseMultiPath(_In_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
     _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count)
 {
@@ -2570,7 +2570,7 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
         Results[i].Picture = BC250_PATH_PICTURE_KEPT;
     }
     if (!NT_SUCCESS(status)) return status;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (DisplayPhoenixUseMultiPath(Device, VidPnHandle, Paths, Count)) {
         BOOLEAN supported = FALSE;
         const BOOLEAN wholeTopo = (BOOLEAN)((Paths[0].Flags & BC250_PATH_WHOLE_TOPOLOGY) != 0u);
@@ -2725,7 +2725,7 @@ NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITV
     return DisplayPathCommit(device,Commit->hFunctionalVidPn,&path,1,&result);
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static NTSTATUS DisplayPhoenixUpdateExternalPath(_In_ const BC250_DEVICE* Device,
                                                  _In_ const D3DKMDT_VIDPN_PRESENT_PATH* Path)
 {
@@ -2745,7 +2745,7 @@ static NTSTATUS DisplayPhoenixUpdateExternalPath(_In_ const BC250_DEVICE* Device
 static NTSTATUS DisplayUpdateActiveRouteStatus(_In_ const BC250_DEVICE* Device,
                                                _In_ const D3DKMDT_VIDPN_PRESENT_PATH* Path)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 &&
         Path->VidPnTargetId == BC250_CHILD_UID && Path->VidPnSourceId < 2u) {
         D3DKMDT_VIDPN_PRESENT_PATH norm = *Path;
@@ -2792,7 +2792,7 @@ NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ cons
         ConnectorSnapshotRelease(snapshot);
         return status;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 &&
         Update->VidPnPresentPathInfo.VidPnTargetId == (BC250_DISPLAY_FIRST_UID + 1u)) {
         return DisplayPhoenixUpdateExternalPath(device, &Update->VidPnPresentPathInfo);
@@ -2860,7 +2860,7 @@ NTSTATUS Bc250RecommendMonitorModes(_In_ const HANDLE hAdapter, _In_ const DXGKA
         ConnectorSnapshotRelease(snapshot);
         return status;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 &&
         Recommend->VideoPresentTargetId == (BC250_DISPLAY_FIRST_UID + 1u)) {
         const ULONG extCount = PhoenixDcn314QueryExternalModeCount(device);
@@ -3053,7 +3053,7 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
     // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
             return STATUS_NOT_SUPPORTED;
         // A closed flip path can also mean that an earlier restore failed.

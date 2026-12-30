@@ -197,7 +197,7 @@ NTSTATUS ConnectorMonitorStatus(BC250_DEVICE* Device, ULONG* Generation)
 
 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY ConnectorChildTechnology(BC250_DEVICE* Device)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsLiveWddm(Device) && Device->DisplayStart == BC250_DISPLAY_START_INHERITED)
         return D3DKMDT_VOT_DISPLAYPORT_EMBEDDED;
 #endif

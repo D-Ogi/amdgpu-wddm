@@ -20,7 +20,7 @@
 #include "flip_state.h"
 #include "opm_policy.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #if defined(__has_include)
 #if __has_include("nagi_phx_dcn314_api.h")
@@ -7577,4 +7577,4 @@ PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

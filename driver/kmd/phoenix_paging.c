@@ -32,9 +32,9 @@
 #include "vm_flush_elide.h"
 #include "umd_blob.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
-/* Implemented in driver/kmd/vidmm.c under AMDGPU_WDDM_LAB_FLAVOUR && AMDGPU_WDDM_PHOENIX_KMD. */
+/* Implemented in driver/kmd/vidmm.c under AMDGPU_WDDM_PHOENIX_KMD. */
 ULONGLONG VidMmLookupContextRoot(_In_ const BC250_DEVICE *Device, _In_opt_ HANDLE Context);
 BOOLEAN VidMmTableMcToOffset(_In_ const BC250_DEVICE *Device,
                              ULONGLONG McAddress,
@@ -4393,4 +4393,4 @@ PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
     return TRUE;
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

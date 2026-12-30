@@ -10,7 +10,7 @@
 #include "bc250kmd.h"
 #include "set_timings.h"
 #include "log_rate.h"
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_dcn314.h"
 #endif
 
@@ -189,7 +189,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
             tech = ConnectorSnapshotLinkType(device);
             indStatus = ConnectionChangeReportMonitorInternal(device, child, TRUE, tech, &notified);
         }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (children > 1u && device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
             PhoenixDcn314SetExternalHpdIrq(device, TRUE);
             if (PhoenixDcn314ExternalConnected(device)) {
@@ -214,7 +214,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
         KeAcquireSpinLock(&s->Lock, &irql);
         s->Reporting = FALSE;
         KeReleaseSpinLock(&s->Lock, irql);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (children > 1u && device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
             PhoenixDcn314SetExternalHpdIrq(device, FALSE);
         }

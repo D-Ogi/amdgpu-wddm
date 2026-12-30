@@ -10,7 +10,7 @@
 #ifndef BC250_PHOENIX_PAGING_H
 #define BC250_PHOENIX_PAGING_H
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #include "bc250kmd.h"
 #include "hip_journal.h"
@@ -46,6 +46,6 @@ void PhoenixPagingLogHangDiag(_In_ BC250_DEVICE *Device,
 }
 #endif
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */
 
 #endif /* BC250_PHOENIX_PAGING_H */

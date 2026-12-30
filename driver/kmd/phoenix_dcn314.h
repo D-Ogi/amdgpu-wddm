@@ -11,7 +11,7 @@
 #ifndef BC250_PHOENIX_DCN314_H
 #define BC250_PHOENIX_DCN314_H
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #include "bc250kmd.h"
 #include "phoenix_dcn314_regs.h"
@@ -385,6 +385,6 @@ NTSTATUS PhoenixDcn314SmuSetDtbClk(_In_ const BC250_DEVICE *Device,
 }
 #endif
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */
 
 #endif /* BC250_PHOENIX_DCN314_H */

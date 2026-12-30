@@ -6,7 +6,7 @@
 // Release and Lab flavours with NoAdapterSynchronization alone.
 #include "bc250kmd.h"
 #include "nagi_telemetry_bc250.h"
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_kmd.h"
 #include "nagi_telemetry_phoenix.h"
 #endif
@@ -126,7 +126,7 @@ static __declspec(noinline) NTSTATUS TelemetryDispatchBc250(_In_ BC250_DEVICE* D
     return STATUS_SUCCESS;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 C_ASSERT(NAGI_PHX_TELEM_TTL_100NS == BC250_SENSOR_TTL_100NS);
 C_ASSERT(NAGI_PHX_ESCAPE_STATUS_DONE == BC250_ESCAPE_STATUS_DONE);
 C_ASSERT(sizeof(NagiPhxSmuMetricsFull) == sizeof(struct nagi_phx_telemetry_table));
@@ -203,13 +203,17 @@ static __declspec(noinline) NTSTATUS TelemetryDispatchPhoenix(_In_ BC250_DEVICE*
             lastAttempt = (ULONGLONG)prevTicks;
     }
 
+    RtlZeroMemory(&cacheCopy, sizeof(cacheCopy));
     RtlZeroMemory(&fullCopy, sizeof(fullCopy));
-    KeAcquireSpinLock(&Device->SensorLock, &irql);
-    cacheCopy = Device->Sensors.Cache;
-    hasFullCopy = Device->Sensors.HasFullTable;
-    if (hasFullCopy)
-        fullCopy = Device->Sensors.FullTable;
-    KeReleaseSpinLock(&Device->SensorLock, irql);
+    hasFullCopy = 0;
+    if (Device->PhoenixSensors != NULL) {
+        KeAcquireSpinLock(&Device->SensorLock, &irql);
+        cacheCopy = Device->PhoenixSensors->Cache;
+        hasFullCopy = Device->PhoenixSensors->HasFullTable;
+        if (hasFullCopy)
+            fullCopy = Device->PhoenixSensors->FullTable;
+        KeReleaseSpinLock(&Device->SensorLock, irql);
+    }
 
     now = KeQueryInterruptTime();
     active = Bc250SensorCopy(&cacheCopy, luid, now, &snap);
@@ -255,7 +259,7 @@ NTSTATUS TelemetryEscapeDispatch(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_E
     proc = Bc250StartProcedureOf(Device->Profile);
     if (proc == BC250_PROCEDURE_GC_10_1_3)
         return TelemetryDispatchBc250(Device, Escape, cap);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (proc == BC250_PROCEDURE_GC_11_0_1)
         return TelemetryDispatchPhoenix(Device, Escape, cap);
 #endif

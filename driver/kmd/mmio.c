@@ -285,7 +285,7 @@ NTSTATUS MmioReadClockTsc(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ U
 {
     *Value = 0;
     if (Device == NULL) return STATUS_DEVICE_NOT_READY;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsLiveWddm(Device)) {
         ULONGLONG tsc = 0;
         NTSTATUS status;

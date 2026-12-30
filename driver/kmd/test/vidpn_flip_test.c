@@ -900,14 +900,14 @@ typedef struct _BC250_FLIP_REQ {
     ULONG PlaneFormat;
     BOOLEAN Immediate;
 } BC250_FLIP_REQ;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static NTSTATUS PhoenixDcn314FlipPipe1Ex(BC250_DEVICE *d, const BC250_FLIP_REQ *req,
     ULONGLONG *physicalOut, BOOLEAN *wrote);
 #endif
 static NTSTATUS DcnFlipSourceAddressForSource(BC250_DEVICE *d,ULONG sourceId,const BC250_FLIP_REQ *req,
     ULONGLONG *out,BOOLEAN *wrote)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (d != NULL && d->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         const BOOLEAN hit0 = (BOOLEAN)(Bc250OtgIsRunning(&d->Otg[0]) && d->Otg[0].SourceId == sourceId);
         const BOOLEAN hit1 = (BOOLEAN)(Bc250OtgIsRunning(&d->Otg[1]) && d->Otg[1].SourceId == sourceId);
@@ -953,7 +953,7 @@ static void BeforeSectionClearSource1Primary(BC250_DEVICE *d)
         d->Wddm->Source[1].PrimaryNeedsRestore = TRUE;
     }
 }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static unsigned phx_pipe1_flips, phx_drain_calls, phx_drain_end_in_lock, phx_drain_aborts;
 static unsigned phx_drain_while_writer_active, phx_drain_armed;
 static LONGLONG phx_pipe1_card;
@@ -1270,7 +1270,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     hubp_state=1;otg_state=1;hubp_reads=hubp_drain_after=otg_reads=fault_blanks=0;fault_blank_status=STATUS_SUCCESS;
     bridge_writes=0;pipe0_writes=0;bridge_result=STATUS_SUCCESS;bridge_wrote=FALSE;
     bridge_retire_result=STATUS_SUCCESS;bridge_retires=0;retire_hook=NULL;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     phx_pipe1_flips=0u;phx_pipe1_card=0;phx_pipe1_result=STATUS_SUCCESS;phx_pipe1_wrote_on_fail=FALSE;
 #endif
     immediate_writes=observed=pending_samples=0;programmed_immediate=0;
@@ -7689,7 +7689,7 @@ int main(void)
                   !sw.Source[0].PrimaryNeedsRestore);
         }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         /* 7a. DCN 3.1.4 Extended mode OTG1 stop/resume, recommit, flip, concurrent destroy, and
          *     ready-picture gate: strictly zero Pipe 0 writes (no GOP writer bridge, plane_card untouched). */
         {

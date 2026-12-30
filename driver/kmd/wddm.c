@@ -53,7 +53,7 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "umd_submit_guard.h"    // ADR 0022: KMD graphics-family admission guard for UMD contexts and submits
 #include "umd_caps_dispatch.h"   // ADR 0022: GC-family UMDRIVERPRIVATE capability dispatch
 #include "memory_limits.h"       // ADR 0022: hardware-format DMA/IOMMU bounds and paging guards
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_kmd.h"
 #include "phoenix_paging.h"
 #endif
@@ -1711,7 +1711,7 @@ static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
 {
 #if defined(WDDM_OTG_HW_ACTIVE_TEST_HOOK)
     return WDDM_OTG_HW_ACTIVE_TEST_HOOK(Device);
-#elif defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#elif defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
         return PhoenixDcn314IsActive(Device);
     return TRUE;
@@ -1785,7 +1785,7 @@ static void WddmReadGpuClockDirql(_In_ BC250_DEVICE* Device, _Out_ ULONGLONG* Fr
     unsigned long hi = 0, lo = 0;
 
     *Frequency = gpuHz;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && (Device->Mmio != NULL || PhoenixKmdIsLiveWddm(Device)) &&
         Device->ClockTsc.MmioValid != 0 &&
 #else
@@ -2181,7 +2181,7 @@ static void WddmRecordCompletionLocked(BC250_WDDM* Wddm, UINT FenceId, UINT Node
     Wddm->CompletionPending[NodeOrdinal] = 1;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, UINT FenceId, BOOLEAN QueueReportDpc)
 {
     BC250_WDDM* wddm;
@@ -2372,7 +2372,7 @@ static void WddmCompleteSoftware(_Inout_ BC250_DEVICE* Device, UINT FenceId, UIN
             WddmFailSubmission(Device,FenceId,NodeOrdinal);
         return;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->PhoenixKmd != NULL) {
         BOOLEAN nodeClosed;
         KeAcquireSpinLock(&wddm->Lock, &irql);
@@ -2385,10 +2385,12 @@ static void WddmCompleteSoftware(_Inout_ BC250_DEVICE* Device, UINT FenceId, UIN
         }
         return;
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     if (!WddmNodeHasRing(NodeOrdinal)) {
         WddmFailSubmission(Device, FenceId, NodeOrdinal);
         return;
     }
+#endif
 #endif
     KeAcquireSpinLock(&wddm->Lock, &irql);
     if (wddm->WatchdogFaulted[NodeOrdinal]) {
@@ -2465,7 +2467,7 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
                         Why, node);
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmReportPhoenixNodeFault(_Inout_ BC250_DEVICE *Device, ULONG NodeMask, _In_z_ const char *Why)
 {
     BC250_WDDM *wddm;
@@ -3615,7 +3617,7 @@ static BOOLEAN WddmSubmitPagingHardwareRoot(_Inout_ BC250_DEVICE* Device, _Inout
 {
     BC250_PAGING_JOB* job;
     KIRQL irql;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && Device->PhoenixKmd != NULL) {
         if (!PhoenixKmdIsLiveWddm(Device)) return FALSE;
         if (Wddm != NULL) {
@@ -3726,7 +3728,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
     {
         KIRQL irql;
         BOOLEAN complete, preempt;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         BOOLEAN phoenixBusy = FALSE;
 #endif
         UINT preemptFence = 0, lastFence = 0;
@@ -3795,7 +3797,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
             KeReleaseSpinLock(&wddm->Lock, irql);
             continue;
         }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         phoenixBusy = ((wddm->PreemptionPending[node] != 0 || wddm->RejectedPending[node]) &&
                        PhoenixKmdIsLiveWddm(device))
                           ? PhoenixKmdNodeBusy(device, (ULONG)node)
@@ -3806,7 +3808,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
         // successful DMA completion for work that was never submitted.
         if (wddm->RejectedPending[node] && !wddm->RefusalPending[node] &&
             wddm->ActiveSubmissions[node] == 0 && wddm->CompletionPending[node] == 0 &&
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
             !phoenixBusy &&
 #endif
             !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmNodeRingPendingLocked(wddm, node)))
@@ -3824,7 +3826,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
         // ownership for recovery even if the last hardware fence arrived late.
         preempt = wddm->PreemptionPending[node] != 0 && !wddm->RefusalPending[node] &&
                   wddm->ActiveSubmissions[node] == 0 && wddm->CompletionPending[node] == 0 &&
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
                   !phoenixBusy &&
 #endif
                   !(node == BC250_WDDM_NODE_COPY ? wddm->PagingHwPending : WddmNodeRingPendingLocked(wddm, node)) &&
@@ -5558,7 +5560,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     NTSTATUS status;
     ULONGLONG segmentOffset, segmentLength, tableOffset, tableLength;
     RTL_OSVERSIONINFOW osVersion;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     const BOOLEAN phoenixLive = PhoenixKmdIsLiveWddm(Device);
 #else
     const BOOLEAN phoenixLive = FALSE;
@@ -5743,7 +5745,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     {
         const BOOLEAN aligned =
             ((Device->VramMcBase | (ULONGLONG)Device->VramPhysical.QuadPart) & 0xFFFull) == 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         const BOOLEAN mmioReady = (BOOLEAN)(Device->Mmio != NULL || PhoenixDcn314IsActive(Device));
 #else
         const BOOLEAN mmioReady = (BOOLEAN)(Device->Mmio != NULL);
@@ -7766,7 +7768,7 @@ static NTSTATUS Bc250WddmDestroyDevice(_In_ const HANDLE hDevice)
 static BOOLEAN WddmJournalEligible(const BC250_WDDM_OBJECT *Object,
                                    const struct umd_context_view *View)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Object->Device->PhoenixKmd != NULL)
         return (BOOLEAN)(!Object->SystemContext && View->compute &&
                          View->ip_type == UMD_BLOB_IP_COMPUTE &&
@@ -7998,8 +8000,9 @@ static NTSTATUS Bc250WddmDestroyContext(_In_ const HANDLE hContext)
     // Captures are CPU-only but builders may still be reading their arrays.
     // Join that owner before detaching/freeing the context; the lock outlives it.
     if(wddm){KeEnterCriticalRegion();ExAcquirePushLockExclusive(&wddm->PagingBuildLock);}
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    VidMmForgetContextRoot(object->Device, hContext);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (object->Device->PhoenixKmd != NULL)
+        VidMmForgetContextRoot(object->Device, hContext);
 #endif
     WddmFreeObject(object);
     if(wddm){ExReleasePushLockExclusive(&wddm->PagingBuildLock);KeLeaveCriticalRegion();}
@@ -9899,7 +9902,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         InterlockedIncrement(&wddm->PagingEvictionNotices);
         return STATUS_SUCCESS;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device != NULL && device->PhoenixKmd != NULL) {
         return PhoenixWddmBuildPagingBuffer(device, pBuildPagingBuffer);
     }
@@ -10389,7 +10392,7 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
                || (Wddm != NULL && WddmIsVcnNodeEnabled(Node, Wddm->NodeCount))
 #endif
                ;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->PhoenixKmd != NULL) {
         NTSTATUS phxStatus;
         if (Context == NULL || !ringNode || bytes == NULL || umdLen == 0 || umdLen > bufLen)
@@ -11241,7 +11244,7 @@ refuse:
 static BOOLEAN WddmProfileSupportsReset(_In_ const BC250_DEVICE* Device)
 {
     if (Device == NULL) return FALSE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->PhoenixKmd != NULL) return TRUE;
 #endif
     return Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) ? TRUE : FALSE;
@@ -11261,7 +11264,7 @@ static NTSTATUS Bc250WddmResetFromTimeout(_In_ const HANDLE hAdapter)
         if (WddmTdrWriterBarrierEnter(device, &alreadyClosed) && !alreadyClosed)
             tdrBarrierOwned = TRUE;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device != NULL && wddm != NULL && device->PhoenixKmd != NULL &&
         wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF)
     {
@@ -11392,7 +11395,7 @@ static NTSTATUS Bc250WddmRestartFromTimeout(_In_ const HANDLE hAdapter)
     BC250_WDDM* wddm = WddmOf(hAdapter);
 
     (void)WddmFirstCalls(wddm, WddmDdiRestartFromTimeout);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && wddm != NULL && ((BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL && wddm->AdapterResetWindow) {
         BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
         UINT nodeCount = wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
@@ -11499,7 +11502,7 @@ static NTSTATUS Bc250WddmQueryEngineStatus(_In_ const HANDLE hAdapter, _Inout_ D
         pQueryEngineStatus->EngineStatus.Responsive = !wddm->WatchdogFaulted[pQueryEngineStatus->NodeOrdinal];
         KeReleaseSpinLock(&wddm->Lock,irql);
     } else pQueryEngineStatus->EngineStatus.Responsive = 1;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && ((const BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL) {
         pQueryEngineStatus->EngineStatus.Responsive =
             (pQueryEngineStatus->EngineStatus.Responsive &&
@@ -11548,7 +11551,7 @@ static ULONG WddmResetAdmit(BC250_DEVICE* Device, BC250_WDDM* Wddm, UINT Node, K
     }
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmPhoenixFailSubmission(_Inout_ BC250_DEVICE *Device, UINT FenceId, UINT Node)
 {
     if (Device == NULL) return;
@@ -11734,7 +11737,7 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
     BC250_WDDM* wddm = WddmOf(hAdapter);
     (void)WddmFirstCalls(wddm, WddmDdiResetEngine);
     if (device == NULL || pResetEngine == NULL) return STATUS_INVALID_PARAMETER;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device != NULL && device->PhoenixKmd != NULL) {
         if (!PhoenixKmdIsLiveWddm(device)) return STATUS_NOT_SUPPORTED;
         return PhoenixWddmResetEngine(device, pResetEngine);
@@ -12037,7 +12040,7 @@ static VOID Bc250WddmSetStablePowerState(_In_ const HANDLE hAdapter, _In_ const 
 {
     if (WddmFirstCalls(WddmOf(hAdapter), WddmDdiSetStablePowerState))
         GuardLog("wddm: SetStablePowerState enabled %u (the DPM governor pins the floor)", pArgs->Enabled ? 1u : 0u);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && ((const BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL) {
         PhoenixKmdSetStablePowerState((BC250_DEVICE*)hAdapter, pArgs->Enabled ? TRUE : FALSE);
         return;
@@ -12086,7 +12089,7 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
     RtlZeroMemory(pClockCalibration, sizeof(*pClockCalibration));
     {
         BOOLEAN canReadTsc = (device != NULL && device->Mmio != NULL && device->ClockTsc.MmioValid != 0);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (!canReadTsc && device != NULL && PhoenixKmdIsLiveWddm(device) && device->ClockTsc.MmioValid != 0)
             canReadTsc = TRUE;
 #endif
@@ -14856,7 +14859,7 @@ static NTSTATUS WddmOtgProgramRestoreLocked(_Inout_ BC250_DEVICE* Device,
     /* Temporarily expose RUNNING inside L so hardware flip targets this resuming OTG;
      * restore prevState immediately before Bc250OtgSetRunning commits the transition on success. */
     Otg->State = BC250_OTG_RUNNING;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && Req->OtgIndex == 1u) {
         status = PhoenixDcn314FlipPipe1Ex(Device, &flipReq, NULL, &wrote);
     } else
@@ -14868,7 +14871,7 @@ static NTSTATUS WddmOtgProgramRestoreLocked(_Inout_ BC250_DEVICE* Device,
     return status;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 /* DCN 3.1.4 Pipe 1 restore runs directly inside L without WddmPrimaryExclusiveBeginClaim:
  * the writer bridge targets HUBP0 (Pipe 0) and must never execute for OTG1-only transitions. */
 static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req,
@@ -14923,7 +14926,7 @@ static BOOLEAN WddmOtgSetRunningLocked(_In_ PVOID Context)
         BC250_SOURCE_SCANOUT* src = &wddm->Source[srcId];
         if (src->PrimaryAddress.QuadPart != 0 &&
             ((src->PrimaryNeedsRestore && !src->WriterActive) || req->ForceRestore)) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
             if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && req->OtgIndex == 1u) {
                 WddmOtgRestorePhoenixPipe1Locked(req, src, otg, srcId);
                 return TRUE;
@@ -15309,7 +15312,7 @@ typedef struct _BC250_WDDM_DESTROY {
     BOOLEAN DrainCleared;
 } BC250_WDDM_DESTROY;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static void WddmDestroyEndPipe1DrainLocked(_Inout_ BC250_WDDM_DESTROY* D)
 {
     if (D->DrainArmed && !D->DrainCleared) {
@@ -15337,7 +15340,7 @@ static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
     d->Pipe1Only = FALSE;
     d->HasPipe1 = FALSE;
     if ((ULONGLONG)source->ScanoutObject != d->Serial) return TRUE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (d->Device != NULL && d->Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         const BOOLEAN otg0OnSource = (BOOLEAN)(Bc250OtgIsBound(&d->Device->Otg[0]) &&
                                                d->Device->Otg[0].SourceId == d->SourceId);
@@ -15363,13 +15366,14 @@ static BOOLEAN WddmDestroyTakeLocked(_In_ PVOID Context)
 {
     BC250_WDDM_DESTROY* d = (BC250_WDDM_DESTROY*)Context;
     const BOOLEAN ret = WddmDestroyTakeBodyLocked(d);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     WddmDestroyEndPipe1DrainLocked(d);
 #endif
     return ret;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmDestroyClearPipe1Locked(_In_ PVOID Context)
 {
     BC250_WDDM_DESTROY* d = (BC250_WDDM_DESTROY*)Context;
@@ -15410,20 +15414,20 @@ static NTSTATUS WddmDestroyRestoreWithWriter(_Inout_ BC250_DEVICE* Device, _Inou
     BC250_WRITER_CLAIM claim;
     NTSTATUS status, ended;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (D->HasPipe1) {
         status = PhoenixDcn314DrainPipe1ForDestroy(Device, &D->DrainArmed);
         if (!NT_SUCCESS(status)) return status;
     }
 #endif
     if (!WddmPrimaryExclusiveBeginClaim(Device, D->SourceId, BC250_WRITER_DESTROY, &claim, NULL)) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         WddmDestroyAbortPipe1DrainIfArmed(D);
 #endif
         return STATUS_DEVICE_BUSY;
     }
     status = WddmSection(Device, WddmDestroyTakeLocked, D);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     WddmDestroyAbortPipe1DrainIfArmed(D);
 #endif
     if (!NT_SUCCESS(status)) {
@@ -15454,7 +15458,7 @@ static NTSTATUS WddmDestroyRestoreSource(_Inout_ BC250_DEVICE* Device, _Inout_ B
     }
     if (d.Refused) return STATUS_DEVICE_BUSY;
     if (d.NeedWriter) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (d.Pipe1Only) {
             status = WddmDestroyRestorePipe1Only(Device, &d);
         } else {

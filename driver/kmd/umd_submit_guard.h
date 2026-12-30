@@ -16,14 +16,12 @@
 #endif
 
 /* Returns 1 if this KMD's UMD GFX/compute ring submitter supports the given GC IP version.
- * GC 10.1.3 (Cyan Skillfish / Oberon) is supported everywhere; GC 11.0.1 (Phoenix) is admitted
- * only in lab Phoenix KMD builds. */
+ * GC 10.1.3 (Cyan Skillfish / Oberon) and GC 11.0.1 (Phoenix) are supported in both release
+ * and lab builds. */
 BC250_UMD_GUARD_INLINE int Bc250UmdSubmitFamilySupported(unsigned gcVersion)
 {
     if (gcVersion == BC250_IP_VERSION(10, 1, 3)) return 1;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (gcVersion == BC250_IP_VERSION(11, 0, 1)) return 1;
-#endif
     return 0;
 }
 

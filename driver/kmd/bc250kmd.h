@@ -247,7 +247,7 @@ typedef struct _BC250_TARGET_COLOR {
 
 typedef struct _BC250_VIDMM BC250_VIDMM;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "sensor_cache.h"
 #endif
 
@@ -280,9 +280,7 @@ typedef struct _BC250_DEVICE {
     // it with Profile. A start that cannot read it, or that finds another device, ends there, before anything uses it.
     ULONG RetainedDownFailed;
     ULONG PciId;
-#ifdef AMDGPU_WDDM_LAB_FLAVOUR
-    BC250_PCI_IDENTITY PciIdentity;      // the complete checked identity for this start's inventory report
-#endif
+    BC250_PCI_IDENTITY PciIdentity;      // the complete checked identity for this start
     const BC250_DEVICE_PROFILE* Profile; // the admitted row, set in Bc250AddDevice before Windows has the device; never NULL
     BC250_DISPLAY_BACKEND DisplayBackend; // latched in StartDevice after identity/inventory; NONE is fail-closed render-only
     const BC250_DCN_CAPS* DcnCaps;        // latched per-IP display caps for this adapter (NULL when unknown/none)
@@ -675,10 +673,10 @@ typedef struct _BC250_DEVICE {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     ULONGLONG LabSdmaRingStart;         // per-adapter lab paging ring start seed, consumed at SDMA0 bring-up
 #endif
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    /* Keep the epoch and counter across replacement of PhoenixKmd. */
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    /* Keep the epoch and counter across replacement of PhoenixKmd; allocated only on Phoenix adapters. */
     KSPIN_LOCK SensorLock;
-    BC250_PHX_SENSOR_SESSION Sensors;
+    BC250_PHX_SENSOR_SESSION* PhoenixSensors;
     EX_RUNDOWN_REF PhoenixKmdRundown;   // guards NoAdapterSynchronization readers of PhoenixKmd across Stop->Start replacement
     PVOID PhoenixKmd;                   // PHOENIX_KMD_STATE* (phoenix_kmd.h), NULL on all non-Phoenix adapters
     volatile LONG PhxExtFaultTeardownLogged; // per-adapter log-once latch for tolerated faulted unbound external teardown
@@ -793,12 +791,10 @@ typedef struct BC250_BOARD_MEMORY_PROVIDER {
 } BC250_BOARD_MEMORY_PROVIDER;
 const BC250_BOARD_MEMORY_PROVIDER* BoardMemoryProvider(BC250_DEVICE* Device);
 void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG VbiosLength);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
 void HardwareInfoWriteExplicit(BC250_DEVICE* Device,
                                PCWSTR AdapterString,
                                PCWSTR ChipType,
                                PCWSTR BiosString);
-#endif
 // device_admission.c: the row that admits this device object, from the hardware IDs of Windows. Any other answer than
 // success is a refusal with nothing accessed, and Refusal names the failed step. PASSIVE_LEVEL.
 NTSTATUS DeviceAdmit(PDEVICE_OBJECT PhysicalDeviceObject, const BC250_DEVICE_PROFILE** Row, PCWSTR* Refusal);
@@ -1505,7 +1501,7 @@ NTSTATUS GartCaptureAperture(BC250_DEVICE* Device, PAGING_APERTURE* Aperture);
 struct _BC250_ESCAPE_PSP;
 NTSTATUS PspDriverInit(_In_ PDRIVER_OBJECT DriverObject);
 void PspDriverCleanup(void);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 HANDLE PspFirmwareDirectory(void);
 #endif
 NTSTATUS PspStart(_Inout_ BC250_DEVICE* Device);
@@ -1999,7 +1995,7 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device);
 // work, which only the adapter reset after D0 ends. PASSIVE_LEVEL.
 void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device);
 void WddmDpc(_Inout_ BC250_DEVICE* Device);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, UINT FenceId, BOOLEAN QueueReportDpc);
 void WddmKickPhoenixPendingReports(_Inout_ BC250_DEVICE *Device, ULONG NodeMask);
 void WddmPhoenixFailSubmission(_Inout_ BC250_DEVICE *Device, UINT FenceId, UINT Node);
@@ -2071,7 +2067,7 @@ BOOLEAN VidMmTranslatePagingAccessSpan(_In_ const BC250_DEVICE* Device, ULONGLON
                                        _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System, _Out_ ULONGLONG* SpanBytes);
 BOOLEAN VidMmTranslatePaging(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
 NTSTATUS VidMmUpdatePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 NTSTATUS VidMmCopyPageTableCpu(_Inout_ BC250_DEVICE *Device, _In_ const DXGKARG_BUILDPAGINGBUFFER *Args);
 NTSTATUS VidMmFillTablesCpu(_In_ BC250_DEVICE *Device, _In_ ULONGLONG OffsetInBytes, _In_ ULONGLONG SizeInBytes, _In_ ULONG FillPattern);
 void VidMmForgetContextRoot(_Inout_ BC250_DEVICE* Device, _In_opt_ HANDLE Context);
@@ -2147,7 +2143,7 @@ DXGKDDI_STOP_DEVICE_AND_RELEASE_POST_DISPLAY_OWNERSHIP AccessStopDeviceAndReleas
 #else
 #define ACCESS_HOOK_ENTRIES(Table) ((void)0)
 #endif
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 BOOLEAN PhoenixKmdIsLiveWddm(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixHostReadClockTsc(_Inout_ BC250_DEVICE *Device, _Out_ ULONGLONG *OutTsc);
 BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device);

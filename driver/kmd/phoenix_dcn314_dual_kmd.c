@@ -16,7 +16,7 @@
 #include "phoenix_kmd.h"
 #include "phoenix_dcn314.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #include "nagi_phx_dcn314_api.h"
 #include "phoenix_dcn314_routes.h"
@@ -2684,4 +2684,4 @@ PhoenixDcn314QueueHpdWork(_Inout_ BC250_DEVICE *Device,
     }
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

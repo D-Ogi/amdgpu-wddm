@@ -43,6 +43,22 @@ C_ASSERT(BC250_VIDMM_PAGE_64K_SLOTS == BC250_PTE_64K_SLOTS);
 C_ASSERT(BC250_VIDMM_PAGE_64K_BYTES == (1ull << BC250_PTE_LARGE_PAGE_SHIFT));
 C_ASSERT(BC250_PTE_64K_TABLE_ENTRIES * BC250_PTE_64K_SLOTS == BC250_VIDMM_PTES);
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+// Per-context root page table cache (populated at <= DISPATCH_LEVEL by VidMmSetRootPageTable and at
+// PASSIVE_LEVEL by CPU_VIRTUAL level-3 initialization) for CPU page-table copy and Phoenix virtual paging.
+// Allocated only when starting a Phoenix adapter so BC-250 pays 0 bytes, 0 spinlocks, and 0 scans.
+typedef struct _BC250_VIDMM_PHOENIX_ROOTS {
+    ULONGLONG SegmentGpuBase;               // GPU MC base of table segment offset 0 (0 if unknown)
+    KSPIN_LOCK RootMapLock;
+    ULONGLONG PagingRootPhysical;
+    struct {
+        HANDLE Context;
+        ULONGLONG RootPhysical;
+    } RootMap[256];
+    ULONG RootMapNext;
+} BC250_VIDMM_PHOENIX_ROOTS;
+#endif
+
 typedef struct _BC250_VIDMM {
     PAGING_APERTURE_STATE Aperture;
     PAGING_PT_SHADOW_SLOT GraphScratch; // shared only under exclusive CpuUpdateLock; never kernel-stack storage
@@ -113,17 +129,8 @@ typedef struct _BC250_VIDMM {
     // the 64 KiB CopyPageTableEntries slot stride (VidMmCopyPageTableSlots, VidMmCommitPagingCopy).
     RTL_BITMAP Table64K;
     PULONG Table64KBits;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    // Per-context root page table cache (populated at <= DISPATCH_LEVEL by VidMmSetRootPageTable and at
-    // PASSIVE_LEVEL by CPU_VIRTUAL level-3 initialization) for CPU page-table copy and Phoenix virtual paging.
-    ULONGLONG SegmentGpuBase;               // GPU MC base of table segment offset 0 (0 if unknown)
-    KSPIN_LOCK RootMapLock;
-    ULONGLONG PagingRootPhysical;
-    struct {
-        HANDLE Context;
-        ULONGLONG RootPhysical;
-    } RootMap[256];
-    ULONG RootMapNext;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    BC250_VIDMM_PHOENIX_ROOTS* PhoenixRoots; // non-NULL only on Phoenix adapters
 #endif
 } BC250_VIDMM;
 
@@ -212,19 +219,25 @@ NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset,
     vm = (BC250_VIDMM*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*vm), BC250_VIDMM_SHADOW_TAG);
     if (vm == NULL) return STATUS_INSUFFICIENT_RESOURCES;
     ExInitializePushLock(&vm->CpuUpdateLock);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    KeInitializeSpinLock(&vm->RootMapLock);
-#endif
     Device->VidMm = vm;
     // SegmentMapping covers table storage only. Application leaf addresses are
     // independently bounded by Pte.vram_base/vram_size below.
     vm->SegmentPhysical = (ULONGLONG)Device->VramPhysical.QuadPart + TableOffset;
     vm->SegmentLength = TableLength;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->VramMcBase != 0ULL &&
-        Device->VramMcBase <= MAXULONGLONG - TableOffset &&
-        TableLength <= MAXULONGLONG - (Device->VramMcBase + TableOffset)) {
-        vm->SegmentGpuBase = Device->VramMcBase + TableOffset;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device->PhoenixKmd != NULL) {
+        vm->PhoenixRoots = (BC250_VIDMM_PHOENIX_ROOTS*)ExAllocatePool2(
+            POOL_FLAG_NON_PAGED, sizeof(*vm->PhoenixRoots), BC250_VIDMM_SHADOW_TAG);
+        if (vm->PhoenixRoots == NULL) {
+            VidMmStop(Device);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        KeInitializeSpinLock(&vm->PhoenixRoots->RootMapLock);
+        if (Device->VramMcBase != 0ULL &&
+            Device->VramMcBase <= MAXULONGLONG - TableOffset &&
+            TableLength <= MAXULONGLONG - (Device->VramMcBase + TableOffset)) {
+            vm->PhoenixRoots->SegmentGpuBase = Device->VramMcBase + TableOffset;
+        }
     }
 #endif
     // Settled by E18 run 001: PageAddress is a page frame number (a level 1 entry 0x1FD732 names the level 0 table at
@@ -260,7 +273,7 @@ NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset,
     // (e.g. gang_sem_bo) bypass GL2 cleanly while Segment 1 VRAM retains MTYPE_NC (BC-250 stays 0).
     if (Device->Profile != NULL && Device->Profile->GcVersion >= BC250_IP_VERSION(11, 0, 0))
         vm->Pte.system_mtype_uc = 1u;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsLiveWddm(Device)) {
         vm->Write = Device->VramWriteEnabled;
     } else
@@ -365,6 +378,12 @@ void VidMmStop(_Inout_ BC250_DEVICE* Device)
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     Device->VidMm = NULL;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (vm->PhoenixRoots != NULL) {
+        ExFreePoolWithTag(vm->PhoenixRoots, BC250_VIDMM_SHADOW_TAG);
+        vm->PhoenixRoots = NULL;
+    }
+#endif
     ExFreePoolWithTag(vm, BC250_VIDMM_SHADOW_TAG);
 }
 
@@ -724,12 +743,12 @@ static NTSTATUS VidMmUpdatePageTableLocked(_Inout_ BC250_DEVICE* Device, _In_ co
                     (void)PagingPtShadowApply(&vm->Shadow,tablePhysical,Update->StartIndex*slots,
                                              Update->NumPageTableEntries*slots,entries,cpu);
                 VidMmNotePublished(vm,Update,0,Update->NumPageTableEntries,tablePhysical,entries,slots);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-                if (cpu && level == BC250_VIDMM_LEVELS - 1u) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+                if (vm->PhoenixRoots != NULL && cpu && level == BC250_VIDMM_LEVELS - 1u) {
                     KIRQL rootIrql;
-                    KeAcquireSpinLock(&vm->RootMapLock, &rootIrql);
-                    vm->PagingRootPhysical = tablePhysical;
-                    KeReleaseSpinLock(&vm->RootMapLock, rootIrql);
+                    KeAcquireSpinLock(&vm->PhoenixRoots->RootMapLock, &rootIrql);
+                    vm->PhoenixRoots->PagingRootPhysical = tablePhysical;
+                    KeReleaseSpinLock(&vm->PhoenixRoots->RootMapLock, rootIrql);
                 }
 #endif
             }
@@ -771,43 +790,44 @@ void VidMmSetRootPageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETR
     BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
 
     if (vm == NULL || !vm->Ready || Root == NULL) return;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Root->hContext != NULL) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (vm->PhoenixRoots != NULL && Root->hContext != NULL) {
+        BC250_VIDMM_PHOENIX_ROOTS* roots = vm->PhoenixRoots;
         ULONGLONG rootPhys = 0;
         KIRQL rootIrql;
         ULONG i;
         if (VidMmRootPhysical(Device, &Root->Address, &rootPhys)) {
-            ULONG slot = RTL_NUMBER_OF(vm->RootMap), emptySlot = RTL_NUMBER_OF(vm->RootMap);
-            KeAcquireSpinLock(&vm->RootMapLock, &rootIrql);
-            for (i = 0; i < RTL_NUMBER_OF(vm->RootMap); i++) {
-                if (vm->RootMap[i].Context == Root->hContext) {
+            ULONG slot = RTL_NUMBER_OF(roots->RootMap), emptySlot = RTL_NUMBER_OF(roots->RootMap);
+            KeAcquireSpinLock(&roots->RootMapLock, &rootIrql);
+            for (i = 0; i < RTL_NUMBER_OF(roots->RootMap); i++) {
+                if (roots->RootMap[i].Context == Root->hContext) {
                     slot = i;
                     break;
                 }
-                if (emptySlot == RTL_NUMBER_OF(vm->RootMap) && vm->RootMap[i].Context == NULL) {
+                if (emptySlot == RTL_NUMBER_OF(roots->RootMap) && roots->RootMap[i].Context == NULL) {
                     emptySlot = i;
                 }
             }
-            if (slot == RTL_NUMBER_OF(vm->RootMap)) {
-                if (emptySlot != RTL_NUMBER_OF(vm->RootMap)) {
+            if (slot == RTL_NUMBER_OF(roots->RootMap)) {
+                if (emptySlot != RTL_NUMBER_OF(roots->RootMap)) {
                     slot = emptySlot;
                 } else {
-                    slot = vm->RootMapNext % RTL_NUMBER_OF(vm->RootMap);
-                    vm->RootMapNext++;
+                    slot = roots->RootMapNext % RTL_NUMBER_OF(roots->RootMap);
+                    roots->RootMapNext++;
                 }
             }
-            vm->RootMap[slot].Context = Root->hContext;
-            vm->RootMap[slot].RootPhysical = rootPhys;
-            KeReleaseSpinLock(&vm->RootMapLock, rootIrql);
+            roots->RootMap[slot].Context = Root->hContext;
+            roots->RootMap[slot].RootPhysical = rootPhys;
+            KeReleaseSpinLock(&roots->RootMapLock, rootIrql);
         } else {
-            KeAcquireSpinLock(&vm->RootMapLock, &rootIrql);
-            for (i = 0; i < RTL_NUMBER_OF(vm->RootMap); i++) {
-                if (vm->RootMap[i].Context == Root->hContext) {
-                    vm->RootMap[i].Context = NULL;
-                    vm->RootMap[i].RootPhysical = 0;
+            KeAcquireSpinLock(&roots->RootMapLock, &rootIrql);
+            for (i = 0; i < RTL_NUMBER_OF(roots->RootMap); i++) {
+                if (roots->RootMap[i].Context == Root->hContext) {
+                    roots->RootMap[i].Context = NULL;
+                    roots->RootMap[i].RootPhysical = 0;
                 }
             }
-            KeReleaseSpinLock(&vm->RootMapLock, rootIrql);
+            KeReleaseSpinLock(&roots->RootMapLock, rootIrql);
         }
     }
 #endif
@@ -1477,29 +1497,31 @@ BOOLEAN VidMmPagingRootTracked(_In_ const BC250_DEVICE* Device, ULONGLONG Root)
     return tracked;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 ULONGLONG VidMmLookupContextRoot(_In_ const BC250_DEVICE* Device, _In_opt_ HANDLE Context);
 ULONGLONG VidMmLookupContextRoot(_In_ const BC250_DEVICE* Device, _In_opt_ HANDLE Context)
 {
     BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
+    BC250_VIDMM_PHOENIX_ROOTS* roots;
     ULONGLONG root = 0;
     KIRQL rootIrql;
     ULONG i;
 
-    if (vm == NULL || !vm->Ready) return 0;
-    KeAcquireSpinLock(&vm->RootMapLock, &rootIrql);
+    if (vm == NULL || !vm->Ready || vm->PhoenixRoots == NULL) return 0;
+    roots = vm->PhoenixRoots;
+    KeAcquireSpinLock(&roots->RootMapLock, &rootIrql);
     if (Context != NULL) {
-        for (i = 0; i < RTL_NUMBER_OF(vm->RootMap); i++) {
-            if (vm->RootMap[i].Context == Context && vm->RootMap[i].RootPhysical != 0) {
-                root = vm->RootMap[i].RootPhysical;
+        for (i = 0; i < RTL_NUMBER_OF(roots->RootMap); i++) {
+            if (roots->RootMap[i].Context == Context && roots->RootMap[i].RootPhysical != 0) {
+                root = roots->RootMap[i].RootPhysical;
                 break;
             }
         }
     } else {
-        root = vm->PagingRootPhysical;
+        root = roots->PagingRootPhysical;
     }
-    KeReleaseSpinLock(&vm->RootMapLock, rootIrql);
+    KeReleaseSpinLock(&roots->RootMapLock, rootIrql);
     return root;
 }
 
@@ -1507,18 +1529,20 @@ void VidMmForgetContextRoot(_Inout_ BC250_DEVICE* Device, _In_opt_ HANDLE Contex
 void VidMmForgetContextRoot(_Inout_ BC250_DEVICE* Device, _In_opt_ HANDLE Context)
 {
     BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
+    BC250_VIDMM_PHOENIX_ROOTS* roots;
     KIRQL rootIrql;
     ULONG i;
 
-    if (vm == NULL || Context == NULL) return;
-    KeAcquireSpinLock(&vm->RootMapLock, &rootIrql);
-    for (i = 0; i < RTL_NUMBER_OF(vm->RootMap); i++) {
-        if (vm->RootMap[i].Context == Context) {
-            vm->RootMap[i].Context = NULL;
-            vm->RootMap[i].RootPhysical = 0;
+    if (vm == NULL || vm->PhoenixRoots == NULL || Context == NULL) return;
+    roots = vm->PhoenixRoots;
+    KeAcquireSpinLock(&roots->RootMapLock, &rootIrql);
+    for (i = 0; i < RTL_NUMBER_OF(roots->RootMap); i++) {
+        if (roots->RootMap[i].Context == Context) {
+            roots->RootMap[i].Context = NULL;
+            roots->RootMap[i].RootPhysical = 0;
         }
     }
-    KeReleaseSpinLock(&vm->RootMapLock, rootIrql);
+    KeReleaseSpinLock(&roots->RootMapLock, rootIrql);
 }
 
 static BOOLEAN VidMmResolveCopyTableLocked(_In_ const BC250_VIDMM* Vm, ULONGLONG RootPhysical,
@@ -1536,11 +1560,12 @@ static BOOLEAN VidMmResolveCopyTableLocked(_In_ const BC250_VIDMM* Vm, ULONGLONG
                Vm->SegmentLength >= PAGE_SIZE &&
                (Address - Vm->SegmentPhysical) <= (Vm->SegmentLength - PAGE_SIZE)) {
         *OutTable = Address;
-    } else if (Vm->SegmentGpuBase != 0ULL &&
-               Address >= Vm->SegmentGpuBase &&
+    } else if (Vm->PhoenixRoots != NULL &&
+               Vm->PhoenixRoots->SegmentGpuBase != 0ULL &&
+               Address >= Vm->PhoenixRoots->SegmentGpuBase &&
                Vm->SegmentLength >= PAGE_SIZE &&
-               (Address - Vm->SegmentGpuBase) <= (Vm->SegmentLength - PAGE_SIZE)) {
-        *OutTable = Vm->SegmentPhysical + (Address - Vm->SegmentGpuBase);
+               (Address - Vm->PhoenixRoots->SegmentGpuBase) <= (Vm->SegmentLength - PAGE_SIZE)) {
+        *OutTable = Vm->SegmentPhysical + (Address - Vm->PhoenixRoots->SegmentGpuBase);
     } else {
         return FALSE;
     }
@@ -1899,4 +1924,4 @@ NTSTATUS VidMmWriteTablesFromSysCpu(_Inout_ BC250_DEVICE* Device,
     return status;
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */
