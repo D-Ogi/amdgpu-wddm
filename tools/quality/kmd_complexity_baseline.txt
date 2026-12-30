@@ -51,7 +51,7 @@
 97	cognitive-complexity	driver/kmd/display.c	ConnectorVidPn
 102	cognitive-complexity	driver/kmd/display.c	DisplayPathCommitLocked
 38	cognitive-complexity	driver/kmd/display.c	OfferSourceMode
-69	cognitive-complexity	driver/kmd/display_inherited_vidpn.h	DisplayInheritedVidPn	coordinates single-pipe and DCN 3.1.4 multipath inherited VidPN commit in one DDI path
+58	cognitive-complexity	driver/kmd/display_inherited_vidpn.h	DisplayInheritedVidPn	coordinates single-pipe and DCN 3.1.4 multipath inherited VidPN commit in one DDI path
 27	cognitive-complexity	driver/kmd/display_modes.h	Bc250SourceModeFormats
 35	cognitive-complexity	driver/kmd/display_tmds.h	DisplayMeasureFrames
 29	cognitive-complexity	driver/kmd/dpaudio.c	DpAudioRequest
@@ -122,9 +122,9 @@
 46	cognitive-complexity	driver/kmd/phoenix_dcn314.c	PhxDcnProgramDpg	programs DCN 3.1.4 display pattern generator registers for bounded blanking verification
 46	cognitive-complexity	driver/kmd/phoenix_dcn314.c	PhxDcnResetScalerToNativeBypass	reprograms DCN 3.1.4 DSCL and MPC registers from firmware scaling to 1:1 native bypass
 44	cognitive-complexity	driver/kmd/phoenix_dcn314.c	PhxDcnWriteRqDlgTtuRegs	writes DCN 3.1.4 DML-computed RQ, DLG, and TTU watermark register sets for a pipe
-57	cognitive-complexity	driver/kmd/phoenix_dcn314_dp.c	PhxExtLinkEnable	enables external DCN 3.1.4 DisplayPort link, clock, stream encoder, and OTG pipe
+56	cognitive-complexity	driver/kmd/phoenix_dcn314_dp.c	PhxExtLinkEnable	enables external DCN 3.1.4 DisplayPort link, clock, stream encoder, and OTG pipe
 68	cognitive-complexity	driver/kmd/phoenix_dcn314_dp.c	PhxExtLinkProbe	probes external DisplayPort AUX DPCD capabilities and parses sink EDID timing blocks
-47	cognitive-complexity	driver/kmd/phoenix_dcn314_dp.c	phx_dp_try_train_config	runs DisplayPort clock recovery and channel equalization training loop per link rate
+44	cognitive-complexity	driver/kmd/phoenix_dcn314_dp.c	phx_dp_try_train_config	runs DisplayPort clock recovery and channel equalization training loop per link rate
 59	cognitive-complexity	driver/kmd/phoenix_dcn314_regs.h	Bc250PhxDcn314DecodePreflight	decodes raw DCN 3.1.4 OTG, HUBP, DSCL, and DTO registers into preflight geometry state
 28	cognitive-complexity	driver/kmd/phoenix_dcn314_regs.h	Bc250PhxDcn314PlanNativeBypass	computes DCN 3.1.4 native bypass register values and safety checks from preflight snapshot
 40	cognitive-complexity	driver/kmd/phoenix_dcn314_scanout.h	Bc250PhxDcn314DecodePipe	decodes live DCN 3.1.4 HUBP, OTG, and DCC register snapshot into scanout admission state
@@ -304,15 +304,14 @@
 185	function-lines	driver/kmd/cpu.c	CpuStart
 366	function-lines	driver/kmd/display.c	Bc250Escape
 199	function-lines	driver/kmd/display.c	DisplayPathCommitLocked
-161	function-lines	driver/kmd/display_inherited_vidpn.h	DisplayInheritedVidPn
 170	function-lines	driver/kmd/dpaudio.c	StartCore
 224	function-lines	driver/kmd/gfx.c	GfxQueueReset
 183	function-lines	driver/kmd/phoenix_caps_bridge.h	Bc250PhxCapsTranslate	translates GC 11.0.1 IP discovery and hardware table fields into WDDM adapter capabilities
-327	function-lines	driver/kmd/phoenix_dcn314.c	PhoenixDcn314Start	initializes DCN 3.1.4 display pipes, panel descriptors, VSync state, and scanout takeover
+326	function-lines	driver/kmd/phoenix_dcn314.c	PhoenixDcn314Start	initializes DCN 3.1.4 display pipes, panel descriptors, VSync state, and scanout takeover
 300	function-lines	driver/kmd/phoenix_dcn314.c	PhxDcnPerformHotswapNativeReset	resets inherited DCN 3.1.4 scaler and timing state to native bypass with rollback safety
-191	function-lines	driver/kmd/phoenix_dcn314_dp.c	PhxExtLinkEnable	enables external DCN 3.1.4 DisplayPort link, clock, stream encoder, and OTG pipe
+175	function-lines	driver/kmd/phoenix_dcn314_dp.c	PhxExtLinkEnable	enables external DCN 3.1.4 DisplayPort link, clock, stream encoder, and OTG pipe
 169	function-lines	driver/kmd/phoenix_dcn314_dp.c	PhxExtLinkProbe	probes external DisplayPort AUX DPCD capabilities and parses sink EDID timing blocks
-177	function-lines	driver/kmd/phoenix_dcn314_dp.c	phx_dp_try_train_config	runs DisplayPort clock recovery and channel equalization training loop per link rate
+166	function-lines	driver/kmd/phoenix_dcn314_dp.c	phx_dp_try_train_config	runs DisplayPort clock recovery and channel equalization training loop per link rate
 247	function-lines	driver/kmd/phoenix_dcn314_regs.h	Bc250PhxDcn314DecodePreflight	decodes raw DCN 3.1.4 OTG, HUBP, DSCL, and DTO registers into preflight geometry state
 165	function-lines	driver/kmd/phoenix_dcn314_regs.h	Bc250PhxDcn314PlanNativeBypass	computes DCN 3.1.4 native bypass register values and safety checks from preflight snapshot
 258	function-lines	driver/kmd/phoenix_host.c	PhoenixHostAllocSystemBo	allocates contiguous or MDL-backed system DMA BO, maps GART pages, and records ledger entry
@@ -486,7 +485,6 @@
 9	function-parameters	driver/kmd/paging_pt_shadow.c	PagingPtShadowApplyPageMoves
 13	function-parameters	driver/kmd/paging_stream.c	PagingStreamBuildEndpoints64
 9	function-parameters	driver/kmd/phoenix_dcn314.c	PhoenixDcn314FlipSourceAddressShaped	programs DCN 3.1.4 HUBP surface address, format, pitch, and scaler registers for a flip
-9	function-parameters	driver/kmd/phoenix_dcn314.c	PhxDcnProgramOtgVTiming	passes explicit OTG vertical timing register fields required for atomic VTotal programming
 9	function-parameters	driver/kmd/phoenix_dcn314_dp.c	phx_dp_apply_vsemph	passes link training voltage swing, pre-emphasis, lane count, and PHY lane parameters
 9	function-parameters	driver/kmd/phoenix_dcn314_dp.c	phx_dp_rollback_enable	passes link, stream, OTG, and PHY state handles for atomic external link enable rollback
 10	function-parameters	driver/kmd/phoenix_dcn314_regs.h	Bc250PhxDcn314CalcOtgVTimingSafeWindow	pure host-testable helper passing explicit OTG timing bounds without global device state
