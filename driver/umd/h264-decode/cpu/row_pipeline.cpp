@@ -159,7 +159,19 @@ void RowPipeline::WakeU32(std::atomic<uint32_t> &addr) {
     WakeAllConditionVariable(&m_sync->fallbackCv);
 }
 
+void RowPipeline::ReapDeadWorker() {
+    if (m_workerThread) {
+        WaitForSingleObject(static_cast<HANDLE>(m_workerThread), INFINITE);
+        CloseHandle(static_cast<HANDLE>(m_workerThread));
+        m_workerThread = nullptr;
+    }
+}
+
 bool RowPipeline::EnsureWorkerStarted() {
+    if (m_workerDead.load(std::memory_order_acquire)) {
+        ReapDeadWorker();
+        return false;
+    }
     if (m_workerThread) return true;
     if (m_spawnAttempted) return false;
     m_spawnAttempted = true;
@@ -180,7 +192,10 @@ unsigned long __stdcall RowPipeline::WorkerThreadEntry(void *param) {
     } catch (...) {
         self->m_recon.AbortPicture();
         self->m_pictureFailed.store(true, std::memory_order_release);
-        self->m_workerDoneSeq.exchange(self->m_jobSeq, std::memory_order_seq_cst);
+        self->m_workerDead.store(true, std::memory_order_seq_cst);
+        self->m_tail.fetch_add(1u, std::memory_order_seq_cst);
+        self->WakeU32(self->m_tail);
+        self->m_workerDoneSeq.fetch_add(1u, std::memory_order_seq_cst);
         self->WakeU32(self->m_workerDoneSeq);
     }
     return 0;
@@ -223,6 +238,9 @@ void RowPipeline::WorkerLoop() {
         // Any C++ exception from RowReconstructor marks this picture failed, resets reconstructor
         // state, and keeps draining incoming packets while advancing m_tail so the producer never
         // blocks in AcquireRow or EndPicture.
+        if (m_loopFaultHook) {
+            m_loopFaultHook(m_loopFaultCtx);
+        }
         uint32_t tail = 0;
         bool jobFailed = false;
         for (;;) {
@@ -297,6 +315,9 @@ bool RowPipeline::BeginPicture(uint16_t widthMbs, uint16_t heightMbs,
                                const CpuPicture *const *refs, unsigned refCount,
                                const CpuPicture *concealRef, CpuPicture &dst) {
     if (m_active) AbortPicture();
+    if (m_workerDead.load(std::memory_order_acquire)) {
+        ReapDeadWorker();
+    }
     m_pictureFailed.store(false, std::memory_order_relaxed);
     try {
         if (!m_recon.BeginPicture(widthMbs, heightMbs, refs, refCount, concealRef, dst)) {
@@ -322,7 +343,10 @@ bool RowPipeline::BeginPicture(uint16_t widthMbs, uint16_t heightMbs,
 }
 
 void RowPipeline::OnSliceHeader(const SliceRecord &sr, const int16_t *implicitWeights, size_t implicitCount) {
-    if (!m_active || m_pictureFailed.load(std::memory_order_relaxed)) return;
+    if (!m_active || m_pictureFailed.load(std::memory_order_acquire) ||
+        m_workerDead.load(std::memory_order_acquire)) {
+        return;
+    }
     // SlicePool uses fixed chunk pointer tables that never reallocate. This write happens-before
     // the subsequent CommitRow seq_cst publish of m_prodWord.
     try {
@@ -336,11 +360,26 @@ MbRowPacket &RowPipeline::AcquireRow(uint16_t mby, uint16_t widthMbs, uint16_t s
     if (m_syncFallback) {
         return m_recon.AcquireRow(mby, widthMbs, startX);
     }
+    if (m_workerDead.load(std::memory_order_acquire)) {
+        MbRowPacket &pkt = m_ring[0];
+        pkt.Reset(mby, widthMbs, startX);
+        return pkt;
+    }
     uint32_t tail = m_tail.load(std::memory_order_acquire);
     while ((m_localHead - tail) >= kRingSlots) {
+        if (m_workerDead.load(std::memory_order_acquire)) {
+            MbRowPacket &pkt = m_ring[0];
+            pkt.Reset(mby, widthMbs, startX);
+            return pkt;
+        }
         bool freed = false;
         for (unsigned spin = 0; spin < kActiveSpinIters; ++spin) {
             _mm_pause();
+            if (m_workerDead.load(std::memory_order_acquire)) {
+                MbRowPacket &pkt = m_ring[0];
+                pkt.Reset(mby, widthMbs, startX);
+                return pkt;
+            }
             tail = m_tail.load(std::memory_order_acquire);
             if ((m_localHead - tail) < kRingSlots) {
                 freed = true;
@@ -350,7 +389,13 @@ MbRowPacket &RowPipeline::AcquireRow(uint16_t mby, uint16_t widthMbs, uint16_t s
         if (freed) break;
 
         m_producerSleeping.store(1, std::memory_order_seq_cst);
-        tail = m_tail.load(std::memory_order_acquire);
+        tail = m_tail.load(std::memory_order_seq_cst);
+        if (m_workerDead.load(std::memory_order_seq_cst)) {
+            m_producerSleeping.store(0, std::memory_order_relaxed);
+            MbRowPacket &pkt = m_ring[0];
+            pkt.Reset(mby, widthMbs, startX);
+            return pkt;
+        }
         if ((m_localHead - tail) >= kRingSlots) {
             WaitOnU32(m_tail, tail);
         }
@@ -376,6 +421,7 @@ void RowPipeline::CommitRow(MbRowPacket &pkt) {
         }
         return;
     }
+    if (m_workerDead.load(std::memory_order_acquire)) return;
     ++m_localHead;
     m_prodWord.exchange(PackProdWord(kProdRunning, m_jobSeq & 1u, m_localHead), std::memory_order_seq_cst);
     if (m_workerSleeping.load(std::memory_order_acquire)) {
@@ -397,6 +443,10 @@ bool RowPipeline::EndPicture() {
         }
         return !m_pictureFailed.load(std::memory_order_relaxed);
     }
+    if (m_workerDead.load(std::memory_order_acquire)) {
+        ReapDeadWorker();
+        return false;
+    }
     const uint32_t target = m_jobSeq;
     m_prodWord.exchange(PackProdWord(kProdEndOfStream, target & 1u, m_localHead), std::memory_order_seq_cst);
     if (m_workerSleeping.load(std::memory_order_acquire)) {
@@ -404,6 +454,10 @@ bool RowPipeline::EndPicture() {
     }
 
     while (m_workerDoneSeq.load(std::memory_order_acquire) != target) {
+        if (m_workerDead.load(std::memory_order_acquire)) {
+            ReapDeadWorker();
+            return false;
+        }
         bool done = false;
         for (unsigned spin = 0; spin < kActiveSpinIters; ++spin) {
             _mm_pause();
@@ -411,12 +465,24 @@ bool RowPipeline::EndPicture() {
                 done = true;
                 break;
             }
+            if (m_workerDead.load(std::memory_order_acquire)) {
+                ReapDeadWorker();
+                return false;
+            }
         }
         if (done) break;
-        const uint32_t cur = m_workerDoneSeq.load(std::memory_order_acquire);
+        const uint32_t cur = m_workerDoneSeq.load(std::memory_order_seq_cst);
+        if (m_workerDead.load(std::memory_order_seq_cst)) {
+            ReapDeadWorker();
+            return false;
+        }
         if (cur != target) {
             WaitOnU32(m_workerDoneSeq, cur);
         }
+    }
+    if (m_workerDead.load(std::memory_order_acquire)) {
+        ReapDeadWorker();
+        return false;
     }
     return !m_pictureFailed.load(std::memory_order_acquire);
 }
@@ -428,6 +494,10 @@ void RowPipeline::AbortPicture() {
         m_recon.AbortPicture();
         return;
     }
+    if (m_workerDead.load(std::memory_order_acquire)) {
+        ReapDeadWorker();
+        return;
+    }
 
     const uint32_t target = m_jobSeq;
     m_prodWord.exchange(PackProdWord(kProdAbort, target & 1u, m_localHead), std::memory_order_seq_cst);
@@ -436,22 +506,30 @@ void RowPipeline::AbortPicture() {
     }
 
     while (m_workerDoneSeq.load(std::memory_order_acquire) != target) {
-        const uint32_t cur = m_workerDoneSeq.load(std::memory_order_acquire);
+        const uint32_t cur = m_workerDoneSeq.load(std::memory_order_seq_cst);
+        if (m_workerDead.load(std::memory_order_seq_cst)) {
+            ReapDeadWorker();
+            return;
+        }
         if (cur != target) {
             WaitOnU32(m_workerDoneSeq, cur);
         }
+    }
+    if (m_workerDead.load(std::memory_order_acquire)) {
+        ReapDeadWorker();
     }
 }
 
 void RowPipeline::Shutdown() {
     if (m_active) AbortPicture();
     if (m_workerThread) {
-        m_prodWord.exchange(PackProdWord(kProdShutdown, 0, 0), std::memory_order_seq_cst);
-        WakeU32(m_prodWord);
-        WaitForSingleObject(static_cast<HANDLE>(m_workerThread), INFINITE);
-        CloseHandle(static_cast<HANDLE>(m_workerThread));
-        m_workerThread = nullptr;
+        if (!m_workerDead.load(std::memory_order_acquire)) {
+            m_prodWord.exchange(PackProdWord(kProdShutdown, 0, 0), std::memory_order_seq_cst);
+            WakeU32(m_prodWord);
+        }
+        ReapDeadWorker();
     }
+    m_workerDead.store(false, std::memory_order_relaxed);
     m_spawnAttempted = false;
     m_jobSeq = 0;
     m_localHead = 0;

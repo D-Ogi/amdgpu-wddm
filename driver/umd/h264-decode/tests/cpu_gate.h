@@ -1014,6 +1014,100 @@ inline unsigned RowPipelineSelfTest() {
                   "bad_alloc during EndPicture publishes completion and fails cleanly");
             checkNextPictureRecovers("next picture after EndPicture bad_alloc decodes bit-identically");
         }
+
+        // 4d. Exception escaping WorkerLoop into WorkerThreadEntry outer catch(...) on a short
+        // picture (<= kRingSlots rows): marks worker dead, reaps handle, fails current picture,
+        // and decodes the immediately following picture bit-identically via synchronous fallback.
+        {
+            struct OuterShortCtx {
+                std::atomic<uint32_t> hits{0};
+            } ctx;
+            auto hook = [](void *raw) {
+                auto *c = static_cast<OuterShortCtx *>(raw);
+                if (c->hits.fetch_add(1u, std::memory_order_relaxed) == 0u) {
+                    throw std::bad_alloc();
+                }
+            };
+            pipe.SetWorkerLoopFaultHook(hook, &ctx);
+            bool ok = false;
+            if (pipe.BeginPicture(4, 20, refPtrs, cpu::kMaxSlots, nullptr, *stg)) {
+                pipe.OnSliceHeader(sr, nullptr, 0);
+                MbRowPacket &pkt = pipe.AcquireRow(0, 4, 0);
+                pkt.mbEnd = 4;
+                pipe.CommitRow(pkt);
+                ok = pipe.EndPicture();
+            }
+            pipe.SetWorkerLoopFaultHook(nullptr, nullptr);
+            check(!ok && !pipe.HasWorker() && ctx.hits.load() == 1u && store.Slot(0)->Y()[0] == 128,
+                  "outer catch(...) on short picture reaps dead worker and fails cleanly");
+            checkNextPictureRecovers("next picture after outer catch(...) falls back synchronously bit-identically");
+            check(!pipe.HasWorker(), "dead worker does not respawn automatically on subsequent pictures");
+        }
+
+        // 4e. Explicit Shutdown() after dead worker allows spawning a fresh worker, then outer
+        // catch(...) escape while producer is blocked in AcquireRow on a saturated ring wakes
+        // AcquireRow, fails EndPicture, and recovers synchronously on the next picture.
+        {
+            pipe.Shutdown();
+            checkNextPictureRecovers("Shutdown() after dead worker allows clean worker restart");
+            check(pipe.HasWorker(), "worker restarted cleanly after explicit Shutdown()");
+
+            struct OuterFullRingCtx {
+                std::atomic<uint32_t> submitted{0};
+                std::atomic<bool> sawRingFull{false};
+                std::atomic<uint32_t> hits{0};
+            } ctx;
+            auto hook = [](void *raw) {
+                auto *c = static_cast<OuterFullRingCtx *>(raw);
+                if (c->hits.fetch_add(1u, std::memory_order_relaxed) == 0u) {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+                    while (c->submitted.load(std::memory_order_acquire) < cpu::RowPipeline::kRingSlots &&
+                           std::chrono::steady_clock::now() < deadline) {
+                        std::this_thread::yield();
+                    }
+                    if (c->submitted.load(std::memory_order_acquire) >= cpu::RowPipeline::kRingSlots) {
+                        c->sawRingFull.store(true, std::memory_order_release);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    }
+                    throw std::bad_alloc();
+                }
+            };
+            pipe.SetWorkerLoopFaultHook(hook, &ctx);
+            const bool ok = emitRows(false, &ctx.submitted);
+            pipe.SetWorkerLoopFaultHook(nullptr, nullptr);
+            check(!ok && !pipe.HasWorker() && ctx.sawRingFull.load(std::memory_order_acquire) &&
+                      ctx.hits.load() == 1u && store.Slot(0)->Y()[0] == 128,
+                  "outer catch(...) with full ring wakes AcquireRow and fails cleanly");
+            checkNextPictureRecovers("next picture after full-ring outer catch(...) decodes bit-identically");
+        }
+
+        // 4f. Outer catch(...) escape while producer calls AbortPicture() returns without hang
+        // and recovers synchronously on the next picture.
+        {
+            pipe.Shutdown();
+            checkNextPictureRecovers("fresh worker before outer catch(...) AbortPicture test");
+            check(pipe.HasWorker(), "fresh worker active before AbortPicture outer catch(...)");
+
+            struct OuterAbortCtx {
+                std::atomic<uint32_t> hits{0};
+            } ctx;
+            auto hook = [](void *raw) {
+                auto *c = static_cast<OuterAbortCtx *>(raw);
+                if (c->hits.fetch_add(1u, std::memory_order_relaxed) == 0u) {
+                    throw std::bad_alloc();
+                }
+            };
+            pipe.SetWorkerLoopFaultHook(hook, &ctx);
+            const bool began = pipe.BeginPicture(4, 20, refPtrs, cpu::kMaxSlots, nullptr, *stg);
+            if (began) {
+                pipe.OnSliceHeader(sr, nullptr, 0);
+                pipe.AbortPicture();
+            }
+            pipe.SetWorkerLoopFaultHook(nullptr, nullptr);
+            check(began && !pipe.HasWorker() && ctx.hits.load() == 1u && store.Slot(0)->Y()[0] == 128,
+                  "outer catch(...) with AbortPicture returns cleanly and reaps dead worker");
+            checkNextPictureRecovers("next picture after AbortPicture outer catch(...) decodes bit-identically");
+        }
     }
 
     return failures;
