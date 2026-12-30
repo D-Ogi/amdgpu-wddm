@@ -32,6 +32,11 @@ def extract(marker):
         elif source[i]=='}': depth-=1
         i+=1
     return source[a:i]
+def extract_block(marker,end='#endif\n'):
+    """The whole conditional block that starts at marker, up to and including its #endif."""
+    if source.count(marker)!=1: fail('wddm.c no longer has exactly one %r' % marker)
+    a=source.index(marker); b=source.index(end,a)
+    return source[a:b+len(end)]
 code=sub(code,' LONG PagingQueueBorrowed,', ''' LONG SubmittedNode[2],PreemptionNode[2],CompletionPending[2],SubmittedFence[2],ActiveSubmissions[2],LastReportedFence[2],PreemptionFence[2];
  LONG LastCompletedFence,LastSubmittedFence[2];
  BC250_WDDM_RING Gfx,Compute;
@@ -96,8 +101,13 @@ submit=(extract('static void WddmNoteSubmittedLocked(')+'\n'+extract('static BOO
 # The compute node (docs/design/compute-node.md) gave nodes 0 and 2 one ring-pending answer, WddmRingPendingLocked,
 # which the preemption and the report pass read for every node except node 1. The harness has two nodes, so node 2
 # is out of its range, but the answer is the actual one.
+# The dual-display work added WddmNodeRingPendingLocked over it: a node without a ring is never pending. The
+# report pass asks through that name, so the harness takes the whole conditional block, not only the inner
+# function. Without the Phoenix pair of macros the block is the plain forward of the release flavour.
 ring=('#define BC250_WDDM_NODE_COMPUTE 2u\n'+extract('static const BC250_WDDM_RING* WddmRingRead(')+'\n'
-      +extract('static BOOLEAN WddmRingPendingLocked(')+'\n')
+      +extract('static BOOLEAN WddmRingPendingLocked(')+'\n'
+      +extract_block('#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)\n'
+                     'static BOOLEAN WddmNodeRingPendingLocked(')+'\n')
 code=sub(code,'static void legacy(void)',prefix+'\n'+ring+extract('static void WddmPreemptFence(')+'\n'+extract('static BOOLEAN WddmHasPendingReportLocked(')+'\n'+extract('static BOOLEAN WddmPublishReports(')+'\n'+extract('static void WddmReportDpcRoutine(')+'\n'+submit+suffix+'\nstatic void legacy(void)')
 code=sub(code,' legacy();borrowed();retention();built_records();',' legacy();borrowed();retention();built_records();preemption();rejected_fence();')
 if len(sys.argv)>3:
@@ -110,7 +120,7 @@ if len(sys.argv)>3:
                       '#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)\n'
                       '            !phoenixBusy &&\n'
                       '#endif\n'
-                      '            !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmRingPendingLocked(wddm, node)))\n',
+                      '            !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmNodeRingPendingLocked(wddm, node)))\n',
                  '        if (wddm->RejectedPending[node] && !wddm->RefusalPending[node])\n')
     else: fail('unknown mutation %r' % sys.argv[3])
 out.write_text(code)
