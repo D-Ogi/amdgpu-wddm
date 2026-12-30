@@ -185,6 +185,7 @@ struct PictureRowSummary {
     uint32_t decodedSlices = 0;
     uint32_t failedSlices = 0;
     uint32_t skippedSlices = 0;
+    uint64_t rbspTailScanBytes = 0;
 };
 
 // Row-level output sink for PictureDecoder::DecodeRows.

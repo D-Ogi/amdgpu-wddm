@@ -28,14 +28,7 @@ std::vector<NalSpan> SplitAnnexB(const uint8_t *data, size_t size);
 class BitReader {
 public:
     BitReader() = default;
-    BitReader(const uint8_t *data, size_t size) {
-        if ((!data && size > 0) || size > SIZE_MAX / 8u) {
-            m_error = true;
-            return;
-        }
-        m_data = data;
-        m_bits = size * 8u;
-    }
+    BitReader(const uint8_t *data, size_t size);
 
     uint32_t Bits(unsigned n) {
         uint32_t v = 0;
@@ -92,12 +85,16 @@ public:
     const uint8_t *Data() const { return m_data; }
     bool Error() const { return m_error; }
     // Clause 7.2: more_rbsp_data(). True while there is data before the rbsp_stop_one_bit.
-    bool MoreRbspData() const;
+    bool MoreRbspData() const { return m_pos < m_rbspEndBit; }
+    // Number of bytes inspected during the backward RBSP stop-bit scan.
+    size_t RbspTailScanBytes() const { return m_rbspTailScanBytes; }
 
 private:
     const uint8_t *m_data = nullptr;
     size_t m_bits = 0;
     size_t m_pos = 0;
+    size_t m_rbspEndBit = 0;
+    size_t m_rbspTailScanBytes = 0;
     bool m_error = false;
 };
 

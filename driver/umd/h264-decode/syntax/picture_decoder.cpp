@@ -1560,7 +1560,7 @@ void DecodeSlicesCore(PictureDecoder::State &s, const PictureParams &pp, const S
                       const ColRef &colRef, const SliceNal *slices, size_t count,
                       RowSink &sink, CompactRefMotion *outColMotion,
                       uint32_t &decodedSlices, uint32_t &failedSlices, uint32_t &skippedSlices,
-                      const char *&reason, bool &unimplemented) {
+                      uint64_t &rbspTailScanBytes, const char *&reason, bool &unimplemented) {
     const uint32_t n = pp.MbCount();
     s.PreparePicture(n, scaling);
     EdgeMbState *topRow = s.TopRow(pp.widthMbs);
@@ -1574,6 +1574,11 @@ void DecodeSlicesCore(PictureDecoder::State &s, const PictureParams &pp, const S
     for (size_t i = 0; i < limit; ++i) {
         if (!ExtractRbsp(slices[i].data, slices[i].size, s.rbsp)) { ++failedSlices; continue; }
         BitReader r(s.rbsp.bytes.data(), s.rbsp.bytes.size());
+        struct TailScanAccum {
+            const BitReader &reader;
+            uint64_t &total;
+            ~TailScanAccum() { total += reader.RbspTailScanBytes(); }
+        } tailAccum{r, rbspTailScanBytes};
         SliceContext c;
         const SliceStatus st = ParseSliceHeader(r, s.rbsp.nalUnitType, s.rbsp.nalRefIdc, pp, c.h);
         if (st != SliceStatus::ok) {
@@ -1731,8 +1736,9 @@ PictureStatus PictureDecoder::Decode(const PictureParams &pp, const ScalingLists
     State &s = *m_state;
     RowToDecodedPictureSink sink(out, s.rowPacket);
     FullColMotionAdapter colAdapter{motion};
+    uint64_t tailScanBytes = 0;
     DecodeSlicesCore(s, pp, scaling, colAdapter, slices, count, sink, nullptr,
-                     out.decodedSlices, out.failedSlices, out.skippedSlices, m_reason, m_unimplemented);
+                     out.decodedSlices, out.failedSlices, out.skippedSlices, tailScanBytes, m_reason, m_unimplemented);
 
     const uint32_t concealed = CountConcealedMbs(n, s.decodedMbBits);
     if (concealed) {
@@ -1787,7 +1793,8 @@ PictureStatus PictureDecoder::DecodeRows(const PictureParams &pp, const ScalingL
     State &s = *m_state;
     CompactColMotionAdapter colAdapter{motion};
     DecodeSlicesCore(s, pp, scaling, colAdapter, slices, count, sink, colOut,
-                     summary.decodedSlices, summary.failedSlices, summary.skippedSlices, m_reason, m_unimplemented);
+                     summary.decodedSlices, summary.failedSlices, summary.skippedSlices,
+                     summary.rbspTailScanBytes, m_reason, m_unimplemented);
 
     summary.concealedMbs = CountConcealedMbs(n, s.decodedMbBits);
     return summary.concealedMbs ? PictureStatus::concealed : PictureStatus::ok;

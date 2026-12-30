@@ -50,18 +50,26 @@ std::vector<NalSpan> SplitAnnexB(const uint8_t *data, size_t size) {
     return out;
 }
 
-bool BitReader::MoreRbspData() const {
-    if (m_pos >= m_bits) return false;
-    // The last one bit of the RBSP is the stop bit. More data follows when a one bit exists after the
-    // current position other than that last one.
-    size_t last = m_bits;
-    while (last > m_pos) {
-        const size_t p = last - 1;
-        if ((m_data[p >> 3] >> (7 - (p & 7))) & 1u) break;
-        --last;
+BitReader::BitReader(const uint8_t *data, size_t size) {
+    if ((!data && size > 0) || size > SIZE_MAX / 8u) {
+        m_error = true;
+        return;
     }
-    if (last == m_pos) return false; // only zero bits remain
-    return last - 1 > m_pos;
+    m_data = data;
+    m_bits = size * 8u;
+    // Precompute the position of the trailing rbsp_stop_one_bit once so MoreRbspData() is O(1)
+    // even when a slice carries a long tail of trailing zero bytes.
+    size_t endByte = size;
+    while (endByte > 0) {
+        ++m_rbspTailScanBytes;
+        const uint8_t b = m_data[--endByte];
+        if (b != 0) {
+            unsigned trailingZeros = 0;
+            while (((b >> trailingZeros) & 1u) == 0u) ++trailingZeros;
+            m_rbspEndBit = endByte * 8u + (7u - trailingZeros);
+            return;
+        }
+    }
 }
 
 } // namespace bc250::h264dec

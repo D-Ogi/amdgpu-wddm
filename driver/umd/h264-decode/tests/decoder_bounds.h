@@ -3,6 +3,7 @@
 #pragma once
 #include "../dxva/picture_params.h"
 #include "../syntax/bitreader.h"
+#include "../syntax/cavlc_reader.h"
 #include "../syntax/ref_lists.h"
 #include "../syntax/slice_header.h"
 #include "host_model.h"
@@ -805,6 +806,236 @@ inline unsigned DecoderBounds() {
             check(!sd.DecodeStream(s.data(), s.size(), [](const host::OutputPicture &) {}) &&
                   sd.Stats().firstProblem == "sequence parameter set",
                   "L-3: ParseSps rejects wrapped/oversized bit_depth_luma_minus8");
+        }
+    }
+
+    // MoreRbspData O(1) precomputed stop-bit edge cases and deterministic byte-read bounds.
+    {
+        auto refMoreRbsp = [](const uint8_t *data, size_t size, size_t pos) -> bool {
+            const size_t bits = size * 8u;
+            if (pos >= bits) return false;
+            size_t last = bits;
+            while (last > pos) {
+                const size_t p = last - 1u;
+                if ((data[p >> 3] >> (7u - (p & 7u))) & 1u) break;
+                --last;
+            }
+            if (last == pos) return false;
+            return last - 1u > pos;
+        };
+
+        auto checkEveryPos = [&](const std::vector<uint8_t> &buf, const char *label) {
+            BitReader r(buf.data(), buf.size());
+            bool match = true;
+            const size_t totalBits = buf.size() * 8u;
+            for (size_t pos = 0; pos <= totalBits; ++pos) {
+                r.SyncFrom(pos, false);
+                if (r.MoreRbspData() != refMoreRbsp(buf.data(), buf.size(), pos)) {
+                    match = false;
+                    break;
+                }
+            }
+            check(match, label);
+        };
+
+        // Empty slice and error-constructed readers.
+        {
+            BitReader emptyDefault;
+            BitReader emptyNull(nullptr, 0);
+            const uint8_t dummy = 0x80;
+            BitReader emptyPtr(&dummy, 0);
+            BitReader errNull(nullptr, 4);
+            BitReader errOverflow(&dummy, SIZE_MAX / 8u + 1u);
+            check(!emptyDefault.MoreRbspData() && !emptyNull.MoreRbspData() && !emptyPtr.MoreRbspData() &&
+                      !errNull.MoreRbspData() && !errOverflow.MoreRbspData() &&
+                      emptyNull.RbspTailScanBytes() == 0 && emptyPtr.RbspTailScanBytes() == 0,
+                  "MoreRbspData: empty and error readers return false with 0 scans");
+        }
+
+        // All-zero slices of multiple sizes.
+        for (const size_t zlen : {size_t(1), size_t(7), size_t(64)}) {
+            std::vector<uint8_t> zeros(zlen, 0);
+            checkEveryPos(zeros, "MoreRbspData: all-zero slice matches reference at every bit");
+        }
+
+        // Stop bit in the first byte (every bit position 0..7 + multi-bit patterns), with 0 and 16 trailing zeros.
+        for (const uint8_t b0 : {uint8_t(0x80), uint8_t(0x40), uint8_t(0x20), uint8_t(0x10),
+                                 uint8_t(0x08), uint8_t(0x04), uint8_t(0x02), uint8_t(0x01),
+                                 uint8_t(0xC0), uint8_t(0xA8), uint8_t(0xFF)}) {
+            for (const size_t tail : {size_t(0), size_t(16)}) {
+                std::vector<uint8_t> buf(1u + tail, 0);
+                buf[0] = b0;
+                checkEveryPos(buf, "MoreRbspData: stop bit in first byte matches reference");
+            }
+        }
+
+        // Stop bit in the last byte (every bit position 0..7), with leading zeros and leading non-zeros.
+        for (const uint8_t blast : {uint8_t(0x80), uint8_t(0x40), uint8_t(0x20), uint8_t(0x10),
+                                    uint8_t(0x08), uint8_t(0x04), uint8_t(0x02), uint8_t(0x01),
+                                    uint8_t(0xFF)}) {
+            std::vector<uint8_t> leadZero = {0x00, 0x00, blast};
+            std::vector<uint8_t> leadData = {0xAB, 0xCD, blast};
+            checkEveryPos(leadZero, "MoreRbspData: stop bit in last byte (leading zeros)");
+            checkEveryPos(leadData, "MoreRbspData: stop bit in last byte (leading data)");
+        }
+
+        // Direct BitReader deterministic byte-read count on a 64 KiB zero tail.
+        {
+            constexpr size_t kZeroTail = 65536u;
+            std::vector<uint8_t> tailBuf(1u + kZeroTail, 0);
+            tailBuf[0] = 0xC0; // 1 payload bit + stop bit at bit 1
+            BitReader r(tailBuf.data(), tailBuf.size());
+            const size_t scansBefore = r.RbspTailScanBytes();
+            bool okVals = true;
+            for (unsigned i = 0; i < 1000u; ++i) {
+                const size_t pos = i & 3u;
+                r.SyncFrom(pos, false);
+                if (r.MoreRbspData() != (pos < 1u)) okVals = false;
+            }
+            const size_t scansAfter = r.RbspTailScanBytes();
+            if (scansAfter > tailBuf.size() || scansAfter != scansBefore) {
+                std::fprintf(stderr, "  MoreRbspData BitReader tail scan: before=%zu after=%zu buf=%zu\n",
+                             scansBefore, scansAfter, tailBuf.size());
+            }
+            check(okVals && scansBefore == kZeroTail + 1u && scansAfter == scansBefore,
+                  "MoreRbspData: 1000 calls on 64 KiB zero tail stay O(1)");
+        }
+
+        // Build a valid 16x16 (256-MB) CAVLC IDR I-slice with and without a 64 KiB trailing zero tail,
+        // and verify both direct CavlcReader::MoreData and PictureDecoder::DecodeRows scan the tail once.
+        {
+            constexpr uint32_t kWidthMbs = 16u;
+            constexpr uint32_t kHeightMbs = 16u;
+            constexpr uint32_t kMbCount = kWidthMbs * kHeightMbs;
+            constexpr size_t kZeroTail = 65536u;
+
+            // Raw CAVLC macroblock payload (256x I_16x16_2_0_0 DC-only, 0 residual).
+            detail::BitWriter mbBits;
+            for (uint32_t m = 0; m < kMbCount; ++m) {
+                mbBits.Ue(3);  // mb_type = I_16x16_2_0_0
+                mbBits.Ue(0);  // intra_chroma_pred_mode = DC
+                mbBits.Se(0);  // mb_qp_delta = 0
+                mbBits.Bit(1); // LumaDC coeff_token(nC=0, tc=0) = "1"
+            }
+            mbBits.FinishRbsp();
+            std::vector<uint8_t> cavlcPadded = mbBits.bytes;
+            cavlcPadded.resize(cavlcPadded.size() + kZeroTail, 0);
+
+            BitReader cr(cavlcPadded.data(), cavlcPadded.size());
+            std::vector<CavlcEdge> top(kWidthMbs);
+            CavlcEdge left{};
+            CavlcReader cavlc(cr, kMbCount, top.data(), left, true);
+            bool cavlcOk = true;
+            for (uint32_t m = 0; m < kMbCount; ++m) {
+                cavlc.BeginMb(m, m % kWidthMbs, 0);
+                unsigned mbType = 0, chromaMode = 0;
+                int qpDelta = 0;
+                int32_t dcLevels[16] = {};
+                if (!cavlc.MbType(mbType) || mbType != 3u ||
+                    !cavlc.IntraChromaPredMode(chromaMode) || chromaMode != 0u ||
+                    !cavlc.MbQpDelta(qpDelta) || qpDelta != 0 ||
+                    !cavlc.Residual(kCatLumaDc, 0, 0, 0, 15, 16, dcLevels)) {
+                    cavlcOk = false;
+                    break;
+                }
+                bool more = false;
+                if (!cavlc.MoreData(false, more) || more != (m + 1u < kMbCount)) {
+                    cavlcOk = false;
+                    break;
+                }
+            }
+            const size_t cavlcScans = cr.RbspTailScanBytes();
+            if (cavlcScans > cavlcPadded.size()) {
+                std::fprintf(stderr, "  MoreRbspData CavlcReader tail scan: scans=%zu buf=%zu\n",
+                             cavlcScans, cavlcPadded.size());
+            }
+            check(cavlcOk && cavlcScans == kZeroTail + 1u,
+                  "MoreRbspData: CavlcReader 256 MBs + 64 KiB zero tail stays O(1)");
+
+            // Full IDR slice NAL for PictureDecoder::DecodeRows (unpadded vs +64 KiB zero tail).
+            detail::BitWriter sliceW;
+            sliceW.Ue(0);      // first_mb_in_slice
+            sliceW.Ue(2);      // slice_type = I
+            sliceW.Ue(0);      // pic_parameter_set_id
+            sliceW.Bits(0, 4); // frame_num
+            sliceW.Ue(0);      // idr_pic_id
+            sliceW.Bit(0);     // no_output_of_prior_pics_flag
+            sliceW.Bit(0);     // long_term_reference_flag
+            sliceW.Se(0);      // slice_qp_delta
+            for (uint32_t m = 0; m < kMbCount; ++m) {
+                sliceW.Ue(3);
+                sliceW.Ue(0);
+                sliceW.Se(0);
+                sliceW.Bit(1);
+            }
+            sliceW.FinishRbsp();
+
+            std::vector<uint8_t> nalUnpadded;
+            nalUnpadded.reserve(1u + sliceW.bytes.size() + 16u);
+            nalUnpadded.push_back(0x65);
+            unsigned zeros = 0;
+            for (uint8_t b : sliceW.bytes) {
+                if (zeros >= 2u && b <= 3u) { nalUnpadded.push_back(3); zeros = 0; }
+                nalUnpadded.push_back(b);
+                zeros = (b == 0) ? zeros + 1u : 0u;
+            }
+            std::vector<uint8_t> nalPadded = nalUnpadded;
+            nalPadded.resize(nalPadded.size() + kZeroTail, 0);
+
+            PictureParams pp{};
+            pp.widthMbs = kWidthMbs;
+            pp.heightMbs = kHeightMbs;
+            pp.log2MaxFrameNum = 4;
+            pp.picOrderCntType = 2;
+            pp.entropyCodingMode = false; // CAVLC
+            pp.picInitQpMinus26 = 0;
+            pp.frameMbsOnly = true;
+            pp.chromaFormatIdc = 1;
+            pp.bitDepthLuma = 8;
+            pp.bitDepthChroma = 8;
+            pp.refPic = true;
+
+            PictureDecoder dec;
+            CompactReferenceMotion emptyRef{};
+            DecodedPicture picUnpadded{}, picPadded{};
+            picUnpadded.widthMbs = kWidthMbs; picUnpadded.heightMbs = kHeightMbs;
+            picUnpadded.mbs.resize(kMbCount); picUnpadded.motion.resize(kMbCount);
+            picPadded.widthMbs = kWidthMbs; picPadded.heightMbs = kHeightMbs;
+            picPadded.mbs.resize(kMbCount); picPadded.motion.resize(kMbCount);
+
+            MbRowPacket scratchA, scratchB;
+            RowToDecodedPictureSink sinkA(picUnpadded, scratchA);
+            RowToDecodedPictureSink sinkB(picPadded, scratchB);
+            PictureRowSummary sumUnpadded{}, sumPadded{};
+
+            const SliceNal sUnpadded{nalUnpadded.data(), static_cast<uint32_t>(nalUnpadded.size())};
+            const SliceNal sPadded{nalPadded.data(), static_cast<uint32_t>(nalPadded.size())};
+            const PictureStatus stA = dec.DecodeRows(pp, ScalingLists::Flat(), emptyRef,
+                                                     &sUnpadded, 1, sinkA, nullptr, sumUnpadded);
+            const PictureStatus stB = dec.DecodeRows(pp, ScalingLists::Flat(), emptyRef,
+                                                     &sPadded, 1, sinkB, nullptr, sumPadded);
+
+            const bool mbsEqual =
+                picUnpadded.mbs.size() == picPadded.mbs.size() &&
+                std::memcmp(picUnpadded.mbs.data(), picPadded.mbs.data(),
+                            picUnpadded.mbs.size() * sizeof(MbRecord)) == 0 &&
+                picUnpadded.coeffs == picPadded.coeffs &&
+                picUnpadded.pcm == picPadded.pcm &&
+                picUnpadded.slices.size() == picPadded.slices.size();
+
+            if (sumPadded.rbspTailScanBytes > nalPadded.size()) {
+                std::fprintf(stderr, "  MoreRbspData DecodeRows tail scan: unpadded=%llu padded=%llu nal=%zu\n",
+                             static_cast<unsigned long long>(sumUnpadded.rbspTailScanBytes),
+                             static_cast<unsigned long long>(sumPadded.rbspTailScanBytes),
+                             nalPadded.size());
+            }
+            check(stA == PictureStatus::ok && stB == PictureStatus::ok &&
+                      sumUnpadded.concealedMbs == 0 && sumPadded.concealedMbs == 0 &&
+                      sumUnpadded.decodedSlices == 1 && sumPadded.decodedSlices == 1 &&
+                      mbsEqual &&
+                      sumUnpadded.rbspTailScanBytes == 1u &&
+                      sumPadded.rbspTailScanBytes == kZeroTail + 1u,
+                  "MoreRbspData: DecodeRows 256 MBs + 64 KiB zero tail stays O(1) and identical");
         }
     }
 
