@@ -25,12 +25,19 @@ static long InterlockedExchange(volatile long* p,long v){long o=*p;*p=v;return o
 #define TRUE 1
 #define FALSE 0
 #include "otg_vsync.h"
-typedef struct { UINT VSyncTargetId; LARGE_INTEGER VSyncLast; } BC250_WDDM;
+/* The per-source scan-out records: the scan line of a second OTG reads the mode of the source that drives it. */
+#include "source_scanout.h"
+typedef struct {
+    UINT VSyncTargetId; LARGE_INTEGER VSyncLast;
+    ULONG SourceCount;
+    BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES];
+} BC250_WDDM;
 typedef struct {
     void *Mmio;
     BOOLEAN VramEnabled, VidPnFlipEnabled;
     PHYSICAL_ADDRESS VramPhysical;
     ULONGLONG VramMcBase, VramLength;
+    struct { LONG SourceHeight; } Modeset;
     struct { UINT Height; } Post,RuntimePost;
     BOOLEAN RuntimePostValid;
     volatile long CommittedVrrActive, CommittedVrrMaxVTotal;
@@ -169,6 +176,17 @@ int main(void)
         CHECK(Bc250WddmGetScanLine(&d,&l0)==STATUS_SUCCESS && !l0.InVerticalBlank && l0.ScanLine==300);
         CHECK(Bc250WddmGetScanLine(&d,&l1)==STATUS_SUCCESS && l1.InVerticalBlank);
         CHECK(Bc250WddmGetScanLine(&d,&bad)==STATUS_INVALID_PARAMETER);
+        /* A target behind OTG > 0 measures its scan line against the mode of the source that drives it. Without a
+           record, and with a record that holds no mode yet, it falls back to the committed source height. */
+        d.Otg[1].SoftwareLastQpc.QuadPart=1000000000-4000;  /* 1/4 frame of whichever height applies */
+        w.SourceCount=0;w.Source[1].ModeHeight=800;
+        CHECK(Bc250WddmGetScanLine(&d,&l1)==STATUS_SUCCESS && !l1.InVerticalBlank && l1.ScanLine==300);
+        w.SourceCount=2;
+        CHECK(Bc250WddmGetScanLine(&d,&l1)==STATUS_SUCCESS && !l1.InVerticalBlank && l1.ScanLine==200);
+        w.Source[1].ModeHeight=0;
+        CHECK(Bc250WddmGetScanLine(&d,&l1)==STATUS_SUCCESS && !l1.InVerticalBlank && l1.ScanLine==300);
+        w.SourceCount=0;
+        d.Otg[1].SoftwareLastQpc.QuadPart=1000000000-15600;
         d.VidPnFlipEnabled=1;
         CHECK(Bc250WddmGetScanLine(&d,&l1)==STATUS_NOT_SUPPORTED);
         CHECK(DcnReadScanLineForOtg(&d,BC250_OTG_COUNT,&l1.InVerticalBlank,&l1.ScanLine)==STATUS_INVALID_PARAMETER);
