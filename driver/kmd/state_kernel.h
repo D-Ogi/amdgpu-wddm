@@ -5,6 +5,8 @@
 #include "../state/state.h"
 #include "../state/transfer.h"
 #include "state_adapter.h"
+void GuardLog(_In_z_ const char* Format, ...);
+NTSTATUS BoardMemoryStoreProbeDirectory(void);
 NTSTATUS DriverStateInit(PDRIVER_OBJECT driver);
 void DriverStateClose(void);
 BOOLEAN DriverStateReady(void);

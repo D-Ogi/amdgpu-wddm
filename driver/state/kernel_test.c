@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <strsafe.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <sddl.h>
@@ -71,9 +72,29 @@ __declspec(dllimport) BOOLEAN NTAPI RtlValidRelativeSecurityDescriptor(PSECURITY
 static NTSTATUS RtlGetDaclSecurityDescriptor(PSECURITY_DESCRIPTOR s,BOOLEAN *p,PACL *a,BOOLEAN *d)
 {BOOL present,def;if(!GetSecurityDescriptorDacl(s,&present,a,&def))return STATUS_ACCESS_DENIED;*p=(BOOLEAN)present;*d=(BOOLEAN)def;return 0;}
 static BYTE shared_security[4096];static DWORD shared_security_bytes;
-static unsigned checks,failures,commits,allocations,seedFlushFail,seedFlushes,seedCalls,threadCalls;
+static unsigned checks,failures,commits,allocations,seedFlushFail,seedFlushes,seedCalls,threadCalls,boardProbeCalls;
 static PCWSTR readDenied;
-static NTSTATUS seedResult;
+static NTSTATUS seedResult,parametersOpenStatus,boardProbeStatus=STATUS_OBJECT_NAME_NOT_FOUND;
+static char LogLines[32][256];
+static unsigned LogCount;
+static void GuardLog(const char *format,...)
+{
+    va_list args;
+    if(LogCount<32){
+        va_start(args,format);
+        vsnprintf(LogLines[LogCount],sizeof(LogLines[LogCount]),format,args);
+        va_end(args);
+    }
+    ++LogCount;
+}
+static void ClearLogs(void){memset(LogLines,0,sizeof(LogLines));LogCount=0;}
+static BOOL LogContains(const char *needle)
+{
+    unsigned i,limit=LogCount<32?LogCount:32;
+    for(i=0;i<limit;++i)if(strstr(LogLines[i],needle))return TRUE;
+    return FALSE;
+}
+static NTSTATUS BoardMemoryStoreProbeDirectory(void){++boardProbeCalls;return boardProbeStatus;}
 #define CHECK(x) do {++checks;if(!(x)){++failures;printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static struct { ULONG BootId; } TestShared={124};
 #define SharedUserData (&TestShared)
@@ -127,6 +148,7 @@ static NTSTATUS ZwClose(HANDLE key){unsigned id=(unsigned)(uintptr_t)key;if(id==
 static NTSTATUS IoOpenDriverRegistryKey(PDRIVER_OBJECT d,ULONG kind,ACCESS_MASK access,ULONG flags,PHANDLE out)
 {unsigned id=kind==DriverRegKeyParameters?1:2;(void)d;CHECK(flags==0);
  CHECK(access==(ACCESS_MASK)(id==1?KEY_READ:(KEY_READ|KEY_WRITE|WRITE_DAC)));
+ if(kind==DriverRegKeyParameters && parametersOpenStatus)return parametersOpenStatus;
  TestKeys[id].handles++;*out=(HANDLE)(uintptr_t)id;return 0;}
 static NTSTATUS ZwQuerySecurityObject(HANDLE key,SECURITY_INFORMATION information,
     PSECURITY_DESCRIPTOR descriptor,ULONG capacity,PULONG needed)
@@ -260,7 +282,8 @@ static void TestReset(void)
         const AMDGPU_STATE_SPEC *s=AmdgpuStateAt(i);WCHAR name[128];unsigned j;
         if(!s->factory_present)continue;CHECK(!s->path[0]);for(j=0;s->name[j];j++)name[j]=(BYTE)s->name[j];name[j]=0;TestNumber(3,name,s->factory);
     }
-    commits=HandoffBytes=seedFlushFail=seedFlushes=seedCalls=threadCalls=0;readDenied=NULL;seedResult=0;
+    commits=HandoffBytes=seedFlushFail=seedFlushes=seedCalls=threadCalls=boardProbeCalls=0;
+    readDenied=NULL;seedResult=0;parametersOpenStatus=0;boardProbeStatus=STATUS_OBJECT_NAME_NOT_FOUND;ClearLogs();
 }
 static AMDGPU_TRANSFER_HEADER TestHandoff(unsigned origin)
 {
@@ -320,6 +343,101 @@ static void TestKeepKey(void)
     readDenied=L"KeepLog";CheckKeepRead(STATUS_ACCESS_DENIED,0);readDenied=NULL;
     DriverStateClose();
     CheckKeepRead(STATUS_INVALID_DEVICE_STATE,0);
+}
+
+static void TestDiagnostics(void)
+{
+    BYTE zero[32]={0};
+    char expectedSchema[32];
+    unsigned v,gen;
+    snprintf(expectedSchema,sizeof(expectedSchema),"schema %u",AmdgpuStateSchema());
+
+    // Parameters open failure logs NTSTATUS and preserves exact return code.
+    TestReset();parametersOpenStatus=STATUS_ACCESS_DENIED;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_ACCESS_DENIED);
+    CHECK(LogCount==1 && LogContains("Parameters open failed 0xC0000022"));
+
+    // DefaultsV2 open failure logs NTSTATUS, expected schema and catalog.
+    TestReset();wcscpy_s(TestKeys[3].path,256,L"P\\DefaultsV2_missing");
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_OBJECT_NAME_NOT_FOUND);
+    CHECK(LogCount==1 && LogContains("DefaultsV2 open failed 0xC0000034"));
+    CHECK(LogContains(expectedSchema) && LogContains(AmdgpuStateCatalogId()));
+
+    // DefaultsV2\Schema read failure logs NTSTATUS, expected schema and catalog; returns STATUS_REVISION_MISMATCH.
+    TestReset();v=TestValue(3,L"Schema",FALSE);CHECK(v!=0);TestValues[v].key=0;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_REVISION_MISMATCH);
+    CHECK(LogCount==1 && LogContains("DefaultsV2\\Schema read failed 0xC0000034"));
+    CHECK(LogContains(expectedSchema) && LogContains(AmdgpuStateCatalogId()));
+
+    // DefaultsV2\Schema mismatch logs got vs expected schema and expected catalog; returns STATUS_REVISION_MISMATCH.
+    TestReset();TestNumber(3,L"Schema",AmdgpuStateSchema()+1);
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_REVISION_MISMATCH);
+    CHECK(LogCount==1 && LogContains("DefaultsV2\\Schema") && LogContains("!="));
+    CHECK(LogContains(AmdgpuStateCatalogId()));
+
+    // DefaultsV2\CatalogId read failure logs NTSTATUS, expected schema and catalog; preserves read NTSTATUS.
+    TestReset();v=TestValue(3,L"CatalogId",FALSE);CHECK(v!=0);TestValues[v].key=0;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_OBJECT_NAME_NOT_FOUND);
+    CHECK(LogCount==1 && LogContains("DefaultsV2\\CatalogId read failed 0xC0000034"));
+    CHECK(LogContains(expectedSchema) && LogContains(AmdgpuStateCatalogId()));
+
+    // DefaultsV2\CatalogId mismatch logs two lines: got catalog, then expected schema and catalog.
+    TestReset();TestString(3,L"CatalogId",L"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_REVISION_MISMATCH);
+    CHECK(LogCount==2);
+    CHECK(strstr(LogLines[0],"got 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")!=NULL);
+    CHECK(strstr(LogLines[1],expectedSchema)!=NULL && strstr(LogLines[1],AmdgpuStateCatalogId())!=NULL);
+
+    // Non-ASCII CatalogId falls back safely without uninitialized read.
+    TestReset();TestString(3,L"CatalogId",L"\x00e9");
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_REVISION_MISMATCH);
+    CHECK(LogCount==2 && strstr(LogLines[0],"<non-ascii>")!=NULL);
+
+    // LoadActiveAt refusals: Ready schema mismatch, Ready missing, CatalogId missing, CatalogId mismatch.
+    TestReset();(void)TestHandoff(AMDGPU_TRANSFER_FRESH);TestPublish(Handoff,HandoffBytes);HandoffBytes=0;
+    gen=TestKey(L"S\\StateV2\\Generations\\01000000000000000000000000000000",FALSE);CHECK(gen!=0);
+    TestNumber(gen,L"Ready",AmdgpuStateSchema()+1);
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    CHECK(LogCount==1 && LogContains("active Ready schema") && LogContains(AmdgpuStateCatalogId()));
+    CHECK(boardProbeCalls==0);
+
+    ClearLogs();v=TestValue(gen,L"Ready",FALSE);CHECK(v!=0);TestValues[v].key=0;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_DEVICE_CONFIGURATION_ERROR);
+    CHECK(LogCount==1 && LogContains("active Ready read failed 0xC0000034"));
+    CHECK(LogContains(expectedSchema) && LogContains(AmdgpuStateCatalogId()));
+
+    ClearLogs();TestNumber(gen,L"Ready",AmdgpuStateSchema());
+    v=TestValue(gen,L"CatalogId",FALSE);CHECK(v!=0);TestValues[v].key=0;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_OBJECT_NAME_NOT_FOUND);
+    CHECK(LogCount==1 && LogContains("active CatalogId read failed 0xC0000034"));
+    CHECK(LogContains(expectedSchema) && LogContains(AmdgpuStateCatalogId()));
+
+    ClearLogs();TestString(gen,L"CatalogId",L"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210");
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_REVISION_MISMATCH);
+    CHECK(LogCount==2);
+    CHECK(strstr(LogLines[0],"got fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")!=NULL);
+    CHECK(strstr(LogLines[1],expectedSchema)!=NULL && strstr(LogLines[1],AmdgpuStateCatalogId())!=NULL);
+
+    // Factory() BoardMemory probe: silent when absent, logs warning when present or on probe error, never blocks boot.
+    TestReset();boardProbeStatus=STATUS_OBJECT_NAME_NOT_FOUND;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_SUCCESS && boardProbeCalls==1 && LogCount==0);
+    DriverStateClose();
+
+    TestReset();boardProbeStatus=STATUS_OBJECT_PATH_NOT_FOUND;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_SUCCESS && boardProbeCalls==1 && LogCount==0);
+    DriverStateClose();
+
+    TestReset();boardProbeStatus=STATUS_SUCCESS;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_SUCCESS && boardProbeCalls==1 && LogCount==1);
+    CHECK(LogContains("factory defaults active while \\DriverData\\amdgpu-wddm\\BoardMemory exists"));
+    CHECK(DriverStateActivate(zero)==STATUS_SUCCESS && DriverStateReady());
+    DriverStateClose();
+
+    TestReset();boardProbeStatus=STATUS_ACCESS_DENIED;
+    CHECK(DriverStateInit((PDRIVER_OBJECT)1)==STATUS_SUCCESS && boardProbeCalls==1 && LogCount==1);
+    CHECK(LogContains("factory defaults active; BoardMemory probe 0xC0000022"));
+    CHECK(DriverStateActivate(zero)==STATUS_SUCCESS && DriverStateReady());
+    DriverStateClose();
 }
 
 int main(void)
@@ -492,5 +610,6 @@ int main(void)
         }
     }
     TestKeepKey();
+    TestDiagnostics();
     TestReset();(void)h;printf("%u kernel bootstrap checks, %u failures\n",checks,failures);return failures?1:0;
 }

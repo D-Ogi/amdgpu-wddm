@@ -225,5 +225,34 @@ int main(void)
     CHECK(store.load(store.context,out,&pending)==-1);
     init(&device,backup);seed(&device);corrupt_readback=1;CHECK(store.save(store.context,backup,1)==0);corrupt_readback=0;
     init(&device,backup);seed(&device);irql=2;CHECK(store.load(store.context,out,&pending)==-1 && writes==1);CHECK(store.save(store.context,backup,1)==0 && writes==1);no_handles();
+    // BoardMemoryStoreProbeDirectory: read-only existence check with security/reparse validation.
+    init(&device,backup);
+    CHECK(BoardMemoryStoreProbeDirectory()==STATUS_OBJECT_NAME_NOT_FOUND && writes==0 && !objects[2].exists && !objects[3].exists);no_handles();
+    seed(&device);
+    {
+        unsigned writes_before=writes;
+        CHECK(BoardMemoryStoreProbeDirectory()==STATUS_SUCCESS && writes==writes_before);no_handles();
+        objects[3].exists=0;
+        CHECK(BoardMemoryStoreProbeDirectory()==STATUS_OBJECT_NAME_NOT_FOUND && !objects[3].exists && writes==writes_before);no_handles();
+        objects[3].exists=1;
+        objects[3].attributes|=FILE_ATTRIBUTE_REPARSE_POINT;
+        CHECK(BoardMemoryStoreProbeDirectory()==STATUS_REPARSE_POINT_ENCOUNTERED && writes==writes_before);no_handles();
+        objects[3].attributes&=~FILE_ATTRIBUTE_REPARSE_POINT;
+        {
+            PACL acl;BOOL present,def;ACCESS_ALLOWED_ACE* ace;DWORD saved;
+            CHECK(GetSecurityDescriptorDacl(objects[3].security,&present,&acl,&def));CHECK(GetAce(acl,1,(void**)&ace));
+            saved=ace->Mask;ace->Mask=FILE_ALL_ACCESS;
+            CHECK(BoardMemoryStoreProbeDirectory()==STATUS_ACCESS_DENIED && writes==writes_before);no_handles();
+            ace->Mask=saved;
+        }
+        irql=2;CHECK(BoardMemoryStoreProbeDirectory()==STATUS_INVALID_DEVICE_STATE && writes==writes_before);irql=0;no_handles();
+        system_thread=0;CHECK(BoardMemoryStoreProbeDirectory()==STATUS_INVALID_DEVICE_STATE && writes==writes_before);system_thread=1;no_handles();
+        stage=0;CHECK(BoardMemoryStoreProbeDirectory()==STATUS_SUCCESS);max_stage=stage;no_handles();
+        for(i=1;i<=max_stage;i++){
+            stage=0;fail_stage=i;
+            CHECK(!NT_SUCCESS(BoardMemoryStoreProbeDirectory()));no_handles();fail_stage=0;
+        }
+        CHECK(writes==writes_before);
+    }
     printf("%u checks, %u failures\n",checks,failures);return failures?1:0;
 }

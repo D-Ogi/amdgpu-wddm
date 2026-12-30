@@ -9,4 +9,5 @@ void BoardMemoryStoreIo(BC250_DEVICE* device, struct board_memory_store* out);
 // Fresh is explicit proof of no legacy backup, not an inaccessible/missing export.
 // Existing durable files are checked, never replaced. This performs no board I/O.
 NTSTATUS BoardMemoryStoreSeed(BC250_DEVICE* device, const BOARD_STORE_RECORD* legacy, BOOLEAN fresh);
+NTSTATUS BoardMemoryStoreProbeDirectory(void);
 NTSTATUS DriverStateSeedBoard(BC250_DEVICE* device);

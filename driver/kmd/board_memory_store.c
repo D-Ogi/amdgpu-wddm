@@ -304,6 +304,16 @@ done:
     if (!NT_SUCCESS(CloseDirectory(&directory))) status = STATUS_UNSUCCESSFUL;
     return status;
 }
+NTSTATUS BoardMemoryStoreProbeDirectory(void)
+{
+    BOARD_DIRECTORY directory;
+    NTSTATUS status;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !PsIsSystemThread(PsGetCurrentThread()))
+        return STATUS_INVALID_DEVICE_STATE;
+    status = OpenDirectory(&directory, FALSE, FALSE);
+    if (NT_SUCCESS(status)) status = CloseDirectory(&directory);
+    return status;
+}
 void BoardMemoryStoreIo(BC250_DEVICE* device, struct board_memory_store* out)
 {
     if (!out) return;
