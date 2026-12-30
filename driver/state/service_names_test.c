@@ -35,6 +35,9 @@ static DWORD fake_get_class_error;
 static DWORD fake_enum_error;
 static DWORD fake_enum_error_at;
 static DWORD fake_last_error;
+static const WCHAR *installed_service;
+static unsigned scm_live;
+static int scm_token, service_token;
 static DWORD dev_list_flags;
 static unsigned dev_list_open, dev_list_closed;
 static unsigned dev_key_opens[8], dev_key_live[8], dev_key_closed[8];
@@ -49,6 +52,7 @@ static void ResetDevices(const char *name, const FAKE_DEVICE *devs, DWORD count)
     fake_devices = devs; fake_device_count = count;
     fake_get_class_error = 0; fake_enum_error = 0; fake_enum_error_at = 0xFFFFFFFFu;
     fake_last_error = ERROR_SUCCESS;
+    installed_service = NULL;
     dev_list_flags = 0;
     dev_list_open = dev_list_closed = 0;
     memset(dev_key_opens, 0, sizeof(dev_key_opens));
@@ -62,7 +66,7 @@ static HDEVINFO WINAPI FakeSetupDiGetClassDevsW(const GUID *cls, PCWSTR enumerat
 {
     CHECK(cls != NULL && IsEqualGUID(cls, &GUID_DEVCLASS_DISPLAY));
     CHECK(enumerator == NULL && parent == NULL);
-    CHECK(flags == DIGCF_PRESENT);
+    CHECK(flags == DIGCF_PRESENT || (flags == 0 && dev_list_closed == 1 && installed_service));
     dev_list_flags = flags;
     if (fake_get_class_error) { fake_last_error = fake_get_class_error; return INVALID_HANDLE_VALUE; }
     ++dev_list_open;
@@ -72,7 +76,7 @@ static HDEVINFO WINAPI FakeSetupDiGetClassDevsW(const GUID *cls, PCWSTR enumerat
 static BOOL WINAPI FakeSetupDiEnumDeviceInfo(HDEVINFO list, DWORD index, PSP_DEVINFO_DATA data)
 {
     DWORD k, visible = 0;
-    CHECK(list == FAKE_DEVINFO && dev_list_open == 1 && dev_list_closed == 0);
+    CHECK(list == FAKE_DEVINFO && dev_list_open == dev_list_closed + 1);
     CHECK(data != NULL && data->cbSize == sizeof(*data));
     if (fake_enum_error && index == fake_enum_error_at) {
         fake_last_error = fake_enum_error;
@@ -155,20 +159,39 @@ static LSTATUS WINAPI FakeRegCloseKey(HKEY key)
 
 static BOOL WINAPI FakeSetupDiDestroyDeviceInfoList(HDEVINFO list)
 {
-    CHECK(list == FAKE_DEVINFO && dev_list_open == 1 && dev_list_closed == 0);
+    CHECK(list == FAKE_DEVINFO && dev_list_open == dev_list_closed + 1);
     ++dev_list_closed;
     fake_last_error = ERROR_INVALID_HANDLE;
     return TRUE;
 }
 
+static SC_HANDLE WINAPI FakeOpenSCManagerW(LPCWSTR machine, LPCWSTR database, DWORD access)
+{
+    CHECK(!machine && !database && access == SC_MANAGER_CONNECT && !scm_live);
+    ++scm_live;
+    return (SC_HANDLE)&scm_token;
+}
+
 static SC_HANDLE WINAPI FakeOpenServiceW(SC_HANDLE manager, LPCWSTR name, DWORD access)
 {
-    (void)manager; (void)name; (void)access;
-    CHECK(0);
-    fake_last_error = ERROR_CALL_NOT_IMPLEMENTED;
+    CHECK(manager == (SC_HANDLE)&scm_token && access == SERVICE_QUERY_CONFIG);
+    if (installed_service && !wcscmp(installed_service, name)) {
+        ++scm_live;
+        return (SC_HANDLE)&service_token;
+    }
+    fake_last_error = ERROR_SERVICE_DOES_NOT_EXIST;
     return NULL;
 }
 
+static BOOL WINAPI FakeCloseServiceHandle(SC_HANDLE handle)
+{
+    CHECK(scm_live && (handle == (SC_HANDLE)&scm_token || handle == (SC_HANDLE)&service_token));
+    --scm_live;
+    return TRUE;
+}
+
+#define OpenSCManagerW FakeOpenSCManagerW
+#define CloseServiceHandle FakeCloseServiceHandle
 #define GetLastError FakeGetLastError
 #define SetupDiGetClassDevsW FakeSetupDiGetClassDevsW
 #define SetupDiEnumDeviceInfo FakeSetupDiEnumDeviceInfo
@@ -188,7 +211,7 @@ static SC_HANDLE WINAPI FakeOpenServiceW(SC_HANDLE manager, LPCWSTR name, DWORD 
 static void CheckCleanHandles(void)
 {
     unsigned i;
-    CHECK(dev_list_open == dev_list_closed);
+    CHECK(dev_list_open == dev_list_closed && !scm_live);
     for (i = 0; i < 8; ++i) {
         CHECK(dev_key_live[i] == 0);
         CHECK(dev_key_closed[i] <= dev_key_opens[i]);
@@ -406,6 +429,25 @@ static void CheckPackagePaths(void)
         rc = PackagePath(out, 256, &err);
         CHECK(rc == AMDGPU_STATE_ABSENT);
         CHECK(dev_key_opens[0] == 0 && dev_key_opens[1] == 0);
+        CheckCleanHandles();
+    }
+    // Offline catalogs follow SCM, even when a higher-priority service has a stale devnode.
+    {
+        static const FAKE_DEVICE devs[] = {
+            { L"nagyu", FALSE, L"X:\\old.bin", 0, 0 },
+            { L"bc250kmd", FALSE, L"X:\\installed.bin", 0, 0 }
+        };
+        ResetDevices("package disconnected service", devs, 2);
+        installed_service = L"bc250kmd";
+        rc = PackagePath(out, 256, &err);
+        CHECK(rc == AMDGPU_STATE_OK && err == ERROR_SUCCESS && !wcscmp(out, devs[1].catalog));
+        CHECK(dev_list_open == 2 && !dev_key_opens[0] && dev_key_opens[1] == 1);
+        CheckCleanHandles();
+
+        ResetDevices("package never borrows a different offline service", devs, 1);
+        installed_service = L"bc250kmd";
+        rc = PackagePath(out, 256, &err);
+        CHECK(rc == AMDGPU_STATE_ABSENT && !dev_key_opens[0]);
         CheckCleanHandles();
     }
     // 5. neither (foreign drivers, empty, NULL, prefix traps)
