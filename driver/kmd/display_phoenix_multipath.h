@@ -771,51 +771,88 @@ static NTSTATUS PhxMultiTeardownOffTargets(_Inout_ BC250_DEVICE* Device,
     return STATUS_SUCCESS;
 }
 
+typedef struct _BC250_PHX_COMMIT_PLAN {
+    const BC250_PHX_PATH_INFO* Edp;
+    const BC250_PHX_PATH_INFO* Ext;
+    BC250_PHX_TARGET_ACTION EdpAction;
+    BC250_PHX_TARGET_ACTION ExtAction;
+    ULONG EdpFlags;
+    BC250_PATH_RESULT* EdpRes;
+    BC250_PATH_RESULT* ExtRes;
+} BC250_PHX_COMMIT_PLAN;
+
+static NTSTATUS PhxMultiExecuteCommit(_Inout_ BC250_DEVICE* Device,
+                                      _In_ const BC250_PHX_COMMIT_PLAN* Plan)
+{
+    const BOOLEAN extCommit = (BOOLEAN)(Plan->Ext != NULL && Plan->ExtAction == PhxTargetCommit);
+    const BOOLEAN deferEdpOff =
+        (BOOLEAN)(extCommit && (Plan->Edp == NULL || Plan->EdpAction == PhxTargetExplicitOff));
+    NTSTATUS status;
+
+    if (!deferEdpOff) {
+        status = PhxMultiTeardownOffTargets(Device, Plan->Edp, Plan->Ext,
+                                            Plan->EdpAction, Plan->ExtAction,
+                                            Plan->EdpRes, Plan->ExtRes);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    if (Plan->Edp != NULL && Plan->EdpAction == PhxTargetCommit) {
+        status = PhxMultiCommitPanelPath(Device, Plan->Edp, Plan->EdpFlags, Plan->EdpRes,
+                                         (BOOLEAN)(Plan->Ext != NULL && Plan->ExtAction == PhxTargetOmitted));
+        if (!NT_SUCCESS(status)) return status;
+    }
+    if (extCommit) {
+        status = PhxMultiCommitExtPath(Device, Plan->Ext, Plan->ExtRes);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    /* For external-only ("Show only on 2"), keep Pipe 0 (eDP) live until Pipe 1
+     * bring-up succeeds so a Pipe 1 refusal never leaves zero active displays.
+     * Pipe 0 remains scanning out during this transitional 2-pipe handoff, so
+     * phx_dual_verify_pipe0_compat still applies physically until detach runs. */
+    if (deferEdpOff) {
+        status = PhxMultiTeardownOffTargets(Device, Plan->Edp, Plan->Ext,
+                                            Plan->EdpAction, Plan->ExtAction,
+                                            Plan->EdpRes, Plan->ExtRes);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS PhxMultiCommitAll(_Inout_ BC250_DEVICE* Device,
                                   _In_ const BC250_PHX_VIDPN_REQ* Req,
                                   _In_reads_(PathCount) const BC250_PHX_PATH_INFO* Infos,
                                   ULONG PathCount)
 {
-    const BC250_PHX_PATH_INFO* edp = NULL;
-    const BC250_PHX_PATH_INFO* ext = NULL;
-    BC250_PHX_TARGET_ACTION edpAction = PhxTargetOmitted;
-    BC250_PHX_TARGET_ACTION extAction = PhxTargetOmitted;
-    ULONG edpFlags = 0u, extFlags = 0u;
-    BC250_PATH_RESULT* edpRes = NULL;
-    BC250_PATH_RESULT* extRes = NULL;
+    BC250_PHX_COMMIT_PLAN plan;
+    ULONG extFlags = 0u;
     ULONG i;
     NTSTATUS status = STATUS_SUCCESS;
+
+    RtlZeroMemory(&plan, sizeof(plan));
+    plan.EdpAction = PhxTargetOmitted;
+    plan.ExtAction = PhxTargetOmitted;
 
     for (i = 0u; i < PathCount; i++) {
         if (!Infos[i].SourcePinned || !Infos[i].TargetPinned) {
             status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             goto done;
         }
-        if (Infos[i].IsExternal) ext = &Infos[i];
-        else edp = &Infos[i];
+        if (Infos[i].IsExternal) plan.Ext = &Infos[i];
+        else plan.Edp = &Infos[i];
     }
-    if (edp != NULL || Req->Inputs != NULL) {
-        edpAction = PhxMultiResolveTargetAction(Req, BC250_CHILD_UID, PathCount, &edpFlags, &edpRes);
+    if (plan.Edp != NULL || Req->Inputs != NULL) {
+        plan.EdpAction = PhxMultiResolveTargetAction(Req, BC250_CHILD_UID, PathCount,
+                                                     &plan.EdpFlags, &plan.EdpRes);
     }
-    if (ext != NULL || Req->Inputs != NULL) {
-        extAction = PhxMultiResolveTargetAction(Req, BC250_DISPLAY_FIRST_UID + 1u, PathCount, &extFlags, &extRes);
+    if (plan.Ext != NULL || Req->Inputs != NULL) {
+        plan.ExtAction = PhxMultiResolveTargetAction(Req, BC250_DISPLAY_FIRST_UID + 1u, PathCount,
+                                                     &extFlags, &plan.ExtRes);
     }
 
-    status = PhxMultiValidateCommitPreconditions(Device, edp, ext, edpAction, extAction);
+    status = PhxMultiValidateCommitPreconditions(Device, plan.Edp, plan.Ext,
+                                                 plan.EdpAction, plan.ExtAction);
     if (!NT_SUCCESS(status)) goto done;
 
-    status = PhxMultiTeardownOffTargets(Device, edp, ext, edpAction, extAction, edpRes, extRes);
-    if (!NT_SUCCESS(status)) goto done;
-
-    if (edp != NULL && edpAction == PhxTargetCommit) {
-        status = PhxMultiCommitPanelPath(Device, edp, edpFlags, edpRes,
-                                         (BOOLEAN)(ext != NULL && extAction == PhxTargetOmitted));
-        if (!NT_SUCCESS(status)) goto done;
-    }
-    if (ext != NULL && extAction == PhxTargetCommit) {
-        status = PhxMultiCommitExtPath(Device, ext, extRes);
-        if (!NT_SUCCESS(status)) goto done;
-    }
+    status = PhxMultiExecuteCommit(Device, &plan);
 
 done:
     PhxMultiRefreshActiveState(Device);

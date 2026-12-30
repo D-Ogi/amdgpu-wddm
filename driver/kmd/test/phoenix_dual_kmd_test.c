@@ -707,6 +707,8 @@ typedef struct _TEST_CTX {
     ULONG pipe0_vis_calls;
     ULONG pipe0_set_vis_calls;
     BOOLEAN last_pipe0_vis;
+    BOOLEAN pipe0_set_vis_saw_otg1_running;
+    BOOLEAN pipe0_set_vis_saw_ext_active;
     ULONG pipe0_refresh_calls;
     ULONG pipe0_writer_bridge_calls;
     ULONG pipe0_flip_calls;
@@ -1816,9 +1818,12 @@ NTSTATUS PhoenixDcn314SetSourceVisibility(BC250_DEVICE *Device, BOOLEAN Visible)
 
 NTSTATUS PhoenixDcn314SetVisibility(BC250_DEVICE *Device, BOOLEAN Visible)
 {
-    UNREFERENCED_PARAMETER(Device);
     g_test.pipe0_set_vis_calls++;
     g_test.last_pipe0_vis = Visible;
+    g_test.pipe0_set_vis_saw_otg1_running =
+        (Device != NULL && Bc250OtgIsRunning(&Device->Otg[1])) ? TRUE : FALSE;
+    g_test.pipe0_set_vis_saw_ext_active =
+        (g_kmd.Dcn314.ExtPipe.State == PHX_EXT_STATE_ACTIVE) ? TRUE : FALSE;
     g_hw.pipe0_writes++;
     return STATUS_SUCCESS;
 }
@@ -5373,6 +5378,150 @@ static void test_pipe0_incompat_diagnostics(void)
     fixture_check_invariants("P0DIAG_C8A");
 }
 
+/* ============================================================================
+ * PhxMultiCommitAll Teardown Ordering ("Show only on 2")
+ *
+ * Verifies that external-only commit (Edp=Off/omitted, Ext=Commit) attempts
+ * Pipe 1 bring-up BEFORE detaching Pipe 0 (eDP):
+ *  - On Pipe 1 refusal (e.g. rc=-12), eDP stays live (detachCount == 0,
+ *    ModeActive == TRUE, Edp result stays REFUSED/KEPT, never 0 displays).
+ *  - On Pipe 1 success, External commits FIRST (Otg[1] running & active) and
+ *    eDP detaches SECOND (clean zero-blackout handoff).
+ * ========================================================================== */
+
+static void test_multipath_show_only_on_2_teardown_order(void)
+{
+    BC250_PHX_PATH_INFO edpInfo, extInfo, twoInfos[2];
+    BC250_PATH_INPUT inputs[2];
+    BC250_PATH_RESULT results[2];
+    BC250_PHX_VIDPN_REQ req;
+    NTSTATUS st;
+
+    /* (a) Show only on 2 (1-path ext VidPN) with Pipe 1 refusal (VSTARTUP=128 -> rc=-12):
+     *     eDP (OTG0) MUST NOT be detached; 0 displays must never occur. */
+    fixture_init();
+    fixture_seed_legion_go_144hz_pipe0();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "MPO_A_PROBE_OK");
+    test_h1_fill_edp_and_ext_paths(&edpInfo, &extInfo);
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_OTG0_VSTARTUP_PARAM] = 128u;
+    g_dev.ModeActive = TRUE;
+    g_test.pipe0_set_vis_calls = 0u;
+
+    memset(inputs, 0, sizeof(inputs));
+    inputs[0].TargetId = BC250_CHILD_UID;
+    inputs[0].Flags = 0u; /* PhxTargetExplicitOff */
+    inputs[1].TargetId = BC250_DISPLAY_FIRST_UID + 1u;
+    inputs[1].Flags = BC250_PATH_ACTIVE; /* PhxTargetCommit */
+    memset(results, 0, sizeof(results));
+    results[0].Owner = BC250_PATH_OWNER_STATIC;
+    results[0].Outcome = BC250_PATH_REFUSED;
+    results[0].Picture = BC250_PATH_PICTURE_KEPT;
+    results[1].Owner = BC250_PATH_OWNER_STATIC;
+    results[1].Outcome = BC250_PATH_REFUSED;
+    results[1].Picture = BC250_PATH_PICTURE_KEPT;
+    memset(&req, 0, sizeof(req));
+    req.Inputs = inputs;
+    req.InputCount = 2u;
+    req.Results = results;
+    req.Commit = TRUE;
+
+    st = PhxMultiCommitAll(&g_dev, &req, &extInfo, 1u);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED, "MPO_A_REFUSED_STATUS");
+    CHECK(Bc250OtgIsBound(&g_dev.Otg[0]) && Bc250OtgIsRunning(&g_dev.Otg[0]) &&
+          !Bc250OtgIsBound(&g_dev.Otg[1]) && g_dev.ModeActive == TRUE,
+          "MPO_A_EDP_STAYS_LIVE_ON_EXT_REFUSAL");
+    CHECK(g_test.pipe0_set_vis_calls == 0u, "MPO_A_OTG0_DETACH_NOT_CALLED");
+    CHECK(results[0].Outcome == BC250_PATH_REFUSED &&
+          results[0].Picture == BC250_PATH_PICTURE_KEPT &&
+          results[1].Outcome == BC250_PATH_REFUSED &&
+          results[1].Picture == BC250_PATH_PICTURE_KEPT,
+          "MPO_A_RESULTS_KEEP_EDP_AND_REFUSE_EXT");
+
+    /* (a2) Same refusal with 2-path VidPN where Edp is explicitly off (Edp != NULL). */
+    twoInfos[0] = edpInfo;
+    twoInfos[1] = extInfo;
+    g_test.pipe0_set_vis_calls = 0u;
+    results[0].Outcome = BC250_PATH_REFUSED;
+    results[0].Picture = BC250_PATH_PICTURE_KEPT;
+    results[1].Outcome = BC250_PATH_REFUSED;
+    results[1].Picture = BC250_PATH_PICTURE_KEPT;
+    st = PhxMultiCommitAll(&g_dev, &req, twoInfos, 2u);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+          Bc250OtgIsRunning(&g_dev.Otg[0]) && !Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_dev.ModeActive == TRUE && g_test.pipe0_set_vis_calls == 0u,
+          "MPO_A2_EXPLICIT_OFF_2PATH_EDP_STAYS_LIVE");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("MPO_A");
+
+    /* (b) Show only on 2 with Pipe 1 success: External commits FIRST (order 1),
+     *     then eDP (OTG0) detaches SECOND (order 2) while OTG1 is already running. */
+    fixture_init();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "MPO_B_PROBE_OK");
+    test_h1_fill_edp_and_ext_paths(&edpInfo, &extInfo);
+    g_dev.ModeActive = TRUE;
+    g_test.pipe0_set_vis_calls = 0u;
+    g_test.pipe0_set_vis_saw_otg1_running = FALSE;
+    g_test.pipe0_set_vis_saw_ext_active = FALSE;
+
+    memset(inputs, 0, sizeof(inputs));
+    inputs[0].TargetId = BC250_CHILD_UID;
+    inputs[0].Flags = 0u;
+    inputs[1].TargetId = BC250_DISPLAY_FIRST_UID + 1u;
+    inputs[1].Flags = BC250_PATH_ACTIVE;
+    memset(results, 0, sizeof(results));
+    results[0].Owner = BC250_PATH_OWNER_STATIC;
+    results[0].Outcome = BC250_PATH_REFUSED;
+    results[0].Picture = BC250_PATH_PICTURE_KEPT;
+    results[1].Owner = BC250_PATH_OWNER_STATIC;
+    results[1].Outcome = BC250_PATH_REFUSED;
+    results[1].Picture = BC250_PATH_PICTURE_KEPT;
+    memset(&req, 0, sizeof(req));
+    req.Inputs = inputs;
+    req.InputCount = 2u;
+    req.Results = results;
+    req.Commit = TRUE;
+
+    st = PhxMultiCommitAll(&g_dev, &req, &extInfo, 1u);
+    CHECK(st == STATUS_SUCCESS, "MPO_B_SUCCESS_STATUS");
+    CHECK(!Bc250OtgIsBound(&g_dev.Otg[0]) &&
+          Bc250OtgIsBound(&g_dev.Otg[1]) && Bc250OtgIsRunning(&g_dev.Otg[1]) &&
+          g_dev.ModeActive == TRUE,
+          "MPO_B_EXT_ACTIVE_AND_EDP_DETACHED");
+    CHECK(g_test.pipe0_set_vis_calls == 1u && g_test.last_pipe0_vis == FALSE &&
+          g_test.pipe0_set_vis_saw_otg1_running == TRUE &&
+          g_test.pipe0_set_vis_saw_ext_active == TRUE,
+          "MPO_B_EXT_COMMITTED_BEFORE_EDP_DETACH");
+    CHECK(results[0].Outcome == BC250_PATH_OFF &&
+          results[0].Picture == BC250_PATH_PICTURE_OFF &&
+          results[0].Status == STATUS_SUCCESS &&
+          results[1].Outcome == BC250_PATH_TIMING &&
+          results[1].Picture == BC250_PATH_PICTURE_DRIVER &&
+          results[1].PrimaryPipes == 1u &&
+          results[1].Status == STATUS_SUCCESS,
+          "MPO_B_RESULTS_OFF_AND_TIMING");
+
+    /* (c) Opposite direction ("Show only on 1": Edp=Commit, Ext=Off):
+     *     tears down external cleanly and re-attaches eDP. */
+    inputs[0].Flags = BC250_PATH_ACTIVE;
+    inputs[1].Flags = 0u;
+    memset(results, 0, sizeof(results));
+    results[0].Owner = BC250_PATH_OWNER_STATIC;
+    results[0].Outcome = BC250_PATH_REFUSED;
+    results[0].Picture = BC250_PATH_PICTURE_KEPT;
+    results[1].Owner = BC250_PATH_OWNER_STATIC;
+    results[1].Outcome = BC250_PATH_REFUSED;
+    results[1].Picture = BC250_PATH_PICTURE_KEPT;
+    st = PhxMultiCommitAll(&g_dev, &req, &edpInfo, 1u);
+    CHECK(st == STATUS_SUCCESS &&
+          Bc250OtgIsRunning(&g_dev.Otg[0]) && !Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_kmd.Dcn314.ExtPipe.State == PHX_EXT_STATE_CONNECTED &&
+          results[1].Outcome == BC250_PATH_OFF &&
+          results[1].Status == STATUS_SUCCESS,
+          "MPO_C_SHOW_ONLY_ON_1_TEARS_DOWN_EXT_AND_RESTORES_EDP");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants_ex("MPO_BC", g_hw.pipe0_writes, 0);
+}
+
 int main(void)
 {
     test_pipe0_write_guard_coverage();
@@ -5390,6 +5539,7 @@ int main(void)
     test_inherited_commit_refresh_step();
     test_inherited_commit_refused_before_a_write_keeps_the_mode();
     test_pipe0_incompat_diagnostics();
+    test_multipath_show_only_on_2_teardown_order();
 
     printf("phoenix_dual_kmd_test: %u checks, %u failures\n", g_checks, g_failures);
     return (g_failures == 0u) ? 0 : 1;
