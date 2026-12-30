@@ -380,12 +380,6 @@ enum bc250_smu_metrics_parse bc250_smu_metrics_parse_ex(const unsigned char *raw
 	return BC250_SMU_METRICS_PARSE_OK;
 }
 
-enum bc250_smu_metrics_parse bc250_smu_metrics_parse(const unsigned char *raw, unsigned int length,
-						     unsigned int layout, struct bc250_smu_metrics *out)
-{
-	return bc250_smu_metrics_parse_ex(raw, length, layout, 0u, out);
-}
-
 void bc250_smu_metrics_reader_init(struct bc250_smu_metrics_reader *r, int enabled, int table_ok,
 				   int refused_this_boot, unsigned int layout_setting)
 {

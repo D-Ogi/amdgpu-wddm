@@ -288,10 +288,6 @@ int bc250_smu_metrics_table_allowed(unsigned long long table_mc, unsigned long l
 enum bc250_smu_metrics_parse bc250_smu_metrics_parse_ex(const unsigned char *raw, unsigned int length,
 							unsigned int layout, unsigned int active_cores,
 							struct bc250_smu_metrics *out);
-/* Convenience wrapper for callers that do not pass an active core count (active_cores = 0, fail-closed on stock
- * core temperatures). */
-enum bc250_smu_metrics_parse bc250_smu_metrics_parse(const unsigned char *raw, unsigned int length,
-						     unsigned int layout, struct bc250_smu_metrics *out);
 /* The layout one copy shows: STOCK when all of the tail still holds the poison, 8CORE when any byte of it changed,
  * AUTO when the copy is shorter than BC250_SMU_METRICS_COPY_BYTES and there is no tail to read. */
 unsigned int bc250_smu_metrics_detect(const unsigned char *raw, unsigned int length);

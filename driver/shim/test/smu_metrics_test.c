@@ -20,6 +20,14 @@
 
 static int checks, failures;
 
+/* The driver always knows the active core count, so it decodes with bc250_smu_metrics_parse_ex. The cases below
+ * read a table on its own, where an unknown count (0, fail-closed on stock core temperatures) is what they mean. */
+static enum bc250_smu_metrics_parse bc250_smu_metrics_parse(const unsigned char *raw, unsigned int length,
+							    unsigned int layout, struct bc250_smu_metrics *out)
+{
+	return bc250_smu_metrics_parse_ex(raw, length, layout, 0u, out);
+}
+
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
 #define STOCK BC250_SMU_METRICS_LAYOUT_STOCK
