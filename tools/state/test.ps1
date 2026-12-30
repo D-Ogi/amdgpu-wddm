@@ -51,6 +51,33 @@ $template=[IO.File]::ReadAllText("$repo\driver\state\transaction_test.c")
 if ($LASTEXITCODE) { throw 'Kernel transaction mock compile failed' }
 & "$Out\transaction_test.exe"
 if ($LASTEXITCODE) { throw 'Kernel transaction tests failed' }
+$winSrc = [IO.File]::ReadAllText("$repo\driver\state\windows.c")
+function Extract-WinFn([string]$Src, [string]$SigPattern) {
+    $m = [regex]::Match($Src, $SigPattern)
+    if (-not $m.Success) { throw "Missing function matching $SigPattern" }
+    $d = 1; $e = $m.Index + $m.Length
+    while ($d -and $e -lt $Src.Length) {
+        if ($Src[$e] -eq '{') { $d++ } elseif ($Src[$e] -eq '}') { $d-- }
+        $e++
+    }
+    if ($d) { throw "Unclosed function matching $SigPattern" }
+    return $Src.Substring($m.Index, $e - $m.Index)
+}
+$fnStatus = Extract-WinFn $winSrc '\bstatic\s+unsigned\s+int\s+Status\s*\([^;{}]*\)\s*\{'
+$fnString = Extract-WinFn $winSrc '\bstatic\s+LSTATUS\s+String\s*\([^;{}]*\)\s*\{'
+$fnPkg = Extract-WinFn $winSrc '\bstatic\s+unsigned\s+int\s+PackagePath\s*\([^;{}]*\)\s*\{'
+$svcTpl = [IO.File]::ReadAllText("$repo\driver\state\service_names_test.c")
+$svcGen = "$Out\service_names_actual.c"
+[IO.File]::WriteAllText($svcGen, $svcTpl.Replace('/* ACTUAL_STATUS */', $fnStatus).Replace('/* ACTUAL_STRING */', $fnString).Replace('/* ACTUAL_PACKAGE_PATH */', $fnPkg))
+& "$($msvc.FullName)\bin\Hostx64\$Arch\cl.exe" /nologo /TC /W4 /WX /O2 /MT "/I$repo\driver\state" "/Fo$Out\" "/Fe$Out\service_names_test.exe" $svcGen
+if ($LASTEXITCODE) { throw 'Service names test compile failed' }
+$svcImports = & "$($msvc.FullName)\bin\Hostx64\$Arch\dumpbin.exe" /imports "$Out\service_names_test.exe"
+if ($LASTEXITCODE) { throw 'Service names import inspection failed' }
+if (($svcImports -join "`n") -match '\b(SetupDiGetClassDevsW|SetupDiEnumDeviceInfo|SetupDiGetDeviceRegistryPropertyW|SetupDiOpenDevRegKey|SetupDiDestroyDeviceInfoList|RegQueryValueExW|RegCloseKey|OpenSCManagerW|OpenServiceW)\b') {
+    throw 'Service names fixture unexpectedly imports a real SetupAPI/registry/SCM API'
+}
+& "$Out\service_names_test.exe"
+if ($LASTEXITCODE) { throw 'Service names tests failed' }
 & "$PSScriptRoot\test-service-root.ps1" -Out "$Out\service-root" -Kits $Kits -Arch $Arch
 & "$PSScriptRoot\test-lifecycle.ps1" -Out "$Out\lifecycle" -Kits $Kits -Arch $Arch
 & "$PSScriptRoot\test-device.ps1" -Out "$Out\device" -Kits $Kits -Arch $Arch

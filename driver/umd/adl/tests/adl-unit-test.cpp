@@ -130,6 +130,7 @@ typedef void(ADL_API* PFN_SetSnapshot)(const AdlSnapshot*);
 typedef int(ADL_API* PFN_LiveBlocks)();
 typedef void(ADL_API* PFN_Discover)(AdlSnapshot*);
 typedef void(ADL_API* PFN_IgnoreUnload)(int);
+typedef int(ADL_API* PFN_SelectServices)(const wchar_t* const*, const int*, int, int*, int);
 
 HMODULE g_dll;
 const char* g_client_path;
@@ -766,6 +767,70 @@ void CheckScannerShape()
     CHECK(reinterpret_cast<PFN_LegacyVoid>(fn[1])() == ADL_OK && liveBlocks() == 0);
 }
 
+// CPU-only check of the real ADL discovery selection helpers (ServiceRank ->
+// SortCandidatesByRank -> SelectMatchedCandidates): primary only, legacy only,
+// both running in both orders, stopped/unmatched primary ghost + running legacy
+// in both orders, both stopped, neither + prefix traps, case-insensitivity, and
+// multi-GPU same-service ordering.
+void CheckServiceSelection()
+{
+    auto select = Get<PFN_SelectServices>("Bc250AdlTest_SelectServices");
+    if (!select) {
+        return;
+    }
+    int idx[8] = {};
+
+    const wchar_t* only_nagyu[] = {L"nagyu"};
+    const int one_running[] = {1};
+    CHECK(select(only_nagyu, one_running, 1, idx, 8) == 1 && idx[0] == 0);
+
+    const wchar_t* only_legacy[] = {L"bc250kmd"};
+    CHECK(select(only_legacy, one_running, 1, idx, 8) == 1 && idx[0] == 0);
+
+    const wchar_t* legacy_first[] = {L"bc250kmd", L"nagyu"};
+    const wchar_t* nagyu_first[] = {L"nagyu", L"bc250kmd"};
+    const int both_running[] = {1, 1};
+    CHECK(select(legacy_first, both_running, 2, idx, 8) == 1 && idx[0] == 1);
+    CHECK(select(nagyu_first, both_running, 2, idx, 8) == 1 && idx[0] == 0);
+
+    // Unmatched/stopped primary devnode must not shadow a running legacy adapter.
+    const int ghost_nagyu_first[] = {0, 1};
+    const int ghost_nagyu_second[] = {1, 0};
+    CHECK(select(nagyu_first, ghost_nagyu_first, 2, idx, 8) == 1 && idx[0] == 1);
+    CHECK(select(legacy_first, ghost_nagyu_second, 2, idx, 8) == 1 && idx[0] == 0);
+
+    // Both stopped -> zero adapters reported.
+    const int both_stopped[] = {0, 0};
+    CHECK(select(nagyu_first, both_stopped, 2, idx, 8) == 0);
+    CHECK(select(legacy_first, both_stopped, 2, idx, 8) == 0);
+
+    // Case-insensitivity and mixed foreign drivers.
+    const wchar_t* mixed[] = {L"amdkmdag", L"BC250KMD", L"NAGYU", L"BasicDisplay"};
+    const int four_running[] = {1, 1, 1, 1};
+    CHECK(select(mixed, four_running, 4, idx, 8) == 1 && idx[0] == 2);
+
+    const wchar_t* upper_legacy[] = {L"BasicDisplay", L"BC250KMD"};
+    CHECK(select(upper_legacy, both_running, 2, idx, 8) == 1 && idx[0] == 1);
+
+    // Foreign drivers, empty, NULL, and prefix/suffix traps.
+    const wchar_t* neither[] = {L"amdkmdag", L"BasicDisplay", L"", nullptr, L"nagyu2", L"bc250kmd_old", L"nagy",
+                                L"bc250km"};
+    const int eight_running[] = {1, 1, 1, 1, 1, 1, 1, 1};
+    CHECK(select(neither, eight_running, 8, idx, 8) == 0);
+
+    // Multi-GPU same winning service preserves input order (running primary, or
+    // running legacy when primary is stopped/unmatched).
+    const wchar_t* multi_gpu[] = {L"bc250kmd", L"nagyu", L"NAGYU"};
+    const int three_running[] = {1, 1, 1};
+    CHECK(select(multi_gpu, three_running, 3, idx, 8) == 2 && idx[0] == 1 && idx[1] == 2);
+
+    const wchar_t* multi_legacy[] = {L"nagyu", L"bc250kmd", L"BC250KMD"};
+    const int ghost_plus_two_legacy[] = {0, 1, 1};
+    CHECK(select(multi_legacy, ghost_plus_two_legacy, 3, idx, 8) == 2 && idx[0] == 1 && idx[1] == 2);
+
+    CHECK(select(nullptr, nullptr, 0, idx, 8) == 0);
+}
+
 int RunUnit()
 {
     auto create = Get<PFN_Create>("ADL2_Main_Control_Create");
@@ -808,6 +873,7 @@ int RunUnit()
     static AdlSnapshot snap;
     MakeSnapshot(&snap);
     setSnapshot(&snap);
+    CheckServiceSelection();
     CheckReentryBounded();
 
     // Create: argument checks.

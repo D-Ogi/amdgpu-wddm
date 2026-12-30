@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5977,
+  "ours": 5980,
   "mixed": 79,
   "foreign": 120
  },
@@ -2302,6 +2302,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/contract/amdgpu_driver_package.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/contract/amdgpu_service_names.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -9277,6 +9282,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/state/lifecycle_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/state/service_names_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/state/service_resolve.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

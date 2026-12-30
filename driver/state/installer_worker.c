@@ -16,6 +16,9 @@
 #include "installer_rollback.h"
 #include "installer_history.h"
 #include "windows_lock.h"
+#ifndef AMDGPU_INSTALLER_TEST
+#include "service_resolve.h"
+#endif
 #include <bcrypt.h>
 #include <newdev.h>
 
@@ -147,9 +150,9 @@ static DWORD Origin(UINT *origin)
     *origin=0;manager=OpenSCManagerW(NULL,NULL,SC_MANAGER_CONNECT);if(!manager)return GetLastError();
     // The shared-state API needs a configuration-query handle. QUERY_STATUS
     // alone returns ACCESS_DENIED even for SYSTEM; that is not legacy absence.
-    service=OpenServiceW(manager,L"bc250kmd",SERVICE_QUERY_CONFIG);
+    error=AmdgpuStateOpenKmdService(manager,SERVICE_QUERY_CONFIG,&service);
     if(!service) {
-        error=GetLastError();if(error==ERROR_SERVICE_DOES_NOT_EXIST){*origin=AMDGPU_TRANSFER_FRESH;error=0;}
+        if(error==ERROR_SERVICE_DOES_NOT_EXIST){*origin=AMDGPU_TRANSFER_FRESH;error=0;}
         goto done;
     }
     error=GetSharedServiceRegistryStateKey(service,ServiceSharedRegistryPersistentState,KEY_READ,&shared);

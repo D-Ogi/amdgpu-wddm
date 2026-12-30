@@ -48,6 +48,15 @@ try {
         } else {$text=[IO.File]::ReadAllText((Join-Path $repo $file))}
         $sources+=,$text;$sourceHashes[$file]=Text-Hash $text
     }
+    $resolveFile='driver/state/service_resolve.h'
+    $resolveHash=''
+    if($SourceRevision){
+        $resolveLines=& $git -C $repo show "${SourceRevision}:$resolveFile" 2>$null
+        if($LASTEXITCODE -eq 0){$resolveHash=Text-Hash ($resolveLines -join "`n");$sourceHashes[$resolveFile]=$resolveHash}
+    } else {
+        $resolveHash=Text-Hash ([IO.File]::ReadAllText((Join-Path $repo $resolveFile)))
+        $sourceHashes[$resolveFile]=$resolveHash
+    }
     $origin=Function-Text $sources[0] 'Origin'
     $shared=Function-Text $sources[1] 'SharedRoot'
     $directory=Function-Text $sources[2] 'AmdgpuClientLogDirectory'
@@ -75,8 +84,8 @@ try {
     $imports=& "$bin\dumpbin.exe" /imports $exe
     if($LASTEXITCODE){throw 'Service root import inspection failed'}
     $imports | Set-Content -Encoding UTF8 "$Out\imports.log"
-    if(($imports -join "`n") -match '\b(OpenSCManagerW|OpenServiceW|GetSharedServiceRegistryStateKey|GetSharedServiceDirectory|RegOpenKeyExW|RegCloseKey|CloseServiceHandle)\b'){
-        throw 'Service root fixture unexpectedly imports a real SCM/registry API'
+    if(($imports -join "`n") -match '\b(OpenSCManagerW|OpenServiceW|GetSharedServiceRegistryStateKey|GetSharedServiceDirectory|RegOpenKeyExW|RegCloseKey|CloseServiceHandle|SetupDiGetClassDevsW|SetupDiEnumDeviceInfo|SetupDiGetDeviceRegistryPropertyW|SetupDiDestroyDeviceInfoList)\b'){
+        throw 'Service root fixture unexpectedly imports a real SetupAPI/SCM/registry API'
     }
     $output=& $exe
     $testExit=$LASTEXITCODE
@@ -84,6 +93,7 @@ try {
     $wanted=0;if($ExpectFailure){$wanted=1}
     $receipt=[ordered]@{
         arch=$Arch;source_revision=$SourceRevision;source_text_utf8_sha256=$sourceHashes;
+        service_resolve_sha256=$resolveHash;
         extracted_origin_sha256=(Text-Hash $origin);extracted_shared_root_sha256=(Text-Hash $shared);
         extracted_log_directory_sha256=(Text-Hash $directory);
         template_sha256=(Get-FileHash "$repo\driver\state\service_root_test.c" -Algorithm SHA256).Hash;
@@ -92,6 +102,7 @@ try {
         exe_sha256=(Get-FileHash $exe -Algorithm SHA256).Hash;
         compile_arguments=$arguments;compile_exit=$buildExit;test_exit=$testExit;expected_test_exit=$wanted;
         test_output=($output -join "`n");real_registry_scm_imports_absent=$true;
+        real_setupapi_registry_scm_imports_absent=$true;
         environment='Explicit system/toolchain allow-list; TEMP/TMP under output';gpu_or_lab_used=$false
     }
     $receipt | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 "$Out\receipt.json"
