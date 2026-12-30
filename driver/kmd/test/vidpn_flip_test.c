@@ -6796,11 +6796,13 @@ int main(void)
             }
         }
 
-        /* 2e. Simultaneous 2-OTG clone unplug in one WddmSection (WddmDetachOtgMaskChecked(0x3ul))
-         *     produces 0 interleaved DPC reports and increments FlipFlushes strictly once (+1). */
+        /* 2e. Simultaneous 2-OTG clone unplug in one WddmSection (WddmDetachOtgMaskChecked(0x3ul)) increments
+         *     FlipFlushes strictly once (+1) and retires the owed flip with exactly one MPO3 report, even with
+         *     VSyncEnabled == 0: the debt may not be cleared without a report (docs/design/vidpn-flip.md
+         *     section "The retirement rule"), and no later step of a detach reports it. */
         {
             ULONG retiredMask = 0ul;
-            LONG flushes0;
+            LONG flushes0, owedRet0;
             Setup(&dd, &dw, 0);
             dw.SourceCount = 2u;
             dw.VSyncEnabled = 0;
@@ -6810,14 +6812,16 @@ int main(void)
             dw.Source[0].DesiredOwed = TRUE;
             Bc250Mpo3Flipped(&dw.Source[0].Mpo3, 0x47000, 60ull, 0u);
             flushes0 = dw.FlipFlushes;
-            reports = 0; mpo_reports = 0;
+            owedRet0 = dw.OwedRetired;
+            reports = 0; mpo_reports = 0; mpo_id = 0;
             CHECK(WddmDetachOtgMaskChecked(&dd, 0ul, &ran, &retiredMask) == STATUS_INVALID_PARAMETER && !ran);
             CHECK(WddmDetachOtgMaskChecked(&dd, 0x100ul, &ran, &retiredMask) == STATUS_INVALID_PARAMETER && !ran);
             CHECK(WddmDetachOtgMaskChecked(&dd, 0x3ul, &ran, &retiredMask) == STATUS_SUCCESS &&
                   ran && retiredMask == 0x1ul && dw.FlipFlushes == flushes0 + 1);
             CHECK(!Bc250OtgIsBound(&dd.Otg[0]) && !Bc250OtgIsBound(&dd.Otg[1]) &&
                   !dw.Source[0].DesiredOwed && !dw.Source[0].Mpo3.PendingValid &&
-                  reports == 0 && mpo_reports == 0);
+                  reports == 0 && mpo_reports == 1 && mpo_id == 60ull &&
+                  dw.OwedRetired == owedRet0 + 1 && dw.VSyncOwedWhileDisabled == 1);
         }
 
         /* 2e-bis. With VSyncEnabled == 1, detaching the last OTG carrying an owed flip emits

@@ -14670,8 +14670,11 @@ static BOOLEAN WddmDetachRetireNotifyLocked(_Inout_ BC250_DEVICE* Device,
     D3DDDI_VIDEO_PRESENT_TARGET_ID targetId;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
 
-    if (Device->Dxgk.DxgkCbNotifyInterrupt == NULL || Wddm->Faulting != 0 || Wddm->Stopping ||
-        InterlockedCompareExchange(&Wddm->VSyncEnabled, 0, 0) == 0)
+    // BD-407/BD-439: the caller established the debt, and the debt outlives CRTC_VSYNC being disabled. The owed
+    // flip is reported before its debt is cleared, exactly as WddmNotifyRoutine and WddmDcnVsync do, because no
+    // later step of a detach reports it and dxgmms2 may be draining the flip queue. A faulted or stopping
+    // device, a missing callback and a missing target still refuse: those have no report to give.
+    if (Device->Dxgk.DxgkCbNotifyInterrupt == NULL || Wddm->Faulting != 0 || Wddm->Stopping)
         return FALSE;
     targetId = DetachedTarget;
     if (targetId == 0u || targetId == (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
@@ -14692,6 +14695,8 @@ static BOOLEAN WddmDetachRetireNotifyLocked(_Inout_ BC250_DEVICE* Device,
         data.CrtcVsync.PhysicalAddress = Src->PrimaryAddress;
     data.CrtcVsync.PhysicalAdapterMask = 0;
 
+    if (InterlockedCompareExchange(&Wddm->VSyncEnabled, 0, 0) == 0)
+        InterlockedIncrement(&Wddm->VSyncOwedWhileDisabled);
     if (!WddmMpo3Notify(Device, Src, &data))
         WddmNotifyCall(Device, &data);
     InterlockedExchange64(&Device->DcnVsyncNotifyTime, (LONG64)KeQueryInterruptTime());
