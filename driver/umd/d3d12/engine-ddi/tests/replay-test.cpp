@@ -9378,8 +9378,13 @@ int main() {
         f.close(l);
         ReplayRing* r0 = f.replay()->rings[0];
         const uint64_t sleep_deadline = qpc() + 2 * qpf();
-        while (!r0->sleeping.load(std::memory_order_acquire) && qpc() < sleep_deadline) Sleep(1);
-        check(r0->sleeping.load(std::memory_order_acquire) != 0 && r0->sleeps.load() >= 1,
+        // The flag alone can still be undone by the worker's last look at published. It counts a sleep only after that
+        // look, so a new count proves that only a wake or the timeout can end this sleep.
+        const uint64_t sleeps_before = r0->sleeps.load();
+        while ((r0->sleeps.load() == sleeps_before || !r0->sleeping.load(std::memory_order_acquire)) &&
+               qpc() < sleep_deadline)
+            YieldProcessor();
+        check(r0->sleeping.load(std::memory_order_acquire) != 0 && r0->sleeps.load() > sleeps_before,
               "Wave 1 replay: worker entered sleep while idle (sleeps=%llu)", ull(r0->sleeps.load()));
 
         // A single small command list (< 2 KiB) must wake the sleeping worker on its FIRST entry, before Close.
