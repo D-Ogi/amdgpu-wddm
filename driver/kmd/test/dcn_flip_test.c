@@ -155,6 +155,31 @@ static NTSTATUS DcnSetVisibilityCore(BC250_DEVICE *d, BOOLEAN visible, BOOLEAN o
     d->SourceVisible = visible; d->DcnBlanked = visible ? FALSE : TRUE;
     return STATUS_SUCCESS;
 }
+typedef struct _BC250_FLIP_REQ {
+    ULONGLONG CardAddress;
+    ULONGLONG AllocationBytes;
+    const BC250_SCALER_PLAN *Shape;
+    ULONG Pitch;
+    ULONG PlaneFormat;
+    BOOLEAN Immediate;
+} BC250_FLIP_REQ;
+static NTSTATUS TestOpsFlipUnsupported(BC250_DEVICE *d, const BC250_FLIP_REQ *r, ULONGLONG *p, BOOLEAN *w)
+{ (void)d; (void)r; if (p) *p = 0; *w = FALSE; return STATUS_NOT_SUPPORTED; }
+static ULONG TestOpsImmediateUnsupported(BC250_DEVICE *d, ULONGLONG c, ULONGLONG p, LONGLONG s, LONGLONG e,
+                                         volatile LONG *g, ULONG eg, ULONG f)
+{ (void)d; (void)c; (void)p; (void)s; (void)e; (void)g; (void)eg; (void)f; return BC250_DCN_IMMEDIATE_READ_FAILED; }
+static NTSTATUS TestOpsBridgeUnsupported(BC250_DEVICE *d, volatile LONG *g, ULONG eg, BOOLEAN *w,
+                                         BC250_DCN_WRITER_BRIDGE *b)
+{ (void)d; (void)g; (void)eg; *w = FALSE; RtlZeroMemory(b, sizeof(*b)); return STATUS_NOT_SUPPORTED; }
+typedef struct {
+    NTSTATUS (*FlipSourceAddressShaped)(BC250_DEVICE *, const BC250_FLIP_REQ *, ULONGLONG *, BOOLEAN *);
+    ULONG (*ImmediateObserve)(BC250_DEVICE *, ULONGLONG, ULONGLONG, LONGLONG, LONGLONG, volatile LONG *, ULONG, ULONG);
+    NTSTATUS (*WriterBridge)(BC250_DEVICE *, volatile LONG *, ULONG, BOOLEAN *, BC250_DCN_WRITER_BRIDGE *);
+} BC250_DISPLAY_OPS;
+static const BC250_DISPLAY_OPS g_test_display_ops = {
+    TestOpsFlipUnsupported, TestOpsImmediateUnsupported, TestOpsBridgeUnsupported
+};
+static const BC250_DISPLAY_OPS *Bc250DisplayOpsOf(const BC250_DEVICE *d) { (void)d; return &g_test_display_ops; }
 static unsigned checks, failures;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 static unsigned protected_call, protected_logs;

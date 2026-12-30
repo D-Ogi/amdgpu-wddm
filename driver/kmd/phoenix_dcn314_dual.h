@@ -236,10 +236,6 @@ int PhxDualPollDrainPipe1Passive(const PHX_DUAL_OPS *Ops,
  * Pipe1Draining while keeping StartBlanked set until the next valid flip. */
 void PhxDualEndDrainPipe1Locked(PHX_EXT_PIPE *Pipe);
 
-/* Blank HUBP1, disable TTU, and poll HUBP1_NO_OUTSTANDING_REQ (up to 50 ms)
- * so DestroyAllocation can safely unmap Pipe 1's primary without touching Pipe 0. */
-int PhxDualDrainPipe1ForDestroy(const PHX_DUAL_OPS *Ops, PHX_EXT_PIPE *Pipe);
-
 /* Read HUBPREQ1 paired EARLIEST_INUSE (VMID == 0, VRAM bounds checked). */
 int PhxDualReadScanoutAddressPipe1(const PHX_DUAL_OPS *Ops,
                                    const PHX_EXT_PIPE *Pipe,

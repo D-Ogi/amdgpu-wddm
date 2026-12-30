@@ -1463,23 +1463,6 @@ void PhxDualEndDrainPipe1Locked(PHX_EXT_PIPE *Pipe)
     }
 }
 
-int PhxDualDrainPipe1ForDestroy(const PHX_DUAL_OPS *Ops, PHX_EXT_PIPE *Pipe)
-{
-    int armed = 0;
-    int rc;
-
-    if (Ops == NULL || Pipe == NULL || Ops->ReadSeg2 == NULL || Ops->WriteSeg2 == NULL) {
-        return PHX_DUAL_ERR_INVALID;
-    }
-    rc = PhxDualBeginDrainPipe1Locked(Ops, Pipe, &armed);
-    if (rc != PHX_DUAL_OK || armed == 0) {
-        return rc;
-    }
-    rc = PhxDualPollDrainPipe1Passive(Ops, Pipe);
-    PhxDualEndDrainPipe1Locked(Pipe);
-    return rc;
-}
-
 int PhxDualReadScanoutAddressPipe1(const PHX_DUAL_OPS *Ops,
                                    const PHX_EXT_PIPE *Pipe,
                                    uint64_t VramMcBase,

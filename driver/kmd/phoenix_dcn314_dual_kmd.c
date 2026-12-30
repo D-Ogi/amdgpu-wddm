@@ -1315,7 +1315,7 @@ PhxDualKmdWantPipe1Blank(_In_ const BC250_DEVICE *Device,
     BOOLEAN srcVisible;
     if (SourceVisibleOverride >= 0) {
         srcVisible = (SourceVisibleOverride != 0) ? TRUE : FALSE;
-    } else if (SourceId < (ULONG)BC250_SCANOUT_SOURCES && SourceId < 32u &&
+    } else if (SourceId < (ULONG)BC250_SCANOUT_SOURCES &&
                (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0ul) {
         srcVisible = TRUE;
     } else {

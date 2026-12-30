@@ -22,6 +22,23 @@
 #include <string.h>
 
 #include "phoenix_dcn314_dual.h"
+
+static int PhxDualDrainPipe1ForDestroy(const PHX_DUAL_OPS *Ops, PHX_EXT_PIPE *Pipe)
+{
+    int armed = 0;
+    int rc;
+
+    if (Ops == NULL || Pipe == NULL || Ops->ReadSeg2 == NULL || Ops->WriteSeg2 == NULL) {
+        return PHX_DUAL_ERR_INVALID;
+    }
+    rc = PhxDualBeginDrainPipe1Locked(Ops, Pipe, &armed);
+    if (rc != PHX_DUAL_OK || armed == 0) {
+        return rc;
+    }
+    rc = PhxDualPollDrainPipe1Passive(Ops, Pipe);
+    PhxDualEndDrainPipe1Locked(Pipe);
+    return rc;
+}
 #include "phoenix_dcn314_dp.h"
 #include "phoenix_dcn314_ext.h"
 #include "phoenix_dcn314_regs.h"

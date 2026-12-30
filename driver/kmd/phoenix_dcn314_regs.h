@@ -3067,18 +3067,17 @@ Bc250PhxDcn314PlanNativeBypass(const BC250_PHX_DCN314_PREFLIGHT_PIPE *Pipe0,
     mpcH = (Dscl0->MpcSize & BC250_PHX_DCN314_MPC_HEIGHT_MASK) >>
            BC250_PHX_DCN314_MPC_HEIGHT_SHIFT;
 
-    needed = 0u;
-    if (vpX != 0u || vpY != 0u || vpW != Otg->HActive || vpH != Otg->VActive ||
-        curPitchPixels < Otg->HActive || autocalActive != 0u) {
-        needed = 1u;
-    } else if (sclMode == BC250_PHX_DCN314_DSCL_MODE_DSCL_BYPASS) {
-        /* Full DSCL hardware bypass on native 1:1 viewport needs no reprogramming. */
-        needed = 0u;
-    } else if (sclMode != BC250_PHX_DCN314_DSCL_MODE_444_BYPASS ||
-               recoutX != 0u || recoutY != 0u ||
-               recoutW != Otg->HActive || recoutH != Otg->VActive ||
-               mpcW != Otg->HActive || mpcH != Otg->VActive) {
-        needed = 1u;
+    {
+        const uint32_t vpMismatch =
+            (vpX != 0u || vpY != 0u || vpW != Otg->HActive || vpH != Otg->VActive ||
+             curPitchPixels < Otg->HActive || autocalActive != 0u) ? 1u : 0u;
+        const uint32_t outMismatch =
+            (sclMode != BC250_PHX_DCN314_DSCL_MODE_DSCL_BYPASS &&
+             (sclMode != BC250_PHX_DCN314_DSCL_MODE_444_BYPASS ||
+              recoutX != 0u || recoutY != 0u ||
+              recoutW != Otg->HActive || recoutH != Otg->VActive ||
+              mpcW != Otg->HActive || mpcH != Otg->VActive)) ? 1u : 0u;
+        needed = (vpMismatch || outMismatch) ? 1u : 0u;
     }
 
     if (needed == 0u) {

@@ -192,6 +192,30 @@ static NTSTATUS VidMmLargePageContext(_In_ const BC250_DEVICE* Device, ULONGLONG
     return STATUS_SUCCESS;
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS VidMmInitPhoenixRoots(_In_ const BC250_DEVICE* Device, _Inout_ BC250_VIDMM* Vm,
+                                      ULONGLONG TableOffset, ULONGLONG TableLength)
+{
+    if (Device->PhoenixKmd == NULL) return STATUS_SUCCESS;
+    Vm->PhoenixRoots = (BC250_VIDMM_PHOENIX_ROOTS*)ExAllocatePool2(
+        POOL_FLAG_NON_PAGED, sizeof(*Vm->PhoenixRoots), BC250_VIDMM_SHADOW_TAG);
+    if (Vm->PhoenixRoots == NULL) return STATUS_INSUFFICIENT_RESOURCES;
+    KeInitializeSpinLock(&Vm->PhoenixRoots->RootMapLock);
+    if (Device->VramMcBase != 0ULL &&
+        Device->VramMcBase <= MAXULONGLONG - TableOffset &&
+        TableLength <= MAXULONGLONG - (Device->VramMcBase + TableOffset)) {
+        Vm->PhoenixRoots->SegmentGpuBase = Device->VramMcBase + TableOffset;
+    }
+    return STATUS_SUCCESS;
+}
+
+static BOOLEAN VidMmWriteEnabled(_In_ const BC250_DEVICE* Device)
+{
+    if (PhoenixKmdIsLiveWddm(Device)) return Device->VramWriteEnabled;
+    return (GuardReadSetting(L"EnableGpuVa", 0) == 1) && Device->VramWriteEnabled;
+}
+#endif
+
 NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId,
                           ULONGLONG TableOffset, ULONGLONG TableLength, ULONG TableSegmentId)
 {
@@ -225,19 +249,9 @@ NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset,
     vm->SegmentPhysical = (ULONGLONG)Device->VramPhysical.QuadPart + TableOffset;
     vm->SegmentLength = TableLength;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->PhoenixKmd != NULL) {
-        vm->PhoenixRoots = (BC250_VIDMM_PHOENIX_ROOTS*)ExAllocatePool2(
-            POOL_FLAG_NON_PAGED, sizeof(*vm->PhoenixRoots), BC250_VIDMM_SHADOW_TAG);
-        if (vm->PhoenixRoots == NULL) {
-            VidMmStop(Device);
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-        KeInitializeSpinLock(&vm->PhoenixRoots->RootMapLock);
-        if (Device->VramMcBase != 0ULL &&
-            Device->VramMcBase <= MAXULONGLONG - TableOffset &&
-            TableLength <= MAXULONGLONG - (Device->VramMcBase + TableOffset)) {
-            vm->PhoenixRoots->SegmentGpuBase = Device->VramMcBase + TableOffset;
-        }
+    if (!NT_SUCCESS(VidMmInitPhoenixRoots(Device, vm, TableOffset, TableLength))) {
+        VidMmStop(Device);
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 #endif
     // Settled by E18 run 001: PageAddress is a page frame number (a level 1 entry 0x1FD732 names the level 0 table at
@@ -274,13 +288,10 @@ NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset,
     if (Device->Profile != NULL && Device->Profile->GcVersion >= BC250_IP_VERSION(11, 0, 0))
         vm->Pte.system_mtype_uc = 1u;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixKmdIsLiveWddm(Device)) {
-        vm->Write = Device->VramWriteEnabled;
-    } else
+    vm->Write = VidMmWriteEnabled(Device);
+#else
+    vm->Write = (GuardReadSetting(L"EnableGpuVa", 0) == 1) && Device->VramWriteEnabled;
 #endif
-    {
-        vm->Write = (GuardReadSetting(L"EnableGpuVa", 0) == 1) && Device->VramWriteEnabled;
-    }
     // Page-table update/walk paths must not allocate a mapping while building
     // DMA. Establish the bounded table extent once at start.
     if (vm->Write) {
@@ -647,6 +658,18 @@ static void VidMmNotePublished(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPD
 // PASSIVE_LEVEL. Immediate CPU_VIRTUAL initialization, or the serialized
 // pre-RUN GPU_PHYSICAL bootstrap only. Encode a bounded snapshot before touching
 // the table: a bad later entry must not leave a partly updated table. The wrapper
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void VidMmNotePhoenixPagingRoot(_Inout_ BC250_VIDMM* Vm, BOOLEAN Cpu, UINT Level, ULONGLONG TablePhysical)
+{
+    KIRQL rootIrql;
+
+    if (Vm->PhoenixRoots == NULL || !Cpu || Level != BC250_VIDMM_LEVELS - 1u) return;
+    KeAcquireSpinLock(&Vm->PhoenixRoots->RootMapLock, &rootIrql);
+    Vm->PhoenixRoots->PagingRootPhysical = TablePhysical;
+    KeReleaseSpinLock(&Vm->PhoenixRoots->RootMapLock, rootIrql);
+}
+#endif
+
 // serializes the embedded snapshot; no pool allocation or4KiB stack array here.
 static NTSTATUS VidMmUpdatePageTableLocked(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update)
 {
@@ -744,12 +767,7 @@ static NTSTATUS VidMmUpdatePageTableLocked(_Inout_ BC250_DEVICE* Device, _In_ co
                                              Update->NumPageTableEntries*slots,entries,cpu);
                 VidMmNotePublished(vm,Update,0,Update->NumPageTableEntries,tablePhysical,entries,slots);
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-                if (vm->PhoenixRoots != NULL && cpu && level == BC250_VIDMM_LEVELS - 1u) {
-                    KIRQL rootIrql;
-                    KeAcquireSpinLock(&vm->PhoenixRoots->RootMapLock, &rootIrql);
-                    vm->PhoenixRoots->PagingRootPhysical = tablePhysical;
-                    KeReleaseSpinLock(&vm->PhoenixRoots->RootMapLock, rootIrql);
-                }
+                VidMmNotePhoenixPagingRoot(vm, cpu, level, tablePhysical);
 #endif
             }
         }
@@ -785,51 +803,62 @@ NTSTATUS VidMmUpdatePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUIL
     return status;
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void VidMmPhoenixRootMapAssign(_Inout_ BC250_VIDMM_PHOENIX_ROOTS* Roots, HANDLE Context, ULONGLONG RootPhys)
+{
+    const ULONG count = RTL_NUMBER_OF(Roots->RootMap);
+    ULONG slot = count, emptySlot = count, i;
+    KIRQL rootIrql;
+
+    KeAcquireSpinLock(&Roots->RootMapLock, &rootIrql);
+    for (i = 0; i < count; i++) {
+        if (Roots->RootMap[i].Context == Context) { slot = i; break; }
+        if (emptySlot == count && Roots->RootMap[i].Context == NULL) emptySlot = i;
+    }
+    if (slot == count) {
+        slot = (emptySlot != count) ? emptySlot : (Roots->RootMapNext++ % count);
+    }
+    Roots->RootMap[slot].Context = Context;
+    Roots->RootMap[slot].RootPhysical = RootPhys;
+    KeReleaseSpinLock(&Roots->RootMapLock, rootIrql);
+}
+
+static void VidMmPhoenixRootMapClear(_Inout_ BC250_VIDMM_PHOENIX_ROOTS* Roots, HANDLE Context)
+{
+    ULONG i;
+    KIRQL rootIrql;
+
+    KeAcquireSpinLock(&Roots->RootMapLock, &rootIrql);
+    for (i = 0; i < RTL_NUMBER_OF(Roots->RootMap); i++) {
+        if (Roots->RootMap[i].Context == Context) {
+            Roots->RootMap[i].Context = NULL;
+            Roots->RootMap[i].RootPhysical = 0;
+        }
+    }
+    KeReleaseSpinLock(&Roots->RootMapLock, rootIrql);
+}
+
+static void VidMmUpdatePhoenixRootMap(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_VIDMM* Vm,
+                                      _In_ const DXGKARG_SETROOTPAGETABLE* Root)
+{
+    ULONGLONG rootPhys = 0;
+
+    if (Vm->PhoenixRoots == NULL || Root->hContext == NULL) return;
+    if (VidMmRootPhysical(Device, &Root->Address, &rootPhys)) {
+        VidMmPhoenixRootMapAssign(Vm->PhoenixRoots, Root->hContext, rootPhys);
+    } else {
+        VidMmPhoenixRootMapClear(Vm->PhoenixRoots, Root->hContext);
+    }
+}
+#endif
+
 void VidMmSetRootPageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETROOTPAGETABLE* Root)
 {
     BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
 
     if (vm == NULL || !vm->Ready || Root == NULL) return;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (vm->PhoenixRoots != NULL && Root->hContext != NULL) {
-        BC250_VIDMM_PHOENIX_ROOTS* roots = vm->PhoenixRoots;
-        ULONGLONG rootPhys = 0;
-        KIRQL rootIrql;
-        ULONG i;
-        if (VidMmRootPhysical(Device, &Root->Address, &rootPhys)) {
-            ULONG slot = RTL_NUMBER_OF(roots->RootMap), emptySlot = RTL_NUMBER_OF(roots->RootMap);
-            KeAcquireSpinLock(&roots->RootMapLock, &rootIrql);
-            for (i = 0; i < RTL_NUMBER_OF(roots->RootMap); i++) {
-                if (roots->RootMap[i].Context == Root->hContext) {
-                    slot = i;
-                    break;
-                }
-                if (emptySlot == RTL_NUMBER_OF(roots->RootMap) && roots->RootMap[i].Context == NULL) {
-                    emptySlot = i;
-                }
-            }
-            if (slot == RTL_NUMBER_OF(roots->RootMap)) {
-                if (emptySlot != RTL_NUMBER_OF(roots->RootMap)) {
-                    slot = emptySlot;
-                } else {
-                    slot = roots->RootMapNext % RTL_NUMBER_OF(roots->RootMap);
-                    roots->RootMapNext++;
-                }
-            }
-            roots->RootMap[slot].Context = Root->hContext;
-            roots->RootMap[slot].RootPhysical = rootPhys;
-            KeReleaseSpinLock(&roots->RootMapLock, rootIrql);
-        } else {
-            KeAcquireSpinLock(&roots->RootMapLock, &rootIrql);
-            for (i = 0; i < RTL_NUMBER_OF(roots->RootMap); i++) {
-                if (roots->RootMap[i].Context == Root->hContext) {
-                    roots->RootMap[i].Context = NULL;
-                    roots->RootMap[i].RootPhysical = 0;
-                }
-            }
-            KeReleaseSpinLock(&roots->RootMapLock, rootIrql);
-        }
-    }
+    VidMmUpdatePhoenixRootMap(Device, vm, Root);
 #endif
     // Stage B programs no VM context: the root is where the witness starts its walk, and stage C's first job.
     if (Bc250LogFirst(InterlockedIncrement(&vm->Roots), BC250_VIDMM_LOG_CALLS))
@@ -1574,13 +1603,95 @@ static BOOLEAN VidMmResolveCopyTableLocked(_In_ const BC250_VIDMM* Vm, ULONGLONG
             (*OutTable - Vm->SegmentPhysical) <= (Vm->SegmentLength - PAGE_SIZE)) ? TRUE : FALSE;
 }
 
+static void VidMmClearTable64KRange(_Inout_ BC250_VIDMM* Vm, ULONGLONG ByteOffset, ULONGLONG ByteLength)
+{
+    ULONG bit, last;
+
+    if (Vm->Table64KBits == NULL || ByteLength == 0ULL) return;
+    bit = (ULONG)(ByteOffset / PAGE_SIZE);
+    last = (ULONG)((ByteOffset + ByteLength - 1ULL) / PAGE_SIZE);
+    for (; bit <= last && bit < Vm->Table64K.SizeOfBitMap; bit++) {
+        if (RtlCheckBit(&Vm->Table64K, bit)) {
+            RtlClearBit(&Vm->Table64K, bit);
+            InterlockedIncrement64(&Vm->Tables64KReused);
+        }
+    }
+}
+
+static NTSTATUS VidMmCopyPageTableRangeLocked(_Inout_ BC250_VIDMM* Vm, ULONGLONG RootPhys,
+                                              _In_ const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* Range,
+                                              BOOLEAN Execute)
+{
+    ULONGLONG srcTable = 0, dstTable = 0, srcOff, dstOff;
+    BOOLEAN src64k, dst64k;
+    ULONG slots, tableEntries;
+    SIZE_T copyBytes;
+
+    if (Range->NumPageTableEntries == 0 ||
+        !VidMmResolveCopyTableLocked(Vm, RootPhys, Range->SrcPageTableAddress, &srcTable) ||
+        !VidMmResolveCopyTableLocked(Vm, RootPhys, Range->DstPageTableAddress, &dstTable)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    src64k = Vm->Pte.system_64k ? VidMmTable64KMarked(Vm, srcTable) : FALSE;
+    dst64k = Vm->Pte.system_64k ? VidMmTable64KMarked(Vm, dstTable) : FALSE;
+    if (src64k != dst64k) {
+        InterlockedIncrement64(&Vm->Copies64KRefused);
+        return STATUS_INVALID_PARAMETER;
+    }
+    slots = src64k ? BC250_VIDMM_PAGE_64K_SLOTS : 1u;
+    tableEntries = BC250_VIDMM_PTES / slots;
+    if (Range->SrcStartPteIndex >= tableEntries || Range->DstStartPteIndex >= tableEntries ||
+        Range->NumPageTableEntries > tableEntries - Range->SrcStartPteIndex ||
+        Range->NumPageTableEntries > tableEntries - Range->DstStartPteIndex) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    srcOff = (srcTable - Vm->SegmentPhysical) + (ULONGLONG)Range->SrcStartPteIndex * slots * sizeof(ULONGLONG);
+    dstOff = (dstTable - Vm->SegmentPhysical) + (ULONGLONG)Range->DstStartPteIndex * slots * sizeof(ULONGLONG);
+    copyBytes = (SIZE_T)Range->NumPageTableEntries * slots * sizeof(ULONGLONG);
+    if (srcOff > Vm->SegmentLength || copyBytes > Vm->SegmentLength - srcOff ||
+        dstOff > Vm->SegmentLength || copyBytes > Vm->SegmentLength - dstOff) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (!Execute) return STATUS_SUCCESS;
+    RtlMoveMemory(Vm->SegmentMapping + (SIZE_T)dstOff, Vm->SegmentMapping + (SIZE_T)srcOff, copyBytes);
+    if (Vm->Shadow.Slots != NULL) {
+        int sr = PagingPtShadowCopy(&Vm->Shadow, srcTable, Range->SrcStartPteIndex * slots,
+                                    dstTable, Range->DstStartPteIndex * slots,
+                                    Range->NumPageTableEntries * slots);
+        if (sr != PAGING_PT_OK && sr != PAGING_PT_MISSING) return STATUS_INVALID_PARAMETER;
+    }
+    if (src64k) InterlockedIncrement64(&Vm->Copies64K);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS VidMmCopyPageTablePassesLocked(_Inout_ BC250_VIDMM* Vm, ULONGLONG RootPhys,
+                                               _In_reads_(NumRanges) const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* Ranges,
+                                               UINT NumRanges)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    UINT pass, i;
+
+    __try {
+        for (pass = 0; pass < 2u && NT_SUCCESS(status); pass++) {
+            for (i = 0; i < NumRanges; i++) {
+                status = VidMmCopyPageTableRangeLocked(Vm, RootPhys, &Ranges[i], pass == 1u);
+                if (!NT_SUCCESS(status)) break;
+            }
+        }
+        if (NT_SUCCESS(status)) KeMemoryBarrier();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = GetExceptionCode();
+    }
+    return status;
+}
+
 // PASSIVE_LEVEL. Direct CPU overlap-safe page-table entry copy for CPU-visible table segments
 // (Phoenix Phase 1 Option A). Serialized with VidMmUpdatePageTable under exclusive CpuUpdateLock.
 NTSTATUS VidMmCopyPageTableCpu(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_BUILDPAGINGBUFFER* Args)
 {
     BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     ULONGLONG rootPhys;
-    UINT pass, i, numRanges;
+    UINT numRanges;
     const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* ranges;
     NTSTATUS status = STATUS_SUCCESS;
 
@@ -1600,67 +1711,7 @@ NTSTATUS VidMmCopyPageTableCpu(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_
     if (!vm->Ready || !vm->Write || vm->SegmentMapping == NULL || vm->SegmentLength < PAGE_SIZE) {
         status = STATUS_DEVICE_NOT_READY;
     } else {
-        __try {
-            for (pass = 0; pass < 2u; pass++) {
-                for (i = 0; i < numRanges; i++) {
-                    const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* r = &ranges[i];
-                    ULONGLONG srcTable = 0, dstTable = 0, srcOff, dstOff;
-                    BOOLEAN src64k, dst64k;
-                    ULONG slots, tableEntries;
-                    SIZE_T copyBytes;
-
-                    if (r->NumPageTableEntries == 0 ||
-                        !VidMmResolveCopyTableLocked(vm, rootPhys, r->SrcPageTableAddress, &srcTable) ||
-                        !VidMmResolveCopyTableLocked(vm, rootPhys, r->DstPageTableAddress, &dstTable)) {
-                        status = STATUS_INVALID_PARAMETER;
-                        __leave;
-                    }
-                    src64k = vm->Pte.system_64k ? VidMmTable64KMarked(vm, srcTable) : FALSE;
-                    dst64k = vm->Pte.system_64k ? VidMmTable64KMarked(vm, dstTable) : FALSE;
-                    if (src64k != dst64k) {
-                        InterlockedIncrement64(&vm->Copies64KRefused);
-                        status = STATUS_INVALID_PARAMETER;
-                        __leave;
-                    }
-                    slots = src64k ? BC250_VIDMM_PAGE_64K_SLOTS : 1u;
-                    tableEntries = BC250_VIDMM_PTES / slots;
-                    if (r->SrcStartPteIndex >= tableEntries || r->DstStartPteIndex >= tableEntries ||
-                        r->NumPageTableEntries > tableEntries - r->SrcStartPteIndex ||
-                        r->NumPageTableEntries > tableEntries - r->DstStartPteIndex) {
-                        status = STATUS_INVALID_PARAMETER;
-                        __leave;
-                    }
-                    srcOff = (srcTable - vm->SegmentPhysical) +
-                             (ULONGLONG)r->SrcStartPteIndex * slots * sizeof(ULONGLONG);
-                    dstOff = (dstTable - vm->SegmentPhysical) +
-                             (ULONGLONG)r->DstStartPteIndex * slots * sizeof(ULONGLONG);
-                    copyBytes = (SIZE_T)r->NumPageTableEntries * slots * sizeof(ULONGLONG);
-                    if (srcOff > vm->SegmentLength || copyBytes > vm->SegmentLength - srcOff ||
-                        dstOff > vm->SegmentLength || copyBytes > vm->SegmentLength - dstOff) {
-                        status = STATUS_INVALID_PARAMETER;
-                        __leave;
-                    }
-                    if (pass == 1u) {
-                        RtlMoveMemory(vm->SegmentMapping + (SIZE_T)dstOff,
-                                      vm->SegmentMapping + (SIZE_T)srcOff,
-                                      copyBytes);
-                        if (vm->Shadow.Slots != NULL) {
-                            int sr = PagingPtShadowCopy(&vm->Shadow, srcTable, r->SrcStartPteIndex * slots,
-                                                        dstTable, r->DstStartPteIndex * slots,
-                                                        r->NumPageTableEntries * slots);
-                            if (sr != PAGING_PT_OK && sr != PAGING_PT_MISSING) {
-                                status = STATUS_INVALID_PARAMETER;
-                                __leave;
-                            }
-                        }
-                        if (src64k) InterlockedIncrement64(&vm->Copies64K);
-                    }
-                }
-            }
-            KeMemoryBarrier();
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            status = GetExceptionCode();
-        }
+        status = VidMmCopyPageTablePassesLocked(vm, rootPhys, ranges, numRanges);
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
@@ -1704,6 +1755,31 @@ BOOLEAN VidMmTableMcToOffset(_In_ const BC250_DEVICE* Device,
     return ok;
 }
 
+static NTSTATUS VidMmFillTablesBodyLocked(_Inout_ BC250_VIDMM* Vm, ULONGLONG OffsetInBytes,
+                                          ULONGLONG SizeInBytes, ULONG FillPattern)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    ULONGLONG tablePhysical = Vm->SegmentPhysical + OffsetInBytes;
+
+    __try {
+        volatile ULONG* dst = (volatile ULONG*)(Vm->SegmentMapping + (SIZE_T)OffsetInBytes);
+        ULONGLONG dwords = SizeInBytes / sizeof(ULONG);
+        ULONGLONG i;
+
+        for (i = 0; i < dwords; i++) dst[i] = FillPattern;
+        KeMemoryBarrier();
+        if (Vm->Shadow.Slots != NULL &&
+            PagingPtShadowFill(&Vm->Shadow, tablePhysical, SizeInBytes, FillPattern) != PAGING_PT_OK) {
+            status = STATUS_INVALID_PARAMETER;
+        } else {
+            VidMmClearTable64KRange(Vm, OffsetInBytes, SizeInBytes);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = GetExceptionCode();
+    }
+    return status;
+}
+
 // PASSIVE_LEVEL. Synchronous CPU fill of Segment 3 (page-table storage) serialized under
 // exclusive CpuUpdateLock so page-table zeroing never races with synchronous CPU PTE updates.
 NTSTATUS VidMmFillTablesCpu(_In_ BC250_DEVICE* Device,
@@ -1728,39 +1804,70 @@ NTSTATUS VidMmFillTablesCpu(_In_ BC250_DEVICE* Device,
                SizeInBytes > vm->SegmentLength - OffsetInBytes) {
         status = STATUS_INVALID_PARAMETER;
     } else {
-        ULONGLONG tablePhysical = vm->SegmentPhysical + OffsetInBytes;
-        __try {
-            volatile ULONG* dst = (volatile ULONG*)(vm->SegmentMapping + (SIZE_T)OffsetInBytes);
-            ULONGLONG dwords = SizeInBytes / sizeof(ULONG);
-            ULONGLONG i;
-
-            for (i = 0; i < dwords; i++) {
-                dst[i] = FillPattern;
-            }
-            KeMemoryBarrier();
-            if (vm->Shadow.Slots != NULL) {
-                if (PagingPtShadowFill(&vm->Shadow, tablePhysical, SizeInBytes, FillPattern) != PAGING_PT_OK) {
-                    status = STATUS_INVALID_PARAMETER;
-                    __leave;
-                }
-            }
-            if (vm->Table64KBits != NULL) {
-                ULONG bit = (ULONG)(OffsetInBytes / PAGE_SIZE);
-                const ULONG last = (ULONG)((OffsetInBytes + SizeInBytes - 1ULL) / PAGE_SIZE);
-                for (; bit <= last && bit < vm->Table64K.SizeOfBitMap; bit++) {
-                    if (RtlCheckBit(&vm->Table64K, bit)) {
-                        RtlClearBit(&vm->Table64K, bit);
-                        InterlockedIncrement64(&vm->Tables64KReused);
-                    }
-                }
-            }
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            status = GetExceptionCode();
-        }
+        status = VidMmFillTablesBodyLocked(vm, OffsetInBytes, SizeInBytes, FillPattern);
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     (void)VidMmBumpPteGen(Device);
+    return status;
+}
+
+static NTSTATUS VidMmCopyShadowBytesLocked(_Inout_ BC250_VIDMM* Vm, ULONGLONG SrcTablePhysical,
+                                           ULONGLONG DstTablePhysical, ULONGLONG SizeInBytes)
+{
+    BOOLEAN reverse;
+    ULONGLONG done = 0ULL;
+
+    if (Vm->Shadow.Slots == NULL) return STATUS_SUCCESS;
+    reverse = (DstTablePhysical > SrcTablePhysical &&
+               (DstTablePhysical - SrcTablePhysical) < SizeInBytes) ? TRUE : FALSE;
+    while (done < SizeInBytes) {
+        ULONGLONG rem = SizeInBytes - done;
+        ULONGLONG sCur, dCur;
+        ULONG sStep, dStep, step;
+        int sr;
+
+        if (reverse) {
+            ULONGLONG endS = SrcTablePhysical + rem;
+            ULONGLONG endD = DstTablePhysical + rem;
+            sStep = (ULONG)(((endS - 1ULL) & (PAGE_SIZE - 1ULL)) + 1ULL);
+            dStep = (ULONG)(((endD - 1ULL) & (PAGE_SIZE - 1ULL)) + 1ULL);
+            step = (sStep < dStep) ? sStep : dStep;
+            if ((ULONGLONG)step > rem) step = (ULONG)rem;
+            sCur = endS - step;
+            dCur = endD - step;
+        } else {
+            sCur = SrcTablePhysical + done;
+            dCur = DstTablePhysical + done;
+            sStep = (ULONG)(PAGE_SIZE - (sCur & (PAGE_SIZE - 1ULL)));
+            dStep = (ULONG)(PAGE_SIZE - (dCur & (PAGE_SIZE - 1ULL)));
+            step = (sStep < dStep) ? sStep : dStep;
+            if ((ULONGLONG)step > rem) step = (ULONG)rem;
+        }
+        sr = PagingPtShadowCopyBytes(&Vm->Shadow, sCur, dCur, step, 1);
+        if (sr != PAGING_PT_OK && sr != PAGING_PT_MISSING) return STATUS_INVALID_PARAMETER;
+        done += step;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS VidMmCopyTablesBytesBodyLocked(_Inout_ BC250_VIDMM* Vm, ULONGLONG SrcTablePhysical,
+                                               ULONGLONG DstTablePhysical, ULONGLONG SizeInBytes)
+{
+    ULONGLONG srcOff = SrcTablePhysical - Vm->SegmentPhysical;
+    ULONGLONG dstOff = DstTablePhysical - Vm->SegmentPhysical;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    __try {
+        RtlMoveMemory(Vm->SegmentMapping + (SIZE_T)dstOff,
+                      Vm->SegmentMapping + (SIZE_T)srcOff,
+                      (SIZE_T)SizeInBytes);
+        KeMemoryBarrier();
+        status = VidMmCopyShadowBytesLocked(Vm, SrcTablePhysical, DstTablePhysical, SizeInBytes);
+        if (NT_SUCCESS(status)) VidMmClearTable64KRange(Vm, dstOff, SizeInBytes);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = GetExceptionCode();
+    }
     return status;
 }
 
@@ -1794,65 +1901,38 @@ NTSTATUS VidMmCopyTablesBytesCpu(_Inout_ BC250_DEVICE* Device,
                SizeInBytes > vm->SegmentLength - (DstTablePhysical - vm->SegmentPhysical)) {
         status = STATUS_INVALID_PARAMETER;
     } else {
-        ULONGLONG srcOff = SrcTablePhysical - vm->SegmentPhysical;
-        ULONGLONG dstOff = DstTablePhysical - vm->SegmentPhysical;
-        __try {
-            RtlMoveMemory(vm->SegmentMapping + (SIZE_T)dstOff,
-                          vm->SegmentMapping + (SIZE_T)srcOff,
-                          (SIZE_T)SizeInBytes);
-            KeMemoryBarrier();
-            if (vm->Shadow.Slots != NULL) {
-                BOOLEAN reverse = (DstTablePhysical > SrcTablePhysical &&
-                                   (DstTablePhysical - SrcTablePhysical) < SizeInBytes) ? TRUE : FALSE;
-                ULONGLONG done = 0ULL;
-                while (done < SizeInBytes) {
-                    ULONGLONG rem = SizeInBytes - done;
-                    ULONGLONG sCur, dCur;
-                    ULONG sStep, dStep, step;
-                    int sr;
-
-                    if (reverse) {
-                        ULONGLONG endS = SrcTablePhysical + rem;
-                        ULONGLONG endD = DstTablePhysical + rem;
-                        sStep = (ULONG)(((endS - 1ULL) & (PAGE_SIZE - 1ULL)) + 1ULL);
-                        dStep = (ULONG)(((endD - 1ULL) & (PAGE_SIZE - 1ULL)) + 1ULL);
-                        step = (sStep < dStep) ? sStep : dStep;
-                        if ((ULONGLONG)step > rem) step = (ULONG)rem;
-                        sCur = endS - step;
-                        dCur = endD - step;
-                    } else {
-                        sCur = SrcTablePhysical + done;
-                        dCur = DstTablePhysical + done;
-                        sStep = (ULONG)(PAGE_SIZE - (sCur & (PAGE_SIZE - 1ULL)));
-                        dStep = (ULONG)(PAGE_SIZE - (dCur & (PAGE_SIZE - 1ULL)));
-                        step = (sStep < dStep) ? sStep : dStep;
-                        if ((ULONGLONG)step > rem) step = (ULONG)rem;
-                    }
-                    sr = PagingPtShadowCopyBytes(&vm->Shadow, sCur, dCur, step, 1);
-                    if (sr != PAGING_PT_OK && sr != PAGING_PT_MISSING) {
-                        status = STATUS_INVALID_PARAMETER;
-                        __leave;
-                    }
-                    done += step;
-                }
-            }
-            if (vm->Table64KBits != NULL) {
-                ULONG bit = (ULONG)(dstOff / PAGE_SIZE);
-                const ULONG last = (ULONG)((dstOff + SizeInBytes - 1ULL) / PAGE_SIZE);
-                for (; bit <= last && bit < vm->Table64K.SizeOfBitMap; bit++) {
-                    if (RtlCheckBit(&vm->Table64K, bit)) {
-                        RtlClearBit(&vm->Table64K, bit);
-                        InterlockedIncrement64(&vm->Tables64KReused);
-                    }
-                }
-            }
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            status = GetExceptionCode();
-        }
+        status = VidMmCopyTablesBytesBodyLocked(vm, SrcTablePhysical, DstTablePhysical, SizeInBytes);
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     (void)VidMmBumpPteGen(Device);
+    return status;
+}
+
+static NTSTATUS VidMmWriteTablesFromSysBodyLocked(_Inout_ BC250_VIDMM* Vm, ULONGLONG DstTablePhysical,
+                                                  ULONGLONG SrcSysPhysical, ULONG SliceBytes)
+{
+    ULONGLONG dstOff = DstTablePhysical - Vm->SegmentPhysical;
+    MM_COPY_ADDRESS srcAddr;
+    SIZE_T copied = 0u;
+    NTSTATUS status;
+
+    srcAddr.PhysicalAddress.QuadPart = (LONGLONG)SrcSysPhysical;
+    status = MmCopyMemory(Vm->CpuEntries, srcAddr, SliceBytes, MM_COPY_MEMORY_PHYSICAL, &copied);
+    if (!NT_SUCCESS(status) || copied != SliceBytes) {
+        return NT_SUCCESS(status) ? STATUS_PARTIAL_COPY : status;
+    }
+    __try {
+        RtlCopyMemory(Vm->SegmentMapping + (SIZE_T)dstOff, Vm->CpuEntries, SliceBytes);
+        KeMemoryBarrier();
+        if (Vm->Shadow.Slots != NULL) {
+            int sr = PagingPtShadowCopyBytes(&Vm->Shadow, 0ULL, DstTablePhysical, SliceBytes, 0);
+            if (sr != PAGING_PT_OK && sr != PAGING_PT_MISSING) status = STATUS_INVALID_PARAMETER;
+        }
+        if (NT_SUCCESS(status)) VidMmClearTable64KRange(Vm, dstOff, SliceBytes);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = GetExceptionCode();
+    }
     return status;
 }
 
@@ -1887,36 +1967,7 @@ NTSTATUS VidMmWriteTablesFromSysCpu(_Inout_ BC250_DEVICE* Device,
                (ULONGLONG)SliceBytes > vm->SegmentLength - (DstTablePhysical - vm->SegmentPhysical)) {
         status = STATUS_INVALID_PARAMETER;
     } else {
-        ULONGLONG dstOff = DstTablePhysical - vm->SegmentPhysical;
-        MM_COPY_ADDRESS srcAddr;
-        SIZE_T copied = 0u;
-
-        srcAddr.PhysicalAddress.QuadPart = (LONGLONG)SrcSysPhysical;
-        status = MmCopyMemory(vm->CpuEntries, srcAddr, SliceBytes, MM_COPY_MEMORY_PHYSICAL, &copied);
-        if (!NT_SUCCESS(status) || copied != SliceBytes) {
-            status = NT_SUCCESS(status) ? STATUS_PARTIAL_COPY : status;
-        } else {
-            __try {
-                RtlCopyMemory(vm->SegmentMapping + (SIZE_T)dstOff, vm->CpuEntries, SliceBytes);
-                KeMemoryBarrier();
-                if (vm->Shadow.Slots != NULL) {
-                    int sr = PagingPtShadowCopyBytes(&vm->Shadow, 0ULL, DstTablePhysical, SliceBytes, 0);
-                    if (sr != PAGING_PT_OK && sr != PAGING_PT_MISSING) {
-                        status = STATUS_INVALID_PARAMETER;
-                        __leave;
-                    }
-                }
-                if (vm->Table64KBits != NULL) {
-                    ULONG bit = (ULONG)(dstOff / PAGE_SIZE);
-                    if (bit < vm->Table64K.SizeOfBitMap && RtlCheckBit(&vm->Table64K, bit)) {
-                        RtlClearBit(&vm->Table64K, bit);
-                        InterlockedIncrement64(&vm->Tables64KReused);
-                    }
-                }
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                status = GetExceptionCode();
-            }
-        }
+        status = VidMmWriteTablesFromSysBodyLocked(vm, DstTablePhysical, SrcSysPhysical, SliceBytes);
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();

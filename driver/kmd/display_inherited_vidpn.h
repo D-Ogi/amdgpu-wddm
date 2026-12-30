@@ -13,6 +13,20 @@ static NTSTATUS DisplayInheritedRefreshResult(NTSTATUS Status, BC250_PATH_RESULT
 }
 
 #include "display_phoenix_multipath.h"
+
+static NTSTATUS DisplayInheritedCommitPhoenix(BC250_DEVICE* Device,
+    const D3DKMDT_VIDEO_SIGNAL_INFO* Target, ULONG SourceWidth, ULONG SourceHeight,
+    BC250_PATH_RESULT* Result, const char** Reason)
+{
+    NTSTATUS status;
+
+    if (PhoenixDcn314IsActive(Device) && PhoenixDcn314RefreshModeCount(Device) > 1u) {
+        *Reason = "commit-refresh";
+        status = DisplayInheritedRefreshResult(PhoenixDcn314CommitRefreshMode(Device, Target), Result);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    return PhxInheritedOnSingleCommit(Device, SourceWidth, SourceHeight);
+}
 #endif
 
 typedef struct _BC250_IVPN_LOG {
@@ -85,6 +99,37 @@ static NTSTATUS DisplayInheritedEmpty(BC250_DEVICE* Device, BOOLEAN Commit, BOOL
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS DisplayInheritedUpdateSupport(const BC250_DEVICE* Device,
+    const DXGK_VIDPNTOPOLOGY_INTERFACE* Topology, D3DKMDT_HVIDPNTOPOLOGY hTopology,
+    const DXGKARG_ENUMVIDPNCOFUNCMODALITY* Enum, ULONG Scaling,
+    D3DKMDT_VIDPN_PRESENT_PATH* Update, BOOLEAN* Changed)
+{
+    const ULONG support = Device->Modeset.InheritedSupport;
+
+    // Microsoft: Using Aspect Ratio and Custom Scaling Modes; enumeration
+    // preserves pinned constraints and the selected pivot. CUSTOM alone is a
+    // concrete inherited transformation, not an invitation to program identity.
+    if (!ScalingPinned(Scaling) && Enum->EnumPivotType != D3DKMDT_EPT_SCALING) {
+        RtlZeroMemory(&Update->ContentTransformation.ScalingSupport,
+            sizeof(Update->ContentTransformation.ScalingSupport));
+        Update->ContentTransformation.ScalingSupport.Identity = !!(support & BC250_SCALING_BIT(BC250_SCALING_IDENTITY));
+        Update->ContentTransformation.ScalingSupport.Centered = !!(support & BC250_SCALING_BIT(BC250_SCALING_CENTERED));
+        Update->ContentTransformation.ScalingSupport.Stretched = !!(support & BC250_SCALING_BIT(BC250_SCALING_STRETCHED));
+        Update->ContentTransformation.ScalingSupport.AspectRatioCenteredMax = !!(support & BC250_SCALING_BIT(BC250_SCALING_ASPECT));
+        Update->ContentTransformation.ScalingSupport.Custom = !!(support & BC250_SCALING_BIT(BC250_SCALING_CUSTOM));
+        if (support == BC250_SCALING_BIT(BC250_SCALING_CUSTOM))
+            Update->ContentTransformation.Scaling = D3DKMDT_VPPS_CUSTOM;
+        *Changed = TRUE;
+    }
+    if (Enum->EnumPivotType != D3DKMDT_EPT_ROTATION) {
+        RtlZeroMemory(&Update->ContentTransformation.RotationSupport,
+            sizeof(Update->ContentTransformation.RotationSupport));
+        BC250_ROTATION_SUPPORT_FILL(Update->ContentTransformation.RotationSupport, Device->FullWddm);
+        *Changed = TRUE;
+    }
+    return *Changed ? Topology->pfnUpdatePathSupportInfo(hTopology, Update) : STATUS_SUCCESS;
+}
+
 // Included by display.c after the mode-set helpers. The inherited route offers
 // one immutable tuple. Enumerating it never programs the display engine.
 static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
@@ -108,7 +153,6 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     const char op = Commit ? 'C' : Enum ? 'E' : 'S'; // commit / enum / supported
     ULONG scaling = D3DKMDT_VPPS_UNINITIALIZED;
     ULONG rotation = D3DKMDT_VPPR_UNINITIALIZED;
-    const ULONG support = Device->Modeset.InheritedSupport;
 
     *Supported = FALSE;
     if (Result) {
@@ -209,12 +253,8 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
             source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);
         if (!NT_SUCCESS(status)) goto done;
 #if defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (PhoenixDcn314IsActive(Device) && PhoenixDcn314RefreshModeCount(Device) > 1u) {
-            reason = "commit-refresh";
-            status = DisplayInheritedRefreshResult(PhoenixDcn314CommitRefreshMode(Device, &target), Result);
-            if (!NT_SUCCESS(status)) goto done;
-        }
-        status = PhxInheritedOnSingleCommit(Device, source.Format.Graphics.PrimSurfSize.cx, source.Format.Graphics.PrimSurfSize.cy);
+        status = DisplayInheritedCommitPhoenix(Device, &target,
+            source.Format.Graphics.PrimSurfSize.cx, source.Format.Graphics.PrimSurfSize.cy, Result, &reason);
         if (!NT_SUCCESS(status)) goto done;
 #endif
         if (Result && (PathFlags & BC250_PATH_PRESERVE_INHERITED) != 0 && Result->Outcome == BC250_PATH_UNCHANGED)
@@ -240,29 +280,8 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
         status = OfferTargetMode(Device, vidpn, Handle, path->VidPnTargetId);
     if (!NT_SUCCESS(status)) goto done;
 
-    // Microsoft: Using Aspect Ratio and Custom Scaling Modes; enumeration
-    // preserves pinned constraints and the selected pivot. CUSTOM alone is a
-    // concrete inherited transformation, not an invitation to program identity.
-    if (!ScalingPinned(scaling) && Enum->EnumPivotType != D3DKMDT_EPT_SCALING) {
-        RtlZeroMemory(&update.ContentTransformation.ScalingSupport,
-            sizeof(update.ContentTransformation.ScalingSupport));
-        update.ContentTransformation.ScalingSupport.Identity = !!(support & BC250_SCALING_BIT(BC250_SCALING_IDENTITY));
-        update.ContentTransformation.ScalingSupport.Centered = !!(support & BC250_SCALING_BIT(BC250_SCALING_CENTERED));
-        update.ContentTransformation.ScalingSupport.Stretched = !!(support & BC250_SCALING_BIT(BC250_SCALING_STRETCHED));
-        update.ContentTransformation.ScalingSupport.AspectRatioCenteredMax = !!(support & BC250_SCALING_BIT(BC250_SCALING_ASPECT));
-        update.ContentTransformation.ScalingSupport.Custom = !!(support & BC250_SCALING_BIT(BC250_SCALING_CUSTOM));
-        if (support == BC250_SCALING_BIT(BC250_SCALING_CUSTOM))
-            update.ContentTransformation.Scaling = D3DKMDT_VPPS_CUSTOM;
-        changed = TRUE;
-    }
-    if (Enum->EnumPivotType != D3DKMDT_EPT_ROTATION) {
-        RtlZeroMemory(&update.ContentTransformation.RotationSupport,
-            sizeof(update.ContentTransformation.RotationSupport));
-        BC250_ROTATION_SUPPORT_FILL(update.ContentTransformation.RotationSupport, Device->FullWddm);
-        changed = TRUE;
-    }
     reason = "update-support";
-    if (changed) status = topology->pfnUpdatePathSupportInfo(hTopology, &update);
+    status = DisplayInheritedUpdateSupport(Device, topology, hTopology, Enum, scaling, &update, &changed);
     if (!NT_SUCCESS(status)) goto done;
     *Supported = TRUE;
     reason = "ok";

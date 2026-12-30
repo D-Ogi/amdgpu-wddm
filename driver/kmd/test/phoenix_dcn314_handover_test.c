@@ -4739,7 +4739,7 @@ static void smu_apc_yield_and_irql(void)
           "H1 pre-wait busy C2PMSG_91==0 yields 200 ms at APC_LEVEL and returns STATUS_DEVICE_BUSY");
 
     /* 3. Delayed MP1 completion crossing fast-poll -> APC yield boundary (15 polls: 10 stalls + 5 yields),
-     * plus DPPCLK 100 MHz floor, DCFCLK ceil rounding, and PhxDcnSendSmuSimple. */
+     * plus DPPCLK 100 MHz floor and DCFCLK ceil rounding. */
     reset();
     display.Mp1Seg0Dw = 0x16000u;
     display.SmuLockInitialized = TRUE;
@@ -4775,13 +4775,6 @@ static void smu_apc_yield_and_irql(void)
               smuMock.lastParam == 401u && scanMock.irql == PASSIVE_LEVEL,
           "PhoenixDcn314SmuSetHardMinDcfclkKhz rounds kHz ceiling to MHz under SmuLock");
 
-    smuMock.autoReplyResp83 = 0u;
-    st = PhxDcnSendSmuSimple(&dev, BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry, 0u);
-    check(st == STATUS_SUCCESS &&
-              smuMock.lastMsg == BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry &&
-              smuMock.lastParam == 0u && scanMock.irql == PASSIVE_LEVEL,
-          "PhxDcnSendSmuSimple sends AllowZstatesEntry(0) under SmuLock");
-
     /* 4. Calling SMU entry points above PASSIVE_LEVEL (APC_LEVEL, DISPATCH_LEVEL, DIRQL)
      * must return STATUS_INVALID_DEVICE_STATE with ZERO SmuLock acquisitions and ZERO MMIO. */
     for (i = 0u; i < sizeof(badIrqls) / sizeof(badIrqls[0]); ++i) {
@@ -4795,7 +4788,6 @@ static void smu_apc_yield_and_irql(void)
                   act == 0u &&
                   PhoenixDcn314SmuSetDppclkKhz(&dev, 400000u, &act) == STATUS_INVALID_DEVICE_STATE &&
                   PhoenixDcn314SmuSetHardMinDcfclkKhz(&dev, 400000u, &act) == STATUS_INVALID_DEVICE_STATE &&
-                  PhxDcnSendSmuSimple(&dev, BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry, 0u) == STATUS_INVALID_DEVICE_STATE &&
                   smuMock.lockAcquires == 0u && smuMock.lockReleases == 0u &&
                   smuMock.reads == 0u && smuMock.writes == 0u &&
                   stallCalls == 0u && delayCalls == 0u &&

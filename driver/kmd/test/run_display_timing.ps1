@@ -14,7 +14,7 @@ $code=$source.Substring($first,$last-$first)
 $vidpn=''
 # Bc250UpdateActiveVidPnPresentPath answers through DisplayUpdateActiveRouteStatus, which normalises the source of a
 # second route before it asks DisplayStaticRouteStatus, so that helper comes out between the two.
-foreach($signature in @('static ULONG ScalingFromPath(','static BOOLEAN ScalingPinned(','static void DisplayRecordRotation(','static const char* DisplayInheritedModeRefusal(','static NTSTATUS DisplayStaticRouteStatus(','static ULONG DisplayScalingForSource(','static NTSTATUS DisplayUpdateActiveRouteStatus(','NTSTATUS Bc250UpdateActiveVidPnPresentPath(')){
+foreach($signature in @('static ULONG ScalingFromPath(','static BOOLEAN ScalingPinned(','static void DisplayRecordRotation(','static const char* DisplayTargetSignalRefusal(','static const char* DisplayInheritedModeRefusal(','static NTSTATUS DisplayStaticRouteStatus(','static ULONG DisplayScalingForSource(','static NTSTATUS DisplayUpdateConnectorPath(','static NTSTATUS DisplayUpdateActiveRouteStatus(','NTSTATUS Bc250UpdateActiveVidPnPresentPath(')){
     $first=$source.IndexOf($signature)
     $last=$source.IndexOf("`n}",$first)+3
     if($first -lt 0 -or $last -lt $first){throw "Missing body: $signature"}

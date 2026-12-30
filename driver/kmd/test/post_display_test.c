@@ -115,6 +115,11 @@ static long InterlockedExchange(volatile long* v,long n){long r=*v;*v=n;return r
 #define FIRMWARE_HUBP (HUBP0_DCHUBP_CNTL__HUBP_NO_OUTSTANDING_REQ_MASK|HUBP0_DCHUBP_CNTL__HUBP_TTU_DISABLE_MASK| \
                        HUBP0_DCHUBP_CNTL__HUBP_XRQ_NO_OUTSTANDING_REQ_MASK)
 static unsigned denied_writes,hubp_writes;
+static NTSTATUS TestOpsVisUnsupported(BC250_DEVICE*d,BOOLEAN v,BOOLEAN o,BOOLEAN*t)
+{(void)d;(void)v;(void)o;if(t)*t=FALSE;return STATUS_NOT_SUPPORTED;}
+typedef struct { NTSTATUS (*SetVisibilityCore)(BC250_DEVICE*,BOOLEAN,BOOLEAN,BOOLEAN*); } BC250_DISPLAY_OPS;
+static const BC250_DISPLAY_OPS g_test_display_ops={TestOpsVisUnsupported};
+static const BC250_DISPLAY_OPS* Bc250DisplayOpsOf(const BC250_DEVICE*d){(void)d;return &g_test_display_ops;}
 static int listed(const unsigned long* table,unsigned long count,ULONG reg)
 {
     unsigned long i;

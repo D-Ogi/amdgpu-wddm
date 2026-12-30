@@ -534,39 +534,6 @@ PhxDcnSendSmuClock(_In_ const BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS
-PhxDcnSendSmuSimple(_In_ const BC250_DEVICE *Device,
-                    ULONG MsgId,
-                    ULONG Param)
-{
-    const PHOENIX_KMD_STATE *kmd;
-    PHOENIX_DCN314_STATE *dcn;
-    PHX_DCN_SMU_CTX ctx;
-    BC250_PHX_SMU_IO io;
-    BC250_PHX_SMU_REPLY rep;
-    int rc;
-
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
-        return STATUS_INVALID_DEVICE_STATE;
-    }
-    kmd = PhxDcnKmdState(Device);
-    dcn = PhxDcnState(Device);
-    if (kmd == NULL || dcn == NULL || dcn->Mp1Seg0Dw == 0u || dcn->HwAccessLost ||
-        !dcn->SmuLockInitialized) {
-        return STATUS_DEVICE_NOT_READY;
-    }
-    PhxDcnInitSmuIo(&ctx, &io, kmd, dcn);
-    ExAcquireFastMutex(&dcn->SmuLock);
-    rc = Bc250PhxDcn314SmuSendMsg(&io, (uint32_t)MsgId, (uint32_t)Param, &rep);
-    ExReleaseFastMutex(&dcn->SmuLock);
-    if (rc != BC250_PHX_SMU_TX_OK) {
-        GuardLog("phx-dcn314: smu msg=0x%X param=0x%X rc=%d pre91=0x%X resp91=0x%X",
-                 MsgId, Param, rc, rep.PreResp91, rep.PostResp91);
-        return PhxDcnMapSmuTxStatus(rc, ctx.LastIoStatus);
-    }
-    return STATUS_SUCCESS;
-}
-
 NTSTATUS
 PhoenixDcn314SmuSetDispclkKhz(_In_ const BC250_DEVICE *Device,
                               ULONG RequestedKhz,
@@ -599,28 +566,6 @@ PhoenixDcn314SmuSetHardMinDcfclkKhz(_In_ const BC250_DEVICE *Device,
 {
     return PhxDcnSendSmuClock(Device, BC250_PHX_VBIOSSMC_MSG_SetHardMinDcfclkByFreq,
                               RequestedKhz, ActualKhz);
-}
-
-NTSTATUS
-PhoenixDcn314SmuSetDisplayIdleOpt(_In_ const BC250_DEVICE *Device,
-                                  ULONG IdleInfo)
-{
-    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_SetDisplayIdleOptimizations,
-                               IdleInfo);
-}
-
-NTSTATUS
-PhoenixDcn314SmuDisallowZstates(_In_ const BC250_DEVICE *Device)
-{
-    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry, 0u);
-}
-
-NTSTATUS
-PhoenixDcn314SmuSetDtbClk(_In_ const BC250_DEVICE *Device,
-                          BOOLEAN Enable)
-{
-    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_SetDtbClk,
-                               Enable ? 1u : 0u);
 }
 
 static NTSTATUS
@@ -3861,7 +3806,7 @@ PhxDcnTarget0CloneRunning(_In_ const BC250_DEVICE *Device)
 static BOOLEAN
 PhxDcnSourceVisible(_In_ const BC250_DEVICE *Device, ULONG SourceId)
 {
-    if (SourceId < (ULONG)BC250_SCANOUT_SOURCES && SourceId < 32u &&
+    if (SourceId < (ULONG)BC250_SCANOUT_SOURCES &&
         (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0ul) {
         return TRUE;
     }

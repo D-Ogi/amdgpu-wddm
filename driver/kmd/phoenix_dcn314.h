@@ -375,11 +375,6 @@ NTSTATUS PhoenixDcn314SmuSetDppclkKhz(_In_ const BC250_DEVICE *Device,
 NTSTATUS PhoenixDcn314SmuSetHardMinDcfclkKhz(_In_ const BC250_DEVICE *Device,
                                              ULONG RequestedKhz,
                                              _Out_opt_ ULONG *ActualKhz);
-NTSTATUS PhoenixDcn314SmuSetDisplayIdleOpt(_In_ const BC250_DEVICE *Device,
-                                           ULONG IdleInfo);
-NTSTATUS PhoenixDcn314SmuDisallowZstates(_In_ const BC250_DEVICE *Device);
-NTSTATUS PhoenixDcn314SmuSetDtbClk(_In_ const BC250_DEVICE *Device,
-                                   BOOLEAN Enable);
 
 #if defined(__cplusplus)
 }

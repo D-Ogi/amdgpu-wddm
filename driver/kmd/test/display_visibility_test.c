@@ -126,6 +126,11 @@ typedef BOOLEAN (*PKSYNCHRONIZE_ROUTINE)(PVOID);
 #define DISPATCH_LEVEL 2
 #define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184u)
 static KIRQL KeGetCurrentIrql(void){return model.irq?3:0;}
+static NTSTATUS TestOpsVisUnsupported(BC250_DEVICE*d,BOOLEAN v,BOOLEAN o,BOOLEAN*t)
+{(void)d;(void)v;(void)o;if(t)*t=FALSE;return STATUS_NOT_SUPPORTED;}
+typedef struct { NTSTATUS (*SetVisibilityCore)(BC250_DEVICE*,BOOLEAN,BOOLEAN,BOOLEAN*); } BC250_DISPLAY_OPS;
+static const BC250_DISPLAY_OPS g_test_display_ops={TestOpsVisUnsupported};
+static const BC250_DISPLAY_OPS* Bc250DisplayOpsOf(const BC250_DEVICE*d){(void)d;return &g_test_display_ops;}
 static NTSTATUS DcnVsyncEnable(BC250_DEVICE*,BOOLEAN);
 static NTSTATUS MockSync(void*h,BOOLEAN(*f)(void*),void*c,ULONG message,BOOLEAN*out)
 {

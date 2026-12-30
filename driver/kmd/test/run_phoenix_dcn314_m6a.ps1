@@ -181,7 +181,7 @@ $actual = @(
                       'WaitGopScanout', 'CheckGopPrimary', 'RestoreGopSurface', 'FirstError',
                       'RestoreGopTiming', 'RestoreCore', 'SetExternalPowerState',
                       'SmuIoRead', 'SmuIoWrite', 'SmuIoStall', 'InitSmuIo',
-                      'MapSmuTxStatus', 'SendSmuClock', 'SendSmuSimple') {
+                      'MapSmuTxStatus', 'SendSmuClock') {
         $defs = [regex]::Matches($dcnText, "(?ms)^static (?:NTSTATUS|void|UCHAR|ULONG|BOOLEAN|int)\r?\nPhxDcn$name\([^;{}]*\)\r?\n\{.*?^\}")
         if ($defs.Count -ne 1) { throw "Expected one definition of PhxDcn$name" }
         $defs[0].Value
