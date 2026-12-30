@@ -257,6 +257,7 @@ bool RowReconstructor::BeginPicture(uint16_t widthMbs, uint16_t heightMbs,
     m_paddedRows = 0;
     m_fallbackMode = false;
     m_currBuf = 0;
+    m_stash.Clear();
 
     m_rowBuf[0].Reset(widthMbs);
     m_rowBuf[1].Reset(widthMbs);
@@ -305,6 +306,7 @@ void RowReconstructor::AdvanceCompletedRow(int mby) {
 }
 
 void RowReconstructor::StashPacket(const MbRowPacket &pkt) {
+    if (m_faultHook) m_faultHook(FaultSite::stashPacket, m_faultCtx);
     if (!m_fallbackMode) {
         m_fallbackMode = true;
         m_stash.Reset(m_mbCount);
@@ -365,8 +367,23 @@ void RowReconstructor::ProcessPacket(const MbRowPacket &pkt) {
     }
 }
 
+void RowReconstructor::AbortPicture() noexcept {
+    m_active = false;
+    m_fallbackMode = false;
+    m_contiguousCursor = 0;
+    m_reconRows = 0;
+    m_partialX = 0;
+    m_deblockedRows = 0;
+    m_paddedRows = 0;
+    m_currBuf = 0;
+    m_rowBuf[0].fullMotion.clear();
+    m_rowBuf[1].fullMotion.clear();
+    m_stash.Clear();
+}
+
 void RowReconstructor::EndPicture() {
     if (!m_active) return;
+    if (m_faultHook) m_faultHook(FaultSite::endPicture, m_faultCtx);
 
     // Finish any remaining rows (partial row, concealed MBs, or fallback stashed rows) in strict raster order.
     if (m_reconRows < int(m_heightMbs)) {

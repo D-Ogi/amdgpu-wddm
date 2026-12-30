@@ -36,8 +36,9 @@ public:
     void CommitRow(MbRowPacket &pkt) override;
 
     // Signals end-of-picture and waits for the worker to drain all rows, finish trailing deblock,
-    // conceal any missing macroblocks, and pad borders.
-    void EndPicture();
+    // conceal any missing macroblocks, and pad borders. Returns false if reconstruction failed
+    // (for example on worker allocation failure) so the caller can roll back cleanly.
+    bool EndPicture();
 
     // Cancels an active picture and waits for the worker to park without finishing or committing.
     void AbortPicture();
@@ -47,6 +48,11 @@ public:
 
     // True when the persistent worker thread is running (false only if thread creation failed).
     bool HasWorker() const { return m_workerThread != nullptr; }
+
+    // Forwards an optional fault-injection hook to the owned RowReconstructor for host testing.
+    void SetFaultHook(RowReconstructor::FaultHook hook, void *ctx) noexcept {
+        m_recon.SetFaultHook(hook, ctx);
+    }
 
 private:
     static unsigned long __stdcall WorkerThreadEntry(void *param);
@@ -69,6 +75,7 @@ private:
     alignas(64) std::atomic<uint32_t> m_workerDoneSeq{0};
     alignas(64) std::atomic<uint32_t> m_workerSleeping{0};
     alignas(64) std::atomic<uint32_t> m_producerSleeping{0};
+    alignas(64) std::atomic<bool> m_pictureFailed{false};
 
     uint32_t m_localHead = 0;
     uint32_t m_jobSeq = 0;

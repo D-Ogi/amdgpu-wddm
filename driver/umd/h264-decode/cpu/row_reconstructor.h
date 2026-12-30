@@ -79,6 +79,17 @@ public:
     // Completes any pending trailing deblocking, concealment/fallback raster pass, and border padding.
     void EndPicture();
 
+    // Discards active picture state and fallback stash without throwing or allocating.
+    void AbortPicture() noexcept;
+
+    // Optional fault-injection callback for host tests (nullptr in normal execution).
+    enum class FaultSite : uint8_t { stashPacket = 0, endPicture = 1 };
+    using FaultHook = void (*)(FaultSite site, void *ctx);
+    void SetFaultHook(FaultHook hook, void *ctx) noexcept {
+        m_faultHook = hook;
+        m_faultCtx = ctx;
+    }
+
     // Direct access to the non-reallocating slice pool (for external producer/consumer wiring).
     SlicePool &Slices() { return m_slices; }
 
@@ -102,6 +113,13 @@ private:
         void Reset(uint32_t mbCount) {
             mbs.resize(mbCount);
             present.assign(mbCount, 0);
+            fullMotion.clear();
+            coeffs.clear();
+            pcm.clear();
+        }
+        void Clear() noexcept {
+            mbs.clear();
+            present.clear();
             fullMotion.clear();
             coeffs.clear();
             pcm.clear();
@@ -152,6 +170,8 @@ private:
     int m_currBuf = 0; // index of row currently being reconstructed; 1 - m_currBuf is previous completed row
     std::vector<DeblockEdgeMeta> m_topEdge;
     FallbackStash m_stash;
+    FaultHook m_faultHook = nullptr;
+    void *m_faultCtx = nullptr;
 };
 
 } // namespace bc250::h264dec::cpu

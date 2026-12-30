@@ -174,7 +174,15 @@ bool RowPipeline::EnsureWorkerStarted() {
 }
 
 unsigned long __stdcall RowPipeline::WorkerThreadEntry(void *param) {
-    static_cast<RowPipeline *>(param)->WorkerLoop();
+    auto *self = static_cast<RowPipeline *>(param);
+    try {
+        self->WorkerLoop();
+    } catch (...) {
+        self->m_recon.AbortPicture();
+        self->m_pictureFailed.store(true, std::memory_order_release);
+        self->m_workerDoneSeq.exchange(self->m_jobSeq, std::memory_order_seq_cst);
+        self->WakeU32(self->m_workerDoneSeq);
+    }
     return 0;
 }
 
@@ -212,17 +220,29 @@ void RowPipeline::WorkerLoop() {
         }
 
         // Active job: drain packets [tail, head) until EndOfStream or Abort.
+        // Any C++ exception from RowReconstructor marks this picture failed, resets reconstructor
+        // state, and keeps draining incoming packets while advancing m_tail so the producer never
+        // blocks in AcquireRow or EndPicture.
         uint32_t tail = 0;
+        bool jobFailed = false;
         for (;;) {
             pw = m_prodWord.load(std::memory_order_acquire);
             st = pw >> kStateShift;
             const uint32_t head = pw & kHeadMask;
 
             if (st == kProdAbort || st == kProdShutdown) {
+                m_recon.AbortPicture();
                 break;
             }
             if (tail != head) {
-                m_recon.ProcessPacket(m_ring[tail & kRingMask]);
+                if (!jobFailed && !m_pictureFailed.load(std::memory_order_acquire)) {
+                    try {
+                        m_recon.ProcessPacket(m_ring[tail & kRingMask]);
+                    } catch (...) {
+                        jobFailed = true;
+                        m_recon.AbortPicture();
+                    }
+                }
                 ++tail;
                 m_tail.exchange(tail, std::memory_order_seq_cst);
                 if (m_producerSleeping.load(std::memory_order_acquire)) {
@@ -231,7 +251,14 @@ void RowPipeline::WorkerLoop() {
                 continue;
             }
             if (st == kProdEndOfStream) {
-                m_recon.EndPicture();
+                if (!jobFailed && !m_pictureFailed.load(std::memory_order_acquire)) {
+                    try {
+                        m_recon.EndPicture();
+                    } catch (...) {
+                        jobFailed = true;
+                        m_recon.AbortPicture();
+                    }
+                }
                 break;
             }
 
@@ -254,6 +281,9 @@ void RowPipeline::WorkerLoop() {
             m_workerSleeping.store(0, std::memory_order_relaxed);
         }
 
+        if (jobFailed) {
+            m_pictureFailed.store(true, std::memory_order_release);
+        }
         ++completedJob;
         expectedParity ^= 1u;
         m_workerDoneSeq.exchange(completedJob, std::memory_order_seq_cst);
@@ -267,7 +297,13 @@ bool RowPipeline::BeginPicture(uint16_t widthMbs, uint16_t heightMbs,
                                const CpuPicture *const *refs, unsigned refCount,
                                const CpuPicture *concealRef, CpuPicture &dst) {
     if (m_active) AbortPicture();
-    if (!m_recon.BeginPicture(widthMbs, heightMbs, refs, refCount, concealRef, dst)) {
+    m_pictureFailed.store(false, std::memory_order_relaxed);
+    try {
+        if (!m_recon.BeginPicture(widthMbs, heightMbs, refs, refCount, concealRef, dst)) {
+            return false;
+        }
+    } catch (...) {
+        m_recon.AbortPicture();
         return false;
     }
 
@@ -286,10 +322,14 @@ bool RowPipeline::BeginPicture(uint16_t widthMbs, uint16_t heightMbs,
 }
 
 void RowPipeline::OnSliceHeader(const SliceRecord &sr, const int16_t *implicitWeights, size_t implicitCount) {
-    if (!m_active) return;
+    if (!m_active || m_pictureFailed.load(std::memory_order_relaxed)) return;
     // SlicePool uses fixed chunk pointer tables that never reallocate. This write happens-before
     // the subsequent CommitRow seq_cst publish of m_prodWord.
-    m_recon.OnSliceHeader(sr, implicitWeights, implicitCount);
+    try {
+        m_recon.OnSliceHeader(sr, implicitWeights, implicitCount);
+    } catch (...) {
+        m_pictureFailed.store(true, std::memory_order_release);
+    }
 }
 
 MbRowPacket &RowPipeline::AcquireRow(uint16_t mby, uint16_t widthMbs, uint16_t startX) {
@@ -326,7 +366,14 @@ MbRowPacket &RowPipeline::AcquireRow(uint16_t mby, uint16_t widthMbs, uint16_t s
 void RowPipeline::CommitRow(MbRowPacket &pkt) {
     if (!m_active) return;
     if (m_syncFallback) {
-        m_recon.CommitRow(pkt);
+        if (!m_pictureFailed.load(std::memory_order_relaxed)) {
+            try {
+                m_recon.CommitRow(pkt);
+            } catch (...) {
+                m_pictureFailed.store(true, std::memory_order_relaxed);
+                m_recon.AbortPicture();
+            }
+        }
         return;
     }
     ++m_localHead;
@@ -336,12 +383,19 @@ void RowPipeline::CommitRow(MbRowPacket &pkt) {
     }
 }
 
-void RowPipeline::EndPicture() {
-    if (!m_active) return;
+bool RowPipeline::EndPicture() {
+    if (!m_active) return false;
     m_active = false;
     if (m_syncFallback) {
-        m_recon.EndPicture();
-        return;
+        if (!m_pictureFailed.load(std::memory_order_relaxed)) {
+            try {
+                m_recon.EndPicture();
+            } catch (...) {
+                m_pictureFailed.store(true, std::memory_order_relaxed);
+                m_recon.AbortPicture();
+            }
+        }
+        return !m_pictureFailed.load(std::memory_order_relaxed);
     }
     const uint32_t target = m_jobSeq;
     m_prodWord.exchange(PackProdWord(kProdEndOfStream, target & 1u, m_localHead), std::memory_order_seq_cst);
@@ -364,12 +418,16 @@ void RowPipeline::EndPicture() {
             WaitOnU32(m_workerDoneSeq, cur);
         }
     }
+    return !m_pictureFailed.load(std::memory_order_acquire);
 }
 
 void RowPipeline::AbortPicture() {
     if (!m_active) return;
     m_active = false;
-    if (m_syncFallback) return;
+    if (m_syncFallback) {
+        m_recon.AbortPicture();
+        return;
+    }
 
     const uint32_t target = m_jobSeq;
     m_prodWord.exchange(PackProdWord(kProdAbort, target & 1u, m_localHead), std::memory_order_seq_cst);

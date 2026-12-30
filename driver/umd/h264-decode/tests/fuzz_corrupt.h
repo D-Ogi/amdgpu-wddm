@@ -320,7 +320,12 @@ inline unsigned FuzzCorrupt(uint64_t seed, unsigned iters) {
                         CompactRefMotion pcolOut;
                         (void)directDec.DecodeRows(pp, ScalingLists::Flat(), {}, nals.data(), nals.size(),
                                                    fuzzPipe, &pcolOut, psum);
-                        fuzzPipe.EndPicture();
+                        if (!fuzzPipe.EndPicture()) {
+                            std::fprintf(stderr, "fuzz FAIL: seed=0x%016llx iter=%u mode=%u: RowPipeline::EndPicture failed\n",
+                                         static_cast<unsigned long long>(seed), iter, mode);
+                            ++failures;
+                            break;
+                        }
                         Frame pipeOut;
                         stg->ExportToFrame(pipeOut);
                         if (refOut.y != pipeOut.y || refOut.cb != pipeOut.cb || refOut.cr != pipeOut.cr) {

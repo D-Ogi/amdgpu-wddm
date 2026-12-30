@@ -307,7 +307,10 @@ bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &pl
         error = "the picture parameters are not usable";
         return false;
     }
-    d.pipeline.EndPicture();
+    if (!d.pipeline.EndPicture()) {
+        error = "CPU reconstruction failed";
+        return false;
+    }
 
     // Upload on the immediate context (zero deferred shadow allocation/copy, touches no pipeline
     // state), then record only the single CSUploadExport dispatch on the deferred context so

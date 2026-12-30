@@ -10,10 +10,14 @@
 #include "../reference/reconstruct.h"
 #include "../syntax/params.h"
 #include "../syntax/records.h"
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace bc250::h264dec::tests {
@@ -683,7 +687,7 @@ inline unsigned RowPipelineSelfTest() {
                 emitSpan(mby, 0, pic.widthMbs);
             }
         }
-        pipe.EndPicture();
+        if (!pipe.EndPicture()) return false;
         dst.ExportToFrame(out);
         return true;
     };
@@ -811,7 +815,7 @@ inline unsigned RowPipelineSelfTest() {
             pkt.mbEnd = 4;
             pipe.CommitRow(pkt);
         }
-        pipe.EndPicture();
+        check(pipe.EndPicture(), "post-abort EndPicture succeeds");
         check(stg->Y()[0] == 201 && stg->Y()[ptrdiff_t(12 * 16 - 1) * stg->StrideY() + 63] == 201,
               "post-abort decode produces expected pixels");
         check(store.Slot(0)->Y()[0] == 128, "slot 0 still untouched before CommitStagingToSlot");
@@ -844,9 +848,171 @@ inline unsigned RowPipelineSelfTest() {
                 pipe.CommitRow(pkt);
             }
             const unsigned action = cycle % 3u;
-            if (action == 0) pipe.EndPicture();
+            if (action == 0) check(pipe.EndPicture(), "stress EndPicture");
             else if (action == 1) pipe.AbortPicture();
             // action == 2: let ~RowPipeline() abort & join an active worker directly!
+        }
+    }
+
+    // 4. Worker exception resilience (std::bad_alloc): no process termination, no hang when ring is full
+    //    or on EndPicture, failure propagated via EndPicture() == false, DPB slot untouched, and the
+    //    subsequent picture decodes cleanly and bit-identically.
+    {
+        Frame ref0 = MakeRefFrame(4, 20, 73);
+        const Frame *refs[1] = {&ref0};
+        DecodedPicture pic;
+        pic.widthMbs = 4;
+        pic.heightMbs = 20; // 20 rows > kRingSlots (8) so ring saturation is exercised cleanly
+        pic.mbs.resize(80);
+        pic.motion.resize(80);
+        SliceRecord sr{};
+        sr.sliceType = 2; // I
+        sr.disableDeblockingFilterIdc = 0;
+        pic.slices.push_back(sr);
+        for (unsigned a = 0; a < 80; ++a) {
+            MbRecord &mb = pic.mbs[a];
+            mb.kind = (a % 5u == 0) ? kMbIntraPcm : kMbIntra4x4;
+            mb.qpY = (mb.kind == kMbIntraPcm) ? 0u : uint8_t(22u + (a % 12u));
+            mb.qpCb = mb.qpY;
+            mb.qpCr = mb.qpY;
+            mb.neighbours = NeighboursOf(a % 4u, a / 4u, 4, true);
+            if (mb.kind == kMbIntraPcm) {
+                mb.coeffOffset = static_cast<uint32_t>(pic.pcm.size());
+                for (unsigned i = 0; i < 384u; ++i) pic.pcm.push_back(Pattern(a, i, 91));
+            } else {
+                mb.codedMask = 0x00FF000Fu;
+                mb.nonZeroLuma = 0x000Fu;
+                mb.coeffOffset = static_cast<uint32_t>(pic.coeffs.size());
+                for (unsigned i = 0; i < 192u; ++i)
+                    pic.coeffs.push_back(int16_t(int(Pattern(a, i, 107)) - 128));
+            }
+        }
+        Frame refOut;
+        Reconstruct(pic, refs, 1, &ref0, refOut);
+
+        cpu::CpuPictureStore store;
+        check(store.Configure(4, 20), "bad_alloc store configure");
+        cpu::CpuPicture *slot0 = store.AcquireSlot(0);
+        slot0->FillMidGrey();
+        const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+        store.FillRefTable(refPtrs);
+        cpu::CpuPicture *stg = store.Staging();
+
+        cpu::RowPipeline pipe;
+
+        auto emitRows = [&](bool reverseRows, std::atomic<uint32_t> *submittedCounter) -> bool {
+            if (!pipe.BeginPicture(4, 20, refPtrs, cpu::kMaxSlots, nullptr, *stg)) return false;
+            pipe.OnSliceHeader(sr, nullptr, 0);
+            for (unsigned idx = 0; idx < 20u; ++idx) {
+                const uint16_t mby = reverseRows ? uint16_t(19u - idx) : uint16_t(idx);
+                MbRowPacket &pkt = pipe.AcquireRow(mby, 4, 0);
+                for (uint16_t x = 0; x < 4; ++x) {
+                    const uint32_t addr = uint32_t(mby) * 4u + x;
+                    const MbRecord &src = pic.mbs[addr];
+                    MbCompact &dstMb = pkt.mbs[x];
+                    memset(&dstMb, 0, sizeof(dstMb));
+                    dstMb.kind = src.kind;
+                    dstMb.qpY = src.qpY;
+                    dstMb.qpCb = src.qpCb;
+                    dstMb.qpCr = src.qpCr;
+                    dstMb.slice = src.slice;
+                    dstMb.neighbours = src.neighbours;
+                    dstMb.codedMask = src.codedMask;
+                    dstMb.nonZeroLuma = src.nonZeroLuma;
+                    if (src.kind == kMbIntraPcm) {
+                        dstMb.coeffOffset = static_cast<uint32_t>(pkt.pcm.size());
+                        pkt.pcm.insert(pkt.pcm.end(), pic.pcm.begin() + src.coeffOffset,
+                                       pic.pcm.begin() + src.coeffOffset + 384u);
+                    } else if (src.codedMask) {
+                        dstMb.coeffOffset = static_cast<uint32_t>(pkt.coeffs.size());
+                        const unsigned vals = PopCount32(src.codedMask) * 16u;
+                        pkt.coeffs.insert(pkt.coeffs.end(), pic.coeffs.begin() + src.coeffOffset,
+                                          pic.coeffs.begin() + src.coeffOffset + vals);
+                    }
+                }
+                pkt.mbEnd = 4;
+                pipe.CommitRow(pkt);
+                if (submittedCounter) submittedCounter->fetch_add(1u, std::memory_order_release);
+            }
+            return pipe.EndPicture();
+        };
+
+        auto checkNextPictureRecovers = [&](const char *label) {
+            pipe.SetFaultHook(nullptr, nullptr);
+            const bool nextOk = emitRows(false, nullptr);
+            Frame nextOut;
+            stg->ExportToFrame(nextOut);
+            check(nextOk && FramesEqual(refOut, nextOut) && store.Slot(0)->Y()[0] == 128, label);
+        };
+
+        // 4a. std::bad_alloc on the first packet (StashPacket).
+        {
+            struct FirstPktCtx {
+                std::atomic<uint32_t> hits{0};
+            } ctx;
+            auto hook = [](cpu::RowReconstructor::FaultSite site, void *raw) {
+                if (site != cpu::RowReconstructor::FaultSite::stashPacket) return;
+                auto *c = static_cast<FirstPktCtx *>(raw);
+                if (c->hits.fetch_add(1u, std::memory_order_relaxed) == 0u) {
+                    throw std::bad_alloc();
+                }
+            };
+            pipe.SetFaultHook(hook, &ctx);
+            const bool ok = emitRows(true, nullptr);
+            check(!ok && pipe.HasWorker() && ctx.hits.load() == 1u && store.Slot(0)->Y()[0] == 128,
+                  "bad_alloc on first packet fails cleanly without hang");
+            checkNextPictureRecovers("next picture after first-packet bad_alloc decodes bit-identically");
+        }
+
+        // 4b. std::bad_alloc when the ring is full (producer blocked inside AcquireRow waiting on m_tail).
+        {
+            struct FullRingCtx {
+                std::atomic<uint32_t> submitted{0};
+                std::atomic<bool> sawRingFull{false};
+                std::atomic<uint32_t> hits{0};
+            } ctx;
+            auto hook = [](cpu::RowReconstructor::FaultSite site, void *raw) {
+                if (site != cpu::RowReconstructor::FaultSite::stashPacket) return;
+                auto *c = static_cast<FullRingCtx *>(raw);
+                if (c->hits.fetch_add(1u, std::memory_order_relaxed) == 0u) {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+                    while (c->submitted.load(std::memory_order_acquire) < cpu::RowPipeline::kRingSlots &&
+                           std::chrono::steady_clock::now() < deadline) {
+                        std::this_thread::yield();
+                    }
+                    if (c->submitted.load(std::memory_order_acquire) >= cpu::RowPipeline::kRingSlots) {
+                        c->sawRingFull.store(true, std::memory_order_release);
+                        // Give the producer time to block in AcquireRow's WaitOnU32(m_tail, 0).
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    }
+                    throw std::bad_alloc();
+                }
+            };
+            pipe.SetFaultHook(hook, &ctx);
+            const bool ok = emitRows(true, &ctx.submitted);
+            check(!ok && ctx.sawRingFull.load(std::memory_order_acquire) && ctx.hits.load() == 1u &&
+                      store.Slot(0)->Y()[0] == 128,
+                  "bad_alloc with full ring wakes AcquireRow and fails cleanly");
+            checkNextPictureRecovers("next picture after full-ring bad_alloc decodes bit-identically");
+        }
+
+        // 4c. std::bad_alloc during EndPicture (producer waiting on m_workerDoneSeq).
+        {
+            struct EndPicCtx {
+                std::atomic<uint32_t> hits{0};
+            } ctx;
+            auto hook = [](cpu::RowReconstructor::FaultSite site, void *raw) {
+                if (site != cpu::RowReconstructor::FaultSite::endPicture) return;
+                auto *c = static_cast<EndPicCtx *>(raw);
+                if (c->hits.fetch_add(1u, std::memory_order_relaxed) == 0u) {
+                    throw std::bad_alloc();
+                }
+            };
+            pipe.SetFaultHook(hook, &ctx);
+            const bool ok = emitRows(false, nullptr);
+            check(!ok && ctx.hits.load() == 1u && store.Slot(0)->Y()[0] == 128,
+                  "bad_alloc during EndPicture publishes completion and fails cleanly");
+            checkNextPictureRecovers("next picture after EndPicture bad_alloc decodes bit-identically");
         }
     }
 

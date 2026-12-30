@@ -953,7 +953,10 @@ struct PipeCompare {
             Fail("DecodeRows returned invalid");
             return;
         }
-        pipe.EndPicture();
+        if (!pipe.EndPicture()) {
+            Fail("RowPipeline::EndPicture failed");
+            return;
+        }
 
         Frame got;
         staging->ExportToFrame(got);
@@ -1244,7 +1247,10 @@ int BenchPipe(const char *streamPath, unsigned iters) {
             pipe.AbortPicture();
             return 1;
         }
-        pipe.EndPicture();
+        if (!pipe.EndPicture()) {
+            fprintf(stderr, "bench-pipe: picture %zu EndPicture failed!\n", pi);
+            return 1;
+        }
         Frame got;
         stg->ExportToFrame(got);
         if (!SameFrame(got, cp.refFrame)) {
@@ -1303,7 +1309,7 @@ int BenchPipe(const char *streamPath, unsigned iters) {
             pipe.BeginPicture(cp.pp.widthMbs, cp.pp.heightMbs, refPtrs, cpu::kMaxSlots,
                               cp.hasConceal ? store.Slot(cp.concealIndex) : nullptr, *stg);
             (void)dec.DecodeRows(cp.pp, cp.scaling, crm, nals.data(), nals.size(), pipe, &newCol, sum);
-            pipe.EndPicture();
+            if (!pipe.EndPicture()) return 1;
             store.CommitStagingToSlot(cp.current);
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             if (cp.pp.refPic) colMotion[cp.current] = std::move(newCol);
