@@ -6,7 +6,12 @@ reviews:
   high_level_summary: true
   poem: false
   path_filters:
-    - "driver/kmd/**"
+    - "driver/umd/h264-decode/**"
+    - "driver/umd/h264/**"
+    - "driver/umd/mft-h264/**"
+    - "driver/contract/**"
+    - "driver/state/**"
+    - "driver/phoenix/**"
     - "!evidence/**"
     - "!docs/**"
     - "!driver/state/history/**"
