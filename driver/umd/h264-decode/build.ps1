@@ -34,25 +34,17 @@ if (-not $Out) { $Out = Join-Path $root 'scratch\build\h264-decode' }
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $shared = (Resolve-Path (Join-Path $here '..\h264')).Path
-$sdk = Join-Path $Kits 'microsoft.windows.sdk.cpp\c'
-$sdkLib = Join-Path $Kits 'microsoft.windows.sdk.cpp.x64\c'
-
-$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-$msvc = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Directory | Sort-Object Name | Select-Object -Last 1
-$cl = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
-$link = Join-Path $msvc.FullName 'bin\Hostx64\x64\link.exe'
-$dumpbin = Join-Path $msvc.FullName 'bin\Hostx64\x64\dumpbin.exe'
-
-New-Item -ItemType Directory -Force $Out | Out-Null
-$compilerRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $Kits '..\..')).Path }
 $compilerRepo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 . (Join-Path $compilerRepo 'tools\build\umd-compiler.ps1')
-$cl = Resolve-Bc250UmdCompiler -Root $compilerRoot -Compiler $Compiler -MsvcReason $MsvcReason -Out $Out -Arch 'x64' -MsvcPath $cl
 
-# Nothing of ours lands on drive C:, including the compiler's temporary files.
-$env:TEMP = Join-Path $root 'scratch\tmp'; $env:TMP = $env:TEMP
-New-Item -ItemType Directory -Force $env:TEMP | Out-Null
-$env:INCLUDE = ''; $env:LIB = ''
+$envInfo = Initialize-Bc250H264Build -Root $root -Kits $Kits -Out $Out -KitVersion $KitVersion -Compiler $Compiler -MsvcReason $MsvcReason -Repo $compilerRepo
+$msvc = $envInfo.Msvc
+$cl = $envInfo.Cl
+$link = $envInfo.Link
+$dumpbin = $envInfo.Dumpbin
+$sdk = $envInfo.Sdk
+$sdkLib = $envInfo.SdkLib
+$fxc = $envInfo.Fxc
 
 $inc = @("/I$(Join-Path $msvc.FullName 'include')",
          "/I$sdk\Include\$KitVersion\ucrt",
@@ -65,7 +57,7 @@ $inc = @("/I$(Join-Path $msvc.FullName 'include')",
 # expression from C++20 and undefined behaviour before it, so at C++17 clang refuses the header.
 $cflags = @('/nologo', '/c', '/W4', '/WX', '/O2', '/MT', '/EHsc', '/std:c++20', '/GR-', '/Z7',
             '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/Brepro', '/Zc:inline', '/FC',
-            "/d1trimfile:$((Resolve-Path (Join-Path $here '..\..\..')).Path)")
+            "/d1trimfile:$compilerRepo")
 $libpath = @("/LIBPATH:$(Join-Path $msvc.FullName 'lib\x64')",
              "/LIBPATH:$sdkLib\ucrt\x64", "/LIBPATH:$sdkLib\um\x64")
 # d3d11.lib: the GPU back end's byte-equality test runs the passes on a device of this PC. The gate below
@@ -76,7 +68,6 @@ $libs = @('kernel32.lib', 'd3d11.lib', 'd3dcompiler.lib')
 
 # The compute shaders of the GPU back end, compiled offline with fxc of the same SDK package, as the
 # encoder does it. /I $shared resolves h264/h264_norm.hlsli and h264/h264_intra.hlsli.
-$fxc = Join-Path $sdk "bin\$KitVersion\x64\fxc.exe"
 $shaderDir = Join-Path $here 'gpu\shaders'
 $gen = Join-Path $shaderDir 'gen'
 New-Item -ItemType Directory -Force $gen | Out-Null
@@ -87,30 +78,13 @@ $shaders = @(
     @{ File = 'cs_export.hlsl'; Entry = 'CSExport'; Header = 'cs_export.h' }
 )
 foreach ($s in $shaders) {
-    $outHeader = Join-Path $gen $s.Header
-    $fxcArgs = @('/nologo', '/T', 'cs_5_0', '/E', $s.Entry, '/O3', '/WX', "/I$shared",
-                 '/Fh', $outHeader, '/Vn', "g_$($s.Entry)", (Join-Path $shaderDir $s.File))
-    $log = & $fxc @fxcArgs 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        $log | ForEach-Object { Write-Host "  $_" }
-        throw "fxc failed for $($s.Entry) ($LASTEXITCODE)"
-    }
-    # Keep only the compiled shader. The listing contains local paths and trailing spaces.
-    $header = [IO.File]::ReadAllText($outHeader)
-    $pos = $header.IndexOf("const BYTE g_$($s.Entry)[]", [StringComparison]::Ordinal)
-    if ($pos -lt 0) { throw "No array in $outHeader" }
-    $code = ($header.Substring($pos) -replace '\r\n', "`n") -replace '(?m)[ \t]+$', ''
-    $license = "/* Copyright (c) 2026 D-Ogi */`n/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */`n"
-    [IO.File]::WriteAllText($outHeader, $license + $code.TrimEnd() + "`n", [Text.UTF8Encoding]::new($false))
-    Write-Host ("  shader {0,-18} {1,8} bytes of header" -f $s.Entry, (Get-Item $outHeader).Length)
+    Invoke-Bc250H264FxcShader -Fxc $fxc -Target 'cs_5_0' -Entry $s.Entry `
+        -Source (Join-Path $shaderDir $s.File) -OutHeader (Join-Path $gen $s.Header) `
+        -IncludeDir $shared -StripListing
 }
 
 function Invoke-Tool([string]$exe, [string[]]$toolArgs, [string]$what) {
-    $log = if ($exe -eq $cl) { Invoke-Bc250SdkCompiler -Exe $exe -Arguments $toolArgs -Roots @($compilerRepo) 2>&1 } else { & $exe @toolArgs 2>&1 }
-    $log | ForEach-Object { "$_" } |
-        Where-Object { $_ -and $_ -notmatch '^Microsoft \(R\)|^Copyright \(C\)|^\s*$|^\S+\.cpp$|^   Creating library' } |
-        ForEach-Object { Write-Host "  $_" }
-    if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" }
+    Invoke-Bc250H264Tool -Exe $exe -CompilerExe $cl -Repo $compilerRepo -ToolArgs $toolArgs -What $what
 }
 
 $sources = @((Join-Path $shared 'h264_tables.cpp'), (Join-Path $shared 'cabac_tables.cpp')) +
@@ -131,12 +105,7 @@ foreach ($c in $sources) {
 $exe = Join-Path $Out 'h264dec_host.exe'
 Invoke-Tool $link (@('/nologo', '/Brepro', '/INCREMENTAL:NO', "/OUT:$exe") + $objs + $libpath + $libs) 'link h264dec_host'
 
-$imports = & $dumpbin '/nologo' '/imports' $exe 2>&1 |
-    Where-Object { $_ -match '\.dll$' -and $_ -notmatch '^Dump of file' } |
-    ForEach-Object { $_.Trim() } | Sort-Object -Unique
-$bad = $imports | Where-Object { $_ -match '(?i)^(vcruntime|msvcp|msvcr|api-ms-win-crt)' }
-if ($bad) { throw "h264dec_host.exe imports a C runtime DLL: $($bad -join ', ')" }
-Write-Host ("  imports h264dec_host.exe {0}" -f ($imports -join ' '))
+Assert-Bc250NoCrtImport -Dumpbin $dumpbin -Binary $exe
 
 & $exe --selftest
 if ($LASTEXITCODE -ne 0) { throw "h264dec_host --selftest failed ($LASTEXITCODE)" }

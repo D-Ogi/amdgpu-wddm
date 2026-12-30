@@ -52,29 +52,21 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $src = Join-Path $here 'src'
 # The H.264 tables of the standard are shared with the decoder (driver\umd\h264).
 $shared = (Resolve-Path (Join-Path $here '..\h264')).Path
-$shaderDir = Join-Path $here 'shaders'
-$gen = Join-Path $shaderDir 'gen'
-$sdk = Join-Path $Kits 'microsoft.windows.sdk.cpp\c'
-$sdkLib = Join-Path $Kits 'microsoft.windows.sdk.cpp.x64\c'
-$fxc = Join-Path $sdk "bin\$KitVersion\x64\fxc.exe"
-
-$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-$msvc = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Directory | Sort-Object Name | Select-Object -Last 1
-$cl = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
-$link = Join-Path $msvc.FullName 'bin\Hostx64\x64\link.exe'
-$dumpbin = Join-Path $msvc.FullName 'bin\Hostx64\x64\dumpbin.exe'
-
-New-Item -ItemType Directory -Force $Out | Out-Null
-$compilerRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $Kits '..\..')).Path }
 $compilerRepo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 . (Join-Path $compilerRepo 'tools\build\umd-compiler.ps1')
-$cl = Resolve-Bc250UmdCompiler -Root $compilerRoot -Compiler $Compiler -MsvcReason $MsvcReason -Out $Out -Arch 'x64' -MsvcPath $cl
+$shaderDir = Join-Path $here 'shaders'
+$gen = Join-Path $shaderDir 'gen'
+
+$envInfo = Initialize-Bc250H264Build -Root $root -Kits $Kits -Out $Out -KitVersion $KitVersion -Compiler $Compiler -MsvcReason $MsvcReason -Repo $compilerRepo
+$msvc = $envInfo.Msvc
+$cl = $envInfo.Cl
+$link = $envInfo.Link
+$dumpbin = $envInfo.Dumpbin
+$sdk = $envInfo.Sdk
+$sdkLib = $envInfo.SdkLib
+$fxc = $envInfo.Fxc
 
 New-Item -ItemType Directory -Force $gen | Out-Null
-# Nothing of ours lands on drive C:, including the compiler's temporary files.
-$env:TEMP = Join-Path $root 'scratch\tmp'; $env:TMP = $env:TEMP
-New-Item -ItemType Directory -Force $env:TEMP | Out-Null
-$env:INCLUDE = ''; $env:LIB = ''
 
 Write-Host "msvc    $($msvc.Name)"
 Write-Host "sdk     $KitVersion"
@@ -94,17 +86,10 @@ $shaders = @(
 )
 
 foreach ($s in $shaders) {
-    $outHeader = Join-Path $gen $s.Header
     # /I $shared: h264_common.hlsli includes h264/h264_norm.hlsli, which the decoder's shaders include too.
-    $args = @('/nologo', '/T', 'cs_5_0', '/E', $s.Entry, '/O3', '/WX', "/I$shared",
-              '/Fh', $outHeader, '/Vn', "g_$($s.Entry)", (Join-Path $shaderDir $s.File))
-    $log = & $fxc @args 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        $log | ForEach-Object { Write-Host "  $_" }
-        throw "fxc failed for $($s.Entry) ($LASTEXITCODE)"
-    }
-    $bytes = (Get-Item $outHeader).Length
-    Write-Host ("  shader {0,-18} {1,8} bytes of header" -f $s.Entry, $bytes)
+    Invoke-Bc250H264FxcShader -Fxc $fxc -Target 'cs_5_0' -Entry $s.Entry `
+        -Source (Join-Path $shaderDir $s.File) -OutHeader (Join-Path $gen $s.Header) `
+        -IncludeDir $shared
 }
 
 # The test's own source picture: a full-screen draw on the test's device, so the encoder is fed a
@@ -116,14 +101,8 @@ $testShaders = @(
     @{ Target = 'ps_5_0'; Entry = 'PSTestPattern'; Header = 'ps_testpattern.h' }
 )
 foreach ($s in $testShaders) {
-    $outHeader = Join-Path $testGen $s.Header
-    $log = & $fxc @('/nologo', '/T', $s.Target, '/E', $s.Entry, '/O3', '/WX',
-                    '/Fh', $outHeader, '/Vn', "g_$($s.Entry)", (Join-Path $here 'tests\testpattern.hlsl')) 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        $log | ForEach-Object { Write-Host "  $_" }
-        throw "fxc failed for $($s.Entry) ($LASTEXITCODE)"
-    }
-    Write-Host ("  shader {0,-18} {1,8} bytes of header" -f $s.Entry, (Get-Item $outHeader).Length)
+    Invoke-Bc250H264FxcShader -Fxc $fxc -Target $s.Target -Entry $s.Entry `
+        -Source (Join-Path $here 'tests\testpattern.hlsl') -OutHeader (Join-Path $testGen $s.Header)
 }
 
 # ---------------------------------------------------------------- common compiler flags
@@ -141,7 +120,7 @@ $inc = @("/I$(Join-Path $msvc.FullName 'include')",
 # and no compiler database is written beside the objects.
 $cflags = @('/nologo', '/c', '/W4', '/WX', '/O2', '/MT', '/EHsc', '/std:c++17', '/GR-', '/Z7',
             '/DUNICODE', '/D_UNICODE', '/DWIN32_LEAN_AND_MEAN', '/Brepro', '/Zc:inline', '/FC',
-            "/d1trimfile:$((Resolve-Path (Join-Path $here '..\..\..')).Path)")
+            "/d1trimfile:$compilerRepo")
 $libpath = @("/LIBPATH:$(Join-Path $msvc.FullName 'lib\x64')",
              "/LIBPATH:$sdkLib\ucrt\x64", "/LIBPATH:$sdkLib\um\x64")
 $libs = @('mfplat.lib', 'mfuuid.lib', 'mf.lib', 'mfreadwrite.lib', 'd3d11.lib', 'dxgi.lib',
@@ -149,11 +128,7 @@ $libs = @('mfplat.lib', 'mfuuid.lib', 'mf.lib', 'mfreadwrite.lib', 'd3d11.lib', 
           'bcrypt.lib', 'wmcodecdspuuid.lib')
 
 function Invoke-Tool([string]$exe, [string[]]$toolArgs, [string]$what) {
-    $log = if ($exe -eq $cl) { Invoke-Bc250SdkCompiler -Exe $exe -Arguments $toolArgs -Roots @($compilerRepo) 2>&1 } else { & $exe @toolArgs 2>&1 }
-    $log | ForEach-Object { "$_" } |
-        Where-Object { $_ -and $_ -notmatch '^Microsoft \(R\)|^Copyright \(C\)|^\s*$|^\S+\.cpp$|^   Creating library' } |
-        ForEach-Object { Write-Host "  $_" }
-    if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" }
+    Invoke-Bc250H264Tool -Exe $exe -CompilerExe $cl -Repo $compilerRepo -ToolArgs $toolArgs -What $what
 }
 
 # ---------------------------------------------------------------- core objects
@@ -237,15 +212,7 @@ Invoke-Tool $link (@('/nologo', '/Brepro', '/INCREMENTAL:NO', "/OUT:$regExe") +
 # ---------------------------------------------------------------- gate: no C runtime DLL import
 
 foreach ($bin in @($dll, $exe, $regExe)) {
-    # dumpbin's own "Dump of file <path>.dll" line also ends in .dll, so it has to go out first.
-    $imports = & $dumpbin '/nologo' '/imports' $bin 2>&1 |
-        Where-Object { $_ -match '\.dll$' -and $_ -notmatch '^Dump of file' } |
-        ForEach-Object { $_.Trim() } | Sort-Object -Unique
-    $bad = $imports | Where-Object { $_ -match '(?i)^(vcruntime|msvcp|msvcr|api-ms-win-crt)' }
-    if ($bad) {
-        throw "$([IO.Path]::GetFileName($bin)) imports a C runtime DLL: $($bad -join ', ')"
-    }
-    Write-Host ("  imports {0,-28} {1}" -f [IO.Path]::GetFileName($bin), ($imports -join ' '))
+    Assert-Bc250NoCrtImport -Dumpbin $dumpbin -Binary $bin -NameWidth 28
 }
 
 # ---------------------------------------------------------------- gate: self test
