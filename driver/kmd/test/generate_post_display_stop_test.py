@@ -10,10 +10,20 @@ p.add_argument('--no-render-only-stop-skip',action='store_true')
 a=p.parse_args()
 def function(s,sig):
     start=s.index(sig);return s[start:s.index('\n}\n',start)+3]
+def block(s,marker):
+    """The whole conditional block that starts at marker, up to and including its #endif.
+
+    WddmStop calls WddmStopReleaseObject, which the Phoenix branch defines as a function and the other branch
+    as a macro over the capture release. Both branches come out together, so the host build takes the branch
+    of its own flavour instead of a restated one."""
+    if s.count(marker)!=1:raise SystemExit('the source no longer has exactly one %r'%marker[:60])
+    start=s.index(marker);return s[start:s.index('#endif\n',start)+7]
 parts=[]
 for file,sigs in [('wddm.c',['static const BC250_WDDM_RING* WddmRingRead(',
                              'static BOOLEAN WddmRingPendingLocked(',
                              'static void WddmRingTimerCancelLocked(',
+                             '#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)\n'
+                             'static BOOLEAN WddmIsVcnNodeEnabled(',
                              'void WddmStop(']),
                   ('display.c',['static BOOLEAN IsPostFormatSupported(',
                                 'NTSTATUS DisplayMapFramebuffer(',
@@ -21,7 +31,7 @@ for file,sigs in [('wddm.c',['static const BC250_WDDM_RING* WddmRingRead(',
                                 'NTSTATUS Bc250SystemDisplayEnable(']),
                   ('board_provider.c',['void BoardProviderUnbind(']),
                   ('pnp.c',['static void IommuAdapterStop(', 'NTSTATUS Bc250StopDevice(', 'NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership('])]:
-    s=(a.source/file).read_text();parts.extend(function(s,sig) for sig in sigs)
+    s=(a.source/file).read_text();parts.extend((block if sig.startswith('#if') else function)(s,sig) for sig in sigs)
 if a.skip_handoff:
     needle='(void)ConnectorLinkHandoff(device,&handoff);'
     if sum(x.count(needle) for x in parts)!=1:raise SystemExit('Handoff mutation anchor changed')
