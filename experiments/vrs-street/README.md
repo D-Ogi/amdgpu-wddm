@@ -14,6 +14,8 @@ frame time against VRS off. This test skips the map completely.
 It leaves geometry, bloom extraction, the last blur and final composition
 at full rate.
 It keeps the same render targets and the same 13 samples per shader call.
+Both bloom targets have one mip level. All runs sample level zero
+explicitly to avoid implicit gradients in the software VRS shader.
 
 The [D3D12 per-draw rate](https://microsoft.github.io/DirectX-Specs/d3d/VariableRateShading.html)
 uses the default pass-through combiners. The test requires Tier 2 for
@@ -50,6 +52,9 @@ The diagnostic uses the same shaders as the timed pair.
 It counts pixel shader calls in `vrs_bloom_ps_invocations`.
 The optional `vrs_bloom_interval_us` covers the four draws and the
 barriers between the blur targets. It excludes extraction and composition.
+On the BC-250 software path the driver subtracts skipped lanes from
+the invocation counter. A lower count does not prove that fewer waves ran.
+The query also adds work, so use the timed pair to decide if VRS helps.
 The shaders do not report `SV_ShadingRate`, so usage remains unverified.
 
 Inspect lights and thin highlights for block edges and flicker.

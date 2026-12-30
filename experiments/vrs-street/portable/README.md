@@ -23,7 +23,9 @@ peak RGB errors against full rate. Check real images and timings on the GPU.
 ## Check the Direct3D shaders
 
 1. Put `dxc` on `PATH`. Add `dxv` for a separate check of each DXIL file.
-2. Compile the three map passes and the two diagnostic shaders.
+2. Compile the three map passes, two diagnostic shaders and two bloom blurs.
+   The blur check uses Shader Model 6.0. Test the Shader Model 5.0 build
+   with FXC on Windows as well.
 
 ```bash
 bash experiments/vrs-street/portable/check_dxil.sh

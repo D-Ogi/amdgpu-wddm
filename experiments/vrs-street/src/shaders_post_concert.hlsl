@@ -85,12 +85,14 @@ float4 BlurSeparable(float2 uv, float2 dir)
     static const float kOffsets[7] = { 0.0, 1.384615, 3.230769, 5.076923, 6.923077, 8.769231, 10.615385 };
     static const float kWeights[7] = { 0.165, 0.148, 0.118, 0.082, 0.048, 0.024, 0.010 };
     float2 stepUv = dir * gResAspect.zw * 2.0 * gBloomParams.z;
-    float3 acc = gTex0.Sample(gLinearClamp, uv).rgb * kWeights[0];
+    // Both bloom targets have one mip and linear min/mag filtering. Use
+    // level zero in every run so software VRS needs no implicit gradients.
+    float3 acc = gTex0.SampleLevel(gLinearClamp, uv, 0.0).rgb * kWeights[0];
     [unroll]
     for (int k = 1; k < 7; ++k) {
         float2 off = stepUv * kOffsets[k];
-        acc += gTex0.Sample(gLinearClamp, uv + off).rgb * kWeights[k];
-        acc += gTex0.Sample(gLinearClamp, uv - off).rgb * kWeights[k];
+        acc += gTex0.SampleLevel(gLinearClamp, uv + off, 0.0).rgb * kWeights[k];
+        acc += gTex0.SampleLevel(gLinearClamp, uv - off, 0.0).rgb * kWeights[k];
     }
     return float4(acc, 1.0);
 }
