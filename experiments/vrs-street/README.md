@@ -60,3 +60,23 @@ alone. The textures are not in this branch, so a full run is not possible with
 these files alone. We measure proposed changes on the hardware.
 
     nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-compare --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json result.json
+
+## Measured cause of the loss (2026-12-30)
+
+BC-250, Direct3D 12, 1920x1080, Ultra, foliage off, 120 measured frames in each part. Each
+row is one run of two parts from a cool start, in the order of the columns. The part `map 1x1`
+builds and binds the same rate image each frame, but every tile asks for 1x1.
+
+| First part | Second part | Difference |
+| --- | --- | --- |
+| off 218.4 FPS | map 1x1 204.7 FPS | the map costs 0.30 ms |
+| map 1x1 204.8 FPS | off 218.4 FPS | the map costs 0.30 ms |
+| off | on | on is 0.32 ms slower than off |
+| on | off | on is 0.30 ms slower than off |
+| map 1x1 | on | 0.01 ms, no difference |
+| on | map 1x1 | 0.01 ms, no difference |
+
+So the loss is the work that makes and binds the map, and the coarse 2x2 tiles give nothing back:
+about 4 % of the tiles are coarse, and pixel shader work falls by 0.3 %. A useful change must make
+the map cheaper, or find many more tiles that can be coarse without a visible fault.
+The third part is not in this source yet. It sets the stored rate to 1x1 at the end of the map shader.
