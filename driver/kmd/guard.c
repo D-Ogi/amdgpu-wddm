@@ -345,12 +345,7 @@ void GuardReadDesktopKillSwitch(_In_ PDRIVER_OBJECT DriverObject)
 {
     ULONG value;
     int read;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    const char* source;
-    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"DwmForceCpu", &value, &source);
-#else
     NTSTATUS status = ParameterDword(DriverObject, L"DwmForceCpu", &value);
-#endif
 
     if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
     else if (status == STATUS_OBJECT_NAME_NOT_FOUND) read = BC250_KILL_SWITCH_READ_ABSENT;
@@ -896,28 +891,7 @@ void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject)
     AccessRecordEnable(NT_SUCCESS(status) ? value : 0);
     if (status != STATUS_OBJECT_NAME_NOT_FOUND)
         GuardLog("lab: access record selector from %s (read only, value %lu, 0x%08X)", source, value, status);
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    GuardLabReadPhoenixWddm(DriverObject);
-#endif
 }
-
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-// Non-catalog lab Phoenix live WDDM 2.9 gate: reads Parameters\LabPhoenixWddm first and falls back to
-// Parameters\DefaultsV2\LabPhoenixWddm when absent. 1 = live WDDM 2.9 start; any other result = M4 proof.
-static BOOLEAN g_LabPhoenixWddm = FALSE;
-
-void GuardLabReadPhoenixWddm(_In_ PDRIVER_OBJECT DriverObject)
-{
-    const char* source;
-    ULONG value;
-    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"LabPhoenixWddm", &value, &source);
-
-    g_LabPhoenixWddm = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
-    if (status != STATUS_OBJECT_NAME_NOT_FOUND)
-        GuardLog("lab: phoenix wddm selector from %s (read only, value %lu, 0x%08X): %s",
-                 source, value, status, g_LabPhoenixWddm ? "live WDDM 2.9" : "off");
-}
-#endif
 #endif
 
 // BD-235: the ring boundary rule (bc250_ring.c, gfx.c). The lab flavour takes the arm's selector; the release flavour
@@ -979,15 +953,6 @@ BOOLEAN GuardLabGdiEngineOnly(void)
 {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     return g_LabGdiEngineOnly;
-#else
-    return FALSE;
-#endif
-}
-
-BOOLEAN GuardLabPhoenixWddm(void)
-{
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    return g_LabPhoenixWddm;
 #else
     return FALSE;
 #endif

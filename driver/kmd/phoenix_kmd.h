@@ -123,7 +123,7 @@ typedef struct _PHOENIX_KMD_STATE {
     BOOLEAN VcnPresent;
     BOOLEAN HwProgrammed;
 
-    /* M5 Live WDDM 2.9 runtime state (active only when LabPhoenixWddm == 1). */
+    /* Live WDDM 2.9 runtime state (TRUE once start finishes, cleared on stop/TDR). */
     BOOLEAN LiveWddmActive;
     BOOLEAN TdrResetPendingRestart;
     BOOLEAN RuntimeGfxOffAllowed;

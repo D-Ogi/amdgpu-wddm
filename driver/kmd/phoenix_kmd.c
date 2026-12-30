@@ -3307,7 +3307,6 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     PHOENIX_KMD_STATE *state;
     PHOENIX_START_SCRATCH *scratch;
     PHOENIX_KMD_PHASE phase;
-    BOOLEAN liveWddm;
     const NagiPhxSmuClocks *bootClocks = NULL;
     int rc;
     NTSTATUS status;
@@ -3338,7 +3337,6 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    liveWddm = GuardLabPhoenixWddm();
     state->LiveWddmActive = FALSE;
     state->Dcn314.DmubReady = FALSE;
     state->TdrResetPendingRestart = FALSE;
@@ -3378,8 +3376,8 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     state->FlushInvEng = 0u;
     state->FlushInvEngAllocated = FALSE;
     state->MaxKernelVramEnd = 0ULL;
-    state->OsApertureGartOffset = liveWddm ? PHX_OS_APERTURE_OFFSET : 0ULL;
-    state->OsApertureBytes = liveWddm ? PHX_OS_APERTURE_BYTES : 0ULL;
+    state->OsApertureGartOffset = PHX_OS_APERTURE_OFFSET;
+    state->OsApertureBytes = PHX_OS_APERTURE_BYTES;
     state->HwProgrammed = FALSE;
     (void)InterlockedExchange(&state->IrqSeenCount, 0);
     (void)InterlockedExchange(&state->DpcDrainedCount, 0);
@@ -3389,8 +3387,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     (void)InterlockedExchange64(&state->LastSdmaTrapGen, 0LL);
     (void)InterlockedExchange64(&state->LastIvTimestamp, 0LL);
 
-    GuardLog("phx: %s start begin (pre-bind ACPI thermal < 85 C enforced by bind script)",
-             liveWddm ? "M5 live WDDM" : "M4");
+    GuardLog("phx: live WDDM start begin");
 
     /* Step A: PCI BAR0/BAR2/BAR5 + translated resources + 3-point single-MSI + DeviceDirql. */
     status = PhoenixDiscoverResources(Device, state);
@@ -3411,9 +3408,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     }
 
     state->DisplayPortsStatus = BC250_ATOM_NOT_FOUND;
-    if (liveWddm) {
-        PhoenixReadDisplayPorts(state);
-    }
+    PhoenixReadDisplayPorts(state);
 
     /* Step D: Read MMHUB 3.0.1 FB regs + NBIF seg2 MEMSIZE & validate Stage 1 UMA geometry. */
     status = PhoenixValidateUmaGeometry(state, scratch);
@@ -3483,11 +3478,9 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     /* Load DAL DMUB firmware into driver-owned VRAM BO before UMA probes and WDDM
      * DisplayReservationEnd lock (fail-soft on clean soft error, fail-closed on
      * unhalted DMCUB quarantine, trap, or lost hardware access). */
-    if (liveWddm) {
-        status = PhoenixBootDalDmub(state);
-        if (!NT_SUCCESS(status)) {
-            goto fail;
-        }
+    status = PhoenixBootDalDmub(state);
+    if (!NT_SUCCESS(status)) {
+        goto fail;
     }
 
     /* Read-only SMU 13.0.4 live clock & DPM telemetry (fail-soft: never fails boot). */
@@ -3564,11 +3557,9 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
-    if (liveWddm) {
-        status = PhoenixRunGfxComputeSelfTest(state);
-        if (!NT_SUCCESS(status)) {
-            goto fail;
-        }
+    status = PhoenixRunGfxComputeSelfTest(state);
+    if (!NT_SUCCESS(status)) {
+        goto fail;
     }
 
     RtlZeroMemory(&scratch->Status, sizeof(scratch->Status));
@@ -3588,38 +3579,30 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
              scratch->Journal.unwind_failed_mask,
              scratch->Journal.last_error);
 
-    if (liveWddm) {
-        status = PhoenixFinishLiveWddmStart(Device, state, scratch);
-        if (!NT_SUCCESS(status)) {
-            goto fail;
-        }
-        /* Release boot's STEP_SMU DisallowGfxOff hold (refcount 1 -> 0 -> SMU_MSG_AllowGfxOff)
-         * so GC 11.0.1 enters autonomous hardware GFXOFF at idle instead of draining STAPM.
-         * Open hysteresis rundown before acquiring StablePowerMutex (strict DAG, zero nesting). */
-        {
-            int gfxOffRc;
-            PhoenixGfxOffHysteresisOpen(state);
-            (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
-            gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
-            if (gfxOffRc == NAGI_PHX_OK) {
-                state->RuntimeGfxOffAllowed = TRUE;
-            }
-            KeReleaseMutex(&state->StablePowerMutex, FALSE);
-            if (gfxOffRc != NAGI_PHX_OK) {
-                PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
-            }
-            GuardLog("phx: runtime gfxoff enabled rc=%d hyst_wi=%u",
-                     gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
-        }
-        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-        return STATUS_SUCCESS;
+    status = PhoenixFinishLiveWddmStart(Device, state, scratch);
+    if (!NT_SUCCESS(status)) {
+        goto fail;
     }
-
-    GuardLog("phx: M4 proof PASS, planned stop");
-
+    /* Release boot's STEP_SMU DisallowGfxOff hold (refcount 1 -> 0 -> SMU_MSG_AllowGfxOff)
+     * so GC 11.0.1 enters autonomous hardware GFXOFF at idle instead of draining STAPM.
+     * Open hysteresis rundown before acquiring StablePowerMutex (strict DAG, zero nesting). */
+    {
+        int gfxOffRc;
+        PhoenixGfxOffHysteresisOpen(state);
+        (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
+        gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
+        if (gfxOffRc == NAGI_PHX_OK) {
+            state->RuntimeGfxOffAllowed = TRUE;
+        }
+        KeReleaseMutex(&state->StablePowerMutex, FALSE);
+        if (gfxOffRc != NAGI_PHX_OK) {
+            PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
+        }
+        GuardLog("phx: runtime gfxoff enabled rc=%d hyst_wi=%u",
+                 gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
+    }
     ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-    (void)PhoenixKmdStop(Device);
-    return STATUS_REQUEST_ABORTED;
+    return STATUS_SUCCESS;
 
 fail:
     ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
