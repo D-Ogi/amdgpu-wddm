@@ -231,6 +231,7 @@ BOOLEAN PhoenixDcn314QueryExternalMode(_In_ const BC250_DEVICE *Device,
                                        _Out_opt_ ULONG *OutWidth,
                                        _Out_opt_ ULONG *OutHeight);
 void PhoenixDcn314LogNoCableProbe(_In_ const BC250_DEVICE *Device);
+void PhoenixDcn314LogPipe0StartupDiag(_In_ const BC250_DEVICE *Device);
 void PhoenixDcn314HpdOpen(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314HpdClose(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314SetExternalHpdIrq(_Inout_ BC250_DEVICE *Device,

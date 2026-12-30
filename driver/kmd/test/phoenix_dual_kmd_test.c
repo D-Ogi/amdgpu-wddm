@@ -693,6 +693,7 @@ typedef struct _TEST_CTX {
     ULONG nt_assert_failures;
     ULONG log_count;
     ULONG log_in_section_errors;
+    char prev_log[256];
     char last_log[256];
     uint32_t pipe0_writes_before;
     ULONG stall_calls;
@@ -996,6 +997,7 @@ static void GuardLog(const char *Format, ...)
         g_test.log_in_section_errors++;
     }
     g_test.log_count++;
+    memcpy(g_test.prev_log, g_test.last_log, sizeof(g_test.prev_log));
     va_start(args, Format);
     (void)vsnprintf(g_test.last_log, sizeof(g_test.last_log), Format, args);
     va_end(args);
@@ -5158,6 +5160,219 @@ static void test_inherited_commit_refused_before_a_write_keeps_the_mode(void)
     g_ivpn.On = FALSE;
 }
 
+/* ============================================================================
+ * Pipe 0 Compatibility Diagnostics (Startup Probe + Refusal Snapshot)
+ *
+ * Reproduces Legion Go 144 Hz Pipe 0 (1600x2560, 1820x2690, 704990 kHz, DET0=3,
+ * 24000 kHz) + Dell 2560x1440 failing on each of the 3 GOP-owned checks
+ * (VSTARTUP, DPPCLK0_DTO underclock, ARB urgency watermark) and verifies BOTH
+ * read-only startup probe (PhxDualProbePipe0Compat / PhoenixDcn314LogPipe0StartupDiag)
+ * and Pipe 1 bring-up refusal (PhxDualBringUpPipe1 / PhoenixDcn314CommitExternalPath)
+ * report the exact check name, live/req values, and full GOP snapshot with 0 writes.
+ * ========================================================================== */
+
+static void fixture_seed_legion_go_144hz_pipe0(void)
+{
+    size_t wsSize = nagi_phx_dml314_workspace_size();
+    void *ws = calloc(1u, wsSize);
+    NagiPhxDmlPipesIn dmlIn;
+    NagiPhxDmlPipesOut dmlOut;
+    NagiPhxDmlRqDlgTtu dmlRegs[NAGI_PHX_DML_MAX_PIPES];
+    BC250_PHX_DCN314_RQ_DLG_TTU_IN encIn;
+    BC250_PHX_DCN314_RQ_DLG_TTU_REGS encRegs;
+
+    g_kmd.Dcn314.RefreshTimings[0].VTotal = 2690u;
+    g_kmd.Dcn314.RefreshTimings[0].VBlank = 130u;
+    g_kmd.Dcn314.RefreshTimings[0].VSyncOffset = 20u;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_OTG0_V_BLANK_START_END] =
+        (2670u & BC250_PHX_DCN314_OTG_V_BLANK_START_MASK) |
+        ((110u << BC250_PHX_DCN314_OTG_V_BLANK_END_SHIFT) & BC250_PHX_DCN314_OTG_V_BLANK_END_MASK);
+
+    memset(&dmlIn, 0, sizeof(dmlIn));
+    dmlIn.pipe_count = 1u;
+    dmlIn.det_size_kb = KMD_LIVE_DET0 * NAGI_PHX_DML_DET_SEG_KB;
+    dmlIn.modes[0].h_active = 1600u;
+    dmlIn.modes[0].v_active = 2560u;
+    dmlIn.modes[0].h_total = 1820u;
+    dmlIn.modes[0].v_total = 2690u;
+    dmlIn.modes[0].h_blank_end = 160u;
+    dmlIn.modes[0].h_blank_start = 1760u;
+    dmlIn.modes[0].v_blank_end = 110u;
+    dmlIn.modes[0].v_blank_start = 2670u;
+    dmlIn.modes[0].h_sync_width = 32u;
+    dmlIn.modes[0].v_sync_width = 8u;
+    dmlIn.modes[0].pixel_clock_khz = 704990u;
+    dmlIn.modes[0].pitch_pixels = 1600u;
+    dmlIn.modes[0].bpp = 32u;
+    dmlIn.modes[0].dram_channels = 4u;
+    dmlIn.modes[0].dram_width_bits = 32u;
+    dmlIn.modes[0].output_type = NAGI_PHX_DML_OUT_EDP;
+    memset(&dmlOut, 0, sizeof(dmlOut));
+    memset(dmlRegs, 0, sizeof(dmlRegs));
+    (void)nagi_phx_dml314_calc_rq_dlg_ttu_pipes(ws, wsSize, &dmlIn, 24000u, &dmlOut, dmlRegs);
+    copy_dml_to_enc_in(&dmlRegs[0], &encIn);
+    (void)Bc250PhxDcn314EncodeRqDlgTtu(&encIn, &encRegs);
+    free(ws);
+
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL] =
+        (encRegs.VreadyAtOrAfterVsync != 0u) ? BC250_PHX_DCN314_DCHUBP_CNTL_VREADY_AFTER_VSYNC : 0u;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG] = encRegs.ReqSizeConfig;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBPREQ0_REF_FREQ_TO_PIX_FREQ] = encRegs.RefFreqToPixFreq;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBPREQ0_DCN_GLOBAL_TTU_CNTL] = encRegs.GlobalTtuCntl;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBPREQ0_DCN_SURF0_TTU_CNTL0] = encRegs.Surf0TtuCntl0;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_OTG0_VSTARTUP_PARAM] = dmlRegs[0].vstartup_start;
+}
+
+static void test_pipe0_incompat_diagnostics(void)
+{
+    const uint32_t vstartDw = KMD_SEG2_BASE_DW + BC250_PHX_DCN314_OTG0_VSTARTUP_PARAM;
+    const uint32_t dtoCtrlDw = KMD_SEG1_BASE_DW + BC250_PHX_DCN314_DPPCLK_DTO_CTRL;
+    const uint32_t dto0Dw = KMD_SEG1_BASE_DW + BC250_PHX_DCN314_DPPCLK0_DTO_PARAM;
+    const uint32_t wmSelDw = KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_ARB_WATERMARK_CHANGE_CNTL;
+    const uint32_t urgWmADw = KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A;
+    const uint32_t dramWmADw = KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_A;
+    const uint32_t dto800To705 = PhxDualEncodeDppDto(705000u, 800000u);
+    D3DKMDT_VIDEO_SIGNAL_INFO sig;
+    ULONG w = 0u, h = 0u;
+    PHX_DUAL_KMD_CTX ioCtx;
+    PHX_DUAL_OPS ops;
+    NagiPhxDmlModeIn panelDml;
+    PHX_DUAL_COMPAT_DIAG diag;
+    PHX_DCHUB_REFCLK_KHZ dchubClk;
+    uint32_t writesBefore;
+    NTSTATUS st;
+    int rc;
+
+    /* Case 1 (C4): OTG0_VSTARTUP_PARAM = 128 (< 129) while DTO + WM are populated. */
+    fixture_init();
+    fixture_seed_legion_go_144hz_pipe0();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "P0DIAG_C4_PROBE_OK");
+    CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h) && w == 2560u && h == 1440u,
+          "P0DIAG_C4_MODE_2560X1440");
+    g_hw.bar5[vstartDw] = 128u;
+    g_hw.bar5[dtoCtrlDw] = 1u;
+    g_hw.bar5[dto0Dw] = 0x00FF00FFu;
+    g_hw.bar5[wmSelDw] = 0u;
+    g_hw.bar5[urgWmADw] = 0x00001234u;
+    g_hw.bar5[dramWmADw] = 0x0000069Cu;
+
+    PhxDualKmdBuildOps(&g_dev, &g_kmd, &g_kmd.Dcn314, PHX_DDC_ENGINES, &ioCtx, &ops);
+    PhxDualKmdBuildPanelDml(&g_kmd.Dcn314, &ioCtx, &panelDml);
+    dchubClk = PhxDchubRefclkFromGlobalTimer(
+        g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL]);
+
+    writesBefore = g_hw.total_hw_writes;
+    rc = PhxDualProbePipe0Compat(&ops, dchubClk, &panelDml, &diag);
+    CHECK(rc == PHX_DUAL_ERR_PANEL_INCOMPAT && g_hw.total_hw_writes == writesBefore,
+          "P0DIAG_C4_PROBE_RC_INCOMPAT_ZERO_WRITES");
+    CHECK(diag.Reason == PHX_DUAL_COMPAT_VSTARTUP &&
+          strcmp(PhxDualCompatReasonName(diag.Reason), "vstartup") == 0 &&
+          diag.LiveVal == 128u && diag.ReqVal == 129u &&
+          diag.VstartupLive == 128u && diag.VstartupReq == 129u,
+          "P0DIAG_C4_PROBE_EXACT_VSTARTUP_REASON");
+    CHECK(diag.DtoCtrl == 1u && diag.Dto0Param == 0x00FF00FFu &&
+          diag.WmSel == 0u && diag.UrgWm == 0x00001234u && diag.DramWm == 0x0000069Cu &&
+          diag.BaseDppclkKhz > 0u && diag.BaseDppclkKhz == diag.Pipe0DppclkKhz,
+          "P0DIAG_C4_PROBE_CAPTURES_ALL_GOP_SNAPSHOTS");
+
+    PhoenixDcn314LogPipe0StartupDiag(&g_dev);
+    CHECK(g_hw.total_hw_writes == writesBefore &&
+          strstr(g_test.prev_log, "phx-ext: probe pipe0 vstart=0x00000080(128)") != NULL &&
+          strstr(g_test.prev_log, "dto=0x00000001/0x00FF00FF wm=0:0x00001234/0x0000069C") != NULL &&
+          strstr(g_test.last_log, "phx-ext: probe pipe0 compat rc=-12 check=vstartup") != NULL &&
+          strstr(g_test.last_log, "live=0x80 req=0x81") != NULL &&
+          strstr(g_test.last_log, "vstart_req=129") != NULL,
+          "P0DIAG_C4_STARTUP_LOG_FORMAT_AND_ZERO_WRITES");
+
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+          g_hw.total_hw_writes == writesBefore &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_VSTARTUP &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.LiveVal == 128u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.ReqVal == 129u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.DtoCtrl == 1u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Dto0Param == 0x00FF00FFu &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.UrgWm == 0x00001234u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.DramWm == 0x0000069Cu,
+          "P0DIAG_C4_BRINGUP_REFUSAL_DIAG_AND_SNAPSHOT");
+    CHECK(strstr(g_test.prev_log, "phx-ext: pipe0 incompat check=vstartup live=0x80 req=0x81 vstart=128/129") != NULL &&
+          strstr(g_test.last_log, "phx-ext: pipe0 snap dto=0x1/0xFF00FF") != NULL &&
+          strstr(g_test.last_log, "wm=0:0x1234/0x69C") != NULL,
+          "P0DIAG_C4_BRINGUP_REFUSAL_LOG_LINES");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("P0DIAG_C4");
+
+    /* Case 2 (C8b): DPPCLK_DTO_CTRL=1, DPPCLK0_DTO_PARAM divides 800 -> 705 MHz. */
+    fixture_init();
+    fixture_seed_legion_go_144hz_pipe0();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "P0DIAG_C8B_PROBE_OK");
+    CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "P0DIAG_C8B_MODE_OK");
+    g_hw.bar5[dtoCtrlDw] = 1u;
+    g_hw.bar5[dto0Dw] = dto800To705;
+
+    PhxDualKmdBuildOps(&g_dev, &g_kmd, &g_kmd.Dcn314, PHX_DDC_ENGINES, &ioCtx, &ops);
+    PhxDualKmdBuildPanelDml(&g_kmd.Dcn314, &ioCtx, &panelDml);
+    dchubClk = PhxDchubRefclkFromGlobalTimer(
+        g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL]);
+
+    writesBefore = g_hw.total_hw_writes;
+    rc = PhxDualProbePipe0Compat(&ops, dchubClk, &panelDml, &diag);
+    CHECK(rc == PHX_DUAL_ERR_PANEL_INCOMPAT && g_hw.total_hw_writes == writesBefore &&
+          diag.Reason == PHX_DUAL_COMPAT_DPPCLK0_DTO_UNDERCLOCK &&
+          strcmp(PhxDualCompatReasonName(diag.Reason), "dppclk0_dto_underclock") == 0 &&
+          diag.DtoCtrl == 1u && diag.Dto0Param == dto800To705 &&
+          diag.BaseDppclkKhz == diag.Pipe0DppclkKhz &&
+          diag.LiveVal < diag.ReqVal && diag.ReqVal == diag.Pipe0DppclkKhz,
+          "P0DIAG_C8B_PROBE_DTO_UNDERCLOCK");
+
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+          g_hw.total_hw_writes == writesBefore &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_DPPCLK0_DTO_UNDERCLOCK &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.DtoCtrl == 1u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Dto0Param == dto800To705 &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.BaseDppclkKhz == g_kmd.Dcn314.ExtPipe.CompatDiag.Pipe0DppclkKhz &&
+          strstr(g_test.prev_log, "check=dppclk0_dto_underclock") != NULL,
+          "P0DIAG_C8B_BRINGUP_DTO_UNDERCLOCK");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("P0DIAG_C8B");
+
+    /* Case 3 (C8a): ARB urgency watermark == 0 -> wm_invalid. */
+    fixture_init();
+    fixture_seed_legion_go_144hz_pipe0();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "P0DIAG_C8A_PROBE_OK");
+    CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "P0DIAG_C8A_MODE_OK");
+    g_hw.bar5[wmSelDw] = 0u;
+    g_hw.bar5[urgWmADw] = 0u;
+    g_hw.bar5[dramWmADw] = 0x0000069Cu;
+
+    PhxDualKmdBuildOps(&g_dev, &g_kmd, &g_kmd.Dcn314, PHX_DDC_ENGINES, &ioCtx, &ops);
+    PhxDualKmdBuildPanelDml(&g_kmd.Dcn314, &ioCtx, &panelDml);
+    dchubClk = PhxDchubRefclkFromGlobalTimer(
+        g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL]);
+
+    writesBefore = g_hw.total_hw_writes;
+    rc = PhxDualProbePipe0Compat(&ops, dchubClk, &panelDml, &diag);
+    CHECK(rc == PHX_DUAL_ERR_PANEL_INCOMPAT && g_hw.total_hw_writes == writesBefore &&
+          diag.Reason == PHX_DUAL_COMPAT_WM_INVALID &&
+          strcmp(PhxDualCompatReasonName(diag.Reason), "wm_invalid") == 0 &&
+          diag.WmSel == 0u && diag.UrgWm == 0u && diag.DramWm == 0x0000069Cu &&
+          diag.LiveVal == 0u && diag.ReqVal == 1u,
+          "P0DIAG_C8A_PROBE_WM_INVALID");
+
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+          g_hw.total_hw_writes == writesBefore &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_WM_INVALID &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.WmSel == 0u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.UrgWm == 0u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.DramWm == 0x0000069Cu &&
+          strstr(g_test.prev_log, "check=wm_invalid") != NULL,
+          "P0DIAG_C8A_BRINGUP_WM_INVALID");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("P0DIAG_C8A");
+}
+
 int main(void)
 {
     test_pipe0_write_guard_coverage();
@@ -5174,6 +5389,7 @@ int main(void)
     test_dmub_ready_gate_refuses_unready();
     test_inherited_commit_refresh_step();
     test_inherited_commit_refused_before_a_write_keeps_the_mode();
+    test_pipe0_incompat_diagnostics();
 
     printf("phoenix_dual_kmd_test: %u checks, %u failures\n", g_checks, g_failures);
     return (g_failures == 0u) ? 0 : 1;

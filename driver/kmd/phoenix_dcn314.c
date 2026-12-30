@@ -4526,6 +4526,16 @@ PhxDcnResetStatePreserveLocks(_Inout_ PHOENIX_DCN314_STATE *Dcn)
     Dcn->DprefclkKhz = BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ;
 }
 
+static void
+PhxDcnLogStartTelemetry(_In_ const BC250_DEVICE *Device,
+                        _In_ const PHOENIX_KMD_STATE *Kmd,
+                        _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    PhoenixDcn314LogNoCableProbe(Device);
+    PhoenixDcn314LogPipe0StartupDiag(Device);
+    PhxDcnLogAdmission(Kmd, Dcn);
+}
+
 NTSTATUS
 PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
 {
@@ -4852,8 +4862,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     PhxDcnAdmitDisplay(Device, dcn, dpgCtrl);
 
     PhoenixDcn314ObserveExternalPorts(kmd, dcn);
-    PhoenixDcn314LogNoCableProbe(Device);
-    PhxDcnLogAdmission(kmd, dcn);
+    PhxDcnLogStartTelemetry(Device, kmd, dcn);
     return STATUS_SUCCESS;
 }
 

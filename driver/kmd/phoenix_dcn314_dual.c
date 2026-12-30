@@ -882,10 +882,86 @@ struct _PHX_DUAL_PLAN_OUT {
     NagiPhxDmlRqDlgTtu PipeRegs[NAGI_PHX_DML_MAX_PIPES];
     BC250_PHX_DCN314_RQ_DLG_TTU_REGS Pipe0Enc;
     BC250_PHX_DCN314_RQ_DLG_TTU_REGS Pipe1Enc;
+    PHX_DUAL_COMPAT_DIAG CompatDiag;
 };
 
+const char *PhxDualCompatReasonName(uint32_t Reason)
+{
+    switch (Reason) {
+    case PHX_DUAL_COMPAT_OK: return "ok";
+    case PHX_DUAL_COMPAT_DET0_OR_UNBOUNDED: return "det0_unbounded";
+    case PHX_DUAL_COMPAT_HUBP0_CNTL: return "hubp0_cntl";
+    case PHX_DUAL_COMPAT_REQ_SIZE: return "req_size";
+    case PHX_DUAL_COMPAT_VSTARTUP: return "vstartup";
+    case PHX_DUAL_COMPAT_REF_TO_PIX: return "ref_to_pix";
+    case PHX_DUAL_COMPAT_GLOBAL_TTU_VBLANK: return "global_ttu";
+    case PHX_DUAL_COMPAT_SURF0_TTU_DELIV: return "surf0_ttu";
+    case PHX_DUAL_COMPAT_WM_INVALID: return "wm_invalid";
+    case PHX_DUAL_COMPAT_DPPCLK0_DTO_PARAM: return "dppclk0_dto_param";
+    case PHX_DUAL_COMPAT_DPPCLK0_DTO_UNDERCLOCK: return "dppclk0_dto_underclock";
+    default: return "unknown";
+    }
+}
+
+static void phx_dual_capture_gop_snapshot(const PHX_DUAL_OPS *Ops,
+                                          const PHX_DUAL_PLAN_OUT *PlanOut,
+                                          PHX_DUAL_COMPAT_DIAG *Diag)
+{
+    uint32_t vstartup = 0u, wmSelReg = 0u, dtoCtrl = 0u, dto0 = 0u;
+    uint32_t urgWm = 0u, dramWm = 0u, wmSet;
+
+    if (Ops == NULL || Diag == NULL) {
+        return;
+    }
+    if (PlanOut != NULL) {
+        Diag->VstartupReq = PlanOut->PipeRegs[0].vstartup_start &
+                            BC250_PHX_DCN314_OTG_VSTARTUP_START_MASK;
+        Diag->BaseDppclkKhz = PlanOut->BaseDppclkKhz;
+        Diag->Pipe0DppclkKhz = PlanOut->Dml.pipe_dppclk_khz[0];
+    }
+    if (Ops->ReadSeg2(Ops->Ctx, BC250_PHX_DCN314_OTG0_VSTARTUP_PARAM, &vstartup) == 0) {
+        Diag->VstartupRaw = vstartup;
+        Diag->VstartupLive = vstartup & BC250_PHX_DCN314_OTG_VSTARTUP_START_MASK;
+    }
+    if (Ops->ReadSeg1(Ops->Ctx, BC250_PHX_DCN314_DPPCLK_DTO_CTRL, &dtoCtrl) == 0) {
+        Diag->DtoCtrl = dtoCtrl;
+    }
+    if (Ops->ReadSeg1(Ops->Ctx, BC250_PHX_DCN314_DPPCLK0_DTO_PARAM, &dto0) == 0) {
+        Diag->Dto0Param = dto0;
+    }
+    if (Ops->ReadSeg2(Ops->Ctx, BC250_PHX_DCN314_DCHUBBUB_ARB_WATERMARK_CHANGE_CNTL, &wmSelReg) == 0) {
+        wmSet = wmSelReg & PHX_DUAL_ARB_WM_SELECT_MASK;
+        Diag->WmSel = wmSet;
+        if (Ops->ReadSeg2(Ops->Ctx,
+                          BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A +
+                              wmSet * BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_STRIDE,
+                          &urgWm) == 0) {
+            Diag->UrgWm = urgWm;
+        }
+        if (Ops->ReadSeg2(Ops->Ctx,
+                          BC250_PHX_DCN314_DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_A +
+                              wmSet * BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_STRIDE,
+                          &dramWm) == 0) {
+            Diag->DramWm = dramWm;
+        }
+    }
+}
+
+static int phx_dual_fail_compat(const PHX_DUAL_OPS *Ops,
+                                PHX_DUAL_PLAN_OUT *PlanOut,
+                                uint32_t Reason,
+                                uint32_t LiveVal,
+                                uint32_t ReqVal)
+{
+    phx_dual_capture_gop_snapshot(Ops, PlanOut, &PlanOut->CompatDiag);
+    PlanOut->CompatDiag.Reason = Reason;
+    PlanOut->CompatDiag.LiveVal = LiveVal;
+    PlanOut->CompatDiag.ReqVal = ReqVal;
+    return PHX_DUAL_ERR_PANEL_INCOMPAT;
+}
+
 static int phx_dual_verify_pipe0_wm_dto(const PHX_DUAL_OPS *Ops,
-                                        const PHX_DUAL_PLAN_OUT *PlanOut,
+                                        PHX_DUAL_PLAN_OUT *PlanOut,
                                         uint32_t WmSelReg,
                                         uint32_t DtoCtrl)
 {
@@ -905,7 +981,11 @@ static int phx_dual_verify_pipe0_wm_dto(const PHX_DUAL_OPS *Ops,
     }
     if ((urgWm & BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_MASK) == 0u ||
         dramWm == 0xFFFFFFFFu) {
-        return PHX_DUAL_ERR_PANEL_INCOMPAT;
+        uint32_t liveWm = (dramWm == 0xFFFFFFFFu)
+                              ? dramWm
+                              : (urgWm & BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_MASK);
+        uint32_t reqWm = (dramWm == 0xFFFFFFFFu) ? 0u : 1u;
+        return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_WM_INVALID, liveWm, reqWm);
     }
     /* If Pipe 0 uses DPPCLK0_DTO, ensure lowering global DPPCLK back to single-panel
      * baseline on teardown cannot underclock Pipe 0 without modifying Pipe 0 DTO. */
@@ -919,12 +999,61 @@ static int phx_dual_verify_pipe0_wm_dto(const PHX_DUAL_OPS *Ops,
         mod = (dto0 & BC250_PHX_DCN314_DPPCLK_DTO_MODULO_MASK) >>
               BC250_PHX_DCN314_DPPCLK_DTO_MODULO_SHIFT;
         if (phase == 0u || mod == 0u || phase > mod) {
-            return PHX_DUAL_ERR_PANEL_INCOMPAT;
+            return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_DPPCLK0_DTO_PARAM,
+                                        dto0, (mod << 16u) | mod);
         }
         if (((uint64_t)PlanOut->BaseDppclkKhz * (uint64_t)phase * 102ULL) <
             ((uint64_t)PlanOut->Dml.pipe_dppclk_khz[0] * (uint64_t)mod * 100ULL)) {
-            return PHX_DUAL_ERR_PANEL_INCOMPAT;
+            uint32_t restoredKhz =
+                (uint32_t)(((uint64_t)PlanOut->BaseDppclkKhz * (uint64_t)phase) / (uint64_t)mod);
+            return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_DPPCLK0_DTO_UNDERCLOCK,
+                                        restoredKhz, PlanOut->Dml.pipe_dppclk_khz[0]);
         }
+    }
+    return PHX_DUAL_OK;
+}
+
+static int phx_dual_verify_pipe0_timing_ttu(const PHX_DUAL_OPS *Ops,
+                                            PHX_DUAL_PLAN_OUT *PlanOut,
+                                            uint32_t ReqCfg,
+                                            uint32_t Vstartup,
+                                            uint32_t RefToPix,
+                                            uint32_t GlobTtu,
+                                            uint32_t Surf0Ttu0)
+{
+    const uint32_t reqMask = BC250_PHX_DCN314_REQ_SWATH_HEIGHT_MASK |
+                             BC250_PHX_DCN314_REQ_CHUNK_SIZE_MASK |
+                             BC250_PHX_DCN314_REQ_MIN_CHUNK_SIZE_MASK;
+    uint32_t liveVstart, reqVstart, liveRef, reqRef, diff, tol, liveDeliv, reqDeliv;
+
+    if ((ReqCfg & reqMask) != (PlanOut->Pipe0Enc.ReqSizeConfig & reqMask)) {
+        return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_REQ_SIZE,
+                                    ReqCfg & reqMask, PlanOut->Pipe0Enc.ReqSizeConfig & reqMask);
+    }
+    liveVstart = Vstartup & BC250_PHX_DCN314_OTG_VSTARTUP_START_MASK;
+    reqVstart = PlanOut->PipeRegs[0].vstartup_start & BC250_PHX_DCN314_OTG_VSTARTUP_START_MASK;
+    if (liveVstart < reqVstart) {
+        return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_VSTARTUP, liveVstart, reqVstart);
+    }
+    liveRef = RefToPix & BC250_PHX_DCN314_REF_FREQ_TO_PIX_FREQ_MASK;
+    reqRef = PlanOut->Pipe0Enc.RefFreqToPixFreq & BC250_PHX_DCN314_REF_FREQ_TO_PIX_FREQ_MASK;
+    diff = (liveRef >= reqRef) ? (liveRef - reqRef) : (reqRef - liveRef);
+    tol = (reqRef / 20u) + 1u; /* +-5% clock/rounding margin */
+    if (liveRef == 0u || reqRef == 0u || diff > tol) {
+        return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_REF_TO_PIX, liveRef, reqRef);
+    }
+    if ((GlobTtu & BC250_PHX_DCN314_GLOBAL_TTU_MIN_VBLANK_MASK) == 0u) {
+        return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_GLOBAL_TTU_VBLANK,
+                                    GlobTtu,
+                                    PlanOut->Pipe0Enc.GlobalTtuCntl &
+                                        BC250_PHX_DCN314_GLOBAL_TTU_MIN_VBLANK_MASK);
+    }
+    liveDeliv = Surf0Ttu0 & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK;
+    reqDeliv = PlanOut->Pipe0Enc.Surf0TtuCntl0 & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK;
+    /* Smaller REFCYC_PER_REQ_DELIVERY = stricter urgency; reject looser live TTU. */
+    if (liveDeliv == 0u || reqDeliv == 0u || liveDeliv > (reqDeliv + (reqDeliv / 20u) + 1u)) {
+        return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_SURF0_TTU_DELIV,
+                                    liveDeliv, reqDeliv);
     }
     return PHX_DUAL_OK;
 }
@@ -933,7 +1062,7 @@ static int phx_dual_verify_pipe0_wm_dto(const PHX_DUAL_OPS *Ops,
  * shared watermark state, and DPPCLK0_DTO satisfy the 2-pipe DML result and
  * 1-pipe restore baseline BEFORE writing any hardware register. */
 static int phx_dual_verify_pipe0_compat(const PHX_DUAL_OPS *Ops,
-                                        const PHX_DUAL_PLAN_OUT *PlanOut)
+                                        PHX_DUAL_PLAN_OUT *PlanOut)
 {
     uint32_t hubp0Cntl = 0u;
     uint32_t reqCfg = 0u;
@@ -943,12 +1072,19 @@ static int phx_dual_verify_pipe0_compat(const PHX_DUAL_OPS *Ops,
     uint32_t vstartup = 0u;
     uint32_t wmSelReg = 0u;
     uint32_t dtoCtrl = 0u;
-    uint32_t reqMask;
-    uint32_t liveDeliv, reqDeliv, liveRef, reqRef, diff, tol;
+    int rc;
 
+    memset(&PlanOut->CompatDiag, 0, sizeof(PlanOut->CompatDiag));
     if (PlanOut->Dml.unbounded_req_mode != 0u ||
         PlanOut->Dml.det_size_kb[0] != PlanOut->LiveDet0 * NAGI_PHX_DML_DET_SEG_KB) {
-        return PHX_DUAL_ERR_PANEL_INCOMPAT;
+        uint32_t liveVal = (PlanOut->Dml.unbounded_req_mode != 0u)
+                               ? PlanOut->Dml.unbounded_req_mode
+                               : PlanOut->Dml.det_size_kb[0];
+        uint32_t reqVal = (PlanOut->Dml.unbounded_req_mode != 0u)
+                              ? 0u
+                              : (PlanOut->LiveDet0 * NAGI_PHX_DML_DET_SEG_KB);
+        return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_DET0_OR_UNBOUNDED,
+                                    liveVal, reqVal);
     }
     if (Ops->ReadSeg2(Ops->Ctx, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &hubp0Cntl) != 0 ||
         Ops->ReadSeg2(Ops->Ctx, BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG, &reqCfg) != 0 ||
@@ -969,31 +1105,75 @@ static int phx_dual_verify_pipe0_compat(const PHX_DUAL_OPS *Ops,
          BC250_PHX_DCN314_DCHUBP_CNTL_VTG_SEL_SHIFT) != 0u ||
         (((hubp0Cntl & BC250_PHX_DCN314_DCHUBP_CNTL_VREADY_AFTER_VSYNC) != 0u) ? 1u : 0u) !=
             PlanOut->Pipe0Enc.VreadyAtOrAfterVsync) {
-        return PHX_DUAL_ERR_PANEL_INCOMPAT;
+        return phx_dual_fail_compat(Ops, PlanOut, PHX_DUAL_COMPAT_HUBP0_CNTL,
+                                    hubp0Cntl, PlanOut->Pipe0Enc.VreadyAtOrAfterVsync);
     }
-    reqMask = BC250_PHX_DCN314_REQ_SWATH_HEIGHT_MASK |
-              BC250_PHX_DCN314_REQ_CHUNK_SIZE_MASK |
-              BC250_PHX_DCN314_REQ_MIN_CHUNK_SIZE_MASK;
-    if ((reqCfg & reqMask) != (PlanOut->Pipe0Enc.ReqSizeConfig & reqMask) ||
-        (vstartup & BC250_PHX_DCN314_OTG_VSTARTUP_START_MASK) <
-            (PlanOut->PipeRegs[0].vstartup_start & BC250_PHX_DCN314_OTG_VSTARTUP_START_MASK)) {
-        return PHX_DUAL_ERR_PANEL_INCOMPAT;
-    }
-    liveRef = refToPix & BC250_PHX_DCN314_REF_FREQ_TO_PIX_FREQ_MASK;
-    reqRef = PlanOut->Pipe0Enc.RefFreqToPixFreq & BC250_PHX_DCN314_REF_FREQ_TO_PIX_FREQ_MASK;
-    diff = (liveRef >= reqRef) ? (liveRef - reqRef) : (reqRef - liveRef);
-    tol = (reqRef / 20u) + 1u; /* +-5% clock/rounding margin */
-    if (liveRef == 0u || reqRef == 0u || diff > tol ||
-        (globTtu & BC250_PHX_DCN314_GLOBAL_TTU_MIN_VBLANK_MASK) == 0u) {
-        return PHX_DUAL_ERR_PANEL_INCOMPAT;
-    }
-    liveDeliv = surf0Ttu0 & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK;
-    reqDeliv = PlanOut->Pipe0Enc.Surf0TtuCntl0 & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK;
-    /* Smaller REFCYC_PER_REQ_DELIVERY = stricter urgency; reject looser live TTU. */
-    if (liveDeliv == 0u || reqDeliv == 0u || liveDeliv > (reqDeliv + (reqDeliv / 20u) + 1u)) {
-        return PHX_DUAL_ERR_PANEL_INCOMPAT;
+    rc = phx_dual_verify_pipe0_timing_ttu(Ops, PlanOut, reqCfg, vstartup, refToPix,
+                                          globTtu, surf0Ttu0);
+    if (rc != PHX_DUAL_OK) {
+        return rc;
     }
     return phx_dual_verify_pipe0_wm_dto(Ops, PlanOut, wmSelReg, dtoCtrl);
+}
+
+int PhxDualProbePipe0Compat(const PHX_DUAL_OPS *Ops,
+                            PHX_DCHUB_REFCLK_KHZ DchubRefclk,
+                            const NagiPhxDmlModeIn *PanelDml,
+                            PHX_DUAL_COMPAT_DIAG *OutDiag)
+{
+    uint32_t hubp0Cntl = 0u, det0Reg = 0u, liveDet0;
+    NagiPhxDmlPipesIn dmlIn;
+    BC250_PHX_DCN314_RQ_DLG_TTU_IN encIn;
+    PHX_DUAL_PLAN_OUT planOut;
+    int rc;
+
+    if (OutDiag != NULL) {
+        memset(OutDiag, 0, sizeof(*OutDiag));
+    }
+    if (Ops == NULL || PanelDml == NULL || OutDiag == NULL ||
+        Ops->ReadSeg1 == NULL || Ops->ReadSeg2 == NULL || Ops->DmlCalcPipesRegs == NULL) {
+        return PHX_DUAL_ERR_INVALID;
+    }
+    phx_dual_capture_gop_snapshot(Ops, NULL, OutDiag);
+    if (DchubRefclk.Khz < 10000u || DchubRefclk.Khz > 100000u) {
+        return PHX_DUAL_ERR_DML;
+    }
+    if (Ops->ReadSeg2(Ops->Ctx, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &hubp0Cntl) != 0 ||
+        Ops->ReadSeg2(Ops->Ctx, BC250_PHX_DCN314_DCHUBBUB_DET0_CTRL, &det0Reg) != 0) {
+        return PHX_DUAL_ERR_MMIO;
+    }
+    if ((hubp0Cntl & BC250_PHX_DCN314_DCHUBP_CNTL_UNBOUNDED_REQ_MODE) != 0u) {
+        return PHX_DUAL_ERR_UNBOUNDED;
+    }
+    liveDet0 = (det0Reg & BC250_PHX_DCN314_DCHUBBUB_DET_SIZE_CURRENT_MASK) >>
+               BC250_PHX_DCN314_DCHUBBUB_DET_SIZE_CURRENT_SHIFT;
+    if (liveDet0 == 0u || liveDet0 > PHX_ROUTE_MAX_PER_PIPE_DET) {
+        return PHX_DUAL_ERR_CRB;
+    }
+    memset(&planOut, 0, sizeof(planOut));
+    memset(&dmlIn, 0, sizeof(dmlIn));
+    dmlIn.pipe_count = 1u;
+    dmlIn.det_size_kb = liveDet0 * NAGI_PHX_DML_DET_SEG_KB;
+    dmlIn.modes[0] = *PanelDml;
+    if (Ops->DmlCalcPipesRegs(Ops->Ctx, &dmlIn, DchubRefclk, &planOut.Dml, planOut.PipeRegs) != 0 ||
+        planOut.Dml.supported == 0u || planOut.Dml.dispclk_khz == 0u ||
+        planOut.Dml.pipe_dppclk_khz[0] == 0u) {
+        return PHX_DUAL_ERR_DML;
+    }
+    planOut.LiveDet0 = liveDet0;
+    planOut.BaseDispclkKhz = planOut.Dml.dispclk_khz;
+    planOut.BaseDcfclkKhz = planOut.Dml.dcfclk_khz;
+    planOut.BaseDppclkKhz = PhxDualComputeSmuDppclkKhz(&planOut.Dml, 1u);
+    phx_dual_copy_dml_rq_dlg(&planOut.PipeRegs[0], &encIn);
+    if (!Bc250PhxDcn314EncodeRqDlgTtu(&encIn, &planOut.Pipe0Enc)) {
+        return PHX_DUAL_ERR_DML;
+    }
+    rc = phx_dual_verify_pipe0_compat(Ops, &planOut);
+    if (rc == PHX_DUAL_OK) {
+        phx_dual_capture_gop_snapshot(Ops, &planOut, &planOut.CompatDiag);
+    }
+    *OutDiag = planOut.CompatDiag;
+    return rc;
 }
 
 static int phx_dual_plan_and_dml(const PHX_DUAL_OPS *Ops,
@@ -1238,7 +1418,9 @@ int PhxDualBringUpPipe1(const PHX_DUAL_OPS *Ops,
     }
     Pipe->FailedStep = 0u;
     Pipe->LastError = 0u;
+    memset(&Pipe->CompatDiag, 0, sizeof(Pipe->CompatDiag));
     rc = phx_dual_plan_and_dml(Ops, Caps, Pipe, Req, &planOut);
+    Pipe->CompatDiag = planOut.CompatDiag;
     if (rc != PHX_DUAL_OK) {
         Pipe->LastError = (uint32_t)(-rc);
         return rc;

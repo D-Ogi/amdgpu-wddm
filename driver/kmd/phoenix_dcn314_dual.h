@@ -68,6 +68,37 @@ PhxDchubRefclkFromGlobalTimer(uint32_t GlobalTimerCntl)
     return r;
 }
 
+/* Exact failing check ID reported by Pipe 0 compatibility verification. */
+typedef enum _PHX_DUAL_COMPAT_REASON {
+    PHX_DUAL_COMPAT_OK = 0,
+    PHX_DUAL_COMPAT_DET0_OR_UNBOUNDED = 1,
+    PHX_DUAL_COMPAT_HUBP0_CNTL = 2,
+    PHX_DUAL_COMPAT_REQ_SIZE = 3,
+    PHX_DUAL_COMPAT_VSTARTUP = 4,
+    PHX_DUAL_COMPAT_REF_TO_PIX = 5,
+    PHX_DUAL_COMPAT_GLOBAL_TTU_VBLANK = 6,
+    PHX_DUAL_COMPAT_SURF0_TTU_DELIV = 7,
+    PHX_DUAL_COMPAT_WM_INVALID = 8,
+    PHX_DUAL_COMPAT_DPPCLK0_DTO_PARAM = 9,
+    PHX_DUAL_COMPAT_DPPCLK0_DTO_UNDERCLOCK = 10
+} PHX_DUAL_COMPAT_REASON;
+
+typedef struct _PHX_DUAL_COMPAT_DIAG {
+    uint32_t Reason;
+    uint32_t LiveVal;
+    uint32_t ReqVal;
+    uint32_t VstartupRaw;
+    uint32_t VstartupLive;
+    uint32_t VstartupReq;
+    uint32_t DtoCtrl;
+    uint32_t Dto0Param;
+    uint32_t BaseDppclkKhz;
+    uint32_t Pipe0DppclkKhz;
+    uint32_t WmSel;
+    uint32_t UrgWm;
+    uint32_t DramWm;
+} PHX_DUAL_COMPAT_DIAG;
+
 /* Single explicit lifecycle state for Pipe 1 (zero scattered paired booleans). */
 typedef enum _PHX_EXT_STATE {
     PHX_EXT_STATE_IDLE = 0,
@@ -156,6 +187,7 @@ typedef struct _PHX_EXT_PIPE {
     uint32_t PanelPixelClockKhz;
     uint32_t LastError;
     uint32_t FailedStep;
+    PHX_DUAL_COMPAT_DIAG CompatDiag;
     uint32_t StartBlanked;
     uint32_t ExplicitBlanked;
     uint32_t Pipe1Draining;
@@ -192,6 +224,17 @@ int PhxDualSmuClockSatisfies(uint32_t RequestedKhz, uint32_t ActualKhz);
 
 /* Compare two exact validated external stream timings (1 = identical, 0 = differs). */
 int PhxDualTimingEquals(const PHX_EXT_LINK_TIMING *A, const PHX_EXT_LINK_TIMING *B);
+
+/* Return a stable ASCII name for a PHX_DUAL_COMPAT_REASON code. */
+const char *PhxDualCompatReasonName(uint32_t Reason);
+
+/* Read-only startup probe of live Pipe 0 compatibility against 1-pipe panel
+ * DML baseline (zero register writes). Populates OutDiag with live GOP
+ * register snapshot (VSTARTUP, DPPCLK0_DTO, ARB WM) and exact failing check. */
+int PhxDualProbePipe0Compat(const PHX_DUAL_OPS *Ops,
+                            PHX_DCHUB_REFCLK_KHZ DchubRefclk,
+                            const NagiPhxDmlModeIn *PanelDml,
+                            PHX_DUAL_COMPAT_DIAG *OutDiag);
 
 /* Reset PHX_EXT_PIPE state cleanly. */
 void PhxDualPipeInit(PHX_EXT_PIPE *Pipe);

@@ -988,6 +988,42 @@ PhxDualKmdBuildPanelDml(_In_ const PHOENIX_DCN314_STATE *Dcn,
     OutPanel->output_type = NAGI_PHX_DML_OUT_EDP;
 }
 
+/* Read-only startup probe of live Pipe 0 GOP-owned registers (VSTARTUP,
+ * DPPCLK0_DTO, ARB watermarks) and 1-pipe DML compatibility check. Performs
+ * ZERO register writes. */
+void
+PhoenixDcn314LogPipe0StartupDiag(_In_ const BC250_DEVICE *Device)
+{
+    PHOENIX_KMD_STATE *kmd = (Device != NULL) ? (PHOENIX_KMD_STATE *)Device->PhoenixKmd : NULL;
+    PHOENIX_DCN314_STATE *dcn = (kmd != NULL) ? &kmd->Dcn314 : NULL;
+    PHX_DUAL_KMD_CTX ioCtx;
+    PHX_DUAL_OPS ops;
+    NagiPhxDmlModeIn panelDml;
+    PHX_DUAL_COMPAT_DIAG diag;
+    PHX_DCHUB_REFCLK_KHZ dchubClk;
+    uint32_t gtimer = 0u;
+    int rc;
+
+    if (Device == NULL || kmd == NULL || dcn == NULL || dcn->HwAccessLost) {
+        return;
+    }
+    PhxDualKmdBuildOps((BC250_DEVICE *)Device, kmd, dcn, PHX_DDC_ENGINES, &ioCtx, &ops);
+    if (PhxDualKmdReadSeg2(&ioCtx, BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL, &gtimer) != 0 ||
+        gtimer == 0xFFFFFFFFu) {
+        gtimer = 0u;
+    }
+    dchubClk = PhxDchubRefclkFromGlobalTimer(gtimer);
+    PhxDualKmdBuildPanelDml(dcn, &ioCtx, &panelDml);
+    rc = PhxDualProbePipe0Compat(&ops, dchubClk, &panelDml, &diag);
+
+    GuardLog("phx-ext: probe pipe0 vstart=0x%08X(%u) dto=0x%08X/0x%08X wm=%u:0x%08X/0x%08X",
+             diag.VstartupRaw, diag.VstartupLive, diag.DtoCtrl, diag.Dto0Param,
+             diag.WmSel, diag.UrgWm, diag.DramWm);
+    GuardLog("phx-ext: probe pipe0 compat rc=%d check=%.24s live=0x%X req=0x%X dpp=%u/%u vstart_req=%u",
+             rc, PhxDualCompatReasonName(diag.Reason), diag.LiveVal, diag.ReqVal,
+             diag.BaseDppclkKhz, diag.Pipe0DppclkKhz, diag.VstartupReq);
+}
+
 static void
 PhxDualKmdSeedPanelRoute(_In_ const PHOENIX_DCN314_STATE *Dcn,
                          _In_ const PHX_DUAL_KMD_CTX *IoCtx,
@@ -1485,6 +1521,15 @@ PhxDualKmdCommitLocked(_Inout_ BC250_DEVICE *Device,
     if (rc != PHX_DUAL_OK) {
         GuardLog("phx-ext: pipe1 bring-up refused rc=%d step=%u err=%u dchub=%u kHz (pipe0 untouched)",
                  rc, Dcn->ExtPipe.FailedStep, Dcn->ExtPipe.LastError, Req->DchubRefclk.Khz);
+        if (rc == PHX_DUAL_ERR_PANEL_INCOMPAT) {
+            const PHX_DUAL_COMPAT_DIAG *cd = &Dcn->ExtPipe.CompatDiag;
+            GuardLog("phx-ext: pipe0 incompat check=%.24s live=0x%X req=0x%X vstart=%u/%u",
+                     PhxDualCompatReasonName(cd->Reason), cd->LiveVal, cd->ReqVal,
+                     cd->VstartupLive, cd->VstartupReq);
+            GuardLog("phx-ext: pipe0 snap dto=0x%X/0x%X dpp=%u/%u wm=%u:0x%X/0x%X",
+                     cd->DtoCtrl, cd->Dto0Param, cd->BaseDppclkKhz, cd->Pipe0DppclkKhz,
+                     cd->WmSel, cd->UrgWm, cd->DramWm);
+        }
         if (recommitInPlace) {
             (void)PhxDualKmdTeardownLocked(Device, Kmd, Dcn, FALSE, FALSE);
         }
