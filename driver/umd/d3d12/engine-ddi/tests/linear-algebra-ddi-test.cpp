@@ -747,6 +747,11 @@ void test_caps() {
         MockCaps empty_op1 = make_valid_mock_caps();
         empty_op1.empty_mandatory_op = true;
         check_fails_closed(empty_op1, "0x45a empty mandatory op 1");
+        empty_op1.provide_explicit_query_forms = true;
+        empty_op1.query_forms = {2u, 2u, 2u, 2u, 2u, 2u};
+        check_fails_closed(empty_op1, "0x45b enumeration with empty mandatory op 1");
+        empty_op1.query_forms.WaveMatrixMultiply = sm::kLinearAlgebraQueryFormBoth;
+        check_fails_closed(empty_op1, "0x45b both forms with empty mandatory op 1");
 
         MockCaps mismatch = make_valid_mock_caps();
         mismatch.corrupt_pass2_count = true;
