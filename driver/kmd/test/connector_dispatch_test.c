@@ -12,6 +12,7 @@
 #else
 #include "wave_snapshot.h"
 #include "../shim/include/bc250_hip_journal.h"
+#include "../contract/nagi_telemetry.h"
 static void Bc250EscapeCommandsUnique(void) { }
 #endif
 #define main ConnectorHelperTests
@@ -52,7 +53,7 @@ typedef struct { D3DKMT_HANDLE hAdapter; } D3DKMT_CLOSEADAPTER;
 #define LabEscapeDcnFlip 8
 #define LabEscapeFbdump 9
 #define LabEscapeSdma 10
-static unsigned UnexpectedCalls,HipCalls,Opens,Closes,KmtCalls,CheckCliPayload;
+static unsigned UnexpectedCalls,HipCalls,TelemetryCalls,Opens,Closes,KmtCalls,CheckCliPayload;
 static NTSTATUS LastKmtResult;
 static void Unexpected(void) { ++UnexpectedCalls;CHECK(0); }
 /* These endpoints must never run for the commands tested here. */
@@ -115,6 +116,15 @@ static NTSTATUS HipJournalEscape(void* d,const DXGKARG_ESCAPE* e)
     if(e->PrivateDriverDataSize<sizeof(*p))return STATUS_INVALID_PARAMETER;
     return STATUS_ACCESS_DENIED;
 }
+/* The telemetry surface has its handler in telemetry.c, which this gate does not extract. The stand-in records
+ * that the variable-size dispatcher routed the command, with the device and the packet of the caller. */
+static NTSTATUS TelemetryEscapeDispatch(BC250_DEVICE* d,const DXGKARG_ESCAPE* e)
+{
+    const BC250_ESCAPE* p=e->pPrivateDriverData;
+    CHECK(d==DeviceSeen && p!=NULL && p->Command==NAGI_ESCAPE_GET_TELEMETRY);
+    ++TelemetryCalls;
+    return STATUS_ACCESS_DENIED;
+}
 
 /* ACTUAL_DISPATCH */
 
@@ -147,7 +157,7 @@ static void PrintStatus(const char* what,NTSTATUS status) { (void)what;(void)sta
 
 static void ResetDispatch(BC250_DEVICE* d,BC250_ESCAPE_CONNECTOR_REPLUG_DATA* p)
 {
-    Reset(d,p);HipCalls=UnexpectedCalls=Opens=Closes=KmtCalls=CheckCliPayload=0;
+    Reset(d,p);HipCalls=TelemetryCalls=UnexpectedCalls=Opens=Closes=KmtCalls=CheckCliPayload=0;
     LastKmtResult=STATUS_DEVICE_BUSY;
 }
 static NTSTATUS Send(BC250_ESCAPE_CONNECTOR_REPLUG_DATA* p,unsigned size,unsigned flags)
@@ -206,6 +216,21 @@ int main(void)
          * command with replug-sized bytes must still reach HIP and be refused. */
         h.Command=BC250_HIP_JOURNAL_COMMAND;
         CHECK(EscapeOn(17,&h,64,1)==STATUS_INVALID_PARAMETER && HipCalls==2 && !Queues);
+    }
+    {
+        /* The telemetry command rides the same variable-size branch as the HIP journal: it is routed before the
+         * fixed BC250_ESCAPE size check, so a packet smaller than that structure still reaches its handler, and
+         * the handler owns every refusal. A packet below the 8-byte magic/command header reaches nothing. */
+        BC250_ESCAPE t={0};
+        ResetDispatch(&d,&p);t.Magic=BC250_ESCAPE_MAGIC;t.Command=NAGI_ESCAPE_GET_TELEMETRY;
+        CHECK(EscapeOn(17,&t,sizeof(t),1)==STATUS_ACCESS_DENIED && TelemetryCalls==1 && !HipCalls &&
+              !Queues && !UnexpectedCalls);
+        CHECK(EscapeOn(17,&t,8,1)==STATUS_ACCESS_DENIED && TelemetryCalls==2 && !Queues);
+        ResetDispatch(&d,&p);t.Magic=BC250_ESCAPE_MAGIC;t.Command=NAGI_ESCAPE_GET_TELEMETRY;
+        CHECK(EscapeOn(17,&t,7,1)==STATUS_INVALID_PARAMETER && !TelemetryCalls && !Queues);
+        /* A wrong magic word is not this command either, whatever the command field says. */
+        ResetDispatch(&d,&p);t.Magic=BC250_ESCAPE_MAGIC^1u;t.Command=NAGI_ESCAPE_GET_TELEMETRY;
+        CHECK(EscapeOn(17,&t,sizeof(t),1)==STATUS_INVALID_PARAMETER && !TelemetryCalls && !Queues);
     }
     {
         /* The typed CEC surface (escape 40). The dispatcher admits it with NoAdapterSynchronization alone, which

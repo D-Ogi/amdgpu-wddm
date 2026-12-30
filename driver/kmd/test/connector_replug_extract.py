@@ -37,7 +37,8 @@ def main():
         raise SystemExit("\n".join(errors))
     names = {c["name"] for c in commands}
     checks = (here.parent / "escape_commands.h").read_text(encoding="utf-8")
-    covered = set(re.findall(r"case (BC250_\w+):", checks))
+    # One numeric namespace holds both prefixes: a NAGI_ESCAPE_* command counts as covered too.
+    covered = set(re.findall(r"case ((?:BC250|NAGI)_\w+):", checks))
     if names != covered:
         raise SystemExit(f"Escape namespace check differs: missing {sorted(names-covered)}, extra {sorted(covered-names)}")
     # BD-195: the disable re-arm bound and its result type come with the decision, so that the test reads the
@@ -68,7 +69,10 @@ def main():
     # guards. Only hardware/token endpoints are mocked by the host fixture.
     cli = (here.parents[2] / "tools/win/bc250kmd_cli/bc250kmd_cli.c").read_text(encoding="utf-8")
     dispatch = (here / "connector_dispatch_test.c").read_text(encoding="utf-8")
-    actual_dispatch = body(display, "WddmDiagnosticAllowed") + "\n\n" + body(display, "Bc250Escape")
+    # The variable-size commands are routed ahead of the fixed-size check, in a helper of the dispatcher, so the
+    # complete dispatcher is both functions.
+    actual_dispatch = "\n\n".join(body(display, name) for name in
+                                  ("WddmDiagnosticAllowed", "Bc250VariableEscape", "Bc250Escape"))
     # SendEscapeFlags reads the adapter handle of the current action: take its declaration from the client too.
     handle = re.findall(r"(?m)^static [^;(]*(?:\([^;)]*\)[^;(]*)?\bg_ActionHandle;$", cli)
     if len(handle) != 1:
