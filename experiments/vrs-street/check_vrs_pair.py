@@ -27,6 +27,8 @@ def check(report):
     counter_key, timer_key = BLOOM_FIELDS if bloom else OPAQUE_FIELDS
     other_fields = OPAQUE_FIELDS if bloom else BLOOM_FIELDS
     prefix = "diagnostic_bloom_" if bloom else "diagnostic_"
+    control = bloom and requested["segment"] == prefix + "1x1"
+    second = "1x1" if control else "requested"
     for key in ("api", "gpu", "vendor_id", "device_id", "width", "height",
                 "preset", "shader_model", "suite_hash"):
         require(key in off and key in requested and off[key] == requested[key], key)
@@ -40,7 +42,7 @@ def check(report):
     for run, enabled in ((off, False), (requested, True)):
         require(run["ok"] is True and run["valid"] is True, "invalid pass")
         require(run.get("vrs_target") == "bloom" if bloom else "vrs_target" not in run, "target")
-        require(run["segment"] == prefix + ("requested" if enabled else "off"), "order")
+        require(run["segment"] == prefix + (second if enabled else "off"), "order")
         require(run["vrs_requested"] is enabled and run["vrs_diagnostics"] is True, "mode")
         require(run["vrs_outside_release_score"] is True, "score")
         require(run["vrs_fps_change_percent"] is None, "claim")
@@ -62,6 +64,7 @@ def check(report):
                 peak = image.get("max_channel_error_8bit")
                 require(type(peak) is int and worst <= peak <= 255 and
                         image.get("max_channel_frame") in image["frames"], "peak channel error")
+                require(not control or peak == 0, "1x1 RGB mismatch")
         else:
             require(image is None, "unexpected comparison")
         require(run["vrs_execution"] == "unknown", "unproven implementation")
@@ -139,6 +142,7 @@ def paired_counts(report):
         rows.append(row)
     if bloom:
         return dict(frames=rows, vrs_target="bloom", usage_verified=False, execution="unknown",
+                    segment=requested["segment"],
                     ps_off=totals[0], ps_requested=totals[1],
                     ps_reduction_percent=ps_reduction_percent(*totals),
                     median_interval_change_us=median(r["interval_change_us"] for r in rows)
@@ -205,7 +209,13 @@ def test_bloom(pair):
            ("vrs_bloom_interval_us", [1]*119), ("vrs_bloom_ps_invocations", [0]*120),
            ("vrs_bloom_ps_invocations", [True]*120), ("vrs_bloom_ps_invocations", [1]*121)]
     expect_invalid(bloom, bad)
-    print("PASS 2 valid bloom pairs,", len(bad), "invalid bloom pairs")
+    on["segment"] = "diagnostic_bloom_1x1"
+    zero = dict(image, mean_rgb_mae_8bit=0, worst_rgb_mae_8bit=0, max_channel_error_8bit=0)
+    on["vrs_image_comparison"] = zero
+    on["vrs_bloom_ps_invocations"] = off["vrs_bloom_ps_invocations"]
+    require(paired_counts(bloom)["segment"] == on["segment"], "1x1 control")
+    expect_invalid(bloom, [("vrs_image_comparison", dict(zero, max_channel_error_8bit=1))])
+    print("PASS 3 valid bloom pairs,", len(bad) + 1, "invalid bloom pairs")
 
 
 def test():
@@ -323,6 +333,7 @@ if __name__ == "__main__":
                 requested = report["results"][1]
                 bloom = requested.get("vrs_target") == "bloom"
                 if bloom:
+                    print("Bloom comparison:", requested["segment"])
                     print("Bloom PS totals (off, requested):", totals)
                     print("Bloom PS reduction (%):", ps_reduction_percent(*totals))
                 else:

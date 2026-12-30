@@ -549,6 +549,17 @@ void TestVrsReport() {
     EXPECT(bloom.find("\"vrs_usage_verified\": false") != std::string::npos);
     EXPECT(bloom.find("\"vrs_map_cost_included\": false") != std::string::npos);
     EXPECT(bloom.find("\"vrs_requested\": true") != std::string::npos);
+
+    run.segment = "diagnostic_bloom_1x1";
+    EXPECT(report().find("\"vrs_requested\": true") != std::string::npos);
+    run.valid = false;
+    run.invalidReason = "vrs_1x1_rgb_mismatch";
+    const uint8_t black[4]{}, changed[4]{1, 0, 0, 0};
+    for (auto frame : kRateFrames)
+        EXPECT(run.rateError.Add(frame, frame, black, 4, 4, frame == 120 ? changed : black, 4, 4, 1, 1));
+    const auto mismatch = report();
+    EXPECT(mismatch.find("\"max_channel_error_8bit\":1") != std::string::npos);
+    EXPECT(mismatch.find("\"max_channel_frame\":120") != std::string::npos);
 }
 
 void TestVrsEvidence() {
