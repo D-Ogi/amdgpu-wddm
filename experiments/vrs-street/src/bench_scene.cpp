@@ -1024,7 +1024,8 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
                 jf << "null,\n";
             }
             jf << "      \"vrs_image_comparison\": ";
-            if (r.valid && r.rateError.count) {
+            // A failed 1x1 control still has a complete comparison.
+            if (r.rateError.count == std::size(kRateFrames)) {
                 jf << "{\"frames\":[";
                 for (size_t j = 0; j < std::size(kRateFrames); ++j)
                     jf << (j ? "," : "") << kRateFrames[j];

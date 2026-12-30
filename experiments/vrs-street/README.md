@@ -42,9 +42,13 @@ Keep the background load the same. Run the diagnostic separately.
     nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-compare --vrs-bloom --vrs-order "on,off" --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json bloom-reverse.json
     nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-diagnostics --vrs-bloom --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json bloom-diagnostic.json
     python check_vrs_pair.py bloom-diagnostic.json
+    nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-diagnostics --vrs-bloom --vrs-order "off,1x1" --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json bloom-control.json
+    python check_vrs_pair.py bloom-control.json
 
 The `1x1` control makes the same four rate calls with full rate.
-Use `--vrs-order "off,1x1"` to check their cost. Use `"1x1,on"` to check
+The control diagnostic fails if any sampled RGB value differs from off.
+For timed pairs use `--vrs-order "off,1x1"` to check the cost of the calls.
+Use `"1x1,on"` to check
 the effect of coarse shading. Reverse both orders to check for drift.
 
 The report labels both passes with `vrs_target` set to `bloom`.
@@ -142,7 +146,7 @@ The `1x1` control runs all three dispatches and binds the image. Only
 the final rate code changes. Look for `vrs_map_1x1` in the JSON segment.
 A timed pass with a bound map reports unverified usage.
 
-Run the diagnostic pair separately. It always runs `off,on`. Use the same
+Run the opaque diagnostic separately. It always runs `off,on`. Use the same
 scene settings as the timed pair.
 
     nagi_bench.exe --api d3d12 --mode single --scene s1 --vrs-diagnostics --width 1920 --height 1080 --preset ultra --foliage off --no-audio --json diagnostic.json

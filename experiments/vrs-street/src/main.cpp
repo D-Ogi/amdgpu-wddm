@@ -844,6 +844,7 @@ static void PrintUsage() {
         "  --foliage off|a|b              Street only: none (default), cutout sprigs, opaque leaves\n"
         "  --vrs-compare                  D3D12 street only, timed frames 60..179, outside score\n"
         "  --vrs-order A,B                Timed pair of distinct passes from off, 1x1, on (default off,on)\n"
+        "                                 Bloom diagnostics also allow off,1x1 to check exact RGB equality\n"
         "  --fixed-step                   Deterministic 60Hz camera step\n"
         "  --model <path.npack>           Path to cooked Nagi Studio asset pack (auto-detected)\n"
         "  --no-model                     Run procedural stage without Nagi Studio model\n"
@@ -1080,8 +1081,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Use --vrs-bloom with --vrs-compare or --vrs-diagnostics.\n");
         return 2;
     }
-    if (rateOrder && (!compareRates || cfg.vrsDiagnostics)) {
-        std::fprintf(stderr, "Use --vrs-order only with a timed --vrs-compare pair.\n");
+    const vrs::PassOrder bloomControl{vrs::StreetPass::Off, vrs::StreetPass::Map1x1};
+    if (rateOrder && (!compareRates || (cfg.vrsDiagnostics && !(cfg.vrsBloom && *rateOrder == bloomControl)))) {
+        std::fprintf(stderr, "Use --vrs-order with a timed pair or off,1x1 with bloom diagnostics.\n");
         return 2;
     }
     if (compareRates) {
@@ -1240,7 +1242,13 @@ int main(int argc, char** argv) {
                             break;
                         }
                     }
-                    if (run.valid) run.rateError = error;
+                    if (run.valid) {
+                        run.rateError = error;
+                        if (control && error.peak != 0) {
+                            run.valid = false;
+                            run.invalidReason = "vrs_1x1_rgb_mismatch";
+                        }
+                    }
                     results.front().rateImages.clear();
                     run.rateImages.clear();
                 }
