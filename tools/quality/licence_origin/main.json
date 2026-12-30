@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5859,
+  "ours": 5950,
   "mixed": 79,
   "foreign": 120
  },
@@ -20567,6 +20567,461 @@
    "reason": "no sign of content of another author"
   },
   "experiments/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/.gitignore": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/build.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/check_vrs_pair.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/shader_list.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/api_validation.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/api_validation.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/arch_detail.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/audio_player.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/audio_player.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/backend_d3d11.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/backend_d3d12.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/backend_vulkan.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/bench_common.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/bench_scene.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/bench_unit_test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/bridge_arch_mesh.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/chase_camera.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/chase_camera.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/coupe_finish.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/coupe_trim.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/coupe_trim.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd_d3d11.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd_d3d11.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd_d3d12.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd_d3d12.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd_vulkan.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/crowd_vulkan.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/day_sky.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/drive_motion.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/drive_motion.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/drive_timing.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/foliage_r2_mesh.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/foliage_r2_mesh.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/foliage_r3_mesh.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/foliage_r3_mesh.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/glass_facade.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/gpu_passes.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/gpu_passes.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/hedge.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/job_pool.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/main.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/material_bank.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/material_bank.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/night_drive_scene.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/night_drive_scene.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/night_drive_scene.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/night_drive_sky.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/rail_bracket.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/rail_bracket.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/road_optics.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/road_reflection.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/scene_concert.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/scene_desc.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/scene_s1_street.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/scene_stubs.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders_cb.hlsli": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders_concert.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders_mesh.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders_post_concert.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders_post_display.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders_post_sm69.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders_post_world_sm69.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/shaders_world.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/street_stream.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/street_surfaces.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/tire_spray.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/tire_spray.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/traffic_frame.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/traffic_limits.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/traffic_road.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/traffic_sim.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/traffic_sim.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/traffic_state.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/traffic_vehicle_mesh.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vehicle.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vehicle.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vrs_d3d12.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vrs_d3d12.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vrs_evidence.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vrs_histogram.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vrs_map.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vrs_observe.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vrs_observe.inl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/vrs_observe.inl.license": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/wheel_history.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "experiments/vrs-street/src/wheel_pose.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
