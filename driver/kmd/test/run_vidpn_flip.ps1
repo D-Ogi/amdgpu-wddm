@@ -82,7 +82,7 @@ param(
                  'detach-retires-clone-source',
                  'writer-skip-admission-gate',
                  'writer-skip-stale-epoch-end',
-                 'otg-bind-skips-last-target', 'otg-bind-swallows-sync-failure',
+                 'otg-bind-skips-last-target', 'otg-bind-swallows-sync-failure', 'stopped-route-drops-record',
                  'destroy-skip-section-failure',
                  'tdr-skip-otg-invalidate',
                  'tdr-skip-epoch-advance',
@@ -440,6 +440,10 @@ $mutations = [ordered]@{
     'otg-bind-skips-last-target' = @{ find = "        if (req->SourceId < count && req->TargetId != 0u &&`n            req->TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu) {`n            wddm->Source[req->SourceId].LastTargetId = req->TargetId;`n        }"
         with = '        (void)count;'
         why = 'WddmOtgBindLocked fails to seed Source[SourceId].LastTargetId on route acceptance' }
+    'stopped-route-drops-record' = @{
+        find = "    InterlockedExchange64(&source->ScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
+        with = "    InterlockedExchange64(&source->ScanoutObject, 0);`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
+        why = 'a flip deferred by a stopped route loses the teardown record of the surface its restore programs' }
     'otg-bind-swallows-sync-failure' = @{
         find = "        return st;`n    }`n    (void)WddmOtgBindLocked(&req);"
         with = "        return STATUS_SUCCESS;`n    }`n    (void)WddmOtgBindLocked(&req);"

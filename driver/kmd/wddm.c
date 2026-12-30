@@ -16092,6 +16092,14 @@ static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC
 // Target OTG route disappeared between Check and Flip (re-checked under L before any hardware write):
 // never write to the stopped OTG, never leave PendingValid = 1, and save PrimaryNeedsRestore = TRUE so the
 // surface programs cleanly when the route returns.
+//   The teardown record keeps this flip's allocation, as it does for a flip that is programmed. Nothing is
+// written here, so the plane has not reached the buffer yet; the record is taken early for the same reason
+// WddmFlipProgram takes it before the write (M15.14). The address stays in PrimaryAddress for the restore,
+// and a record cleared here would leave that restored application surface invisible to DestroyAllocation,
+// which matches an object by this record: the plane would keep reading storage that VidMm is free to hand
+// out again, with no way back to the firmware surface. The early record only means that a destroy before
+// the restore invalidates the pending restore and takes the plane back to the reserved storage, which the
+// next flip undoes.
 //  - MPO3: complete immediately on return (FlipConvertedToImmediate for non-immediate planes, Hsync = 0).
 //  - MPO2 / legacy FlipImmediate: complete immediately on return.
 //  - MPO2 / legacy FlipOnNextVSync: keep DesiredOwed = TRUE and queue the existing DPC path to retire once
@@ -16119,7 +16127,8 @@ static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ co
     device->PendingVrrVTotalMax = 0u;
     Flip->EffectiveImmediate = immediateComplete;
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
-    InterlockedExchange64(&source->ScanoutObject, 0);
+    InterlockedExchange64(&source->ScanoutObject,
+                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));
     WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
     source->PrimaryNeedsRestore = TRUE;
     source->DesiredOwed = immediateComplete ? FALSE : TRUE;

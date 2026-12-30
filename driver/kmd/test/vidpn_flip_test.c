@@ -2445,6 +2445,44 @@ static void DestroyWriter(void)
     CHECK(syncs>sections && stalls10==0 && w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1));
     CHECK(plane_card==(LONGLONG)BRIDGE_CARD);
     CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS);
+    /* A flip accepted while the only bound route is stopped writes nothing, but keeps the teardown record: the
+     * address waits in PrimaryAddress for the restore, and once the route returns and the restore programs it,
+     * the plane reads that application surface. DestroyAllocation matches an object by this record, so a
+     * record cleared here would free the buffer under a reading plane. */
+    {
+        BC250_WDDM_OBJECT deferred;
+        BOOLEAN cbRan=FALSE;
+        unsigned hwBefore;
+        deferred=game[0];deferred.Serial=0x8011;
+        Setup(&d,&w,0);
+        Bc250OtgSetRunning(d.Otg,0u,FALSE);
+        request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x36000;
+        request.Flags.Value=0;request.Flags.FlipImmediate=1;
+        hwBefore=hardware;
+        CHECK(Flip(&d,&request)==STATUS_SUCCESS && hardware==hwBefore);
+        CHECK(w.Source[0].PrimaryNeedsRestore && w.Source[0].PrimaryAddress.QuadPart==0x36000 &&
+              w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial);
+        /* The route returns: the restore programs the deferred address and the record still names it. */
+        CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+        CHECK(plane_card==0x36000 && Bc250OtgIsRunning(&d.Otg[0]) &&
+              w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial);
+        /* The destroy of the restored surface takes the plane back to the reserved storage before the free. */
+        CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
+        CHECK(plane_card==(LONGLONG)BRIDGE_CARD && freed==1 && w.ScanoutTeardowns==1 &&
+              w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
+              w.Source[0].PrimaryNeedsRestore);
+        /* A destroy BEFORE the restore invalidates the pending restore instead of leaving the address armed. */
+        Setup(&d,&w,0);
+        Bc250OtgSetRunning(d.Otg,0u,FALSE);
+        request.PrimaryAddress.QuadPart=0x37000;
+        CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+              w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial);
+        CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
+        CHECK(freed==1 && w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
+              w.Source[0].PrimaryNeedsRestore && !w.Source[0].DesiredOwed);
+        CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+        CHECK(plane_card!=0x37000 && Bc250OtgIsRunning(&d.Otg[0]));
+    }
 }
 /* R2 regressions: the callback's failure did not run its routine. A failed acquisition must not run that routine
  * directly, publish an End, restore a surface, or free the allocation that still owns the active scan-out. Every
