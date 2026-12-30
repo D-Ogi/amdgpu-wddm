@@ -71,8 +71,8 @@ public:
     bool Begin(unsigned surface, std::string &error);
 
     // Keeps a copy of one compressed buffer of the frame. The runtime may give the buffer back to the
-    // application when SubmitBuffers returns, so the bytes are copied here and not referenced. One
-    // buffer of each kind in a frame; a second one is refused rather than silently replacing the first.
+    // application when SubmitBuffers returns. Pair slice-control and bitstream buffers by submission
+    // order within each kind. Picture parameters and the matrix may only repeat with identical bytes.
     bool Submit(BufferKind kind, const void *bytes, uint32_t size, std::string &error);
 
     // Decodes the frame into its surface and exports it into `planes`, the two plane views of the

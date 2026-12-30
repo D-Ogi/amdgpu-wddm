@@ -39,9 +39,85 @@ uint8_t ConcealSurface(const PictureParams &pp) {
     return best;
 }
 
+namespace {
+// Slice offsets are local to the corresponding bitstream. Keep each buffer's end, even when
+// the bytes are contiguous. Build pointers only at EndFrame, after the last append.
+struct SliceBatches {
+    struct Buffers {
+        std::vector<uint8_t> bytes;
+        std::vector<uint32_t> ends;
+
+        void Clear() { bytes.clear(); ends.clear(); }
+        bool Append(const uint8_t *data, uint32_t size, uint32_t maxBatches) {
+            if (!size || !data || ends.size() >= maxBatches || size > UINT32_MAX - bytes.size() ||
+                size > bytes.max_size() - bytes.size()) return false;
+            bytes.insert(bytes.end(), data, data + size);
+            ends.push_back(static_cast<uint32_t>(bytes.size()));
+            return true;
+        }
+    };
+    Buffers controls, streams;
+
+    void Clear() { controls.Clear(); streams.Clear(); }
+    template <typename Slice>
+    bool Collect(size_t remaining, std::vector<SliceNal> &nals, FrameResult &result) const {
+        if (controls.ends.empty() || controls.ends.size() != streams.ends.size()) return false;
+        uint32_t c = 0, b = 0;
+        for (size_t batch = 0; batch < controls.ends.size(); ++batch) {
+            const uint32_t length = controls.ends[batch] - c;
+            if (length % sizeof(Slice)) return false;
+            const size_t count = length / sizeof(Slice);
+            const size_t limit = count < remaining ? count : remaining;
+            // Each entry counts once, and all controls fit in UINT32_MAX bytes.
+            result.badSlices += static_cast<uint32_t>(count - limit);
+            for (size_t i = 0; i < limit; ++i) {
+                Slice slice;
+                std::memcpy(&slice, controls.bytes.data() + c + i * sizeof(Slice), sizeof(Slice));
+                const auto at = ToSliceLocation(slice, streams.bytes.data() + b, streams.ends[batch] - b);
+                if (at.Valid()) nals.push_back(at.nal);
+                else ++result.badSlices;
+            }
+            remaining -= limit;
+            c = controls.ends[batch];
+            b = streams.ends[batch];
+        }
+        return true;
+    }
+};
+
+template <typename Slice>
+bool CheckSliceBatches() {
+    SliceBatches batches;
+    std::vector<SliceNal> nals;
+    FrameResult result{};
+    Slice slice{};
+    slice.BSNALunitDataLocation = 1;
+    slice.SliceBytesInBuffer = 2;
+    const auto control = [&] {
+        return batches.controls.Append(reinterpret_cast<const uint8_t *>(&slice), sizeof(slice), 2);
+    };
+    const uint8_t first[] = {0, 0x65, 1}, second[] = {0, 0x41, 2};
+    if (!control() || batches.Collect<Slice>(2, nals, result) ||
+        !batches.streams.Append(first, sizeof(first), 2) ||
+        !batches.streams.Append(second, sizeof(second), 2) || !control() || control()) return false;
+    if (!batches.Collect<Slice>(2, nals, result) || nals.size() != 2 || result.badSlices ||
+        nals[0].data[0] != 0x65 || nals[1].data[0] != 0x41) return false;
+    nals.clear();
+    if (!batches.Collect<Slice>(1, nals, result) || nals.size() != 1 || result.badSlices != 1) return false;
+    batches.Clear();
+    nals.clear();
+    result = {};
+    return control() && batches.streams.Append(first, 2, 2) && control() &&
+           batches.streams.Append(second, sizeof(second), 2) && batches.Collect<Slice>(2, nals, result) &&
+           result.badSlices == 1 && nals.size() == 1 && nals[0].data[0] == 0x41;
+}
+} // namespace
+
 unsigned FrameDecoderSelfTest() {
     unsigned failures = 0;
     const auto check = [&failures](bool ok) { if (!ok) ++failures; };
+    check(CheckSliceBatches<DXVA_Slice_H264_Short>());
+    check(CheckSliceBatches<DXVA_Slice_H264_Long>());
     SliceForm form = SliceForm::longForm;
     check(SliceFormFromConfig(2, form) && form == SliceForm::shortForm);
     check(SliceFormFromConfig(1, form) && form == SliceForm::longForm);
@@ -100,7 +176,6 @@ template <typename T> void ReleaseCom(T *&p) {
     if (p) p->Release();
     p = nullptr;
 }
-constexpr unsigned kKinds = 4;
 } // namespace
 
 struct FrameDecoder::Impl {
@@ -122,8 +197,8 @@ struct FrameDecoder::Impl {
 
     bool inFrame = false;
     unsigned current = 0;
-    bool have[kKinds] = {};
-    std::vector<uint8_t> bytes[kKinds];
+    std::vector<uint8_t> params, matrix;
+    SliceBatches batches;
 
     ~Impl() {
         pipeline.Shutdown();
@@ -132,10 +207,9 @@ struct FrameDecoder::Impl {
     }
     void Clear() {
         inFrame = false;
-        for (unsigned k = 0; k < kKinds; ++k) {
-            have[k] = false;
-            bytes[k].clear();
-        }
+        params.clear();
+        matrix.clear();
+        batches.Clear();
     }
 };
 
@@ -190,38 +264,27 @@ bool FrameDecoder::Begin(unsigned surface, std::string &error) {
 
 bool FrameDecoder::Submit(BufferKind kind, const void *bytes, uint32_t size, std::string &error) {
     Impl &d = *m_impl;
-    const unsigned k = unsigned(kind);
     if (!d.inFrame) { error = "a buffer outside a frame"; return false; }
-    if (k >= kKinds) { error = "a buffer of an unknown kind"; return false; }
-    if (d.have[k]) { error = "a second buffer of the same kind in one frame"; return false; }
-    if (size && !bytes) { error = "a buffer without bytes"; return false; }
-    d.bytes[k].assign(static_cast<const uint8_t *>(bytes), static_cast<const uint8_t *>(bytes) + size);
-    d.have[k] = true;
+    const auto *data = static_cast<const uint8_t *>(bytes);
+    if (!size || !data) { error = "a buffer without bytes"; return false; }
+    if (kind == BufferKind::sliceControl || kind == BufferKind::bitstream) {
+        auto &buffers = kind == BufferKind::sliceControl ? d.batches.controls : d.batches.streams;
+        if (buffers.Append(data, size, uint32_t(d.widthMbs) * d.heightMbs)) return true;
+        error = "too many slice batches or bytes in one picture";
+        return false;
+    }
+    if (kind != BufferKind::pictureParams && kind != BufferKind::qmatrix) {
+        error = "a buffer of an unknown kind";
+        return false;
+    }
+    auto &dst = kind == BufferKind::pictureParams ? d.params : d.matrix;
+    if (dst.empty()) dst.assign(data, data + size);
+    else if (dst.size() != size || std::memcmp(dst.data(), data, size)) {
+        error = "picture parameters or matrix changed within a frame";
+        return false;
+    }
     return true;
 }
-
-namespace {
-// The slices of the frame. The two forms start with the same three fields, and the decoder parses the
-// header from the bits either way, so only the stride differs.
-template <typename Slice>
-void CollectSlices(const std::vector<uint8_t> &control, const std::vector<uint8_t> &bitstream,
-                   size_t maxSlices, std::vector<SliceNal> &nals, FrameResult &result) {
-    const size_t count = control.size() / sizeof(Slice);
-    const size_t limit = count < maxSlices ? count : maxSlices;
-    if (count > maxSlices) {
-        const size_t excess = count - maxSlices;
-        const uint32_t room = UINT32_MAX - result.badSlices;
-        result.badSlices += static_cast<uint32_t>(excess > room ? room : excess);
-    }
-    for (size_t i = 0; i < limit; ++i) {
-        Slice s;
-        std::memcpy(&s, control.data() + i * sizeof(Slice), sizeof(Slice));
-        const SliceLocation at = ToSliceLocation(s, bitstream.data(), uint32_t(bitstream.size()));
-        if (at.Valid()) nals.push_back(at.nal);
-        else ++result.badSlices;
-    }
-}
-} // namespace
 
 bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &planes, FrameResult &result,
                        std::string &error) {
@@ -233,13 +296,9 @@ bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &pl
     } end{d};
     if (!d.inFrame) { error = "EndFrame without BeginFrame"; return false; }
     if (!immediate || !planes.luma || !planes.chroma) { error = "EndFrame needs a context and two plane views"; return false; }
-    const auto &ppBytes = d.bytes[unsigned(BufferKind::pictureParams)];
-    if (!d.have[unsigned(BufferKind::pictureParams)] || ppBytes.size() < sizeof(DXVA_PicParams_H264)) {
+    const auto &ppBytes = d.params;
+    if (ppBytes.size() < sizeof(DXVA_PicParams_H264)) {
         error = "the frame has no complete picture parameters";
-        return false;
-    }
-    if (!d.have[unsigned(BufferKind::sliceControl)] || !d.have[unsigned(BufferKind::bitstream)]) {
-        error = "the frame has no slice control or no bitstream";
         return false;
     }
     DXVA_PicParams_H264 dxvaPp;
@@ -258,8 +317,8 @@ bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &pl
     }
 
     ScalingLists scaling = ScalingLists::Flat();
-    const auto &qBytes = d.bytes[unsigned(BufferKind::qmatrix)];
-    if (d.have[unsigned(BufferKind::qmatrix)]) {
+    const auto &qBytes = d.matrix;
+    if (!qBytes.empty()) {
         if (qBytes.size() < sizeof(DXVA_Qmatrix_H264)) { error = "the quantization matrix buffer is short"; return false; }
         DXVA_Qmatrix_H264 q;
         std::memcpy(&q, qBytes.data(), sizeof(q));
@@ -267,13 +326,13 @@ bool FrameDecoder::End(ID3D11DeviceContext *immediate, const gpu::Nv12Planes &pl
     }
 
     std::vector<SliceNal> nals;
-    const auto &control = d.bytes[unsigned(BufferKind::sliceControl)];
-    const auto &bitstream = d.bytes[unsigned(BufferKind::bitstream)];
-    const size_t maxSlices = pp.MbCount();
-    if (d.form == SliceForm::shortForm)
-        CollectSlices<DXVA_Slice_H264_Short>(control, bitstream, maxSlices, nals, result);
-    else
-        CollectSlices<DXVA_Slice_H264_Long>(control, bitstream, maxSlices, nals, result);
+    const bool paired = d.form == SliceForm::shortForm
+        ? d.batches.Collect<DXVA_Slice_H264_Short>(pp.MbCount(), nals, result)
+        : d.batches.Collect<DXVA_Slice_H264_Long>(pp.MbCount(), nals, result);
+    if (!paired) {
+        error = "incomplete slice controls or unpaired bitstream batches";
+        return false;
+    }
     result.slices = uint32_t(nals.size());
 
     CompactReferenceMotion refMotion{};
