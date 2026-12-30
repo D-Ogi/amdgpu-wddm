@@ -13,11 +13,15 @@
 namespace bc250::h264dec::cpu {
 
 // Non-reallocating chunked pool for SliceRecord and implicit weight tables.
-// Chunk addresses remain stable for the lifetime of the pool.
+// Fixed-size chunk pointer tables ensure concurrent readers never observe
+// vector reallocation while the producer appends new slices or tables.
 class SlicePool {
 public:
     static constexpr unsigned kSliceChunkSize = 64;
+    static constexpr unsigned kMaxOverflowSliceChunks = 1023; // covers all 65536 uint16_t slice indices
     static constexpr unsigned kInlineImplicitTables = 8;
+    static constexpr unsigned kImplicitChunkSize = 16;
+    static constexpr unsigned kMaxOverflowImplicitChunks = 2304; // covers 36872 implicit tables
     static constexpr unsigned kImplicitTableSize = 32 * 32;
 
     void Reset();
@@ -29,11 +33,11 @@ public:
 
 private:
     SliceRecord m_inlineSlices[kSliceChunkSize]{};
-    std::vector<std::unique_ptr<SliceRecord[]>> m_overflowSlices;
+    std::unique_ptr<SliceRecord[]> m_overflowSlices[kMaxOverflowSliceChunks];
     uint32_t m_sliceCount = 0;
 
     int16_t m_inlineImplicit[kInlineImplicitTables][kImplicitTableSize]{};
-    std::vector<std::unique_ptr<int16_t[]>> m_overflowImplicit;
+    std::unique_ptr<int16_t[]> m_overflowImplicit[kMaxOverflowImplicitChunks];
     uint32_t m_implicitCount = 0;
 };
 

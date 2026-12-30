@@ -91,7 +91,7 @@ $sources = @((Join-Path $shared 'h264_tables.cpp'), (Join-Path $shared 'cabac_ta
            (@('syntax\bitreader.cpp', 'syntax\slice_header.cpp', 'syntax\cavlc.cpp', 'syntax\cavlc_reader.cpp',
               'syntax\cabac_reader.cpp', 'syntax\ref_lists.cpp', 'syntax\scaling.cpp',
               'syntax\picture_decoder.cpp', 'reference\reconstruct.cpp',
-              'cpu\cpu_store.cpp', 'cpu\avx2_kernels.cpp', 'cpu\row_reconstructor.cpp',
+              'cpu\cpu_store.cpp', 'cpu\avx2_kernels.cpp', 'cpu\row_reconstructor.cpp', 'cpu\row_pipeline.cpp',
               'gpu\passes.cpp',
               'gpu\picture_store.cpp', 'gpu\pass_runner.cpp', 'gpu\export_pass.cpp', 'gpu\decoder.cpp',
               'gpu\d3d11_executor.cpp', 'dxva\picture_params.cpp', 'dxva\frame_decoder.cpp',

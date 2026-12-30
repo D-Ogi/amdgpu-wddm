@@ -5,6 +5,7 @@
 // PictureDecoder + gpu::PlanPicture under ASan + UBSan-trap, verifying strict bounds invariants.
 #pragma once
 #include "../cpu/cpu_store.h"
+#include "../cpu/row_pipeline.h"
 #include "../cpu/row_reconstructor.h"
 #include "../gpu/passes.h"
 #include "../reference/reconstruct.h"
@@ -233,6 +234,7 @@ inline unsigned FuzzCorrupt(uint64_t seed, unsigned iters) {
     DecodedPicture directPic;
     cpu::CpuPictureStore fuzzStore;
     cpu::RowReconstructor fuzzRecon;
+    cpu::RowPipeline fuzzPipe;
     unsigned failures = 0;
 
     for (unsigned iter = 0; iter < iters; ++iter) {
@@ -312,6 +314,21 @@ inline unsigned FuzzCorrupt(uint64_t seed, unsigned iters) {
                                      static_cast<unsigned long long>(seed), iter, mode);
                         ++failures;
                         break;
+                    }
+                    if (fuzzPipe.BeginPicture(pp.widthMbs, pp.heightMbs, refPtrs, cpu::kMaxSlots, nullptr, *stg)) {
+                        PictureRowSummary psum{};
+                        CompactRefMotion pcolOut;
+                        (void)directDec.DecodeRows(pp, ScalingLists::Flat(), {}, nals.data(), nals.size(),
+                                                   fuzzPipe, &pcolOut, psum);
+                        fuzzPipe.EndPicture();
+                        Frame pipeOut;
+                        stg->ExportToFrame(pipeOut);
+                        if (refOut.y != pipeOut.y || refOut.cb != pipeOut.cb || refOut.cr != pipeOut.cr) {
+                            std::fprintf(stderr, "fuzz FAIL: seed=0x%016llx iter=%u mode=%u: RowPipeline mismatch vs reference\n",
+                                         static_cast<unsigned long long>(seed), iter, mode);
+                            ++failures;
+                            break;
+                        }
                     }
                 }
             }

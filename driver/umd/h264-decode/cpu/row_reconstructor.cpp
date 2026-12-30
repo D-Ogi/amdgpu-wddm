@@ -180,18 +180,22 @@ void SlicePool::PushSlice(const SliceRecord &sr, const int16_t *implicitWeights,
             dst = m_inlineImplicit[tableIdx];
         } else {
             const size_t ov = size_t(tableIdx - kInlineImplicitTables);
-            if (ov >= m_overflowImplicit.size()) {
-                m_overflowImplicit.resize(ov + 1);
+            const size_t chunk = ov / kImplicitChunkSize;
+            const size_t slot = ov % kImplicitChunkSize;
+            if (chunk < kMaxOverflowImplicitChunks) {
+                if (!m_overflowImplicit[chunk]) {
+                    m_overflowImplicit[chunk] =
+                        std::make_unique<int16_t[]>(size_t(kImplicitChunkSize) * kImplicitTableSize);
+                }
+                dst = m_overflowImplicit[chunk].get() + slot * kImplicitTableSize;
             }
-            if (!m_overflowImplicit[ov]) {
-                m_overflowImplicit[ov] = std::make_unique<int16_t[]>(kImplicitTableSize);
-            }
-            dst = m_overflowImplicit[ov].get();
         }
-        const size_t n = implicitCount < kImplicitTableSize ? implicitCount : kImplicitTableSize;
-        if (implicitWeights && n > 0) memcpy(dst, implicitWeights, n * sizeof(int16_t));
-        if (n < kImplicitTableSize) {
-            for (size_t i = n; i < kImplicitTableSize; ++i) dst[i] = 32;
+        if (dst) {
+            const size_t n = implicitCount < kImplicitTableSize ? implicitCount : kImplicitTableSize;
+            if (implicitWeights && n > 0) memcpy(dst, implicitWeights, n * sizeof(int16_t));
+            if (n < kImplicitTableSize) {
+                for (size_t i = n; i < kImplicitTableSize; ++i) dst[i] = 32;
+            }
         }
         copy.implicitOffset = tableIdx;
     }
@@ -203,9 +207,7 @@ void SlicePool::PushSlice(const SliceRecord &sr, const int16_t *implicitWeights,
     }
     const size_t chunk = size_t(idx - kSliceChunkSize) / kSliceChunkSize;
     const size_t slot = size_t(idx - kSliceChunkSize) % kSliceChunkSize;
-    if (chunk >= m_overflowSlices.size()) {
-        m_overflowSlices.resize(chunk + 1);
-    }
+    if (chunk >= kMaxOverflowSliceChunks) return;
     if (!m_overflowSlices[chunk]) {
         m_overflowSlices[chunk] = std::make_unique<SliceRecord[]>(kSliceChunkSize);
     }
@@ -221,7 +223,10 @@ const SliceRecord &SlicePool::Slice(uint16_t idx) const {
 
 const int16_t *SlicePool::Implicit(uint32_t tableIdx) const {
     if (tableIdx < kInlineImplicitTables) return m_inlineImplicit[tableIdx];
-    return m_overflowImplicit[size_t(tableIdx - kInlineImplicitTables)].get();
+    const size_t ov = size_t(tableIdx - kInlineImplicitTables);
+    const size_t chunk = ov / kImplicitChunkSize;
+    const size_t slot = ov % kImplicitChunkSize;
+    return m_overflowImplicit[chunk].get() + slot * kImplicitTableSize;
 }
 
 // =============================================================================

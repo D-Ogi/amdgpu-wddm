@@ -33,6 +33,7 @@
 #include "fuzz_corrupt.h"
 #include "nv12_target.h"
 #include "../cpu/cpu_store.h"
+#include "../cpu/row_pipeline.h"
 #include "../cpu/row_reconstructor.h"
 #include "../gpu/pass_runner.h"
 #include <algorithm>
@@ -306,6 +307,8 @@ int SelfTest() {
     check(gpu::PictureStoreSelfTest() == 0, "the picture store refuses a picture that references itself");
     check(tests::CpuReconstructorSelfTest() == 0,
           "AVX2 row reconstructor matches CPU reference byte for byte");
+    check(tests::RowPipelineSelfTest() == 0,
+          "persistent 2-thread SPSC row pipeline matches reference and aborts cleanly");
     {
         // L-1 / C-1 Guard B: PassRunner refuses null device and invalid picture plan.
         gpu::PassRunner runner;
@@ -694,6 +697,77 @@ struct CpuCompare {
     }
 };
 
+// Resident 2-thread SPSC RowPipeline comparison over every picture of a stream.
+struct PipeCompare {
+    PictureDecoder dec;
+    cpu::CpuPictureStore store;
+    cpu::RowPipeline pipe;
+    CompactRefMotion colMotion[cpu::kMaxSlots];
+    unsigned equal = 0, differed = 0, uploaded = 0;
+    std::string firstProblem;
+
+    void Fail(const std::string &why) {
+        ++differed;
+        if (firstProblem.empty()) firstProblem = why;
+    }
+
+    void Picture(const DecodedPicture &pic, const host::PictureSurfaces &surf, const Frame &cpu) {
+        if (!surf.params || !surf.scaling) { Fail("host model gave no picture parameters"); return; }
+        const uint16_t wMbs = surf.params->widthMbs, hMbs = surf.params->heightMbs;
+        if (!store.Configure(wMbs, hMbs)) { Fail("CpuPictureStore::Configure failed"); return; }
+        if (surf.current >= cpu::kMaxSlots) { Fail("surface index out of range"); return; }
+
+        if (!surf.reconstructed) {
+            ++uploaded;
+            cpu::CpuPicture *slot = store.AcquireSlot(surf.current);
+            if (!slot || !slot->ImportFromFrame(cpu)) { Fail("failed to import non-decoded frame"); return; }
+            colMotion[surf.current].Clear();
+            return;
+        }
+
+        const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+        store.FillRefTable(refPtrs);
+        const cpu::CpuPicture *concealPic = surf.conceal ? store.Slot(surf.concealIndex) : nullptr;
+        cpu::CpuPicture *staging = store.Staging();
+        if (!staging || !pipe.BeginPicture(wMbs, hMbs, refPtrs, cpu::kMaxSlots, concealPic, *staging)) {
+            Fail("RowPipeline::BeginPicture failed");
+            return;
+        }
+
+        CompactReferenceMotion crm{};
+        for (unsigned i = 0; i < cpu::kMaxSlots; ++i)
+            if (!colMotion[i].mbs.empty()) crm.bySurface[i] = &colMotion[i];
+
+        CompactRefMotion newCol;
+        PictureRowSummary summary{};
+        const PictureStatus st = dec.DecodeRows(*surf.params, *surf.scaling, crm,
+                                                surf.slices, surf.sliceCount,
+                                                pipe, &newCol, summary);
+        if (st == PictureStatus::invalid) {
+            pipe.AbortPicture();
+            Fail("DecodeRows returned invalid");
+            return;
+        }
+        pipe.EndPicture();
+
+        Frame got;
+        staging->ExportToFrame(got);
+        if (!store.CommitStagingToSlot(surf.current)) {
+            Fail("CommitStagingToSlot failed");
+            return;
+        }
+        if (surf.params->refPic) colMotion[surf.current] = std::move(newCol);
+        else colMotion[surf.current].Clear();
+
+        if (SameFrame(got, cpu)) {
+            ++equal;
+            return;
+        }
+        ++differed;
+        if (firstProblem.empty()) firstProblem = DescribeDifference(pic, cpu, got);
+    }
+};
+
 struct BenchCaptureSink final : public RowSinkInterface {
     struct SliceEntry {
         SliceRecord sr;
@@ -898,7 +972,164 @@ int BenchCpu(const char *streamPath, unsigned iters) {
     return 0;
 }
 
-int Decode(const char *stream, const char *refPath, const char *outPath, bool compareGpu, bool compareCpu) {
+int BenchPipe(const char *streamPath, unsigned iters) {
+    std::vector<uint8_t> data;
+    if (!ReadFile(streamPath, data)) { fprintf(stderr, "cannot read %s\n", streamPath); return 2; }
+
+    struct CapturedPic {
+        PictureParams pp;
+        ScalingLists scaling;
+        std::vector<std::vector<uint8_t>> nals;
+        unsigned current = 0;
+        unsigned concealIndex = 0;
+        bool hasConceal = false;
+        bool isIdr = false;
+        Frame refFrame;
+    };
+    std::vector<CapturedPic> pics;
+    {
+        host::StreamDecoder sd;
+        sd.SetPictureWatcher([&](const DecodedPicture &, const host::PictureSurfaces &surf, const Frame &cpu) {
+            if (!surf.reconstructed || !surf.params || !surf.scaling) return;
+            CapturedPic cp;
+            cp.pp = *surf.params;
+            cp.scaling = *surf.scaling;
+            cp.current = surf.current;
+            cp.hasConceal = surf.conceal != nullptr;
+            cp.concealIndex = surf.concealIndex;
+            cp.refFrame = cpu;
+            for (size_t i = 0; i < surf.sliceCount; ++i) {
+                const uint8_t *p = surf.slices[i].data;
+                const uint32_t sz = surf.slices[i].size;
+                if (sz > 0 && (p[0] & 31u) == 5u) cp.isIdr = true;
+                cp.nals.emplace_back(p, p + sz);
+            }
+            pics.push_back(std::move(cp));
+        });
+        if (!sd.DecodeStream(data.data(), data.size(), [](const host::OutputPicture &) {})) {
+            fprintf(stderr, "bench-pipe: stream decode failed (%s)\n", sd.Stats().firstProblem.c_str());
+            return 1;
+        }
+    }
+    if (pics.empty()) { fprintf(stderr, "bench-pipe: no pictures\n"); return 1; }
+
+    PictureDecoder dec;
+    cpu::CpuPictureStore store;
+    cpu::RowReconstructor recon;
+    cpu::RowPipeline pipe;
+    CompactRefMotion colMotion[cpu::kMaxSlots];
+
+    // Byte-exact validation pass through 2-thread RowPipeline.
+    for (size_t pi = 0; pi < pics.size(); ++pi) {
+        const CapturedPic &cp = pics[pi];
+        if (!store.Configure(cp.pp.widthMbs, cp.pp.heightMbs)) return 1;
+        std::vector<SliceNal> nals;
+        for (const auto &v : cp.nals) nals.push_back({v.data(), uint32_t(v.size())});
+        CompactReferenceMotion crm{};
+        for (unsigned i = 0; i < cpu::kMaxSlots; ++i)
+            if (!colMotion[i].mbs.empty()) crm.bySurface[i] = &colMotion[i];
+        CompactRefMotion newCol;
+        PictureRowSummary sum{};
+        const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+        store.FillRefTable(refPtrs);
+        cpu::CpuPicture *stg = store.Staging();
+        if (!pipe.BeginPicture(cp.pp.widthMbs, cp.pp.heightMbs, refPtrs, cpu::kMaxSlots,
+                               cp.hasConceal ? store.Slot(cp.concealIndex) : nullptr, *stg)) return 1;
+        if (dec.DecodeRows(cp.pp, cp.scaling, crm, nals.data(), nals.size(), pipe, &newCol, sum) == PictureStatus::invalid) {
+            pipe.AbortPicture();
+            return 1;
+        }
+        pipe.EndPicture();
+        Frame got;
+        stg->ExportToFrame(got);
+        if (!SameFrame(got, cp.refFrame)) {
+            fprintf(stderr, "bench-pipe: picture %zu mismatch vs reference!\n", pi);
+            return 1;
+        }
+        store.CommitStagingToSlot(cp.current);
+        if (cp.pp.refPic) colMotion[cp.current] = std::move(newCol);
+        else colMotion[cp.current].Clear();
+    }
+
+    std::vector<double> singleP, pipeP, singleI, pipeI;
+    const unsigned totalPasses = iters + 1u; // pass 0 = warm-up
+    for (unsigned pass = 0; pass < totalPasses; ++pass) {
+        // 1. 1-thread combined DecodeRows -> RowReconstructor
+        for (auto &c : colMotion) c.Clear();
+        for (size_t pi = 0; pi < pics.size(); ++pi) {
+            const CapturedPic &cp = pics[pi];
+            std::vector<SliceNal> nals;
+            for (const auto &v : cp.nals) nals.push_back({v.data(), uint32_t(v.size())});
+            CompactReferenceMotion crm{};
+            for (unsigned i = 0; i < cpu::kMaxSlots; ++i)
+                if (!colMotion[i].mbs.empty()) crm.bySurface[i] = &colMotion[i];
+            CompactRefMotion newCol;
+            PictureRowSummary sum{};
+            const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+            store.FillRefTable(refPtrs);
+            cpu::CpuPicture *stg = store.Staging();
+            const auto t0 = std::chrono::steady_clock::now();
+            recon.BeginPicture(cp.pp.widthMbs, cp.pp.heightMbs, refPtrs, cpu::kMaxSlots,
+                               cp.hasConceal ? store.Slot(cp.concealIndex) : nullptr, *stg);
+            (void)dec.DecodeRows(cp.pp, cp.scaling, crm, nals.data(), nals.size(), recon, &newCol, sum);
+            recon.EndPicture();
+            store.CommitStagingToSlot(cp.current);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (cp.pp.refPic) colMotion[cp.current] = std::move(newCol);
+            else colMotion[cp.current].Clear();
+            if (pass > 0) (cp.isIdr ? singleI : singleP).push_back(ms);
+        }
+
+        // 2. 2-thread SPSC ring DecodeRows -> RowPipeline
+        for (auto &c : colMotion) c.Clear();
+        for (size_t pi = 0; pi < pics.size(); ++pi) {
+            const CapturedPic &cp = pics[pi];
+            std::vector<SliceNal> nals;
+            for (const auto &v : cp.nals) nals.push_back({v.data(), uint32_t(v.size())});
+            CompactReferenceMotion crm{};
+            for (unsigned i = 0; i < cpu::kMaxSlots; ++i)
+                if (!colMotion[i].mbs.empty()) crm.bySurface[i] = &colMotion[i];
+            CompactRefMotion newCol;
+            PictureRowSummary sum{};
+            const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+            store.FillRefTable(refPtrs);
+            cpu::CpuPicture *stg = store.Staging();
+            const auto t0 = std::chrono::steady_clock::now();
+            pipe.BeginPicture(cp.pp.widthMbs, cp.pp.heightMbs, refPtrs, cpu::kMaxSlots,
+                              cp.hasConceal ? store.Slot(cp.concealIndex) : nullptr, *stg);
+            (void)dec.DecodeRows(cp.pp, cp.scaling, crm, nals.data(), nals.size(), pipe, &newCol, sum);
+            pipe.EndPicture();
+            store.CommitStagingToSlot(cp.current);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (cp.pp.refPic) colMotion[cp.current] = std::move(newCol);
+            else colMotion[cp.current].Clear();
+            if (pass > 0) (cp.isIdr ? pipeI : pipeP).push_back(ms);
+        }
+    }
+
+    auto stats = [](std::vector<double> &v, double &mean, double &med, double &p95) {
+        if (v.empty()) { mean = med = p95 = 0.0; return; }
+        double sum = 0.0;
+        for (double x : v) sum += x;
+        mean = sum / double(v.size());
+        std::sort(v.begin(), v.end());
+        med = v[v.size() / 2];
+        p95 = v[(v.size() * 95u) / 100u];
+    };
+    double sm, smed, sp95, pm, pmed, pp95;
+    printf("bench-pipe: %s (%zu pics, %u timed passes, worker=%s, byte-exact verified)\n",
+           streamPath, pics.size(), iters, pipe.HasWorker() ? "active" : "fallback");
+    stats(singleP, sm, smed, sp95); stats(pipeP, pm, pmed, pp95);
+    printf("  P-frames   (%zu samples): 1T mean=%.3f ms (med=%.3f p95=%.3f) | 2T SPSC mean=%.3f ms (med=%.3f p95=%.3f) | speedup=%.2fx\n",
+           singleP.size(), sm, smed, sp95, pm, pmed, pp95, pm > 0.0 ? sm / pm : 0.0);
+    stats(singleI, sm, smed, sp95); stats(pipeI, pm, pmed, pp95);
+    printf("  IDR-frames (%zu samples): 1T mean=%.3f ms (med=%.3f p95=%.3f) | 2T SPSC mean=%.3f ms (med=%.3f p95=%.3f) | speedup=%.2fx\n",
+           singleI.size(), sm, smed, sp95, pm, pmed, pp95, pm > 0.0 ? sm / pm : 0.0);
+    return 0;
+}
+
+int Decode(const char *stream, const char *refPath, const char *outPath, bool compareGpu, bool compareCpu,
+           bool comparePipe) {
     std::vector<uint8_t> data, ref;
     if (!ReadFile(stream, data)) { fprintf(stderr, "cannot read %s\n", stream); return 2; }
     if (refPath && !ReadFile(refPath, ref)) { fprintf(stderr, "cannot read %s\n", refPath); return 2; }
@@ -910,7 +1141,9 @@ int Decode(const char *stream, const char *refPath, const char *outPath, bool co
     std::unique_ptr<StoreCompare> storeCompare;
     std::unique_ptr<DxvaCompare> dxvaCompare;
     std::unique_ptr<CpuCompare> cpuCompare;
+    std::unique_ptr<PipeCompare> pipeCompare;
     if (compareCpu) cpuCompare.reset(new CpuCompare);
+    if (comparePipe) pipeCompare.reset(new PipeCompare);
     if (compareGpu) {
         gpuCompare.reset(new GpuCompare);
         std::string error;
@@ -927,17 +1160,19 @@ int Decode(const char *stream, const char *refPath, const char *outPath, bool co
         dxvaCompare->device = gpuCompare->exec.Device();
         dxvaCompare->context = gpuCompare->exec.Context();
     }
-    if (compareGpu || compareCpu) {
+    if (compareGpu || compareCpu || comparePipe) {
         GpuCompare *g = gpuCompare.get();
         StoreCompare *s = storeCompare.get();
         DxvaCompare *x = dxvaCompare.get();
         CpuCompare *c = cpuCompare.get();
-        dec.SetPictureWatcher([g, s, x, c](const DecodedPicture &pic, const host::PictureSurfaces &surf,
-                                           const Frame &cpu) {
+        PipeCompare *p = pipeCompare.get();
+        dec.SetPictureWatcher([g, s, x, c, p](const DecodedPicture &pic, const host::PictureSurfaces &surf,
+                                              const Frame &cpu) {
             if (g) g->Picture(pic, surf, cpu);
             if (s) s->Picture(pic, surf, cpu);
             if (x) x->Picture(pic, surf, cpu);
             if (c) c->Picture(pic, surf, cpu);
+            if (p) p->Picture(pic, surf, cpu);
         });
     }
     unsigned index = 0, matched = 0, differed = 0;
@@ -1026,6 +1261,13 @@ int Decode(const char *stream, const char *refPath, const char *outPath, bool co
             printf("first cpu problem: %s\n", cpuCompare->firstProblem.c_str());
         ok = ok && cpuCompare->differed == 0;
     }
+    if (pipeCompare) {
+        printf("pipe: byte-equal %u, differ %u, uploaded %u\n", pipeCompare->equal, pipeCompare->differed,
+               pipeCompare->uploaded);
+        if (!pipeCompare->firstProblem.empty())
+            printf("first pipe problem: %s\n", pipeCompare->firstProblem.c_str());
+        ok = ok && pipeCompare->differed == 0;
+    }
     // 3: the stream uses a feature that this decoder does not decode yet, so a mismatch is expected.
     if (!ok && st.unimplementedPictures) return 3;
     return ok ? 0 : 1;
@@ -1054,19 +1296,28 @@ int main(int argc, char **argv) {
         }
         return BenchCpu(argv[2], iters);
     }
+    if (argc >= 3 && !strcmp(argv[1], "--bench-pipe")) {
+        unsigned iters = 5;
+        for (int i = 3; i < argc; ++i) {
+            if (!strcmp(argv[i], "--iters") && i + 1 < argc) iters = static_cast<unsigned>(strtoul(argv[++i], nullptr, 0));
+            else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
+        }
+        return BenchPipe(argv[2], iters);
+    }
     if (argc >= 3 && !strcmp(argv[1], "--decode")) {
         const char *ref = nullptr, *out = nullptr;
-        bool gpu = false, cpu = false;
+        bool gpu = false, cpu = false, pipe = false;
         for (int i = 3; i < argc; ++i) {
             if (!strcmp(argv[i], "--gpu")) { gpu = true; continue; }
             if (!strcmp(argv[i], "--cpu")) { cpu = true; continue; }
+            if (!strcmp(argv[i], "--pipe")) { pipe = true; continue; }
             if (i + 1 >= argc) { fprintf(stderr, "%s needs a value\n", argv[i]); return 2; }
             if (!strcmp(argv[i], "--ref")) ref = argv[++i];
             else if (!strcmp(argv[i], "--out")) out = argv[++i];
             else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
         }
-        return Decode(argv[2], ref, out, gpu, cpu);
+        return Decode(argv[2], ref, out, gpu, cpu, pipe);
     }
-    fprintf(stderr, "usage: h264dec_host --selftest | --fuzz [--seed X] [--iters N] | --bench-cpu stream.264 [--iters N] | --decode stream.264 [--ref ref.yuv] [--out out.yuv] [--gpu] [--cpu]\n");
+    fprintf(stderr, "usage: h264dec_host --selftest | --fuzz [--seed X] [--iters N] | --bench-cpu stream.264 [--iters N] | --bench-pipe stream.264 [--iters N] | --decode stream.264 [--ref ref.yuv] [--out out.yuv] [--gpu] [--cpu] [--pipe]\n");
     return 2;
 }

@@ -5,6 +5,7 @@
 #pragma once
 #include "../cpu/avx2_kernels.h"
 #include "../cpu/cpu_store.h"
+#include "../cpu/row_pipeline.h"
 #include "../cpu/row_reconstructor.h"
 #include "../reference/reconstruct.h"
 #include "../syntax/params.h"
@@ -527,6 +528,288 @@ inline unsigned CpuReconstructorSelfTest() {
         Frame swapped = cpuOut;
         std::swap(swapped.cb, swapped.cr);
         check(!FramesEqual(refOut, swapped), "negative control: Cb/Cr swap detected");
+    }
+
+    return failures;
+}
+
+inline unsigned RowPipelineSelfTest() {
+    using namespace cpu_gate_detail;
+    unsigned failures = 0;
+    auto check = [&](bool ok, const char *what) {
+        if (!ok) {
+            ++failures;
+            std::fprintf(stderr, "pipe_gate FAIL: %s\n", what);
+        }
+    };
+
+    auto runViaPipeline = [](cpu::RowPipeline &pipe, const DecodedPicture &pic,
+                             const Frame *const *refs, unsigned refCount,
+                             const Frame *conceal, Frame &out,
+                             bool reverseRows, bool splitMidRow) -> bool {
+        std::vector<std::unique_ptr<cpu::CpuPicture>> cpuRefs(refCount);
+        const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+        const unsigned nRefs = refCount > cpu::kMaxSlots ? cpu::kMaxSlots : refCount;
+        for (unsigned i = 0; i < nRefs; ++i) {
+            if (!refs || !refs[i]) continue;
+            cpuRefs[i] = std::make_unique<cpu::CpuPicture>();
+            if (!cpuRefs[i]->ImportFromFrame(*refs[i])) return false;
+            refPtrs[i] = cpuRefs[i].get();
+        }
+        std::unique_ptr<cpu::CpuPicture> cpuConceal;
+        if (conceal) {
+            cpuConceal = std::make_unique<cpu::CpuPicture>();
+            if (!cpuConceal->ImportFromFrame(*conceal)) return false;
+        }
+        cpu::CpuPicture dst;
+        if (!dst.Allocate(pic.widthMbs, pic.heightMbs)) return false;
+        if (!pipe.BeginPicture(pic.widthMbs, pic.heightMbs, refPtrs, nRefs, cpuConceal.get(), dst)) return false;
+
+        for (const SliceRecord &sr : pic.slices) {
+            const int16_t *imp = nullptr;
+            size_t impCount = 0;
+            if (sr.weightMode == kWeightImplicit && sr.implicitOffset < pic.implicitWeights.size()) {
+                imp = pic.implicitWeights.data() + sr.implicitOffset;
+                impCount = pic.implicitWeights.size() - sr.implicitOffset;
+                if (impCount > 1024u) impCount = 1024u;
+            }
+            pipe.OnSliceHeader(sr, imp, impCount);
+        }
+
+        auto emitSpan = [&](uint16_t mby, uint16_t startX, uint16_t endX) {
+            uint16_t x = startX;
+            while (x < endX) {
+                while (x < endX && pic.mbs[size_t(mby) * pic.widthMbs + x].kind == kMbConcealed) ++x;
+                if (x >= endX) break;
+                uint16_t runStart = x;
+                while (x < endX && pic.mbs[size_t(mby) * pic.widthMbs + x].kind != kMbConcealed &&
+                       (x - runStart) < kMaxRowPacketMbs) ++x;
+                MbRowPacket &pkt = pipe.AcquireRow(mby, pic.widthMbs, runStart);
+                for (uint16_t cx = runStart; cx < x; ++cx) {
+                    const uint32_t addr = uint32_t(mby) * pic.widthMbs + cx;
+                    const MbRecord &src = pic.mbs[addr];
+                    const MbMotion &mot = pic.motion[addr];
+                    MbCompact &dstMb = pkt.mbs[cx - runStart];
+                    memset(&dstMb, 0, sizeof(dstMb));
+                    dstMb.kind = src.kind;
+                    dstMb.flags = src.flags & kMbCompactTransform8x8;
+                    dstMb.intra16Mode = src.intra16Mode;
+                    dstMb.chromaMode = src.chromaMode;
+                    dstMb.cbp = src.cbp;
+                    dstMb.qpY = src.qpY;
+                    dstMb.qpCb = src.qpCb;
+                    dstMb.qpCr = src.qpCr;
+                    dstMb.slice = src.slice;
+                    dstMb.neighbours = src.neighbours;
+                    dstMb.codedMask = src.codedMask;
+                    dstMb.nonZeroLuma = src.nonZeroLuma;
+                    if (src.kind == kMbIntra4x4 || src.kind == kMbIntra8x8) {
+                        dstMb.intraModes[0] = src.intraModes[0];
+                        dstMb.intraModes[1] = src.intraModes[1];
+                    } else if (src.kind == kMbInter) {
+                        if (IsUniformL0Motion(mot)) {
+                            dstMb.flags |= kMbFlagUniformL0;
+                            dstMb.inter.mvx = mot.mv[0][0][0];
+                            dstMb.inter.mvy = mot.mv[0][0][1];
+                            dstMb.inter.refSurface = mot.refSurface[0][0];
+                            dstMb.inter.refIdx = mot.refIdx[0][0];
+                        } else {
+                            dstMb.flags |= kMbFlagFullMotion;
+                            dstMb.inter.motionIdx = static_cast<uint16_t>(pkt.fullMotion.size());
+                            pkt.fullMotion.push_back(mot);
+                        }
+                    }
+                    if (src.kind == kMbIntraPcm) {
+                        dstMb.coeffOffset = static_cast<uint32_t>(pkt.pcm.size());
+                        pkt.pcm.insert(pkt.pcm.end(), pic.pcm.begin() + src.coeffOffset,
+                                       pic.pcm.begin() + src.coeffOffset + 384u);
+                    } else if (src.codedMask) {
+                        dstMb.coeffOffset = static_cast<uint32_t>(pkt.coeffs.size());
+                        const unsigned vals = PopCount32(src.codedMask) * 16u;
+                        pkt.coeffs.insert(pkt.coeffs.end(), pic.coeffs.begin() + src.coeffOffset,
+                                          pic.coeffs.begin() + src.coeffOffset + vals);
+                    }
+                }
+                pkt.mbEnd = x;
+                pipe.CommitRow(pkt);
+            }
+        };
+
+        for (unsigned idx = 0; idx < pic.heightMbs; ++idx) {
+            const uint16_t mby = reverseRows ? uint16_t(pic.heightMbs - 1u - idx) : uint16_t(idx);
+            if (splitMidRow && pic.widthMbs >= 2) {
+                const uint16_t mid = uint16_t(pic.widthMbs / 2u);
+                emitSpan(mby, 0, mid);
+                emitSpan(mby, mid, pic.widthMbs);
+            } else {
+                emitSpan(mby, 0, pic.widthMbs);
+            }
+        }
+        pipe.EndPicture();
+        dst.ExportToFrame(out);
+        return true;
+    };
+
+    // 1. Multi-row (> kRingSlots = 8) + > 64 slices + implicit weight overflow chunks under 2-thread SPSC ring.
+    {
+        Frame ref0 = MakeRefFrame(4, 20, 17);
+        Frame ref1 = MakeRefFrame(4, 20, 61);
+        const Frame *refs[2] = {&ref0, &ref1};
+
+        DecodedPicture pic;
+        pic.widthMbs = 4;
+        pic.heightMbs = 20; // 80 MBs -> 80 slices (> kSliceChunkSize=64) and 20 rows (> kRingSlots=8)
+        pic.mbs.resize(80);
+        pic.motion.resize(80);
+        for (unsigned s = 0; s < 80; ++s) {
+            SliceRecord sr{};
+            sr.sliceType = 1; // B
+            sr.disableDeblockingFilterIdc = uint8_t(s % 3u == 0 ? 0 : (s % 3u == 1 ? 2 : 0));
+            sr.filterOffsetA = int8_t((int(s % 5u) - 2) * 2);
+            sr.filterOffsetB = int8_t((int(s % 3u) - 1) * 2);
+            sr.weightMode = (s % 4u == 0) ? kWeightImplicit : kWeightDefault;
+            if (sr.weightMode == kWeightImplicit) {
+                sr.implicitOffset = static_cast<uint32_t>(pic.implicitWeights.size());
+                for (unsigned i = 0; i < 1024u; ++i)
+                    pic.implicitWeights.push_back(int16_t(-32 + int((s * 13u + i * 7u) % 129u)));
+            }
+            pic.slices.push_back(sr);
+        }
+        for (unsigned a = 0; a < 80; ++a) {
+            MbRecord &mb = pic.mbs[a];
+            MbMotion &mo = pic.motion[a];
+            FillDefaultMotion(mo);
+            const unsigned mbx = a % 4u, mby = a / 4u;
+            mb.slice = uint16_t(a);
+            if (a == 7 || a == 43 || a == 79) {
+                mb.kind = kMbConcealed;
+                continue;
+            }
+            mb.kind = (a % 7u == 0) ? kMbIntraPcm : ((a % 5u == 0) ? kMbIntra4x4 : kMbInter);
+            mb.qpY = (mb.kind == kMbIntraPcm) ? 0u : uint8_t(20u + (a % 20u));
+            mb.qpCb = mb.qpY;
+            mb.qpCr = mb.qpY;
+            mb.neighbours = NeighboursOf(mbx, mby, 4, pic.slices[a].disableDeblockingFilterIdc != 1);
+            if (mb.kind == kMbIntraPcm) {
+                mb.coeffOffset = static_cast<uint32_t>(pic.pcm.size());
+                for (unsigned i = 0; i < 384u; ++i) pic.pcm.push_back(Pattern(a, i, 29));
+            } else {
+                if (mb.kind == kMbInter) {
+                    const bool bi = (a % 3u == 0);
+                    for (unsigned p = 0; p < 4; ++p) {
+                        mo.refIdx[0][p] = 0; mo.refSurface[0][p] = 0;
+                        if (bi) { mo.refIdx[1][p] = 1; mo.refSurface[1][p] = 1; }
+                    }
+                    for (unsigned blk = 0; blk < 16; ++blk) {
+                        mo.mv[0][blk][0] = int16_t(int(a % 11u) - 5);
+                        mo.mv[0][blk][1] = int16_t(int(a % 7u) - 3);
+                        if (bi) {
+                            mo.mv[1][blk][0] = int16_t(3 - int(a % 9u));
+                            mo.mv[1][blk][1] = int16_t(2 - int(a % 5u));
+                        }
+                    }
+                }
+                mb.codedMask = 0x00FF000Fu;
+                mb.nonZeroLuma = 0x000Fu;
+                mb.coeffOffset = static_cast<uint32_t>(pic.coeffs.size());
+                for (unsigned i = 0; i < 192u; ++i)
+                    pic.coeffs.push_back(int16_t(int(Pattern(a, i, 41)) - 128));
+            }
+        }
+
+        Frame refOut, pipeRaster, pipeAso;
+        Reconstruct(pic, refs, 2, &ref0, refOut);
+        cpu::RowPipeline pipe;
+        check(runViaPipeline(pipe, pic, refs, 2, &ref0, pipeRaster, false, true), "pipeline 80-slice raster");
+        check(pipe.HasWorker(), "pipeline spawned persistent worker thread");
+        check(FramesEqual(refOut, pipeRaster), "pipeline 80-slice raster matches reference");
+        check(runViaPipeline(pipe, pic, refs, 2, &ref0, pipeAso, true, true), "pipeline 80-slice ASO");
+        check(FramesEqual(refOut, pipeAso), "pipeline 80-slice ASO matches reference");
+    }
+
+    // 2. Abort / rollback contract: staging-only writes leave committed DPB slots untouched.
+    {
+        cpu::CpuPictureStore store;
+        check(store.Configure(4, 12), "rollback store configure");
+        cpu::CpuPicture *slot0 = store.AcquireSlot(0);
+        slot0->FillMidGrey();
+        const uint8_t origY = slot0->Y()[0];
+        const cpu::CpuPicture *refPtrs[cpu::kMaxSlots]{};
+        store.FillRefTable(refPtrs);
+
+        cpu::RowPipeline pipe;
+        cpu::CpuPicture *stg = store.Staging();
+        check(pipe.BeginPicture(4, 12, refPtrs, cpu::kMaxSlots, nullptr, *stg), "abort begin");
+        SliceRecord sr{}; sr.sliceType = 2; sr.disableDeblockingFilterIdc = 0;
+        pipe.OnSliceHeader(sr, nullptr, 0);
+        for (uint16_t y = 0; y < 6; ++y) {
+            MbRowPacket &pkt = pipe.AcquireRow(y, 4, 0);
+            for (uint16_t x = 0; x < 4; ++x) {
+                MbCompact &mb = pkt.mbs[x];
+                memset(&mb, 0, sizeof(mb));
+                mb.kind = kMbIntraPcm;
+                mb.coeffOffset = static_cast<uint32_t>(pkt.pcm.size());
+                pkt.pcm.insert(pkt.pcm.end(), 384u, uint8_t(77));
+            }
+            pkt.mbEnd = 4;
+            pipe.CommitRow(pkt);
+        }
+        pipe.AbortPicture();
+        // Committed slot 0 must remain completely untouched.
+        check(store.Slot(0)->Y()[0] == origY && store.Slot(0)->Y()[0] == 128, "slot 0 untouched after AbortPicture");
+
+        // Subsequent normal picture on the same persistent worker succeeds cleanly.
+        check(pipe.BeginPicture(4, 12, refPtrs, cpu::kMaxSlots, nullptr, *stg), "post-abort begin");
+        pipe.OnSliceHeader(sr, nullptr, 0);
+        for (uint16_t y = 0; y < 12; ++y) {
+            MbRowPacket &pkt = pipe.AcquireRow(y, 4, 0);
+            for (uint16_t x = 0; x < 4; ++x) {
+                MbCompact &mb = pkt.mbs[x];
+                memset(&mb, 0, sizeof(mb));
+                mb.kind = kMbIntraPcm;
+                mb.coeffOffset = static_cast<uint32_t>(pkt.pcm.size());
+                pkt.pcm.insert(pkt.pcm.end(), 384u, uint8_t(201));
+            }
+            pkt.mbEnd = 4;
+            pipe.CommitRow(pkt);
+        }
+        pipe.EndPicture();
+        check(stg->Y()[0] == 201 && stg->Y()[ptrdiff_t(12 * 16 - 1) * stg->StrideY() + 63] == 201,
+              "post-abort decode produces expected pixels");
+        check(store.Slot(0)->Y()[0] == 128, "slot 0 still untouched before CommitStagingToSlot");
+    }
+
+    // 3. Repeated create-decode-cancel-destroy stress (200 cycles, 0 races, 0 hangs, 0 leaks).
+    {
+        cpu::CpuPicture dst;
+        check(dst.Allocate(2, 10), "stress dst allocate");
+        SliceRecord sr{}; sr.sliceType = 2; sr.disableDeblockingFilterIdc = 1;
+        for (unsigned cycle = 0; cycle < 200; ++cycle) {
+            cpu::RowPipeline pipe;
+            const cpu::CpuPicture *none[1] = {nullptr};
+            if (!pipe.BeginPicture(2, 10, none, 0, nullptr, dst)) {
+                check(false, "stress BeginPicture");
+                break;
+            }
+            pipe.OnSliceHeader(sr, nullptr, 0);
+            const uint16_t rowsToEmit = uint16_t(cycle % 11u);
+            for (uint16_t y = 0; y < rowsToEmit; ++y) {
+                MbRowPacket &pkt = pipe.AcquireRow(y, 2, 0);
+                for (uint16_t x = 0; x < 2; ++x) {
+                    MbCompact &mb = pkt.mbs[x];
+                    memset(&mb, 0, sizeof(mb));
+                    mb.kind = kMbIntraPcm;
+                    mb.coeffOffset = static_cast<uint32_t>(pkt.pcm.size());
+                    pkt.pcm.insert(pkt.pcm.end(), 384u, uint8_t((cycle + y) & 0xFFu));
+                }
+                pkt.mbEnd = 2;
+                pipe.CommitRow(pkt);
+            }
+            const unsigned action = cycle % 3u;
+            if (action == 0) pipe.EndPicture();
+            else if (action == 1) pipe.AbortPicture();
+            // action == 2: let ~RowPipeline() abort & join an active worker directly!
+        }
     }
 
     return failures;
