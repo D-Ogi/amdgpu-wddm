@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6030,
+  "ours": 6035,
   "mixed": 79,
   "foreign": 120
  },
@@ -28064,12 +28064,37 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/d3d9probe/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/WpfWindow.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/d3d9probe/build.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
   },
   "tools/win/d3d9probe/d3d9probe.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/test_wpf62.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/va-pressure.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/wpf62.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
