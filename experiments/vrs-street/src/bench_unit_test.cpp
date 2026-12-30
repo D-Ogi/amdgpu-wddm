@@ -550,6 +550,19 @@ void TestVrsReport() {
     EXPECT(bloom.find("\"vrs_map_cost_included\": false") != std::string::npos);
     EXPECT(bloom.find("\"vrs_requested\": true") != std::string::npos);
 
+    cfg.compactPair = true;
+    cfg.streetPass = vrs::StreetPass::Off;
+    for (bool reduced : {false, true}) {
+        cfg.compactBloom = reduced;
+        EXPECT(!cfg.UseRateMap() && !cfg.UseBloomRate());
+        run.segment = reduced ? "diagnostic_compact_reduced_off" : "diagnostic_compact_full_off";
+        const auto compact = report();
+        EXPECT(compact.find(reduced ? "\"compact_bloom\": true" : "\"compact_bloom\": false") != std::string::npos);
+        EXPECT(compact.find("\"vrs_requested\": false") != std::string::npos);
+        EXPECT(compact.find("\"vrs_usage\": \"off\"") != std::string::npos);
+        EXPECT(compact.find("\"vrs_map_cost_included\": false") != std::string::npos);
+    }
+    cfg.compactPair = cfg.compactBloom = false;
     run.segment = "diagnostic_bloom_1x1";
     EXPECT(report().find("\"vrs_requested\": true") != std::string::npos);
     run.valid = false;

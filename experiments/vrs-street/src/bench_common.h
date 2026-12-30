@@ -573,6 +573,8 @@ struct BenchConfig {
     bool              vrsPair = false;
     bool              vrsDiagnostics = false;
     bool              vrsBloom = false;
+    bool              compactPair = false;  // Full and compact bloom, both with VRS off.
+    bool              compactBloom = false; // Only the reduced-area arm.
     vrs::StreetPass   streetPass = vrs::StreetPass::Off;
     bool UseRateMap() const { return !vrsBloom && streetPass != vrs::StreetPass::Off; }
     bool UseBloomRate() const { return vrsBloom && streetPass != vrs::StreetPass::Off; }

@@ -578,7 +578,7 @@ public:
         CreateTex2DSrv(m_road,     25, DXGI_FORMAT_R11G11B10_FLOAT);
 
         D3D12_FEATURE_DATA_D3D12_OPTIONS6 rates{};
-        if (cfg.UseRateMap() || cfg.UseBloomRate() || cfg.vrsDiagnostics) {
+        if (cfg.UseRateMap() || cfg.UseBloomRate() || (cfg.vrsDiagnostics && !cfg.compactPair)) {
             if (FAILED(m_dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &rates, sizeof(rates))))
                 return fail("vrs_capability_query_failed");
             if (rates.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_2)
@@ -1772,7 +1772,18 @@ public:
         m_cmd->DrawInstanced(3, 1, 0, 0);
         Stamp(fi, GpuPass::BloomExtract);
 
-        // Use the same PSOs for timing, diagnostics and the 1x1 control.
+        // The separate compact experiment uses the existing textures at 1x1.
+        // Round up partial pairs, then restore both axes before the flare pass.
+        const auto setBloomRect = [&](UINT w, UINT h) {
+            const D3D12_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
+            const D3D12_RECT sc{0, 0, LONG(w), LONG(h)};
+            m_cmd->RSSetViewports(1, &vp);
+            m_cmd->RSSetScissorRects(1, &sc);
+        };
+        const UINT pairW = (m_halfW + 1) / 2;
+        const UINT pairH = (m_halfH + 1) / 2;
+
+        // Each run uses the same PSOs for timing and diagnostics.
         const bool measureBloom = measureRates && m_cfg.vrsBloom;
         if (measureBloom) {
             m_cmd->BeginQuery(m_rateStats, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, frameIdx - kRateStart);
@@ -1780,6 +1791,7 @@ public:
         }
         const bool coarseBloom = m_cfg.streetPass == vrs::StreetPass::On;
         for (int pass = 0; pass < 2; ++pass) {
+            const auto& blur = m_bloomBlur[m_cfg.compactBloom ? pass : 0];
             D3D12_RESOURCE_BARRIER bH[2] = {
                 MakeBarrier(m_bloomA, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
                 MakeBarrier(m_bloomB, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
@@ -1787,7 +1799,9 @@ public:
             m_cmd->ResourceBarrier(2, bH);
             m_cmd->OMSetRenderTargets(1, &rtvB, FALSE, nullptr);
             m_cmd->SetGraphicsRootDescriptorTable(2, SrvGpu(kSrvPairBloomA));
-            m_cmd->SetPipelineState(m_psoBlurH);
+            if (m_cfg.compactBloom)
+                setBloomRect(pass == 0 ? pairW : m_halfW, pass == 0 ? m_halfH : pairH);
+            m_cmd->SetPipelineState(blur.horizontal);
             if (m_bloomList) {
                 // First smooth along X. The second horizontal draw reads
                 // row pairs already replicated by the first vertical draw.
@@ -1803,7 +1817,9 @@ public:
             m_cmd->ResourceBarrier(2, bV);
             m_cmd->OMSetRenderTargets(1, &rtvA, FALSE, nullptr);
             m_cmd->SetGraphicsRootDescriptorTable(2, SrvGpu(kSrvPairBloomB));
-            m_cmd->SetPipelineState(m_psoBlurV);
+            if (m_cfg.compactBloom)
+                setBloomRect(pass == 0 ? pairW : m_halfW, pass == 0 ? pairH : m_halfH);
+            m_cmd->SetPipelineState(blur.vertical);
             if (m_bloomList) {
                 // The first input has identical column pairs. Restore full
                 // rate before the last filter and leave it set for later draws.
@@ -2056,8 +2072,10 @@ public:
         SafeRel12(m_psoDofMotionConcert);
         SafeRel12(m_psoSsssV);
         SafeRel12(m_psoSsssH);
-        SafeRel12(m_psoBlurV);
-        SafeRel12(m_psoBlurH);
+        for (auto& blur : m_bloomBlur) {
+            SafeRel12(blur.vertical);
+            SafeRel12(blur.horizontal);
+        }
         SafeRel12(m_psoExtract);
 
         SafeRel12(m_psoShadow);
@@ -2977,12 +2995,23 @@ private:
         }
 
         // 3. Base SM 5.0 Bloom / Flare Extract & Blur PSOs
+        auto makeBloomBlur = [&]() {
+            auto makeBlur = [&](const uint8_t* ps, size_t size, ID3D12PipelineState*& pso) {
+                return makePso(kDxbc_VS_Fullscreen, kDxbc_VS_Fullscreen_Size, ps, size, nullptr, 0,
+                               D3D12_CULL_MODE_NONE, false, false, BlendKind::Opaque, DXGI_FORMAT_R16G16B16A16_FLOAT, pso);
+            };
+            if (m_cfg.compactBloom) {
+                return makeBlur(kDxbc_PS_CompactH1, kDxbc_PS_CompactH1_Size, m_bloomBlur[0].horizontal) &&
+                       makeBlur(kDxbc_PS_CompactV1, kDxbc_PS_CompactV1_Size, m_bloomBlur[0].vertical) &&
+                       makeBlur(kDxbc_PS_CompactH2, kDxbc_PS_CompactH2_Size, m_bloomBlur[1].horizontal) &&
+                       makeBlur(kDxbc_PS_CompactV2, kDxbc_PS_CompactV2_Size, m_bloomBlur[1].vertical);
+            }
+            return makeBlur(kDxbc_PS_BloomBlurH, kDxbc_PS_BloomBlurH_Size, m_bloomBlur[0].horizontal) &&
+                   makeBlur(kDxbc_PS_BloomBlurV, kDxbc_PS_BloomBlurV_Size, m_bloomBlur[0].vertical);
+        };
         if (!makePso(kDxbc_VS_Fullscreen, kDxbc_VS_Fullscreen_Size, kDxbc_PS_BloomExtract, kDxbc_PS_BloomExtract_Size,
                      nullptr, 0, D3D12_CULL_MODE_NONE, false, false, BlendKind::Opaque, DXGI_FORMAT_R16G16B16A16_FLOAT, m_psoExtract) ||
-            !makePso(kDxbc_VS_Fullscreen, kDxbc_VS_Fullscreen_Size, kDxbc_PS_BloomBlurH, kDxbc_PS_BloomBlurH_Size,
-                     nullptr, 0, D3D12_CULL_MODE_NONE, false, false, BlendKind::Opaque, DXGI_FORMAT_R16G16B16A16_FLOAT, m_psoBlurH) ||
-            !makePso(kDxbc_VS_Fullscreen, kDxbc_VS_Fullscreen_Size, kDxbc_PS_BloomBlurV, kDxbc_PS_BloomBlurV_Size,
-                     nullptr, 0, D3D12_CULL_MODE_NONE, false, false, BlendKind::Opaque, DXGI_FORMAT_R16G16B16A16_FLOAT, m_psoBlurV) ||
+            !makeBloomBlur() ||
             !makePso(kDxbc_VS_Fullscreen, kDxbc_VS_Fullscreen_Size, kDxbc_PS_FlareExtract, kDxbc_PS_FlareExtract_Size,
                      nullptr, 0, D3D12_CULL_MODE_NONE, false, false, BlendKind::Opaque, DXGI_FORMAT_R16G16B16A16_FLOAT, m_psoFlareExtract) ||
             !makePso(kDxbc_VS_Fullscreen, kDxbc_VS_Fullscreen_Size, kDxbc_PS_AnamorphicBlurH, kDxbc_PS_AnamorphicBlurH_Size,
@@ -3170,8 +3199,11 @@ private:
 
     // Post-processing & display PSOs
     ID3D12PipelineState* m_psoExtract = nullptr;
-    ID3D12PipelineState* m_psoBlurH = nullptr;
-    ID3D12PipelineState* m_psoBlurV = nullptr;
+    struct BloomBlurPsos {
+        ID3D12PipelineState* horizontal = nullptr;
+        ID3D12PipelineState* vertical = nullptr;
+    };
+    BloomBlurPsos m_bloomBlur[2]{}; // Normal and VRS draws reuse the first pair.
     ID3D12PipelineState* m_psoSsssH = nullptr;
     ID3D12PipelineState* m_psoSsssV = nullptr;
     ID3D12PipelineState* m_psoDofMotionConcert = nullptr;

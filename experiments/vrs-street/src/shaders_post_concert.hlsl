@@ -100,6 +100,47 @@ float4 BlurSeparable(float2 uv, float2 dir)
 float4 PS_BloomBlurH(VSFullOut i) : SV_Target { return BlurSeparable(i.uv, float2(1.0, 0.0)); }
 float4 PS_BloomBlurV(VSFullOut i) : SV_Target { return BlurSeparable(i.uv, float2(0.0, 1.0)); }
 
+// Compact bloom uses the original half-size textures and a smaller raster area.
+// p uses zero-based texel centers. The perpendicular axis is already compact
+// when necessary. Only the blur axis can need virtual pair replication.
+float3 CompactTap(float2 size, float2 p, float2 axis, bool expandPairs)
+{
+    if (expandPairs) {
+        // For virtual [a,a,b,b,...], interpolate only between pairs.
+        float t = dot(p, axis);
+        float b = floor(t * .5);
+        float q = b + saturate(t - 2 * b - 1);
+        // Unused texels beyond the written rectangle may be stale.
+        float last = ceil(dot(size, axis) * .5) - 1;
+        p = p * (1 - axis) + axis * clamp(q, 0, last);
+    }
+    return gTex0.SampleLevel(gLinearClamp, (p + .5) / size, 0).rgb;
+}
+
+float4 CompactBlur(float2 position, float2 axis, bool expandPairs)
+{
+    static const float offsets[7] = { 0, 1.384615, 3.230769, 5.076923, 6.923077, 8.769231, 10.615385 };
+    static const float weights[7] = { .165, .148, .118, .082, .048, .024, .010 };
+    float2 size = max(float2(1, 1), floor(gResAspect.xy * .5));
+    float2 stepTexels = (2 * size / gResAspect.xy) * gBloomParams.z;
+    float2 center = position - .5;
+    if (!expandPairs)
+        center += position * axis;  // 2*i + .5, even on a partial final pair
+    float3 sum = CompactTap(size, center, axis, expandPairs) * weights[0];
+    [unroll]
+    for (int k = 1; k < 7; ++k) {
+        float2 delta = axis * stepTexels * offsets[k];
+        sum += CompactTap(size, center + delta, axis, expandPairs) * weights[k];
+        sum += CompactTap(size, center - delta, axis, expandPairs) * weights[k];
+    }
+    return float4(sum, 1);
+}
+
+float4 PS_CompactH1(VSFullOut i) : SV_Target { return CompactBlur(i.pos.xy, float2(1, 0), false); }
+float4 PS_CompactV1(VSFullOut i) : SV_Target { return CompactBlur(i.pos.xy, float2(0, 1), false); }
+float4 PS_CompactH2(VSFullOut i) : SV_Target { return CompactBlur(i.pos.xy, float2(1, 0), true); }
+float4 PS_CompactV2(VSFullOut i) : SV_Target { return CompactBlur(i.pos.xy, float2(0, 1), true); }
+
 // =========================================================================
 // PASS 2A: Separable Screen-Space Subsurface Scattering (Concert SSSS, Jimenez RGB)
 // =========================================================================

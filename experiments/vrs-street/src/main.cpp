@@ -840,6 +840,7 @@ static void PrintUsage() {
         "  --offscreen                    Headless offscreen GPU render (no window)\n"
         "  --no-hud                       Hide on-screen GPU HUD overlay\n"
         "  --vrs-diagnostics              Separate street replay for shader counts and images, no FPS score\n"
+        "  --compact-bloom                Compare full and compact bloom, both at 1x1 (D3D12)\n"
         "  --vrs-bloom                    Target bloom blur draws instead of the opaque rate map\n"
         "  --foliage off|a|b              Street only: none (default), cutout sprigs, opaque leaves\n"
         "  --vrs-compare                  D3D12 street only, timed frames 60..179, outside score\n"
@@ -918,6 +919,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--vrs-compare") compareRates = true;
         else if (a == "--vrs-bloom") cfg.vrsBloom = true;
+        else if (a == "--compact-bloom") cfg.compactPair = true;
         else if (a == "--vrs-order") {
             rateOrder = vrs::ParseOrder(nextVal());
             if (!rateOrder) {
@@ -1077,6 +1079,15 @@ int main(int argc, char** argv) {
         segments = { { sc->id == SceneId::S1_Street ? "drive" : "dance" } };
     }
 
+    if (cfg.compactPair) {
+        if (cfg.vrsBloom || (compareRates && !cfg.vrsDiagnostics) ||
+            (rateOrder && ((*rateOrder)[0] == vrs::StreetPass::Map1x1 || (*rateOrder)[1] == vrs::StreetPass::Map1x1))) {
+            std::fprintf(stderr, "Use --compact-bloom alone, with --vrs-order off,on or on,off, or with --vrs-diagnostics.\n");
+            return 2;
+        }
+        compareRates = true;
+        cfg.vrsBloom = true; // Reuse the four-draw timer and diagnostic readback only.
+    }
     if (cfg.vrsBloom && !compareRates) {
         std::fprintf(stderr, "Use --vrs-bloom with --vrs-compare or --vrs-diagnostics.\n");
         return 2;
@@ -1201,15 +1212,21 @@ int main(int argc, char** argv) {
         const std::vector<const SceneDesc*> street = {FindSceneById(SceneId::S1_Street)};
         const vrs::PassOrder defaults{vrs::StreetPass::Off, vrs::StreetPass::On};
         for (const auto pass : rateOrder.value_or(defaults)) {
-            cfg.streetPass = pass;
+            cfg.streetPass = cfg.compactPair ? vrs::StreetPass::Off : pass;
+            cfg.compactBloom = cfg.compactPair && pass == vrs::StreetPass::On;
             const bool enabled = pass != vrs::StreetPass::Off;
             const bool control = pass == vrs::StreetPass::Map1x1;
             const bool second = !results.empty();
             auto run = RunApiSession(ApiKind::D3D12, cfg, street, nullptr, nullptr, {}, nullptr);
-            run.segment = cfg.vrsDiagnostics ? "diagnostic_" : "vrs_";
-            if (cfg.vrsBloom) run.segment += "bloom_";
-            if (control) run.segment += cfg.vrsBloom ? "1x1" : "map_1x1";
-            else run.segment += enabled ? "requested" : "off";
+            if (cfg.compactPair) {
+                run.segment = cfg.vrsDiagnostics ? "diagnostic_compact_" : "compact_";
+                run.segment += cfg.compactBloom ? "reduced_off" : "full_off";
+            } else {
+                run.segment = cfg.vrsDiagnostics ? "diagnostic_" : "vrs_";
+                if (cfg.vrsBloom) run.segment += "bloom_";
+                if (control) run.segment += cfg.vrsBloom ? "1x1" : "map_1x1";
+                else run.segment += enabled ? "requested" : "off";
+            }
 
             if (run.ok && run.valid) {
                 bool same = run.driveSamples.size() == kRateCount;
@@ -1253,7 +1270,7 @@ int main(int argc, char** argv) {
                     run.rateImages.clear();
                 }
             }
-            std::printf("VRS %s (frames 60..179): %s\n", run.segment.c_str(),
+            std::printf("%s %s (frames 60..179): %s\n", cfg.compactPair ? "Bloom" : "VRS", run.segment.c_str(),
                         run.ok && run.valid ? "complete" : "incomplete");
             if (cfg.vrsDiagnostics)
                 std::printf("  Shader rate: %s | Execution: unknown\n", RateUsage(run));

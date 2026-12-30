@@ -1000,6 +1000,8 @@ void WriteBenchResultsJson(std::ostream& jf, const BenchConfig& cfg,
         if (cfg.vrsPair) {
             // cfg.streetPass holds the last pass, even when writing the first result.
             const bool requested = r.segment.ends_with("_requested") || r.segment.ends_with("_1x1");
+            if (cfg.compactPair)
+                jf << "      \"compact_bloom\": " << (r.segment.ends_with("_reduced_off") ? "true" : "false") << ",\n";
             if (cfg.vrsBloom) jf << "      \"vrs_target\": \"bloom\",\n";
             jf << "      \"vrs_diagnostics\": " << (cfg.vrsDiagnostics ? "true" : "false") << ",\n"
                << "      \"vrs_first_frame\": " << kRateStart << ",\n"
