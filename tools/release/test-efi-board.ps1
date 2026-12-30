@@ -400,7 +400,7 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
         . $verify
         Assert-Case ($trace.promotes -eq 0 -and $trace.reverts -eq 0) 'wait for the original board'
         $previousIdentity = $Identity
-        $identity = 'confirmed'
+        $Identity = 'confirmed'
         $state = Read-TestState
         Assert-Case ($state.efi_deferred -is [string] -and $state.efi_deferred -ceq $expectedAction) 'keep the same action after verification'
         $NoEfiStage = $efiCksTakeover = $false
