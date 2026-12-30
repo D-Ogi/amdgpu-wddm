@@ -100,6 +100,12 @@ Assert-Check ($h.stop -eq ('temperature-at-or-above-'+$tl.stop_at_once_c+'C')) '
 $h=Step-GuiThermalHold $tl $tl.driver_throttle_c 0 $f -1
 Assert-Check ($h.stop -eq '') 'the driver throttle level alone does not stop a trial'
 Assert-Throws {ConvertFrom-GuiTemperatureText ($sample.Replace('86.9','86.9(stale)'))} 'stale temperature refused'
+$gfx="telemetry 1`r`n  gfx_temp                 67.500 C`r`n  gfx_clock                1800 MHz"
+Assert-Check ((ConvertFrom-GuiTemperatureText $gfx) -eq 67.5) 'Escape 41 temperature'
+foreach($bad in 'unavailable','67.500 C [stale]','67.500 C [stale age=42ms]','67.500 W','131.000 C'){
+    Assert-Throws {ConvertFrom-GuiTemperatureText ($gfx.Replace('67.500 C',$bad))} "invalid gfx_temp $bad"
+}
+Assert-Throws {ConvertFrom-GuiTemperatureText ($sample+[char]10+$gfx)} 'mixed telemetry samples refused'
 Assert-Throws {ConvertFrom-GuiTemperatureText 'vram segments=1'} 'missing temperature refused'
 Assert-Throws {ConvertFrom-GuiTemperatureText ($sample+[char]10+$sample)} 'ambiguous multiple samples refused'
 Assert-Throws {ConvertFrom-GuiTemperatureText ($sample.Replace('86.9','999.0'))} 'implausible temperature refused'
