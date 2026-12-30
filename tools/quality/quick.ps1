@@ -356,6 +356,8 @@ Check 'wddm-contract-tests' { & python -B "$repo\tools\wddm_contract_check\test_
  # the tester.39 package run of 2026-11-24 09:15Z, beside other work on the development PC, the suite stopped it at 180 s (180.75 s).
  # 600 s is 3.3 times the old limit.
  Check 'third-party-doc' { & python -B "$repo\tools\release\third_party_doc.py" --repo $repo --workspace $Workspace; if($LASTEXITCODE -eq 0){ $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\third-party-doc").FullName; & python -B -m unittest discover -s "$repo\tools\release" -p 'test_third_party_doc.py' } }
+ # The job queue that compiles the Direct3D 12 module: order, limits and the first failure, with stand-in commands.
+ Check 'd3d12-build-queue' { & pwsh -NoProfile -File "$repo\tools\build\test-d3d12-build.ps1" -OutputDir "$Out\d3d12-build-queue" }
  Check 'sdk-compiler-arguments' { & pwsh -NoProfile -File "$repo\tools\build\test-sdk-compiler.ps1" }
 # One image from two trees and two output directories with the reproducible flags of umd-compiler.ps1 (BD-268).
 Check 'pdb-repro' { & pwsh -NoProfile -File "$repo\tools\build\test-pdb-repro.ps1" -Out (New-Item -ItemType Directory -Force "$Out\pdb-repro").FullName }
