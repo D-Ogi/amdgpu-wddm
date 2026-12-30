@@ -7,7 +7,10 @@ database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands.json`).
 and `kmd-ism` read `driver/kmd` and `driver/shim` with clang: they replay the cl.exe commands of
 `driver/kmd/build.ps1` with clang-cl (`tools/quality/kmd_clang.py`). `kmd-analysis` runs the cl.exe commands
 of `umd_blob.c` and `wddm.c` with MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what
-the linker dropped. `d3d12-unreached` does the same check for the D3D12 shell. `wddm-contract` reads `wddm.c`, the
+the linker dropped: the release flavour, and the lab flavour with the Phoenix part (`-PhoenixLib`), which is the
+build that compiles the most code. A function is unreached only when no build of the two reaches it. The gate
+makes the Phoenix library itself, so it needs `BC250_ROOT`.
+`d3d12-unreached` does the same check for the D3D12 shell. `wddm-contract` reads `wddm.c`, the
 INF file and `build.ps1` as text and needs no build. One rule reads all driver code. `code-duplication` scans
 authored production sources across the repository without a compiler.
 

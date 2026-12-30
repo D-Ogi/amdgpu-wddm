@@ -15,6 +15,7 @@ import unreached
 
 EXTERNAL, STATIC = 2, 3
 HEADER, DEBUG = 20, 60  # the places of the section header and of .debug$S in an object that is not /bigobj
+CONTROL = gate.GATE.control  # the function nothing calls, which every build must drop
 
 
 def line_tables(files):
@@ -71,9 +72,12 @@ class KmdUnreached(unittest.TestCase):
         self.repo = pathlib.Path(temp.name).resolve()
         self.out, self.baseline = self.repo / 'out', self.repo / 'baseline.txt'
         self.a, self.b = self.repo / 'a.c', self.repo / 'b.c'
+        self.control = self.out / f'{CONTROL}.c'
+        self.files = {'a': self.a, 'b': self.b, CONTROL: self.control}
         self.objects = {'a': [('DriverEntry', EXTERNAL, self.a), ('Dropped', EXTERNAL, self.a), ('Same', STATIC, self.a),
                               ('FromHeader', STATIC, self.repo / 'a.h')],
-                        'b': [('Same', STATIC, self.b), ('AVeryLongName', EXTERNAL, self.b)]}
+                        'b': [('Same', STATIC, self.b), ('AVeryLongName', EXTERNAL, self.b)],
+                        CONTROL: [(CONTROL, EXTERNAL, self.control)]}
         self.linked, self.statics = [('DriverEntry', 'a'), ('AVeryLongName', 'b')], [('Same', 'b')]
         for flavour in unreached.FLAVOURS:
             self.write(flavour, self.linked)
@@ -82,7 +86,7 @@ class KmdUnreached(unittest.TestCase):
         build = self.out / flavour
         (build / 'obj').mkdir(parents=True, exist_ok=True)
         (build / 'compile_commands.json').write_text(json.dumps(
-            [{'file': str(self.repo / f'{n}.c')} for n in self.objects]), encoding='utf-8')
+            [{'file': str(self.files[n])} for n in self.objects]), encoding='utf-8')
         for name, functions in self.objects.items():
             (build / 'obj' / f'{name}.obj').write_bytes(object_file(functions, machine))
         line = ' 0001:{:08x}       {:<26} {:016x} {}   {}.obj\n'
@@ -215,10 +219,18 @@ class KmdUnreached(unittest.TestCase):
     def test_the_build_gets_its_options_and_a_failed_build_fails(self):
         script = self.repo / 'driver/kmd/build.ps1'
         script.parent.mkdir(parents=True)
-        head = 'param($Kits, $Out, $Flavour, [switch]$CompileOnly)\n'
+        library = self.repo / 'driver/phoenix/tools/build_phoenix_lib.py'
+        library.parent.mkdir(parents=True)
+        library.write_text('import pathlib, sys\n'
+                           'out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])\n'
+                           'out.mkdir(parents=True, exist_ok=True)\n'
+                           '(out / "nagi_phoenix.lib").write_bytes(b"")\n', encoding='utf-8')
+        head = 'param($Kits, $Out, $Flavour, [switch]$CompileOnly, $ControlSource, $PhoenixLib)\n'
         args = ['--repo', str(self.repo), '--out', str(self.out), '--baseline', str(self.baseline), '--kits', str(self.repo)]
-        seen = '"$env:CL$env:LINK$env:_CL_ $env:_LINK_ $CompileOnly" | Set-Content "$Out/seen.txt"'
-        caller = mock.patch.dict('os.environ', CL='/Od', LINK='/OPT:NOREF', _CL_='/Ob2')
+        seen = ('"$env:CL$env:LINK$env:_CL_ $env:_LINK_ $CompileOnly $(Split-Path -Leaf $ControlSource) '
+                '$(if ($PhoenixLib) { Split-Path -Leaf $PhoenixLib } else { "none" })" | Set-Content "$Out/seen.txt"')
+        caller = mock.patch.dict('os.environ', CL='/Od', LINK='/OPT:NOREF', _CL_='/Ob2',
+                                 BC250_ROOT=str(self.repo.parent))
         for tail, code, expected in ((seen, 1, '2 new'),
                                      ('Write-Host "broken here"; exit 3', 1, 'the build failed: release')):
             script.write_text(head + tail + '\n', encoding='utf-8')
@@ -227,8 +239,16 @@ class KmdUnreached(unittest.TestCase):
                 self.assertEqual(gate.main(args), code)
             self.assertIn(expected, text.getvalue())
         self.assertIn('broken here', text.getvalue())
-        for flavour in unreached.FLAVOURS:
-            self.assertEqual((self.out / flavour / 'seen.txt').read_text().strip(), '/Ob0 /OPT:NOICF True')
+        for flavour, phoenix in (('release', 'none'), ('lab', 'nagi_phoenix.lib')):
+            self.assertEqual((self.out / flavour / 'seen.txt').read_text().strip(),
+                             f'/Ob0 /OPT:NOICF True {CONTROL}.c {phoenix}')
+        self.assertIn(f'void {CONTROL}(void) {{ }}', self.control.read_text(encoding='utf-8'))
+
+    def test_a_build_that_keeps_the_control_function_cannot_be_judged(self):
+        self.baseline.write_text('a.c\tDropped\na.c\tSame\n', encoding='utf-8')
+        self.assertEqual(self.run_gate()[0], 0)
+        self.write('lab', self.linked + [(CONTROL, CONTROL)])
+        self.refused('the linker did not drop the control function')
 
 
 if __name__ == '__main__':

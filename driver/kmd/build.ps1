@@ -42,7 +42,8 @@ param(
     [string]$WddmLevel = '',        # lab flavour only: /DBC250_WDDM_LEVEL for a fixed bisection image, e.g. 0x2400
     [string]$PhoenixLib = '',       # lab flavour only: path to nagi_phoenix.lib for M4/M5 Phoenix KMD integration
     [switch]$PhoenixPackage,        # lab flavour only: build sibling <Out>\package-phoenix with Phoenix INF + 11 blobs
-    [string]$PhoenixUmdDir = ''     # lab flavour only: directory with Phoenix UMD subdirs (desktop, d3d11, d3d12, vulkan)
+    [string]$PhoenixUmdDir = '',    # lab flavour only: directory with Phoenix UMD subdirs (desktop, d3d11, d3d12, vulkan)
+    [string]$ControlSource = ''     # one more source, with a function nothing calls, for tools\quality\kmd_unreached.py
 )
 
 $ErrorActionPreference = 'Stop'
@@ -220,6 +221,13 @@ $repo = Split-Path (Split-Path $here)
 # driver\common\board. The miniport compiles it from there. Its directory is on the include path of the two groups
 # below, because board_memory_identity.c includes the header by name.
 $sources += Join-Path $repo 'driver\common\board\board_identity.c'
+# The gate of unreached functions adds one source whose function nothing calls. A build that keeps that function in
+# the image drops nothing, so the gate cannot judge it. No other caller passes this.
+if ($ControlSource) {
+    if (-not $CompileOnly) { throw '-ControlSource belongs to a gate build (-CompileOnly)' }
+    if (-not (Test-Path -LiteralPath $ControlSource)) { throw "-ControlSource not found: $ControlSource" }
+    $sources += (Resolve-Path -LiteralPath $ControlSource).Path
+}
 if ((-not $CompileOnly) -and (-not $ExportCommandsOnly)) {
     $packageContext = Resolve-Bc250PackageContext -Repo $repo -Kits $Kits -QualityWorkspace $QualityWorkspace
     $QualityWorkspace = $packageContext.workspace
