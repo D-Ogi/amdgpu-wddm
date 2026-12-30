@@ -290,6 +290,206 @@ bool CompactColMotionBoundsTest() {
     return true;
 }
 
+struct GpuEventWaitResult {
+    bool ok = false;
+    HRESULT hr = E_FAIL;
+    unsigned polls = 0;
+    std::string error;
+};
+
+constexpr uint64_t kBenchE2eSyncTimeoutMs = 5000u;
+
+// Polls a D3D11 event query with a monotonic deadline and CPU backoff so a stalled GPU never hangs
+// or burns a core indefinitely. pollFn(BOOL &ready) returns the GetData HRESULT; nowMsFn() returns
+// monotonic milliseconds; yieldFn(unsigned polls) yields the CPU between polls.
+template <typename PollFn, typename NowMsFn, typename YieldFn>
+GpuEventWaitResult PollGpuEventQuery(PollFn &&pollFn, NowMsFn &&nowMsFn, YieldFn &&yieldFn,
+                                     uint64_t timeoutMs, ID3D11Device *device = nullptr) {
+    GpuEventWaitResult res{};
+    const uint64_t startMs = nowMsFn();
+    for (;;) {
+        BOOL ready = FALSE;
+        const HRESULT hr = pollFn(ready);
+        ++res.polls;
+        if (hr == S_OK && ready) {
+            res.ok = true;
+            res.hr = S_OK;
+            return res;
+        }
+        if (FAILED(hr)) {
+            res.hr = hr;
+            char msg[192] = {};
+            if (device) {
+                const HRESULT removed = device->GetDeviceRemovedReason();
+                snprintf(msg, sizeof(msg),
+                         "GPU event query GetData failed (hr=0x%08lX, deviceRemovedReason=0x%08lX)",
+                         static_cast<unsigned long>(hr), static_cast<unsigned long>(removed));
+            } else {
+                snprintf(msg, sizeof(msg), "GPU event query GetData failed (hr=0x%08lX)",
+                         static_cast<unsigned long>(hr));
+            }
+            res.error = msg;
+            return res;
+        }
+        if (hr != S_FALSE && hr != S_OK) {
+            res.hr = E_UNEXPECTED;
+            char msg[192] = {};
+            snprintf(msg, sizeof(msg), "GPU event query GetData returned unexpected hr=0x%08lX",
+                     static_cast<unsigned long>(hr));
+            res.error = msg;
+            return res;
+        }
+        const uint64_t nowMs = nowMsFn();
+        const uint64_t elapsedMs = (nowMs >= startMs) ? (nowMs - startMs) : 0u;
+        if (elapsedMs >= timeoutMs) {
+            res.hr = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+            char msg[224] = {};
+            if (device) {
+                const HRESULT removed = device->GetDeviceRemovedReason();
+                snprintf(msg, sizeof(msg),
+                         "GPU event query timed out after %llu ms (polls=%u, deviceRemovedReason=0x%08lX)",
+                         static_cast<unsigned long long>(elapsedMs), res.polls,
+                         static_cast<unsigned long>(removed));
+            } else {
+                snprintf(msg, sizeof(msg),
+                         "GPU event query timed out after %llu ms (polls=%u)",
+                         static_cast<unsigned long long>(elapsedMs), res.polls);
+            }
+            res.error = msg;
+            return res;
+        }
+        yieldFn(res.polls);
+    }
+}
+
+uint64_t MonotonicNowMs() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void YieldGpuEventPoll(unsigned polls) {
+    if (polls < 32u) SwitchToThread();
+    else Sleep(1);
+}
+
+GpuEventWaitResult WaitForD3D11EventQuery(ID3D11Device *device, ID3D11DeviceContext *ctx,
+                                          ID3D11Query *eventQuery,
+                                          uint64_t timeoutMs = kBenchE2eSyncTimeoutMs) {
+    if (!ctx || !eventQuery) {
+        GpuEventWaitResult res{};
+        res.hr = E_INVALIDARG;
+        res.error = "GPU event query wait called with null context or query";
+        return res;
+    }
+    auto pollFn = [&](BOOL &ready) -> HRESULT {
+        return ctx->GetData(eventQuery, &ready, sizeof(ready), 0);
+    };
+    return PollGpuEventQuery(pollFn, MonotonicNowMs, YieldGpuEventPoll, timeoutMs, device);
+}
+
+// Verifies bounded polling, CPU backoff, immediate error reporting, and normal completion of
+// PollGpuEventQuery / WaitForD3D11EventQuery.
+bool GpuEventWaitSelfTest() {
+    // 1. Indefinite S_FALSE with real monotonic clock and CPU backoff: exits cleanly around 20 ms
+    //    with WAIT_TIMEOUT instead of hanging or spinning indefinitely.
+    {
+        unsigned yields = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        const GpuEventWaitResult r = PollGpuEventQuery(
+            [](BOOL &) -> HRESULT { return S_FALSE; },
+            MonotonicNowMs,
+            [&](unsigned polls) {
+                ++yields;
+                YieldGpuEventPoll(polls);
+            },
+            20u);
+        const double elapsedMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (r.ok || r.hr != HRESULT_FROM_WIN32(WAIT_TIMEOUT) || r.polls == 0u || yields == 0u ||
+            r.error.find("timed out") == std::string::npos || elapsedMs < 15.0 || elapsedMs > 1000.0)
+            return false;
+    }
+
+    // 2. Indefinite S_OK with ready == FALSE must not falsely succeed; must time out deterministically.
+    {
+        uint64_t fakeMs = 1000u;
+        const GpuEventWaitResult r = PollGpuEventQuery(
+            [](BOOL &ready) -> HRESULT {
+                ready = FALSE;
+                return S_OK;
+            },
+            [&]() -> uint64_t { return fakeMs; },
+            [&](unsigned) { fakeMs += 5u; },
+            20u);
+        if (r.ok || r.hr != HRESULT_FROM_WIN32(WAIT_TIMEOUT) || r.polls != 5u) return false;
+    }
+
+    // 3. DXGI_ERROR_DEVICE_REMOVED fails immediately on the first poll with explicit HRESULT.
+    {
+        unsigned yields = 0;
+        const GpuEventWaitResult r = PollGpuEventQuery(
+            [](BOOL &) -> HRESULT { return DXGI_ERROR_DEVICE_REMOVED; },
+            MonotonicNowMs,
+            [&](unsigned) { ++yields; },
+            5000u);
+        if (r.ok || r.hr != DXGI_ERROR_DEVICE_REMOVED || r.polls != 1u || yields != 0u ||
+            r.error.find("887A0005") == std::string::npos)
+            return false;
+    }
+
+    // 4. S_FALSE x3 followed by S_OK with ready == TRUE succeeds on the 4th poll.
+    {
+        unsigned calls = 0, yields = 0;
+        uint64_t fakeMs = 0;
+        const GpuEventWaitResult r = PollGpuEventQuery(
+            [&](BOOL &ready) -> HRESULT {
+                if (++calls <= 3u) return S_FALSE;
+                ready = TRUE;
+                return S_OK;
+            },
+            [&]() -> uint64_t { return fakeMs; },
+            [&](unsigned) {
+                ++yields;
+                fakeMs += 1u;
+            },
+            5000u);
+        if (!r.ok || r.hr != S_OK || r.polls != 4u || yields != 3u || !r.error.empty()) return false;
+    }
+
+    // 5. Real WARP D3D11 event query end-to-end + deviceRemovedReason diagnostic + null guard.
+    {
+        const GpuEventWaitResult nullRes = WaitForD3D11EventQuery(nullptr, nullptr, nullptr, 20u);
+        if (nullRes.ok || nullRes.hr != E_INVALIDARG) return false;
+
+        gpu::D3d11Executor exec;
+        std::string err;
+        if (!exec.Initialize(true, err)) return false;
+
+        D3D11_QUERY_DESC qd{};
+        qd.Query = D3D11_QUERY_EVENT;
+        ID3D11Query *q = nullptr;
+        if (FAILED(exec.Device()->CreateQuery(&qd, &q)) || !q) return false;
+        exec.Context()->End(q);
+        exec.Context()->Flush();
+        const GpuEventWaitResult live = WaitForD3D11EventQuery(exec.Device(), exec.Context(), q, 5000u);
+        q->Release();
+        if (!live.ok || live.hr != S_OK || live.polls == 0u) return false;
+
+        const GpuEventWaitResult diag = PollGpuEventQuery(
+            [](BOOL &) -> HRESULT { return E_FAIL; },
+            MonotonicNowMs,
+            [](unsigned) {},
+            5000u,
+            exec.Device());
+        if (diag.ok || diag.hr != E_FAIL || diag.polls != 1u ||
+            diag.error.find("deviceRemovedReason=0x") == std::string::npos)
+            return false;
+    }
+
+    return true;
+}
+
 int SelfTest() {
     unsigned failures = 0;
     auto check = [&](bool ok, const char *what) {
@@ -312,6 +512,8 @@ int SelfTest() {
           "persistent 2-thread SPSC row pipeline matches reference and aborts cleanly");
     check(tests::UploadExportAndFrameDecoderSelfTest() == 0,
           "4-px/thread NV12 upload export and FrameDecoder cutover");
+    check(GpuEventWaitSelfTest(),
+          "bounded GPU event query wait (timeout, failure, S_OK)");
     {
         // L-1 / C-1 Guard B: PassRunner refuses null device and invalid picture plan.
         gpu::PassRunner runner;
@@ -1250,8 +1452,15 @@ int BenchE2e(const char *streamPath, unsigned iters, bool hardware, bool gpuSync
             if (eventQuery) {
                 exec.Context()->End(eventQuery);
                 exec.Context()->Flush();
-                BOOL done = FALSE;
-                while (exec.Context()->GetData(eventQuery, &done, sizeof(done), 0) == S_FALSE) {}
+                const GpuEventWaitResult wait =
+                    WaitForD3D11EventQuery(exec.Device(), exec.Context(), eventQuery, kBenchE2eSyncTimeoutMs);
+                if (!wait.ok) {
+                    fprintf(stderr, "bench-e2e: pass %u frame %zu sync failed: %s\n",
+                            pass, pi, wait.error.c_str());
+                    if (csv) fclose(csv);
+                    eventQuery->Release();
+                    return 1;
+                }
             }
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             if (pass > 0) {
