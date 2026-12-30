@@ -121,16 +121,22 @@ HRESULT submit_one(const char *entry,VideoDecoder &d,UINT index,D3D10DDI_HRESOUR
 template <typename Desc,typename Encrypted>
 HRESULT submit_buffers(const char *entry,D3D11_1DDI_HDECODE hDecode,UINT count,const Desc *buffers,Encrypted encrypted) {
     VideoDecoder *d=decoder_of(hDecode);
-    if (!d || (count && !buffers)) return ddi_status_note(entry,video_refusal(entry),DdiInputs("buffers=%u",count));
+    // EndFrame must not decode a prefix if a later batch failed.
+    const auto reject = [d](HRESULT hr) {
+        if (d && d->frames) d->frames->Cancel();
+        return hr;
+    };
+    if (!d || (count && !buffers))
+        return reject(ddi_status_note(entry,video_refusal(entry),DdiInputs("buffers=%u",count)));
     try {
         for (UINT i=0;i<count;++i) {
             const auto &b=buffers[i];
             const HRESULT hr=submit_one(entry,*d,i,b.hResource,b.BufferType,b.DataOffset,b.DataSize,encrypted(b));
-            if (FAILED(hr)) return hr;
+            if (FAILED(hr)) return reject(hr);
         }
         return S_OK;
     }
-    catch (const std::bad_alloc &) { return ddi_status_note(entry,E_OUTOFMEMORY,DdiInputs("buffers=%u",count)); }
+    catch (const std::bad_alloc &) { return reject(ddi_status_note(entry,E_OUTOFMEMORY,DdiInputs("buffers=%u",count))); }
 }
 }
 
