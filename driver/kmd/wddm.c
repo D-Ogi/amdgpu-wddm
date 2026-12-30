@@ -169,7 +169,14 @@ C_ASSERT(BC250_VRR_DURATION_MAX == DXGK_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERL
 // the node 2 selector (open in the release flavour) and the paging node: wddm->NodeCount is 3 only when node 1 exists too, so the
 // compute node's ordinal is always 2, the ordinal the RADV winsys names (RADV_DXGI_COMPUTE_NODE).
 #define BC250_WDDM_NODE_COMPUTE 2u
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#define BC250_WDDM_NODE_VCN 3u
+#define BC250_WDDM_NODE_COUNT_MAX 4u        // sizes every per-node array below, gates open or closed
+#define WddmNodeHasRing(Node) ((Node) == BC250_WDDM_NODE_3D || (Node) == BC250_WDDM_NODE_COMPUTE)
+#else
 #define BC250_WDDM_NODE_COUNT_MAX 3u        // sizes every per-node array below, gates open or closed
+#define WddmNodeHasRing(Node) ((Node) != BC250_WDDM_NODE_COPY)
+#endif
 #define BC250_WDDM_REPORT_RETRY_MAX 4L      // passes a completion report may be retried before it is dropped
 
 // The GPU virtual address space stage A declares. Four levels of nine index bits over 4 KB pages is what GFX10's
@@ -408,6 +415,9 @@ typedef struct _BC250_WDDM_OBJECT {
     // compute-context count. The flag is what DestroyContext counts out again, so a context that was never
     // counted (a GDI context, a refused blob, a version 2 blob) cannot lower the count.
     BOOLEAN ComputeContext;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    BOOLEAN VcnContextHeld;
+#endif
     unsigned long UmdIpType;
     unsigned long UmdHeap;
     ULONGLONG UmdBytes;
@@ -2281,6 +2291,15 @@ static BOOLEAN WddmRingPendingLocked(_In_ const BC250_WDDM* Wddm, UINT Node)
     return WddmRingRead(Wddm, Node)->Pending.Count != 0u;
 }
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmNodeRingPendingLocked(_In_ const BC250_WDDM* Wddm, UINT Node)
+{
+    return WddmNodeHasRing(Node) ? WddmRingPendingLocked(Wddm, Node) : FALSE;
+}
+#else
+#define WddmNodeRingPendingLocked(Wddm, Node) WddmRingPendingLocked((Wddm), (Node))
+#endif
+
 // Same for a preemption. The DDI may not report inline either, and the fence it wants to name as last completed
 // is only right once any pending completion has been published - which is why both go through one DPC.
 static void WddmPreemptFence(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT NodeOrdinal)
@@ -2297,7 +2316,7 @@ static void WddmPreemptFence(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT No
     wddm->PreemptionNode[NodeOrdinal] = (LONG)NodeOrdinal;
     wddm->PreemptionFence[NodeOrdinal] = (LONG)FenceId;
     wddm->PreemptionPending[NodeOrdinal] = 1;
-    busy = NodeOrdinal == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmRingPendingLocked(wddm, NodeOrdinal);
+    busy = NodeOrdinal == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmNodeRingPendingLocked(wddm, NodeOrdinal);
     active = wddm->ActiveSubmissions[NodeOrdinal];
     logOutcome = Bc250LogRateDecide(&wddm->PreemptQueuedRate[NodeOrdinal], GuardLogMilliseconds(), &logNote);
     KeReleaseSpinLock(&wddm->Lock, irql);
@@ -2354,16 +2373,20 @@ static void WddmCompleteSoftware(_Inout_ BC250_DEVICE* Device, UINT FenceId, UIN
         return;
     }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixKmdIsLiveWddm(Device)) {
+    if (Device->PhoenixKmd != NULL) {
         BOOLEAN nodeClosed;
         KeAcquireSpinLock(&wddm->Lock, &irql);
         nodeClosed = (wddm->Stopping || wddm->WatchdogFaulted[NodeOrdinal]) ? TRUE : FALSE;
         KeReleaseSpinLock(&wddm->Lock, irql);
         if (nodeClosed) return;
-        if (!PhoenixWddmCompleteSoftware(Device, NodeOrdinal, FenceId)) {
+        if (!PhoenixKmdIsLiveWddm(Device) || !PhoenixWddmCompleteSoftware(Device, NodeOrdinal, FenceId)) {
             GuardLog("wddm: phoenix software fence %u node %u refused", FenceId, NodeOrdinal);
             WddmFailSubmission(Device, FenceId, NodeOrdinal);
         }
+        return;
+    }
+    if (!WddmNodeHasRing(NodeOrdinal)) {
+        WddmFailSubmission(Device, FenceId, NodeOrdinal);
         return;
     }
 #endif
@@ -2400,10 +2423,14 @@ static void WddmFailSubmission(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT 
     first=!wddm->RefusalPending[Node];
     wddm->RefusalPending[Node]=TRUE;
     wddm->WatchdogFaulted[Node]=TRUE;
-    if (Node!=BC250_WDDM_NODE_COPY) WddmRing(wddm,Node)->DeferredValid=FALSE;   // node 1 has no ring of its own
+    if (WddmNodeHasRing(Node)) WddmRing(wddm,Node)->DeferredValid=FALSE;   // node 1/3 have no BC-250 ring
     if (Node==BC250_WDDM_NODE_COPY) GfxPagingSubmitFail(Device);
     else if (Node==BC250_WDDM_NODE_COMPUTE) GfxComputeClose(Device);     // node 2 does not witness the start
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    else if (Node==BC250_WDDM_NODE_3D) GfxSubmitFail(Device);
+#else
     else GfxSubmitFail(Device);
+#endif
     KeReleaseSpinLock(&wddm->Lock,irql);
     // KMD196: node 0's wake is inside GfxSubmitFail; node 1 does not come here on the held path, but the flag
     // this function just set (WatchdogFaulted) closes node 0's submissions too, so waiters are woken either way.
@@ -2458,7 +2485,7 @@ void WddmReportPhoenixNodeFault(_Inout_ BC250_DEVICE *Device, ULONG NodeMask, _I
             if (!wddm->WatchdogFaulted[n]) firstMask |= (1u << n);
             wddm->RefusalPending[n] = TRUE;
             wddm->WatchdogFaulted[n] = TRUE;
-            if (n != BC250_WDDM_NODE_COPY) WddmRing(wddm, n)->DeferredValid = FALSE;
+            if (WddmNodeHasRing(n)) WddmRing(wddm, n)->DeferredValid = FALSE;
         }
     }
     KeReleaseSpinLock(&wddm->Lock, irql);
@@ -3782,7 +3809,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
             !phoenixBusy &&
 #endif
-            !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmRingPendingLocked(wddm, node)))
+            !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmNodeRingPendingLocked(wddm, node)))
         {
             UINT rejected=wddm->RejectedFence[node];
             if (!wddm->Recovery[node].BoundaryKnown ||
@@ -3800,7 +3827,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
                   !phoenixBusy &&
 #endif
-                  !(node == BC250_WDDM_NODE_COPY ? wddm->PagingHwPending : WddmRingPendingLocked(wddm, node)) &&
+                  !(node == BC250_WDDM_NODE_COPY ? wddm->PagingHwPending : WddmNodeRingPendingLocked(wddm, node)) &&
                   !(node == BC250_WDDM_NODE_COPY && wddm->PagingHead && wddm->WatchdogFaulted[node]);
         if (preempt)
         {
@@ -5468,6 +5495,55 @@ static ULONG WddmInitialSourceCount(_In_ const BC250_DEVICE* Device)
     return inv.Sources < BC250_SCANOUT_SOURCES ? inv.Sources : BC250_SCANOUT_SOURCES;
 }
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmIsVcnNodeEnabled(UINT NodeOrdinal, UINT NodeCount)
+{
+    return (BOOLEAN)(NodeOrdinal == BC250_WDDM_NODE_VCN && NodeCount > BC250_WDDM_NODE_VCN);
+}
+
+static UINT WddmPhoenixNodeCount(_In_ const BC250_DEVICE *Device)
+{
+    return PhoenixKmdHasVcn(Device) ? (BC250_WDDM_NODE_VCN + 1u) : (BC250_WDDM_NODE_COMPUTE + 1u);
+}
+
+static void WddmLogNodeLayout(UINT NodeCount)
+{
+    GuardLog("wddm: %u nodes: 3D%s%s%s", NodeCount, NodeCount > BC250_WDDM_NODE_COPY ? ", paging" : "",
+             NodeCount > BC250_WDDM_NODE_COMPUTE ? ", compute (MEC ring 1)" : "",
+             NodeCount > BC250_WDDM_NODE_VCN ? ", vcn (VCN0)" : "");
+}
+
+static NTSTATUS WddmVcnContextAcquire(_Inout_ BC250_WDDM_OBJECT *Object)
+{
+    NTSTATUS status;
+    if (Object->NodeOrdinal != BC250_WDDM_NODE_VCN || !Object->UmdContext) return STATUS_SUCCESS;
+    status = PhoenixKmdVcnContextAcquire(Object->Device);
+    if (NT_SUCCESS(status)) Object->VcnContextHeld = TRUE;
+    return status;
+}
+
+static void WddmVcnContextRelease(_Inout_ BC250_WDDM_OBJECT *Object)
+{
+    if (Object->VcnContextHeld) {
+        Object->VcnContextHeld = FALSE;
+        PhoenixKmdVcnContextRelease(Object->Device);
+    }
+}
+
+static void WddmStopReleaseObject(_Inout_ BC250_WDDM_OBJECT *Object)
+{
+    WddmVcnContextRelease(Object);
+    WddmReleaseCaptures(Object);
+}
+#else
+#define WddmPhoenixNodeCount(Device) (BC250_WDDM_NODE_COMPUTE + 1u)
+#define WddmLogNodeLayout(NodeCount) \
+    GuardLog("wddm: %u nodes: 3D%s%s", (NodeCount), (NodeCount) > BC250_WDDM_NODE_COPY ? ", paging" : "", \
+             (NodeCount) > BC250_WDDM_NODE_COMPUTE ? ", compute (MEC ring 1)" : "")
+#define WddmVcnContextRelease(obj) ((void)0)
+#define WddmStopReleaseObject(Object) WddmReleaseCaptures(Object)
+#endif
+
 NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
 {
     BC250_WDDM* wddm;
@@ -5797,7 +5873,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     // existence for this whole device start is decided here. gfx.c's own gate (GfxStart) decides separately
     // whether GfxSubmitPaging itself may ever run; this one decides whether the table admits the node at all.
     if (phoenixLive) {
-        wddm->NodeCount = BC250_WDDM_NODE_COMPUTE + 1u;
+        wddm->NodeCount = WddmPhoenixNodeCount(Device);
     } else {
         wddm->NodeCount = (GuardReadSetting(L"EnablePagingNode", 0) == 1) ? BC250_WDDM_NODE_COPY + 1u : BC250_WDDM_NODE_COUNT;
         // Node 2 (docs/design/compute-node.md): GfxStart ran before this function (pnp.c) and latched the node 2 selector
@@ -5806,8 +5882,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         if (wddm->NodeCount == BC250_WDDM_NODE_COPY + 1u && GfxComputeNodeGate(Device))
             wddm->NodeCount = BC250_WDDM_NODE_COMPUTE + 1u;
     }
-    GuardLog("wddm: %u nodes: 3D%s%s", wddm->NodeCount, wddm->NodeCount > BC250_WDDM_NODE_COPY ? ", paging" : "",
-             wddm->NodeCount > BC250_WDDM_NODE_COMPUTE ? ", compute (MEC ring 1)" : "");
+    WddmLogNodeLayout(wddm->NodeCount);
     // What this start can do with node 2, for the control app ("Compute queue" shows only where the switch has an
     // effect): Features\ComputeQueue, volatile, 1 open, 2 closed by EnableComputeQueue 0 alone, 0 closed by a gate
     // the person cannot open. A failed write leaves the switch hidden; the node itself does not depend on it.
@@ -6401,7 +6476,7 @@ void WddmStop(_Inout_ BC250_DEVICE* Device)
     while (!IsListEmpty(&wddm->Objects))
     {
         entry = RemoveHeadList(&wddm->Objects);
-        WddmReleaseCaptures(CONTAINING_RECORD(entry, BC250_WDDM_OBJECT, Link));
+        WddmStopReleaseObject(CONTAINING_RECORD(entry, BC250_WDDM_OBJECT, Link));
         ExFreePoolWithTag(CONTAINING_RECORD(entry, BC250_WDDM_OBJECT, Link), BC250_WDDM_TAG);
         freed++;
     }
@@ -7631,6 +7706,13 @@ static NTSTATUS Bc250WddmGetNodeMetadata(_In_ const HANDLE hAdapter, UINT NodeOr
         pGetNodeMetadata->EngineType = DXGK_ENGINE_TYPE_OTHER;
         RtlStringCchCopyW(pGetNodeMetadata->FriendlyName, DXGK_MAX_METADATA_NAME_LENGTH, L"BC-250 Compute0");
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    else if (node == BC250_WDDM_NODE_VCN)
+    {
+        pGetNodeMetadata->EngineType = DXGK_ENGINE_TYPE_VIDEO_DECODE;
+        RtlStringCchCopyW(pGetNodeMetadata->FriendlyName, DXGK_MAX_METADATA_NAME_LENGTH, L"AMD VCN0");
+    }
+#endif
     else
     {
         pGetNodeMetadata->EngineType = DXGK_ENGINE_TYPE_3D;     // graphics, and compute when node 2 is closed
@@ -7689,6 +7771,30 @@ static BOOLEAN WddmJournalEligible(const BC250_WDDM_OBJECT *Object,
     return (BOOLEAN)!Object->SystemContext;
 }
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmContextExtraNodeAllowed(_In_ const DXGKARG_CREATECONTEXT *CreateContext, UINT NodeCount)
+{
+    UINT node = CreateContext->NodeOrdinal;
+    if (node == BC250_WDDM_NODE_COPY && NodeCount > BC250_WDDM_NODE_COPY) return TRUE;
+    if (node == BC250_WDDM_NODE_COMPUTE && NodeCount > BC250_WDDM_NODE_COMPUTE) return TRUE;
+    if (WddmIsVcnNodeEnabled(node, NodeCount)) {
+        if (CreateContext->Flags.GdiContext) return FALSE;
+        if (CreateContext->Flags.SystemContext && CreateContext->PrivateDriverDataSize == 0) return TRUE;
+        return (BOOLEAN)(CreateContext->PrivateDriverDataSize != 0 && CreateContext->Flags.VirtualAddressing);
+    }
+    return FALSE;
+}
+
+#define WDDM_ACQUIRE_VCN_CONTEXT(obj) \
+    do { NTSTATUS _vcnSt = WddmVcnContextAcquire(obj); \
+         if (!NT_SUCCESS(_vcnSt)) { WddmFreeObject(obj); return _vcnSt; } } while (0)
+#else
+#define WddmContextExtraNodeAllowed(CreateContext, NodeCount) \
+    (((CreateContext)->NodeOrdinal == BC250_WDDM_NODE_COPY && (NodeCount) > BC250_WDDM_NODE_COPY) || \
+     ((CreateContext)->NodeOrdinal == BC250_WDDM_NODE_COMPUTE && (NodeCount) > BC250_WDDM_NODE_COMPUTE))
+#define WDDM_ACQUIRE_VCN_CONTEXT(obj) ((void)0)
+#endif
+
 static DXGKDDI_CREATECONTEXT Bc250WddmCreateContext;
 static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext)
 {
@@ -7706,9 +7812,7 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
     nodeCount = (parentWddm != NULL) ? parentWddm->NodeCount : BC250_WDDM_NODE_COUNT;
     // ADR 0008 stage D: node 1 accepted only once wddm->NodeCount says it exists - one more value the check
     // accepts, the same check otherwise (design note section 6).
-    if (pCreateContext->NodeOrdinal != BC250_WDDM_NODE_3D &&
-        !(pCreateContext->NodeOrdinal == BC250_WDDM_NODE_COPY && nodeCount > BC250_WDDM_NODE_COPY) &&
-        !(pCreateContext->NodeOrdinal == BC250_WDDM_NODE_COMPUTE && nodeCount > BC250_WDDM_NODE_COMPUTE))
+    if (pCreateContext->NodeOrdinal != BC250_WDDM_NODE_3D && !WddmContextExtraNodeAllowed(pCreateContext, nodeCount))
         return STATUS_INVALID_PARAMETER;
     // Empty private data stays the GDI / VidMm path. A blob is a UMD context: GFX, node 0, virtual
     // addressing, and a private-data slot big enough for the submit blob. CreateContext may fail.
@@ -7752,6 +7856,7 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
             if (!NT_SUCCESS(journalStatus)) { WddmFreeObject(object); return journalStatus; }
         }
     }
+    WDDM_ACQUIRE_VCN_CONTEXT(object);
     // BD-127: the compute statement of an accepted blob, counted after the last path that can still fail, so the
     // count never carries a context that was never created. DestroyContext counts it out again, also for a dying
     // process (dxgkrnl destroys its contexts). With the time of the last submission the count selects the DPM
@@ -7882,6 +7987,7 @@ static NTSTATUS Bc250WddmDestroyContext(_In_ const HANDLE hContext)
         object->ComputeContext = FALSE;
         DpmComputeContextAdd(object->Device, -1);
     }
+    WddmVcnContextRelease(object);
     wddm=(BC250_WDDM*)object->Device->Wddm;
     // Captures are CPU-only but builders may still be reading their arrays.
     // Join that owner before detaching/freeing the context; the lock outlives it.
@@ -10272,7 +10378,11 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
         st = UmdBlobParseSubmit(bytes, umdLen, &ib);
     // The IB nodes are node 0 and, when it exists, node 2; each runs one IP (UmdBlobIpRunsOnNode).
     ringNode = Node == BC250_WDDM_NODE_3D ||
-               (Node == BC250_WDDM_NODE_COMPUTE && Wddm != NULL && Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE);
+               (Node == BC250_WDDM_NODE_COMPUTE && Wddm != NULL && Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE)
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+               || (Wddm != NULL && WddmIsVcnNodeEnabled(Node, Wddm->NodeCount))
+#endif
+               ;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->PhoenixKmd != NULL) {
         NTSTATUS phxStatus;
@@ -11576,7 +11686,8 @@ BOOLEAN WddmPhoenixResetCommit(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, U
     wddm->RejectedPending[NodeOrdinal] = FALSE;
     wddm->CompletionPending[NodeOrdinal] = 0;
     wddm->CompletionRetries[NodeOrdinal] = 0;
-    if (NodeOrdinal != BC250_WDDM_NODE_COPY) WddmRing(wddm, NodeOrdinal)->DeferredValid = FALSE;
+    if (NodeOrdinal == BC250_WDDM_NODE_3D || NodeOrdinal == BC250_WDDM_NODE_COMPUTE)
+        WddmRing(wddm, NodeOrdinal)->DeferredValid = FALSE;
     wddm->PreemptionPending[NodeOrdinal] = 0;
     wddm->SubmittedFence[NodeOrdinal] = (LONG)aborted;
     Bc250HangResetEnd(&wddm->Recovery[NodeOrdinal], TRUE, aborted);
@@ -11960,7 +12071,11 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
     UNREFERENCED_PARAMETER(EngineOrdinal);
     // ADR 0008 stage D: node 1 accepted once wddm->NodeCount says it exists (design note section 6).
     if (NodeOrdinal != BC250_WDDM_NODE_3D && !(NodeOrdinal == BC250_WDDM_NODE_COPY && nodeCount > BC250_WDDM_NODE_COPY) &&
-        !(NodeOrdinal == BC250_WDDM_NODE_COMPUTE && nodeCount > BC250_WDDM_NODE_COMPUTE))
+        !(NodeOrdinal == BC250_WDDM_NODE_COMPUTE && nodeCount > BC250_WDDM_NODE_COMPUTE)
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        && !WddmIsVcnNodeEnabled(NodeOrdinal, nodeCount)
+#endif
+       )
         return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(pClockCalibration, sizeof(*pClockCalibration));
     {

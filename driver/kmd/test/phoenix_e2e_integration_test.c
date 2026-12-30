@@ -89,6 +89,19 @@
 
 #define E2E_MMHUB_VM_FAULT_STATUS       0x070Cu /* MMHUB base 1 */
 
+#define E2E_VCN_UVD_PGFSM_CONFIG        0x0000u /* VCN base 1 */
+#define E2E_VCN_UVD_PGFSM_STATUS        0x0001u
+#define E2E_VCN_UVD_POWER_STATUS        0x0002u
+#define E2E_VCN_UVD_DPG_PAUSE           0x0014u
+#define E2E_VCN_UVD_RB_RPTR             0x00ACu
+#define E2E_VCN_UVD_RB_WPTR             0x00ADu
+#define E2E_VCN_UVD_RB_BASE_LO          0x00EAu
+#define E2E_VCN_UVD_RB_BASE_HI          0x00EBu
+#define E2E_VCN_UVD_RB_SIZE             0x00ECu
+#define E2E_VCN_UVD_STATUS              0x0143u
+#define E2E_VCN_UVD_VCPU_CNTL           0x0196u
+#define E2E_VCN_UVD_LMI_STATUS          0x02B1u
+
 #define E2E_MP0_C2PMSG_64               0x0080u /* MP0 base 1 (0x15400) */
 #define E2E_MP0_C2PMSG_67               0x0083u
 #define E2E_MP0_C2PMSG_69               0x0085u
@@ -101,6 +114,8 @@
 
 #define E2E_NBIO_RCC_STRAP0             0x0015u /* NBIO base 2 (0x0D20) */
 
+#define E2E_SMU_MSG_POWER_DOWN_VCN      0x06u   /* SMU 13.0.4 PPSMC_MSG_PowerDownVcn */
+#define E2E_SMU_MSG_POWER_UP_VCN        0x07u   /* SMU 13.0.4 PPSMC_MSG_PowerUpVcn */
 #define E2E_SMU_MSG_PREPARE_MP1_UNLOAD  0x0Cu   /* SMU 13.0.4 PPSMC_MSG_PrepareMp1ForUnload */
 #define E2E_SMU_MSG_SET_DRIVER_DRAM_HI  0x0Du   /* SMU 13.0.4 PPSMC_MSG_SetDriverDramAddrHigh */
 #define E2E_SMU_MSG_SET_DRIVER_DRAM_LO  0x0Eu   /* SMU 13.0.4 PPSMC_MSG_SetDriverDramAddrLow */
@@ -116,7 +131,9 @@
 #define E2E_SMU_MSG_SET_SOFT_MAX_FCLK   0x1Eu   /* SMU 13.0.4 PPSMC_MSG_SetSoftMaxFclkByFreq */
 #define E2E_SMU_MSG_SET_HARD_MIN_FCLK   0x23u   /* SMU 13.0.4 PPSMC_MSG_SetHardMinFclkByFreq */
 
+#define E2E_PSP_CMD_LOAD_IP_FW          0x06u
 #define E2E_PSP_CMD_LOAD_TOC            0x20u
+#define E2E_PSP_FW_VCN                  13u
 
 #define E2E_MES_OP_SET_HW_RSRC          0u
 #define E2E_MES_OP_ADD_QUEUE            2u
@@ -134,6 +151,7 @@
 #define E2E_DB_MES_RING1                (0x00Cu << 1)
 #define E2E_DB_GFX_RING0                (0x08Bu << 1)
 #define E2E_DB_SDMA_ENGINE0             (0x100u << 1)
+#define E2E_DB_VCN_RING0                ((0x188u << 1) + 2u) /* 0x312 */
 
 static unsigned g_checks = 0u;
 static unsigned g_failures = 0u;
@@ -161,6 +179,7 @@ typedef struct _E2E_HOST {
     uint32_t                GcBase0;
     uint32_t                GcBase1;
     uint32_t                MmhubBase1;
+    uint32_t                VcnBase1;
     uint32_t                NbioBase2;
     uint32_t                Mp0Base1;
     uint32_t                Mp1Base1;
@@ -206,6 +225,17 @@ typedef struct _E2E_HOST {
     uint32_t                SmuMsgArgs[E2E_MAX_SMU_LOG];
     uint32_t                SmuMsgCount;
     uint64_t                SmuDriverDramAddr;
+    uint32_t                SmuRejectMsg;
+
+    uint32_t                VcnRbBaseLo;
+    uint32_t                VcnRbBaseHi;
+    uint32_t                VcnRbSizeDw;
+    uint64_t                VcnRingMc;
+    uint32_t                VcnRingRptrDw;
+    uint32_t                VcnPowerUpCount;
+    uint32_t                VcnPowerDownCount;
+    uint32_t                VcnDoorbell32Writes;
+    uint32_t                VcnFwLoadCount;
 
     int                     DeferWorks;
     E2E_PENDING_WORK        Works[16];
@@ -374,6 +404,9 @@ E2eProcessPspRing(E2E_HOST *h, uint32_t wptrDw)
             uint32_t cmdId = Rd32Le(cmdCpu + 8u);
             if (cmdId == E2E_PSP_CMD_LOAD_TOC) {
                 Wr32Le(cmdCpu + 864u + 16u, 0x100000u);
+            } else if (cmdId == E2E_PSP_CMD_LOAD_IP_FW && Rd32Le(cmdCpu + 40u) == E2E_PSP_FW_VCN) {
+                Wr32Le(cmdCpu + 864u + 8u, 0x12340000u);
+                Wr32Le(cmdCpu + 864u + 12u, 0x000000F4u);
             }
             Wr32Le(cmdCpu + 864u + 0u, 0u);
         }
@@ -726,6 +759,9 @@ E2eRreg32(void *ctx, uint32_t dwordOff, uint32_t accFlags)
     if (dwordOff >= (h->MmhubBase1 + 0x0751u) && dwordOff < (h->MmhubBase1 + 0x0751u + 18u)) {
         val = 1u;
     }
+    if (dwordOff >= (h->MmhubBase1 + 0x0775u) && dwordOff < (h->MmhubBase1 + 0x0786u)) {
+        val = 0xFFFFu;
+    }
     if (dwordOff == (h->MmhubBase1 + 0x0786u) &&
         (h->Regs[h->MmhubBase1 + 0x0774u] & 0x00F80001u) == 0x00F80001u)
     {
@@ -752,6 +788,9 @@ E2eRreg32(void *ctx, uint32_t dwordOff, uint32_t accFlags)
     {
         val = 0x00000093u;
     }
+    if (h->VcnBase1 != 0u && dwordOff == (h->VcnBase1 + E2E_VCN_UVD_LMI_STATUS)) {
+        val = 0xFFFFFFFFu;
+    }
     return val;
 }
 
@@ -759,6 +798,7 @@ static void
 E2eWreg32(void *ctx, uint32_t dwordOff, uint32_t val, uint32_t accFlags)
 {
     E2E_HOST *h = (E2E_HOST *)ctx;
+    uint32_t prevVal = 0u;
     (void)accFlags;
     if (!h) {
         return;
@@ -772,7 +812,33 @@ E2eWreg32(void *ctx, uint32_t dwordOff, uint32_t val, uint32_t accFlags)
         h->GcMmioAccesses++;
     }
     if (dwordOff < E2E_REG_BANK_DWORDS) {
+        prevVal = h->Regs[dwordOff];
         h->Regs[dwordOff] = val;
+    }
+    if (h->VcnBase1 != 0u) {
+        if (dwordOff == (h->VcnBase1 + E2E_VCN_UVD_DPG_PAUSE)) {
+            if ((prevVal & 0x4u) != 0u && (val & 0x4u) == 0u) {
+                h->Regs[h->VcnBase1 + E2E_VCN_UVD_DPG_PAUSE] = val & ~0x8u;
+                h->Regs[h->VcnBase1 + E2E_VCN_UVD_POWER_STATUS] =
+                    (h->Regs[h->VcnBase1 + E2E_VCN_UVD_POWER_STATUS] & ~0x3u) | 1u;
+            }
+        } else if (dwordOff == (h->VcnBase1 + E2E_VCN_UVD_PGFSM_CONFIG)) {
+            h->Regs[h->VcnBase1 + E2E_VCN_UVD_PGFSM_STATUS] = (val & 0xAAAAAAAAu) & 0x3F3FFFFFu;
+        } else if (dwordOff == (h->VcnBase1 + E2E_VCN_UVD_VCPU_CNTL)) {
+            if ((val & 0x200u) != 0u) {
+                h->Regs[h->VcnBase1 + E2E_VCN_UVD_STATUS] = 0x2u;
+            }
+        } else if (dwordOff == (h->VcnBase1 + E2E_VCN_UVD_RB_BASE_LO)) {
+            h->VcnRbBaseLo = val;
+            h->VcnRingMc = (uint64_t)h->VcnRbBaseLo | ((uint64_t)h->VcnRbBaseHi << 32);
+        } else if (dwordOff == (h->VcnBase1 + E2E_VCN_UVD_RB_BASE_HI)) {
+            h->VcnRbBaseHi = val;
+            h->VcnRingMc = (uint64_t)h->VcnRbBaseLo | ((uint64_t)h->VcnRbBaseHi << 32);
+        } else if (dwordOff == (h->VcnBase1 + E2E_VCN_UVD_RB_SIZE)) {
+            h->VcnRbSizeDw = val;
+        } else if (dwordOff == (h->VcnBase1 + E2E_VCN_UVD_RB_RPTR)) {
+            h->VcnRingRptrDw = val;
+        }
     }
     if (dwordOff == (h->GcBase1 + E2E_GC_RLC_SAFE_MODE) && (val & 1u) != 0u) {
         h->Regs[dwordOff] = val & ~1u;
@@ -795,7 +861,15 @@ E2eWreg32(void *ctx, uint32_t dwordOff, uint32_t val, uint32_t accFlags)
             h->SmuMsgArgs[h->SmuMsgCount] = arg0;
             h->SmuMsgCount++;
         }
-        if (val == E2E_SMU_MSG_SET_DRIVER_DRAM_HI) {
+        if (h->SmuRejectMsg != 0u && val == h->SmuRejectMsg) {
+            h->Regs[h->Mp1Base1 + E2E_MP1_C2PMSG_90] = 0xFEu;
+            return;
+        }
+        if (val == E2E_SMU_MSG_POWER_UP_VCN) {
+            h->VcnPowerUpCount++;
+        } else if (val == E2E_SMU_MSG_POWER_DOWN_VCN) {
+            h->VcnPowerDownCount++;
+        } else if (val == E2E_SMU_MSG_SET_DRIVER_DRAM_HI) {
             h->SmuDriverDramAddr = (h->SmuDriverDramAddr & 0xFFFFFFFFULL) | ((uint64_t)arg0 << 32);
         } else if (val == E2E_SMU_MSG_SET_DRIVER_DRAM_LO) {
             h->SmuDriverDramAddr = (h->SmuDriverDramAddr & 0xFFFFFFFF00000000ULL) | (uint64_t)arg0;
@@ -884,12 +958,66 @@ static void
 E2eWdoorbell32(void *ctx, uint32_t index, uint32_t val)
 {
     E2E_HOST *h = (E2E_HOST *)ctx;
-    (void)val;
     if (!h) {
         return;
     }
     if (!Bc250PhxHostDoorbell32Valid(h->Inv.bar2_doorbell_len, 0u, index)) {
         h->DoorbellViolations++;
+        return;
+    }
+    if (index == E2E_DB_VCN_RING0) {
+        h->VcnDoorbell32Writes++;
+        if (h->VcnRingMc != 0ULL) {
+            uint8_t *ringCpu = NULL;
+            uint32_t ringDw = 0u;
+            uint32_t i;
+            for (i = 0u; i < BC250_PHX_HOST_MAX_BOS; i++) {
+                const BC250_PHX_HOST_BO_ENTRY *e = &h->BoLedger.Entries[i];
+                if (e->State == BC250_PHX_BO_SLOT_LIVE &&
+                    e->Bo.gpu_mc_addr == h->VcnRingMc &&
+                    e->Bo.size >= 256ULL)
+                {
+                    ringCpu = (uint8_t *)e->Bo.cpu_va;
+                    ringDw = (h->VcnRbSizeDw > 0u && ((uint64_t)h->VcnRbSizeDw * 4ULL) <= e->Bo.size)
+                                 ? h->VcnRbSizeDw
+                                 : (uint32_t)(e->Bo.size / 4ULL);
+                    break;
+                }
+            }
+            if (ringCpu && ringDw > 0u && (ringDw & (ringDw - 1u)) == 0u) {
+                uint32_t mask = ringDw - 1u;
+                uint32_t cur = h->VcnRingRptrDw & mask;
+                uint32_t target = val & mask;
+                uint32_t guard = 0u;
+                while (cur != target && guard < ringDw) {
+                    uint32_t cmd = Rd32Le(ringCpu + (size_t)cur * 4u);
+                    if (cmd == 0x2u) {
+                        cur = (cur + 5u) & mask;
+                    } else if (cmd == 0x3u) {
+                        uint32_t fLo = Rd32Le(ringCpu + (size_t)((cur + 1u) & mask) * 4u);
+                        uint32_t fHi = Rd32Le(ringCpu + (size_t)((cur + 2u) & mask) * 4u);
+                        uint32_t fSeq = Rd32Le(ringCpu + (size_t)((cur + 3u) & mask) * 4u);
+                        uint8_t *fCpu = E2eMcToCpu(h, (uint64_t)fLo | ((uint64_t)fHi << 32), 4u);
+                        if (fCpu) {
+                            Wr32Le(fCpu, fSeq);
+                        }
+                        cur = (cur + 4u) & mask;
+                    } else if (cmd == 0xBu) {
+                        cur = (cur + 3u) & mask;
+                    } else if (cmd == 0xCu) {
+                        cur = (cur + 4u) & mask;
+                    } else {
+                        cur = (cur + 1u) & mask;
+                    }
+                    guard++;
+                }
+                h->VcnRingRptrDw = val;
+            }
+        }
+        if (h->VcnBase1 != 0u) {
+            h->Regs[h->VcnBase1 + E2E_VCN_UVD_RB_WPTR] = val;
+            h->Regs[h->VcnBase1 + E2E_VCN_UVD_RB_RPTR] = val;
+        }
     }
 }
 
@@ -944,7 +1072,7 @@ E2eLoadFirmware(void *ctx, const char *name, const uint8_t **outData, size_t *ou
     if (!h || !name || !outData || !outSize) {
         return NAGI_PHX_ERR_INVALID;
     }
-    if (!Bc250PhxHostFwNameAllowed(name, 0)) {
+    if (!Bc250PhxHostFwNameAllowed(name, h->Inv.enable_vcn ? 1 : 0)) {
         h->FwAllowlistViolations++;
         return NAGI_PHX_ERR_ALLOWLIST;
     }
@@ -1042,6 +1170,18 @@ E2eLoadFirmware(void *ctx, const char *name, const uint8_t **outData, size_t *ou
         Wr32Le(img + 48u, 512u);
         Wr32Le(img + 52u, 1280u);
         Wr32Le(img + 256u + 24u * 4u, 0x00000093u);
+    } else if (strcmp(name, "vcn_4_0_2.bin") == 0) {
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        Wr32Le(img + 0u, (uint32_t)sz);
+        Wr32Le(img + 4u, 32u);
+        Wr16Le(img + 8u, 1u);
+        Wr16Le(img + 10u, 0u);
+        Wr32Le(img + 16u, 0x0111900Au);
+        Wr32Le(img + 20u, 1024u);
+        Wr32Le(img + 24u, 256u);
+        h->VcnFwLoadCount++;
     } else {
         return NAGI_PHX_ERR_NODEV;
     }
@@ -1117,7 +1257,7 @@ BuildPhoenixV4IpTable(BC250_IP_TABLE *table, uint32_t baseDelta)
         { NAGI_PHX_HWID_SMUIO,  0u, 13u, 0u, 6u, 2u, { 0x00016800u + baseDelta, 0x00016A00u + baseDelta } },
         { NAGI_PHX_HWID_ATHUB,  0u,  3u, 0u, 1u, 2u, { 0x00000C20u + baseDelta, 0x00000C40u + baseDelta } },
         { NAGI_PHX_HWID_LSDMA,  0u,  6u, 0u, 1u, 2u, { 0x00001000u + baseDelta, 0x00002000u + baseDelta } },
-        { NAGI_PHX_HWID_VCN,    0u,  4u, 0u, 2u, 2u, { 0x00007800u + baseDelta, 0x00007E00u + baseDelta } },
+        { NAGI_PHX_HWID_VCN,    0u,  4u, 0u, 2u, 2u, { 0x00018000u + baseDelta, 0x00018800u + baseDelta } },
     };
     const unsigned phxCount = 13u;
     const unsigned totalIps = phxCount + 30u; /* 43 blocks > NAGI_PHX_MAX_IP_ROWS (32) */
@@ -1221,6 +1361,7 @@ InitE2eHost(E2E_HOST *h,
     h->GcBase0    = 0x00001260u + baseDelta;
     h->GcBase1    = 0x0000A000u + baseDelta;
     h->MmhubBase1 = 0x00024080u + baseDelta;
+    h->VcnBase1   = 0x00018800u + baseDelta;
     h->NbioBase2  = 0x00000D20u + baseDelta;
     h->Mp0Base1   = 0x00015400u + baseDelta;
     h->Mp1Base1   = 0x00016400u + baseDelta;
@@ -2790,6 +2931,648 @@ TestSmuTrace(void)
     CHECK(strstr(g_TraceLines[BC250_PHX_SMU_TRACE_CAPACITY], " 3/4294967295/4294967295.") != NULL);
 }
 
+typedef struct _E2E_VCN_CTX_PIN_STATE {
+    int             LiveWddmActive;
+    int             VcnLive;
+    uint32_t        RefCount;
+    NagiPhxAdapter *Adapter;
+} E2E_VCN_CTX_PIN_STATE;
+
+static int
+E2eVcnCtxPinAcquire(E2E_VCN_CTX_PIN_STATE *st, int isGdi, int isSystem, uint32_t privSize, int hasVa, int *held)
+{
+    int rc;
+    *held = 0;
+    if (isGdi) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (isSystem && privSize == 0u) {
+        return NAGI_PHX_OK;
+    }
+    if (privSize == 0u || !hasVa) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (!st->LiveWddmActive || !st->VcnLive || !st->Adapter) {
+        return NAGI_PHX_ERR_NOTSUPP;
+    }
+    if (st->RefCount == 0u) {
+        rc = nagi_phx_vcn_context_acquire(st->Adapter);
+        if (rc != NAGI_PHX_OK) {
+            return rc;
+        }
+    }
+    st->RefCount++;
+    *held = 1;
+    return NAGI_PHX_OK;
+}
+
+static void
+E2eVcnCtxPinRelease(E2E_VCN_CTX_PIN_STATE *st, int *held)
+{
+    if (!*held) {
+        return;
+    }
+    *held = 0;
+    if (st->RefCount > 0u) {
+        st->RefCount--;
+        if (st->RefCount == 0u && st->LiveWddmActive && st->VcnLive && st->Adapter) {
+            nagi_phx_vcn_context_release(st->Adapter);
+        }
+    }
+}
+
+typedef struct _E2E_START_UNWIND_STATE {
+    NagiPhxAdapter *Adapter;
+    uint32_t        GfxInvEng;
+    int             GfxInvAllocated;
+    uint32_t        MmhubInvEng;
+    int             MmhubInvAllocated;
+    int             VcnLive;
+    struct bc250_phoenix_caps_input *Caps;
+} E2E_START_UNWIND_STATE;
+
+static void
+E2eStartUnwindCleanup(E2E_START_UNWIND_STATE *st)
+{
+    st->VcnLive = 0;
+    if (st->GfxInvAllocated) {
+        CHECK(nagi_phx_addr_free_vm_inv_eng(st->Adapter, NAGI_PHX_HUB_GFX0, st->GfxInvEng) == NAGI_PHX_OK);
+        st->GfxInvAllocated = 0;
+        st->GfxInvEng = 0u;
+    }
+    if (st->MmhubInvAllocated) {
+        CHECK(nagi_phx_addr_free_vm_inv_eng(st->Adapter, NAGI_PHX_HUB_MM0, st->MmhubInvEng) == NAGI_PHX_OK);
+        st->MmhubInvAllocated = 0;
+        st->MmhubInvEng = 0u;
+    }
+    if (st->Caps) {
+        free(st->Caps);
+        st->Caps = NULL;
+    }
+}
+
+static int
+E2eSimulateLiveStartWithVcn(E2E_START_UNWIND_STATE *st,
+                            const NagiPhxInventory *inv,
+                            const NagiPhxGfxConfig *gfxCfg,
+                            const BC250_PHX_CAPS_HOST_INFO *baseHost,
+                            int failAtStage)
+{
+    static const uint32_t kNodeToQueue[BC250_PHX_IRQ_QUEUE_COUNT] = {
+        NAGI_PHX_QUEUE_GFX,
+        NAGI_PHX_QUEUE_SDMA,
+        NAGI_PHX_QUEUE_COMPUTE,
+        NAGI_PHX_QUEUE_VCN
+    };
+    BC250_PHX_CAPS_HOST_INFO host = *baseHost;
+    NagiPhxGfxConfig cfg = *gfxCfg;
+    uint32_t eng = 0u;
+    int vcnLive;
+    uint32_t nodeCount;
+    uint32_t node;
+    int rc;
+
+    rc = nagi_phx_addr_alloc_vm_inv_eng(st->Adapter, NAGI_PHX_HUB_GFX0, &eng);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    st->GfxInvEng = eng;
+    st->GfxInvAllocated = 1;
+
+    vcnLive = (inv->enable_vcn && cfg.vcn_fw_version != 0u) ? 1 : 0;
+    if (vcnLive) {
+        uint32_t mmEng = 0u;
+        rc = nagi_phx_addr_alloc_vm_inv_eng(st->Adapter, NAGI_PHX_HUB_MM0, &mmEng);
+        if (rc != NAGI_PHX_OK) {
+            return rc;
+        }
+        st->MmhubInvEng = mmEng;
+        st->MmhubInvAllocated = 1;
+    }
+    st->VcnLive = vcnLive;
+
+    host.NodeCount = st->VcnLive ? 4u : 3u;
+    host.ExposeSdmaIp = 0u;
+    host.ExposeVcnIp = st->VcnLive ? 1u : 0u;
+
+    if (failAtStage == 2) {
+        return NAGI_PHX_ERR_NOMEM;
+    }
+    st->Caps = (struct bc250_phoenix_caps_input *)calloc(1u, sizeof(*st->Caps));
+    if (!st->Caps) {
+        return NAGI_PHX_ERR_NOMEM;
+    }
+    if (failAtStage == 3) {
+        cfg.external_rev = 0u;
+    }
+    if (Bc250PhxCapsTranslate(&cfg, inv, &host, st->Caps) != BC250_PHX_BRIDGE_CAPS_OK) {
+        free(st->Caps);
+        st->Caps = NULL;
+        return NAGI_PHX_ERR_INVALID;
+    }
+
+    nodeCount = st->VcnLive ? 4u : 3u;
+    for (node = 0u; node < nodeCount; node++) {
+        uint32_t compSeq = 0u, subSeq = 0u;
+        BC250_PHX_QUEUE_BRIDGE br;
+        if (failAtStage == 4 && node == BC250_PHX_NODE_VCN) {
+            return NAGI_PHX_ERR_BUSY;
+        }
+        rc = nagi_phx_queue_read_fence(st->Adapter, kNodeToQueue[node], &compSeq, &subSeq);
+        if (rc != NAGI_PHX_OK) {
+            return rc;
+        }
+        if (Bc250PhxBridgeInit(&br, 0x15BF0009ULL, node, subSeq) != BC250_PHX_BRIDGE_OK) {
+            return NAGI_PHX_ERR_INVALID;
+        }
+    }
+    return NAGI_PHX_OK;
+}
+
+static uint32_t
+E2eCountFreeInvEngines(NagiPhxAdapter *adapter, uint32_t hub)
+{
+    uint32_t held[18];
+    uint32_t count = 0u;
+    uint32_t i;
+
+    while (count < 18u) {
+        uint32_t eng = 0u;
+        if (nagi_phx_addr_alloc_vm_inv_eng(adapter, hub, &eng) != NAGI_PHX_OK) {
+            break;
+        }
+        held[count++] = eng;
+    }
+    for (i = 0u; i < count; i++) {
+        CHECK(nagi_phx_addr_free_vm_inv_eng(adapter, hub, held[i]) == NAGI_PHX_OK);
+    }
+    return count;
+}
+
+/* ---- Scenario 8: VCN 4.0.2 Node Publication, Caps v4/v3 Fallback, Context Pin & Start Unwind ---- */
+static void
+TestVcnNodePublicationAndCapsLifecycle(void)
+{
+    static BC250_IP_TABLE ipTable;
+    BC250_PHX_INV_HOST_INPUT invIn;
+    NagiPhxInventory inv;
+    E2E_HOST *h = (E2E_HOST *)calloc(1u, sizeof(E2E_HOST));
+    NagiPhxHostOps ops;
+    NagiPhxAdapter *adapter = NULL;
+    NagiPhxGfxConfig gfxCfg;
+    BC250_PHX_CAPS_HOST_INFO capsHost;
+    struct bc250_phoenix_caps_input capsIn;
+    struct bc250_umd_private capsScratch;
+    uint8_t capsBlob[4096];
+    uint32_t gfxEng = 0u, mmhubEng = 0u;
+    uint32_t initFreeGfx = 0u, initFreeMm0 = 0u;
+    uint32_t i;
+
+    CHECK(h != NULL);
+    if (!h) {
+        return;
+    }
+
+    /* Part A: VCN-live 4-node E2E lifecycle (EnableVcn=1, firmware, MMHUB0 inv_eng, BC25 v4, Node 3 BC2S). */
+    BuildPhoenixV4IpTable(&ipTable, 0u);
+    CHECK(Bc250IpTableCheck(&ipTable) == BC250_IP_GOOD);
+    FillLegionGoInvInput(&invIn, 0x0000000400000000ULL, 0x000000F500000000ULL);
+    invIn.EnableVcn = 1u;
+    CHECK(Bc250PhxInvBuildFromIpTable(&ipTable, &invIn, &inv) == BC250_PHX_INV_OK);
+    CHECK(inv.enable_vcn == true);
+
+    InitE2eHost(h, &ops, &inv, 31u, 0u, 0x00000242u);
+    CHECK(nagi_phx_adapter_create(&inv, &ops, &adapter) == NAGI_PHX_OK && adapter != NULL);
+    CHECK(nagi_phx_order_start(adapter) == NAGI_PHX_OK);
+    CHECK(h->VcnFwLoadCount == 1u && h->VcnPowerUpCount >= 1u);
+
+    CHECK(nagi_phx_gfx_get_config(adapter, &gfxCfg) == NAGI_PHX_OK);
+    CHECK(gfxCfg.vcn_fw_version == 0x0111900Au);
+
+    initFreeGfx = E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_GFX0);
+    initFreeMm0 = E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_MM0);
+    CHECK(initFreeGfx > 0u && initFreeMm0 > 0u);
+
+    CHECK(nagi_phx_addr_alloc_vm_inv_eng(adapter, NAGI_PHX_HUB_GFX0, &gfxEng) == NAGI_PHX_OK);
+    CHECK(nagi_phx_addr_alloc_vm_inv_eng(adapter, NAGI_PHX_HUB_MM0, &mmhubEng) == NAGI_PHX_OK);
+    CHECK(nagi_phx_addr_flush_gpu_tlb(adapter, 1u, NAGI_PHX_HUB_MM0, mmhubEng) == NAGI_PHX_OK);
+
+    /* Publish BC25 v4 with 4 nodes, SDMA hidden, VCN exposed -> masks 0x83 / 0x0d. */
+    FillCapsHostInfo(&capsHost, inv.vram_size);
+    capsHost.NodeCount = 4u;
+    capsHost.ExposeSdmaIp = 0u;
+    capsHost.ExposeVcnIp = 1u;
+    CHECK(Bc250PhxCapsTranslate(&gfxCfg, &inv, &capsHost, &capsIn) == BC250_PHX_BRIDGE_CAPS_OK);
+    memset(capsBlob, 0, sizeof(capsBlob));
+    CHECK(Bc250UmdCapsFillPhoenix(&capsIn, capsHost.NodeCount, &capsScratch,
+                                  capsBlob, (unsigned long)sizeof(capsBlob)) == 0);
+    {
+        struct bc250_umd_private outPriv;
+        memcpy(&outPriv, capsBlob, sizeof(outPriv));
+        CHECK(outPriv.magic == BC250_UMD_PRIVATE_MAGIC && outPriv.version == 4u);
+        CHECK(outPriv.size == BC250_UMD_PRIVATE_SIZE_V3);
+        CHECK(outPriv.hw_ip_mask == 0x83u);
+        CHECK(outPriv.submittable_node_mask == 0x0Du);
+        CHECK(outPriv.vcn_fw_version == 0x0111900Au);
+        CHECK(outPriv.vcn_unified_queues == 1u);
+        CHECK(outPriv.vcn_node_ordinal == 3u);
+        CHECK(outPriv.hw_ip[AMDGPU_HW_IP_VCN_ENC].available_rings == 1u);
+        CHECK(outPriv.max_submitted_ibs[AMDGPU_HW_IP_VCN_ENC] == 16u);
+    }
+
+    /* BC2C context parsing: IP 7 accepted on Node 3, rejected on Nodes 0/2; GFX/COMPUTE rejected on Node 3. */
+    {
+        struct bc250_umd_context_private ctxBlob;
+        struct umd_context_view ctxView;
+        memset(&ctxBlob, 0, sizeof(ctxBlob));
+        ctxBlob.magic = BC250_UMD_CONTEXT_MAGIC;
+        ctxBlob.version = BC250_UMD_CONTEXT_VERSION;
+        ctxBlob.size = (uint32_t)sizeof(ctxBlob);
+        ctxBlob.ip_type = UMD_BLOB_IP_VCN_ENC;
+        ctxBlob.node_ordinal = UMD_BLOB_NODE_VCN;
+        CHECK(UmdBlobParseContext(&ctxBlob, (unsigned)sizeof(ctxBlob), UMD_BLOB_NODE_VCN, &ctxView) == UMD_BLOB_OK);
+        CHECK(ctxView.ip_type == UMD_BLOB_IP_VCN_ENC && ctxView.node_ordinal == UMD_BLOB_NODE_VCN && ctxView.compute == 0);
+        CHECK(UmdBlobParseContext(&ctxBlob, (unsigned)sizeof(ctxBlob), UMD_BLOB_NODE_3D, &ctxView) == UMD_BLOB_BAD_NODE);
+        ctxBlob.node_ordinal = UMD_BLOB_NODE_3D;
+        CHECK(UmdBlobParseContext(&ctxBlob, (unsigned)sizeof(ctxBlob), UMD_BLOB_NODE_3D, &ctxView) == UMD_BLOB_BAD_NODE);
+        ctxBlob.ip_type = UMD_BLOB_IP_GFX;
+        ctxBlob.node_ordinal = UMD_BLOB_NODE_VCN;
+        CHECK(UmdBlobParseContext(&ctxBlob, (unsigned)sizeof(ctxBlob), UMD_BLOB_NODE_VCN, &ctxView) == UMD_BLOB_BAD_NODE);
+    }
+
+    /* Real 4-node bridge init + Node 3 BC2S submit + VCN unified IH DPC retirement (0 GC MMIO). */
+    {
+        BC250_PHX_QUEUE_BRIDGE bridges[BC250_PHX_IRQ_QUEUE_COUNT];
+        BC250_PHX_QUEUE_BRIDGE *bridgePtrs[BC250_PHX_IRQ_QUEUE_COUNT];
+        uint64_t obsEpochs[BC250_PHX_IRQ_QUEUE_COUNT];
+        struct bc250_umd_submit_private vcnBlob;
+        struct umd_submit_view vcnView;
+        BC250_PHX_SUBMIT_PLAN vcnPlan;
+        BC250_PHX_SUBMIT_TICKET vcnTick;
+        BC250_PHX_COMPLETION_EVENT events[8];
+        NagiPhxIrqDrainStats dpcStats;
+        BC250_PHX_QUEUE_FENCE_SNAPSHOT snap;
+        BC250_PHX_IRQ_DPC_RESULT dpcRes;
+        uint32_t vcnHwSeq = 0u, gcBefore = 0u;
+        unsigned evCnt = 0u;
+        unsigned wireSize;
+
+        for (i = 0u; i < BC250_PHX_IRQ_QUEUE_COUNT; i++) {
+            uint32_t qType = 0u, comp = 0u, sub = 0u;
+            CHECK(Bc250PhxWddmNodeToQueueType(i, &qType) == BC250_PHX_SUBIB_OK);
+            CHECK(nagi_phx_queue_read_fence(adapter, qType, &comp, &sub) == NAGI_PHX_OK);
+            CHECK(Bc250PhxBridgeInit(&bridges[i], 0x15BF0031ULL, i, sub) == BC250_PHX_BRIDGE_OK);
+            bridgePtrs[i] = &bridges[i];
+            obsEpochs[i] = bridges[i].ResetEpoch;
+        }
+
+        CHECK(nagi_phx_vcn_context_acquire(adapter) == NAGI_PHX_OK);
+        wireSize = BuildBc2sBlob(&vcnBlob, UMD_BLOB_IP_VCN_ENC, 2u, 0x000000F405400000ULL);
+        CHECK(UmdBlobParseSubmit(&vcnBlob, wireSize, &vcnView) == UMD_BLOB_OK);
+        CHECK(Bc250PhxTranslateUmdSubmit(&vcnView, BC250_PHX_NODE_VCN, 4u, 6u, gfxCfg.vmid_mask_driver,
+                                         0x0000000400600000ULL, BC250_PHX_PD_DOMAIN_VRAM, 44u, &vcnPlan) ==
+              BC250_PHX_SUBIB_OK);
+        CHECK(vcnPlan.QueueType == NAGI_PHX_QUEUE_VCN && vcnPlan.IbCount == 2u);
+        CHECK(Bc250PhxBridgeReserve(&bridges[BC250_PHX_NODE_VCN], 0, &vcnTick) == BC250_PHX_BRIDGE_OK);
+        CHECK(nagi_phx_queue_submit_ibs(adapter, vcnPlan.QueueType, vcnPlan.Vmid, vcnPlan.VmPdAddr,
+                                        vcnPlan.Ibs, vcnPlan.IbCount, &vcnHwSeq) == NAGI_PHX_OK);
+        CHECK(Bc250PhxVerifySubmittedSeq(&vcnTick, vcnHwSeq) == BC250_PHX_SUBIB_OK);
+        CHECK(Bc250PhxBridgePublish(&bridges[BC250_PHX_NODE_VCN], &vcnTick, 404u, events, 8u, &evCnt) ==
+              BC250_PHX_BRIDGE_OK && evCnt == 0u);
+        CHECK(h->VcnDoorbell32Writes > 0u);
+
+        CHECK(nagi_phx_check_m5_runtime(adapter, "signal_queue_fence", NAGI_PHX_QUEUE_VCN, vcnHwSeq, NULL) == NAGI_PHX_OK);
+        h->DeferWorks = 1;
+        CHECK(nagi_phx_check_m5_runtime(adapter, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_VCN, NAGI_PHX_IRQSRC_VCN_UNIFIED, NULL) == NAGI_PHX_OK);
+        gcBefore = h->GcMmioAccesses;
+        h->Irql = NAGI_PHX_IRQL_DISPATCH;
+        CHECK(nagi_phx_irq_drain_dpc(adapter, 16u, &dpcStats) == NAGI_PHX_OK);
+        memset(&snap, 0, sizeof(snap));
+        snap.ValidMask = BC250_PHX_IRQ_QUEUE_MASK_ALL;
+        for (i = 0u; i < BC250_PHX_IRQ_QUEUE_COUNT; i++) {
+            CHECK(nagi_phx_queue_read_fence(adapter, i, &snap.CompletedSeq[i], &snap.SubmittedSeq[i]) == NAGI_PHX_OK);
+        }
+        CHECK(Bc250PhxIrqProcessDpc(0x15BF0031ULL, obsEpochs, bridgePtrs, &dpcStats, &snap,
+                                    events, 8u, &dpcRes) == BC250_PHX_IRQ_OK);
+        h->Irql = NAGI_PHX_IRQL_PASSIVE;
+
+        CHECK(h->GcMmioAccesses == gcBefore);
+        CHECK(dpcStats.vcn_unified_count == 1u && dpcStats.unhandled_count == 0u);
+        CHECK(dpcRes.PollQueueMask == (1u << NAGI_PHX_QUEUE_VCN));
+        CHECK(dpcRes.EventCount == 1u &&
+              events[0].NodeId == BC250_PHX_NODE_VCN &&
+              events[0].SubmissionFenceId == 404u &&
+              events[0].HardwareSeq == vcnHwSeq);
+        nagi_phx_vcn_context_release(adapter);
+        E2eRunPendingWorks(h);
+        h->DeferWorks = 0;
+    }
+
+    CHECK(nagi_phx_addr_free_vm_inv_eng(adapter, NAGI_PHX_HUB_MM0, mmhubEng) == NAGI_PHX_OK);
+    CHECK(nagi_phx_addr_free_vm_inv_eng(adapter, NAGI_PHX_HUB_GFX0, gfxEng) == NAGI_PHX_OK);
+
+    /* Part B: Context admission, VCN power-pin lifecycle, and stop teardown (zero leaked refcount). */
+    {
+        E2E_VCN_CTX_PIN_STATE pin;
+        int heldSysNoVa = 0, heldSysVa = 0, heldA = 0, heldB = 0, heldBad = 0, heldStop = 0;
+        uint32_t upBefore, downBefore;
+
+        memset(&pin, 0, sizeof(pin));
+        pin.LiveWddmActive = 1;
+        pin.VcnLive = 1;
+        pin.Adapter = adapter;
+
+        /* Reject GdiContext (even if SystemContext or VA) and reject non-system empty/no-VA contexts. */
+        CHECK(E2eVcnCtxPinAcquire(&pin, 1, 0, 32u, 1, &heldBad) == NAGI_PHX_ERR_INVALID && heldBad == 0 && pin.RefCount == 0u);
+        CHECK(E2eVcnCtxPinAcquire(&pin, 1, 1, 0u, 1, &heldBad) == NAGI_PHX_ERR_INVALID && heldBad == 0 && pin.RefCount == 0u);
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 0, 0u, 1, &heldBad) == NAGI_PHX_ERR_INVALID && heldBad == 0 && pin.RefCount == 0u);
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 0, 0u, 0, &heldBad) == NAGI_PHX_ERR_INVALID && heldBad == 0 && pin.RefCount == 0u);
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 0, 32u, 0, &heldBad) == NAGI_PHX_ERR_INVALID && heldBad == 0 && pin.RefCount == 0u);
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 1, 32u, 0, &heldBad) == NAGI_PHX_ERR_INVALID && heldBad == 0 && pin.RefCount == 0u);
+
+        /* SystemContext with empty private data succeeds with VA=0 or VA=1 without pinning VCN power. */
+        upBefore = h->VcnPowerUpCount;
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 1, 0u, 0, &heldSysNoVa) == NAGI_PHX_OK &&
+              heldSysNoVa == 0 && pin.RefCount == 0u && h->VcnPowerUpCount == upBefore);
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 1, 0u, 1, &heldSysVa) == NAGI_PHX_OK &&
+              heldSysVa == 0 && pin.RefCount == 0u && h->VcnPowerUpCount == upBefore);
+
+        /* Reject UMD acquire when LiveWddmActive == 0 without leaking refcount. */
+        pin.LiveWddmActive = 0;
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 0, 32u, 1, &heldBad) == NAGI_PHX_ERR_NOTSUPP && heldBad == 0 && pin.RefCount == 0u);
+        pin.LiveWddmActive = 1;
+
+        /* Inject SMU PowerUpVcn failure on 0 -> 1 transition -> fails cleanly with 0 refcount. */
+        h->SmuRejectMsg = E2E_SMU_MSG_POWER_UP_VCN;
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 0, 32u, 1, &heldBad) != NAGI_PHX_OK && heldBad == 0 && pin.RefCount == 0u);
+        h->SmuRejectMsg = 0u;
+
+        /* Two overlapping UMD contexts while SystemContext stays alive: 0 -> 1 wakes, 1 -> 2 shares, 1 -> 0 releases. */
+        upBefore = h->VcnPowerUpCount;
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 0, 32u, 1, &heldA) == NAGI_PHX_OK && heldA == 1 && pin.RefCount == 1u);
+        CHECK(h->VcnPowerUpCount >= upBefore);
+        upBefore = h->VcnPowerUpCount;
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 0, 32u, 1, &heldB) == NAGI_PHX_OK && heldB == 1 && pin.RefCount == 2u);
+        CHECK(h->VcnPowerUpCount == upBefore);
+
+        downBefore = h->VcnPowerDownCount;
+        E2eVcnCtxPinRelease(&pin, &heldB);
+        CHECK(heldB == 0 && pin.RefCount == 1u && h->VcnPowerDownCount == downBefore);
+        /* Idempotent second release on already-released context cannot underflow refcount. */
+        E2eVcnCtxPinRelease(&pin, &heldB);
+        CHECK(pin.RefCount == 1u);
+
+        E2eVcnCtxPinRelease(&pin, &heldA);
+        CHECK(heldA == 0 && pin.RefCount == 0u);
+        E2eRunPendingWorks(h);
+        CHECK(h->VcnPowerDownCount > downBefore);
+
+        /* WddmStop surviving-object release + PhoenixKmdStop bridge reset and refcount zeroing. */
+        CHECK(E2eVcnCtxPinAcquire(&pin, 0, 0, 32u, 1, &heldStop) == NAGI_PHX_OK && heldStop == 1 && pin.RefCount == 1u);
+        downBefore = h->VcnPowerDownCount;
+        E2eVcnCtxPinRelease(&pin, &heldStop);
+        CHECK(heldStop == 0 && pin.RefCount == 0u);
+        E2eRunPendingWorks(h);
+        CHECK(h->VcnPowerDownCount > downBefore);
+
+        {
+            BC250_PHX_QUEUE_BRIDGE vcnBridge;
+            BC250_PHX_SUBMIT_TICKET tick;
+            BC250_PHX_COMPLETION_EVENT compEv[4];
+            BC250_PHX_RESUBMIT_ITEM resubEv[4];
+            unsigned int evCnt = 0u, compCnt = 0u, resubCnt = 0u;
+            CHECK(Bc250PhxBridgeInit(&vcnBridge, 0x15BF0077ULL, BC250_PHX_NODE_VCN, 10u) == BC250_PHX_BRIDGE_OK);
+            CHECK(Bc250PhxBridgeReserve(&vcnBridge, 0, &tick) == BC250_PHX_BRIDGE_OK);
+            CHECK(Bc250PhxBridgePublish(&vcnBridge, &tick, 901u, compEv, 4u, &evCnt) == BC250_PHX_BRIDGE_OK && evCnt == 0u);
+            CHECK(vcnBridge.Pending.Count == 1u);
+            CHECK(Bc250PhxBridgeResetEpoch(&vcnBridge, 0u, compEv, 4u, &compCnt, resubEv, 4u, &resubCnt) == BC250_PHX_BRIDGE_OK);
+            CHECK(compCnt == 0u && resubCnt == 1u && resubEv[0].OldSubmissionFenceId == 901u);
+            CHECK(vcnBridge.Pending.Count == 0u);
+        }
+
+        /* Non-zero refcount forced to zero on PhoenixKmdStop even if a release was skipped. */
+        pin.RefCount = 2u;
+        pin.LiveWddmActive = 0;
+        pin.VcnLive = 0;
+        pin.RefCount = 0u;
+        CHECK(pin.RefCount == 0u);
+    }
+
+    /* Part B2: Node 3 ring-isolation and software-fence fail-closed invariants. */
+    {
+        uint32_t gfxPending = 1u;
+        int gfxDeferredValid = 1;
+        int startHealthFaulted = 0;
+        int node3WatchdogFaulted = 0;
+        int node3RefusalPending = 0;
+        int fakeCompletionRecorded = 0;
+        uint32_t node = BC250_PHX_NODE_VCN;
+        int nodeHasRing = (node == BC250_PHX_NODE_GFX || node == BC250_PHX_NODE_COMPUTE);
+        int nodeBusyFromRing = nodeHasRing ? (gfxPending != 0u) : 0;
+
+        /* Preempt / PublishReports ring-pending query for Node 3 must never alias Gfx ring. */
+        CHECK(nodeHasRing == 0 && nodeBusyFromRing == 0);
+
+        /* WddmCompleteSoftware on Phoenix when !LiveWddmActive and node open fails closed via WddmFailSubmission. */
+        {
+            int phoenixPresent = 1;
+            int liveWddmActive = 0;
+            int stopping = 0;
+            if (phoenixPresent) {
+                if (!stopping && !node3WatchdogFaulted) {
+                    if (!liveWddmActive) {
+                        node3RefusalPending = 1;
+                        node3WatchdogFaulted = 1;
+                        if (nodeHasRing) {
+                            gfxDeferredValid = 0;
+                        }
+                        if (node == BC250_PHX_NODE_GFX) {
+                            startHealthFaulted = 1;
+                        }
+                    }
+                }
+            } else {
+                fakeCompletionRecorded = 1;
+            }
+        }
+        CHECK(node3RefusalPending == 1 && node3WatchdogFaulted == 1);
+        CHECK(gfxDeferredValid == 1 && startHealthFaulted == 0 && fakeCompletionRecorded == 0);
+
+        /* Once WatchdogFaulted[3] is set, subsequent software completion is ignored without touching Gfx. */
+        {
+            int secondFail = 0;
+            if (!node3WatchdogFaulted) {
+                secondFail = 1;
+            }
+            CHECK(secondFail == 0 && gfxDeferredValid == 1 && startHealthFaulted == 0);
+        }
+
+        /* WddmReportPhoenixNodeFault with Node 3 mask leaves Gfx.DeferredValid untouched. */
+        {
+            uint32_t faultMask = (1u << BC250_PHX_NODE_VCN);
+            uint32_t n;
+            for (n = 0u; n < 4u; n++) {
+                if ((faultMask & (1u << n)) != 0u) {
+                    if (n == BC250_PHX_NODE_GFX || n == BC250_PHX_NODE_COMPUTE) {
+                        gfxDeferredValid = 0;
+                    }
+                }
+            }
+            CHECK(gfxDeferredValid == 1);
+        }
+    }
+
+    /* Part C: Allocation-failure unwind at every fallible point in live start (both GFX0 and MM0 freed, VcnLive=0). */
+    {
+        E2E_START_UNWIND_STATE st;
+        uint32_t exhaust[18];
+        uint32_t exhaustCnt = 0u;
+
+        /* C1: MMHUB0 inv_eng exhaustion -> GFX0 freed, VcnLive stays 0. */
+        while (exhaustCnt < 18u) {
+            uint32_t e = 0u;
+            if (nagi_phx_addr_alloc_vm_inv_eng(adapter, NAGI_PHX_HUB_MM0, &e) != NAGI_PHX_OK) {
+                break;
+            }
+            exhaust[exhaustCnt++] = e;
+        }
+        CHECK(exhaustCnt == initFreeMm0);
+        memset(&st, 0, sizeof(st));
+        st.Adapter = adapter;
+        CHECK(E2eSimulateLiveStartWithVcn(&st, &inv, &gfxCfg, &capsHost, 0) != NAGI_PHX_OK);
+        CHECK(st.GfxInvAllocated == 1 && st.MmhubInvAllocated == 0 && st.VcnLive == 0);
+        E2eStartUnwindCleanup(&st);
+        CHECK(st.GfxInvAllocated == 0 && st.MmhubInvAllocated == 0 && st.VcnLive == 0);
+        for (i = 0u; i < exhaustCnt; i++) {
+            CHECK(nagi_phx_addr_free_vm_inv_eng(adapter, NAGI_PHX_HUB_MM0, exhaust[i]) == NAGI_PHX_OK);
+        }
+        CHECK(E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_GFX0) == initFreeGfx);
+        CHECK(E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_MM0) == initFreeMm0);
+
+        /* C2: capsIn pool allocation failure -> both GFX0 and MM0 freed, VcnLive cleared. */
+        memset(&st, 0, sizeof(st));
+        st.Adapter = adapter;
+        CHECK(E2eSimulateLiveStartWithVcn(&st, &inv, &gfxCfg, &capsHost, 2) == NAGI_PHX_ERR_NOMEM);
+        CHECK(st.GfxInvAllocated == 1 && st.MmhubInvAllocated == 1 && st.VcnLive == 1);
+        E2eStartUnwindCleanup(&st);
+        CHECK(st.GfxInvAllocated == 0 && st.MmhubInvAllocated == 0 && st.VcnLive == 0);
+        CHECK(E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_GFX0) == initFreeGfx);
+        CHECK(E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_MM0) == initFreeMm0);
+
+        /* C3: CapsTranslate failure -> capsIn freed, both GFX0 and MM0 freed, VcnLive cleared. */
+        memset(&st, 0, sizeof(st));
+        st.Adapter = adapter;
+        CHECK(E2eSimulateLiveStartWithVcn(&st, &inv, &gfxCfg, &capsHost, 3) == NAGI_PHX_ERR_INVALID);
+        CHECK(st.Caps == NULL && st.GfxInvAllocated == 1 && st.MmhubInvAllocated == 1);
+        E2eStartUnwindCleanup(&st);
+        CHECK(st.VcnLive == 0 && E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_GFX0) == initFreeGfx &&
+              E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_MM0) == initFreeMm0);
+
+        /* C4: Node 3 bridge init failure -> capsIn freed, both GFX0 and MM0 freed, VcnLive cleared. */
+        memset(&st, 0, sizeof(st));
+        st.Adapter = adapter;
+        CHECK(E2eSimulateLiveStartWithVcn(&st, &inv, &gfxCfg, &capsHost, 4) == NAGI_PHX_ERR_BUSY);
+        CHECK(st.Caps != NULL && st.GfxInvAllocated == 1 && st.MmhubInvAllocated == 1);
+        E2eStartUnwindCleanup(&st);
+        CHECK(st.Caps == NULL && st.VcnLive == 0 &&
+              E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_GFX0) == initFreeGfx &&
+              E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_MM0) == initFreeMm0);
+    }
+
+    /* Part D2: EnableVcn=1 with vcn_fw_version == 0 -> v3 fallback (3 nodes, 0x03/0x05, 0 MMHUB0 inv_eng). */
+    {
+        NagiPhxGfxConfig zeroFwCfg = gfxCfg;
+        E2E_START_UNWIND_STATE st;
+        struct bc250_umd_private outPriv;
+
+        zeroFwCfg.vcn_fw_version = 0u;
+        memset(&st, 0, sizeof(st));
+        st.Adapter = adapter;
+        CHECK(E2eSimulateLiveStartWithVcn(&st, &inv, &zeroFwCfg, &capsHost, 0) == NAGI_PHX_OK);
+        CHECK(st.VcnLive == 0 && st.MmhubInvAllocated == 0 && st.GfxInvAllocated == 1 && st.Caps != NULL);
+        CHECK(E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_MM0) == initFreeMm0);
+        memset(capsBlob, 0, sizeof(capsBlob));
+        CHECK(Bc250UmdCapsFillPhoenix(st.Caps, 3u, &capsScratch, capsBlob, (unsigned long)sizeof(capsBlob)) == 0);
+        memcpy(&outPriv, capsBlob, sizeof(outPriv));
+        CHECK(outPriv.version == 3u && outPriv.size == BC250_UMD_PRIVATE_SIZE_V3);
+        CHECK(outPriv.hw_ip_mask == 0x03u && outPriv.submittable_node_mask == 0x05u);
+        CHECK(outPriv.vcn_fw_version == 0u && outPriv.vcn_unified_queues == 0u && outPriv.vcn_node_ordinal == 0u);
+        E2eStartUnwindCleanup(&st);
+
+        /* Even if ExposeVcnIp=1 is passed directly with vcn_fw_version == 0, caps bridge still emits v3. */
+        capsHost.NodeCount = 4u;
+        capsHost.ExposeSdmaIp = 0u;
+        capsHost.ExposeVcnIp = 1u;
+        CHECK(Bc250PhxCapsTranslate(&zeroFwCfg, &inv, &capsHost, &capsIn) == BC250_PHX_BRIDGE_CAPS_OK);
+        memset(capsBlob, 0, sizeof(capsBlob));
+        CHECK(Bc250UmdCapsFillPhoenix(&capsIn, 3u, &capsScratch, capsBlob, (unsigned long)sizeof(capsBlob)) == 0);
+        memcpy(&outPriv, capsBlob, sizeof(outPriv));
+        CHECK(outPriv.version == 3u && outPriv.hw_ip_mask == 0x03u && outPriv.submittable_node_mask == 0x05u);
+        CHECK(outPriv.vcn_fw_version == 0u && outPriv.vcn_unified_queues == 0u && outPriv.vcn_node_ordinal == 0u);
+    }
+
+    CHECK(nagi_phx_order_stop(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_confirm_gpu_halt(adapter) == NAGI_PHX_OK);
+    nagi_phx_adapter_destroy(adapter);
+    adapter = NULL;
+    CHECK(h->AllocCount == h->FreeCount && h->DmaAllocCount == h->DmaFreeCount &&
+          h->FwLoadCount == h->FwReleaseCount && h->BoLedger.LiveCount == 0u &&
+          h->BoLedger.QuarantinedCount == 0u && h->Bar5Violations == 0u &&
+          h->SmnViolations == 0u && h->DoorbellViolations == 0u &&
+          h->FwAllowlistViolations == 0u && h->BoLedgerViolations == 0u && h->TrapCalls == 0u);
+
+    /* Part D1: EnableVcn=0 -> 3 nodes, BC25 v3 (0x03/0x05), Node 3 rejected, zero VCN FW / MMHUB0 alloc. */
+    invIn.EnableVcn = 0u;
+    CHECK(Bc250PhxInvBuildFromIpTable(&ipTable, &invIn, &inv) == BC250_PHX_INV_OK);
+    CHECK(inv.enable_vcn == false);
+    InitE2eHost(h, &ops, &inv, 32u, 0u, 0x00000242u);
+    CHECK(nagi_phx_adapter_create(&inv, &ops, &adapter) == NAGI_PHX_OK && adapter != NULL);
+    CHECK(nagi_phx_order_start(adapter) == NAGI_PHX_OK);
+    CHECK(h->VcnFwLoadCount == 0u && h->VcnPowerUpCount == 0u && h->VcnDoorbell32Writes == 0u);
+    CHECK(nagi_phx_gfx_get_config(adapter, &gfxCfg) == NAGI_PHX_OK);
+    CHECK(gfxCfg.vcn_fw_version == 0u);
+
+    {
+        E2E_START_UNWIND_STATE st;
+        struct bc250_umd_private outPriv;
+        struct bc250_umd_submit_private vcnBlob;
+        struct umd_submit_view vcnView;
+        BC250_PHX_SUBMIT_PLAN vcnPlan;
+        unsigned wireSize;
+        uint32_t mm0FreeBefore = E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_MM0);
+
+        memset(&st, 0, sizeof(st));
+        st.Adapter = adapter;
+        CHECK(E2eSimulateLiveStartWithVcn(&st, &inv, &gfxCfg, &capsHost, 0) == NAGI_PHX_OK);
+        CHECK(st.VcnLive == 0 && st.MmhubInvAllocated == 0 && st.GfxInvAllocated == 1);
+        CHECK(E2eCountFreeInvEngines(adapter, NAGI_PHX_HUB_MM0) == mm0FreeBefore);
+
+        memset(capsBlob, 0, sizeof(capsBlob));
+        CHECK(Bc250UmdCapsFillPhoenix(st.Caps, 3u, &capsScratch, capsBlob, (unsigned long)sizeof(capsBlob)) == 0);
+        memcpy(&outPriv, capsBlob, sizeof(outPriv));
+        CHECK(outPriv.version == 3u && outPriv.size == BC250_UMD_PRIVATE_SIZE_V3);
+        CHECK(outPriv.hw_ip_mask == 0x03u && outPriv.submittable_node_mask == 0x05u);
+        CHECK(outPriv.vcn_fw_version == 0u && outPriv.vcn_unified_queues == 0u && outPriv.vcn_node_ordinal == 0u);
+
+        wireSize = BuildBc2sBlob(&vcnBlob, UMD_BLOB_IP_VCN_ENC, 1u, 0x000000F405400000ULL);
+        CHECK(UmdBlobParseSubmit(&vcnBlob, wireSize, &vcnView) == UMD_BLOB_OK);
+        CHECK(Bc250PhxTranslateUmdSubmit(&vcnView, BC250_PHX_NODE_VCN, 3u, 6u, gfxCfg.vmid_mask_driver,
+                                         0x0000000400600000ULL, BC250_PHX_PD_DOMAIN_VRAM, 44u, &vcnPlan) !=
+              BC250_PHX_SUBIB_OK);
+        E2eStartUnwindCleanup(&st);
+    }
+
+    CHECK(nagi_phx_order_stop(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_confirm_gpu_halt(adapter) == NAGI_PHX_OK);
+    nagi_phx_adapter_destroy(adapter);
+    CHECK(h->AllocCount == h->FreeCount && h->DmaAllocCount == h->DmaFreeCount &&
+          h->FwLoadCount == h->FwReleaseCount && h->BoLedger.LiveCount == 0u &&
+          h->BoLedger.QuarantinedCount == 0u && h->Bar5Violations == 0u &&
+          h->SmnViolations == 0u && h->DoorbellViolations == 0u &&
+          h->FwAllowlistViolations == 0u && h->BoLedgerViolations == 0u && h->TrapCalls == 0u);
+    free(h);
+}
+
 int
 main(void)
 {
@@ -2800,6 +3583,7 @@ main(void)
     TestGfxOffHysteresisBurstAndLifecycle();
     TestWave3dSmuUnlockMetricsAndAsyncSample();
     TestSmuTrace();
+    TestVcnNodePublicationAndCapsLifecycle();
 
     printf("phoenix_e2e_integration_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

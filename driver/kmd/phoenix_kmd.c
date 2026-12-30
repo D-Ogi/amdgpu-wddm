@@ -2645,8 +2645,22 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
         return (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
     }
 
-    /* Keep node 3 closed until the user and kernel drivers agree. */
-    State->VcnLive = FALSE;
+    {
+        BOOLEAN vcnLive = (State->Inventory.enable_vcn &&
+                           Scratch->GfxCfg.vcn_fw_version != 0u) ? TRUE : FALSE;
+
+        if (vcnLive) {
+            uint32_t mmhubEng = 0u;
+            rc = nagi_phx_addr_alloc_vm_inv_eng(State->Adapter, NAGI_PHX_HUB_MM0, &mmhubEng);
+            if (rc != NAGI_PHX_OK) {
+                GuardLog("phx: live wddm alloc mmhub vm_inv_eng failed rc=%d", rc);
+                return (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
+            }
+            State->MmhubFlushInvEng = (ULONG)mmhubEng;
+            State->MmhubFlushInvEngAllocated = TRUE;
+        }
+        State->VcnLive = vcnLive;
+    }
 
     RtlZeroMemory(&Scratch->CapsHost, sizeof(Scratch->CapsHost));
     Scratch->CapsHost.PciDomain = 0u;
@@ -3580,6 +3594,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
     state->VcnLive = FALSE;
+    state->VcnContextRefCount = 0u;
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
@@ -3682,6 +3697,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     if (gpuHaltOk) {
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_GFX);
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_COMPUTE);
+        PhoenixResetNodeBridge(state, BC250_PHX_NODE_VCN);
         PhoenixKmdDrainDeferredPagingBos(state);
         if (state->GfxTestIbBo.handle != NULL) {
             PhoenixHostFreeDmaBo(state, &state->GfxTestIbBo);
