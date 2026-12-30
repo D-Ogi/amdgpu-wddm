@@ -14,17 +14,22 @@ bool ExtractRbsp(const uint8_t *nal, size_t size, Rbsp &out) {
     size_t header = 1;
     // Clause 7.3.1: types 14, 20 and 21 carry a header extension. This decoder decodes none of them, and the
     // caller refuses them by type, so the extension bytes need no parse here.
-    out.bytes.reserve(size);
+    const size_t payload = size - header;
+    out.bytes.resize(payload);
+    uint8_t *dst = out.bytes.data();
+    const uint8_t *src = nal + header;
+    const uint8_t *const end = nal + size;
     unsigned zeros = 0;
-    for (size_t i = header; i < size; ++i) {
-        const uint8_t b = nal[i];
+    while (src < end) {
+        const uint8_t b = *src++;
         if (zeros >= 2 && b == 0x03) {
             zeros = 0;
             continue; // emulation_prevention_three_byte
         }
-        out.bytes.push_back(b);
+        *dst++ = b;
         zeros = b == 0 ? zeros + 1 : 0;
     }
+    out.bytes.resize(static_cast<size_t>(dst - out.bytes.data()));
     return true;
 }
 

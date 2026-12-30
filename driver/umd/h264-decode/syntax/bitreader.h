@@ -75,6 +75,15 @@ public:
         return v;
     }
     void Skip(unsigned n) { if (m_pos + n > m_bits) { m_error = true; m_pos = m_bits; } else m_pos += n; }
+    // Updates the reader cursor from an external byte-oriented entropy engine.
+    void SyncFrom(size_t pos, bool err) {
+        if (err || pos > m_bits) {
+            m_error = true;
+            m_pos = m_bits;
+        } else {
+            m_pos = pos;
+        }
+    }
     bool ByteAligned() const { return (m_pos & 7) == 0; }
     void AlignToByte() { m_pos = (m_pos + 7) & ~size_t(7); if (m_pos > m_bits) { m_pos = m_bits; } }
     size_t Position() const { return m_pos; }

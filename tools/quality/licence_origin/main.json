@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6000,
+  "ours": 6001,
   "mixed": 79,
   "foreign": 120
  },
@@ -30920,6 +30920,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/h264-decode/syntax/ref_lists.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/row_syntax.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
