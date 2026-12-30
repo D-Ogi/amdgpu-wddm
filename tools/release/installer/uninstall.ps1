@@ -397,6 +397,14 @@ if (-not $DryRun) {
         exit 6
     }
 }
+# The package store is empty. A device, service or EFI cleanup failure from here on must
+# leave a reinstallable record with the original EFI rollback request.
+if (-not $DryRun -and $state -and $efiRecovery.Valid -and ($RemoveEfiStage -or $efiRecovery.HasStage)) {
+    Set-StateValue $state 'phase' 'new'
+    Set-StateValue $state 'package_version' $null
+    Set-StateValue $state 'driver_set' $null
+    Save-InstallState $state
+}
 if($removalDevice) {
     Invoke-Change 'enable the archived, removed device for its inbox display driver' {
         $enabled=Invoke-Native pnputil.exe @('/enable-device',$removalDevice)
@@ -474,7 +482,6 @@ if (-not $efiRecovery.Valid) {
             if ($efiRecovery.HasStage -and -not $DryRun) {
                 Set-StateValue $state 'efi_stage' $null
                 Set-StateValue $state 'efi_deferred' $null
-                if ($state.phase -eq 'efi-cks-pending') { Set-StateValue $state 'phase' 'new' }
                 Save-InstallState $state
             }
             Write-Info "EFI stage reverted on $($efiRevert.media_route); $(if ($RemoveEfiTpmState) { 'pre-OS TPM state removed' } else { '\\EFI\\BC250\\tpm preserved' })"
@@ -520,14 +527,6 @@ foreach ($leaf in 'control', 'control.new', 'control.prev') {
     }
 }
 if ($keepEfiRecovery) {
-    # Retain EFI recovery data, not a claim that the removed driver is still installed.
-    # An unrecognized record must remain intact for manual recovery.
-    if ($state -and $efiRecovery.Valid -and -not $DryRun) {
-        Set-StateValue $state 'phase' 'new'
-        Set-StateValue $state 'package_version' $null
-        Set-StateValue $state 'driver_set' $null
-        Save-InstallState $state
-    }
     Write-Warn2 'EFI removal is incomplete. The installer and its state are kept for recovery.'
     Invoke-Change "remove the payload under $root and keep the installer for EFI recovery" {
         if (Test-Path -LiteralPath $root -PathType Container) {

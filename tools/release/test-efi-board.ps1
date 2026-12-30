@@ -50,6 +50,9 @@ $preflight = Get-Branch $install '$dev = @(Get-Bc250Device)' '$boardText = '
 $recoverBranch = Get-Branch $install 'if ($state.phase -eq ''efi-revert-pending'') {' '# A person who starts setup'
 $verify = Get-Branch $install '# Verify the pending EFI action' '# End of EFI verification'
 $identify = Get-Branch $uninstall '$dev = @(Get-Bc250Device)' 'if ($dev.Count -eq 1) {'
+$removed = Get-Branch $uninstall '# The package store is empty.' 'if($removalDevice) {'
+$common = Get-Content -LiteralPath (Join-Path $Installer 'common.ps1') -Raw -Encoding UTF8
+. (Get-Branch $common 'function Get-InstallAction {' '# BD-359:')
 $revert = Get-Branch $uninstall '$hasEfiState = ' "Write-Step 'Files'"
 $cleanRoot = Get-Branch $uninstall 'if ($keepEfiRecovery) {' '# The D3D9 stub'
 $cleanState = Get-Branch $uninstall "Write-Step 'Installer state'" '# The game profiles'
@@ -298,6 +301,19 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
         $before = [IO.File]::ReadAllText($jsonFile)
         . $identify
         $decision = $efiDecision
+        $pending = [IO.File]::ReadAllText($jsonFile)
+        $DryRun = $true
+        . $removed
+        Assert-Case ($pending -ceq [IO.File]::ReadAllText($jsonFile)) 'dry run preserves the installation record'
+        $DryRun = $false
+        . $removed
+        if ($efiRecovery.Valid) {
+            # Simulate interruption before the first EFI operation, even with the old registry version.
+            $checkpoint = Read-TestState
+            $next = Get-InstallAction -State $checkpoint -PackageVersion '1.0' -InstalledVersion '1.0' -Repair $false
+            Assert-Case ($next.action -ceq 'install' -and $null -eq $checkpoint.package_version -and $null -eq $checkpoint.driver_set) 'reinstall after confirmed package removal'
+            Assert-Case ($checkpoint.efi_deferred -ceq 'rollback' -and ($checkpoint.efi_stage | ConvertTo-Json -Compress) -ceq $original) 'keep the original rollback through interruption'
+        }
         . $revert
         $expectRemoval = $confirmed -and -not $RevertFails -and -not $Damage
         Assert-Case ($keepEfiRecovery -eq (-not $expectRemoval)) 'keep recovery if the revert did not succeed'
@@ -468,6 +484,7 @@ try {
     Test-EfiCase uninstall malformed
     Test-EfiCase uninstall confirmed -RevertFails
     Test-EfiCase uninstall confirmed -RevertFails -InitialPhase verified
+    Test-EfiCase uninstall confirmed -InitialPhase verified
     Test-EfiCase uninstall foreign -InitialPhase installed
     Test-EfiCase resume foreign
     Test-EfiCase NoEfiStage confirmed -RevertFails
