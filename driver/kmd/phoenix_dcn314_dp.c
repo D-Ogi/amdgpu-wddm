@@ -1679,6 +1679,32 @@ static int phx_dp_rollback_enable(const PHX_EXT_LINK_OPS *Ops,
     return otgStopFailed;
 }
 
+/* VID_STREAM=0 -> STATUS==0 (50 ms) -> STEER_FIFO reset (10 us + 100 us) -> VID_STREAM=1. */
+static int phx_dp_unblank_stream(const PHX_EXT_LINK_OPS *Ops, uint32_t se)
+{
+    uint32_t vidReg = phx_dp_dig_reg(se, BC250_PHX_DCN314_DP0_DP_VID_STREAM_CNTL);
+    uint32_t steerReg = phx_dp_dig_reg(se, BC250_PHX_DCN314_DP0_DP_STEER_FIFO);
+    int rc = phx_dp_reg2_update(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK, 0u);
+    if (rc == PHX_EXT_LINK_OK) {
+        rc = phx_dp_poll_reg2_bit(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_STATUS_MASK,
+                                  0u, PHX_DP_UNBLANK_POLL_US);
+    }
+    if (rc == PHX_EXT_LINK_OK) {
+        rc = phx_dp_reg2_update(Ops, steerReg, BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK,
+                                BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK);
+    }
+    if (rc == PHX_EXT_LINK_OK) {
+        phx_dp_wait_us(Ops, 10u);
+        rc = phx_dp_reg2_update(Ops, steerReg, BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK, 0u);
+    }
+    if (rc == PHX_EXT_LINK_OK) {
+        phx_dp_wait_us(Ops, 100u);
+        rc = phx_dp_reg2_update(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK,
+                                BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK);
+    }
+    return rc;
+}
+
 /* ============================================================================
  * 6. Call 2: PhxExtLinkEnable
  * ========================================================================== */
@@ -1837,31 +1863,11 @@ PHX_EXT_LINK_RESULT PhxExtLinkEnable(const PHX_EXT_LINK_OPS *Ops,
         }
     }
 
-    /* 6. Unblank DP stream: VID_STREAM=0 -> STATUS==0 (50 ms) -> STEER_FIFO reset
-     *    (10 us + 100 us) -> VID_STREAM=1 -> enc314_enable_fifo (50 ms poll). */
+    /* 6. Unblank DP stream -> enc314_enable_fifo (50 ms poll). */
     {
         uint32_t se = Port->StreamEncIndex;
-        uint32_t vidReg = phx_dp_dig_reg(se, BC250_PHX_DCN314_DP0_DP_VID_STREAM_CNTL);
-        uint32_t steerReg = phx_dp_dig_reg(se, BC250_PHX_DCN314_DP0_DP_STEER_FIFO);
 
-        rc = phx_dp_reg2_update(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK, 0u);
-        if (rc == PHX_EXT_LINK_OK) {
-            rc = phx_dp_poll_reg2_bit(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_STATUS_MASK,
-                                      0u, PHX_DP_UNBLANK_POLL_US);
-        }
-        if (rc == PHX_EXT_LINK_OK) {
-            rc = phx_dp_reg2_update(Ops, steerReg, BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK,
-                                    BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK);
-        }
-        if (rc == PHX_EXT_LINK_OK) {
-            phx_dp_wait_us(Ops, 10u);
-            rc = phx_dp_reg2_update(Ops, steerReg, BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK, 0u);
-        }
-        if (rc == PHX_EXT_LINK_OK) {
-            phx_dp_wait_us(Ops, 100u);
-            rc = phx_dp_reg2_update(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK,
-                                    BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK);
-        }
+        rc = phx_dp_unblank_stream(Ops, se);
         if (rc != PHX_EXT_LINK_OK) {
             memset(OutActive, 0, sizeof(*OutActive));
             if (phx_dp_rollback_enable(Ops, Port, 1, 1, 1, otgReadyInvoked,
