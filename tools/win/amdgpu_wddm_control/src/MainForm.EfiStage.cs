@@ -67,7 +67,8 @@ namespace AmdgpuWddmControl
                 card.Add(Ui.Dim(Strings.T("efi.reading"), card.Inner));
 
             var snap = _efiStage;
-            if (snap != null && snap.Disks != null && snap.Disks.Count > 1)
+            bool hasTarget = EfiStageControl.HasActionTarget(snap, _efiSelectedDisk);
+            if (snap != null && snap.Disks != null && (snap.Disks.Count > 1 || (!hasTarget && snap.Disks.Count == 1)))
             {
                 card.Add(Ui.Dim(Strings.T("efi.disk"), card.Inner));
                 var diskCombo = new ComboBox
@@ -79,7 +80,7 @@ namespace AmdgpuWddmControl
                     AccessibleName = Strings.T("efi.disk")
                 };
                 int wanted = _efiSelectedDisk >= 0 ? _efiSelectedDisk : snap.SelectedDiskNumber;
-                int sel = 0;
+                int sel = -1;
                 for (int i = 0; i < snap.Disks.Count; i++)
                 {
                     diskCombo.Items.Add(snap.Disks[i].Label);
@@ -113,7 +114,7 @@ namespace AmdgpuWddmControl
             refresh.Enabled = !_efiReading && !_efiChanging;
 
             var repairFiles = Ui.Button(Strings.T("efi.btn.repair-files"), (s, e) => RunEfiStageAction("repair-files", "efi.plan.repair-files", false));
-            bool canUseOptions = !busy && EfiStageControl.CanUseSavedOptions(BoardCapabilities.Current);
+            bool canUseOptions = !busy && hasTarget && EfiStageControl.CanUseSavedOptions(BoardCapabilities.Current);
             repairFiles.Enabled = canUseOptions;
 
             bool needsRepair = snap != null && snap.NeedsRouteRepair;
@@ -136,7 +137,7 @@ namespace AmdgpuWddmControl
             if (canSwitchRoute && (stageActive || needsRepair))
             {
                 var removeRoute = Ui.Button(Strings.T("efi.btn.remove-route"), (s, e) => RunEfiStageAction("remove-boot", "efi.plan.remove-route", false));
-                removeRoute.Enabled = !busy;
+                removeRoute.Enabled = !busy && hasTarget;
                 buttons.Controls.Add(removeRoute);
             }
             card.Add(buttons);
@@ -487,7 +488,10 @@ namespace AmdgpuWddmControl
             if (EfiFixture || _efiChanging || _efiReading) return;
             var snapshot = _efiStage;
             int disk = _efiSelectedDisk, epoch = _efiReadEpoch;
+            if (!EfiStageControl.HasActionTarget(snapshot, disk)) return;
+            string target = snapshot.SelectedDiskNumber.ToString(CultureInfo.InvariantCulture);
             var plan = new PlainDialog { Title = Strings.T("efi.plan.title") };
+            plan.Notes.Add(Strings.T("efi.disk") + " " + target);
             plan.Changes.Add(Strings.T(planKey));
             plan.Notes.Add(Strings.T("efi.plan.restart"));
             // The verbs with consent start the boot stage before Windows. Windows then sees its TPM and its Secure Boot state.
@@ -496,7 +500,7 @@ namespace AmdgpuWddmControl
             // The modal confirmation pumps refresh messages. Only act on the confirmed selection.
             if (_efiReading || _efiChanging || !ReferenceEquals(snapshot, _efiStage)
                 || !EfiStageControl.IsCurrentRead(BoardCapabilities.Current, disk, epoch, _efiSelectedDisk, _efiReadEpoch)) return;
-            var cli = new List<string> { EfiStageControl.CliSwitch, verb };
+            var cli = new List<string> { EfiStageControl.CliSwitch, verb, "--expect-esp", target, snapshot.EspIdentity };
             if (includeConsent) cli.Add("--consent");
             if (disk >= 0) { cli.Add("--disk"); cli.Add(disk.ToString(CultureInfo.InvariantCulture)); }
             _efiChanging = true;
