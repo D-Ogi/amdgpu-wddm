@@ -1541,6 +1541,11 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-dcn314-scanout-skip-dcc-bounds';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-SkipDccMetaBounds');Fails=$true}
   @{n='phoenix-dcn314-m6a';s='driver\kmd\test\run_phoenix_dcn314_m6a.ps1';a=@('-Root',$Workspace)}
   @{n='phoenix-dmub-smu';s='driver\kmd\test\run_phoenix_dmub_smu.ps1';a=@('-Root',$Workspace,'-Mutations')}
+  @{n='phoenix-dcn314-ext';s='driver\kmd\test\run_phoenix_dcn314_ext.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-dcn314-ext-mutations';s='driver\kmd\test\run_phoenix_dcn314_ext.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
+  @{n='synthetic-adapter';s='driver\kmd\test\run_synthetic_adapter.ps1';a=@('-Root',$Workspace)}
+  @{n='synthetic-adapter-mutations';s='driver\kmd\test\run_synthetic_adapter.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
+  @{n='sensor-snapshot';s='driver\kmd\test\run_sensor_snapshot.ps1';a=@('-Root',$Workspace)}
   @{n='phoenix-dcn314-dp';s='driver\kmd\test\run_phoenix_dcn314_dp.ps1';a=@('-Root',$Workspace,'-Mutations')}
   @{n='phoenix-route-alloc';s='driver\kmd\test\run_phoenix_route_alloc.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
   @{n='phoenix-dual-pipe';s='driver\kmd\test\run_phoenix_dual_pipe.ps1';a=@('-Root',$Workspace,'-Mutations')}
