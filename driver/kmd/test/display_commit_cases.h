@@ -125,7 +125,9 @@ static void DisplayPathEntryCases(void)
         case 0: count=0;want=STATUS_INVALID_PARAMETER;break;
         case 1: count=2;want=STATUS_INVALID_PARAMETER;break;
         case 2: q[0].TargetId=BC250_CHILD_UID+1;break;
-        case 3: q[0].WireFormat=1;break;
+        /* A wire format no display IP row admits, so the refusal holds whatever the row of the build says.
+         * The 10 bpc request itself belongs to the wire-format paragraph, which reads the row. */
+        case 3: q[0].WireFormat=BC250_WIRE_FMT_UNSUPPORTED;break;
         default: q[0].OutputColorSpace=1;break;
         }
         memset(r,0x5a,sizeof(r));testConnectorCommits=0;CommitSeamsReset();
