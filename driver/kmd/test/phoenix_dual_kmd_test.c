@@ -117,6 +117,7 @@ typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 #define PHOENIX_KMD_TAG     0x58485042ul
 
 #define MAXUINT      0xFFFFFFFFu
+#define MAXULONG     0xFFFFFFFFul
 #define MAXULONGLONG 0xFFFFFFFFFFFFFFFFULL
 
 #define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
@@ -166,9 +167,12 @@ RtlCompareMemory(const void *Source1, const void *Source2, SIZE_T Length)
 #define D3DKMDT_MP_PREFERRED             1u
 #define D3DKMDT_MP_NOTPREFERRED          2u
 #define D3DKMDT_BITS_PER_COMPONENT_08    1u
+#define D3DKMDT_VPPS_UNINITIALIZED       0u
 #define D3DKMDT_VPPS_IDENTITY            1u
 #define D3DKMDT_VPPS_CUSTOM              5u
 #define D3DKMDT_VPPS_UNPINNED            254u
+#define D3DKMDT_VPPR_UNINITIALIZED       0u
+#define D3DKMDT_VPPR_IDENTITY            1u
 #define D3DKMDT_EPT_VIDPNSOURCE          1u
 #define D3DKMDT_EPT_VIDPNTARGET          2u
 #define D3DKMDT_EPT_SCALING              3u
@@ -395,6 +399,7 @@ static LONG InterlockedAnd(volatile LONG *Dest, LONG Value)
 #include "dcn_2_0_1_sh_mask.h"
 #include "otg_vsync.h"
 #include "display_lifecycle.h"
+#include "log_rate.h"
 
 #define BC250_CHILD_UID BC250_DISPLAY_FIRST_UID
 
@@ -557,6 +562,9 @@ typedef struct _BC250_DEVICE {
     ULONG CommittedSourceFormat;
     struct {
         ULONG InheritedSupport;
+        volatile LONG InheritedCommitCalls;
+        volatile LONG InheritedCofuncCalls;
+        volatile LONG InheritedSupportCalls;
     } Modeset;
     BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     volatile LONG PhxExtFaultTeardownLogged;
@@ -744,6 +752,9 @@ typedef struct _TEST_CTX {
     void *post_probe_ctx;
     ULONG post_probe_fired;
     ULONG post_probe_unlocked_ok;
+    /* The refusal the refresh step of a commit returns, for the inherited commit cases. */
+    BOOLEAN inject_refresh_override;
+    NTSTATUS inject_refresh_status;
 } TEST_CTX;
 
 static TEST_HW g_hw;
@@ -1830,6 +1841,9 @@ NTSTATUS PhoenixDcn314CommitRefreshMode(BC250_DEVICE *Device, const D3DKMDT_VIDE
     UNREFERENCED_PARAMETER(TargetSignal);
     g_test.pipe0_refresh_calls++;
     g_hw.pipe0_writes++;
+    if (g_test.inject_refresh_override) {
+        return g_test.inject_refresh_status;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -2211,16 +2225,69 @@ static PHX_EXT_LINK_RESULT test_spy_link_handle_hpd(const PHX_EXT_LINK_OPS *Ops,
  * Host Helpers & Spy Wrapper for Compiling Real display_phoenix_multipath.h
  * ========================================================================== */
 
+/* One inherited single-path topology for the case that drives the inherited commit itself. While
+ * g_ivpn.On is FALSE every answer below is the one the multi-path cases have always received. */
+static struct {
+    BOOLEAN On;
+    BOOLEAN SourcePinned;
+    BOOLEAN TargetPinned;
+    SIZE_T Paths;
+    D3DKMDT_VIDPN_PRESENT_PATH Path;
+    D3DKMDT_VIDPN_SOURCE_MODE Source;
+    D3DKMDT_VIDEO_SIGNAL_INFO Target;
+    ULONG Released;
+} g_ivpn;
+
+static NTSTATUS test_ivpn_get_num_paths(D3DKMDT_HVIDPNTOPOLOGY hTopology, SIZE_T *OutPaths)
+{
+    UNREFERENCED_PARAMETER(hTopology);
+    *OutPaths = g_ivpn.Paths;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS test_ivpn_acquire_first_path(D3DKMDT_HVIDPNTOPOLOGY hTopology,
+                                             const D3DKMDT_VIDPN_PRESENT_PATH **OutPath)
+{
+    UNREFERENCED_PARAMETER(hTopology);
+    *OutPath = &g_ivpn.Path;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS test_ivpn_release_path(D3DKMDT_HVIDPNTOPOLOGY hTopology,
+                                       const D3DKMDT_VIDPN_PRESENT_PATH *Path)
+{
+    UNREFERENCED_PARAMETER(hTopology);
+    UNREFERENCED_PARAMETER(Path);
+    g_ivpn.Released++;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS test_ivpn_get_topology(D3DKMDT_HVIDPN hVidPn,
+                                       D3DKMDT_HVIDPNTOPOLOGY *OutTopology,
+                                       const DXGK_VIDPNTOPOLOGY_INTERFACE **OutIface)
+{
+    static const DXGK_VIDPNTOPOLOGY_INTERFACE topology = {
+        test_ivpn_get_num_paths, test_ivpn_acquire_first_path, NULL, test_ivpn_release_path, NULL
+    };
+    UNREFERENCED_PARAMETER(hVidPn);
+    *OutTopology = (D3DKMDT_HVIDPNTOPOLOGY)&g_ivpn;
+    *OutIface = &topology;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS test_query_vidpn_iface_stub(D3DKMDT_HVIDPN hVidPn,
                                             ULONG Version,
                                             const DXGK_VIDPN_INTERFACE **OutIface)
 {
+    static const DXGK_VIDPN_INTERFACE vidpn = {
+        test_ivpn_get_topology, NULL, NULL, NULL, NULL, NULL, NULL
+    };
     UNREFERENCED_PARAMETER(hVidPn);
     UNREFERENCED_PARAMETER(Version);
     if (OutIface != NULL) {
-        *OutIface = NULL;
+        *OutIface = g_ivpn.On ? &vidpn : NULL;
     }
-    return STATUS_NOT_SUPPORTED;
+    return g_ivpn.On ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
 }
 
 static NTSTATUS SourceModeIsPinned(const DXGK_VIDPN_INTERFACE *VidPn,
@@ -2232,8 +2299,11 @@ static NTSTATUS SourceModeIsPinned(const DXGK_VIDPN_INTERFACE *VidPn,
     UNREFERENCED_PARAMETER(VidPn);
     UNREFERENCED_PARAMETER(Handle);
     UNREFERENCED_PARAMETER(SourceId);
-    if (Pinned != NULL) *Pinned = FALSE;
-    if (Mode != NULL) RtlZeroMemory(Mode, sizeof(*Mode));
+    if (Pinned != NULL) *Pinned = g_ivpn.On ? g_ivpn.SourcePinned : FALSE;
+    if (Mode != NULL) {
+        if (g_ivpn.On && g_ivpn.SourcePinned) *Mode = g_ivpn.Source;
+        else RtlZeroMemory(Mode, sizeof(*Mode));
+    }
     return STATUS_SUCCESS;
 }
 
@@ -2246,8 +2316,11 @@ static NTSTATUS TargetModeIsPinned(const DXGK_VIDPN_INTERFACE *VidPn,
     UNREFERENCED_PARAMETER(VidPn);
     UNREFERENCED_PARAMETER(Handle);
     UNREFERENCED_PARAMETER(TargetId);
-    if (Pinned != NULL) *Pinned = FALSE;
-    if (Signal != NULL) RtlZeroMemory(Signal, sizeof(*Signal));
+    if (Pinned != NULL) *Pinned = g_ivpn.On ? g_ivpn.TargetPinned : FALSE;
+    if (Signal != NULL) {
+        if (g_ivpn.On && g_ivpn.TargetPinned) *Signal = g_ivpn.Target;
+        else RtlZeroMemory(Signal, sizeof(*Signal));
+    }
     return STATUS_SUCCESS;
 }
 
@@ -2318,16 +2391,6 @@ static NTSTATUS ModesetCommitResult(BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS DisplayInheritedRefreshResult(NTSTATUS Status, BC250_PATH_RESULT *Result)
-{
-    if (!NT_SUCCESS(Status) && Result != NULL) {
-        Result->Outcome = BC250_PATH_INCOMPLETE;
-        Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
-        Result->PrimaryPipes = 0u;
-    }
-    return Status;
-}
-
 static void DisplayRecordRotation(BC250_DEVICE *Device, ULONG Angle, const char *Why)
 {
     UNREFERENCED_PARAMETER(Device);
@@ -2344,8 +2407,10 @@ static NTSTATUS test_spy_teardown_external_path(BC250_DEVICE *Device)
     return PhoenixDcn314TeardownExternalPath(Device);
 }
 
+/* The inherited commit brings its own refresh step and the multi-path header with it, so this suite drives the
+ * refresh step the way the driver reaches it instead of holding a copy of the result helper. */
 #define PhoenixDcn314TeardownExternalPath test_spy_teardown_external_path
-#include "display_phoenix_multipath.h"
+#include "display_inherited_vidpn.h"
 #undef PhoenixDcn314TeardownExternalPath
 
 /* ============================================================================
@@ -4968,6 +5033,72 @@ static void test_dmub_ready_gate_refuses_unready(void)
  * Entrypoint
  * ========================================================================== */
 
+/* ============================================================================
+ * The Refresh Step Inside the Inherited Commit
+ *
+ * The driver reaches PhoenixDcn314CommitRefreshMode from one place only: the
+ * single inherited route of display_inherited_vidpn.h, between the mode-set
+ * commit and the return to one screen. The case drives that route, never the
+ * step on its own, so the result of a refused refresh stays pinned here.
+ * ========================================================================== */
+
+static void test_inherited_commit_refresh_step(void)
+{
+    const ULONG flags = BC250_PATH_ACTIVE | BC250_PATH_PRESERVE_INHERITED;
+    BC250_PATH_RESULT result;
+    BOOLEAN supported = TRUE;
+    NTSTATUS st;
+
+    fixture_init();
+    memset(&g_ivpn, 0, sizeof(g_ivpn));
+    g_ivpn.On = TRUE;
+    g_ivpn.Paths = 1u;
+    g_ivpn.SourcePinned = TRUE;
+    g_ivpn.TargetPinned = TRUE;
+    g_ivpn.Path.VidPnSourceId = 0u;
+    g_ivpn.Path.VidPnTargetId = BC250_CHILD_UID;
+    g_ivpn.Path.ContentTransformation.Scaling = D3DKMDT_VPPS_IDENTITY;
+    g_ivpn.Path.ContentTransformation.Rotation = D3DKMDT_VPPR_IDENTITY;
+    g_ivpn.Source.Type = D3DKMDT_RMT_GRAPHICS;
+    g_ivpn.Source.Format.Graphics.PrimSurfSize.cx = 1600u;
+    g_ivpn.Source.Format.Graphics.PrimSurfSize.cy = 2560u;
+    g_ivpn.Source.Format.Graphics.VisibleRegionSize = g_ivpn.Source.Format.Graphics.PrimSurfSize;
+    g_ivpn.Target = g_dev.InheritedSignal;
+
+    /* A refused refresh can leave a partial timing on the wire: the commit carries that status out and
+     * reports no picture, and the mode stays closed. */
+    g_test.inject_refresh_override = TRUE;
+    g_test.inject_refresh_status = STATUS_DEVICE_BUSY;
+    memset(&result, 0, sizeof(result));
+    st = DisplayInheritedVidPn(&g_dev, (D3DKMDT_HVIDPN)&g_ivpn, NULL, TRUE, &supported, flags, &result);
+    CHECK(st == STATUS_DEVICE_BUSY, "IVPN_REFRESH_REFUSAL_IS_THE_COMMIT_STATUS");
+    CHECK(g_test.pipe0_refresh_calls == 1u, "IVPN_REFRESH_STEP_RAN_INSIDE_THE_COMMIT");
+    CHECK(result.Outcome == BC250_PATH_INCOMPLETE && result.Picture == BC250_PATH_PICTURE_UNKNOWN &&
+          result.PrimaryPipes == 0u, "IVPN_REFRESH_REFUSAL_REPORTS_NO_PICTURE");
+    CHECK(result.Owner == BC250_PATH_OWNER_STATIC, "IVPN_REFRESH_REFUSAL_KEEPS_THE_STATIC_OWNER");
+    CHECK(!g_dev.ModeActive && !supported, "IVPN_REFRESH_REFUSAL_LEAVES_NO_MODE");
+
+    /* The same commit with the refresh step admitted keeps the inherited picture and records the mode. */
+    g_test.inject_refresh_override = FALSE;
+    memset(&result, 0, sizeof(result));
+    st = DisplayInheritedVidPn(&g_dev, (D3DKMDT_HVIDPN)&g_ivpn, NULL, TRUE, &supported, flags, &result);
+    CHECK(st == STATUS_SUCCESS && supported, "IVPN_REFRESH_ADMITTED_COMMITS");
+    CHECK(g_test.pipe0_refresh_calls == 2u, "IVPN_REFRESH_STEP_RAN_AGAIN");
+    CHECK(result.Outcome == BC250_PATH_INHERITED && result.PrimaryPipes == 1u,
+          "IVPN_REFRESH_ADMITTED_KEEPS_THE_INHERITED_PICTURE");
+    CHECK(g_dev.ModeActive && g_dev.CommittedSourceWidth == 1600u && g_dev.CommittedSourceHeight == 2560u,
+          "IVPN_REFRESH_ADMITTED_RECORDS_THE_MODE");
+
+    /* One refresh mode is no refresh step at all, and the commit still succeeds. */
+    g_kmd.Dcn314.RefreshModeCount = 1u;
+    g_test.pipe0_refresh_calls = 0u;
+    memset(&result, 0, sizeof(result));
+    st = DisplayInheritedVidPn(&g_dev, (D3DKMDT_HVIDPN)&g_ivpn, NULL, TRUE, &supported, flags, &result);
+    CHECK(st == STATUS_SUCCESS && g_test.pipe0_refresh_calls == 0u, "IVPN_ONE_MODE_NEEDS_NO_REFRESH_STEP");
+
+    g_ivpn.On = FALSE;
+}
+
 int main(void)
 {
     test_pipe0_write_guard_coverage();
@@ -4982,6 +5113,7 @@ int main(void)
     test_external_d0_retry_reset();
     test_vsync_os_intent_and_hpd_races();
     test_dmub_ready_gate_refuses_unready();
+    test_inherited_commit_refresh_step();
 
     printf("phoenix_dual_kmd_test: %u checks, %u failures\n", g_checks, g_failures);
     return (g_failures == 0u) ? 0 : 1;
