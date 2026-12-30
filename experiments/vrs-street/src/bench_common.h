@@ -572,7 +572,8 @@ struct BenchConfig {
     bool              enableMeshShaders = true;
     bool              vrsPair = false;
     bool              vrsDiagnostics = false;
-    bool              vrsStreetMap = false; // Only the paired D3D12 street run.
+    vrs::StreetPass   streetPass = vrs::StreetPass::Off;
+    bool UseRateMap() const { return streetPass != vrs::StreetPass::Off; }
     bool              meshletView = false;
     bool              geomOnly = false;
     ShaderModelTarget smTarget = ShaderModelTarget::Auto;

@@ -149,7 +149,7 @@ public:
     // With VRS, compute and post-processing can share the same read state.
     // Use it from creation through every frame, including the settle pass.
     D3D12_RESOURCE_STATES SceneReadState() const {
-        return m_cfg.vrsStreetMap ? kStreetRead : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        return m_cfg.UseRateMap() ? kStreetRead : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     }
 
     ~D3D12Backend() override { Shutdown(); }
@@ -556,7 +556,7 @@ public:
         CreateTex2DSrv(m_road,     25, DXGI_FORMAT_R11G11B10_FLOAT);
 
         D3D12_FEATURE_DATA_D3D12_OPTIONS6 rates{};
-        if (cfg.vrsStreetMap || cfg.vrsDiagnostics) {
+        if (cfg.UseRateMap() || cfg.vrsDiagnostics) {
             if (FAILED(m_dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &rates, sizeof(rates))))
                 return fail("vrs_capability_query_failed");
             if (rates.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_2)
@@ -632,12 +632,12 @@ public:
                 SUCCEEDED(m_dev->CreateQueryHeap(&desc, IID_PPV_ARGS(&m_mapTimers))))
                 m_mapTickUs = 1e6 / static_cast<double>(frequency);
         }
-        if (cfg.vrsStreetMap && !m_rates.Init(m_dev, m_cmd, m_width, m_height,
+        if (cfg.UseRateMap() && !m_rates.Init(m_dev, m_cmd, m_width, m_height,
                 rates.ShadingRateImageTileSize, SrvCpu(kVrsUav), m_srvStride, outError)) {
             m_lastError = outError;
             return false;
         }
-        if (cfg.vrsDiagnostics && cfg.vrsStreetMap) {
+        if (cfg.vrsDiagnostics && cfg.UseRateMap()) {
             const auto tex = m_rates.image->GetDesc();
             m_dev->GetCopyableFootprints(&tex, 0, 1, 0, &m_mapLayout, nullptr, nullptr, nullptr);
             m_mapStride = AlignUp(size_t(m_mapLayout.Footprint.RowPitch) * m_rates.rows,
@@ -1681,7 +1681,9 @@ public:
         if (timeMap) m_cmd->EndQuery(m_mapTimers, D3D12_QUERY_TYPE_TIMESTAMP, 2 * (frameIdx - kRateStart));
         m_cmd->ResourceBarrier(2, b2Start);
         if (buildRates) {
-            m_rates.Build(frameCbGpu, SrvGpu(kSrvPairSceneDepth), SrvGpu(kVrsUav));
+            const auto coarse = m_cfg.streetPass == vrs::StreetPass::Map1x1
+                ? D3D12_SHADING_RATE_1X1 : D3D12_SHADING_RATE_2X2;
+            m_rates.Build(frameCbGpu, SrvGpu(kSrvPairSceneDepth), SrvGpu(kVrsUav), coarse);
         }
         if (timeMap) {
             const UINT first = 2 * (frameIdx - kRateStart);

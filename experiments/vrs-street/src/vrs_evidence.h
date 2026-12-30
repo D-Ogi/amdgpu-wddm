@@ -2,12 +2,28 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 namespace nagi::vrs {
+
+enum class StreetPass { Off, Map1x1, On };
+using PassOrder = std::array<StreetPass, 2>;
+
+constexpr std::optional<PassOrder> ParseOrder(std::string_view text) {
+    using P = StreetPass;
+    if (text == "off,on")  return PassOrder{P::Off, P::On};
+    if (text == "on,off")  return PassOrder{P::On, P::Off};
+    if (text == "off,1x1") return PassOrder{P::Off, P::Map1x1};
+    if (text == "1x1,off") return PassOrder{P::Map1x1, P::Off};
+    if (text == "1x1,on")  return PassOrder{P::Map1x1, P::On};
+    if (text == "on,1x1")  return PassOrder{P::On, P::Map1x1};
+    return std::nullopt;
+}
 
 // The two passes use the same fixed scene frames. Only the diagnostic pass
 // reads the map and the shader observations back to the CPU.
