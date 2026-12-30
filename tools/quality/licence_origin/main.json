@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6028,
+  "ours": 6030,
   "mixed": 79,
   "foreign": 120
  },
@@ -40,6 +40,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/engine-ddi/tests/linear-algebra-ddi-test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/window-blt.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/present-test-kernel.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
