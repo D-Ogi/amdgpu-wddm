@@ -65,6 +65,30 @@ AMDGPU_KMD_SERVICE_INLINE DWORD AmdgpuStatePresentServiceRank(int *out_rank)
     return error;
 }
 
+/* With no present device, the state and its catalog must follow the same SCM priority. */
+AMDGPU_KMD_SERVICE_INLINE DWORD AmdgpuStateOpenInstalledKmdService(SC_HANDLE manager, DWORD access,
+                                                                   SC_HANDLE *out_service, int *out_rank)
+{
+    size_t i;
+    DWORD error;
+    *out_service = NULL;
+    *out_rank = -1;
+    error = ERROR_SERVICE_DOES_NOT_EXIST;
+    for (i = 0; i < AMDGPU_KMD_SERVICE_COUNT; ++i) {
+        SC_HANDLE service = OpenServiceW(manager, amdgpu_kmd_service_name(i), access);
+        if (service) {
+            *out_service = service;
+            *out_rank = (int)i;
+            return ERROR_SUCCESS;
+        }
+        error = GetLastError();
+        if (error != ERROR_SERVICE_DOES_NOT_EXIST) {
+            return error;
+        }
+    }
+    return error;
+}
+
 /* Opens the KMD service matching the active present display device first so
    SCM callers and PackagePath never split-brain when both services exist in
    SCM. Falls back to priority-ordered SCM probing ("nagyu", then "bc250kmd")
@@ -74,7 +98,6 @@ AMDGPU_KMD_SERVICE_INLINE DWORD AmdgpuStateOpenKmdService(SC_HANDLE manager, DWO
 {
     int present_rank = -1;
     DWORD error;
-    size_t i;
     if (!out_service) {
         return ERROR_INVALID_PARAMETER;
     }
@@ -91,17 +114,5 @@ AMDGPU_KMD_SERVICE_INLINE DWORD AmdgpuStateOpenKmdService(SC_HANDLE manager, DWO
         *out_service = service;
         return ERROR_SUCCESS;
     }
-    error = ERROR_SERVICE_DOES_NOT_EXIST;
-    for (i = 0; i < AMDGPU_KMD_SERVICE_COUNT; ++i) {
-        SC_HANDLE service = OpenServiceW(manager, amdgpu_kmd_service_name(i), access);
-        if (service) {
-            *out_service = service;
-            return ERROR_SUCCESS;
-        }
-        error = GetLastError();
-        if (error != ERROR_SERVICE_DOES_NOT_EXIST) {
-            return error;
-        }
-    }
-    return error;
+    return AmdgpuStateOpenInstalledKmdService(manager, access, out_service, &present_rank);
 }

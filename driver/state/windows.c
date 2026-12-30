@@ -116,6 +116,27 @@ static unsigned int PackagePath(WCHAR *path, DWORD capacity, DWORD *error)
         rank=AmdgpuStateDeviceServiceRank(devices,&device);
         if(rank>=0 && (best_rank<0 || rank<best_rank)) best_rank=rank;
     }
+    if(*error==ERROR_NO_MORE_ITEMS && best_rank<0) {
+        // A disconnected GPU can still have an installed service and an offline software key.
+        // Never mix old devnodes into a live catalog or fall back on enumeration errors.
+        SC_HANDLE manager=OpenSCManagerW(NULL,NULL,SC_MANAGER_CONNECT),service=NULL;
+        DWORD status=manager ? AmdgpuStateOpenInstalledKmdService(manager,SERVICE_QUERY_CONFIG,&service,&best_rank)
+                             : GetLastError();
+        if(service) CloseServiceHandle(service);
+        if(manager) CloseServiceHandle(manager);
+        if(status!=ERROR_SUCCESS) {
+            *error=status;
+            result=status==ERROR_SERVICE_DOES_NOT_EXIST ? AMDGPU_STATE_ABSENT : Status(status);
+        } else {
+            SetupDiDestroyDeviceInfoList(devices);
+            devices=SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,NULL,NULL,0);
+            if(devices==INVALID_HANDLE_VALUE) {
+                *error=GetLastError();
+                HeapFree(GetProcessHeap(),0,candidate);
+                return Status(*error);
+            }
+        }
+    }
     if(*error==ERROR_NO_MORE_ITEMS && best_rank>=0) {
         ZeroMemory(&device,sizeof(device)); device.cbSize=sizeof(device);
         for(index=0;;index++) {
