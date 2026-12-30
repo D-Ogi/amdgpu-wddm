@@ -350,6 +350,18 @@ static partial class UnitTests
         Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "status", "--dry-run" }, out req, out cliErr) && req.Verb == "status" && req.DryRun, "efi-stage: CLI parses status --dry-run");
         Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "status", "--disk", "2" }, out req, out cliErr) && req.TargetDisk == 2, "efi-stage: CLI parses --disk");
         Check(!EfiStageControl.TryParseCli(new[] { "--efi-stage", "status", "--disk", "-1" }, out req, out cliErr) && cliErr != null, "efi-stage: CLI rejects negative --disk");
+        Check(EfiStageControl.HasActionTarget(snapMulti, -1) && EfiStageControl.HasActionTarget(snapMulti, 0) &&
+              !EfiStageControl.HasActionTarget(snapMulti, 2) && !EfiStageControl.HasActionTarget(null, -1) &&
+              !EfiStageControl.HasActionTarget(EfiStageControl.BuildSnapshot(selMissing, null, fwStock, null, null), 9),
+              "efi-stage: only act on a resolved disk matching the selection");
+        Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "repair-files", "--expect-esp", "0", snapMulti.EspIdentity }, out req, out cliErr) &&
+              !req.TargetDisk.HasValue && EfiStageControl.MatchesExpectedEsp(req, osNvme) &&
+              !EfiStageControl.MatchesExpectedEsp(req, extraUsb) && !EfiStageControl.MatchesExpectedEsp(req, null) &&
+              !EfiStageControl.MatchesExpectedEsp(req, new EspCandidate { DiskNumber = 0, Identity = extraUsb.Identity }) &&
+              !EfiStageControl.MatchesExpectedEsp(req, new EspCandidate { DiskNumber = 2, Identity = osNvme.Identity }),
+              "efi-stage: reject a changed default, replaced disk or renumbered partition after elevation");
+        Check(!EfiStageControl.TryParseCli(new[] { "--efi-stage", "repair-files", "--expect-esp", "0" }, out req, out cliErr),
+              "efi-stage: reject an incomplete partition expectation");
         Check(EfiStageControl.TryParseCli(new[] { "--efi-stage", "configure", "--unlock", "0", "--tpm", "1", "--sb-windows", "off" }, out req, out cliErr) &&
               req.CoreUnlock == false && req.PreOsTpm == true && req.SbWindows == "off", "efi-stage: CLI parses configure toggles");
         Check(!EfiStageControl.TryParseCli(new[] { "--efi-stage", "bogus" }, out req, out cliErr) && cliErr != null, "efi-stage: CLI rejects unknown verb");

@@ -625,6 +625,12 @@ namespace AmdgpuWddmControl
                 return 3;
             }
 
+            if (!EfiStageControl.MatchesExpectedEsp(req, esp.Selected))
+            {
+                WriteOut(req.OutFile, "refused: the EFI partition changed. Refresh the disk selection and try again.");
+                return 3;
+            }
+
             var fwProv = new NativeFirmwareVariableProvider();
             var fw = EfiStage.InspectFirmware(fwProv, null, null, null, null);
             var bcd = new LiveBcdRunner();
