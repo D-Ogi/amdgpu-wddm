@@ -23,11 +23,18 @@ typedef unsigned char* PUCHAR;
 typedef unsigned char BOOLEAN;
 typedef unsigned D3DDDI_VIDEO_PRESENT_TARGET_ID;
 typedef struct { long long QuadPart; } LARGE_INTEGER;
+typedef LARGE_INTEGER PHYSICAL_ADDRESS;
+typedef unsigned int UINT;
+typedef unsigned long long ULONGLONG;
+typedef long long LONG64;
 #define FALSE 0
 #define TRUE 1
 static long InterlockedCompareExchange(volatile long* p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
 static long InterlockedExchange(volatile long* p,long v){long old=*p;*p=v;return old;}
 #include "../otg_vsync.h"
+// The trailer publishes the committed mode of the one active source, so the branch reads the real per-source
+// scan-out records. The test takes the driver's own definition, as the flip and synthetic adapter tests do.
+#include "../source_scanout.h"
 // BD-223 step R3: the record parser's version answer rides along with every DirectFlip flag, in both flavours.
 #define FLIP_SHOWN (BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_DISPLAYABLE)
 #define FLIP_SINGLE_1 (FLIP_SHOWN|(1u<<BC250_SCANOUT_CAPS_SOURCE_COUNT_SHIFT))
@@ -142,7 +149,9 @@ static NTSTATUS AmdIdentityQuery(void* process,const void* capability,volatile l
 #define BC250_WDDM_NODE_COMPUTE 2u
 // BD-247: ScanoutCapsLogged holds the trailer flags last logged, plus 1, so a line is written only on a change.
 // BD-223 Part S: ScaledPlane holds the start-latched scaled-plane flags passed to WddmMpoFlags.
-typedef struct {BOOLEAN DirectFlipHandshake;unsigned NodeCount;volatile long ScanoutCapsLogged;ULONG ScaledPlane;ULONG SourceCount;} BC250_WDDM;
+// Source holds the per-source scan-out records the trailer reads for the committed mode of the one active source.
+typedef struct {BOOLEAN DirectFlipHandshake;unsigned NodeCount;volatile long ScanoutCapsLogged;ULONG ScaledPlane;ULONG SourceCount;
+                BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES];} BC250_WDDM;
 static unsigned trailerLines;
 static void GuardLog(const char* format,...){(void)format;trailerLines++;}
 static BC250_WDDM wddmStorage;
@@ -582,6 +591,25 @@ int main(int argc,char**argv)
                   (scanout.flags&BC250_SCANOUT_CAPS_MULTI_SOURCE)==0u &&
                   bc250_scanout_source_count(&scanout)==4u &&
                   bc250_scanout_single_active_source(&scanout)==1u);
+
+            // The one active source carries its own committed mode, so the trailer publishes that mode and
+            // not the adapter fallback. Source 0 keeps a different mode, which the trailer must not read.
+            wddm->Source[0].ModeWidth=800u;wddm->Source[0].ModeHeight=600u;
+            wddm->Source[1].ModeWidth=2560u;wddm->Source[1].ModeHeight=1440u;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(bc250_scanout_single_active_source(&scanout)==1u &&
+                  scanout.post_width==2560 && scanout.post_height==1440);
+
+            // A source with no committed mode falls back to the adapter dimensions.
+            wddm->Source[1].ModeWidth=0u;wddm->Source[1].ModeHeight=0u;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.post_width==DisplaySourceWidth(&d) &&
+                  scanout.post_height==DisplaySourceHeight(&d));
+            wddm->Source[0].ModeWidth=0u;wddm->Source[0].ModeHeight=0u;
 
             // SourceCount = 4, active_sources = 0 (all OTGs stopped) -> MULTI_SOURCE set.
             Bc250OtgSetRunning(d.Otg,1u,FALSE);
