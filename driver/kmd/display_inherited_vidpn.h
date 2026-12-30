@@ -98,7 +98,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
     D3DKMDT_VIDPN_PRESENT_PATH update = {0};
     D3DKMDT_VIDPN_SOURCE_MODE source = {0};
     D3DKMDT_VIDEO_SIGNAL_INFO target = {0};
-    BOOLEAN sourcePinned = FALSE, targetPinned = FALSE, changed = FALSE;
+    BOOLEAN sourcePinned = FALSE, targetPinned = FALSE, changed = FALSE, programmed = FALSE;
     SIZE_T paths = 0;
     NTSTATUS status = STATUS_SUCCESS;
     const char* reason = "empty";
@@ -117,9 +117,12 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
         Result->Outcome = BC250_PATH_REFUSED;
         Result->Picture = BC250_PATH_PICTURE_KEPT;
     }
-    // A failed commit closes presentation (display.c, the commit of the display path), so the single inherited
-    // route closes the mode before it reads the VidPN: a commit that cannot be read never programmed anything.
-    // The DCN 3.1.4 multi-path route below computes its own display state from its timing generators.
+    // A failed commit closes presentation (display.c, the commit of the display path). The BC-250 route closes the
+    // mode here, before it reads the VidPN: there the commit programs the one inherited mode or nothing, so a
+    // commit that cannot be read never programmed anything and the mode of the route is over either way.
+    // DCN 3.1.4 keeps its mode until a write of its own fails: a commit refused before the first write kept the
+    // picture (display.c, the start-health exception of the commit). The closing is at done: for the single
+    // inherited path, and in the multi-path route below, which reads its display state from its timing generators.
     if (Commit && Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) Device->ModeActive = FALSE;
     if (!Handle) {
         status = DisplayInheritedEmpty(Device, Commit, Supported, Result);
@@ -157,7 +160,6 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
         return DisplayInheritedPhoenixMultiPath(Device, &mreq, Supported);
     }
 #endif
-    if (Commit) Device->ModeActive = FALSE;
     update = *path;
     scaling = path->ContentTransformation.Scaling;
     rotation = path->ContentTransformation.Rotation;
@@ -202,6 +204,7 @@ static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handl
             *Supported = TRUE; reason = "ok"; goto done;
         }
         reason = "commit-mode";
+        programmed = TRUE; // from here a step can write the display before it fails
         status = ModesetCommitResult(Device, source.Format.Graphics.PrimSurfSize.cx,
             source.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);
         if (!NT_SUCCESS(status)) goto done;
@@ -270,6 +273,8 @@ done:
         DisplayInheritedLog(&l);
     }
     if (path) topology->pfnReleasePathInfo(hTopology, path);
+    // A commit that wrote the display and then failed presents nothing, whatever the backend is.
+    if (programmed && !NT_SUCCESS(status)) Device->ModeActive = FALSE;
     if (Result) Result->Status = status;
     return status;
 }

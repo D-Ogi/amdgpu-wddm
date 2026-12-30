@@ -2236,6 +2236,7 @@ static struct {
     D3DKMDT_VIDPN_SOURCE_MODE Source;
     D3DKMDT_VIDEO_SIGNAL_INFO Target;
     ULONG Released;
+    NTSTATUS TargetStatus; /* what the target query answers: a read of the VidPN that can fail */
 } g_ivpn;
 
 static NTSTATUS test_ivpn_get_num_paths(D3DKMDT_HVIDPNTOPOLOGY hTopology, SIZE_T *OutPaths)
@@ -2316,6 +2317,7 @@ static NTSTATUS TargetModeIsPinned(const DXGK_VIDPN_INTERFACE *VidPn,
     UNREFERENCED_PARAMETER(VidPn);
     UNREFERENCED_PARAMETER(Handle);
     UNREFERENCED_PARAMETER(TargetId);
+    if (g_ivpn.On && !NT_SUCCESS(g_ivpn.TargetStatus)) return g_ivpn.TargetStatus;
     if (Pinned != NULL) *Pinned = g_ivpn.On ? g_ivpn.TargetPinned : FALSE;
     if (Signal != NULL) {
         if (g_ivpn.On && g_ivpn.TargetPinned) *Signal = g_ivpn.Target;
@@ -5066,7 +5068,8 @@ static void test_inherited_commit_refresh_step(void)
     g_ivpn.Target = g_dev.InheritedSignal;
 
     /* A refused refresh can leave a partial timing on the wire: the commit carries that status out and
-     * reports no picture, and the mode stays closed. */
+     * reports no picture, and closes the mode that was open before it. */
+    g_dev.ModeActive = TRUE;
     g_test.inject_refresh_override = TRUE;
     g_test.inject_refresh_status = STATUS_DEVICE_BUSY;
     memset(&result, 0, sizeof(result));
@@ -5099,6 +5102,62 @@ static void test_inherited_commit_refresh_step(void)
     g_ivpn.On = FALSE;
 }
 
+/* One panel on DCN 3.1.4 goes through the single inherited path, so a commit of it can be refused before the
+ * first write of the display. The picture of the inherited route is then still on the screen and the mode of
+ * that route is still the mode, which is why the start health of display.c admits this backend with a failed
+ * commit. The mode closes only where a step wrote the display and then failed. */
+static void test_inherited_commit_refused_before_a_write_keeps_the_mode(void)
+{
+    const ULONG flags = BC250_PATH_ACTIVE | BC250_PATH_PRESERVE_INHERITED;
+    BC250_PATH_RESULT result;
+    BOOLEAN supported = TRUE;
+    NTSTATUS st;
+
+    fixture_init();
+    memset(&g_ivpn, 0, sizeof(g_ivpn));
+    g_ivpn.On = TRUE;
+    g_ivpn.Paths = 1u;
+    g_ivpn.SourcePinned = TRUE;
+    g_ivpn.TargetPinned = TRUE;
+    g_ivpn.Path.VidPnSourceId = 0u;
+    g_ivpn.Path.VidPnTargetId = BC250_CHILD_UID;
+    g_ivpn.Path.ContentTransformation.Scaling = D3DKMDT_VPPS_IDENTITY;
+    g_ivpn.Path.ContentTransformation.Rotation = D3DKMDT_VPPR_IDENTITY;
+    g_ivpn.Source.Type = D3DKMDT_RMT_GRAPHICS;
+    g_ivpn.Source.Format.Graphics.PrimSurfSize.cx = 1600u;
+    g_ivpn.Source.Format.Graphics.PrimSurfSize.cy = 2560u;
+    g_ivpn.Source.Format.Graphics.VisibleRegionSize = g_ivpn.Source.Format.Graphics.PrimSurfSize;
+    g_ivpn.Target = g_dev.InheritedSignal;
+
+    /* A read of the VidPN that fails: the commit never reached a write. */
+    g_dev.ModeActive = TRUE;
+    g_dev.CommittedSourceWidth = 1600u;
+    g_ivpn.TargetStatus = STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE;
+    memset(&result, 0, sizeof(result));
+    st = DisplayInheritedVidPn(&g_dev, (D3DKMDT_HVIDPN)&g_ivpn, NULL, TRUE, &supported, flags, &result);
+    CHECK(st == STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET_MODE && !supported,
+          "IVPN_READ_ERROR_IS_THE_COMMIT_STATUS");
+    CHECK(g_dev.ModeActive, "IVPN_READ_ERROR_KEEPS_THE_MODE_OF_THE_INHERITED_ROUTE");
+    CHECK(result.Outcome == BC250_PATH_REFUSED && result.Picture == BC250_PATH_PICTURE_KEPT,
+          "IVPN_READ_ERROR_KEEPS_THE_PICTURE");
+    CHECK(g_test.pipe0_refresh_calls == 0u && g_dev.CommittedSourceWidth == 1600u,
+          "IVPN_READ_ERROR_WRITES_NOTHING");
+
+    /* A mode that the commit refuses: read in full, still no write. */
+    g_ivpn.TargetStatus = STATUS_SUCCESS;
+    g_ivpn.SourcePinned = FALSE;
+    g_dev.ModeActive = TRUE;
+    memset(&result, 0, sizeof(result));
+    st = DisplayInheritedVidPn(&g_dev, (D3DKMDT_HVIDPN)&g_ivpn, NULL, TRUE, &supported, flags, &result);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !supported,
+          "IVPN_UNPINNED_COMMIT_IS_REFUSED");
+    CHECK(g_dev.ModeActive, "IVPN_REFUSED_MODE_KEEPS_THE_MODE_OF_THE_INHERITED_ROUTE");
+    CHECK(result.Picture == BC250_PATH_PICTURE_KEPT && g_test.pipe0_refresh_calls == 0u,
+          "IVPN_REFUSED_MODE_WRITES_NOTHING");
+
+    g_ivpn.On = FALSE;
+}
+
 int main(void)
 {
     test_pipe0_write_guard_coverage();
@@ -5114,6 +5173,7 @@ int main(void)
     test_vsync_os_intent_and_hpd_races();
     test_dmub_ready_gate_refuses_unready();
     test_inherited_commit_refresh_step();
+    test_inherited_commit_refused_before_a_write_keeps_the_mode();
 
     printf("phoenix_dual_kmd_test: %u checks, %u failures\n", g_checks, g_failures);
     return (g_failures == 0u) ? 0 : 1;
