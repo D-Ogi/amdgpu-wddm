@@ -528,6 +528,30 @@ static void ParseDataBlock(BC250_EDID_INFO* Info, unsigned long tag, const unsig
     }
 }
 
+// A CTA extension and a DisplayID CTA block share only the data block collection.
+// With no Info, check only the framing. EmbeddedHdr selects DisplayID color data and
+// holds the first complete static descriptor until ordinary CTA has been read.
+static int WalkCtaCollection(BC250_EDID_INFO* Info, const unsigned char* b, unsigned long size,
+                             const unsigned char** EmbeddedHdr)
+{
+    unsigned long i, len;
+    for (i = 0; i < size; i += 1 + len) {
+        unsigned long tag = b[i] >> 5;
+        const unsigned char* p = b + i + 1;
+        len = b[i] & 0x1Fu;
+        if (i + 1 + len > size) return 0;
+        if (!Info) continue;
+        if (!EmbeddedHdr) {
+            ParseDataBlock(Info, tag, p, len);
+        } else if (tag == BC250_CTA_TAG_EXTENDED && len >= 3ul) {
+            // Read only display color capabilities here. Leave mode, audio and link policy alone.
+            if (p[0] == BC250_CTA_EXT_COLORIMETRY) ParseExtendedBlock(Info, p, len);
+            if (p[0] == BC250_CTA_EXT_HDR_STATIC && !*EmbeddedHdr) *EmbeddedHdr = b + i;
+        }
+    }
+    return 1;
+}
+
 static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
 {
     unsigned long dtdStart = b[2], i;
@@ -538,12 +562,7 @@ static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
     Info->CtaSupportFlags |= (unsigned char)(b[3] & (BC250_EDID_CTA_YCBCR444 | BC250_EDID_CTA_YCBCR422));
     if (dtdStart == 0) return;                  // no data blocks and no detailed timings
     // Data block collection, revision 3 and later: from byte 4 up to the first detailed timing.
-    for (i = 4; b[1] >= 3 && i < dtdStart; ) {
-        unsigned long len = b[i] & 0x1Fu;
-        if (i + 1 + len > dtdStart) break;      // a block that runs past the collection: stop
-        ParseDataBlock(Info, b[i] >> 5, b + i + 1, len);
-        i += 1 + len;
-    }
+    if (b[1] >= 3) WalkCtaCollection(Info, b + 4, dtdStart - 4, 0);
     // Detailed timings of the extension, up to a pixel clock of 0 or the checksum byte.
     for (i = dtdStart; i + 18 <= 127; i += 18) {
         if (b[i] == 0 && b[i + 1] == 0) break;
@@ -600,7 +619,7 @@ static void AddDisplayIdTimingBlock(BC250_EDID_INFO* Info, const unsigned char* 
 // Byte layout: b[0]=0x70, b[1]=version (0x12..0x13 or 0x20), b[2]=section byte count (<=121),
 // b[3]=product type / primary use case, b[4]=extension count, b[5..5+sectionLen-1]=data blocks,
 // b[5+sectionLen]=DisplayID section checksum, b[127]=EDID block checksum.
-static void ParseDisplayId(BC250_EDID_INFO* Info, const unsigned char* b)
+static void ParseDisplayId(BC250_EDID_INFO* Info, const unsigned char* b, const unsigned char** EmbeddedHdr)
 {
     const unsigned char timingTag = DisplayIdTimingTag(b[1]);
     unsigned long sectionLen, end, pos, i;
@@ -619,16 +638,51 @@ static void ParseDisplayId(BC250_EDID_INFO* Info, const unsigned char* b)
         unsigned long len = b[pos + 2ul];
         if (tag == 0u && len == 0ul) break;
         if (pos + 3ul + len > end) break;
-        if (tag == timingTag)
+        if (tag == timingTag) {
             AddDisplayIdTimingBlock(Info, b + pos + 3ul, len, timingTag == 0x22u);
+        } else if (tag == 0x81u && b[pos + 1ul] == 0u) {
+            // DisplayID CTA Data Block, revision 0. No CTA header, DTDs or separate checksum.
+            // Reject a misframed collection as a unit, then continue at the next DisplayID block.
+            const unsigned char* data = b + pos + 3ul;
+            if (WalkCtaCollection(0, data, len, 0))
+                WalkCtaCollection(Info, data, len, EmbeddedHdr);
+        }
         pos += 3ul + len;
     }
+}
+
+static void ParseExtensions(BC250_EDID_INFO* Info, const unsigned char* Bytes, unsigned long Length)
+{
+    const unsigned char* embeddedHdr = 0;
+    unsigned long ext, blocks;
+
+    Info->ExtensionsDeclared = Bytes[126];
+    blocks = 1ul + Info->ExtensionsDeclared;
+    if (blocks > BC250_EDID_MAX_BLOCKS) { blocks = BC250_EDID_MAX_BLOCKS; Info->Reason = BC250_EDID_EXTENSION_DROPPED; }
+    for (ext = 1; ext < blocks; ext++) {
+        const unsigned char* b;
+        if ((ext + 1) * BC250_EDID_BLOCK > Length) {
+            Info->Reason = BC250_EDID_EXTENSION_DROPPED;
+            break;
+        }
+        b = Bytes + ext * BC250_EDID_BLOCK;
+        if (!Bc250EdidChecksumValid(b)) {
+            Info->Reason = BC250_EDID_EXTENSION_DROPPED;
+            continue;
+        }
+        Info->Blocks++;
+        if (b[0] == 0x02) ParseCta(Info, b);
+        else if (b[0] == 0x70) ParseDisplayId(Info, b, &embeddedHdr);
+    }
+    // Keep the first complete static descriptor from ordinary CTA, even if DisplayID came first.
+    // Never combine EOTF, descriptor and luminance bytes from different blocks.
+    if (embeddedHdr) ParseHdrStatic(Info, embeddedHdr + 1, embeddedHdr[0] & 0x1Fu);
 }
 
 unsigned long Bc250EdidParse(const unsigned char* Bytes, unsigned long Length, BC250_EDID_INFO* Info)
 {
     unsigned char* clear = (unsigned char*)Info;
-    unsigned long i, ext, blocks;
+    unsigned long i;
 
     for (i = 0; i < sizeof(*Info); i++) clear[i] = 0;
     Info->CecPhysAddr = 0xFFFFu;
@@ -667,19 +721,7 @@ unsigned long Bc250EdidParse(const unsigned char* Bytes, unsigned long Length, B
     }
     for (i = 0; i < 8; i++) AddStandard(Info, Bytes[38 + 2 * i], Bytes[39 + 2 * i]);
 
-    Info->ExtensionsDeclared = Bytes[126];
-    blocks = 1ul + Info->ExtensionsDeclared;
-    if (blocks > BC250_EDID_MAX_BLOCKS) { blocks = BC250_EDID_MAX_BLOCKS; Info->Reason = BC250_EDID_EXTENSION_DROPPED; }
-    for (ext = 1; ext < blocks; ext++) {
-        const unsigned char* b = Bytes + ext * BC250_EDID_BLOCK;
-        if ((ext + 1) * BC250_EDID_BLOCK > Length || !Bc250EdidChecksumValid(b)) {
-            Info->Reason = BC250_EDID_EXTENSION_DROPPED;
-            continue;
-        }
-        Info->Blocks++;
-        if (b[0] == 0x02) ParseCta(Info, b);
-        else if (b[0] == 0x70) ParseDisplayId(Info, b);
-    }
+    ParseExtensions(Info, Bytes, Length);
     return Info->Reason;
 }
 

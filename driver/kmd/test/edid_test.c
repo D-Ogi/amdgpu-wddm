@@ -932,6 +932,169 @@ static void TestUltrawideDisplayIdAndCta(void)
     CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 1ul);
 }
 
+// Append a revision 0 CTA collection to a synthetic DisplayID section.
+static void AppendDisplayIdCta(unsigned char* b, const unsigned char* data, unsigned long len)
+{
+    unsigned long pos = 5ul + b[2];
+    if (pos + 3 + len > 126) {
+        CHECK(pos + 3 + len <= 126);
+        return;
+    }
+    b[pos] = 0x81; b[pos + 1] = 0; b[pos + 2] = (unsigned char)len;
+    memcpy(b + pos + 3, data, len);
+    b[2] = (unsigned char)(b[2] + 3 + len);
+    FixDisplayIdChecksum(b);
+}
+
+static void MakeColorExtension(unsigned char* b, unsigned char version, const unsigned char* data, unsigned long len)
+{
+    memset(b, 0, 128);
+    if (version) {
+        b[0] = 0x70; b[1] = version;
+        AppendDisplayIdCta(b, data, len);
+    } else {
+        b[0] = 0x02; b[1] = 3; b[2] = (unsigned char)(4 + len);
+        memcpy(b + 4, data, len);
+        FixChecksum(b);
+    }
+}
+
+static void TestDisplayIdColor(void)
+{
+    static const unsigned char versions[] = { 0x12, 0x13, 0x20 };
+    static const unsigned char blocks[] = {
+        0x41, 16, 0x23, 9, 7, 7, 0x65, 3, 12, 0, 16, 0,  // video, audio, HDMI
+        0xE2, 0x06, 1,                                   // short HDR block
+        0xE3, 0x05, 0x80, 0x80, 0xE6, 0x06, 5, 1, 141, 107, 2,
+        0xE3, 0x06, 1, 0                                 // conflicting duplicate
+    };
+    static BC250_EDID_INFO info;
+    unsigned char edid[256], *b = edid + 128;
+    unsigned long i;
+
+    BuildSyntheticPortraitDisplayId(edid);
+    for (i = 0; i < sizeof(versions); i++) {
+        MakeColorExtension(b, versions[i], blocks, sizeof(blocks));
+        CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+        CHECK(info.Blocks == 2 && info.CtaBlocks == 0 && info.DisplayIdBlocks == 1);
+        CHECK(!info.BasicAudio && !info.CtaSupportFlags && !info.Hdmi && !info.SadCount && !info.CtaVicCount);
+        CHECK(info.HasColorimetry && info.ColorimetryFlags == 0x80 && info.ColorimetryExt == 0x80);
+        CHECK(info.HasHdrStatic && info.HdrEotf == 5 && info.HdrStaticDescriptors == 1);
+        CHECK(info.HdrMaxLum == 141 && info.HdrMaxFall == 107 && info.HdrMinLum == 2);
+        CHECK(Bc250EdidSupportsHdr10(&info));
+    }
+
+    // The existing Type I timings survive a following CTA block in the same section.
+    BuildSyntheticPortraitDisplayId(edid);
+    AppendDisplayIdCta(b, blocks, sizeof(blocks));
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.TargetCount == 3 && Bc250EdidSupportsHdr10(&info));
+}
+
+static void TestDisplayIdColorMerge(void)
+{
+    static const unsigned char color[] = { 0xE3, 5, 0x40, 0x80 };
+    static const unsigned char hdr[] = { 0xE3, 5, 2, 0, 0xE3, 6, 4, 1 };
+    static const unsigned char sdr[] = { 0xE6, 6, 1, 1, 99, 88, 7 };
+    static BC250_EDID_INFO info;
+    unsigned char edid[384];
+    unsigned long i;
+
+    BuildSyntheticPortraitDisplayId(edid);
+    edid[126] = 2;
+    FixChecksum(edid);
+    for (i = 0; i < 2; i++) {
+        unsigned char* did = edid + (1 + i) * 128;
+        unsigned char* other = edid + (2 - i) * 128;
+        MakeColorExtension(did, 0x20, color, sizeof(color));
+        MakeColorExtension(other, 0, hdr, sizeof(hdr));
+        CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+        CHECK(info.ColorimetryFlags == 0x42 && info.ColorimetryExt == 0x80 && Bc250EdidSupportsHdr10(&info));
+
+        MakeColorExtension(did, 0x20, hdr, sizeof(hdr));
+        MakeColorExtension(other, 0, color, sizeof(color));
+        CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+        CHECK(info.ColorimetryFlags == 0x42 && info.ColorimetryExt == 0x80 && Bc250EdidSupportsHdr10(&info));
+        CHECK(!info.HdrMaxLum && !info.HdrMaxFall && !info.HdrMinLum);
+
+        MakeColorExtension(other, 0x20, color, sizeof(color));
+        CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+        CHECK(info.DisplayIdBlocks == 2 && !info.CtaBlocks && Bc250EdidSupportsHdr10(&info));
+
+        // A complete ordinary CTA descriptor takes precedence in either extension order.
+        MakeColorExtension(did, 0x20, color, sizeof(color));
+        AppendDisplayIdCta(did, hdr, sizeof(hdr));
+        MakeColorExtension(other, 0, sdr, sizeof(sdr));
+        CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+        CHECK(info.ColorimetryFlags == 0x42 && info.HdrEotf == 1 && !Bc250EdidSupportsHdr10(&info));
+        CHECK(info.HdrMaxLum == 99 && info.HdrMaxFall == 88 && info.HdrMinLum == 7);
+    }
+}
+
+static void TestDisplayIdColorBounds(void)
+{
+    static const unsigned char valid[] = { 0xE3, 5, 0x80, 0, 0xE3, 6, 5, 1 };
+    static const unsigned char badTail[] = { 0xE3, 5, 0x40, 0, 0xE3, 6, 1, 1, 0xE2, 5 };
+    static const unsigned char fields[] = { 6, 7, 2 };
+    static BC250_EDID_INFO info;
+    unsigned char edid[256], *b = edid + 128;
+    unsigned char full[118] = { 0 };
+    unsigned long i;
+
+    BuildSyntheticPortraitDisplayId(edid);
+    MakeColorExtension(b, 0x20, badTail, sizeof(badTail));
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(!info.HasColorimetry && !info.HasHdrStatic);
+    AppendDisplayIdCta(b, valid, sizeof(valid));
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.ColorimetryFlags == 0x80 && Bc250EdidSupportsHdr10(&info));
+
+    // Two well-framed collections in one section may supply the two fields separately.
+    MakeColorExtension(b, 0x20, valid, 4);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.HasColorimetry && !info.HasHdrStatic && !Bc250EdidSupportsHdr10(&info));
+    AppendDisplayIdCta(b, valid + 4, 4);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK && Bc250EdidSupportsHdr10(&info));
+    MakeColorExtension(b, 0x20, valid + 4, 4);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(!info.HasColorimetry && info.HasHdrStatic && !Bc250EdidSupportsHdr10(&info));
+
+    // No PQ, no type 1, or no BT.2020. A missing field must never survive a reparse.
+    for (i = 0; i < sizeof(fields); i++) {
+        MakeColorExtension(b, 0x20, valid, sizeof(valid));
+        b[8 + fields[i]] = 0;
+        FixDisplayIdChecksum(b);
+        CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+        CHECK(info.HasColorimetry && info.HasHdrStatic && !Bc250EdidSupportsHdr10(&info));
+    }
+
+    // Unknown CTA block revision, payload crossing into the section checksum, bad inner/outer checksums.
+    MakeColorExtension(b, 0x20, valid, sizeof(valid));
+    b[6] = 1;
+    FixDisplayIdChecksum(b);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK && !info.HasHdrStatic);
+    b[6] = 0; b[7]++;
+    FixDisplayIdChecksum(b);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK && !info.HasColorimetry);
+    b[7]--;
+    FixChecksum(b);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(!info.DisplayIdBlocks && !info.HasHdrStatic);
+    FixDisplayIdChecksum(b);
+    b[127] ^= 1;
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_EXTENSION_DROPPED && !info.HasHdrStatic);
+
+    // Empty CTA blocks, then both color blocks ending exactly at the section checksum.
+    memcpy(full + sizeof(full) - sizeof(valid), valid, sizeof(valid));
+    MakeColorExtension(b, 0x20, full, sizeof(full));
+    edid[126] = 3;
+    FixChecksum(edid);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_EXTENSION_DROPPED);
+    CHECK(info.Blocks == 2 && Bc250EdidSupportsHdr10(&info));
+    CHECK(Bc250EdidParse(edid, sizeof(edid) - 1, &info) == BC250_EDID_EXTENSION_DROPPED);
+    CHECK(info.Blocks == 1 && !Bc250EdidSupportsHdr10(&info));
+}
+
 int main(void)
 {
     TestLabMonitor();
@@ -942,6 +1105,9 @@ int main(void)
     TestExtendedCapabilities();
     TestPortraitDisplayId();
     TestUltrawideDisplayIdAndCta();
+    TestDisplayIdColor();
+    TestDisplayIdColorMerge();
+    TestDisplayIdColorBounds();
     printf("edid_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

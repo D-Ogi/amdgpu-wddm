@@ -133,14 +133,27 @@ static void PutCta(unsigned char* b)
     for (at = b[2]; at >= 4 && at + 18 <= 127 && Often(); at += 18) PutTiming(b + at);
 }
 
-/* A DisplayID section with blocks of its two timing formats, and with others. */
+/* Use both known HDR10 data and collections with arbitrary block tags and lengths. */
+static void PutDisplayIdCta(unsigned char* b, unsigned int len)
+{
+    static const unsigned char hdr[] = { 0xE3, 5, 0x80, 0, 0xE3, 6, 5, 1 };
+    unsigned int at = 0;
+    if (len >= sizeof(hdr) && Random(2)) {
+        memcpy(b, hdr, sizeof(hdr));
+        at = (unsigned int)sizeof(hdr);
+    }
+    while (at < len) at += PutDataBlock(b + at, len - at);
+}
+
+/* A DisplayID section with timing blocks, CTA collections and unknown blocks. */
 static void PutDisplayId(unsigned char* b)
 {
+    static const unsigned char versions[] = { 0x12, 0x13, 0x20 };
     unsigned int at = 5, end;
 
     Fill(b, 128);
     b[0] = 0x70;
-    b[1] = (unsigned char)(Random(2) ? 0x12 : 0x20);
+    b[1] = versions[Random(3)];
     b[2] = (unsigned char)(Often() ? Random(122) : Byte());
     end = 5u + b[2];
     while (end <= 126 && at + 3 <= end) {
@@ -149,6 +162,13 @@ static void PutDisplayId(unsigned char* b)
         if (at + 3 + len > end) len = end - at - 3;
         b[at] = (unsigned char)(Often() ? (b[1] >= 0x20 ? 0x22 : 0x03) : Byte());
         b[at + 2] = (unsigned char)len;
+        if (Random(4) == 0) {
+            b[at] = 0x81;
+            b[at + 1] = 0;
+            PutDisplayIdCta(b + at + 3, len);
+            at += 3 + len;
+            continue;
+        }
         for (k = 0; k + 20 <= len; k += 20) {
             static const unsigned char timing[20] = { 0xB3, 0xD0, 0x00, 0x00, 0x7F, 0x07, 0x17, 0x01, 0x57, 0x80,
                                                       0x2B, 0x00, 0x37, 0x04, 0x2C, 0x00, 0x03, 0x80, 0x04, 0x00 };
@@ -163,7 +183,8 @@ static void PutDisplayId(unsigned char* b)
 
 /* What the parser accepted over all rounds. */
 static struct {
-    unsigned long Usable, Timings, Vics, Audio, Hdmi, HfDsc, HfVrr, FreeSync, Hdr, Speaker, Y420, Map, DisplayId, Full, Modes;
+    unsigned long Usable, Timings, Vics, Audio, Hdmi, HfDsc, HfVrr, FreeSync, Hdr, Speaker, Y420, Map;
+    unsigned long DisplayId, EmbeddedHdr, Full, Modes;
 } seen;
 
 static void Count(const BC250_EDID_INFO* info, unsigned long displayIdOnly)
@@ -181,6 +202,7 @@ static void Count(const BC250_EDID_INFO* info, unsigned long displayIdOnly)
     seen.Y420 += info->YCbCr420OnlyCount != 0;
     seen.Map += info->YCbCr420CapMapMask != 0;
     seen.DisplayId += displayIdOnly && info->TargetCount > 4;      /* the base block holds 4 at most */
+    seen.EmbeddedHdr += displayIdOnly && !info->CtaBlocks && Bc250EdidSupportsHdr10(info);
     seen.Full += info->CtaVicCount == BC250_EDID_MAX_CTA_VICS;
 }
 
@@ -275,7 +297,7 @@ int main(void)
 #define REACHED(x) do { printf("%s %lu, ", #x, seen.x); if (seen.x < 100ul) blind = 1; } while (0)
     REACHED(Usable); REACHED(Timings); REACHED(Vics); REACHED(Audio); REACHED(Hdmi); REACHED(HfDsc); REACHED(HfVrr);
     REACHED(FreeSync); REACHED(Hdr); REACHED(Speaker); REACHED(Y420); REACHED(Map); REACHED(DisplayId); REACHED(Full);
-    REACHED(Modes);
+    REACHED(EmbeddedHdr); REACHED(Modes);
     printf("\n%s edid random: %lu rounds\n", blind ? "FAIL a part of the parser is not reached," : "PASS", ROUNDS);
     return blind;
 }
