@@ -5,6 +5,21 @@
 
 Run these optional tests from the repository root. They need no street assets.
 
+## Check the bloom draw rates
+
+Run the following command with Python 3 and NumPy.
+
+```bash
+python3 -B experiments/vrs-street/portable/check_bloom.py
+```
+
+The check models night lighting, linear filtering, half-float targets and
+SDR output. The 640x360 and 642x362 inputs give even and odd blur targets.
+The test compares the proposed rates with 2x1, 1x2, 1x1, 1x1.
+Both must give the same result in the model. The extra savings reuse
+pairs from the preceding draw. The script also prints the mean and
+peak RGB errors against full rate. Check real images and timings on the GPU.
+
 ## Check the Direct3D shaders
 
 1. Put `dxc` on `PATH`. Add `dxv` for a separate check of each DXIL file.
