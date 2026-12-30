@@ -857,6 +857,7 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
         c->funcs.GetQueueSubmissionTimeline = nullptr;
         c->funcs.QueryQueueSubmissionState = nullptr;
     }
+    c->linear_algebra_funcs = linear_algebra_engine_funcs(info->engine_funcs);
     c->ddi_interface = info->ddi_interface;
     c->ddi_version = info->ddi_version;
     // The engine device's own work graph tier. The engine reports tier 1.0 only in a process where work graphs are
@@ -1281,6 +1282,16 @@ HRESULT fill_render_pass(D3D12DDI_RENDER_PASS_FUNCS_0053* table, SIZE_T table_si
     if (FAILED(hr)) return hr;
     *table = D3D12DDI_RENDER_PASS_FUNCS_0053{};
     fill_render_pass_commands(table);
+    return S_OK;
+}
+
+HRESULT fill_linear_algebra(native12::sm610::LinearAlgebraDdiTable* table, SIZE_T table_size,
+                            const FillInfo* info) noexcept {
+    if (!table || table_size != sizeof(native12::sm610::LinearAlgebraDdiTable)) return E_INVALIDARG;
+    HRESULT hr = install_resolver(info);
+    if (FAILED(hr)) return hr;
+    *table = native12::sm610::LinearAlgebraDdiTable{};
+    fill_linear_algebra_commands(table);
     return S_OK;
 }
 

@@ -545,6 +545,64 @@ template<auto Member,class Name> struct Extended96Binding:Name {
     static auto original() noexcept {return extended96_original().*Member;}
 };
 #endif
+using LinearAlgebraTable=sm610::LinearAlgebraDdiTable;
+const LinearAlgebraTable& linear_algebra_original() noexcept {
+    static const LinearAlgebraTable table=[]() noexcept {
+        LinearAlgebraTable value{};
+        const engine_ddi::FillInfo fill{sizeof(fill),resolve_engine};
+        (void)engine_ddi::fill_linear_algebra(&value,sizeof(value),&fill);
+        return value;
+    }();
+    return table;
+}
+struct LinearAlgebraName_pfnGetLinearAlgebraMatrixConversionDestinationInfo {
+    static constexpr const char* name() noexcept {return "pfnGetLinearAlgebraMatrixConversionDestinationInfo";}
+};
+struct LinearAlgebraName_pfnConvertLinearAlgebraMatrix {
+    static constexpr const char* name() noexcept {return "pfnConvertLinearAlgebraMatrix";}
+};
+template<auto Member,class Name> struct LinearAlgebraBinding:Name {
+    static auto original() noexcept {return linear_algebra_original().*Member;}
+};
+HRESULT fill_linear_algebra_table(Adapter&,UINT32 version,void* output,SIZE_T size,UINT number,
+    D3D12DDI_HRTTABLE) noexcept {
+    if(version!=sm610::kLinearAlgebraFeatureVersion)return DXGI_ERROR_UNSUPPORTED;
+    if(number || !output || size!=sizeof(LinearAlgebraTable))return E_INVALIDARG;
+    const auto& orig=linear_algebra_original();
+    if(!orig.pfnGetLinearAlgebraMatrixConversionDestinationInfo || !orig.pfnConvertLinearAlgebraMatrix)
+        return E_UNEXPECTED;
+    LinearAlgebraTable wrapped{};
+    wrapped.pfnGetLinearAlgebraMatrixConversionDestinationInfo=
+        &EntryThunk<decltype(wrapped.pfnGetLinearAlgebraMatrixConversionDestinationInfo),
+            LinearAlgebraBinding<&LinearAlgebraTable::pfnGetLinearAlgebraMatrixConversionDestinationInfo,
+                LinearAlgebraName_pfnGetLinearAlgebraMatrixConversionDestinationInfo>,
+            EntryPolicy>::call;
+    wrapped.pfnConvertLinearAlgebraMatrix=
+        &EntryThunk<decltype(wrapped.pfnConvertLinearAlgebraMatrix),
+            LinearAlgebraBinding<&LinearAlgebraTable::pfnConvertLinearAlgebraMatrix,
+                LinearAlgebraName_pfnConvertLinearAlgebraMatrix>,
+            EntryPolicy>::call;
+    *static_cast<LinearAlgebraTable*>(output)=wrapped;
+    return S_OK;
+}
+constexpr UINT32 kLinearAlgebraVersions[]={sm610::kLinearAlgebraFeatureVersion};
+constexpr ExtendedFeatureTable kLinearAlgebraTables[]={
+    {static_cast<D3D12DDI_TABLE_TYPE>(sm610::kLinearAlgebraTableType),fill_linear_algebra_table},
+};
+constexpr ExtendedFeatureEntry kDriverExtendedFeatures[]={
+    {static_cast<D3D12DDI_FEATURE_0020>(sm610::kLinearAlgebraFeatureId),
+     sm610::kCapsLinearAlgebraSupportMinDdi,
+     kLinearAlgebraVersions,
+     adapter_linear_algebra_supported,
+     kLinearAlgebraTables,
+     {}},
+};
+static_assert(extended_features_valid(kDriverExtendedFeatures),
+    "kDriverExtendedFeatures breaks a rule of extended-features.h");
+constexpr ExtendedFeatureRegistry kDriverExtendedFeatureRegistry{kDriverExtendedFeatures};
+}
+const ExtendedFeatureRegistry& driver_extended_feature_registry() noexcept {
+    return kDriverExtendedFeatureRegistry;
 }
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 void APIENTRY modern_core_error(D3D12DDI_HDEVICE handle,HRESULT hr) {

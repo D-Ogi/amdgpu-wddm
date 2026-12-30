@@ -1477,6 +1477,68 @@ void APIENTRY end_render_pass(D3D12DDI_HCOMMANDLIST h) {
         });
     }
 }
+
+void APIENTRY get_linear_algebra_matrix_conversion_destination_info(
+    D3D12DDI_HDEVICE hdevice, native12::sm610::LinearAlgebraMatrixConversionDestInfo* desc) {
+    DeviceContext* c = resolve(hdevice);
+    if (!c) {
+        if (desc) desc->DestSize = 0u;
+        return;
+    }
+    if (!desc) {
+        c->report(E_INVALIDARG);
+        return;
+    }
+    if (!c->linear_algebra_funcs.get_dest_info) {
+        desc->DestSize = 0u;
+        c->report(E_NOTIMPL);
+        return;
+    }
+    c->linear_algebra_funcs.get_dest_info(c->device, desc);
+}
+
+void APIENTRY convert_linear_algebra_matrix(
+    D3D12DDI_HCOMMANDLIST hlist, const native12::sm610::LinearAlgebraMatrixConversionInfo* descs, UINT count) {
+    CommandListRecord* l = list_of(hlist, "ConvertLinearAlgebraMatrix");
+    if (!l) return;
+    DeviceContext* c = l->h.device;
+    if (l->type != D3D12_COMMAND_LIST_TYPE_DIRECT && l->type != D3D12_COMMAND_LIST_TYPE_COMPUTE) {
+        log_refusal("ConvertLinearAlgebraMatrix: unsupported list type %u", static_cast<unsigned>(l->type));
+        c->report_list(l->rt, E_INVALIDARG);
+        return;
+    }
+    if (count && !descs) {
+        c->report_list(l->rt, E_INVALIDARG);
+        return;
+    }
+    if (!c->linear_algebra_funcs.convert_matrix) {
+        c->report_list(l->rt, E_NOTIMPL);
+        return;
+    }
+    if (!count) return;
+    markers_before_gpu_op(l);
+    // Synchronize prior deferred-replay entries on this list so matrix conversion executes in exact program order
+    // and reports any engine failure synchronously on this DDI thread.
+    const HRESULT drained = drain_list(l, Drain::Direct);
+    if (FAILED(drained)) {
+        c->report_list(l->rt, drained);
+        return;
+    }
+    ID3D12GraphicsCommandList* engine_list = l->list();
+    if (!engine_list) {
+        c->report_list(l->rt, E_INVALIDARG);
+        return;
+    }
+    PoolTagGuard tag_guard;
+    tag_guard.enter(c, l->pool_tag);
+    const HRESULT hr = c->linear_algebra_funcs.convert_matrix(engine_list, descs, count);
+    tag_guard.leave();
+    if (FAILED(hr)) {
+        log_refusal("ConvertLinearAlgebraMatrix: engine returned %08lx (count=%u)",
+                    static_cast<unsigned long>(hr), count);
+        c->report_list(l->rt, hr);
+    }
+}
 } // namespace
 
 void fill_core_commands(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {
@@ -1529,6 +1591,11 @@ void fill_list_commands(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_i
 void fill_render_pass_commands(D3D12DDI_RENDER_PASS_FUNCS_0053* t) noexcept {
     t->pfnBeginRenderPass = begin_render_pass;
     t->pfnEndRenderPass = end_render_pass;
+}
+
+void fill_linear_algebra_commands(native12::sm610::LinearAlgebraDdiTable* t) noexcept {
+    t->pfnGetLinearAlgebraMatrixConversionDestinationInfo = get_linear_algebra_matrix_conversion_destination_info;
+    t->pfnConvertLinearAlgebraMatrix = convert_linear_algebra_matrix;
 }
 
 } // namespace engine_ddi

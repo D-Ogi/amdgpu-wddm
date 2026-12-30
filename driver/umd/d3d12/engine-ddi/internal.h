@@ -398,6 +398,7 @@ public:
     MemoryMode mode = MemoryMode::RuntimeBacked;
     ShellHooks hooks{};
     BC250_VKD3D_ENGINE_FUNCS funcs{};
+    LinearAlgebraEngineFuncs linear_algebra_funcs{};
     uint32_t ddi_interface = 0;
     uint32_t ddi_version = 0;
     // Engine device reports D3D12_FEATURE_D3D12_OPTIONS5::RaytracingTier >= D3D12_RAYTRACING_TIER_1_0 at
@@ -1133,6 +1134,7 @@ void fill_list_graphics(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t tab
 void fill_core_commands(D3D12DDI_DEVICE_FUNCS_CORE_0088* table) noexcept;
 void fill_list_commands(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 void fill_render_pass_commands(D3D12DDI_RENDER_PASS_FUNCS_0053* table) noexcept;
+void fill_linear_algebra_commands(native12::sm610::LinearAlgebraDdiTable* table) noexcept;
 void fill_core_queries(D3D12DDI_DEVICE_FUNCS_CORE_0088* table) noexcept;
 void fill_list_queries(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 void fill_core_tiles(D3D12DDI_DEVICE_FUNCS_CORE_0088* table) noexcept;

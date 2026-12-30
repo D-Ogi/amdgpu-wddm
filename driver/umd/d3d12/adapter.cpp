@@ -300,6 +300,7 @@ extern "C" HRESULT APIENTRY OpenAdapter12(D3D12DDIARG_OPENADAPTER* a) {
     auto adapter=new(std::nothrow) Adapter{a->hRTAdapter,*a->pAdapterCallbacks};
     if(!adapter) return E_OUTOFMEMORY;
     adapter->contract=contract;
+    adapter->feature_registry=&native12::driver_extended_feature_registry();
     *a->pAdapterFuncs={device_size,create_device,close_adapter,versions,caps,optional_tables,fill_table,destroy_device};
     a->hAdapter.pDrvPrivate=adapter;trace("OpenAdapter12");return S_OK;
 }

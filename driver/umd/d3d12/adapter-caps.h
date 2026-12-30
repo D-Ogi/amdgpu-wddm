@@ -5,7 +5,7 @@
 #include <d3d12umddi.h>
 #include <vulkan/vulkan_core.h>
 #include "bc250_vkd3d_engine.h"
-namespace engine_ddi { class AdapterCaps; }
+#include "engine-ddi/engine-ddi.h"
 namespace native12 {
 struct Adapter;
 struct AdapterCapsOwner;
@@ -16,6 +16,7 @@ struct AdapterEngineAccess {
     BC250_VKD3D_ENGINE_FUNCS functions{};
     PFN_vkGetInstanceProcAddr driver_entry{};
     const engine_ddi::AdapterCaps* caps{};
+    engine_ddi::LinearAlgebraEngineFuncs linear_algebra_funcs{};
 };
 HRESULT get_adapter_engine(Adapter& adapter, AdapterEngineAccess* access) noexcept;
 HRESULT get_adapter_caps(Adapter& adapter,const D3D12DDIARG_GETCAPS* request) noexcept;
@@ -24,6 +25,9 @@ HRESULT get_adapter_caps(Adapter& adapter,const D3D12DDIARG_GETCAPS* request) no
 // this adapter's caps, which is the same answer GetCaps 1006 RenderPassTier
 // gives. False, with its HRESULT, when the caps cannot be read.
 HRESULT adapter_render_pass_supported(Adapter& adapter,bool* supported) noexcept;
+// Whether this adapter advertises Linear Algebra Feature 15 (v5) and fills
+// table 29 (0x1d). Fails closed to false when engine ABI < 1.17 or Tier 0.
+HRESULT adapter_linear_algebra_supported(Adapter& adapter,bool* supported) noexcept;
 void close_adapter_caps(Adapter& adapter) noexcept;
 #ifdef AMDGPU_WDDM_D3D12_HOST_TEST
 using HostTestCapsLoader = HRESULT (*)(Adapter&, AdapterEngineAccess*);
