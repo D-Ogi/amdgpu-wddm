@@ -5132,20 +5132,19 @@ static void MultiSourceState(void)
                 CHECK(WddmOtgSetRunningChecked(&d, 1u, TRUE, NULL) == STATUS_SUCCESS &&
                       WddmAllocationScanned(&w, alloc.Serial));
             }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
             CHECK(phx_pipe1_flips == resumeFirst && (!resumeFirst || phx_pipe1_card == 0x30000));
-            phx_drain_result = STATUS_DEVICE_BUSY;
-            CHECK(Destroy(&d, &alloc) == STATUS_DEVICE_BUSY && !freed && WddmAllocationScanned(&w, alloc.Serial));
-            phx_drain_result = STATUS_SUCCESS;
-#endif
+            /* Only a surface that Pipe 1 received has fetches to drain. */
+            if (resumeFirst) {
+                phx_drain_result = STATUS_DEVICE_BUSY;
+                CHECK(Destroy(&d, &alloc) == STATUS_DEVICE_BUSY && !freed && WddmAllocationScanned(&w, alloc.Serial));
+                phx_drain_result = STATUS_SUCCESS;
+            }
             CHECK(Destroy(&d, &alloc) == STATUS_SUCCESS && freed == 1 &&
                   w.Source[1].PrimaryAddress.QuadPart == 0 && !WddmAllocationScanned(&w, alloc.Serial));
             if (!resumeFirst) {
                 unsigned before = hardware;
                 CHECK(WddmOtgSetRunningChecked(&d, 1u, TRUE, NULL) == STATUS_SUCCESS && hardware == before);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
                 CHECK(phx_pipe1_flips == 0u);
-#endif
             }
         }
     }

@@ -434,8 +434,8 @@ $mutations = [ordered]@{
     'otg-clone-latched-ignores-pending-invalidation' = @{ find = 'if (Bc250OtgInvalidationPending(&Otgs[k]) || Otgs[k].LatchedGenToken != token) return FALSE;'
         with = 'if (Otgs[k].LatchedGenToken != token) return FALSE;'
         why = 'Bc250OtgAllRunningLatched treats a sibling OTG with EpochInvalidationPending as latched and retires a cloned flip early' }
-    'mpo3-gpu-clock-no-ip' = @{ find = 'Device->Mmio != NULL && Device->ClockTsc.MmioValid != 0 &&'
-        with = 'Device->Mmio != NULL &&'
+    'mpo3-gpu-clock-no-ip' = @{ find = "        Device->ClockTsc.MmioValid != 0 &&`n#else"
+        with = "#else"
         why = 'WddmReadGpuClockDirql ignores ClockTsc.MmioValid and reads MMIO when no TSC descriptor is valid' }
     'per-source-flush-clears-all' = @{ find = "        if ((w->SourceMask & (1ul << s)) == 0ul) continue;`n        w->Wddm->Source[s].DesiredOwed = FALSE;"
         with = "        if (((void)w->SourceMask, 0)) continue;`n        w->Wddm->Source[s].DesiredOwed = FALSE;"
@@ -454,12 +454,12 @@ $mutations = [ordered]@{
         with = '        (void)count;'
         why = 'WddmOtgBindLocked fails to seed Source[SourceId].LastTargetId on route acceptance' }
     'stopped-route-drops-record' = @{
-        find = "    WddmPendingScanoutTake(source, Surface->Scanout ? Surface->Scanout->Serial : 0ull,`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);"
+        find = "    WddmPendingScanoutTake(source, (ULONGLONG)WddmFlipScanoutSerial(Flip, Surface),`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);"
         with = "    WddmPendingScanoutTake(source, 0ull,`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);"
         why = 'a flip deferred by a stopped route loses the teardown record of the surface its restore programs' }
     'stopped-route-overwrites-plane-record' = @{
-        find = "    WddmPendingScanoutTake(source, Surface->Scanout ? Surface->Scanout->Serial : 0ull,`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
-        with = "    WddmPendingScanoutTake(source, Surface->Scanout ? Surface->Scanout->Serial : 0ull,`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);`n    InterlockedExchange64(&source->ScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
+        find = "    WddmPendingScanoutTake(source, (ULONGLONG)WddmFlipScanoutSerial(Flip, Surface),`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
+        with = "    WddmPendingScanoutTake(source, (ULONGLONG)WddmFlipScanoutSerial(Flip, Surface),`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);`n    InterlockedExchange64(&source->ScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
         why = 'a flip deferred by a stopped route takes the record of the surface the plane is still reading' }
     'destroy-clears-live-record' = @{
         find = "            WddmPendingScanoutDrop(source);`n            InterlockedExchange64(&source->PrimaryAddress.QuadPart, 0);`n            source->PrimaryNeedsRestore = TRUE;"
@@ -688,7 +688,8 @@ $planeMutations = [ordered]@{
         with = '    if (((void)SourceId, 0) || HdrMeta == NULL) return;'
         why = 'WddmMpo3ProcessHdrMeta lets secondary-source flips overwrite or clear target 0 HDR10 InfoFrame' }
 }
-$flavour = @('-Wno-multichar', "/I$repo\driver\kmd\test", "/I$repo\driver\shim\dml201")
+# driver\kmd\build.ps1 defines AMDGPU_WDDM_PHOENIX_KMD for every flavour, so this test does the same.
+$flavour = @('/DAMDGPU_WDDM_PHOENIX_KMD=1', '-Wno-multichar', "/I$repo\driver\kmd\test", "/I$repo\driver\shim\dml201")
 # Both flavours link the actual translation, scaled-plane rule, scaler tables, display I/O and EDID sources.
 [string[]]$sharedSources = @(
     "$repo\driver\kmd\dcn_translate.c",
