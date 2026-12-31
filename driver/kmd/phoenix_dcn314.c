@@ -3961,18 +3961,14 @@ PhxDcnVsyncHandleError(_Inout_ PHX_DCN_VSYNC_CHANGE *Chg,
 
     if (Chg->On && NewlyArmed != 0ul) {
         for (k = 0u; k < MaxOtg; k++) {
-            const ULONG gssReg = BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS +
-                                 k * BC250_PHX_DCN314_OTG_STRIDE;
-            ULONG curVal = 0u;
+            NTSTATUS off;
             if ((NewlyArmed & (1ul << k)) == 0ul) {
                 continue;
             }
-            if (NT_SUCCESS(PhxDcnReadSeg2(Chg->Kmd, Chg->Dcn, gssReg, &curVal)) &&
-                curVal != 0xFFFFFFFFu) {
-                (void)PhxDcnWriteSeg2(Chg->Kmd, Chg->Dcn, gssReg,
-                                      Bc250PhxDcn314VsyncAckValue(curVal, 0));
-            }
-            ArmedMask = Bc250DisplayLifecycleApplyVsyncBit(ArmedMask, k, 0);
+            /* Without a confirmed disable the interrupt can still be on. The bit then stays, so that the
+             * next disable or reconcile writes this register again. */
+            off = PhxDcnVsyncProgramOne(Chg->Kmd, Chg->Dcn, k, FALSE, FALSE, NULL);
+            ArmedMask = Bc250DisplayLifecycleApplyVsyncBit(ArmedMask, k, NT_SUCCESS(off) ? 0 : 1);
         }
     }
     PhxDcnVsyncPublishArmed(Chg, ArmedMask);
