@@ -675,12 +675,14 @@ static NTSTATUS PhxMultiCommitRefresh(_Inout_ BC250_DEVICE* Device,
 static NTSTATUS PhxMultiStartPanelOtg(_Inout_ BC250_DEVICE* Device, ULONG SourceId, BOOLEAN Rebind)
 {
     if (Rebind) {
+        BOOLEAN bound = FALSE;
         NTSTATUS status = Bc250OtgIsBound(&Device->Otg[0]) ? PhxMultiDetachPanelOtg(Device) : STATUS_SUCCESS;
         if (!NT_SUCCESS(status)) return status;
-        /* Nothing below may publish a binding this call did not make: the route still carries the old target. */
-        status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, SourceId, NULL);
+        /* Nothing below may publish a binding this call did not make: the route still carries the old target. The
+         * binding and not the status decides, because the synchronization can fail after the binding took effect. */
+        status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, SourceId, &bound);
+        if (bound) Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0u;
         if (!NT_SUCCESS(status)) return status;
-        Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0u;
     }
     return WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
 }
