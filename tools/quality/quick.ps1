@@ -259,7 +259,7 @@ Check 'dev-swap' { $env:BC250_TEST_TMP=(New-Item -ItemType Directory -Force "$Ou
  Check 'tool-python-suites' {
   $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\tool-python-suites").FullName; $env:TEMP=$env:BC250_TEST_OUT; $env:TMP=$env:TEMP
   foreach($suite in 'compute\hip\tools','tools\fwinfo','tools\nagi-usb-creator\tests','tools\packagecheck','tools\runcompare','tools\spi-smu',
-      'tools\win\bc250mon','tools\win\d3d11bench','tools\win\d3d12caps','tools\win\d3d12queue','tools\win\perf-tensor') {
+      'tools\win\bc250mon','tools\win\d3d11bench','tools\win\d3d12caps','tools\win\d3d9probe','tools\win\d3d12queue','tools\win\perf-tensor') {
    & python -B -m unittest discover -s "$repo\$suite"; if($LASTEXITCODE -ne 0){throw "$suite failed"}
   }
  }
