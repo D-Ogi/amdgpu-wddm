@@ -4412,6 +4412,21 @@ static void otg_invalidation_fail_closed_and_recovery(void)
                   dev.Otg[0].PendingAckGen == 0 && dev.Otg[0].LatchedGenToken == 0u,
               "PhxDcnVsyncEnableSynchronized flushes under L before MMIO enable");
 
+        /* The rollback of a failed enable fails too: the interrupt can be on, so the armed state stays and the next
+         * disable still reaches the register. */
+        writeNumber = attempts[irqReg] + 1u;
+        failWriteCount = 2u;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == FAULT && display.VsyncArmed && dev.DcnVsyncArmed &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 1ul,
+              "a failed rollback keeps the VSync interrupt armed");
+        failWriteCount = 0u;
+        failWrite = 0u;
+        writeNumber = 0u;
+        registers[irqReg] |= enabled;
+        check(PhoenixDcn314VsyncEnable(&dev, FALSE) == STATUS_SUCCESS && !display.VsyncArmed &&
+                  !dev.DcnVsyncArmed && !(registers[irqReg] & enabled),
+              "the next disable reaches the interrupt that the rollback left on");
+
         /* Full recovery: re-latch stale pending state, then PhoenixDcn314VsyncEnable(TRUE) flushes FIRST,
          * THEN arms VsyncArmed == 1 and DcnVsyncArmed == 1. */
         failWrite = 0u;

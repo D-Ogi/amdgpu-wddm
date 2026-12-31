@@ -751,6 +751,7 @@ typedef struct _TEST_CTX {
     NTSTATUS fail_resume_recommit;
     /* A synchronization refusal of the OTG bind, as a commit path sees it. */
     NTSTATUS fail_otg_bind_stopped;
+    BOOLEAN fail_otg_bind_after_callback;
     ULONG link_probe_calls;
     ULONG link_enable_calls;
     ULONG link_disable_calls;
@@ -2055,7 +2056,7 @@ NTSTATUS WddmOtgBindStoppedChecked(BC250_DEVICE *Device, ULONG OtgIndex,
         *CallbackRan = FALSE;
     }
     g_test.otg_bind_stopped_calls++;
-    if (!NT_SUCCESS(g_test.fail_otg_bind_stopped)) {
+    if (!NT_SUCCESS(g_test.fail_otg_bind_stopped) && !g_test.fail_otg_bind_after_callback) {
         return g_test.fail_otg_bind_stopped;
     }
     memset(&req, 0, sizeof(req));
@@ -2068,7 +2069,7 @@ NTSTATUS WddmOtgBindStoppedChecked(BC250_DEVICE *Device, ULONG OtgIndex,
     if (CallbackRan != NULL) {
         *CallbackRan = (BOOLEAN)(NT_SUCCESS(status) ? TRUE : FALSE);
     }
-    return status;
+    return NT_SUCCESS(status) ? g_test.fail_otg_bind_stopped : status;
 }
 
 static BOOLEAN test_otg_set_running_locked(PVOID Ctx)
@@ -4015,6 +4016,37 @@ static void test_rejected_otg_binding(void)
           g_test.otg_set_running_calls == 0u &&
           !Bc250OtgIsBound(&g_dev.Otg[0]) && g_test.source_mode_w[0] == 0u,
           "SINGLE_BIND_FAILURE_STOPS_PUBLICATION");
+
+    /* The binding took effect and the synchronization failed after it: OTG 0 belongs to source 1 now, so the
+     * visibility of the panel is that of source 1. */
+    fixture_init();
+    Bc250OtgUnbind(g_dev.Otg, &g_dev.OtgActiveMask, 0u);
+    test_h1_fill_edp_and_ext_paths(&panel, &ext);
+    panel.SourceId = panel.PathCopy.VidPnSourceId = 1u;
+    g_dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    g_test.fail_otg_bind_stopped = STATUS_DEVICE_NOT_READY;
+    g_test.fail_otg_bind_after_callback = TRUE;
+    st = PhxMultiCommitPanelPath(&g_dev, &panel, BC250_PATH_ACTIVE, &result, FALSE);
+    CHECK(st == STATUS_DEVICE_NOT_READY && result.Outcome == BC250_PATH_INCOMPLETE &&
+          Bc250OtgIsBound(&g_dev.Otg[0]) && g_dev.Otg[0].SourceId == 1u && !g_dev.SourceVisible &&
+          g_test.otg_set_running_calls == 0u, "PANEL_BIND_LATE_FAILURE_MOVES_VISIBILITY");
+
+    /* The barrier of a destroy waits for the lock of the external pipe and changes nothing. Without an initialized
+     * Phoenix display there is no lock to wait for. */
+    fixture_init();
+    {
+        const uint32_t before = g_test.ext_lock_acquires;
+        PhoenixDcn314WaitPipe1Transition(&g_dev);
+        CHECK(g_test.ext_lock_acquires == before + 1u && g_test.ext_lock_depth == 0u, "TRANSITION_WAIT_TAKES_LOCK");
+        g_dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+        PhoenixDcn314WaitPipe1Transition(&g_dev);
+        g_dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        g_kmd.Dcn314.Initialized = FALSE;
+        PhoenixDcn314WaitPipe1Transition(&g_dev);
+        g_kmd.Dcn314.Initialized = TRUE;
+        PhoenixDcn314WaitPipe1Transition(NULL);
+        CHECK(g_test.ext_lock_acquires == before + 1u, "TRANSITION_WAIT_ONLY_WITH_A_LOCK");
+    }
 
     fixture_init();
     CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u) &&

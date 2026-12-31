@@ -997,6 +997,16 @@ static NTSTATUS PhoenixDcn314DrainPipe1ForDestroy(BC250_DEVICE *d, BOOLEAN *drai
     if (drainArmed != NULL) *drainArmed = TRUE;
     return STATUS_SUCCESS;
 }
+/* The barrier of a destroy: it runs outside L, and the test compares the frees before it. */
+static unsigned phx_transition_waits;
+static int phx_transition_freed;
+static void PhoenixDcn314WaitPipe1Transition(BC250_DEVICE *d)
+{
+    (void)d;
+    CHECK(!in_lock);
+    phx_transition_freed = freed;
+    ++phx_transition_waits;
+}
 static void PhoenixDcn314EndPipe1DrainLocked(BC250_DEVICE *d)
 {
     (void)d;
@@ -2564,6 +2574,31 @@ static void DestroyWriter(void)
             CHECK(freed==1 && plane_card==(LONGLONG)BRIDGE_CARD);
         }
 
+        /* The same End with a write sequence that ran and then failed. The plane can have the deferred surface, so
+         * the record names it, and the fault keeps its storage: a destroy must not free it as never received. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            ULONG endGeneration=0;
+            programmed=game[0];programmed.Serial=0x8019;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x45000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x46000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            CHECK(Begin(&d,&endGeneration));
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS);
+            hardware_result=STATUS_UNSUCCESSFUL;hardware_wrote=1;
+            CHECK(!NT_SUCCESS(End(&d,endGeneration,FALSE)));
+            hardware_result=STATUS_SUCCESS;hardware_wrote=0;
+            CHECK(w.Faulting!=0 && w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].PendingScanoutObject==0);
+            freed=0;
+            CHECK(!NT_SUCCESS(Destroy(&d,&deferred)) && freed==0);
+        }
+
         /* A restore whose write sequence ran and then failed leaves the plane with that surface: a failing status
          * is not proof that nothing was written. The record follows the plane, not the status. */
         {
@@ -2607,6 +2642,48 @@ static void DestroyWriter(void)
             CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].PendingScanoutObject==0);
             CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].PendingScanoutObject==0 &&
                   w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+        }
+
+        /* The same surface in both records: a repeat on a stopped route names the primary that the plane still has.
+         * A destroy ends both, so the restore must not program the freed address when the route returns. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            programmed=game[0];programmed.Serial=0x801A;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x47000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)programmed.Serial);
+            freed=0;
+            CHECK(Destroy(&d,&programmed)==STATUS_SUCCESS && freed==1);
+            CHECK(w.Source[0].ScanoutObject==0 && w.Source[0].PendingScanoutObject==0 &&
+                  w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].PrimaryNeedsRestore);
+            hwBefore=hardware;
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && hardware==hwBefore);
+        }
+
+        /* A programmed next-VSync flip is owed when its route stops. The destroy of its surface keeps the report: the
+         * debt goes to RetireOwed with the address, and the route epoch that the stopped report needs stays. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            LONG reported;
+            programmed=game[0];programmed.Serial=0x801B;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x48000;
+            request.Flags.Value=0;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].DesiredOwed);
+            CHECK(WddmOtgSetRunningChecked(&d,0u,FALSE,&cbRan)==STATUS_SUCCESS);
+            CHECK(w.Source[0].StoppedRouteEpoch!=0u && w.Source[0].PendingScanoutObject==0);
+            freed=0;
+            CHECK(Destroy(&d,&programmed)==STATUS_SUCCESS && freed==1);
+            CHECK(!w.Source[0].DesiredOwed && w.Source[0].RetireOwed &&
+                  w.Source[0].RetireAddress.QuadPart==0x48000 && w.Source[0].StoppedRouteEpoch!=0u &&
+                  w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].ScanoutObject==0);
+            reported=w.OwedReported;
+            Vblank(&d);
+            CHECK(!w.Source[0].RetireOwed && w.OwedReported==reported+1 && w.Source[0].StoppedRouteEpoch==0u);
         }
 
         /* A detach takes the whole route away, so the pending restore of that source is dead with it. A record
@@ -5132,20 +5209,19 @@ static void MultiSourceState(void)
                 CHECK(WddmOtgSetRunningChecked(&d, 1u, TRUE, NULL) == STATUS_SUCCESS &&
                       WddmAllocationScanned(&w, alloc.Serial));
             }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
             CHECK(phx_pipe1_flips == resumeFirst && (!resumeFirst || phx_pipe1_card == 0x30000));
-            phx_drain_result = STATUS_DEVICE_BUSY;
-            CHECK(Destroy(&d, &alloc) == STATUS_DEVICE_BUSY && !freed && WddmAllocationScanned(&w, alloc.Serial));
-            phx_drain_result = STATUS_SUCCESS;
-#endif
+            /* Only a surface that Pipe 1 received has fetches to drain. */
+            if (resumeFirst) {
+                phx_drain_result = STATUS_DEVICE_BUSY;
+                CHECK(Destroy(&d, &alloc) == STATUS_DEVICE_BUSY && !freed && WddmAllocationScanned(&w, alloc.Serial));
+                phx_drain_result = STATUS_SUCCESS;
+            }
             CHECK(Destroy(&d, &alloc) == STATUS_SUCCESS && freed == 1 &&
                   w.Source[1].PrimaryAddress.QuadPart == 0 && !WddmAllocationScanned(&w, alloc.Serial));
             if (!resumeFirst) {
                 unsigned before = hardware;
                 CHECK(WddmOtgSetRunningChecked(&d, 1u, TRUE, NULL) == STATUS_SUCCESS && hardware == before);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
                 CHECK(phx_pipe1_flips == 0u);
-#endif
             }
         }
     }
@@ -8308,6 +8384,31 @@ int main(void)
               pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
               plane_card == 0x70000 && hardware == hwBefore);
 
+        /* A retained primary of another mode: Pipe 1 refuses its layout before the first write. The route starts
+         * without a picture and waits for the first flip of its own mode. No other route shows source 1, so the
+         * dead primary goes and its owed flip keeps a report. */
+        sw.Source[1].DesiredOwed = TRUE;
+        phx_pipe1_flips = 0u;
+        phx_pipe1_result = STATUS_INVALID_PARAMETER;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore &&
+              phx_pipe1_flips == 1u && phx_pipe1_card == 0 &&
+              sw.Source[1].PrimaryAddress.QuadPart == 0 && !sw.Source[1].DesiredOwed &&
+              sw.Source[1].RetireOwed && sw.Source[1].RetireAddress.QuadPart == 0x73800 &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x70000 && hardware == hwBefore);
+        /* The same refusal while Pipe 0 shows that source: its primary stays for Pipe 0. */
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, FALSE, &cbRan) == STATUS_SUCCESS);
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250002u, 0u, &cbRan) == STATUS_SUCCESS);
+        sw.Source[0].PrimaryNeedsRestore = TRUE;
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[0].PrimaryAddress.QuadPart == 0x70000);
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, FALSE, &cbRan) == STATUS_SUCCESS);
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250002u, 1u, &cbRan) == STATUS_SUCCESS);
+        sw.Source[1].PrimaryAddress.QuadPart = 0x73800;
+        sw.Source[1].RetireOwed = FALSE;
+        sw.Source[1].StoppedRouteEpoch = 0u;
+
         phx_pipe1_flips = 0u;
         phx_pipe1_result = STATUS_SUCCESS;
         sw.Faulting = 1;
@@ -8347,7 +8448,20 @@ int main(void)
                   phx_drain_aborts == 0u && phx_drain_armed == 0u &&
                   sw.Source[1].PrimaryAddress.QuadPart == 0 && sw.Source[1].ScanoutObject == 0);
 
-            /* 8b. Pipe1-only destroy aborts Pipe 1 drain if ClearPipe1Locked section fails. */
+            /* 8a. A teardown clears the records before it stops Pipe 1. A surface that can be scanned out therefore waits
+         * for a transition in progress, also without a record. Other storage does not. */
+        {
+            BC250_WDDM_OBJECT plain;
+            memset(&plain, 0, sizeof(plain));
+            plain.Magic = BC250_WDDM_MAGIC_ALLOCATION; plain.Serial = 0x9A01;
+            phx_transition_waits = 0u; freed = 0;
+            CHECK(Destroy(&sd, &plain) == STATUS_SUCCESS && freed == 1 && phx_transition_waits == 0u);
+            plain.Serial = 0x9A02; plain.Scannable = TRUE; freed = 0;
+            CHECK(Destroy(&sd, &plain) == STATUS_SUCCESS && freed == 1 && phx_transition_waits == 1u &&
+                  phx_transition_freed == 0);
+        }
+
+        /* 8b. Pipe1-only destroy aborts Pipe 1 drain if ClearPipe1Locked section fails. */
             sw.Source[1].ScanoutObject = (LONGLONG)obj1.Serial;
             sw.Source[1].PrimaryAddress.QuadPart = 0x74100;
             phx_drain_calls = phx_drain_end_in_lock = phx_drain_aborts = phx_drain_armed = 0u;

@@ -1766,6 +1766,23 @@ PhoenixDcn314DrainPipe1ForDestroy(_Inout_ BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
+/* Returns after a bring-up or teardown of Pipe 1 that runs now. Both hold ExtPipeLock from their first
+ * software step to their last register write. */
+void
+PhoenixDcn314WaitPipe1Transition(_In_opt_ BC250_DEVICE *Device)
+{
+    PHOENIX_KMD_STATE *kmd;
+    if (Device == NULL || Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        return;
+    }
+    kmd = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    if (kmd == NULL || !kmd->Dcn314.Initialized) {
+        return;
+    }
+    PhxDualKmdExtLock(&kmd->Dcn314);
+    PhxDualKmdExtUnlock(&kmd->Dcn314);
+}
+
 void
 PhoenixDcn314EndPipe1DrainLocked(_Inout_ BC250_DEVICE *Device)
 {
