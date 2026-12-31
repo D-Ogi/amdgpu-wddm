@@ -15057,6 +15057,15 @@ static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req
     Req->ProgramStatus = WddmOtgProgramRestoreLocked(device, Req, Src, Otg, &wrote);
     // Promote: the write sequence reached Pipe 1, so the plane has Src->PrimaryAddress whatever the status says.
     if (wrote) WddmPendingScanoutPromote(Src, (ULONGLONG)Src->PrimaryAddress.QuadPart);
+    if (Req->ProgramStatus == STATUS_INVALID_PARAMETER && !wrote) {
+        // The retained primary has the layout of another mode, for example the panel's when only the external monitor
+        // stays on. Pipe 1 starts blank and shows the first flip of its own mode. When no other route shows this
+        // source, nothing can use that primary any more.
+        if (Bc250OtgRunningCloneCount(device->Otg, SrcId) == 0u) WddmPrimaryDropLocked(Src);
+        Bc250OtgSetRunning(device->Otg, Req->OtgIndex, TRUE);
+        Req->ProgramStatus = STATUS_SUCCESS;
+        return;
+    }
     if (!NT_SUCCESS(Req->ProgramStatus)) return;
     Bc250OtgSetRunning(device->Otg, Req->OtgIndex, TRUE);
     if (WddmDisplayReadyPictureAllowed(device) &&

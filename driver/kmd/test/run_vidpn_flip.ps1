@@ -90,6 +90,7 @@ param(
                  'writer-end-skips-promote', 'restore-promote-needs-success',
                  'pending-destroy-keeps-desired-owed', 'writer-end-failure-skips-promote',
                  'destroy-keeps-repeated-pending', 'destroy-drops-newer-pending', 'destroy-without-transition-barrier',
+                 'pipe1-other-mode-stays-dark', 'pipe1-other-mode-drops-shared-primary',
                  'destroy-skip-section-failure',
                  'tdr-skip-otg-invalidate',
                  'tdr-skip-epoch-advance',
@@ -502,6 +503,14 @@ $mutations = [ordered]@{
         find = "            PhoenixDcn314WaitPipe1Transition(Device);`n            return;"
         with = "            if (FALSE) { PhoenixDcn314WaitPipe1Transition(Device); }`n            return;"
         why = 'a destroy frees a surface that a teardown of Pipe 1 has not stopped fetching' }
+    'pipe1-other-mode-stays-dark' = @{
+        find = "    if (Req->ProgramStatus == STATUS_INVALID_PARAMETER && !wrote) {"
+        with = "    if (((void)wrote, 0)) {"
+        why = 'a retained primary of another mode keeps Pipe 1 stopped after its bring-up' }
+    'pipe1-other-mode-drops-shared-primary' = @{
+        find = "        if (Bc250OtgRunningCloneCount(device->Otg, SrcId) == 0u) WddmPrimaryDropLocked(Src);"
+        with = "        WddmPrimaryDropLocked(Src);"
+        why = 'Pipe 1 takes away the primary that Pipe 0 shows from the same source' }
     'promote-ignores-pending-address' = @{
         find = "    if (pending != 0 && Address != 0ULL && Source->PendingScanoutAddress == Address)"
         with = "    if (pending != 0 && Address != 0xFFFFFFFFFFFFFFFFULL)"

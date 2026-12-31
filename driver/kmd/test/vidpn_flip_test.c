@@ -8384,6 +8384,31 @@ int main(void)
               pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
               plane_card == 0x70000 && hardware == hwBefore);
 
+        /* A retained primary of another mode: Pipe 1 refuses its layout before the first write. The route starts
+         * without a picture and waits for the first flip of its own mode. No other route shows source 1, so the
+         * dead primary goes and its owed flip keeps a report. */
+        sw.Source[1].DesiredOwed = TRUE;
+        phx_pipe1_flips = 0u;
+        phx_pipe1_result = STATUS_INVALID_PARAMETER;
+        CHECK(WddmOtgResumeAfterRecommitChecked(&sd, 1u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[1].PrimaryNeedsRestore &&
+              phx_pipe1_flips == 1u && phx_pipe1_card == 0 &&
+              sw.Source[1].PrimaryAddress.QuadPart == 0 && !sw.Source[1].DesiredOwed &&
+              sw.Source[1].RetireOwed && sw.Source[1].RetireAddress.QuadPart == 0x73800 &&
+              pipe0_writes == pipe0Before && bridge_writes == bridgeBefore &&
+              plane_card == 0x70000 && hardware == hwBefore);
+        /* The same refusal while Pipe 0 shows that source: its primary stays for Pipe 0. */
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, FALSE, &cbRan) == STATUS_SUCCESS);
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250002u, 0u, &cbRan) == STATUS_SUCCESS);
+        sw.Source[0].PrimaryNeedsRestore = TRUE;
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, TRUE, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(Bc250OtgIsRunning(&sd.Otg[1]) && sw.Source[0].PrimaryAddress.QuadPart == 0x70000);
+        CHECK(WddmOtgSetRunningChecked(&sd, 1u, FALSE, &cbRan) == STATUS_SUCCESS);
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250002u, 1u, &cbRan) == STATUS_SUCCESS);
+        sw.Source[1].PrimaryAddress.QuadPart = 0x73800;
+        sw.Source[1].RetireOwed = FALSE;
+        sw.Source[1].StoppedRouteEpoch = 0u;
+
         phx_pipe1_flips = 0u;
         phx_pipe1_result = STATUS_SUCCESS;
         sw.Faulting = 1;
