@@ -307,15 +307,6 @@ foreach($group in $groups) {
 }
 $commands | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Out 'compile_commands.json') -Encoding utf8
 if($ExportCommandsOnly) { Write-Host 'compile commands exported; no compilation or deployment'; return }
-if (-not $PhoenixLib) {
-    $phxRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { Split-Path (Split-Path $Kits) }
-    $phxOut = Join-Path $Out 'phoenix-lib'
-    Write-Host "phoenix lib ($Flavour)"
-    & python -B (Join-Path $repo 'driver\phoenix\tools\build_phoenix_lib.py') '--root' $phxRoot '--out' $phxOut '--flavour' $Flavour '--lib-only'
-    if ($LASTEXITCODE -ne 0) { throw "build_phoenix_lib.py failed ($LASTEXITCODE)" }
-    $PhoenixLib = Join-Path $phxOut 'nagi_phoenix.lib'
-    if (-not (Test-Path -LiteralPath $PhoenixLib)) { throw "build_phoenix_lib.py wrote no $PhoenixLib" }
-}
 & python -B (Join-Path $repo 'tools\state\generate.py') --check
 if ($LASTEXITCODE) { throw 'State catalog, immutable defaults and INF differ' }
 # -CompileOnly is the compiler as a gate: the same compiler groups and link as a real package build,
@@ -328,6 +319,17 @@ if(-not $CompileOnly) {
     if($LASTEXITCODE -ne 0) { throw 'Source identity capture failed' }
     & (Join-Path $repo 'tools\quality\quick.cmd') $QualityWorkspace (Join-Path $Out 'quality') $repo 'KmdPackage' $Kits
     if($LASTEXITCODE -ne 0) { throw 'Fast quality gates failed; KMD package not built' }
+}
+# After the capture of the source identity: a source that changes while this library builds must fail the package.
+if (-not $PhoenixLib) {
+    # The package context has chosen the workspace. A compile-only build has none and takes the environment.
+    $phxRoot = if ($QualityWorkspace) { $QualityWorkspace } elseif ($env:BC250_ROOT) { $env:BC250_ROOT } else { Split-Path (Split-Path $Kits) }
+    $phxOut = Join-Path $Out 'phoenix-lib'
+    Write-Host "phoenix lib ($Flavour)"
+    & python -B (Join-Path $repo 'driver\phoenix\tools\build_phoenix_lib.py') '--root' $phxRoot '--out' $phxOut '--flavour' $Flavour '--lib-only'
+    if ($LASTEXITCODE -ne 0) { throw "build_phoenix_lib.py failed ($LASTEXITCODE)" }
+    $PhoenixLib = Join-Path $phxOut 'nagi_phoenix.lib'
+    if (-not (Test-Path -LiteralPath $PhoenixLib)) { throw "build_phoenix_lib.py wrote no $PhoenixLib" }
 }
 
 # BD-166: the version resource, compiled before the link because the kernel driver cannot be stamped afterwards
