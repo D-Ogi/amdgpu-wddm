@@ -147,7 +147,7 @@ function ConvertFrom-GuiTemperatureText([string]$Text) {
     $rows=[regex]::Matches($Text,'(?m)^[ \t]*(?:dpm [^\r\n]* temperature_c=|gfx_temp[ \t]+)([^\r\n]*)')
     if($rows.Count -ne 1){throw 'Missing/stale thermal reading'}
     $line=$rows[0].Value.Trim()
-    if($line -notmatch '^(?:dpm .* temperature_c=(?<c>-?\d+(?:\.\d+)?) |gfx_temp[ \t]+(?<c>-?\d+(?:\.\d+)?)[ \t]+C$)'){
+    if($line -notmatch '^(?:dpm .* temperature_c=(?<c>-?\d+(?:\.\d+)?) gfx_mhz=\d|gfx_temp[ \t]+(?<c>-?\d+(?:\.\d+)?)[ \t]+C$)'){
         throw 'Missing/stale thermal reading'
     }
     $value=[double]::Parse($Matches.c,[Globalization.CultureInfo]::InvariantCulture)
