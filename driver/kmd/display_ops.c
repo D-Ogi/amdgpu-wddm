@@ -314,7 +314,7 @@ static BOOLEAN Dcn314OpsUpdateExternalPath(_In_ const BC250_DEVICE* Device,
                                            _Out_ NTSTATUS* OutStatus)
 {
     const D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling = Path->ContentTransformation.Scaling;
-    const BOOLEAN scalingPinned = (scaling != D3DKMDT_VPPS_UNPINNED &&
+    const BOOLEAN scalingPinned = (scaling != D3DKMDT_VPPS_UNPINNED && scaling != D3DKMDT_VPPS_NOTSPECIFIED &&
                                    scaling != D3DKMDT_VPPS_UNINITIALIZED) ? TRUE : FALSE;
 
     if (Path->VidPnTargetId != (BC250_DISPLAY_FIRST_UID + 1u)) {
