@@ -80,9 +80,7 @@ typedef struct {
     } Dxgk;
     struct { CM_RESOURCE_LIST* TranslatedResourceList; } DeviceInfo;
     const BC250_DEVICE_PROFILE* Profile;
-#ifdef AMDGPU_WDDM_LAB_FLAVOUR
     BC250_PCI_IDENTITY PciIdentity;
-#endif
     BC250_SMU_OWNER Smu;
     volatile ULONG* Mmio;
     ULONG MmioLength;
@@ -679,12 +677,18 @@ static void TestCapture(void)
     CaptureSetup(); memset(memory, 0, sizeof(memory));
     CHECK(Admit() == STATUS_NOT_FOUND && !writes);
     {
-        /* Exercise InventoryAdmit directly against the live lab-only Phoenix inventory row. */
+        /* Exercise InventoryAdmit against a synthetic InventoryOnly capture row with Phoenix PCI identity. */
         const BC250_DEVICE_PROFILE* phx = DeviceRow(0x1002u, 0x15BFu);
         CaptureSetup();
         CHECK(phx != NULL);
         if (phx != NULL) {
-            device.Profile = phx;
+            BC250_DEVICE_PROFILE phxCapture = *phx;
+            phxCapture.GcVersion = 0u;
+            phxCapture.SdmaVersion = 0u;
+            phxCapture.DcnVersion = BC250_DCN_NONE;
+            phxCapture.DisplayRoute = BC250_DISPLAY_NONE;
+            phxCapture.InventoryOnly = 1u;
+            device.Profile = &phxCapture;
             device.PciIdentity.Vendor = 0x1002u;
             device.PciIdentity.Device = 0x15BFu;
             device.PciIdentity.Subsystem = 0x381217AAu;

@@ -8,6 +8,7 @@
 #include "../hdr10_policy.h"
 #include "../mpo3_track.h"
 #include "../../shim/dpcd_constants.inc"
+#include "edid_lab_redacted.h"
 
 static unsigned g_checks = 0, g_failures = 0;
 #define CHECK(expr) do { \
@@ -26,16 +27,32 @@ static BC250_TARGET_TIMING make_timing(unsigned long khz, unsigned long w, unsig
     return t;
 }
 
-static void init_hdr10_edid(BC250_EDID_INFO* info)
+// Pair the redacted base with synthetic color data. DP carries it in DisplayID,
+// HDMI in ordinary CTA with an HDMI VSDB and no deep color bit.
+static void init_hdr10_edid(BC250_SINK* sink, unsigned char color)
 {
-    memset(info, 0, sizeof(*info));
-    info->Reason = BC250_EDID_OK;
-    info->Blocks = 2;
-    info->HasColorimetry = 1;
-    info->ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB;
-    info->HasHdrStatic = 1;
-    info->HdrEotf = BC250_EDID_HDR_EOTF_SDR | BC250_EDID_HDR_EOTF_PQ;
-    info->HdrStaticDescriptors = BC250_EDID_HDR_SM_TYPE1;
+    static const unsigned char dp[] = { 0x70, 0x20, 11, 0, 0, 0x81, 0, 8 };
+    static const unsigned char hdmi[] = { 2, 3, 18, 0, 0x65, 3, 12, 0, 16, 0 };
+    unsigned char blocks[8] = { 0xE3, 5, 0, 0, 0xE3, 6, 5, 1 };
+    unsigned char* ext = sink->Edid + 128;
+    unsigned long i;
+
+    blocks[2] = color;
+    memcpy(sink->Edid, g_LabEdid, 128);
+    memset(ext, 0, 128);
+    if (sink->Kind == BC250_SINK_DP) {
+        const unsigned long end = (unsigned long)(sizeof(dp) + sizeof(blocks));
+        memcpy(ext, dp, sizeof(dp));
+        memcpy(ext + sizeof(dp), blocks, sizeof(blocks));
+        for (i = 1; i < end; i++) ext[end] = (unsigned char)(ext[end] - ext[i]);
+    } else {
+        memcpy(ext, hdmi, sizeof(hdmi));
+        memcpy(ext + sizeof(hdmi), blocks, sizeof(blocks));
+    }
+    for (i = 0; i < 127; i++) ext[127] = (unsigned char)(ext[127] - ext[i]);
+    sink->EdidLength = 256;
+    CHECK(Bc250EdidParse(sink->Edid, sink->EdidLength, &sink->Info) == BC250_EDID_OK);
+    CHECK(Bc250EdidSupportsHdr10(&sink->Info));
 }
 
 static void test_dcn_caps_flavour_gate(void)
@@ -97,7 +114,7 @@ static void test_dp_sink_admission(void)
     sink.Dpcd[1] = DP_LINK_BW_8_1;
     sink.Dpcd[2] = 4u;
     sink.MaxPixelClockKhz = BC250_DP_MAX_PIXEL_KHZ;
-    init_hdr10_edid(&sink.Info);
+    init_hdr10_edid(&sink, BC250_EDID_COLOR_BT2020_RGB);
 
     // Without DPCD 0x2210 VSC SDP colorimetry, 10-bit SDR is OK but DP HDR10 is refused.
     CHECK(Bc250SinkSupports10BitEx(&sink,0) == 1);
@@ -143,10 +160,10 @@ static void test_dp_sink_admission(void)
     CHECK(Bc250SinkTargetSupports10BitEx(&sink, &m4k60, 0u, 0u, 0, 0, 0u, 0) == 0); // 594 MHz > 240 MHz (4/5 * 300 MHz)
 
     // BT2020_YCC-only EDID must be refused for Wave D1c RGB HDR10 (M6).
-    sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_YCC;
+    init_hdr10_edid(&sink, BC250_EDID_COLOR_BT2020_YCC);
     CHECK(Bc250SinkSupports10BitEx(&sink,0) == 1);
     CHECK(Bc250SinkSupportsHdr10Ex(&sink,0) == 0);
-    sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB;
+    init_hdr10_edid(&sink, BC250_EDID_COLOR_BT2020_RGB);
     CHECK(Bc250SinkSupportsHdr10Ex(&sink,0) == 1);
 
     // NULL / invalid timing safety checks.
@@ -170,9 +187,8 @@ static void test_hdmi_and_dvi_admission(void)
     memset(&sink, 0, sizeof(sink));
     sink.Kind = BC250_SINK_HDMI;
     sink.MaxPixelClockKhz = 300000ul;
-    init_hdr10_edid(&sink.Info);
-    sink.Info.Hdmi = 1;
-    sink.Info.HdmiDc30bit = 0;
+    init_hdr10_edid(&sink, BC250_EDID_COLOR_BT2020_RGB);
+    CHECK(sink.Info.Hdmi && !sink.Info.HdmiDc30bit);
 
     // Without DC_30bit in HDMI VSDB, refuse 10-bit & HDR10.
     CHECK(Bc250SinkSupports10BitEx(&sink,0) == 0);

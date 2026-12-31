@@ -696,6 +696,9 @@ static NTSTATUS bridge_result;
 static BOOLEAN bridge_wrote;
 static NTSTATUS bridge_retire_result;
 static unsigned bridge_retires;
+/* Whether the model makes a retire wait for a real latch, and whether the plane already held the reserved
+ * surface when the bridge wrote it (the one case the driver retires without a latch). */
+static BOOLEAN bridge_needs_latch,bridge_preheld;
 static void (*retire_hook)(BC250_DEVICE*);
 typedef struct {
     ULONGLONG Physical;
@@ -900,14 +903,14 @@ typedef struct _BC250_FLIP_REQ {
     ULONG PlaneFormat;
     BOOLEAN Immediate;
 } BC250_FLIP_REQ;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static NTSTATUS PhoenixDcn314FlipPipe1Ex(BC250_DEVICE *d, const BC250_FLIP_REQ *req,
     ULONGLONG *physicalOut, BOOLEAN *wrote);
 #endif
 static NTSTATUS DcnFlipSourceAddressForSource(BC250_DEVICE *d,ULONG sourceId,const BC250_FLIP_REQ *req,
     ULONGLONG *out,BOOLEAN *wrote)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (d != NULL && d->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         const BOOLEAN hit0 = (BOOLEAN)(Bc250OtgIsRunning(&d->Otg[0]) && d->Otg[0].SourceId == sourceId);
         const BOOLEAN hit1 = (BOOLEAN)(Bc250OtgIsRunning(&d->Otg[1]) && d->Otg[1].SourceId == sourceId);
@@ -953,7 +956,7 @@ static void BeforeSectionClearSource1Primary(BC250_DEVICE *d)
         d->Wddm->Source[1].PrimaryNeedsRestore = TRUE;
     }
 }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static unsigned phx_pipe1_flips, phx_drain_calls, phx_drain_end_in_lock, phx_drain_aborts;
 static unsigned phx_drain_while_writer_active, phx_drain_armed;
 static LONGLONG phx_pipe1_card;
@@ -1141,6 +1144,7 @@ static NTSTATUS DcnWriterBridge(BC250_DEVICE *d,volatile LONG *generation,ULONG 
     CHECK(in_lock && src!=NULL && (ULONG)*generation==expected && (expected&1));
     CHECK(src!=NULL && src->WriterActive && !src->WriterReady);
     ++bridge_writes;++pipe0_writes;*wrote=NT_SUCCESS(bridge_result) || bridge_wrote;
+    bridge_preheld=(BOOLEAN)(plane_card==(LONGLONG)BRIDGE_CARD);
     memset(bridge,0,sizeof(*bridge));bridge->Physical=BRIDGE_CARD;
     if(NT_SUCCESS(bridge_result)){plane_card=(LONGLONG)BRIDGE_CARD;pending=0;}
     return bridge_result;
@@ -1154,6 +1158,14 @@ static NTSTATUS DcnWriterBridgeRetire(BC250_DEVICE *d,volatile LONG *generation,
     CHECK(bridge->Physical==BRIDGE_CARD);
     ++bridge_retires;
     if(retire_hook){void (*hook)(BC250_DEVICE*)=retire_hook;retire_hook=NULL;hook(d);}
+    /* A stopped OTG raises no VUPDATE, so the double-buffered surface address never becomes the scanned one and
+     * the real poll (DcnWriterBridgeCurrent) runs out its whole budget: only the short circuit for a plane that
+     * already holds the reserved surface retires without a latch (dcn.c, Bridge->Retired). The model can answer
+     * the same way, so that a caller which waits for the latch of a stopped OTG fails here instead of looking
+     * green. It is a switch because the older blocks of this suite leave an application surface on a stopped
+     * plane and expect a retire, which is the wider case of the same question. */
+    if(bridge_needs_latch && !bridge_preheld &&
+       Bc250OtgRunningCloneCount(d->Otg,(ULONG)(src-d->Wddm->Source))==0u) return STATUS_IO_TIMEOUT;
     if(NT_SUCCESS(bridge_retire_result)) displayed=(LONGLONG)BRIDGE_CARD;
     return bridge_retire_result;
 }
@@ -1211,7 +1223,7 @@ static void StartHealthCompleted(BC250_DEVICE *d,ULONG sequence)
  * so it has no entry that does both. The cases below want one call for a bound and running OTG. */
 static void WddmOtgBind(BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
 {
-    WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, TRUE);
+    (void)WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, TRUE, NULL);
 }
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 /* BD-223 Part Y: the WDDM side of the two-plane preflight (wddm_mpo_group.inc) is outside the extracted block; this
@@ -1270,7 +1282,8 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     hubp_state=1;otg_state=1;hubp_reads=hubp_drain_after=otg_reads=fault_blanks=0;fault_blank_status=STATUS_SUCCESS;
     bridge_writes=0;pipe0_writes=0;bridge_result=STATUS_SUCCESS;bridge_wrote=FALSE;
     bridge_retire_result=STATUS_SUCCESS;bridge_retires=0;retire_hook=NULL;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    bridge_needs_latch=FALSE;bridge_preheld=FALSE;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     phx_pipe1_flips=0u;phx_pipe1_card=0;phx_pipe1_result=STATUS_SUCCESS;phx_pipe1_wrote_on_fail=FALSE;
 #endif
     immediate_writes=observed=pending_samples=0;programmed_immediate=0;
@@ -2449,6 +2462,229 @@ static void DestroyWriter(void)
     CHECK(syncs>sections && stalls10==0 && w.Source[0].WriterActive && (w.Source[0].PrimarySequence&1));
     CHECK(plane_card==(LONGLONG)BRIDGE_CARD);
     CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS);
+    /* A flip accepted while the only bound route is stopped writes nothing. Stopping a route writes nothing
+     * either, so the plane still names the surface of the last programmed flip while the new one waits in
+     * PrimaryAddress for the restore. Both objects are therefore in use at once, and DestroyAllocation, which
+     * matches an object by these records, has to find either of them. */
+    {
+        BC250_WDDM_OBJECT deferred;
+        BOOLEAN cbRan=FALSE;
+        unsigned hwBefore;
+        LONGLONG planeBefore;
+        deferred=game[0];deferred.Serial=0x8011;
+        Setup(&d,&w,0);
+        Bc250OtgSetRunning(d.Otg,0u,FALSE);
+        request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x36000;
+        request.Flags.Value=0;request.Flags.FlipImmediate=1;
+        hwBefore=hardware;
+        CHECK(Flip(&d,&request)==STATUS_SUCCESS && hardware==hwBefore);
+        CHECK(w.Source[0].PrimaryNeedsRestore && w.Source[0].PrimaryAddress.QuadPart==0x36000 &&
+              w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+        /* The route returns: the restore programs the deferred address, and only now does the plane's own
+         * record name that surface. */
+        CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+        CHECK(plane_card==0x36000 && Bc250OtgIsRunning(&d.Otg[0]) &&
+              w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial &&
+              w.Source[0].PendingScanoutObject==0);
+        /* The destroy of the restored surface takes the plane back to the reserved storage before the free. */
+        CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
+        CHECK(plane_card==(LONGLONG)BRIDGE_CARD && freed==1 && w.ScanoutTeardowns==1 &&
+              w.Source[0].ScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
+              w.Source[0].PrimaryNeedsRestore);
+        /* A destroy BEFORE the restore invalidates the pending restore instead of leaving the address armed. The
+         * plane never received that surface, so nothing is written and no writer is claimed - and for the same
+         * reason the record of the surface the plane IS reading must survive this destroy untouched. The start
+         * state is therefore a programmed surface A, not a fresh one: with A already gone the assertion that the
+         * live record is still A would hold for the wrong reason. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            BOOLEAN owedBefore;
+            programmed=game[0];programmed.Serial=0x8013;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x37000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && plane_card==0x37000 &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            /* A next-VSync flip, so the owed report is part of the case: a destroy is not the D3 flush, and only
+             * that flush ends a debt without a report. */
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x3C000;
+            request.Flags.Value=0;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            CHECK(w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            owedBefore=w.Source[0].DesiredOwed;
+            CHECK(owedBefore);
+            planeBefore=plane_card;sections=syncs;freed=0;
+            CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
+            CHECK(freed==1 && plane_card==planeBefore && !w.Source[0].WriterActive &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==0 && w.Source[0].PrimaryAddress.QuadPart==0 &&
+                  w.Source[0].PrimaryNeedsRestore);
+            /* The debt did not vanish with the address: it moved to the owed retirement, which carries the
+             * address of the present it belongs to. Leaving it on DesiredOwed would report the zero this branch
+             * just wrote into PrimaryAddress, which is a vsync naming no surface. */
+            CHECK(!w.Source[0].DesiredOwed && w.Source[0].RetireOwed &&
+                  w.Source[0].RetireAddress.QuadPart==0x3C000);
+            /* The route returns with no address to restore, so the OTG runs again on the surface the plane never
+             * stopped naming. That surface must still be found when it is freed. */
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+            CHECK(plane_card==planeBefore && Bc250OtgIsRunning(&d.Otg[0]) &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            freed=0;
+            CHECK(Destroy(&d,&programmed)==STATUS_SUCCESS);
+            CHECK(freed==1 && plane_card==(LONGLONG)BRIDGE_CARD && w.Source[0].ScanoutObject==0);
+        }
+
+        /* A writer's End is the fourth way the plane gets programmed, and it programs PrimaryAddress: after a
+         * deferred flip that address is the pending record's. The route can be started while the writer still
+         * holds the source, which skips the restore, so the End is what puts that surface on the plane. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            ULONG endGeneration=0;
+            programmed=game[0];programmed.Serial=0x8016;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x3E000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x3F000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            CHECK(Begin(&d,&endGeneration));
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS);
+            CHECK(End(&d,endGeneration,FALSE)==STATUS_SUCCESS);
+            /* The plane has the deferred surface now, so the record of it has to be the plane's own. */
+            CHECK(plane_card==0x3F000 && w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].PendingScanoutObject==0);
+            freed=0;
+            CHECK(Destroy(&d,&deferred)==STATUS_SUCCESS);
+            CHECK(freed==1 && plane_card==(LONGLONG)BRIDGE_CARD);
+        }
+
+        /* A restore whose write sequence ran and then failed leaves the plane with that surface: a failing status
+         * is not proof that nothing was written. The record follows the plane, not the status. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            programmed=game[0];programmed.Serial=0x8017;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x40000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x41000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            hardware_result=STATUS_UNSUCCESSFUL;hardware_wrote=1;
+            CHECK(!NT_SUCCESS(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)));
+            hardware_result=STATUS_SUCCESS;hardware_wrote=0;
+            CHECK(w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].PendingScanoutObject==0);
+        }
+
+        /* A repeat without an allocation on a stopped route names the primary that is published at its address: the
+         * one the plane reads, or the one that waits for the restore. Neither record may change. A new address
+         * without an allocation names no primary, and its repeat must not borrow the record of the plane. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            programmed=game[0];programmed.Serial=0x8018;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x42000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=NULL;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)programmed.Serial);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x43000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            request.hAllocation=NULL;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            request.PrimaryAddress.QuadPart=0x44000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].PendingScanoutObject==0);
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && w.Source[0].PendingScanoutObject==0 &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+        }
+
+        /* A detach takes the whole route away, so the pending restore of that source is dead with it. A record
+         * left behind would make the next destroy of that serial take the branch above and wipe the live record,
+         * and a later restore would install the stale serial over the surface it just programmed. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            BOOLEAN ran=FALSE;
+            ULONG retiredMask=0;
+            programmed=game[0];programmed.Serial=0x8014;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x3A000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x3D000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            CHECK(WddmDetachOtgMaskChecked(&d,1ul,&ran,&retiredMask)==STATUS_SUCCESS && ran);
+            CHECK(w.Source[0].PendingScanoutObject==0 && w.Source[0].PendingScanoutAddress==0 &&
+                  w.Source[0].PrimaryAddress.QuadPart==0 && w.Source[0].ScanoutObject==0);
+        }
+
+        /* A restore promotes only the record it was taken for. The invariant above forbids every path that would
+         * leave a record armed for another address, so the stale pair is injected here: without the address check
+         * the promotion would name a surface the plane never received and hide the one it has. */
+        {
+            BC250_WDDM_OBJECT programmed;
+            programmed=game[0];programmed.Serial=0x8015;
+            Setup(&d,&w,0);
+            request.hAllocation=&programmed;request.PrimaryAddress.QuadPart=0x3B000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            w.Source[0].PendingScanoutObject=(LONGLONG)0x9911u;
+            w.Source[0].PendingScanoutAddress=0xDEAD000ull;
+            w.Source[0].PrimaryNeedsRestore=TRUE;
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+            CHECK(plane_card==0x3B000 && w.Source[0].ScanoutObject==(LONGLONG)programmed.Serial &&
+                  w.Source[0].PendingScanoutObject==0 && w.Source[0].PendingScanoutAddress==0);
+        }
+
+        /* The surface the plane is really reading keeps its record for as long as the route stays stopped, which
+         * is as long as the monitor is away. A destroy of it is found, and because no route runs the record is
+         * taken without a writer: a stopped OTG never latches the bridge write, so waiting for that latch would
+         * end in a bridge timeout instead of a free. The newer flip still waits, so its address stays armed. */
+        {
+            BC250_WDDM_OBJECT reading;
+            reading=game[0];reading.Serial=0x8012;
+            Setup(&d,&w,0);
+            /* The model answers like the hardware here: a retire that waits for the latch of a stopped OTG never
+             * comes back, so a destroy that goes to the writer faults instead of freeing. */
+            bridge_needs_latch=TRUE;
+            request.hAllocation=&reading;request.PrimaryAddress.QuadPart=0x38000;
+            request.Flags.Value=0;request.Flags.FlipImmediate=1;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS && plane_card==0x38000 &&
+                  w.Source[0].ScanoutObject==(LONGLONG)reading.Serial);
+            CHECK(WddmOtgBindStoppedChecked(&d,0u,0x250001u,0u,&cbRan)==STATUS_SUCCESS);
+            CHECK(!Bc250OtgIsRunning(&d.Otg[0]));
+            request.hAllocation=&deferred;request.PrimaryAddress.QuadPart=0x39000;
+            CHECK(Flip(&d,&request)==STATUS_SUCCESS &&
+                  w.Source[0].ScanoutObject==(LONGLONG)reading.Serial &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial);
+            planeBefore=plane_card;sections=syncs;freed=0;
+            CHECK(Destroy(&d,&reading)==STATUS_SUCCESS);
+            CHECK(freed==1 && plane_card==planeBefore && !w.Source[0].WriterActive &&
+                  w.Source[0].ScanoutObject==0 &&
+                  w.Source[0].PendingScanoutObject==(LONGLONG)deferred.Serial &&
+                  w.Source[0].PrimaryAddress.QuadPart==0x39000);
+            /* And the restore still programs the newer surface when the route returns. The latch rule goes off
+             * for it: the resume of a plane that still holds an application surface runs its own bridge write
+             * into the same wall, which is the wider case of this question and not what this block decides. */
+            bridge_needs_latch=FALSE;
+            CHECK(WddmOtgSetRunningChecked(&d,0u,TRUE,&cbRan)==STATUS_SUCCESS && cbRan);
+            CHECK(plane_card==0x39000 && w.Source[0].ScanoutObject==(LONGLONG)deferred.Serial);
+        }
+    }
 }
 /* R2 regressions: the callback's failure did not run its routine. A failed acquisition must not run that routine
  * directly, publish an End, restore a surface, or free the allocation that still owns the active scan-out. Every
@@ -4883,7 +5119,7 @@ static void MultiSourceState(void)
             Setup(&d, &w, 0);
             w.SourceCount = 2u;
             d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
-            CHECK(WddmOtgBindStopped(&d, 1u, BC250_CHILD_UID + 1u, 1u) == STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&d, 1u, BC250_CHILD_UID + 1u, 1u, NULL) == STATUS_SUCCESS);
             req.Flags.FlipImmediate = 1;
             req.PrimaryAddress.QuadPart = 0x30000;
             CHECK(Flip(&d, &req) == STATUS_SUCCESS && hardware == 0 && w.Source[1].PrimaryNeedsRestore &&
@@ -6842,11 +7078,13 @@ int main(void)
             }
         }
 
-        /* 2e. Simultaneous 2-OTG clone unplug in one WddmSection (WddmDetachOtgMaskChecked(0x3ul))
-         *     retires the owed flip once, even with idle VSync reports disabled. */
+        /* 2e. Simultaneous 2-OTG clone unplug in one WddmSection (WddmDetachOtgMaskChecked(0x3ul)) increments
+         *     FlipFlushes strictly once (+1) and retires the owed flip with exactly one MPO3 report, even with
+         *     VSyncEnabled == 0: the debt may not be cleared without a report (docs/design/vidpn-flip.md
+         *     section "The retirement rule"), and no later step of a detach reports it. */
         {
             ULONG retiredMask = 0ul;
-            LONG flushes0;
+            LONG flushes0, owedRet0;
             Setup(&dd, &dw, 0);
             dw.SourceCount = 2u;
             dw.VSyncEnabled = 0;
@@ -6856,14 +7094,16 @@ int main(void)
             dw.Source[0].DesiredOwed = TRUE;
             Bc250Mpo3Flipped(&dw.Source[0].Mpo3, 0x47000, 60ull, 0u);
             flushes0 = dw.FlipFlushes;
-            reports = 0; mpo_reports = 0;
+            owedRet0 = dw.OwedRetired;
+            reports = 0; mpo_reports = 0; mpo_id = 0;
             CHECK(WddmDetachOtgMaskChecked(&dd, 0ul, &ran, &retiredMask) == STATUS_INVALID_PARAMETER && !ran);
             CHECK(WddmDetachOtgMaskChecked(&dd, 0x100ul, &ran, &retiredMask) == STATUS_INVALID_PARAMETER && !ran);
             CHECK(WddmDetachOtgMaskChecked(&dd, 0x3ul, &ran, &retiredMask) == STATUS_SUCCESS &&
                   ran && retiredMask == 0x1ul && dw.FlipFlushes == flushes0 + 1);
             CHECK(!Bc250OtgIsBound(&dd.Otg[0]) && !Bc250OtgIsBound(&dd.Otg[1]) &&
                   !dw.Source[0].DesiredOwed && !dw.Source[0].Mpo3.PendingValid &&
-                  reports == 0 && mpo_reports == 1u && mpo_id == 60ull && mpo_target == BC250_CHILD_UID &&
+                  reports == 0 && mpo_reports == 1 && mpo_id == 60ull && mpo_target == BC250_CHILD_UID &&
+                  dw.OwedRetired == owedRet0 + 1 && dw.VSyncOwedWhileDisabled == 1 &&
                   dpcs == 1u && pairedVsyncReports == 1u);
         }
 
@@ -6928,7 +7168,7 @@ int main(void)
             Setup(&dd, &dw, 0);
             dw.SourceCount = 2u;
             dw.VSyncEnabled = 0;
-            CHECK(WddmOtgBindStopped(&dd, 1u, BC250_CHILD_UID + 1u, 1u) == STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&dd, 1u, BC250_CHILD_UID + 1u, 1u, &ran) == STATUS_SUCCESS);
             req.VidPnSourceId = 1u; req.PrimarySegment = BC250_WDDM_SEGMENT_VRAM;
             req.PrimaryAddress.QuadPart = 0x48000; req.Flags.FlipOnNextVSync = 1;
             CHECK(Flip(&dd, &req) == STATUS_SUCCESS && dw.Source[1].StoppedRouteEpoch != 0u &&
@@ -6991,15 +7231,15 @@ int main(void)
         Setup(&bd, &bw, 0);
         bw.SourceCount = 2u;
         sync_refusals = 1;
-        CHECK(WddmOtgBindStopped(&bd, 0u, BC250_CHILD_UID, 1u) == STATUS_UNSUCCESSFUL &&
+        CHECK(WddmOtgBindStoppedChecked(&bd, 0u, BC250_CHILD_UID, 1u, NULL) == STATUS_UNSUCCESSFUL &&
               Bc250OtgIsRunning(&bd.Otg[0]) && bd.Otg[0].SourceId == 0u && bw.Source[1].LastTargetId == 0u);
         CHECK((bd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0L);
         sync_fail_after_callback = 1;
-        CHECK(WddmOtgBindStopped(&bd, 0u, BC250_CHILD_UID, 1u) == STATUS_UNSUCCESSFUL &&
+        CHECK(WddmOtgBindStoppedChecked(&bd, 0u, BC250_CHILD_UID, 1u, NULL) == STATUS_UNSUCCESSFUL &&
               !Bc250OtgIsRunning(&bd.Otg[0]) && bd.Otg[0].SourceId == 1u && bw.Source[1].LastTargetId == BC250_CHILD_UID);
         CHECK((bd.DisplayLifecycle.WriterGate.ScanoutSyncUncertain & BC250_SYNC_UNCERTAIN_AFTER_CB) != 0L);
         bd.Dxgk.DxgkCbSynchronizeExecution = NULL;
-        CHECK(WddmOtgBindStopped(&bd, 0u, BC250_CHILD_UID, 0u) == STATUS_DEVICE_NOT_READY &&
+        CHECK(WddmOtgBindStoppedChecked(&bd, 0u, BC250_CHILD_UID, 0u, NULL) == STATUS_DEVICE_NOT_READY &&
               bd.Otg[0].SourceId == 1u && bw.WriterSyncFailed == 3);
     }
 
@@ -7594,7 +7834,39 @@ int main(void)
         BOOLEAN cbRan = FALSE;
         unsigned dpcBefore, hwBefore, pipe0Before, bridgeBefore;
         LONGLONG planeBefore;
+        LONG syncFailed0;
         unsigned int outW = 0u, outH = 0u;
+
+        /* 0. A synchronization refusal BEFORE the callback leaves the previous binding in place, and the
+         *    checked bind hands that failure to its caller: recording uncertainty is not a binding, so a
+         *    commit path must not publish a mode or report success for a binding that never happened. */
+        Setup(&sd, &sw, 0);
+        sw.SourceCount = 2u;
+        WddmOtgBind(&sd, 1u, 0x250002u, 1u);
+        syncFailed0 = sw.WriterSyncFailed;
+        sync_refusals = 1;
+        cbRan = TRUE;
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250009u, 0u, &cbRan) == STATUS_UNSUCCESSFUL && !cbRan);
+        CHECK(sd.Otg[1].TargetId == 0x250002u && sd.Otg[1].SourceId == 1u &&
+              Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 1 &&
+              (WddmSyncUncertainBits(&sd) & BC250_SYNC_UNCERTAIN_BEFORE_CB) != 0ul);
+        /* A refusal AFTER the callback is a different fact for the caller: the new binding took effect, so a
+         * rollback has something of its own to undo. Only CallbackRan separates the two. */
+        sync_fail_after_callback = 1;
+        cbRan = FALSE;
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x25000Au, 1u, &cbRan) == STATUS_UNSUCCESSFUL && cbRan);
+        CHECK(sd.Otg[1].TargetId == 0x25000Au && sd.Otg[1].SourceId == 1u &&
+              !Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 2 &&
+              (WddmSyncUncertainBits(&sd) & BC250_SYNC_UNCERTAIN_AFTER_CB) != 0ul);
+        /* The same request, with synchronization working, takes effect and reports success. */
+        cbRan = FALSE;
+        CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250009u, 0u, &cbRan) == STATUS_SUCCESS && cbRan);
+        CHECK(sd.Otg[1].TargetId == 0x250009u && sd.Otg[1].SourceId == 0u &&
+              !Bc250OtgIsRunning(&sd.Otg[1]) && sw.WriterSyncFailed == syncFailed0 + 2);
+        /* An out-of-range OTG is refused without a section, and nothing ran. */
+        cbRan = TRUE;
+        CHECK(WddmOtgBindStoppedChecked(&sd, BC250_OTG_COUNT, 0x250009u, 0u, &cbRan) ==
+                  STATUS_INVALID_PARAMETER && !cbRan);
 
         /* 1. RUNNING -> STOPPED on last running clone with owed flip arms StoppedRouteEpoch & queues DPC. */
         Setup(&sd, &sw, 0);
@@ -7773,7 +8045,7 @@ int main(void)
                   !sw.Source[0].PrimaryNeedsRestore);
         }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         /* 7a. DCN 3.1.4 Extended mode OTG1 stop/resume, recommit, flip, concurrent destroy, and
          *     ready-picture gate: strictly zero Pipe 0 writes (no GOP writer bridge, plane_card untouched). */
         {
@@ -7969,8 +8241,8 @@ int main(void)
             Setup(&sd, &sw, 0);
             sd.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
             sw.SourceCount = 2u;
-            WddmOtgBindStopped(&sd, 0u, 0x250001u, 0u);
-            WddmOtgBindStopped(&sd, 1u, 0x250002u, 0u);
+            CHECK(WddmOtgBindStoppedChecked(&sd, 0u, 0x250001u, 0u, NULL) == STATUS_SUCCESS);
+            CHECK(WddmOtgBindStoppedChecked(&sd, 1u, 0x250002u, 0u, NULL) == STATUS_SUCCESS);
             sw.Source[0].PrimaryAddress.QuadPart = 0x73500;
             sw.Source[0].PrimaryPitch = 5632;
             sw.Source[0].PrimaryBytes = 5632ull * 768;

@@ -243,7 +243,7 @@ def boot_parameters(root, failures):
         fallback = data['defaults_v2']
         if (data['scope'], data['read'], data['type']) != ('service', 'DriverEntry', 'REG_DWORD'):
             raise ValueError('expected service DWORD values at DriverEntry')
-        if not isinstance(groups, dict) or set(groups) != {'all', 'lab', 'lab-phoenix'}:
+        if not isinstance(groups, dict) or set(groups) != {'all', 'lab'}:
             raise ValueError('invalid build groups')
         for group in [*groups.values(), fallback]:
             if not isinstance(group, list) or not all(isinstance(s, str) and re.fullmatch('[A-Za-z0-9]+', s) for s in group):

@@ -169,18 +169,30 @@ def render_inf(text: str, rows: list[dict], sources: dict | None = None) -> str:
     text = text.replace("\r\n", "\n")
     append_section("SourceDisksFiles", source)
     append_section("DestinationDirs", dest)
-    pattern = r"(?im)^CopyFiles\s*=\s*Bc250_Files\s*;@PLAIN-ONLY\s*$"
-    text, count = re.subn(pattern, "CopyFiles = Bc250_Files, " + ", ".join(sections), text)
+    copy_matches = re.findall(r"(?im)^CopyFiles\s*=\s*([A-Za-z0-9_]+)\s*;@PLAIN-ONLY\s*$", text)
+    if len(copy_matches) != 1:
+        raise ValueError("unexpected base INF CopyFiles contract")
+    base_files = copy_matches[0]
+    text, count = re.subn(
+        r"(?im)^CopyFiles\s*=\s*" + re.escape(base_files) + r"\s*;@PLAIN-ONLY\s*$",
+        f"CopyFiles = {base_files}, " + ", ".join(sections),
+        text,
+    )
     if count != 1:
         raise ValueError("unexpected base INF CopyFiles contract")
-    pattern = r"(?im)^AddReg\s*=\s*Bc250_PackageIdentity\s*;@PLAIN-ONLY\s*$"
-    text, count = re.subn(pattern, "AddReg = Bc250_PackageIdentity, Amdgpu_UserModeDriver", text)
-    if count != 1:
+    reg_matches = re.findall(r"(?im)^AddReg\s*=\s*([A-Za-z0-9_]+)\s*;@PLAIN-ONLY\s*$", text)
+    if len(reg_matches) != 1:
         raise ValueError("unexpected base INF AddReg contract")
+    base_reg = reg_matches[0]
     # Clear only this adapter's previous graphics registration before AddReg,
     # including an architecture which this package no longer supplies.
-    text = text.replace("AddReg = Bc250_PackageIdentity, Amdgpu_UserModeDriver",
-                        "DelReg = Amdgpu_PreviousUserModeDriver\nAddReg = Bc250_PackageIdentity, Amdgpu_UserModeDriver")
+    text, count = re.subn(
+        r"(?im)^AddReg\s*=\s*" + re.escape(base_reg) + r"\s*;@PLAIN-ONLY\s*$",
+        f"DelReg = Amdgpu_PreviousUserModeDriver\nAddReg = {base_reg}, Amdgpu_UserModeDriver",
+        text,
+    )
+    if count != 1:
+        raise ValueError("unexpected base INF AddReg contract")
     old_names = ["UserModeDriverName", "UserModeDriverNameWow", "VulkanDriverName", "VulkanDriverNameWow"]
     old_names += [name + suffix for suffix in ("", "Wow") for name in ("OpenGLDriverName", "OpenGLVersion", "OpenGLFlags")]
     lines = [text.rstrip(), "", "[Amdgpu_PreviousUserModeDriver]",
@@ -255,8 +267,15 @@ def stage(package: Path, sources: dict, flavour: str = 'release') -> dict:
             src = package / row['source']
             json_bytes[row['path']] = signing_safe_config(src.read_bytes(),
                 src.with_name('amdgpu_wddm_dxvk.dll'), src.with_name('amdgpu_wddm_radv.dll'))
-    inf = plain_path(package, PREFIX + "bc250kmd.inf")
-    generated = render_inf(inf.read_text(encoding="utf-8-sig"), rows, sources)
+    kmd_dir = plain_path(package, "payload/kmd")
+    infs = sorted(
+        plain_path(package, PREFIX + p.name)
+        for p in kmd_dir.iterdir()
+        if p.is_file() and p.suffix.lower() == ".inf"
+    )
+    if not infs:
+        raise ValueError("no base INF found in payload/kmd")
+    rendered_infs = [(inf, render_inf(inf.read_text(encoding="utf-8-sig"), rows, sources)) for inf in infs]
     for row in rows:
         dst = package / row["path"]
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -266,13 +285,15 @@ def stage(package: Path, sources: dict, flavour: str = 'release') -> dict:
             shutil.copyfile(package / row["source"], dst)
         row["size"] = dst.stat().st_size
         row["sha256"] = hashlib.sha256(dst.read_bytes()).hexdigest().upper()
-    inf.write_bytes(generated.replace("\n", "\r\n").encode("utf-8"))
+    for inf, generated in rendered_infs:
+        inf.write_bytes(generated.replace("\n", "\r\n").encode("utf-8"))
     # Only the exact source files this operation has validated. Never recurse
     # into a caller's directory to remove unrecognized or foreign payloads.
     for row in rows:
         (package / row["source"]).unlink()
-    return {"schema": SCHEMA, "flavour": flavour, "root": "payload/kmd", "members": rows,
-            "registration": registrations(rows, sources), "subkey_registration": subkey_registrations(rows)}
+    return {"schema": SCHEMA, "flavour": flavour, "root": "payload/kmd", "infs": [inf.name for inf in infs],
+            "members": rows, "registration": registrations(rows, sources),
+            "subkey_registration": subkey_registrations(rows)}
 
 
 def main() -> int:

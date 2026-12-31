@@ -21,6 +21,7 @@
 #include "gen/ps_testpattern.h"
 #include <mfapi.h>
 #include <dxgi.h>
+#include <algorithm>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -1296,6 +1297,40 @@ int RunSelfTest()
     SelfTestDeblockSchedule();
     SelfTestDeviceLease();
     SelfTestAdapterChoice();
+    {
+        // Verify raw I420 -> NV12 interleaving and nearest-rank p95 helper used by --bench.
+        const uint32_t w = 16, h = 16;
+        const size_t yBytes = w * h;
+        const size_t uvPlane = (w / 2u) * (h / 2u);
+        std::vector<uint8_t> i420(yBytes + uvPlane * 2u, 0);
+        for (size_t i = 0; i < yBytes; ++i) {
+            i420[i] = static_cast<uint8_t>((i * 7u + 3u) & 255u);
+        }
+        for (size_t i = 0; i < uvPlane; ++i) {
+            i420[yBytes + i] = static_cast<uint8_t>((i * 3u + 11u) & 255u);
+            i420[yBytes + uvPlane + i] = static_cast<uint8_t>((i * 5u + 29u) & 255u);
+        }
+        std::vector<uint8_t> nv12(yBytes + uvPlane * 2u, 0);
+        memcpy(nv12.data(), i420.data(), yBytes);
+        const uint8_t* cb = i420.data() + yBytes;
+        const uint8_t* cr = cb + uvPlane;
+        uint8_t* dst = nv12.data() + yBytes;
+        for (size_t i = 0; i < uvPlane; ++i) {
+            dst[i * 2u] = cb[i];
+            dst[i * 2u + 1u] = cr[i];
+        }
+        bool ok = (memcmp(nv12.data(), i420.data(), yBytes) == 0);
+        for (size_t i = 0; ok && i < uvPlane; ++i) {
+            if (dst[i * 2u] != cb[i] || dst[i * 2u + 1u] != cr[i]) {
+                ok = false;
+            }
+        }
+        if (!ok) {
+            Fail("raw I420 to NV12 conversion mismatch");
+        } else {
+            printf("  %-34s 16x16 exact\n", "raw I420 to NV12");
+        }
+    }
     printf("%s: %d failure(s)\n", (g_failures == 0) ? "selftest PASS" : "selftest FAIL", g_failures);
     return (g_failures == 0) ? 0 : 1;
 }
@@ -2158,6 +2193,893 @@ using namespace bc250h264::test;
 
 namespace {
 
+const GUID kBenchInboxH264Clsid =
+    { 0x6ca50344, 0x051a, 0x4ded, { 0x97, 0x79, 0xa4, 0x33, 0x05, 0x16, 0x5e, 0x35 } };
+
+struct BenchOptions {
+    std::wstring encoder;
+    std::wstring inputYuv;
+    std::wstring inputFmt = L"i420";
+    std::wstring out264;
+    std::wstring csvRow;
+    std::wstring clipName;
+    std::wstring mftDll;
+    std::wstring deblockLabel = L"waves";
+};
+
+struct BenchMetrics {
+    std::string encoder;
+    std::string clip;
+    uint32_t bitrateKbps = 0;
+    uint32_t depth = 1;
+    std::string deblockMode;
+    uint32_t frames = 0;
+    uint64_t encodedBytes = 0;
+    double actualKbps = 0.0;
+    std::string gpuBusyAvg = "n/a";
+    std::string gpuBusyP95 = "n/a";
+    double e2eAvg = 0.0;
+    double e2eP95 = 0.0;
+    double wallFps = 0.0;
+    std::string status = "ok";
+};
+
+std::string WideToAscii(const std::wstring& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (wchar_t c : s) {
+        out.push_back((c >= 0x20 && c <= 0x7e) ? static_cast<char>(c) : '_');
+    }
+    return out;
+}
+
+std::string StemFromPath(const std::wstring& path)
+{
+    size_t slash = path.find_last_of(L"\\/");
+    std::wstring name = (slash == std::wstring::npos) ? path : path.substr(slash + 1u);
+    size_t dot = name.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0u) {
+        name = name.substr(0u, dot);
+    }
+    return WideToAscii(name);
+}
+
+double MeanValues(const std::vector<double>& v)
+{
+    if (v.empty()) {
+        return 0.0;
+    }
+    double sum = 0.0;
+    for (double x : v) {
+        sum += x;
+    }
+    return sum / static_cast<double>(v.size());
+}
+
+double Percentile95(std::vector<double> v)
+{
+    if (v.empty()) {
+        return 0.0;
+    }
+    std::sort(v.begin(), v.end());
+    size_t idx = (v.size() * 95u + 99u) / 100u;
+    if (idx == 0u) {
+        idx = 1u;
+    }
+    if (idx > v.size()) {
+        idx = v.size();
+    }
+    return v[idx - 1u];
+}
+
+std::string FormatDouble(double v, int prec)
+{
+    char buf[64];
+    _snprintf_s(buf, sizeof(buf), _TRUNCATE, "%.*f", prec, v);
+    return std::string(buf);
+}
+
+void EmitBenchCsv(const BenchMetrics& m, const std::wstring& csvPath)
+{
+    char line[1024];
+    _snprintf_s(line, sizeof(line), _TRUNCATE,
+                "%s,%s,%u,%u,%s,%u,%llu,%.2f,%s,%s,%.3f,%.3f,%.2f,%s",
+                m.encoder.c_str(), m.clip.c_str(), m.bitrateKbps, m.depth,
+                m.deblockMode.c_str(), m.frames,
+                static_cast<unsigned long long>(m.encodedBytes), m.actualKbps,
+                m.gpuBusyAvg.c_str(), m.gpuBusyP95.c_str(),
+                m.e2eAvg, m.e2eP95, m.wallFps, m.status.c_str());
+    printf("METRIC_CSV:%s\n", line);
+    if (!csvPath.empty()) {
+        bool needHeader = true;
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (GetFileAttributesExW(csvPath.c_str(), GetFileExInfoStandard, &fad)) {
+            const uint64_t sz = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+            needHeader = (sz == 0u);
+        }
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, csvPath.c_str(), L"ab") == 0 && f != nullptr) {
+            if (needHeader) {
+                const char* hdr =
+                    "encoder,clip,bitrate_kbps,depth,deblock_mode,frames,encoded_bytes,"
+                    "actual_kbps,gpu_busy_ms_avg,gpu_busy_ms_p95,e2e_ms_avg,e2e_ms_p95,"
+                    "wall_fps,status\n";
+                fwrite(hdr, 1, strlen(hdr), f);
+            }
+            fwrite(line, 1, strlen(line), f);
+            fputc('\n', f);
+            fclose(f);
+        } else {
+            printf("  FAIL could not append CSV row to %ls\n", csvPath.c_str());
+        }
+    }
+}
+
+bool LoadYuvAsNv12(const std::wstring& path, const std::wstring& fmt, uint32_t w, uint32_t h,
+                   uint32_t reqFrames, std::vector<std::vector<uint8_t>>& outNv12)
+{
+    if ((w & 1u) != 0u || (h & 1u) != 0u || w == 0u || h == 0u) {
+        printf("  FAIL invalid YUV dimensions %ux%u\n", w, h);
+        return false;
+    }
+    const bool isNv12 = (_wcsicmp(fmt.c_str(), L"nv12") == 0);
+    const bool isI420 = (_wcsicmp(fmt.c_str(), L"i420") == 0 || _wcsicmp(fmt.c_str(), L"yuv420p") == 0);
+    if (!isNv12 && !isI420) {
+        printf("  FAIL unsupported --input-fmt %ls (expected i420 or nv12)\n", fmt.c_str());
+        return false;
+    }
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || f == nullptr) {
+        printf("  FAIL could not open input YUV %ls\n", path.c_str());
+        return false;
+    }
+    _fseeki64(f, 0, SEEK_END);
+    const int64_t fileBytes = _ftelli64(f);
+    _fseeki64(f, 0, SEEK_SET);
+    const size_t yBytes = static_cast<size_t>(w) * h;
+    const size_t uvPlane = static_cast<size_t>(w / 2u) * (h / 2u);
+    const size_t frameBytes = yBytes + uvPlane * 2u;
+    if (fileBytes < static_cast<int64_t>(frameBytes)) {
+        printf("  FAIL input YUV %ls is smaller than one %ux%u 4:2:0 frame\n", path.c_str(), w, h);
+        fclose(f);
+        return false;
+    }
+    const uint32_t avail = static_cast<uint32_t>(static_cast<uint64_t>(fileBytes) / frameBytes);
+    const uint32_t count = (reqFrames == 0u) ? avail : reqFrames;
+    if (count > avail) {
+        printf("  FAIL input YUV %ls has %u frame(s), requested %u\n", path.c_str(), avail, count);
+        fclose(f);
+        return false;
+    }
+    outNv12.resize(count);
+    std::vector<uint8_t> tmp(isI420 ? frameBytes : 0u);
+    for (uint32_t i = 0; i < count; ++i) {
+        outNv12[i].resize(frameBytes);
+        if (isNv12) {
+            if (fread(outNv12[i].data(), 1, frameBytes, f) != frameBytes) {
+                printf("  FAIL short read at frame %u\n", i);
+                fclose(f);
+                return false;
+            }
+        } else {
+            if (fread(tmp.data(), 1, frameBytes, f) != frameBytes) {
+                printf("  FAIL short read at frame %u\n", i);
+                fclose(f);
+                return false;
+            }
+            memcpy(outNv12[i].data(), tmp.data(), yBytes);
+            const uint8_t* cb = tmp.data() + yBytes;
+            const uint8_t* cr = cb + uvPlane;
+            uint8_t* dst = outNv12[i].data() + yBytes;
+            for (size_t p = 0; p < uvPlane; ++p) {
+                dst[p * 2u] = cb[p];
+                dst[p * 2u + 1u] = cr[p];
+            }
+        }
+    }
+    fclose(f);
+    return true;
+}
+
+HRESULT BenchMakeVideoType(const GUID& subtype, uint32_t w, uint32_t h, uint32_t fps,
+                           IMFMediaType** out)
+{
+    ComPtr<IMFMediaType> t;
+    HRESULT hr = MFCreateMediaType(&t);
+    if (FAILED(hr)) { return hr; }
+    hr = t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    if (SUCCEEDED(hr)) { hr = t->SetGUID(MF_MT_SUBTYPE, subtype); }
+    if (SUCCEEDED(hr)) { hr = t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive); }
+    if (SUCCEEDED(hr)) { hr = MFSetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, w, h); }
+    if (SUCCEEDED(hr)) { hr = MFSetAttributeRatio(t.Get(), MF_MT_FRAME_RATE, fps, 1); }
+    if (SUCCEEDED(hr)) { hr = MFSetAttributeRatio(t.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1); }
+    if (FAILED(hr)) { return hr; }
+    *out = t.Detach();
+    return S_OK;
+}
+
+HRESULT BenchMakeSample(const uint8_t* data, size_t size, int64_t timeHns, int64_t durHns,
+                        IMFSample** out)
+{
+    ComPtr<IMFSample> s;
+    HRESULT hr = MFCreateSample(&s);
+    if (FAILED(hr)) { return hr; }
+    ComPtr<IMFMediaBuffer> b;
+    hr = MFCreateMemoryBuffer(static_cast<DWORD>(size), &b);
+    if (FAILED(hr)) { return hr; }
+    BYTE* dst = nullptr;
+    DWORD maxLen = 0, curLen = 0;
+    hr = b->Lock(&dst, &maxLen, &curLen);
+    if (FAILED(hr)) { return hr; }
+    memcpy(dst, data, size);
+    b->Unlock();
+    hr = b->SetCurrentLength(static_cast<DWORD>(size));
+    if (SUCCEEDED(hr)) { hr = s->AddBuffer(b.Get()); }
+    if (SUCCEEDED(hr)) { hr = s->SetSampleTime(timeHns); }
+    if (SUCCEEDED(hr)) { hr = s->SetSampleDuration(durHns); }
+    if (FAILED(hr)) { return hr; }
+    *out = s.Detach();
+    return S_OK;
+}
+
+bool BenchWriteFile(const std::wstring& path, const std::vector<uint8_t>& bytes)
+{
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || f == nullptr) {
+        return false;
+    }
+    const size_t n = bytes.empty() ? 0u : fwrite(bytes.data(), 1, bytes.size(), f);
+    fclose(f);
+    return n == bytes.size();
+}
+
+struct ModuleGuard {
+    HMODULE h = nullptr;
+    ModuleGuard() = default;
+    ~ModuleGuard() { Reset(); }
+    ModuleGuard(const ModuleGuard&) = delete;
+    ModuleGuard& operator=(const ModuleGuard&) = delete;
+    bool Load(const wchar_t* path)
+    {
+        Reset();
+        h = LoadLibraryW(path);
+        return h != nullptr;
+    }
+    void Reset()
+    {
+        if (h != nullptr) {
+            FreeLibrary(h);
+            h = nullptr;
+        }
+    }
+    HMODULE Get() const { return h; }
+};
+
+int RunBenchOursMft(const Options& o, const BenchOptions& bo,
+                    const std::vector<std::vector<uint8_t>>& nv12, BenchMetrics& m)
+{
+    const uint32_t frames = static_cast<uint32_t>(nv12.size());
+    m.depth = (o.depth <= 1u) ? 1u : 2u;
+    m.deblockMode = "waves";
+    m.gpuBusyAvg = "n/a (lab-only)";
+    m.gpuBusyP95 = "n/a (lab-only)";
+
+    // Declared before every COM interface created from the DLL so C++ reverse
+    // destruction order guarantees all Release() calls complete before FreeLibrary
+    // runs on every normal and early-return path.
+    ModuleGuard loadedDll;
+    if (!bo.mftDll.empty() && !loadedDll.Load(bo.mftDll.c_str())) {
+        printf("  FAIL LoadLibraryW(%ls) error %lu\n", bo.mftDll.c_str(), GetLastError());
+        m.status = "load_dll_failed";
+        return 2;
+    }
+
+    std::vector<uint8_t> stream;
+    stream.reserve(static_cast<size_t>(o.bitrate / 8u) * frames / o.fps + 65536u);
+    std::vector<double> submitMs(frames, 0.0);
+    std::vector<double> e2eSamples;
+    e2eSamples.reserve(frames);
+    uint32_t outIdx = 0;
+    bool drained = false, failed = false;
+    double tWallStart = 0.0, tWallEnd = 0.0;
+
+    {
+        ComPtr<IMFTransform> mft;
+        HRESULT hr = E_FAIL;
+        if (loadedDll.Get() != nullptr) {
+            using PfnCreate = HRESULT(__stdcall*)(REFIID, void**);
+            using PfnGetClass = HRESULT(__stdcall*)(REFCLSID, REFIID, void**);
+            auto pfnCreate = reinterpret_cast<PfnCreate>(
+                GetProcAddress(loadedDll.Get(), "Bc250CreateH264EncoderMFT"));
+            if (pfnCreate) {
+                hr = pfnCreate(__uuidof(IMFTransform), reinterpret_cast<void**>(&mft));
+            } else {
+                auto pfnClass = reinterpret_cast<PfnGetClass>(
+                    GetProcAddress(loadedDll.Get(), "DllGetClassObject"));
+                if (pfnClass) {
+                    ComPtr<IClassFactory> cf;
+                    hr = pfnClass(CLSID_Bc250H264EncoderMFT, __uuidof(IClassFactory),
+                                  reinterpret_cast<void**>(&cf));
+                    if (SUCCEEDED(hr) && cf) {
+                        hr = cf->CreateInstance(nullptr, __uuidof(IMFTransform),
+                                                reinterpret_cast<void**>(&mft));
+                    }
+                }
+            }
+        } else {
+            hr = CoCreateInstance(CLSID_Bc250H264EncoderMFT, nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(IMFTransform), reinterpret_cast<void**>(&mft));
+        }
+        if (FAILED(hr) || !mft) {
+            printf("  FAIL instantiate Bc250H264EncoderMFT: 0x%08lX\n", static_cast<unsigned long>(hr));
+            m.status = "mft_create_failed";
+            return 2;
+        }
+
+        {
+            HMODULE mod = loadedDll.Get();
+            if (!mod) {
+                void* vtblEntry = *reinterpret_cast<void* const*>(mft.Get());
+                GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   static_cast<LPCWSTR>(vtblEntry), &mod);
+            }
+            wchar_t dllPath[MAX_PATH] = {};
+            if (mod && GetModuleFileNameW(mod, dllPath, MAX_PATH) > 0) {
+                printf("  loaded MFT DLL: %ls\n", dllPath);
+            }
+        }
+
+        ComPtr<IMFAttributes> attrs;
+        hr = mft->GetAttributes(&attrs);
+        if (SUCCEEDED(hr)) { hr = attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1); }
+
+        ComPtr<ID3D11Device> device;
+        ComPtr<IMFDXGIDeviceManager> manager;
+        if (SUCCEEDED(hr) && HaveBc250Adapter()) {
+            hr = CreateTestDevice(&device);
+            if (SUCCEEDED(hr)) {
+                ComPtr<ID3D10Multithread> mt;
+                if (SUCCEEDED(device->QueryInterface(__uuidof(ID3D10Multithread),
+                                                     reinterpret_cast<void**>(&mt)))) {
+                    mt->SetMultithreadProtected(TRUE);
+                }
+                UINT token = 0;
+                hr = MFCreateDXGIDeviceManager(&token, &manager);
+                if (SUCCEEDED(hr)) { hr = manager->ResetDevice(device.Get(), token); }
+                if (SUCCEEDED(hr)) {
+                    hr = mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+                                             reinterpret_cast<ULONG_PTR>(manager.Get()));
+                }
+            }
+        }
+
+        ComPtr<IMFMediaType> outType;
+        if (SUCCEEDED(hr)) { hr = BenchMakeVideoType(MFVideoFormat_H264, o.width, o.height, o.fps, &outType); }
+        if (SUCCEEDED(hr)) { hr = outType->SetUINT32(MF_MT_AVG_BITRATE, o.bitrate); }
+        if (SUCCEEDED(hr)) { hr = outType->SetUINT32(MF_MT_MAX_KEYFRAME_SPACING, o.gop); }
+        if (SUCCEEDED(hr)) {
+            hr = outType->SetUINT32(MF_MT_MPEG2_PROFILE,
+                                    static_cast<UINT32>(eAVEncH264VProfile_ConstrainedBase));
+        }
+        if (SUCCEEDED(hr)) { hr = mft->SetOutputType(0, outType.Get(), 0); }
+
+        ComPtr<IMFMediaType> inType;
+        if (SUCCEEDED(hr)) { hr = BenchMakeVideoType(MFVideoFormat_NV12, o.width, o.height, o.fps, &inType); }
+        if (SUCCEEDED(hr)) { hr = mft->SetInputType(0, inType.Get(), 0); }
+
+        ComPtr<ICodecAPI> codec;
+        if (SUCCEEDED(hr) &&
+            SUCCEEDED(mft->QueryInterface(__uuidof(ICodecAPI), reinterpret_cast<void**>(&codec)))) {
+            VARIANT v;
+            VariantInit(&v);
+            v.vt = VT_UI4;
+            v.ulVal = static_cast<ULONG>(eAVEncCommonRateControlMode_CBR);
+            codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+            v.ulVal = o.bitrate;
+            codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+            v.ulVal = o.gop;
+            codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &v);
+            VariantClear(&v);
+            v.vt = VT_BOOL;
+            v.boolVal = (m.depth <= 1u) ? VARIANT_TRUE : VARIANT_FALSE;
+            codec->SetValue(&CODECAPI_AVLowLatencyMode, &v);
+            VariantClear(&v);
+        }
+
+        ComPtr<IMFMediaEventGenerator> events;
+        if (SUCCEEDED(hr)) {
+            hr = mft->QueryInterface(__uuidof(IMFMediaEventGenerator),
+                                     reinterpret_cast<void**>(&events));
+        }
+        if (SUCCEEDED(hr)) { hr = mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0); }
+        if (SUCCEEDED(hr)) { hr = mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0); }
+        if (FAILED(hr)) {
+            printf("  FAIL configure/start ours-mft: 0x%08lX\n", static_cast<unsigned long>(hr));
+            ComPtr<IMFShutdown> sdFail;
+            if (SUCCEEDED(mft->QueryInterface(__uuidof(IMFShutdown), reinterpret_cast<void**>(&sdFail)))) {
+                sdFail->Shutdown();
+            }
+            m.status = "mft_start_failed";
+            return 2;
+        }
+
+        const int64_t duration = 10000000LL / o.fps;
+        uint32_t fed = 0;
+        bool eos = false;
+
+        for (;;) {
+            ComPtr<IMFMediaEvent> ev;
+            hr = events->GetEvent(0, &ev);
+            if (FAILED(hr)) {
+                printf("  FAIL GetEvent: 0x%08lX\n", static_cast<unsigned long>(hr));
+                failed = true;
+                break;
+            }
+            MediaEventType type = MEUnknown;
+            ev->GetType(&type);
+            if (type == METransformNeedInput) {
+                if (fed < frames) {
+                    ComPtr<IMFSample> s;
+                    hr = BenchMakeSample(nv12[fed].data(), nv12[fed].size(),
+                                         static_cast<int64_t>(fed) * duration, duration, &s);
+                    if (FAILED(hr)) {
+                        failed = true;
+                        break;
+                    }
+                    const double tNow = NowMs();
+                    submitMs[fed] = tNow;
+                    if (fed == 0u && o.timingSkip == 0u) {
+                        tWallStart = tNow;
+                    }
+                    hr = mft->ProcessInput(0, s.Get(), 0);
+                    if (FAILED(hr)) {
+                        printf("  FAIL ProcessInput(%u): 0x%08lX\n", fed, static_cast<unsigned long>(hr));
+                        failed = true;
+                        break;
+                    }
+                    ++fed;
+                } else if (!eos) {
+                    eos = true;
+                    mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                    mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+                }
+            } else if (type == METransformHaveOutput) {
+                MFT_OUTPUT_DATA_BUFFER buf = {};
+                DWORD status = 0;
+                hr = mft->ProcessOutput(0, 1, &buf, &status);
+                const double tOut = NowMs();
+                if (FAILED(hr)) {
+                    printf("  FAIL ProcessOutput: 0x%08lX\n", static_cast<unsigned long>(hr));
+                    failed = true;
+                    break;
+                }
+                ComPtr<IMFSample> out;
+                out.Attach(buf.pSample);
+                if (buf.pEvents != nullptr) { buf.pEvents->Release(); }
+                ComPtr<IMFMediaBuffer> b;
+                hr = out->ConvertToContiguousBuffer(&b);
+                if (SUCCEEDED(hr)) {
+                    BYTE* data = nullptr;
+                    DWORD maxLen = 0, curLen = 0;
+                    hr = b->Lock(&data, &maxLen, &curLen);
+                    if (SUCCEEDED(hr)) {
+                        stream.insert(stream.end(), data, data + curLen);
+                        b->Unlock();
+                    }
+                }
+                if (FAILED(hr)) {
+                    failed = true;
+                    break;
+                }
+                if (outIdx < frames) {
+                    if (o.timingSkip > 0u && outIdx + 1u == o.timingSkip) {
+                        tWallStart = tOut;
+                    }
+                    if (outIdx >= o.timingSkip) {
+                        e2eSamples.push_back(tOut - submitMs[outIdx]);
+                    }
+                    if (outIdx + 1u == frames) {
+                        tWallEnd = tOut;
+                    }
+                }
+                ++outIdx;
+            } else if (type == METransformDrainComplete) {
+                drained = true;
+                break;
+            } else if (type == MEError) {
+                HRESULT st = E_FAIL;
+                ev->GetStatus(&st);
+                printf("  FAIL MEError: 0x%08lX\n", static_cast<unsigned long>(st));
+                failed = true;
+                break;
+            }
+        }
+
+        mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        ComPtr<IMFShutdown> sd;
+        if (SUCCEEDED(mft->QueryInterface(__uuidof(IMFShutdown), reinterpret_cast<void**>(&sd)))) {
+            sd->Shutdown();
+        }
+    }
+
+    // All COM interfaces from loadedDll have been released above.
+    loadedDll.Reset();
+
+    if (failed || !drained || outIdx != frames) {
+        m.status = "encode_failed";
+        return 1;
+    }
+    if (!bo.out264.empty() && !BenchWriteFile(bo.out264, stream)) {
+        printf("  FAIL could not write %ls\n", bo.out264.c_str());
+        m.status = "write_failed";
+        return 2;
+    }
+    const uint32_t timed = (frames > o.timingSkip) ? (frames - o.timingSkip) : frames;
+    m.frames = outIdx;
+    m.encodedBytes = stream.size();
+    m.actualKbps = (static_cast<double>(stream.size()) * 8.0 * o.fps) / (1000.0 * frames);
+    m.e2eAvg = MeanValues(e2eSamples);
+    m.e2eP95 = Percentile95(e2eSamples);
+    m.wallFps = (tWallEnd > tWallStart) ? (1000.0 * timed / (tWallEnd - tWallStart)) : 0.0;
+    m.status = "ok";
+    return 0;
+}
+
+int RunBenchOursCore(const Options& o, const BenchOptions& bo,
+                     const std::vector<std::vector<uint8_t>>& nv12, BenchMetrics& m)
+{
+    const uint32_t frames = static_cast<uint32_t>(nv12.size());
+    m.deblockMode = WideToAscii(bo.deblockLabel);
+    if (!HaveBc250Adapter()) {
+        printf("  FAIL ours-core requires a BC-250 (1002:13FE) adapter\n");
+        m.status = "no_bc250_adapter";
+        return 2;
+    }
+
+    EncoderConfig cfg;
+    cfg.width = o.width;
+    cfg.height = o.height;
+    cfg.fpsNum = o.fps;
+    cfg.fpsDen = 1;
+    cfg.gopSize = o.gop;
+    cfg.meanBitRate = o.bitrate;
+    cfg.rateControl = RateControl::Cbr;
+    cfg.deblocking = true;
+    cfg.chromaQpIndexOffset = o.chromaQpOffset;
+    cfg.lambdaScale = o.lambdaScale;
+    cfg.skipBiasScale = o.skipBiasScale;
+    cfg.rcGainScale = o.rcGainScale;
+
+    ComPtr<ID3D11Device> device;
+    HRESULT hr = CreateTestDevice(&device);
+    if (FAILED(hr)) {
+        printf("  FAIL CreateTestDevice: 0x%08lX\n", static_cast<unsigned long>(hr));
+        m.status = "device_failed";
+        return 2;
+    }
+    Encoder enc;
+    hr = enc.Initialize(device.Get(), cfg);
+    if (FAILED(hr)) {
+        printf("  FAIL Encoder::Initialize: 0x%08lX\n", static_cast<unsigned long>(hr));
+        m.status = "init_failed";
+        return 2;
+    }
+    hr = enc.SetPipelineDepth((o.depth <= 1u) ? 1u : o.depth);
+    if (FAILED(hr)) {
+        printf("  FAIL SetPipelineDepth: 0x%08lX\n", static_cast<unsigned long>(hr));
+        enc.Shutdown();
+        m.status = "depth_failed";
+        return 2;
+    }
+    const uint32_t depth = enc.PipelineDepth();
+    m.depth = depth;
+
+    std::vector<uint8_t> stream, au;
+    stream.reserve(static_cast<size_t>(o.bitrate / 8u) * frames / o.fps + 65536u);
+    std::vector<double> submitMs(frames, 0.0);
+    std::vector<double> e2eSamples, gpuSamples;
+    e2eSamples.reserve(frames);
+    gpuSamples.reserve(frames);
+    uint32_t outIdx = 0;
+    double tWallStart = 0.0, tWallEnd = 0.0;
+    const size_t yBytes = static_cast<size_t>(o.width) * o.height;
+
+    for (uint32_t i = 0; i < frames + depth - 1u; ++i) {
+        if (i < frames) {
+            GpuFrameInput in;
+            in.kind = InputKind::Nv12Sys;
+            in.planeY = nv12[i].data();
+            in.planeCb = nv12[i].data() + yBytes;
+            in.pitchY = o.width;
+            in.pitchC = o.width;
+            const double tNow = NowMs();
+            submitMs[i] = tNow;
+            if (i == 0u && o.timingSkip == 0u) {
+                tWallStart = tNow;
+            }
+            hr = enc.SubmitFrame(in, false);
+            if (FAILED(hr)) {
+                printf("  FAIL SubmitFrame(%u): 0x%08lX\n", i, static_cast<unsigned long>(hr));
+                enc.Shutdown();
+                m.status = "submit_failed";
+                return 2;
+            }
+        }
+        if (enc.Pending() > 0 && (enc.Pending() >= depth || i >= frames)) {
+            FrameStats st;
+            hr = enc.RetireFrame(au, &st);
+            const double tOut = NowMs();
+            if (FAILED(hr)) {
+                printf("  FAIL RetireFrame(%u): 0x%08lX\n", outIdx, static_cast<unsigned long>(hr));
+                enc.Shutdown();
+                m.status = "retire_failed";
+                return 2;
+            }
+            stream.insert(stream.end(), au.begin(), au.end());
+            if (o.timingSkip > 0u && outIdx + 1u == o.timingSkip) {
+                tWallStart = tOut;
+            }
+            if (outIdx >= o.timingSkip) {
+                e2eSamples.push_back(tOut - submitMs[outIdx]);
+                if (st.gpuTimingValid && st.gpuMs > 0.0) {
+                    gpuSamples.push_back(st.gpuMs);
+                }
+            }
+            if (outIdx + 1u == frames) {
+                tWallEnd = tOut;
+            }
+            ++outIdx;
+        }
+    }
+    enc.Shutdown();
+
+    if (outIdx != frames) {
+        m.status = "frame_count_mismatch";
+        return 1;
+    }
+    if (!bo.out264.empty() && !BenchWriteFile(bo.out264, stream)) {
+        printf("  FAIL could not write %ls\n", bo.out264.c_str());
+        m.status = "write_failed";
+        return 2;
+    }
+    const uint32_t timed = (frames > o.timingSkip) ? (frames - o.timingSkip) : frames;
+    m.frames = outIdx;
+    m.encodedBytes = stream.size();
+    m.actualKbps = (static_cast<double>(stream.size()) * 8.0 * o.fps) / (1000.0 * frames);
+    if (!gpuSamples.empty()) {
+        m.gpuBusyAvg = FormatDouble(MeanValues(gpuSamples), 3);
+        m.gpuBusyP95 = FormatDouble(Percentile95(gpuSamples), 3);
+    } else {
+        m.gpuBusyAvg = "n/a (ts-unavailable)";
+        m.gpuBusyP95 = "n/a (ts-unavailable)";
+    }
+    m.e2eAvg = MeanValues(e2eSamples);
+    m.e2eP95 = Percentile95(e2eSamples);
+    m.wallFps = (tWallEnd > tWallStart) ? (1000.0 * timed / (tWallEnd - tWallStart)) : 0.0;
+    m.status = "ok";
+    return 0;
+}
+
+int RunBenchInbox(const Options& o, const BenchOptions& bo,
+                  const std::vector<std::vector<uint8_t>>& nv12, BenchMetrics& m)
+{
+    const uint32_t frames = static_cast<uint32_t>(nv12.size());
+    m.depth = 1u;
+    m.deblockMode = "inbox";
+    m.gpuBusyAvg = "n/a (cpu)";
+    m.gpuBusyP95 = "n/a (cpu)";
+
+    ComPtr<IMFTransform> mft;
+    HRESULT hr = CoCreateInstance(kBenchInboxH264Clsid, nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(IMFTransform), reinterpret_cast<void**>(&mft));
+    if (FAILED(hr)) {
+        printf("  FAIL CoCreateInstance(inbox H264): 0x%08lX\n", static_cast<unsigned long>(hr));
+        m.status = "inbox_create_failed";
+        return 2;
+    }
+    ComPtr<IMFMediaType> outType;
+    hr = BenchMakeVideoType(MFVideoFormat_H264, o.width, o.height, o.fps, &outType);
+    if (SUCCEEDED(hr)) { hr = outType->SetUINT32(MF_MT_AVG_BITRATE, o.bitrate); }
+    if (SUCCEEDED(hr)) {
+        hr = outType->SetUINT32(MF_MT_MPEG2_PROFILE,
+                                static_cast<UINT32>(eAVEncH264VProfile_ConstrainedBase));
+    }
+    if (SUCCEEDED(hr)) { hr = mft->SetOutputType(0, outType.Get(), 0); }
+    ComPtr<IMFMediaType> inType;
+    if (SUCCEEDED(hr)) { hr = BenchMakeVideoType(MFVideoFormat_NV12, o.width, o.height, o.fps, &inType); }
+    if (SUCCEEDED(hr)) { hr = mft->SetInputType(0, inType.Get(), 0); }
+    if (FAILED(hr)) {
+        printf("  FAIL configure inbox H264: 0x%08lX\n", static_cast<unsigned long>(hr));
+        m.status = "inbox_config_failed";
+        return 2;
+    }
+    ComPtr<ICodecAPI> codec;
+    if (SUCCEEDED(mft->QueryInterface(__uuidof(ICodecAPI), reinterpret_cast<void**>(&codec)))) {
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_UI4;
+        v.ulVal = static_cast<ULONG>(eAVEncCommonRateControlMode_CBR);
+        codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+        v.ulVal = o.bitrate;
+        codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+        v.ulVal = o.gop;
+        codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &v);
+        v.ulVal = 0;
+        codec->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v);
+        VariantClear(&v);
+    }
+
+    MFT_OUTPUT_STREAM_INFO osi = {};
+    mft->GetOutputStreamInfo(0, &osi);
+    const bool provides = (osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
+                                          MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
+    const DWORD outBytes = osi.cbSize ? osi.cbSize : (o.width * o.height * 2u);
+    mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+
+    const int64_t duration = 10000000LL / o.fps;
+    std::vector<uint8_t> stream;
+    stream.reserve(static_cast<size_t>(o.bitrate / 8u) * frames / o.fps + 65536u);
+    std::vector<double> submitMs(frames, 0.0);
+    std::vector<double> e2eSamples;
+    e2eSamples.reserve(frames);
+    uint32_t outIdx = 0;
+    double tWallStart = 0.0, tWallEnd = 0.0;
+
+    auto pull = [&]() -> HRESULT {
+        for (;;) {
+            MFT_OUTPUT_DATA_BUFFER buf = {};
+            ComPtr<IMFSample> allocated;
+            if (!provides) {
+                HRESULT h = MFCreateSample(&allocated);
+                if (FAILED(h)) { return h; }
+                ComPtr<IMFMediaBuffer> b;
+                h = MFCreateMemoryBuffer(outBytes, &b);
+                if (FAILED(h)) { return h; }
+                h = allocated->AddBuffer(b.Get());
+                if (FAILED(h)) { return h; }
+                buf.pSample = allocated.Get();
+            }
+            DWORD status = 0;
+            HRESULT h = mft->ProcessOutput(0, 1, &buf, &status);
+            if (h == MF_E_TRANSFORM_NEED_MORE_INPUT) { return S_OK; }
+            if (h == MF_E_TRANSFORM_STREAM_CHANGE) { continue; }
+            if (FAILED(h)) { return h; }
+            const double tOut = NowMs();
+            ComPtr<IMFSample> s;
+            if (buf.pSample == allocated.Get()) { s.CopyFrom(buf.pSample); }
+            else { s.Attach(buf.pSample); }
+            if (buf.pEvents != nullptr) { buf.pEvents->Release(); }
+            ComPtr<IMFMediaBuffer> b;
+            h = s->ConvertToContiguousBuffer(&b);
+            if (FAILED(h)) { return h; }
+            BYTE* data = nullptr;
+            DWORD maxLen = 0, curLen = 0;
+            h = b->Lock(&data, &maxLen, &curLen);
+            if (FAILED(h)) { return h; }
+            stream.insert(stream.end(), data, data + curLen);
+            b->Unlock();
+            if (outIdx < frames) {
+                if (o.timingSkip > 0u && outIdx + 1u == o.timingSkip) {
+                    tWallStart = tOut;
+                }
+                if (outIdx >= o.timingSkip) {
+                    e2eSamples.push_back(tOut - submitMs[outIdx]);
+                }
+                if (outIdx + 1u == frames) {
+                    tWallEnd = tOut;
+                }
+            }
+            ++outIdx;
+        }
+    };
+
+    for (uint32_t i = 0; i < frames; ++i) {
+        ComPtr<IMFSample> s;
+        hr = BenchMakeSample(nv12[i].data(), nv12[i].size(),
+                             static_cast<int64_t>(i) * duration, duration, &s);
+        if (FAILED(hr)) { break; }
+        const double tNow = NowMs();
+        submitMs[i] = tNow;
+        if (i == 0u && o.timingSkip == 0u) {
+            tWallStart = tNow;
+        }
+        hr = mft->ProcessInput(0, s.Get(), 0);
+        if (hr == MF_E_NOTACCEPTING) {
+            hr = pull();
+            if (SUCCEEDED(hr)) {
+                submitMs[i] = NowMs();
+                hr = mft->ProcessInput(0, s.Get(), 0);
+            }
+        }
+        if (FAILED(hr)) { break; }
+        hr = pull();
+        if (FAILED(hr)) { break; }
+    }
+    if (SUCCEEDED(hr)) {
+        mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+        hr = pull();
+    }
+    mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+
+    if (FAILED(hr) || outIdx != frames) {
+        printf("  FAIL inbox encode hr=0x%08lX outputs=%u/%u\n",
+               static_cast<unsigned long>(hr), outIdx, frames);
+        m.status = "inbox_encode_failed";
+        return 1;
+    }
+    if (!bo.out264.empty() && !BenchWriteFile(bo.out264, stream)) {
+        printf("  FAIL could not write %ls\n", bo.out264.c_str());
+        m.status = "write_failed";
+        return 2;
+    }
+    const uint32_t timed = (frames > o.timingSkip) ? (frames - o.timingSkip) : frames;
+    m.frames = outIdx;
+    m.encodedBytes = stream.size();
+    m.actualKbps = (static_cast<double>(stream.size()) * 8.0 * o.fps) / (1000.0 * frames);
+    m.e2eAvg = MeanValues(e2eSamples);
+    m.e2eP95 = Percentile95(e2eSamples);
+    m.wallFps = (tWallEnd > tWallStart) ? (1000.0 * timed / (tWallEnd - tWallStart)) : 0.0;
+    m.status = "ok";
+    return 0;
+}
+
+int RunBench(const Options& o, const BenchOptions& bo)
+{
+    BenchMetrics m;
+    m.encoder = WideToAscii(bo.encoder);
+    m.clip = bo.clipName.empty()
+                 ? (bo.inputYuv.empty() ? std::string("synthetic") : StemFromPath(bo.inputYuv))
+                 : WideToAscii(bo.clipName);
+    m.bitrateKbps = o.bitrate / 1000u;
+    m.depth = o.depth;
+    m.deblockMode = WideToAscii(bo.deblockLabel);
+
+    std::vector<std::vector<uint8_t>> nv12;
+    if (!bo.inputYuv.empty()) {
+        if (!LoadYuvAsNv12(bo.inputYuv, bo.inputFmt, o.width, o.height, o.frames, nv12)) {
+            m.status = "input_load_failed";
+            EmitBenchCsv(m, bo.csvRow);
+            return 2;
+        }
+    } else {
+        const uint32_t count = o.frames ? o.frames : 60u;
+        nv12.resize(count);
+        Picture p;
+        p.Allocate(o.width, o.height);
+        const size_t yBytes = static_cast<size_t>(o.width) * o.height;
+        const size_t uvPlane = static_cast<size_t>(o.width / 2u) * (o.height / 2u);
+        for (uint32_t i = 0; i < count; ++i) {
+            MakeSyntheticPicture(p, o.still ? 0u : i);
+            nv12[i].resize(yBytes + uvPlane * 2u);
+            memcpy(nv12[i].data(), p.y.data(), yBytes);
+            uint8_t* dst = nv12[i].data() + yBytes;
+            for (size_t k = 0; k < uvPlane; ++k) {
+                dst[k * 2u] = p.cb[k];
+                dst[k * 2u + 1u] = p.cr[k];
+            }
+        }
+    }
+
+    int rc = 2;
+    if (_wcsicmp(bo.encoder.c_str(), L"ours-mft") == 0) {
+        rc = RunBenchOursMft(o, bo, nv12, m);
+    } else if (_wcsicmp(bo.encoder.c_str(), L"ours-core") == 0) {
+        rc = RunBenchOursCore(o, bo, nv12, m);
+    } else if (_wcsicmp(bo.encoder.c_str(), L"inbox") == 0) {
+        rc = RunBenchInbox(o, bo, nv12, m);
+    } else {
+        printf("  FAIL unknown --bench encoder %ls (expected ours-mft, ours-core, or inbox)\n",
+               bo.encoder.c_str());
+        m.status = "unknown_encoder";
+    }
+    EmitBenchCsv(m, bo.csvRow);
+    return rc;
+}
+
 struct MfInit {
     HRESULT hr = E_FAIL;
     MfInit()
@@ -2195,12 +3117,15 @@ int32_t ArgI(int argc, wchar_t** argv, int i, int32_t fallback)
 void Usage()
 {
     printf("usage: mfthost.exe [--selftest|--encode|--mft|--compare|--sinkwriter|--all]\n");
+    printf("                   [--bench ours-mft|ours-core|inbox]\n");
     printf("                   [--width N] [--height N] [--frames N] [--qp N] [--bitrate N]\n");
     printf("                   [--gop N] [--fps N] [--deblock] [--gpu-source] [--still] [--cbr]\n");
     printf("                   [--timing-skip N] [--depth N] [--deblock-mode rows|waves|serial]\n");
     printf("                   [--ours-qp N] [--verbose]\n");
     printf("                   [--chroma-qp-offset N] [--lambda-scale N] [--skip-bias-scale N]\n");
     printf("                   [--rc-gain N]\n");
+    printf("                   [--input-yuv <path>] [--input-fmt i420|nv12] [--clip-name <name>]\n");
+    printf("                   [--out-264 <path>] [--csv-row <path>] [--mft-dll <path>]\n");
     printf("                   [--out <directory>]\n");
 }
 
@@ -2213,8 +3138,9 @@ int wmain(int argc, wchar_t** argv)
     // first mistaken for a hang before main.
     setvbuf(stdout, nullptr, _IONBF, 0);
     Options o;
+    BenchOptions bo;
     bool doSelf = false, doEncode = false, doMft = false, doCompare = false, doSink = false;
-    bool doTexin = false;
+    bool doTexin = false, doBench = false;
     bool any = false;
     for (int i = 1; i < argc; ++i) {
         const wchar_t* a = argv[i];
@@ -2277,13 +3203,16 @@ int wmain(int argc, wchar_t** argv)
             if (wcscmp(m, L"waves") == 0 || wcscmp(m, L"wavefront") == 0) {
                 SetEnvironmentVariableA("BC250_MFT_DEBLOCK", "waves");
                 SetEnvironmentVariableA("BC250_MFT_SERIAL_DEBLOCK", nullptr);
+                bo.deblockLabel = L"waves";
             } else if (wcscmp(m, L"serial") == 0) {
                 SetEnvironmentVariableA("BC250_MFT_SERIAL_DEBLOCK", "1");
+                bo.deblockLabel = L"serial";
             } else if (wcscmp(m, L"rows") == 0) {
                 // Named, not cleared: Waves is the default since the audit of 2026-10-10 (A11), so
                 // clearing the variable would run the case the caller did not ask for.
                 SetEnvironmentVariableA("BC250_MFT_DEBLOCK", "rows");
                 SetEnvironmentVariableA("BC250_MFT_SERIAL_DEBLOCK", nullptr);
+                bo.deblockLabel = L"rows";
             } else {
                 wprintf(L"--deblock-mode takes rows, waves or serial\n");
                 return 2;
@@ -2302,6 +3231,21 @@ int wmain(int argc, wchar_t** argv)
             o.verbose = true;
         } else if (wcscmp(a, L"--out") == 0 && i + 1 < argc) {
             o.outDir = argv[i + 1]; ++i;
+        } else if (wcscmp(a, L"--bench") == 0 && i + 1 < argc) {
+            doBench = true; any = true;
+            bo.encoder = argv[i + 1]; ++i;
+        } else if (wcscmp(a, L"--input-yuv") == 0 && i + 1 < argc) {
+            bo.inputYuv = argv[i + 1]; ++i;
+        } else if (wcscmp(a, L"--input-fmt") == 0 && i + 1 < argc) {
+            bo.inputFmt = argv[i + 1]; ++i;
+        } else if (wcscmp(a, L"--clip-name") == 0 && i + 1 < argc) {
+            bo.clipName = argv[i + 1]; ++i;
+        } else if (wcscmp(a, L"--out-264") == 0 && i + 1 < argc) {
+            bo.out264 = argv[i + 1]; ++i;
+        } else if (wcscmp(a, L"--csv-row") == 0 && i + 1 < argc) {
+            bo.csvRow = argv[i + 1]; ++i;
+        } else if (wcscmp(a, L"--mft-dll") == 0 && i + 1 < argc) {
+            bo.mftDll = argv[i + 1]; ++i;
         } else {
             printf("unknown option %ls\n", a);
             Usage();
@@ -2321,7 +3265,7 @@ int wmain(int argc, wchar_t** argv)
         rc |= RunSelfTest();
         printf("\n");
     }
-    if (doEncode || doMft || doTexin || doCompare || doSink) {
+    if (doEncode || doMft || doTexin || doCompare || doSink || doBench) {
         MfInit mf;
         if (FAILED(mf.hr)) {
             printf("MFStartup failed 0x%08lX\n", static_cast<unsigned long>(mf.hr));
@@ -2345,6 +3289,10 @@ int wmain(int argc, wchar_t** argv)
         }
         if (doSink) {
             rc |= RunSinkWriter(o);
+            printf("\n");
+        }
+        if (doBench) {
+            rc |= RunBench(o, bo);
             printf("\n");
         }
     }

@@ -130,7 +130,7 @@ $actual = @(
         if ($defs.Count -ne 1) { throw "Expected one definition of $name" }
         $defs[0].Value
     }
-    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG', 'PHX_DCN_OTG_VTIMING_CTX',
+    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG', 'PHX_DCN_OTG_VTIMING_REGS', 'PHX_DCN_OTG_VTIMING_CTX',
                       'PHX_DCN_PWM_SCALE', 'PHX_DCN_PWM_WRITE', 'PHX_DCN_VSYNC_CHANGE',
                       'PHX_DCN_SMU_CTX') {
         $snap = [regex]::Matches($dcnText, "(?ms)^typedef struct _$name \{.*?^\} $name;")
@@ -181,7 +181,7 @@ $actual = @(
                       'WaitGopScanout', 'CheckGopPrimary', 'RestoreGopSurface', 'FirstError',
                       'RestoreGopTiming', 'RestoreCore', 'SetExternalPowerState',
                       'SmuIoRead', 'SmuIoWrite', 'SmuIoStall', 'InitSmuIo',
-                      'MapSmuTxStatus', 'SendSmuClock', 'SendSmuSimple') {
+                      'MapSmuTxStatus', 'SendSmuClock') {
         $defs = [regex]::Matches($dcnText, "(?ms)^static (?:NTSTATUS|void|UCHAR|ULONG|BOOLEAN|int)\r?\nPhxDcn$name\([^;{}]*\)\r?\n\{.*?^\}")
         if ($defs.Count -ne 1) { throw "Expected one definition of PhxDcn$name" }
         $defs[0].Value
@@ -221,7 +221,7 @@ $actual = @(
     $displayText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\display.c')
     foreach ($entry in 'IsPostFormatSupported', 'DisplayUnmapFramebuffer',
                        'DisplaySetVisibilityPhoenix', 'DisplayUpdateSourceVisible',
-                       'Bc250SystemDisplayEnable', 'Bc250SystemDisplayWrite') {
+                       'SystemDisplayRestorePost', 'Bc250SystemDisplayEnable', 'Bc250SystemDisplayWrite') {
         $body = [regex]::Matches($displayText, "(?ms)^(?:static BOOLEAN|static NTSTATUS|static void|NTSTATUS|void) $entry\([^;{}]*\)\r?\n\{.*?^\}")
         if ($body.Count -ne 1) { throw "Expected one definition of $entry" }
         $body[0].Value

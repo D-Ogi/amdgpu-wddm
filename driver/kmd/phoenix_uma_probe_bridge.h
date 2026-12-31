@@ -541,12 +541,8 @@ Bc250PhxUmaPickProbeOffset(const BC250_PHX_UMA_GEOMETRY *Geo,
             }
             /* Aligned page strictly before relStart. */
             if (relStart >= BC250_PHX_UMA_PAGE_BYTES) {
-                uint64_t before = (relStart & ~(BC250_PHX_UMA_PAGE_BYTES - 1ULL));
-                if (before == relStart) {
-                    before -= BC250_PHX_UMA_PAGE_BYTES;
-                } else if (before >= BC250_PHX_UMA_PAGE_BYTES) {
-                    before -= BC250_PHX_UMA_PAGE_BYTES;
-                }
+                uint64_t before = (relStart & ~(BC250_PHX_UMA_PAGE_BYTES - 1ULL)) -
+                                  BC250_PHX_UMA_PAGE_BYTES;
                 if (Bc250PhxUmaCandidateFree(Geo, WindowStart, WindowEnd, before, ReservedRanges, ReservedCount)) {
                     if (!found || (SearchDown != 0 ? (before > best) : (before < best))) {
                         best = before;

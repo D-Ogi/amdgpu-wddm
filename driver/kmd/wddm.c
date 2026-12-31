@@ -53,7 +53,7 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "umd_submit_guard.h"    // ADR 0022: KMD graphics-family admission guard for UMD contexts and submits
 #include "umd_caps_dispatch.h"   // ADR 0022: GC-family UMDRIVERPRIVATE capability dispatch
 #include "memory_limits.h"       // ADR 0022: hardware-format DMA/IOMMU bounds and paging guards
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_kmd.h"
 #include "phoenix_paging.h"
 #endif
@@ -1712,7 +1712,7 @@ static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
     if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) return FALSE;
 #if defined(WDDM_OTG_HW_ACTIVE_TEST_HOOK)
     return WDDM_OTG_HW_ACTIVE_TEST_HOOK(Device);
-#elif defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#elif defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
         return PhoenixDcn314IsActive(Device);
     return TRUE;
@@ -1757,12 +1757,19 @@ static BOOLEAN WddmHasOwedFlip(_In_ const BC250_SOURCE_SCANOUT* Source)
             *(const volatile unsigned*)&Source->Mpo3.PendingValid != 0u) ? TRUE : FALSE;
 }
 
+// Both records count: the object the plane reads now and the one a deferred restore will program. Matching one
+// too many only costs a bridge restore before the free; matching one too few frees storage the plane still
+// names or the restore still needs.
 static BOOLEAN WddmAllocationScanned(_In_ const BC250_WDDM* Wddm, ULONGLONG Serial)
 {
     ULONG s, count = WddmActiveSources(Wddm);
-    for (s = 0; s < count; s++)
+    for (s = 0; s < count; s++) {
         if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject, 0, 0) == (LONG64)Serial)
             return TRUE;
+        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].PendingScanoutObject, 0, 0) ==
+            (LONG64)Serial)
+            return TRUE;
+    }
     return FALSE;
 }
 
@@ -1785,7 +1792,7 @@ static void WddmReadGpuClockDirql(_In_ BC250_DEVICE* Device, _Out_ ULONGLONG* Fr
     unsigned long hi = 0, lo = 0;
 
     *Frequency = gpuHz;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && (Device->Mmio != NULL || PhoenixKmdIsLiveWddm(Device)) &&
         Device->ClockTsc.MmioValid != 0 &&
 #else
@@ -2181,7 +2188,7 @@ static void WddmRecordCompletionLocked(BC250_WDDM* Wddm, UINT FenceId, UINT Node
     Wddm->CompletionPending[NodeOrdinal] = 1;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, UINT FenceId, BOOLEAN QueueReportDpc)
 {
     BC250_WDDM* wddm;
@@ -2198,17 +2205,15 @@ void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal,
         KeReleaseSpinLock(&wddm->Lock, irql);
         return;
     }
-    if (wddm->CompletionPending[NodeOrdinal] != 0 &&
-        (INT)(FenceId - (UINT)wddm->SubmittedFence[NodeOrdinal]) <= 0) {
-        stale = TRUE;
-    } else if (wddm->Recovery[NodeOrdinal].CompletedKnown &&
-               (INT)(FenceId - wddm->Recovery[NodeOrdinal].CompletedFence) <= 0) {
-        stale = TRUE;
-    } else if (Bc250HangSchedulerBoundary(&wddm->Recovery[NodeOrdinal],
-                                          wddm->LastReportedValid[NodeOrdinal] != 0,
-                                          (UINT)wddm->LastReportedFence[NodeOrdinal],
-                                          &boundaryFence) &&
-               (INT)(FenceId - boundaryFence) <= 0) {
+    if ((wddm->CompletionPending[NodeOrdinal] != 0 &&
+         (INT)(FenceId - (UINT)wddm->SubmittedFence[NodeOrdinal]) <= 0) ||
+        (wddm->Recovery[NodeOrdinal].CompletedKnown &&
+         (INT)(FenceId - wddm->Recovery[NodeOrdinal].CompletedFence) <= 0) ||
+        (Bc250HangSchedulerBoundary(&wddm->Recovery[NodeOrdinal],
+                                    wddm->LastReportedValid[NodeOrdinal] != 0,
+                                    (UINT)wddm->LastReportedFence[NodeOrdinal],
+                                    &boundaryFence) &&
+         (INT)(FenceId - boundaryFence) <= 0)) {
         stale = TRUE;
     }
     if (!stale) {
@@ -2372,7 +2377,7 @@ static void WddmCompleteSoftware(_Inout_ BC250_DEVICE* Device, UINT FenceId, UIN
             WddmFailSubmission(Device,FenceId,NodeOrdinal);
         return;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->PhoenixKmd != NULL) {
         BOOLEAN nodeClosed;
         KeAcquireSpinLock(&wddm->Lock, &irql);
@@ -2385,10 +2390,12 @@ static void WddmCompleteSoftware(_Inout_ BC250_DEVICE* Device, UINT FenceId, UIN
         }
         return;
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     if (!WddmNodeHasRing(NodeOrdinal)) {
         WddmFailSubmission(Device, FenceId, NodeOrdinal);
         return;
     }
+#endif
 #endif
     KeAcquireSpinLock(&wddm->Lock, &irql);
     if (wddm->WatchdogFaulted[NodeOrdinal]) {
@@ -2465,7 +2472,7 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
                         Why, node);
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmReportPhoenixNodeFault(_Inout_ BC250_DEVICE *Device, ULONG NodeMask, _In_z_ const char *Why)
 {
     BC250_WDDM *wddm;
@@ -3615,7 +3622,7 @@ static BOOLEAN WddmSubmitPagingHardwareRoot(_Inout_ BC250_DEVICE* Device, _Inout
 {
     BC250_PAGING_JOB* job;
     KIRQL irql;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && Device->PhoenixKmd != NULL) {
         if (!PhoenixKmdIsLiveWddm(Device)) return FALSE;
         if (Wddm != NULL) {
@@ -3683,6 +3690,17 @@ static void WddmReleasePreemptedPagingLocked(BC250_WDDM* Wddm)
     Wddm->PagingTail=NULL;
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmPhoenixNodeBusy(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WDDM* Wddm, UINT Node)
+{
+    if ((Wddm->PreemptionPending[Node] == 0 && !Wddm->RejectedPending[Node]) ||
+        !PhoenixKmdIsLiveWddm(Device)) {
+        return FALSE;
+    }
+    return PhoenixKmdNodeBusy(Device, (ULONG)Node);
+}
+#endif
+
 // The report side, at DISPATCH_LEVEL, with the DDI long returned. Completion first, then preemption: that order
 // is what makes DmaPreempted.LastCompletedFenceId the fence dxgkrnl has just been told about, and it means a
 // packet is never reported as completed after it has been declared preempted.
@@ -3726,7 +3744,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
     {
         KIRQL irql;
         BOOLEAN complete, preempt;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         BOOLEAN phoenixBusy = FALSE;
 #endif
         UINT preemptFence = 0, lastFence = 0;
@@ -3795,18 +3813,15 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
             KeReleaseSpinLock(&wddm->Lock, irql);
             continue;
         }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        phoenixBusy = ((wddm->PreemptionPending[node] != 0 || wddm->RejectedPending[node]) &&
-                       PhoenixKmdIsLiveWddm(device))
-                          ? PhoenixKmdNodeBusy(device, (ULONG)node)
-                          : FALSE;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        phoenixBusy = WddmPhoenixNodeBusy(device, wddm, node);
 #endif
         // SubmitCommandVirtual's invalid-parameter contract: the OS retires a
         // rejected fence after prior work. Update our notion without reporting a
         // successful DMA completion for work that was never submitted.
         if (wddm->RejectedPending[node] && !wddm->RefusalPending[node] &&
             wddm->ActiveSubmissions[node] == 0 && wddm->CompletionPending[node] == 0 &&
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
             !phoenixBusy &&
 #endif
             !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmNodeRingPendingLocked(wddm, node)))
@@ -3824,15 +3839,12 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
         // ownership for recovery even if the last hardware fence arrived late.
         preempt = wddm->PreemptionPending[node] != 0 && !wddm->RefusalPending[node] &&
                   wddm->ActiveSubmissions[node] == 0 && wddm->CompletionPending[node] == 0 &&
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
                   !phoenixBusy &&
 #endif
                   !(node == BC250_WDDM_NODE_COPY ? wddm->PagingHwPending : WddmNodeRingPendingLocked(wddm, node)) &&
                   !(node == BC250_WDDM_NODE_COPY && wddm->PagingHead && wddm->WatchdogFaulted[node]);
-        if (preempt)
-        {
-            preempt = Bc250HangReportBegin(&wddm->Recovery[node]) != 0;
-        }
+        preempt = preempt && Bc250HangReportBegin(&wddm->Recovery[node]) != 0;
         if (preempt)
         {
             preemptFence = (UINT)wddm->PreemptionFence[node];
@@ -4843,6 +4855,11 @@ static void WddmSummaryCoreFlip(_In_ BC250_WDDM* Wddm)
     GuardLog("wddm summary: vidpn flip vsyncs %ld armed, %ld acked, %ld refused, %ld completion-deferred, %ld old-buffer-reports",
              device->DcnVsyncArmed, device->DcnVsyncTicks, device->DcnVsyncRefused,
              device->DcnVsyncDeferred, device->DcnVsyncOldBufferReports);
+    // Both sides of a refused generation token, in their own line: the ISR dismissed the event and claimed the
+    // interrupt, and the DPC dropped a report. Neither is a hardware failure, and without the two numbers an
+    // acknowledged vblank that never reached dxgkrnl is invisible here.
+    GuardLog("wddm summary: vsync token refused %ld isr, %ld dpc",
+             device->DcnVsyncAckNoToken, device->DcnVsyncStaleEpoch);
     GuardLog("wddm summary: immediate %ld programmed, %ld same-frame, %ld promoted; Present DMA flips refused %ld",
              device->DcnImmediateFlips, device->DcnImmediateSameFrame, Wddm->ImmediatePromotions,
              Wddm->DmaFlipsRefused);
@@ -5558,7 +5575,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     NTSTATUS status;
     ULONGLONG segmentOffset, segmentLength, tableOffset, tableLength;
     RTL_OSVERSIONINFOW osVersion;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     const BOOLEAN phoenixLive = PhoenixKmdIsLiveWddm(Device);
 #else
     const BOOLEAN phoenixLive = FALSE;
@@ -5743,7 +5760,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     {
         const BOOLEAN aligned =
             ((Device->VramMcBase | (ULONGLONG)Device->VramPhysical.QuadPart) & 0xFFFull) == 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         const BOOLEAN mmioReady = (BOOLEAN)(Device->Mmio != NULL || PhoenixDcn314IsActive(Device));
 #else
         const BOOLEAN mmioReady = (BOOLEAN)(Device->Mmio != NULL);
@@ -7766,7 +7783,7 @@ static NTSTATUS Bc250WddmDestroyDevice(_In_ const HANDLE hDevice)
 static BOOLEAN WddmJournalEligible(const BC250_WDDM_OBJECT *Object,
                                    const struct umd_context_view *View)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Object->Device->PhoenixKmd != NULL)
         return (BOOLEAN)(!Object->SystemContext && View->compute &&
                          View->ip_type == UMD_BLOB_IP_COMPUTE &&
@@ -7998,8 +8015,9 @@ static NTSTATUS Bc250WddmDestroyContext(_In_ const HANDLE hContext)
     // Captures are CPU-only but builders may still be reading their arrays.
     // Join that owner before detaching/freeing the context; the lock outlives it.
     if(wddm){KeEnterCriticalRegion();ExAcquirePushLockExclusive(&wddm->PagingBuildLock);}
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    VidMmForgetContextRoot(object->Device, hContext);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (object->Device->PhoenixKmd != NULL)
+        VidMmForgetContextRoot(object->Device, hContext);
 #endif
     WddmFreeObject(object);
     if(wddm){ExReleasePushLockExclusive(&wddm->PagingBuildLock);KeLeaveCriticalRegion();}
@@ -9845,6 +9863,32 @@ static void WddmCountTransfer(_Inout_ BC250_WDDM* Wddm, _In_ BC250_WDDM_XFER Kin
     }
 }
 
+static void WddmLogBuildPagingBuffer(_In_opt_ BC250_WDDM* Wddm,
+                                     _In_ const DXGKARG_BUILDPAGINGBUFFER* Args)
+{
+    ULONG operation = (ULONG)Args->Operation;
+    ULONG segment = 0;
+
+    (void)WddmFirstCalls(Wddm, WddmDdiBuildPagingBuffer);
+    if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) segment = Args->MapApertureSegment.SegmentId;
+    else if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) segment = Args->MapApertureSegment2.SegmentId;
+    else if (operation == DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) segment = Args->UnmapApertureSegment.SegmentId;
+    if (Wddm != NULL && operation < RTL_NUMBER_OF(Wddm->PagingOpSeen) &&
+        Bc250LogFirst(InterlockedIncrement(&Wddm->PagingOpSeen[operation]), 4) &&
+        KeGetCurrentIrql() <= DISPATCH_LEVEL)
+        GuardLog("wddm: BuildPagingBuffer operation %u segment %u, %u bytes free, pass offset %u", operation, segment,
+                 Args->DmaSize, Args->MultipassOffset);
+    // TDR recovery S1: what VidMm asks for between a successful ResetFromTimeout and its RestartFromTimeout.
+    if (Wddm != NULL && Wddm->AdapterResetWindow && KeGetCurrentIrql() <= DISPATCH_LEVEL) {
+        LONG n = InterlockedIncrement(&Wddm->WindowDdiCalls);
+        if (Bc250LogFirst(n, BC250_WDDM_WINDOW_LOG_CALLS))
+            GuardLog("wddm: tdr window: BuildPagingBuffer operation %u segment %u size %llu (window call %ld)",
+                     operation, segment,
+                     operation == DXGK_OPERATION_TRANSFER ? (ULONGLONG)Args->Transfer.TransferSize : 0ull,
+                     n);
+    }
+}
+
 static DXGKDDI_BUILDPAGINGBUFFER Bc250WddmBuildPagingBuffer;
 static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer)
 {
@@ -9866,29 +9910,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
     if (wddm != NULL) WddmNoteKind(wddm->PagingOps, (ULONG)pBuildPagingBuffer->Operation, &wddm->PagingOpsOverflow);
     // The first few calls of EACH operation, not of the DDI: a thousand page table updates come first (E16 run 005)
     // and would use up the DDI's allowance before the first aperture mapping shows.
-    {
-        ULONG operation = (ULONG)pBuildPagingBuffer->Operation;
-        ULONG segment = 0;
-
-        (void)WddmFirstCalls(wddm, WddmDdiBuildPagingBuffer);
-        if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->MapApertureSegment.SegmentId;
-        else if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) segment = pBuildPagingBuffer->MapApertureSegment2.SegmentId;
-        else if (operation == DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->UnmapApertureSegment.SegmentId;
-        if (wddm != NULL && operation < RTL_NUMBER_OF(wddm->PagingOpSeen) &&
-            Bc250LogFirst(InterlockedIncrement(&wddm->PagingOpSeen[operation]), 4) &&
-            KeGetCurrentIrql() <= DISPATCH_LEVEL)
-            GuardLog("wddm: BuildPagingBuffer operation %u segment %u, %u bytes free, pass offset %u", operation, segment,
-                     pBuildPagingBuffer->DmaSize, pBuildPagingBuffer->MultipassOffset);
-        // TDR recovery S1: what VidMm asks for between a successful ResetFromTimeout and its RestartFromTimeout.
-        if (wddm != NULL && wddm->AdapterResetWindow && KeGetCurrentIrql() <= DISPATCH_LEVEL) {
-            LONG n = InterlockedIncrement(&wddm->WindowDdiCalls);
-            if (Bc250LogFirst(n, BC250_WDDM_WINDOW_LOG_CALLS))
-                GuardLog("wddm: tdr window: BuildPagingBuffer operation %u segment %u size %llu (window call %ld)",
-                         operation, segment,
-                         operation == DXGK_OPERATION_TRANSFER ? (ULONGLONG)pBuildPagingBuffer->Transfer.TransferSize : 0ull,
-                         n);
-        }
-    }
+    WddmLogBuildPagingBuffer(wddm, pBuildPagingBuffer);
     // TDR recovery S1. After a successful DxgkDdiResetFromTimeout, VidMm reports each eviction as a TRANSFER of
     // size 0: "No content transfer is involved because the content was lost during the reset"
     // (thread-synchronization-and-tdr.md). There is nothing to build, so the buffer stays as it is. Before S1 no
@@ -9899,7 +9921,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         InterlockedIncrement(&wddm->PagingEvictionNotices);
         return STATUS_SUCCESS;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device != NULL && device->PhoenixKmd != NULL) {
         return PhoenixWddmBuildPagingBuffer(device, pBuildPagingBuffer);
     }
@@ -10353,6 +10375,64 @@ static __declspec(noinline) void WddmTraceUmdSubmitProbe(_Inout_ BC250_WDDM* Wdd
     InterlockedIncrement(&Wddm->UmdProbeCalls);
 }
 
+static BOOLEAN WddmIsRingNode(_In_opt_ const BC250_WDDM* Wddm, UINT Node)
+{
+    if (Node == BC250_WDDM_NODE_3D) return TRUE;
+    if (Node == BC250_WDDM_NODE_COMPUTE && Wddm != NULL && Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE) return TRUE;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Wddm != NULL && WddmIsVcnNodeEnabled(Node, Wddm->NodeCount)) return TRUE;
+#endif
+    return FALSE;
+}
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmPhoenixSubmitClosed(_In_ const BC250_DEVICE* Device, _Inout_opt_ BC250_WDDM* Wddm, UINT Node)
+{
+    KIRQL irql;
+    BOOLEAN closed;
+
+    if (!PhoenixKmdIsLiveWddm(Device)) return TRUE;
+    if (Wddm == NULL || Node >= BC250_WDDM_NODE_COUNT_MAX) return FALSE;
+    KeAcquireSpinLock(&Wddm->Lock, &irql);
+    closed = (Wddm->Stopping || Wddm->WatchdogFaulted[Node] ||
+              Wddm->AdapterResetWindow != 0 ||
+              Wddm->Recovery[Node].ResetActive != 0 ||
+              !PhoenixKmdIsLiveWddm(Device)) ? TRUE : FALSE;
+    KeReleaseSpinLock(&Wddm->Lock, irql);
+    return closed;
+}
+
+static NTSTATUS WddmSubmitUmdPhoenix(_Inout_ BC250_DEVICE* Device, _Inout_opt_ BC250_WDDM* Wddm,
+                                     _In_opt_ const BC250_WDDM_OBJECT* Context,
+                                     _In_ const DXGKARG_SUBMITCOMMANDVIRTUAL* Submit,
+                                     UINT Node, BOOLEAN RingNode)
+{
+    const unsigned umdLen = Submit->DmaBufferUmdPrivateDataSize;
+    const unsigned bufLen = Submit->DmaBufferPrivateDataSize;
+    const void* bytes = Submit->pDmaBufferPrivateData;
+    NTSTATUS phxStatus;
+
+    if (Context == NULL || !RingNode || bytes == NULL || umdLen == 0 || umdLen > bufLen)
+        return STATUS_INVALID_PARAMETER;
+    if (WddmPhoenixSubmitClosed(Device, Wddm, Node)) {
+        WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
+        return STATUS_SUCCESS;
+    }
+    phxStatus = PhoenixWddmSubmitUmd(Device, Node, Context->RootPhysical, Context->Serial,
+                                     &Context->HipJournalOwner, bytes, umdLen, Submit->SubmissionFenceId);
+    if (phxStatus == STATUS_INVALID_PARAMETER) return STATUS_INVALID_PARAMETER;
+    if (!NT_SUCCESS(phxStatus)) {
+        if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitSoft), 128))
+            GuardLog("wddm: phoenix umd submit fence %u node %u failed 0x%08X",
+                     Submit->SubmissionFenceId, Node, (ULONG)phxStatus);
+        WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
+    } else if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitHw), 128)) {
+        GuardLog("wddm: phoenix umd submit fence %u node %u ok", Submit->SubmissionFenceId, Node);
+    }
+    return STATUS_SUCCESS;
+}
+#endif
+
 // SubmitCommandVirtual permits STATUS_INVALID_PARAMETER for malformed private data.
 // The OS faults that calling device. Ordered bookkeeping below retires its rejected
 // fence only after previous work; no DMA_COMPLETED interrupt is invented for it.
@@ -10383,48 +10463,10 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
     if (bytes != NULL && umdLen != 0 && umdLen <= bufLen)
         st = UmdBlobParseSubmit(bytes, umdLen, &ib);
     // The IB nodes are node 0 and, when it exists, node 2; each runs one IP (UmdBlobIpRunsOnNode).
-    ringNode = Node == BC250_WDDM_NODE_3D ||
-               (Node == BC250_WDDM_NODE_COMPUTE && Wddm != NULL && Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE)
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-               || (Wddm != NULL && WddmIsVcnNodeEnabled(Node, Wddm->NodeCount))
-#endif
-               ;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    ringNode = WddmIsRingNode(Wddm, Node);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->PhoenixKmd != NULL) {
-        NTSTATUS phxStatus;
-        if (Context == NULL || !ringNode || bytes == NULL || umdLen == 0 || umdLen > bufLen)
-            return STATUS_INVALID_PARAMETER;
-        if (!PhoenixKmdIsLiveWddm(Device)) {
-            WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
-            return STATUS_SUCCESS;
-        }
-        if (Wddm != NULL && Node < BC250_WDDM_NODE_COUNT_MAX) {
-            KIRQL irql;
-            BOOLEAN closed;
-            KeAcquireSpinLock(&Wddm->Lock, &irql);
-            closed = (Wddm->Stopping || Wddm->WatchdogFaulted[Node] ||
-                      Wddm->AdapterResetWindow != 0 ||
-                      Wddm->Recovery[Node].ResetActive != 0 ||
-                      !PhoenixKmdIsLiveWddm(Device)) ? TRUE : FALSE;
-            KeReleaseSpinLock(&Wddm->Lock, irql);
-            if (closed) {
-                WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
-                return STATUS_SUCCESS;
-            }
-        }
-        phxStatus = PhoenixWddmSubmitUmd(Device, Node, Context->RootPhysical, Context->Serial,
-                                         &Context->HipJournalOwner, bytes, umdLen, Submit->SubmissionFenceId);
-        if (phxStatus == STATUS_INVALID_PARAMETER)
-            return STATUS_INVALID_PARAMETER;
-        if (!NT_SUCCESS(phxStatus)) {
-            if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitSoft), 128))
-                GuardLog("wddm: phoenix umd submit fence %u node %u failed 0x%08X",
-                         Submit->SubmissionFenceId, Node, (ULONG)phxStatus);
-            WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
-        } else if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitHw), 128)) {
-            GuardLog("wddm: phoenix umd submit fence %u node %u ok", Submit->SubmissionFenceId, Node);
-        }
-        return STATUS_SUCCESS;
+        return WddmSubmitUmdPhoenix(Device, Wddm, Context, Submit, Node, ringNode);
     }
 #endif
     if (st != UMD_BLOB_OK || ib.num_ibs == 0 || ib.num_ibs > UMD_BLOB_SUBMIT_MAX_IBS ||
@@ -11241,11 +11283,58 @@ refuse:
 static BOOLEAN WddmProfileSupportsReset(_In_ const BC250_DEVICE* Device)
 {
     if (Device == NULL) return FALSE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->PhoenixKmd != NULL) return TRUE;
 #endif
     return Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) ? TRUE : FALSE;
 }
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void WddmPhoenixResetFromTimeoutCommit(_Inout_ BC250_WDDM* Wddm)
+{
+    UINT nodeCount = Wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
+        ? Wddm->NodeCount : BC250_WDDM_NODE_COUNT_MAX;
+    UINT n;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Wddm->Lock, &irql);
+    for (n = 0; n < nodeCount; n++) {
+        UINT fence = 0;
+        int known = Bc250AdapterResetFence(Wddm->LastSubmittedValid[n] != 0,
+                                           (unsigned)Wddm->LastSubmittedFence[n],
+                                           Wddm->LastReportedValid[n] != 0,
+                                           (unsigned)Wddm->LastReportedFence[n],
+                                           &fence);
+        if (known) {
+            Wddm->LastReportedFence[n] = (LONG)fence;
+            Wddm->LastReportedValid[n] = TRUE;
+            Wddm->SubmittedFence[n] = (LONG)fence;
+        }
+        Wddm->WatchdogFaulted[n] = TRUE;
+        Wddm->RefusalPending[n] = FALSE;
+        Wddm->RejectedPending[n] = FALSE;
+        Wddm->CompletionPending[n] = 0;
+        Wddm->CompletionRetries[n] = 0;
+        Wddm->PreemptionPending[n] = 0;
+        Bc250LogRateReset(&Wddm->PreemptQueuedRate[n]);
+        Bc250LogRateReset(&Wddm->PreemptReportRate[n]);
+        Wddm->WindowSubmits[n] = 0;
+        Wddm->WindowNonEmpty[n] = 0;
+        Wddm->WindowFence[n] = 0;
+        Wddm->PowerLostSeq[n] = 0;
+        Wddm->Recovery[n].Epoch++;
+        Wddm->Recovery[n].ResetActive = 1;
+        Bc250AdapterResetCommitNode(&Wddm->Recovery[n], known, fence);
+    }
+    Wddm->Gfx.DeferredValid = FALSE;
+    Wddm->Compute.DeferredValid = FALSE;
+    InterlockedExchange(&Wddm->AdapterResetWindow, 1);
+    InterlockedExchange(&Wddm->WindowDdiCalls, 0);
+    KeReleaseSpinLock(&Wddm->Lock, irql);
+    InterlockedIncrement(&Wddm->AdapterResets);
+    GuardLog("wddm: phoenix ResetFromTimeout succeeded (GPU DMA halted cleanly)");
+}
+#endif
 
 static DXGKDDI_RESETFROMTIMEOUT Bc250WddmResetFromTimeout;
 static NTSTATUS Bc250WddmResetFromTimeout(_In_ const HANDLE hAdapter)
@@ -11261,54 +11350,13 @@ static NTSTATUS Bc250WddmResetFromTimeout(_In_ const HANDLE hAdapter)
         if (WddmTdrWriterBarrierEnter(device, &alreadyClosed) && !alreadyClosed)
             tdrBarrierOwned = TRUE;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device != NULL && wddm != NULL && device->PhoenixKmd != NULL &&
-        wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF)
+        wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF &&
+        PhoenixWddmResetFromTimeout(device))
     {
-        if (PhoenixWddmResetFromTimeout(device)) {
-            UINT nodeCount = wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
-                ? wddm->NodeCount : BC250_WDDM_NODE_COUNT_MAX;
-            UINT n;
-            KIRQL irql;
-
-            KeAcquireSpinLock(&wddm->Lock, &irql);
-            for (n = 0; n < nodeCount; n++) {
-                UINT fence = 0;
-                int known = Bc250AdapterResetFence(wddm->LastSubmittedValid[n] != 0,
-                                                   (unsigned)wddm->LastSubmittedFence[n],
-                                                   wddm->LastReportedValid[n] != 0,
-                                                   (unsigned)wddm->LastReportedFence[n],
-                                                   &fence);
-                if (known) {
-                    wddm->LastReportedFence[n] = (LONG)fence;
-                    wddm->LastReportedValid[n] = TRUE;
-                    wddm->SubmittedFence[n] = (LONG)fence;
-                }
-                wddm->WatchdogFaulted[n] = TRUE;
-                wddm->RefusalPending[n] = FALSE;
-                wddm->RejectedPending[n] = FALSE;
-                wddm->CompletionPending[n] = 0;
-                wddm->CompletionRetries[n] = 0;
-                wddm->PreemptionPending[n] = 0;
-                Bc250LogRateReset(&wddm->PreemptQueuedRate[n]);
-                Bc250LogRateReset(&wddm->PreemptReportRate[n]);
-                wddm->WindowSubmits[n] = 0;
-                wddm->WindowNonEmpty[n] = 0;
-                wddm->WindowFence[n] = 0;
-                wddm->PowerLostSeq[n] = 0;
-                wddm->Recovery[n].Epoch++;
-                wddm->Recovery[n].ResetActive = 1;
-                Bc250AdapterResetCommitNode(&wddm->Recovery[n], known, fence);
-            }
-            wddm->Gfx.DeferredValid = FALSE;
-            wddm->Compute.DeferredValid = FALSE;
-            InterlockedExchange(&wddm->AdapterResetWindow, 1);
-            InterlockedExchange(&wddm->WindowDdiCalls, 0);
-            KeReleaseSpinLock(&wddm->Lock, irql);
-            InterlockedIncrement(&wddm->AdapterResets);
-            GuardLog("wddm: phoenix ResetFromTimeout succeeded (GPU DMA halted cleanly)");
-            return STATUS_SUCCESS;
-        }
+        WddmPhoenixResetFromTimeoutCommit(wddm);
+        return STATUS_SUCCESS;
     }
 #endif
     if (device != NULL && wddm != NULL && wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF &&
@@ -11386,59 +11434,69 @@ static void WddmAdapterRestart(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM*
     DpmLogSummary(Device);
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmPhoenixRestartFromTimeout(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                             _Out_ BC250_START_HEALTH_RECOVERY* WitnessOut,
+                                             _Out_ ULONGLONG* WitnessEpochOut)
+{
+    UINT nodeCount = Wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
+        ? Wddm->NodeCount : BC250_WDDM_NODE_COUNT_MAX;
+    BOOLEAN recovered = PhoenixWddmRestartFromTimeout(Device);
+    BOOLEAN open[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
+    unsigned outcome[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
+    UINT windowFence[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
+    BC250_START_HEALTH_RECOVERY witness = BC250_START_HEALTH_RECOVERY_STICKY;
+    ULONGLONG witnessEpoch = 0;
+    UINT n;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Wddm->Lock, &irql);
+    InterlockedExchange(&Wddm->AdapterResetWindow, 0);
+    for (n = 0; n < nodeCount; n++) {
+        windowFence[n] = Wddm->WindowFence[n];
+        outcome[n] = Bc250AdapterWindowOutcome(Wddm->WindowSubmits[n], Wddm->WindowNonEmpty[n]);
+        Bc250AdapterRestartNode(&Wddm->Recovery[n]);
+        if (recovered && outcome[n] != BC250_ADAPTER_WINDOW_CLOSE) {
+            open[n] = TRUE;
+            Wddm->WatchdogFaulted[n] = FALSE;
+            Wddm->RefusalPending[n] = FALSE;
+            Wddm->RejectedPending[n] = FALSE;
+        } else {
+            open[n] = FALSE;
+            Wddm->WatchdogFaulted[n] = TRUE;
+        }
+    }
+    if (recovered && open[BC250_WDDM_NODE_3D]) {
+        witness = StartHealthRecovered(Device, &witnessEpoch);
+    }
+    KeReleaseSpinLock(&Wddm->Lock, irql);
+    if (recovered) {
+        for (n = 0; n < nodeCount; n++) {
+            if (open[n] && outcome[n] == BC250_ADAPTER_WINDOW_COMPLETE && windowFence[n] != 0) {
+                WddmCompleteSoftware(Device, windowFence[n], n);
+                WddmQueueReport(Wddm);
+            }
+        }
+    }
+    InterlockedIncrement(&Wddm->AdapterRestarts);
+    *WitnessOut = witness;
+    *WitnessEpochOut = witnessEpoch;
+    return recovered;
+}
+#endif
+
 static DXGKDDI_RESTARTFROMTIMEOUT Bc250WddmRestartFromTimeout;
 static NTSTATUS Bc250WddmRestartFromTimeout(_In_ const HANDLE hAdapter)
 {
     BC250_WDDM* wddm = WddmOf(hAdapter);
 
     (void)WddmFirstCalls(wddm, WddmDdiRestartFromTimeout);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && wddm != NULL && ((BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL && wddm->AdapterResetWindow) {
         BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-        UINT nodeCount = wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
-            ? wddm->NodeCount : BC250_WDDM_NODE_COUNT_MAX;
-        BOOLEAN recovered = PhoenixWddmRestartFromTimeout(device);
-        BOOLEAN open[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
-        unsigned outcome[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
-        UINT windowFence[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
-        ULONG submits[BC250_WDDM_NODE_COUNT_MAX] = { 0 }, nonEmpty[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
         BC250_START_HEALTH_RECOVERY witness = BC250_START_HEALTH_RECOVERY_STICKY;
         ULONGLONG witnessEpoch = 0;
-        UINT n;
-        KIRQL irql;
-
-        KeAcquireSpinLock(&wddm->Lock, &irql);
-        InterlockedExchange(&wddm->AdapterResetWindow, 0);
-        for (n = 0; n < nodeCount; n++) {
-            submits[n] = wddm->WindowSubmits[n];
-            nonEmpty[n] = wddm->WindowNonEmpty[n];
-            windowFence[n] = wddm->WindowFence[n];
-            outcome[n] = Bc250AdapterWindowOutcome(submits[n], nonEmpty[n]);
-            Bc250AdapterRestartNode(&wddm->Recovery[n]);
-            if (recovered && outcome[n] != BC250_ADAPTER_WINDOW_CLOSE) {
-                open[n] = TRUE;
-                wddm->WatchdogFaulted[n] = FALSE;
-                wddm->RefusalPending[n] = FALSE;
-                wddm->RejectedPending[n] = FALSE;
-            } else {
-                open[n] = FALSE;
-                wddm->WatchdogFaulted[n] = TRUE;
-            }
-        }
-        if (recovered && open[BC250_WDDM_NODE_3D]) {
-            witness = StartHealthRecovered(device, &witnessEpoch);
-        }
-        KeReleaseSpinLock(&wddm->Lock, irql);
-        if (recovered) {
-            for (n = 0; n < nodeCount; n++) {
-                if (open[n] && outcome[n] == BC250_ADAPTER_WINDOW_COMPLETE && windowFence[n] != 0) {
-                    WddmCompleteSoftware(device, windowFence[n], n);
-                    WddmQueueReport(wddm);
-                }
-            }
-        }
-        InterlockedIncrement(&wddm->AdapterRestarts);
-        if (!recovered) {
+        if (!WddmPhoenixRestartFromTimeout(device, wddm, &witness, &witnessEpoch)) {
             StartHealthClose(device);
             if (device->PhysicalDeviceObject != NULL)
                 IoInvalidateDeviceState(device->PhysicalDeviceObject);
@@ -11499,7 +11557,7 @@ static NTSTATUS Bc250WddmQueryEngineStatus(_In_ const HANDLE hAdapter, _Inout_ D
         pQueryEngineStatus->EngineStatus.Responsive = !wddm->WatchdogFaulted[pQueryEngineStatus->NodeOrdinal];
         KeReleaseSpinLock(&wddm->Lock,irql);
     } else pQueryEngineStatus->EngineStatus.Responsive = 1;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && ((const BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL) {
         pQueryEngineStatus->EngineStatus.Responsive =
             (pQueryEngineStatus->EngineStatus.Responsive &&
@@ -11548,7 +11606,7 @@ static ULONG WddmResetAdmit(BC250_DEVICE* Device, BC250_WDDM* Wddm, UINT Node, K
     }
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmPhoenixFailSubmission(_Inout_ BC250_DEVICE *Device, UINT FenceId, UINT Node)
 {
     if (Device == NULL) return;
@@ -11727,6 +11785,24 @@ void WddmPhoenixResetAbort(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal)
 }
 #endif
 static void WddmLogResetCommitRefused(unsigned Node, BOOLEAN Stopping, int ResetActive, ULONGLONG Cur, ULONGLONG Exp);
+static void WddmLogResetEngineRecovered(UINT NodeOrdinal, UINT HungFence, int AbortReported)
+{
+    if (AbortReported)
+        GuardLog("wddm: *** ResetEngine node %u: nothing on the ring, completed fence %u named as"
+                 " aborted, node reopened ***", NodeOrdinal, HungFence);
+    else
+        GuardLog("wddm: *** ResetEngine node %u: SOFT RECOVERED, aborted fence %u, node reopened ***",
+                 NodeOrdinal, HungFence);
+}
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS WddmPhoenixResetEngine(_Inout_ BC250_DEVICE* Device, _Inout_ DXGKARG_RESETENGINE* ResetEngine)
+{
+    if (!PhoenixKmdIsLiveWddm(Device)) return STATUS_NOT_SUPPORTED;
+    return PhoenixWddmResetEngine(Device, ResetEngine);
+}
+#endif
+
 static DXGKDDI_RESETENGINE Bc250WddmResetEngine;
 static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_RESETENGINE* pResetEngine)
 {
@@ -11734,11 +11810,8 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
     BC250_WDDM* wddm = WddmOf(hAdapter);
     (void)WddmFirstCalls(wddm, WddmDdiResetEngine);
     if (device == NULL || pResetEngine == NULL) return STATUS_INVALID_PARAMETER;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (device != NULL && device->PhoenixKmd != NULL) {
-        if (!PhoenixKmdIsLiveWddm(device)) return STATUS_NOT_SUPPORTED;
-        return PhoenixWddmResetEngine(device, pResetEngine);
-    }
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (device->PhoenixKmd != NULL) return WddmPhoenixResetEngine(device, pResetEngine);
 #endif
 
     // M15.12 stage 1 (docs/archive/design/hang-recovery.md), behind HangRecoveryMode, for the two IB nodes: node 0 (3D)
@@ -11935,12 +12008,7 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
             pResetEngine->LastAbortedFenceId = hungFence;
             // Two lines, not one: the log ring's line is 159 characters and the worst-case width gate
             // (tools/quality/guardlog_width.py, BD-070) counts every %lu at ten.
-            if (abortReported)
-                GuardLog("wddm: *** ResetEngine node %u: nothing on the ring, completed fence %u named as"
-                         " aborted, node reopened ***", pResetEngine->NodeOrdinal, hungFence);
-            else
-                GuardLog("wddm: *** ResetEngine node %u: SOFT RECOVERED, aborted fence %u, node reopened ***",
-                         pResetEngine->NodeOrdinal, hungFence);
+            WddmLogResetEngineRecovered(pResetEngine->NodeOrdinal, hungFence, abortReported);
             GuardLog("wddm: soft recovery: verdict %lu seq %lu vmid %lu, %lu kill(s) in %lu us", verdict, seq, vmid,
                      kills, micros);
             // BD-120. Which of the three the witness did, and the epoch a health reader now sees. The middle one
@@ -12037,7 +12105,7 @@ static VOID Bc250WddmSetStablePowerState(_In_ const HANDLE hAdapter, _In_ const 
 {
     if (WddmFirstCalls(WddmOf(hAdapter), WddmDdiSetStablePowerState))
         GuardLog("wddm: SetStablePowerState enabled %u (the DPM governor pins the floor)", pArgs->Enabled ? 1u : 0u);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && ((const BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL) {
         PhoenixKmdSetStablePowerState((BC250_DEVICE*)hAdapter, pArgs->Enabled ? TRUE : FALSE);
         return;
@@ -12086,7 +12154,7 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
     RtlZeroMemory(pClockCalibration, sizeof(*pClockCalibration));
     {
         BOOLEAN canReadTsc = (device != NULL && device->Mmio != NULL && device->ClockTsc.MmioValid != 0);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (!canReadTsc && device != NULL && PhoenixKmdIsLiveWddm(device) && device->ClockTsc.MmioValid != 0)
             canReadTsc = TRUE;
 #endif
@@ -14404,6 +14472,40 @@ NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM
 }
 #endif
 
+// The pending teardown record (PendingScanoutObject and PendingScanoutAddress) belongs to these three functions
+// and to nothing else. Its life has exactly three events:
+//   Take     a flip was accepted while no route of the source ran, so the plane did not receive that surface and
+//            only a later restore will program it. ScanoutObject is not touched: stopping a route writes no
+//            register, so the plane still reads the surface of the last programmed flip and still needs its own
+//            record (WddmAllocationScanned matches either record, so a destroy of either is found).
+//   Promote  a restore programmed the pending address, so the plane reads that surface from now on.
+//   Drop     the pending restore died, whatever killed it. A record that outlives its restore is worse than no
+//            record, because the next Promote would install it over the record of the surface the plane has.
+// Every caller is one of those three events. Before you write the pair anywhere else, say which event it is.
+static void WddmPendingScanoutDrop(_Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    Source->PendingScanoutAddress = 0ULL;
+    InterlockedExchange64(&Source->PendingScanoutObject, 0);
+}
+
+static void WddmPendingScanoutTake(_Inout_ BC250_SOURCE_SCANOUT* Source, ULONGLONG Serial, ULONGLONG Address)
+{
+    Source->PendingScanoutAddress = Address;
+    InterlockedExchange64(&Source->PendingScanoutObject, (LONG64)Serial);
+}
+
+// Promote only for the address the record was taken for. A deposit, a software flip or an inherited flip can
+// replace what the plane shows while a pending record still stands; promoting then would name the wrong object
+// and hide the one the plane really has. The restore has happened either way, so the record goes.
+static void WddmPendingScanoutPromote(_Inout_ BC250_SOURCE_SCANOUT* Source, ULONGLONG Address)
+{
+    const LONG64 pending = InterlockedCompareExchange64(&Source->PendingScanoutObject, 0, 0);
+
+    if (pending != 0 && Address != 0ULL && Source->PendingScanoutAddress == Address)
+        InterlockedExchange64(&Source->ScanoutObject, pending);
+    WddmPendingScanoutDrop(Source);
+}
+
 // The fields DestroyAllocation and an invalidating End reset when the plane goes back to the firmware surface, the
 // plane format included (M15.14): the firmware surface is ARGB8888 (DcnFlipToFirmwareSurface).
 static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
@@ -14415,6 +14517,8 @@ static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
     Source->PrimaryPlaneFormat = 0;
     Source->StoppedRouteEpoch = 0u;
     InterlockedExchange64(&Source->ScanoutObject, 0);
+    // Drop: this takes the plane back to the firmware surface, so no restore of the pending address is left.
+    WddmPendingScanoutDrop(Source);
     Bc250Mpo3Invalidate(&Source->Mpo3);
 }
 
@@ -14474,6 +14578,11 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
         result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, 0u, 0u);
         if (result == BC250_FLIP_RESULT_SUCCESS) {
             programmed = TRUE;
+            // Promote: this End programmed the plane with source->PrimaryAddress, which is the pending record's
+            // address when a stopped route deferred that flip. Without it the plane reads a surface whose only
+            // record is the pending one, and the destroy of that surface then frees it as one the plane never
+            // received.
+            WddmPendingScanoutPromote(source, (ULONGLONG)source->PrimaryAddress.QuadPart);
             if (WddmDisplayReadyPictureAllowed(device)) source->PrimaryNeedsRestore = FALSE;
             WddmOtgPreserveRestoreIfStoppedLocked(device, srcId, source);
             InterlockedExchange(&source->PrimaryProgrammedSequence, (LONG)(w->Generation + 2u));
@@ -14614,8 +14723,10 @@ static BOOLEAN WddmDetachRetireNotifyLocked(_Inout_ BC250_DEVICE* Device,
     D3DDDI_VIDEO_PRESENT_TARGET_ID targetId;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
 
-    // The caller has found an owed flip. As in WddmNotifyRoutine, disabling idle VSync reports
-    // must not suppress this completion. No later vblank can retire it on a detached route.
+    // BD-407/BD-439: the caller established the debt, and the debt outlives CRTC_VSYNC being disabled. The owed
+    // flip is reported before its debt is cleared, exactly as WddmNotifyRoutine and WddmDcnVsync do, because no
+    // later step of a detach reports it and dxgmms2 may be draining the flip queue. A faulted or stopping
+    // device, a missing callback and a missing target still refuse: those have no report to give.
     if (Device->Dxgk.DxgkCbNotifyInterrupt == NULL || Wddm->Faulting != 0 || Wddm->Stopping)
         return FALSE;
     targetId = DetachedTarget;
@@ -14637,6 +14748,8 @@ static BOOLEAN WddmDetachRetireNotifyLocked(_Inout_ BC250_DEVICE* Device,
         data.CrtcVsync.PhysicalAddress = Src->PrimaryAddress;
     data.CrtcVsync.PhysicalAdapterMask = 0;
 
+    if (InterlockedCompareExchange(&Wddm->VSyncEnabled, 0, 0) == 0)
+        InterlockedIncrement(&Wddm->VSyncOwedWhileDisabled);
     if (!WddmMpo3Notify(Device, Src, &data))
         WddmNotifyCall(Device, &data);
     InterlockedExchange64(&Device->DcnVsyncNotifyTime, (LONG64)KeQueryInterruptTime());
@@ -14686,6 +14799,8 @@ static BOOLEAN WddmDetachOtgSourceLocked(_Inout_ BC250_DEVICE* Device, _Inout_ B
     if (boundAfter == 0u)
     {
         InterlockedExchange64(&src->ScanoutObject, 0);
+        // Drop: the address this block clears is the one a pending restore would have programmed.
+        WddmPendingScanoutDrop(src);
         src->PrimaryNeedsRestore = FALSE;
         InterlockedExchange64(&src->PrimaryAddress.QuadPart, 0);
         src->PrimaryPitch = 0u;
@@ -14837,10 +14952,14 @@ static void WddmOtgStopLocked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req,
     Req->NeedDpc = TRUE;
 }
 
+// Wrote says that the write sequence reached the plane, which a failing status does not deny (dcn.c: from the
+// first register write on, a failure is not proof that nothing was written). The pending record follows the
+// plane, not the status, so the callers need both answers.
 static NTSTATUS WddmOtgProgramRestoreLocked(_Inout_ BC250_DEVICE* Device,
                                             _In_ const BC250_WDDM_OTG_RUN_REQ* Req,
                                             _In_ const BC250_SOURCE_SCANOUT* Src,
-                                            _Inout_ BC250_OTG_VSYNC* Otg)
+                                            _Inout_ BC250_OTG_VSYNC* Otg,
+                                            _Out_ BOOLEAN* Wrote)
 {
     const BC250_OTG_STATE prevState = Otg->State;
     const BC250_FLIP_REQ flipReq = {
@@ -14854,10 +14973,11 @@ static NTSTATUS WddmOtgProgramRestoreLocked(_Inout_ BC250_DEVICE* Device,
     BOOLEAN wrote = FALSE;
     NTSTATUS status;
 
+    *Wrote = FALSE;
     /* Temporarily expose RUNNING inside L so hardware flip targets this resuming OTG;
      * restore prevState immediately before Bc250OtgSetRunning commits the transition on success. */
     Otg->State = BC250_OTG_RUNNING;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && Req->OtgIndex == 1u) {
         status = PhoenixDcn314FlipPipe1Ex(Device, &flipReq, NULL, &wrote);
     } else
@@ -14866,10 +14986,11 @@ static NTSTATUS WddmOtgProgramRestoreLocked(_Inout_ BC250_DEVICE* Device,
         status = DcnFlipSourceAddressForSource(Device, Req->SourceId, &flipReq, NULL, &wrote);
     }
     Otg->State = prevState;
+    *Wrote = wrote;
     return status;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 /* DCN 3.1.4 Pipe 1 restore runs directly inside L without WddmPrimaryExclusiveBeginClaim:
  * the writer bridge targets HUBP0 (Pipe 0) and must never execute for OTG1-only transitions. */
 static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req,
@@ -14878,6 +14999,7 @@ static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req
                                              ULONG SrcId)
 {
     BC250_DEVICE* device = Req->Device;
+    BOOLEAN wrote = FALSE;
 
     if (Req->Wddm->Faulting != 0) {
         Req->ProgramStatus = STATUS_DEVICE_HARDWARE_ERROR;
@@ -14892,7 +15014,9 @@ static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req
     Req->PrimaryBytes = Src->PrimaryBytes;
     Req->PrimaryPitch = Src->PrimaryPitch;
     Req->PrimaryPlaneFormat = Src->PrimaryPlaneFormat;
-    Req->ProgramStatus = WddmOtgProgramRestoreLocked(device, Req, Src, Otg);
+    Req->ProgramStatus = WddmOtgProgramRestoreLocked(device, Req, Src, Otg, &wrote);
+    // Promote: the write sequence reached Pipe 1, so the plane has Src->PrimaryAddress whatever the status says.
+    if (wrote) WddmPendingScanoutPromote(Src, (ULONGLONG)Src->PrimaryAddress.QuadPart);
     if (!NT_SUCCESS(Req->ProgramStatus)) return;
     Bc250OtgSetRunning(device->Otg, Req->OtgIndex, TRUE);
     if (WddmDisplayReadyPictureAllowed(device) &&
@@ -14924,7 +15048,7 @@ static BOOLEAN WddmOtgSetRunningLocked(_In_ PVOID Context)
         BC250_SOURCE_SCANOUT* src = &wddm->Source[srcId];
         if (src->PrimaryAddress.QuadPart != 0 &&
             ((src->PrimaryNeedsRestore && !src->WriterActive) || req->ForceRestore)) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
             if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && req->OtgIndex == 1u) {
                 WddmOtgRestorePhoenixPipe1Locked(req, src, otg, srcId);
                 return TRUE;
@@ -14966,8 +15090,13 @@ static BOOLEAN WddmOtgSetRunningFinishLocked(_In_ PVOID Context)
         if (src->PrimaryAddress.QuadPart == 0) {
             req->ProgramStatus = STATUS_SUCCESS;
         } else {
-            req->ProgramStatus = WddmOtgProgramRestoreLocked(device, req, src, otg);
+            BOOLEAN wrote = FALSE;
+            req->ProgramStatus = WddmOtgProgramRestoreLocked(device, req, src, otg, &wrote);
             programmed = NT_SUCCESS(req->ProgramStatus);
+            // Promote: the write sequence reached the plane, so it has src->PrimaryAddress whatever the status
+            // says. A record left armed here would name a surface the plane is already reading, and the destroy
+            // of that surface would free it as one the plane never received.
+            if (wrote) WddmPendingScanoutPromote(src, (ULONGLONG)src->PrimaryAddress.QuadPart);
         }
     }
     src->WriterActive = FALSE;
@@ -15089,11 +15218,12 @@ static BOOLEAN WddmOtgBindLocked(_In_ PVOID Context)
 
 static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
                                      D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
-                                     BOOLEAN Running)
+                                     BOOLEAN Running, _Out_opt_ BOOLEAN* CallbackRan)
 {
     BC250_WDDM* wddm;
     BC250_WDDM_OTG_BIND_REQ req;
 
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
     if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
     wddm = WddmOf(Device);
     RtlZeroMemory(&req, sizeof(req));
@@ -15105,7 +15235,11 @@ static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgInde
     req.Running = Running;
     if (wddm != NULL) {
         const NTSTATUS st = WddmSection(Device, WddmOtgBindLocked, &req);
+        if (CallbackRan != NULL) *CallbackRan = req.Ran;
         if (!NT_SUCCESS(st)) {
+            // The uncertainty record says that this adapter's state is no longer known; it does not establish
+            // the requested binding. A refusal before the callback leaves the old binding in place, so the
+            // caller must not publish anything that depends on the new one.
             InterlockedIncrement(&wddm->WriterSyncFailed);
             WddmSyncUncertainSet(Device,
                                  req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
@@ -15113,13 +15247,19 @@ static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgInde
         return st;
     }
     (void)WddmOtgBindLocked(&req);
+    if (CallbackRan != NULL) *CallbackRan = TRUE;
     return STATUS_SUCCESS;
 }
 
-NTSTATUS WddmOtgBindStopped(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
-                            D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+// Every commit path takes this form: on a refusal it stops before it publishes a mode that the binding did not
+// take. CallbackRan separates the two refusals that the status alone cannot: FALSE means the section never ran
+// the callback and the old binding still stands, TRUE means the binding happened and the failure came after it,
+// so a rollback has something of its own to undo.
+NTSTATUS WddmOtgBindStoppedChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                   D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                   _Out_opt_ BOOLEAN* CallbackRan)
 {
-    return WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE);
+    return WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE, CallbackRan);
 }
 
 static BOOLEAN WddmCommitBlankClearLocked(_In_ PVOID Context)
@@ -15311,7 +15451,7 @@ typedef struct _BC250_WDDM_DESTROY {
     BOOLEAN DrainCleared;
 } BC250_WDDM_DESTROY;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static void WddmDestroyEndPipe1DrainLocked(_Inout_ BC250_WDDM_DESTROY* D)
 {
     if (D->DrainArmed && !D->DrainCleared) {
@@ -15338,8 +15478,47 @@ static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
     d->Refused = FALSE;
     d->Pipe1Only = FALSE;
     d->HasPipe1 = FALSE;
-    if ((ULONGLONG)source->ScanoutObject != d->Serial) return TRUE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if ((ULONGLONG)source->ScanoutObject != d->Serial) {
+        // Only the restore's surface is going away. The plane never received it, so nothing is written and no
+        // writer is needed: dropping the pending restore is enough, and the next flip programs the plane again.
+        // The plane's own record is NOT touched here. It names the surface the plane is still reading, and this
+        // branch claims no writer, so nothing parks the plane: clearing it would free that surface unseen.
+        if ((ULONGLONG)source->PendingScanoutObject == d->Serial) {
+            // An owed flip was never written, and its address goes away with this surface. The debt therefore
+            // moves to RetireOwed with the address of the present it belongs to, which the software vblank
+            // reports: a destroy is not the D3 flush, and only that flush ends a debt without a report. Leaving
+            // DesiredOwed instead would report PrimaryAddress, which this branch is about to zero.
+            if (source->DesiredOwed) {
+                source->RetireOwed = TRUE;
+                source->RetireAddress = source->PrimaryAddress;
+            }
+            source->DesiredOwed = FALSE;
+            // Drop: the address of the dying surface must not stay armed for the restore either.
+            WddmPendingScanoutDrop(source);
+            InterlockedExchange64(&source->PrimaryAddress.QuadPart, 0);
+            source->PrimaryNeedsRestore = TRUE;
+            d->Taken = TRUE;
+        }
+        return TRUE;
+    }
+    // No route of this source runs, so the plane is not fetching and no bridge write could retire: a stopped
+    // OTG latches nothing, and waiting for that latch ends in a bridge timeout instead of a free. Nothing needs
+    // to be written either, because the restore programs the plane before it starts the route again.
+    if (d->Device != NULL && Bc250OtgRunningCloneCount(d->Device->Otg, d->SourceId) == 0u) {
+        if ((ULONGLONG)source->PendingScanoutObject != 0ull) {
+            // A later flip is already waiting for the restore. Its address and record stay; only the record of
+            // the surface being freed goes, and the restore programs the newer one.
+            InterlockedExchange64(&source->ScanoutObject, 0);
+            source->PrimaryNeedsRestore = TRUE;
+        } else {
+            WddmPrimaryInvalidate(source);
+        }
+        // An owed flip stays owed: a destroy is not the D3 flush, and only that flush ends a debt without a
+        // report (docs/design/vidpn-flip.md section 7.2). The existing report paths retire it.
+        d->Taken = TRUE;
+        return TRUE;
+    }
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (d->Device != NULL && d->Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         const BOOLEAN otg0OnSource = (BOOLEAN)(Bc250OtgIsBound(&d->Device->Otg[0]) &&
                                                d->Device->Otg[0].SourceId == d->SourceId);
@@ -15365,13 +15544,14 @@ static BOOLEAN WddmDestroyTakeLocked(_In_ PVOID Context)
 {
     BC250_WDDM_DESTROY* d = (BC250_WDDM_DESTROY*)Context;
     const BOOLEAN ret = WddmDestroyTakeBodyLocked(d);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     WddmDestroyEndPipe1DrainLocked(d);
 #endif
     return ret;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmDestroyClearPipe1Locked(_In_ PVOID Context)
 {
     BC250_WDDM_DESTROY* d = (BC250_WDDM_DESTROY*)Context;
@@ -15412,20 +15592,20 @@ static NTSTATUS WddmDestroyRestoreWithWriter(_Inout_ BC250_DEVICE* Device, _Inou
     BC250_WRITER_CLAIM claim;
     NTSTATUS status, ended;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (D->HasPipe1) {
         status = PhoenixDcn314DrainPipe1ForDestroy(Device, &D->DrainArmed);
         if (!NT_SUCCESS(status)) return status;
     }
 #endif
     if (!WddmPrimaryExclusiveBeginClaim(Device, D->SourceId, BC250_WRITER_DESTROY, &claim, NULL)) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         WddmDestroyAbortPipe1DrainIfArmed(D);
 #endif
         return STATUS_DEVICE_BUSY;
     }
     status = WddmSection(Device, WddmDestroyTakeLocked, D);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     WddmDestroyAbortPipe1DrainIfArmed(D);
 #endif
     if (!NT_SUCCESS(status)) {
@@ -15456,7 +15636,7 @@ static NTSTATUS WddmDestroyRestoreSource(_Inout_ BC250_DEVICE* Device, _Inout_ B
     }
     if (d.Refused) return STATUS_DEVICE_BUSY;
     if (d.NeedWriter) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (d.Pipe1Only) {
             status = WddmDestroyRestorePipe1Only(Device, &d);
         } else {
@@ -15779,6 +15959,8 @@ static NTSTATUS WddmFlipInherited(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC25
     source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     InterlockedIncrement(&wddm->Flips);
     InterlockedExchange64(&source->ScanoutObject, 0);
+    // Drop: this publish replaced the address a pending restore was taken for.
+    WddmPendingScanoutDrop(source);
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 2u));
     return STATUS_SUCCESS;
 }
@@ -15834,15 +16016,21 @@ static NTSTATUS WddmFlipRefuse(_In_ const BC250_WDDM_FLIP* Flip, NTSTATUS Status
     return Status;
 }
 
-// Under L, an address-only repeat can reprogram a primary or leave it pending on a stopped
-// route. Keep its teardown record only while both the segment and the address still match.
+// The serial of the primary that a flip names. A flip without an allocation can repeat the published address: after a
+// forced restore, or while the route is stopped. It then still names the primary at that address, so its teardown record
+// stays. An address that a pending restore was taken for belongs to the pending record, and any other published address
+// belongs to the record of the plane. The caller holds L and has not published the flip yet.
 static LONG64 WddmFlipScanoutSerial(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface)
 {
+    const BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const LONGLONG address = Flip->Args->PrimaryAddress.QuadPart;
+
     if (Surface->Scanout) return (LONG64)Surface->Scanout->Serial;
-    if (!Flip->Args->hAllocation && Flip->Args->PrimarySegment == Flip->Source->PrimarySegment &&
-        Flip->Args->PrimaryAddress.QuadPart == Flip->Source->PrimaryAddress.QuadPart)
-        return Flip->Source->ScanoutObject;
-    return 0;
+    if (Flip->Args->hAllocation || Flip->Args->PrimarySegment != source->PrimarySegment ||
+        address != source->PrimaryAddress.QuadPart)
+        return 0;
+    if (address != 0 && source->PendingScanoutAddress == (ULONGLONG)address) return source->PendingScanoutObject;
+    return source->ScanoutObject;
 }
 
 // A request while a writer owns the pipe. A safe bridge does not implement the requested flip, so neither an immediate
@@ -15861,6 +16049,9 @@ static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ cons
     }
     InterlockedExchange64(&source->ScanoutObject, WddmFlipScanoutSerial(Flip, Surface));
     WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
+    // Drop: the deposit replaced the address a pending restore was taken for, and it already named the deposited
+    // surface in the plane's own record above.
+    WddmPendingScanoutDrop(source);
     source->PrimaryNeedsRestore = TRUE;
     source->WriterDeposit = TRUE;
     source->DepositSequence++;
@@ -16004,6 +16195,9 @@ static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_
         InterlockedCompareExchange64(&source->ScanoutObject, previous, record);
         return WddmFlipRefuse(Flip, status);
     }
+    // Drop: the write sequence ran, so the plane holds this surface and not the pending one. This also covers
+    // FAULT_PROGRAM below, where the plane may already read the new object.
+    WddmPendingScanoutDrop(source);
     if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)
     {
         // The write sequence ran and failed: unknown, never proof that nothing was written. E5; the record keeps
@@ -16024,6 +16218,8 @@ static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC
     if (WddmDisplayReadyPictureAllowed(Flip->Device)) source->PrimaryNeedsRestore = FALSE;
     source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
     WddmLiftSoftwareBlank(Flip->Device);
+    // Drop: this publish replaced the address a pending restore was taken for.
+    WddmPendingScanoutDrop(source);
     if (Changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&source->ScanoutObject, 0); }
     return STATUS_SUCCESS;
 }
@@ -16031,6 +16227,13 @@ static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC
 // Target OTG route disappeared between Check and Flip (re-checked under L before any hardware write):
 // never write to the stopped OTG, never leave PendingValid = 1, and save PrimaryNeedsRestore = TRUE so the
 // surface programs cleanly when the route returns.
+//   This flip's allocation goes into the pending teardown record, not into the one the plane reads. Nothing is
+// written here and stopping a route writes no register either, so the plane still names the surface of the last
+// programmed flip; overwriting that record would hide that surface from DestroyAllocation for as long as the
+// route stays stopped, which is not one frame but as long as the monitor is away. The new surface needs a
+// record of its own all the same, because the restore will program it: with neither record kept, VidMm is free
+// to hand out storage that the plane names or that the restore is about to name. A destroy of the pending
+// surface only invalidates the pending restore, which the next flip undoes.
 //  - MPO3: complete immediately on return (FlipConvertedToImmediate for non-immediate planes, Hsync = 0).
 //  - MPO2 / legacy FlipImmediate: complete immediately on return.
 //  - MPO2 / legacy FlipOnNextVSync: keep DesiredOwed = TRUE and queue the existing DPC path to retire once
@@ -16058,9 +16261,9 @@ static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ co
     device->PendingVrrVTotalMax = 0u;
     Flip->EffectiveImmediate = immediateComplete;
     InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
-    // As with a writer deposit, protect the allocation before publishing the address. Destroy
-    // must find it even if it runs before the route resumes and writes the deferred primary.
-    InterlockedExchange64(&source->ScanoutObject, WddmFlipScanoutSerial(Flip, Surface));
+    // Take: nothing is written here, so this surface waits for a restore of its address.
+    WddmPendingScanoutTake(source, (ULONGLONG)WddmFlipScanoutSerial(Flip, Surface),
+                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);
     WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
     source->PrimaryNeedsRestore = TRUE;
     source->DesiredOwed = immediateComplete ? FALSE : TRUE;

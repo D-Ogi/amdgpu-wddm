@@ -3812,6 +3812,10 @@
     "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git",
     "commit": "2b8daaf611fbade74f26a5b58ec1defe6a02f5e0",
     "pinned_list": "tools/firmware/cyan_skillfish2.json",
+    "pinned_lists": {
+      "cyan-skillfish": "tools/firmware/cyan_skillfish2.json",
+      "phoenix": "tools/firmware/phoenix.json"
+    },
     "url_templates": [
       "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/{path}?id={commit}",
       "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/{commit}/{path}"

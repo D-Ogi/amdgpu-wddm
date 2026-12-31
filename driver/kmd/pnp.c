@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Device life cycle, the one child (the monitor output), power. M3: no MMIO, no interrupt (ADR 0006).
 #include "bc250kmd.h"
+#include "display_ops.h"
 #include "adapter_owner.h"
 #include "atom_firmware.h"
 #include "dpaudio_seq.h"
@@ -9,7 +10,7 @@
 #include "power_loss.h"
 #include "regs.generated.h"
 #include "state_kernel.h"
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_kmd.h"
 #include "phoenix_paging.h"
 #include "phoenix_dcn314.h"
@@ -48,6 +49,18 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
         GuardRecordAddDevice(PhysicalDeviceObject, L"ExAllocatePool2", STATUS_INSUFFICIENT_RESOURCES);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250StartProcedureOf(profile) == BC250_PROCEDURE_GC_11_0_1) {
+        device->PhoenixSensors = (BC250_PHX_SENSOR_SESSION*)ExAllocatePool2(
+            POOL_FLAG_NON_PAGED, sizeof(*device->PhoenixSensors), BC250_TAG);
+        if (device->PhoenixSensors == NULL) {
+            ExFreePoolWithTag(device, BC250_TAG);
+            AdapterOwnerRelease(PhysicalDeviceObject, 0);
+            GuardRecordAddDevice(PhysicalDeviceObject, L"ExAllocatePool2", STATUS_INSUFFICIENT_RESOURCES);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+#endif
     GuardStage(StageAddDevice);
     BoardMemoryInitialize(device);
     BoardMemoryIdentityClear(device);
@@ -84,7 +97,7 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     KeInitializeMutex(&device->DcnScanoutLock,0);      // BD-289: the flip target mapping of the CPU present blit
     ExInitializePushLock(&device->GfxPagingLock);
     KeInitializeSpinLock(&device->GfxAccessLock);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     KeInitializeSpinLock(&device->SensorLock);
     ExInitializeRundownProtection(&device->PhoenixKmdRundown);
     ExWaitForRundownProtectionRelease(&device->PhoenixKmdRundown);
@@ -119,8 +132,12 @@ NTSTATUS Bc250RemoveDevice(_In_ const PVOID MiniportDeviceContext)
     ConnectorDestroy(device);
     // Keep admission closed until every cleanup above has completed. An unconfirmed stop also outlives this image
     // (guard.c GuardMarkStopUnconfirmed): a reload in the same boot must not start over engines nobody halted.
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     PhoenixKmdRemove(device);
+    if (device->PhoenixSensors != NULL) {
+        ExFreePoolWithTag(device->PhoenixSensors, BC250_TAG);
+        device->PhoenixSensors = NULL;
+    }
 #endif
     if (device->GpuStopUnconfirmed) GuardMarkStopUnconfirmed();
     GuardReleaseStartRecord(device->PhysicalDeviceObject);
@@ -186,9 +203,7 @@ static NTSTATUS PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
                  id.Vendor, id.Device, id.Subsystem, id.Revision, Device->Profile->ChipName);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
-#ifdef AMDGPU_WDDM_LAB_FLAVOUR
     Device->PciIdentity = id;
-#endif
     (void)Ps5PlatformBind(Device);
     Device->DpAudio.AudN = Device->Profile->DefaultDpAudioN != 0ul ? Device->Profile->DefaultDpAudioN
                                                                    : BC250_DPAUDIO_AUD_N_DEFAULT;
@@ -209,7 +224,7 @@ static void DisplayStartCounts(_In_ const BC250_DEVICE* Device, _Out_ PULONG Sou
     *Children = inventory.Children;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static void PhoenixPublishStart(_Inout_ BC250_DEVICE* Device, _Out_ PULONG Sources, _Out_ PULONG Children)
 {
     Device->Started = TRUE;
@@ -220,6 +235,108 @@ static void PhoenixPublishStart(_Inout_ BC250_DEVICE* Device, _Out_ PULONG Sourc
     (void)GuardConfirmStartDurable();
     GuardStage(StageStartDone);
     GuardRecordStartStarted(Device);
+}
+
+static NTSTATUS PnpPhoenixStartDisplay(_Inout_ BC250_DEVICE* Device, _Inout_ BOOLEAN* DisplayBlankOwned)
+{
+    NTSTATUS status, dcnStatus;
+
+    GuardStartStep(Device, L"AcquirePostDisplayOwnership");
+    status = Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle, &Device->Post);
+    GuardStartStep(Device, L"PostDisplayGeometry");
+    GuardLog("post display acquired status 0x%08X %ux%u pitch %u format %u address %llX target %u", status,
+             Device->Post.Width, Device->Post.Height, Device->Post.Pitch, (ULONG)Device->Post.ColorFormat,
+             (ULONGLONG)Device->Post.PhysicAddress.QuadPart, Device->Post.TargetId);
+    Device->DisplayStart = Bc250DisplayStartClassify(status, Device->Post.Width, Device->Post.Height,
+        Device->Post.Pitch, (ULONGLONG)Device->Post.PhysicAddress.QuadPart);
+    GuardStartDisplay(Device, Device->DisplayStart);
+    if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
+        RtlZeroMemory(&Device->Post, sizeof(Device->Post));
+        GuardLog("post display: phoenix none (status 0x%08X)", status);
+    }
+    GuardStage(StageStartPostDisplayAcquired);
+    if (Device->DisplayStart != BC250_DISPLAY_START_INHERITED) return STATUS_SUCCESS;
+    if (!PhoenixDcn314InitialPostCovered(Device)) {
+        GuardLog("display: Phoenix POST is outside the initial display ranges");
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    GuardStartStep(Device, L"DisplayMapFramebuffer");
+    status = DisplayMapFramebuffer(Device);
+    if (!NT_SUCCESS(status)) return status;
+    GuardStage(StageStartFramebufferMapped);
+
+    GuardStartStep(Device, L"PhoenixDcn314Start");
+    dcnStatus = PhoenixDcn314Start(Device);
+    if (NT_SUCCESS(dcnStatus)) {
+        status = PhoenixPanelBeginStartup(Device, DisplayBlankOwned);
+        if (!NT_SUCCESS(status)) return status;
+    } else if (PhoenixDcn314HasFatalMutation(Device)) {
+        GuardLog("display: phoenix dcn314 fatal hw mutation on start failure 0x%08X; refusing Phase 1 fallback",
+                 (ULONG)dcnStatus);
+        return dcnStatus;
+    } else {
+        GuardLog("display: phoenix dcn314 start skipped/refused 0x%08X; keeping Phase 1 fallback", (ULONG)dcnStatus);
+    }
+    if (Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4 || PhoenixDcn314IsActive(Device))
+        return STATUS_SUCCESS;
+    if (*DisplayBlankOwned || PhoenixDcn314HasFatalMutation(Device)) return STATUS_DEVICE_NOT_READY;
+    // Without DCN admission only the mapped GOP surface is owned. Reduce the
+    // inventory before publishing it or resolving the firmware target identity.
+    Device->DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP;
+    Device->VidPnFlipEnabled = FALSE;
+    Device->DcnWriteEnabled = FALSE;
+    return DisplayRecordFirmwarePost(Device) ? STATUS_SUCCESS : STATUS_DEVICE_CONFIGURATION_ERROR;
+}
+
+static NTSTATUS PnpPhoenixStartDevice(_Inout_ BC250_DEVICE* Device, _Inout_ BOOLEAN* DisplayBlankOwned,
+                                      _Out_ PULONG NumberOfVideoPresentSources, _Out_ PULONG NumberOfChildren)
+{
+    LARGE_INTEGER qpcFreq;
+    NTSTATUS status;
+    int iommuRc;
+
+    NoteInterruptResource(Device);
+    GuardStartStep(Device, L"PhoenixKmdStart");
+    status = PhoenixKmdStart(Device);
+    if (!NT_SUCCESS(status)) return status;
+    if (!PhoenixKmdIsLiveWddm(Device)) return STATUS_REQUEST_ABORTED;
+    HardwareInfoWriteExplicit(Device, L"AMD Radeon Graphics", L"AMD Radeon Graphics (GC 11.0.1)",
+                              L"Nagi (amdgpu-wddm)");
+    (void)KeQueryPerformanceCounter(&qpcFreq);
+    Device->DcnQpcFrequency = qpcFreq.QuadPart;
+    Device->DisplayBackend = Bc250DisplayBackendSelectForProfile(
+        (unsigned)Device->Profile->DisplayRoute, Device->Profile->DcnVersion, NULL);
+    Device->DcnCaps = NULL;
+    GuardLog("display: phoenix backend %s (dcn_ver %u, route %u)",
+             Bc250DisplayBackendName(Device->DisplayBackend), Device->Profile->DcnVersion,
+             (unsigned)Device->Profile->DisplayRoute);
+    WddmLevelStart(Device);
+
+    status = PnpPhoenixStartDisplay(Device, DisplayBlankOwned);
+    if (!NT_SUCCESS(status)) return status;
+    GuardStartStep(Device, L"WddmStart");
+    status = WddmStart(Device);
+    if (!NT_SUCCESS(status)) { GuardStartFailureMark(Device); return status; }
+    GuardStartStep(Device, L"PhoenixPagingStart");
+    status = PhoenixPagingStart(Device);
+    if (!NT_SUCCESS(status)) { GuardStartFailureMark(Device); return status; }
+    if (Device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
+        GuardStartStep(Device, L"DisplayPrepareInheritedTiming");
+        status = DisplayPrepareInheritedTiming(Device);
+        if (!NT_SUCCESS(status)) { GuardStartFailureMark(Device); return status; }
+    }
+    GuardStage(StageStartMmioDone);
+    InterlockedExchange(&Device->RetainedPowerPhase, BC250_POWER_ACTIVE);
+    ExAcquireFastMutex(&Device->IommuLock);
+    iommuRc = Bc250Wddm29SetAdapterStarted(&Device->Iommu, 1u);
+    InterlockedExchange(&Device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&Device->Iommu));
+    ExReleaseFastMutex(&Device->IommuLock);
+    if (iommuRc != BC250_WDDM29_OK) {
+        GuardLog("start: phoenix refused while IOMMU exclusive access active (rc %d)", iommuRc);
+        return STATUS_DEVICE_BUSY;
+    }
+    PhoenixPublishStart(Device, NumberOfVideoPresentSources, NumberOfChildren);
+    return STATUS_SUCCESS;
 }
 #endif
 
@@ -329,156 +446,27 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     status = InventoryAdmit(device);
     if (!NT_SUCCESS(status)) goto failed;
     if (Bc250StartProcedureOf(device->Profile) == BC250_PROCEDURE_NONE) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (PhoenixKmdIsTargetProfile(device)) { status = PhoenixKmdStart(device); goto failed; }
-#endif
         GuardLog("start: %s has no start procedure after inventory, refused",
                  (device->Profile != NULL && device->Profile->ChipName != NULL) ? device->Profile->ChipName : "unknown");
         status = STATUS_NOT_SUPPORTED;
         goto failed;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Bc250StartProcedureOf(device->Profile) == BC250_PROCEDURE_GC_11_0_1) {
-        LARGE_INTEGER qpcFreq;
-        NoteInterruptResource(device);
-        GuardStartStep(device, L"PhoenixKmdStart");
-        status = PhoenixKmdStart(device);
+        status = PnpPhoenixStartDevice(device, &displayBlankOwned, NumberOfVideoPresentSources, NumberOfChildren);
         if (!NT_SUCCESS(status)) goto failed;
-        if (!PhoenixKmdIsLiveWddm(device)) {
-            status = STATUS_REQUEST_ABORTED;
-            goto failed;
-        }
-        HardwareInfoWriteExplicit(device,
-                                  L"AMD Radeon Graphics",
-                                  L"AMD Radeon Graphics (GC 11.0.1)",
-                                  L"Nagi (amdgpu-wddm)");
-        (void)KeQueryPerformanceCounter(&qpcFreq);
-        device->DcnQpcFrequency = qpcFreq.QuadPart;
-        device->DisplayBackend = Bc250DisplayBackendSelectForProfile(
-            (unsigned)device->Profile->DisplayRoute,
-            device->Profile->DcnVersion,
-            NULL);
-        device->DcnCaps = NULL;
-        GuardLog("display: phoenix backend %s (dcn_ver %u, route %u)",
-                 Bc250DisplayBackendName(device->DisplayBackend),
-                 device->Profile->DcnVersion,
-                 (unsigned)device->Profile->DisplayRoute);
-        WddmLevelStart(device);
-
-        GuardStartStep(device, L"AcquirePostDisplayOwnership");
-        status = device->Dxgk.DxgkCbAcquirePostDisplayOwnership(device->Dxgk.DeviceHandle, &device->Post);
-        GuardStartStep(device, L"PostDisplayGeometry");
-        GuardLog("post display acquired status 0x%08X %ux%u pitch %u format %u address %llX target %u", status,
-                 device->Post.Width, device->Post.Height, device->Post.Pitch, (ULONG)device->Post.ColorFormat,
-                 (ULONGLONG)device->Post.PhysicAddress.QuadPart, device->Post.TargetId);
-        device->DisplayStart = Bc250DisplayStartClassify(status, device->Post.Width, device->Post.Height,
-            device->Post.Pitch, (ULONGLONG)device->Post.PhysicAddress.QuadPart);
-        GuardStartDisplay(device, device->DisplayStart);
-        if (device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
-            RtlZeroMemory(&device->Post, sizeof(device->Post));
-            GuardLog("post display: phoenix none (status 0x%08X)", status);
-        }
-        GuardStage(StageStartPostDisplayAcquired);
-
-        if (device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
-            if (!PhoenixDcn314InitialPostCovered(device)) {
-                GuardLog("display: Phoenix POST is outside the initial display ranges");
-                status = STATUS_DEVICE_CONFIGURATION_ERROR;
-                goto failed;
-            }
-            GuardStartStep(device, L"DisplayMapFramebuffer");
-            status = DisplayMapFramebuffer(device);
-            if (!NT_SUCCESS(status)) goto failed;
-            GuardStage(StageStartFramebufferMapped);
-
-            GuardStartStep(device, L"PhoenixDcn314Start");
-            {
-                NTSTATUS dcnStatus = PhoenixDcn314Start(device);
-                if (NT_SUCCESS(dcnStatus)) {
-                    NTSTATUS blankStatus = PhoenixPanelBeginStartup(device, &displayBlankOwned);
-                    if (!NT_SUCCESS(blankStatus)) {
-                        status = blankStatus;
-                        goto failed;
-                    }
-                } else {
-                    if (PhoenixDcn314HasFatalMutation(device)) {
-                        GuardLog("display: phoenix dcn314 fatal hw mutation on start failure 0x%08X; refusing Phase 1 fallback",
-                                 (ULONG)dcnStatus);
-                        status = dcnStatus;
-                        goto failed;
-                    }
-                    GuardLog("display: phoenix dcn314 start skipped/refused 0x%08X; keeping Phase 1 fallback",
-                             (ULONG)dcnStatus);
-                }
-                if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && !PhoenixDcn314IsActive(device)) {
-                    if (displayBlankOwned || PhoenixDcn314HasFatalMutation(device)) {
-                        status = STATUS_DEVICE_NOT_READY;
-                        goto failed;
-                    }
-                    // Without DCN admission only the mapped GOP surface is owned. Reduce the
-                    // inventory before publishing it or resolving the firmware target identity.
-                    device->DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP;
-                    device->VidPnFlipEnabled = FALSE;
-                    device->DcnWriteEnabled = FALSE;
-                    if (!DisplayRecordFirmwarePost(device)) {
-                        status = STATUS_DEVICE_CONFIGURATION_ERROR;
-                        goto failed;
-                    }
-                }
-            }
-        }
-
-        GuardStartStep(device, L"WddmStart");
-        status = WddmStart(device);
-        if (!NT_SUCCESS(status)) {
-            GuardStartFailureMark(device);
-            goto failed;
-        }
-
-        GuardStartStep(device, L"PhoenixPagingStart");
-        status = PhoenixPagingStart(device);
-        if (!NT_SUCCESS(status)) {
-            GuardStartFailureMark(device);
-            goto failed;
-        }
-
-        if (device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
-            GuardStartStep(device, L"DisplayPrepareInheritedTiming");
-            status = DisplayPrepareInheritedTiming(device);
-            if (!NT_SUCCESS(status)) {
-                GuardStartFailureMark(device);
-                goto failed;
-            }
-        }
-        GuardStage(StageStartMmioDone);
-
-        InterlockedExchange(&device->RetainedPowerPhase, BC250_POWER_ACTIVE);
-        {
-            int iommuRc;
-            ExAcquireFastMutex(&device->IommuLock);
-            iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 1u);
-            InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
-            ExReleaseFastMutex(&device->IommuLock);
-            if (iommuRc != BC250_WDDM29_OK) {
-                GuardLog("start: phoenix refused while IOMMU exclusive access active (rc %d)", iommuRc);
-                status = STATUS_DEVICE_BUSY;
-                goto failed;
-            }
-        }
-        PhoenixPublishStart(device, NumberOfVideoPresentSources, NumberOfChildren);
         return STATUS_SUCCESS;
     }
 #endif
     {
         const BC250_DCN_CAPS* rawDcnCaps = Bc250DcnCapsForPciId(device->PciId);
-        device->DisplayBackend = Bc250DisplayBackendSelect(
-            device->Profile != NULL ? (unsigned)device->Profile->DisplayRoute : 0u,
-            rawDcnCaps);
+        const unsigned displayRoute = (unsigned)device->Profile->DisplayRoute;
+        device->DisplayBackend = Bc250DisplayBackendSelect(displayRoute, rawDcnCaps);
         device->DcnCaps = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? rawDcnCaps : NULL;
         GuardLog("display: backend %s (dcn_ver %u, route %u)",
                  Bc250DisplayBackendName(device->DisplayBackend),
                  rawDcnCaps != NULL ? rawDcnCaps->Version : 0u,
-                 device->Profile != NULL ? (unsigned)device->Profile->DisplayRoute : 0u);
+                 displayRoute);
     }
     // The DXGK_DRIVERCAPS.WDDMVersion of this start (ADR 0019 stage B4): fixed before dxgkrnl first asks for it. It
     // needs the display backend and IP row, because an active display IP whose SetTimings state is NONE caps at 2.1.
@@ -789,6 +777,64 @@ static void IommuAdapterStop(_Inout_ BC250_DEVICE* Device)
     }
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS PnpPhoenixStopDevice(_Inout_ BC250_DEVICE* Device)
+{
+    BOOLEAN wasStarted = Device->Started;
+
+    PhoenixKmdSensorsStop(Device);
+    PhoenixPanelDrainDevice(Device);
+    InterlockedExchange(&Device->StartVisibilityPending, 0);
+    InterlockedExchange(&Device->CommitBlankPending, 0);
+    GuardRecordStopBegin(Device);
+    GuardStage(StageStopEnter);
+    GuardLogKeepEpisode(L"stop");
+    Device->InheritedSignalValid = FALSE;
+    Device->SystemDisplayReady = FALSE;
+    Device->Started = FALSE;
+    Device->ModeActive = FALSE;
+    Device->SourceVisible = FALSE;
+    Device->CommitSeen = FALSE;
+    Device->PresentSeen = FALSE;
+    Device->PostDisplayStopAttempted = FALSE;
+    Device->PostDisplayStopStatus = STATUS_SUCCESS;
+    if (PhoenixKmdIsLiveWddm(Device) || Device->Wddm != NULL) {
+        PhoenixPagingStop(Device);
+        WddmStop(Device);
+        PagingJournalDetachAdapter(Device);
+        InteropStop(Device);
+    }
+    if (!Device->PostDisplayStopAttempted) {
+        Device->PostDisplayStopStatus = DcnStop(Device);
+        Device->PostDisplayStopAttempted = TRUE;
+    }
+    DisplayUnmapFramebuffer(Device);
+    Bc250DisplayLifecycleSetFence(&Device->DisplayLifecycle, BC250_DISPLAY_FENCE_STOPPED);
+    RtlZeroMemory(&Device->WddmAperture, sizeof(Device->WddmAperture));
+    Device->WddmApertureRequest = 0;
+    Device->VramEnabled = FALSE;
+    Device->VramWriteEnabled = FALSE;
+    Device->VramTopReserved = 0;
+    Device->GpuCounterFreqKhz = 0;
+    RtlZeroMemory(&Device->ClockTsc, sizeof(Device->ClockTsc));
+    Device->DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+    Device->DcnCaps = NULL;
+    Device->DmaRemappingActive = FALSE;
+    IommuAdapterStop(Device);
+    if (Device->PhoenixCaps != NULL) {
+        ExFreePoolWithTag(Device->PhoenixCaps, BC250_TAG);
+        Device->PhoenixCaps = NULL;
+    }
+    (void)PhoenixKmdStop(Device);
+    Device->StopDone = TRUE;
+    if (wasStarted) GuardReleaseStart(Device);
+    GuardStage(StageStopDone);
+    GuardRecordStopDone(Device);
+    GuardLogKeep();
+    return STATUS_SUCCESS;
+}
+#endif
+
 NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
@@ -805,59 +851,9 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
         GuardLog("stop: teardown already done by the post-display release");
         return STATUS_SUCCESS;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsActive(device) || device->PhoenixKmd != NULL) {
-        PhoenixKmdSensorsStop(device);
-        PhoenixPanelDrainDevice(device);
-        wasStarted = device->Started;
-        InterlockedExchange(&device->StartVisibilityPending, 0);
-        InterlockedExchange(&device->CommitBlankPending, 0);
-        GuardRecordStopBegin(device);
-        GuardStage(StageStopEnter);
-        GuardLogKeepEpisode(L"stop");
-        device->InheritedSignalValid = FALSE;
-        device->SystemDisplayReady = FALSE;
-        device->Started = FALSE;
-        device->ModeActive = FALSE;
-        device->SourceVisible = FALSE;
-        device->CommitSeen = FALSE;
-        device->PresentSeen = FALSE;
-        device->PostDisplayStopAttempted = FALSE;
-        device->PostDisplayStopStatus = STATUS_SUCCESS;
-        if (PhoenixKmdIsLiveWddm(device) || device->Wddm != NULL) {
-            PhoenixPagingStop(device);
-            WddmStop(device);
-            PagingJournalDetachAdapter(device);
-            InteropStop(device);
-        }
-        if (!device->PostDisplayStopAttempted) {
-            device->PostDisplayStopStatus = DcnStop(device);
-            device->PostDisplayStopAttempted = TRUE;
-        }
-        DisplayUnmapFramebuffer(device);
-        Bc250DisplayLifecycleSetFence(&device->DisplayLifecycle, BC250_DISPLAY_FENCE_STOPPED);
-        RtlZeroMemory(&device->WddmAperture, sizeof(device->WddmAperture));
-        device->WddmApertureRequest = 0;
-        device->VramEnabled = FALSE;
-        device->VramWriteEnabled = FALSE;
-        device->VramTopReserved = 0;
-        device->GpuCounterFreqKhz = 0;
-        RtlZeroMemory(&device->ClockTsc, sizeof(device->ClockTsc));
-        device->DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
-        device->DcnCaps = NULL;
-        device->DmaRemappingActive = FALSE;
-        IommuAdapterStop(device);
-        if (device->PhoenixCaps != NULL) {
-            ExFreePoolWithTag(device->PhoenixCaps, BC250_TAG);
-            device->PhoenixCaps = NULL;
-        }
-        (void)PhoenixKmdStop(device);
-        device->StopDone = TRUE;
-        if (wasStarted) GuardReleaseStart(device);
-        GuardStage(StageStopDone);
-        GuardRecordStopDone(device);
-        GuardLogKeep();
-        return STATUS_SUCCESS;
+        return PnpPhoenixStopDevice(device);
     }
 #endif
     // The next display owner needs a visible handoff. This also unwinds a failed start before the first OS TRUE.
@@ -981,7 +977,7 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
     GuardLog("post-display release: target %lu started %u runtime changed %ld valid %ld", (ULONG)TargetId,
              (UINT)device->Started, InterlockedCompareExchange(&device->RuntimeDisplayChanged,0,0),
              InterlockedCompareExchange(&device->RuntimePostValid,0,0));
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     PhoenixPanelDrainDevice(device);
 #endif
     // The next owner needs a visible handoff: the startup hold (BD-179) ends here, before the target below.
@@ -1066,7 +1062,7 @@ void Bc250ResetDevice(_In_ const PVOID MiniportDeviceContext)
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
 
     if (device == NULL || !AdapterOwnerIs(device->PhysicalDeviceObject)) return;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsTargetProfile(device) || device->PhoenixKmd != NULL) {
         if (PhoenixDcn314IsActive(device)) {
             (void)PhoenixDcn314RestorePostDisplaySerialized(device);
@@ -1134,8 +1130,8 @@ BOOLEAN Bc250InterruptRoutine(_In_ const PVOID MiniportDeviceContext, _In_ ULONG
     InterlockedExchange64(&device->InterruptLastTime, (LONG64)KeQueryInterruptTime());
     InterlockedIncrement(&device->InterruptCount);
     InterlockedExchange(&device->LastMessageNumber, (LONG)MessageNumber);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixKmdIsActive(device)) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (device->PhoenixKmd != NULL && PhoenixKmdIsActive(device)) {
         BOOLEAN handled = PhoenixKmdInterrupt(device, MessageNumber);
         ProgressExit(ProgressSiteIsr, (LONG)MessageNumber);
         return handled;
@@ -1148,24 +1144,36 @@ BOOLEAN Bc250InterruptRoutine(_In_ const PVOID MiniportDeviceContext, _In_ ULONG
     return ih || vsync || hpd;
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void PnpPhoenixDpc(_Inout_ BC250_DEVICE* Device)
+{
+    if (!PhoenixKmdIsActive(Device)) return;
+    PhoenixKmdDpc(Device);
+    if (!PhoenixKmdIsLiveWddm(Device)) return;
+    WddmDcnVsync(Device);
+    WddmFlipFaultDpc(Device);
+    WddmDpc(Device);
+}
+#endif
+
 void Bc250DpcRoutine(_In_ const PVOID MiniportDeviceContext)
 {
+    BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
+
     ProgressEnter(ProgressSiteDeviceDpc);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    {
-        BC250_DEVICE* phxDevice = (BC250_DEVICE*)MiniportDeviceContext;
-        if (phxDevice != NULL && (PhoenixKmdIsTargetProfile(phxDevice) || phxDevice->PhoenixKmd != NULL)) {
-            if (PhoenixKmdIsActive(phxDevice)) {
-                PhoenixKmdDpc(phxDevice);
-                if (PhoenixKmdIsLiveWddm(phxDevice)) {
-                    WddmDcnVsync(phxDevice);
-                    WddmFlipFaultDpc(phxDevice);
-                    WddmDpc(phxDevice);
-                }
-            }
-            ProgressExit(ProgressSiteDeviceDpc, 0);
-            return;
-        }
+    if (device == NULL) {
+        ProgressExit(ProgressSiteDeviceDpc, 0);
+        return;
+    }
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (device->PhoenixKmd != NULL) {
+        PnpPhoenixDpc(device);
+        ProgressExit(ProgressSiteDeviceDpc, 0);
+        return;
+    }
+    if (Bc250StartProcedureOf(device->Profile) == BC250_PROCEDURE_GC_11_0_1) {
+        ProgressExit(ProgressSiteDeviceDpc, 0);
+        return;
     }
 #endif
     IhDpc((BC250_DEVICE*)MiniportDeviceContext);
@@ -1248,7 +1256,7 @@ NTSTATUS Bc250QueryChildStatus(_In_ const PVOID MiniportDeviceContext, _Inout_ P
     {
         // Computed into a local and written once: see the size rule above.
         BOOLEAN connected;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (ChildStatus->ChildUid == (BC250_DISPLAY_FIRST_UID + 1u) &&
             device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
             connected = PhoenixDcn314ExternalConnected(device);
@@ -1273,132 +1281,64 @@ NTSTATUS Bc250QueryChildStatus(_In_ const PVOID MiniportDeviceContext, _Inout_ P
     }
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-// Build a valid 128-byte VESA E-EDID 1.4 base block from the live inherited UEFI GOP geometry so
-// Windows Monitor.sys and HLK DisplayGathererOneCore (which dereferences NULL when a connected
-// VidPn target has zero EDID blocks) observe a real descriptor before M6 DCN 3.1.4 eDP AUX lands.
-static BOOLEAN Bc250BuildInheritedGopEdid(_In_ ULONG Width, _In_ ULONG Height, _In_ USHORT ProductId,
-                                          _Out_writes_bytes_(BC250_EDID_BLOCK) UCHAR* OutEdid)
+static BOOLEAN PnpQueryBridgeEdid(_Inout_ BC250_DEVICE* Device,
+                                  _Inout_ PDXGK_DEVICE_DESCRIPTOR DeviceDescriptor,
+                                  _Out_ NTSTATUS* OutStatus)
 {
-    static const UCHAR kHeader[8] = { 0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u };
-    static const UCHAR kChroma[10] = { 0xEEu, 0x91u, 0xA3u, 0x54u, 0x4Cu, 0x99u, 0x26u, 0x0Fu, 0x50u, 0x54u };
-    static const UCHAR kNameDesc[18] = {
-        0x00u, 0x00u, 0x00u, 0xFCu, 0x00u,
-        'N', 'a', 'g', 'i', ' ', 'G', 'O', 'P', 0x0Au, 0x20u, 0x20u, 0x20u, 0x20u
-    };
-    static const UCHAR kRangeDesc[18] = {
-        0x00u, 0x00u, 0x00u, 0xFDu, 0x00u,
-        0x30u, 0x90u, 0x1Eu, 0xA0u, 0x3Cu, 0x00u, 0x0Au, 0x20u, 0x20u, 0x20u, 0x20u, 0x20u, 0x20u
-    };
-    const ULONG hBlank = 160u;
-    const ULONG vBlank = 38u;
-    const ULONG hSyncOff = 48u;
-    const ULONG hSyncW = 32u;
-    const ULONG vSyncOff = 3u;
-    const ULONG vSyncW = 6u;
-    ULONGLONG pixClk64;
-    ULONG pixClk10k;
-    ULONG hCm, vCm, hMm, vMm;
-    ULONG sum = 0u;
-    ULONG i;
+    PUCHAR edidBuf;
+    ULONG edidLen = 0;
+    NTSTATUS status;
 
-    if (!OutEdid || Width < 640u || Height < 480u || Width > 4095u || Height > 4095u) return FALSE;
-    RtlZeroMemory(OutEdid, BC250_EDID_BLOCK);
-
-    RtlCopyMemory(OutEdid + 0, kHeader, sizeof(kHeader));
-    OutEdid[8] = 0x38u; // PNP ID "NGI"
-    OutEdid[9] = 0xE9u;
-    OutEdid[10] = (UCHAR)(ProductId & 0xFFu);
-    OutEdid[11] = (UCHAR)((ProductId >> 8) & 0xFFu);
-    OutEdid[12] = 0x01u;
-    OutEdid[16] = 0x01u; // Week 1
-    OutEdid[17] = 0x24u; // Year 2026 (1990 + 36)
-    OutEdid[18] = 0x01u; // EDID 1.4
-    OutEdid[19] = 0x04u;
-    OutEdid[20] = 0xA5u; // Digital, 8-bit, DisplayPort
-    hCm = (Width + 50u) / 100u;
-    vCm = (Height + 50u) / 100u;
-    if (hCm < 1u) hCm = 1u;
-    if (hCm > 255u) hCm = 255u;
-    if (vCm < 1u) vCm = 1u;
-    if (vCm > 255u) vCm = 255u;
-    hMm = hCm * 10u;
-    vMm = vCm * 10u;
-    OutEdid[21] = (UCHAR)hCm;
-    OutEdid[22] = (UCHAR)vCm;
-    OutEdid[23] = 0x78u; // Gamma 2.2
-    OutEdid[24] = 0x06u; // RGB 4:4:4 + preferred timing in DTD 1
-    RtlCopyMemory(OutEdid + 25, kChroma, sizeof(kChroma));
-    for (i = 38u; i < 54u; ++i) OutEdid[i] = 0x01u;
-
-    pixClk64 = ((ULONGLONG)(Width + hBlank) * (ULONGLONG)(Height + vBlank) * 60ull + 5000ull) / 10000ull;
-    if (pixClk64 < 1ull) pixClk64 = 1ull;
-    if (pixClk64 > 65535ull) pixClk64 = 65535ull;
-    pixClk10k = (ULONG)pixClk64;
-
-    OutEdid[54] = (UCHAR)(pixClk10k & 0xFFu);
-    OutEdid[55] = (UCHAR)((pixClk10k >> 8) & 0xFFu);
-    OutEdid[56] = (UCHAR)(Width & 0xFFu);
-    OutEdid[57] = (UCHAR)(hBlank & 0xFFu);
-    OutEdid[58] = (UCHAR)(((Width >> 4) & 0xF0u) | ((hBlank >> 8) & 0x0Fu));
-    OutEdid[59] = (UCHAR)(Height & 0xFFu);
-    OutEdid[60] = (UCHAR)(vBlank & 0xFFu);
-    OutEdid[61] = (UCHAR)(((Height >> 4) & 0xF0u) | ((vBlank >> 8) & 0x0Fu));
-    OutEdid[62] = (UCHAR)(hSyncOff & 0xFFu);
-    OutEdid[63] = (UCHAR)(hSyncW & 0xFFu);
-    OutEdid[64] = (UCHAR)(((vSyncOff & 0x0Fu) << 4) | (vSyncW & 0x0Fu));
-    OutEdid[65] = (UCHAR)((((hSyncOff >> 8) & 0x03u) << 6) | (((hSyncW >> 8) & 0x03u) << 4) |
-                          (((vSyncOff >> 4) & 0x03u) << 2) | ((vSyncW >> 4) & 0x03u));
-    OutEdid[66] = (UCHAR)(hMm & 0xFFu);
-    OutEdid[67] = (UCHAR)(vMm & 0xFFu);
-    OutEdid[68] = (UCHAR)(((hMm >> 4) & 0xF0u) | ((vMm >> 8) & 0x0Fu));
-    OutEdid[71] = 0x1Eu; // Non-interlaced, digital separate sync +H +V
-
-    RtlCopyMemory(OutEdid + 72, kNameDesc, sizeof(kNameDesc));
-    RtlCopyMemory(OutEdid + 90, kRangeDesc, sizeof(kRangeDesc));
-    OutEdid[111] = 0x10u; // Dummy descriptor
-
-    for (i = 0u; i < BC250_EDID_BLOCK - 1u; ++i) sum += (ULONG)OutEdid[i];
-    OutEdid[BC250_EDID_BLOCK - 1u] = (UCHAR)((0x100u - (sum & 0xFFu)) & 0xFFu);
+    if (Device->DisplayBridgeOps == NULL || Device->DisplayBridgeContext == NULL ||
+        Device->DisplayBridgeOps->GetEdid == NULL) {
+        *OutStatus = STATUS_MONITOR_NO_DESCRIPTOR;
+        return FALSE;
+    }
+    edidBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, BC250_EDID_MAX_BYTES, BC250_PS5_BRIDGE_TAG);
+    if (edidBuf == NULL) {
+        *OutStatus = STATUS_MONITOR_NO_DESCRIPTOR;
+        return FALSE;
+    }
+    status = Device->DisplayBridgeOps->GetEdid(
+        Device, Device->DisplayBridgeContext, edidBuf, BC250_EDID_MAX_BYTES, &edidLen);
+    if (edidLen > BC250_EDID_MAX_BYTES) edidLen = BC250_EDID_MAX_BYTES;
+    if (!NT_SUCCESS(status) || edidLen < BC250_EDID_BLOCK) {
+        ExFreePoolWithTag(edidBuf, BC250_PS5_BRIDGE_TAG);
+        *OutStatus = STATUS_MONITOR_NO_DESCRIPTOR;
+        return FALSE;
+    }
+    if (!DeviceDescriptor->DescriptorBuffer || !DeviceDescriptor->DescriptorLength) {
+        status = STATUS_INVALID_PARAMETER;
+    } else if (DeviceDescriptor->DescriptorOffset >= edidLen) {
+        status = STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
+    } else {
+        ULONG offset = DeviceDescriptor->DescriptorOffset;
+        ULONG length = DeviceDescriptor->DescriptorLength;
+        ULONG copy = min(length, edidLen - offset);
+        RtlCopyMemory(DeviceDescriptor->DescriptorBuffer, edidBuf + offset, copy);
+        if (copy < length) RtlZeroMemory((PUCHAR)DeviceDescriptor->DescriptorBuffer + copy, length - copy);
+        status = STATUS_SUCCESS;
+    }
+    ExFreePoolWithTag(edidBuf, BC250_PS5_BRIDGE_TAG);
+    *OutStatus = status;
     return TRUE;
 }
-#endif
 
 NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_ ULONG ChildUid,
                                     _Inout_ PDXGK_DEVICE_DESCRIPTOR DeviceDescriptor)
 {
     BC250_DEVICE* device=MiniportDeviceContext;
+    NTSTATUS status;
     // The EDID of the monitor as modeset.c read it over DP AUX at start (EnableDisplayModes 1 or 2), in the pieces
     // dxgkrnl and Monitor.sys ask for; STATUS_MONITOR_NO_DESCRIPTOR without one, as before display modes.
     if (device == NULL || DeviceDescriptor == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayHasChild(device->DisplayBackend, device->DcnCaps, ChildUid)) return STATUS_INVALID_PARAMETER;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixKmdIsLiveWddm(device) && device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
-        UCHAR gopEdid[BC250_EDID_BLOCK];
-        ULONG offset = DeviceDescriptor->DescriptorOffset;
-        ULONG length = DeviceDescriptor->DescriptorLength;
-        NTSTATUS edidStatus;
-        if (!DeviceDescriptor->DescriptorBuffer || !length) return STATUS_INVALID_PARAMETER;
-        edidStatus = PhoenixDcn314QueryEdid(device, ChildUid, offset, (PUCHAR)DeviceDescriptor->DescriptorBuffer, length);
-        if (edidStatus != STATUS_MONITOR_NO_DESCRIPTOR) {
-            return edidStatus;
-        }
-        if (ChildUid != BC250_DISPLAY_FIRST_UID) return STATUS_MONITOR_NO_DESCRIPTOR;
-        if (offset >= BC250_EDID_BLOCK) return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
-        if (Bc250BuildInheritedGopEdid(device->Post.Width, device->Post.Height, (USHORT)(device->PciId & 0xFFFFu),
-                                       gopEdid)) {
-            ULONG copy = min(length, BC250_EDID_BLOCK - offset);
-            RtlCopyMemory(DeviceDescriptor->DescriptorBuffer, gopEdid + offset, copy);
-            if (copy < length) RtlZeroMemory((PUCHAR)DeviceDescriptor->DescriptorBuffer + copy, length - copy);
-            GuardLog("edid: phoenix gop edid served %ux%u off=%lu len=%lu",
-                     device->Post.Width, device->Post.Height, offset, length);
-            return STATUS_SUCCESS;
-        }
+    if (Bc250DisplayOpsOf(device)->QueryBackendEdid(device, ChildUid, DeviceDescriptor, &status)) {
+        return status;
     }
-#endif
     if (ConnectorIsEnabled(device)) {
         BC250_CONNECTOR_SNAPSHOT* snapshot=ConnectorSnapshotAcquire(device);
-        NTSTATUS status=STATUS_MONITOR_NO_DESCRIPTOR;
+        status=STATUS_MONITOR_NO_DESCRIPTOR;
         if (snapshot && snapshot->Sink.Kind!=BC250_SINK_NONE) {
             ULONG offset=DeviceDescriptor->DescriptorOffset;
             ULONG length=DeviceDescriptor->DescriptorLength;
@@ -1414,31 +1354,7 @@ NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_
         ConnectorSnapshotRelease(snapshot);
         return status;
     }
-    if (!ConnectorIsEnabled(device) && device->DisplayBridgeOps != NULL &&
-        device->DisplayBridgeContext != NULL && device->DisplayBridgeOps->GetEdid != NULL) {
-        PUCHAR edidBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, BC250_EDID_MAX_BYTES, BC250_PS5_BRIDGE_TAG);
-        if (edidBuf != NULL) {
-            ULONG edidLen = 0;
-            NTSTATUS status = device->DisplayBridgeOps->GetEdid(
-                device, device->DisplayBridgeContext, edidBuf, BC250_EDID_MAX_BYTES, &edidLen);
-            if (edidLen > BC250_EDID_MAX_BYTES) edidLen = BC250_EDID_MAX_BYTES;
-            if (NT_SUCCESS(status) && edidLen >= BC250_EDID_BLOCK) {
-                ULONG offset = DeviceDescriptor->DescriptorOffset;
-                ULONG length = DeviceDescriptor->DescriptorLength;
-                if (!DeviceDescriptor->DescriptorBuffer || !length) status = STATUS_INVALID_PARAMETER;
-                else if (offset >= edidLen) status = STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA;
-                else {
-                    ULONG copy = min(length, edidLen - offset);
-                    RtlCopyMemory(DeviceDescriptor->DescriptorBuffer, edidBuf + offset, copy);
-                    if (copy < length) RtlZeroMemory((PUCHAR)DeviceDescriptor->DescriptorBuffer + copy, length - copy);
-                    status = STATUS_SUCCESS;
-                }
-                ExFreePoolWithTag(edidBuf, BC250_PS5_BRIDGE_TAG);
-                return status;
-            }
-            ExFreePoolWithTag(edidBuf, BC250_PS5_BRIDGE_TAG);
-        }
-    }
+    if (PnpQueryBridgeEdid(device, DeviceDescriptor, &status)) return status;
     return ModesetQueryDescriptor((BC250_DEVICE*)MiniportDeviceContext, DeviceDescriptor);
 }
 
@@ -1484,7 +1400,7 @@ static NTSTATUS PnpHandleChildPowerState(_Inout_ BC250_DEVICE* Device, ULONG Dev
     return STATUS_SUCCESS;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static void PnpPhoenixPowerTeardown(_Inout_ BC250_DEVICE* Device)
 {
     PhoenixKmdSensorsStop(Device);
@@ -1545,41 +1461,46 @@ static NTSTATUS PnpPhoenixSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG Devi
 }
 #endif
 
+static BOOLEAN PnpIommuPowerBlocked(_Inout_ BC250_DEVICE* Device, DEVICE_POWER_STATE DevicePowerState)
+{
+    unsigned iommuState;
+    int iommuBlocking;
+
+    ExAcquireFastMutex(&Device->IommuLock);
+    iommuState = Device->Iommu.State;
+    iommuBlocking = Bc250Wddm29ExclusiveBlocking(&Device->Iommu);
+    ExReleaseFastMutex(&Device->IommuLock);
+    if (iommuBlocking != 0) {
+        GuardLog("power: adapter state %u refused during IOMMU exclusive access (state %u)",
+                 (ULONG)DevicePowerState, iommuState);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG DeviceUid,
                             _In_ DEVICE_POWER_STATE DevicePowerState, _In_ POWER_ACTION ActionType)
 {
     BC250_DEVICE* device=(BC250_DEVICE*)MiniportDeviceContext;
     if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_DEVICE_NOT_READY;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsTargetProfile(device) || device->PhoenixKmd != NULL) {
         return PnpPhoenixSetPowerState(device, DeviceUid, DevicePowerState, ActionType);
     }
 #endif
     if (DeviceUid != DISPLAY_ADAPTER_HW_ID)
         return PnpHandleChildPowerState(device, DeviceUid, DevicePowerState, ActionType);
-    {
-        unsigned iommuState;
-        int iommuBlocking;
-        ExAcquireFastMutex(&device->IommuLock);
-        iommuState = device->Iommu.State;
-        iommuBlocking = Bc250Wddm29ExclusiveBlocking(&device->Iommu);
-        ExReleaseFastMutex(&device->IommuLock);
-        if (iommuBlocking != 0) {
-            GuardLog("power: adapter state %u refused during IOMMU exclusive access (state %u)",
-                     (ULONG)DevicePowerState, iommuState);
-            return STATUS_DEVICE_BUSY;
-        }
-    }
-    if (DeviceUid==DISPLAY_ADAPTER_HW_ID && device->FullWddm && device->Started &&
+    if (PnpIommuPowerBlocked(device, DevicePowerState)) return STATUS_DEVICE_BUSY;
+    if (device->FullWddm && device->Started &&
         !Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile)) {
         GuardLog("power: adapter state %u unsupported for non-GC10.1.3 profile",(ULONG)DevicePowerState);
         return STATUS_NOT_SUPPORTED;
     }
     // BD-059: down for a system sleep or shutdown ends the GPU DWM session while the registry is still up (registry
     // only, before any hardware step); the way back to D0 marks it again if devices still use the path.
-    if (DeviceUid==DISPLAY_ADAPTER_HW_ID && DevicePowerState!=PowerDeviceD0)
+    if (DevicePowerState!=PowerDeviceD0)
         InteropAdapterPower(device,DevicePowerState,ActionType);
-    if (DeviceUid==DISPLAY_ADAPTER_HW_ID && device->FullWddm && device->Started) {
+    if (device->FullWddm && device->Started) {
         NTSTATUS status;
         // The hang detector judges a started device in D0 only. A failed transition down leaves it paused:
         // silence is the safe side of a diagnostic that bugchecks.
@@ -1624,7 +1545,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
         return status;
     }
     // Display-only/initial PnP handling retains its existing ownership boundary.
-    if (DeviceUid==DISPLAY_ADAPTER_HW_ID && DevicePowerState!=PowerDeviceD0) {
+    if (DevicePowerState!=PowerDeviceD0) {
         StartHealthClose(device);
         CpuStop(device);
         DpmStop(device);

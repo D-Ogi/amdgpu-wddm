@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 6026,
+  "ours": 6039,
   "mixed": 79,
   "foreign": 120
  },
@@ -40,6 +40,21 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/engine-ddi/tests/linear-algebra-ddi-test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/window-blt.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/present-test-kernel.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-radv-header-maps.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3220,6 +3235,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/display_modes.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/display_ops.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/display_ops.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -9490,6 +9515,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/tpm/core/log_stream.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/core/log_stream.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/tpm/core/posix/clock_gettime.c": {
    "state": "tracked",
    "class": "ours",
@@ -9621,6 +9656,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/tpm/test/espstate_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/test/log_stream_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -28044,12 +28084,37 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/d3d9probe/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/WpfWindow.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/d3d9probe/build.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
   },
   "tools/win/d3d9probe/d3d9probe.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/test_wpf62.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/va-pressure.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/wpf62.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

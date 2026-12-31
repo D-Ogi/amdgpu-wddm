@@ -11,7 +11,7 @@
  * the exact validated external timing into commit, detaches OTG0 before
  * reusing Source 0 for external-only display, and propagates every error.
  */
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 typedef enum _BC250_PHX_TARGET_ACTION {
     PhxTargetOmitted = 0,
@@ -672,6 +672,19 @@ static NTSTATUS PhxMultiCommitRefresh(_Inout_ BC250_DEVICE* Device,
     return status;
 }
 
+static NTSTATUS PhxMultiStartPanelOtg(_Inout_ BC250_DEVICE* Device, ULONG SourceId, BOOLEAN Rebind)
+{
+    if (Rebind) {
+        NTSTATUS status = Bc250OtgIsBound(&Device->Otg[0]) ? PhxMultiDetachPanelOtg(Device) : STATUS_SUCCESS;
+        if (!NT_SUCCESS(status)) return status;
+        /* Nothing below may publish a binding this call did not make: the route still carries the old target. */
+        status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, SourceId, NULL);
+        if (!NT_SUCCESS(status)) return status;
+        Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0u;
+    }
+    return WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
+}
+
 static NTSTATUS PhxMultiCommitPanelPath(_Inout_ BC250_DEVICE* Device,
                                         _In_ const BC250_PHX_PATH_INFO* Edp,
                                         ULONG EdpFlags,
@@ -700,19 +713,7 @@ static NTSTATUS PhxMultiCommitPanelPath(_Inout_ BC250_DEVICE* Device,
         EdpRes->Outcome == BC250_PATH_UNCHANGED) {
         EdpRes->Outcome = BC250_PATH_INHERITED;
     }
-    if (needRebind) {
-        if (Bc250OtgIsBound(&Device->Otg[0])) {
-            status = PhxMultiDetachPanelOtg(Device);
-            if (!NT_SUCCESS(status)) {
-                PhxMultiMarkResult(EdpRes, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
-                return status;
-            }
-        }
-        status = WddmOtgBindStopped(Device, 0u, BC250_CHILD_UID, Edp->SourceId);
-        if (NT_SUCCESS(status))
-            Device->SourceVisible = (Device->DisplayLifecycle.TargetVisibleMask & (1ul << Edp->SourceId)) != 0u;
-    }
-    if (NT_SUCCESS(status)) status = WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
+    status = PhxMultiStartPanelOtg(Device, Edp->SourceId, needRebind);
     if (!NT_SUCCESS(status)) {
         PhxMultiMarkResult(EdpRes, BC250_PATH_INCOMPLETE, BC250_PATH_PICTURE_UNKNOWN, 0u, status);
         return status;
@@ -812,51 +813,88 @@ static NTSTATUS PhxMultiTeardownOffTargets(_Inout_ BC250_DEVICE* Device,
     return STATUS_SUCCESS;
 }
 
+typedef struct _BC250_PHX_COMMIT_PLAN {
+    const BC250_PHX_PATH_INFO* Edp;
+    const BC250_PHX_PATH_INFO* Ext;
+    BC250_PHX_TARGET_ACTION EdpAction;
+    BC250_PHX_TARGET_ACTION ExtAction;
+    ULONG EdpFlags;
+    BC250_PATH_RESULT* EdpRes;
+    BC250_PATH_RESULT* ExtRes;
+} BC250_PHX_COMMIT_PLAN;
+
+static NTSTATUS PhxMultiExecuteCommit(_Inout_ BC250_DEVICE* Device,
+                                      _In_ const BC250_PHX_COMMIT_PLAN* Plan)
+{
+    const BOOLEAN extCommit = (BOOLEAN)(Plan->Ext != NULL && Plan->ExtAction == PhxTargetCommit);
+    const BOOLEAN deferEdpOff =
+        (BOOLEAN)(extCommit && (Plan->Edp == NULL || Plan->EdpAction == PhxTargetExplicitOff));
+    NTSTATUS status;
+
+    if (!deferEdpOff) {
+        status = PhxMultiTeardownOffTargets(Device, Plan->Edp, Plan->Ext,
+                                            Plan->EdpAction, Plan->ExtAction,
+                                            Plan->EdpRes, Plan->ExtRes);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    if (Plan->Edp != NULL && Plan->EdpAction == PhxTargetCommit) {
+        status = PhxMultiCommitPanelPath(Device, Plan->Edp, Plan->EdpFlags, Plan->EdpRes,
+                                         (BOOLEAN)(Plan->Ext != NULL && Plan->ExtAction == PhxTargetOmitted));
+        if (!NT_SUCCESS(status)) return status;
+    }
+    if (extCommit) {
+        status = PhxMultiCommitExtPath(Device, Plan->Ext, Plan->ExtRes);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    /* For external-only ("Show only on 2"), keep Pipe 0 (eDP) live until Pipe 1
+     * bring-up succeeds so a Pipe 1 refusal never leaves zero active displays.
+     * Pipe 0 remains scanning out during this transitional 2-pipe handoff, so
+     * phx_dual_verify_pipe0_compat still applies physically until detach runs. */
+    if (deferEdpOff) {
+        status = PhxMultiTeardownOffTargets(Device, Plan->Edp, Plan->Ext,
+                                            Plan->EdpAction, Plan->ExtAction,
+                                            Plan->EdpRes, Plan->ExtRes);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS PhxMultiCommitAll(_Inout_ BC250_DEVICE* Device,
                                   _In_ const BC250_PHX_VIDPN_REQ* Req,
                                   _In_reads_(PathCount) const BC250_PHX_PATH_INFO* Infos,
                                   ULONG PathCount)
 {
-    const BC250_PHX_PATH_INFO* edp = NULL;
-    const BC250_PHX_PATH_INFO* ext = NULL;
-    BC250_PHX_TARGET_ACTION edpAction = PhxTargetOmitted;
-    BC250_PHX_TARGET_ACTION extAction = PhxTargetOmitted;
-    ULONG edpFlags = 0u, extFlags = 0u;
-    BC250_PATH_RESULT* edpRes = NULL;
-    BC250_PATH_RESULT* extRes = NULL;
+    BC250_PHX_COMMIT_PLAN plan;
+    ULONG extFlags = 0u;
     ULONG i;
     NTSTATUS status = STATUS_SUCCESS;
+
+    RtlZeroMemory(&plan, sizeof(plan));
+    plan.EdpAction = PhxTargetOmitted;
+    plan.ExtAction = PhxTargetOmitted;
 
     for (i = 0u; i < PathCount; i++) {
         if (!Infos[i].SourcePinned || !Infos[i].TargetPinned) {
             status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             goto done;
         }
-        if (Infos[i].IsExternal) ext = &Infos[i];
-        else edp = &Infos[i];
+        if (Infos[i].IsExternal) plan.Ext = &Infos[i];
+        else plan.Edp = &Infos[i];
     }
-    if (edp != NULL || Req->Inputs != NULL) {
-        edpAction = PhxMultiResolveTargetAction(Req, BC250_CHILD_UID, PathCount, &edpFlags, &edpRes);
+    if (plan.Edp != NULL || Req->Inputs != NULL) {
+        plan.EdpAction = PhxMultiResolveTargetAction(Req, BC250_CHILD_UID, PathCount,
+                                                     &plan.EdpFlags, &plan.EdpRes);
     }
-    if (ext != NULL || Req->Inputs != NULL) {
-        extAction = PhxMultiResolveTargetAction(Req, BC250_DISPLAY_FIRST_UID + 1u, PathCount, &extFlags, &extRes);
+    if (plan.Ext != NULL || Req->Inputs != NULL) {
+        plan.ExtAction = PhxMultiResolveTargetAction(Req, BC250_DISPLAY_FIRST_UID + 1u, PathCount,
+                                                     &extFlags, &plan.ExtRes);
     }
 
-    status = PhxMultiValidateCommitPreconditions(Device, edp, ext, edpAction, extAction);
+    status = PhxMultiValidateCommitPreconditions(Device, plan.Edp, plan.Ext,
+                                                 plan.EdpAction, plan.ExtAction);
     if (!NT_SUCCESS(status)) goto done;
 
-    status = PhxMultiTeardownOffTargets(Device, edp, ext, edpAction, extAction, edpRes, extRes);
-    if (!NT_SUCCESS(status)) goto done;
-
-    if (edp != NULL && edpAction == PhxTargetCommit) {
-        status = PhxMultiCommitPanelPath(Device, edp, edpFlags, edpRes,
-                                         (BOOLEAN)(ext != NULL && extAction == PhxTargetOmitted));
-        if (!NT_SUCCESS(status)) goto done;
-    }
-    if (ext != NULL && extAction == PhxTargetCommit) {
-        status = PhxMultiCommitExtPath(Device, ext, extRes);
-        if (!NT_SUCCESS(status)) goto done;
-    }
+    status = PhxMultiExecuteCommit(Device, &plan);
 
 done:
     PhxMultiRefreshActiveState(Device);
@@ -956,7 +994,8 @@ static NTSTATUS PhxInheritedOnSingleCommit(_Inout_ BC250_DEVICE* Device, ULONG W
         if (!NT_SUCCESS(status)) return status;
     }
     if (wasDetached) {
-        status = WddmOtgBindStopped(Device, 0u, BC250_CHILD_UID, 0u);
+        /* A refused bind leaves OTG 0 as the teardown left it, so starting it would scan the wrong source. */
+        status = WddmOtgBindStoppedChecked(Device, 0u, BC250_CHILD_UID, 0u, NULL);
         if (!NT_SUCCESS(status)) return status;
         status = WddmOtgSetRunningChecked(Device, 0u, TRUE, NULL);
         if (!NT_SUCCESS(status)) return status;
@@ -974,4 +1013,4 @@ static NTSTATUS PhxInheritedOnSingleCommit(_Inout_ BC250_DEVICE* Device, ULONG W
     return STATUS_SUCCESS;
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

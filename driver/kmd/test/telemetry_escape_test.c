@@ -81,7 +81,7 @@ typedef struct _DXGK_START_INFO {
 #include "../shim/include/bc250_smu_metrics.h"
 #include "../shim/include/bc250_hwmon.h"
 #include "nagi_telemetry_phoenix.h"
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_sensors.h"
 #endif
 
@@ -129,7 +129,7 @@ typedef struct _BC250_START_HEALTH_STATE {
     LONG Readers;
 } BC250_START_HEALTH_STATE;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 typedef struct _PHOENIX_KMD_STATE {
     volatile LONG64 SmuLastSampleTicks;
 } PHOENIX_KMD_STATE;
@@ -148,9 +148,9 @@ typedef struct _BC250_DEVICE {
     BC250_DPM_SNAP MockDpmSnap;
     BC250_HWMON_SNAP MockHwmonSnap;
     ULONGLONG MockClockAdvanceOnDpmCollect;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     KSPIN_LOCK SensorLock;
-    BC250_PHX_SENSOR_SESSION Sensors;
+    BC250_PHX_SENSOR_SESSION* PhoenixSensors;
     LONG PhoenixKmdRundown;
     PVOID PhoenixKmd;
     ULONGLONG MockClockAdvanceOnSensorLock;
@@ -159,7 +159,7 @@ typedef struct _BC250_DEVICE {
 
 static ULONGLONG g_MockNow100Ns = 100000000ull; /* 10 s */
 static int g_MockRundownBalance = 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static int g_MockPhxRundownBalance = 0;
 static int g_MockSensorLockBalance = 0;
 static int g_MockPhoenixQueueAsyncCalls = 0;
@@ -184,7 +184,7 @@ static LONG64 InterlockedIncrement64(volatile LONG64* Addend) { return ++(*Adden
 static BOOLEAN ExAcquireRundownProtection(LONG* Rundown)
 {
     if (*Rundown <= 0) return FALSE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (g_MockLockOwnerDevice != NULL && Rundown == &g_MockLockOwnerDevice->PhoenixKmdRundown) {
         g_MockPhxRundownBalance++;
         return TRUE;
@@ -195,7 +195,7 @@ static BOOLEAN ExAcquireRundownProtection(LONG* Rundown)
 }
 static void ExReleaseRundownProtection(LONG* Rundown)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (g_MockLockOwnerDevice != NULL && Rundown == &g_MockLockOwnerDevice->PhoenixKmdRundown) {
         g_MockPhxRundownBalance--;
         return;
@@ -205,19 +205,20 @@ static void ExReleaseRundownProtection(LONG* Rundown)
 #endif
     g_MockRundownBalance--;
 }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static void KeAcquireSpinLock(KSPIN_LOCK* Lock, KIRQL* OldIrql)
 {
     (void)Lock;
     *OldIrql = 0;
     g_MockSensorLockBalance++;
-    if (g_MockLockOwnerDevice != NULL && g_MockLockOwnerDevice->MockClockAdvanceOnSensorLock != 0ull) {
+    if (g_MockLockOwnerDevice != NULL && g_MockLockOwnerDevice->PhoenixSensors != NULL &&
+        g_MockLockOwnerDevice->MockClockAdvanceOnSensorLock != 0ull) {
         ULONGLONG adv = g_MockLockOwnerDevice->MockClockAdvanceOnSensorLock;
         g_MockNow100Ns += adv;
-        if (g_MockLockOwnerDevice->Sensors.Cache.Last.ClockTime != 0ull)
-            g_MockLockOwnerDevice->Sensors.Cache.Last.ClockTime = g_MockNow100Ns;
-        if (g_MockLockOwnerDevice->Sensors.Cache.Last.TableTime != 0ull)
-            g_MockLockOwnerDevice->Sensors.Cache.Last.TableTime = g_MockNow100Ns;
+        if (g_MockLockOwnerDevice->PhoenixSensors->Cache.Last.ClockTime != 0ull)
+            g_MockLockOwnerDevice->PhoenixSensors->Cache.Last.ClockTime = g_MockNow100Ns;
+        if (g_MockLockOwnerDevice->PhoenixSensors->Cache.Last.TableTime != 0ull)
+            g_MockLockOwnerDevice->PhoenixSensors->Cache.Last.TableTime = g_MockNow100Ns;
     }
 }
 static void KeReleaseSpinLock(KSPIN_LOCK* Lock, KIRQL NewIrql)
@@ -691,12 +692,12 @@ static void test_buffer_boundaries(void)
 /* ---- Test 6: Spliced production KMD TelemetryEscapeDispatch gates ---- */
 static void test_kmd_dispatch_gates(void)
 {
-    static const BC250_DEVICE_PROFILE phx_profile = {
-        BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", NULL,
-        BC250_IP_VERSION(11, 0, 1), BC250_IP_VERSION(6, 0, 1), BC250_DCN_3_1_4,
-        1u, 2u, 3u, 12u, 12u,
-        BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_DIRECT_DCN,
-        BC250_BUDGET_DISCRETE_SPLIT, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul
+    static const BC250_DEVICE_PROFILE unsupported_profile = {
+        BC250_PCI_VENDOR_AMD, 0x13DAu, "Viola", NULL,
+        0u, 0u, BC250_DCN_NONE,
+        2u, 2u, 8u, 60u, 64u,
+        BC250_PLATFORM_PS5_VIOLA, BC250_DISPLAY_EXTERNAL_BRIDGE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul
     };
     BC250_DEVICE dev;
     DXGKARG_ESCAPE esc;
@@ -767,15 +768,11 @@ static void test_kmd_dispatch_gates(void)
     CHECK(h->status == BC250_ESCAPE_STATUS_REFUSED && h->nt_status == (ULONG)STATUS_DELETE_PENDING);
     dev.StartHealth.Readers = 1;
 
-    /* 5. Phoenix adapter returns STATUS_NOT_SUPPORTED when Phoenix KMD is not compiled in. */
-#if !(defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD))
-    dev.Profile = &phx_profile;
+    /* 5. Adapter without a start procedure returns STATUS_NOT_SUPPORTED. */
+    dev.Profile = &unsupported_profile;
     CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_NOT_SUPPORTED);
     CHECK(h->status == BC250_ESCAPE_STATUS_REFUSED && h->nt_status == (ULONG)STATUS_NOT_SUPPORTED);
     dev.Profile = &g_Bc250DeviceProfiles[0];
-#else
-    (void)phx_profile;
-#endif
 
     /* 6. Valid BC-250 calls succeed with monotonic sequence, LUID, epoch, and balanced rundown. */
     CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
@@ -1135,8 +1132,8 @@ static void test_phoenix_buffer_boundaries(void)
     }
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-/* ---- Test 11: Spliced KMD TelemetryEscapeDispatch Phoenix path (Lab + Phoenix KMD) ---- */
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+/* ---- Test 11: Spliced KMD TelemetryEscapeDispatch Phoenix path (Release + Lab) ---- */
 static void test_kmd_phoenix_dispatch(void)
 {
     static const BC250_DEVICE_PROFILE phx_profile = {
@@ -1146,9 +1143,13 @@ static void test_kmd_phoenix_dispatch(void)
         BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_DIRECT_DCN,
         BC250_BUDGET_DISCRETE_SPLIT, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul,
         BC250_MATCH_SUBSYSTEM | BC250_MATCH_REVISION, 0x381217AAu, 0x04u,
-        BC250_INVENTORY_TABLE, 44u, 1u, 0u
+        BC250_INVENTORY_TABLE, 44u, 1u
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        , 0u
+#endif
     };
     BC250_DEVICE dev;
+    BC250_PHX_SENSOR_SESSION phxSensors;
     PHOENIX_KMD_STATE phxState;
     DXGKARG_ESCAPE esc;
     unsigned char buf[NAGI_TELEMETRY_DEFAULT_BYTES];
@@ -1162,8 +1163,10 @@ static void test_kmd_phoenix_dispatch(void)
     uint64_t pauseTok;
 
     memset(&dev, 0, sizeof(dev));
+    memset(&phxSensors, 0, sizeof(phxSensors));
     memset(&phxState, 0, sizeof(phxState));
     dev.Profile = &phx_profile;
+    dev.PhoenixSensors = &phxSensors;
     dev.StartInfo.AdapterLuid.LowPart = 0x12345678u;
     dev.StartInfo.AdapterLuid.HighPart = 0x00000004;
     dev.StartHealth.Generation = 55ull;
@@ -1195,8 +1198,8 @@ static void test_kmd_phoenix_dispatch(void)
     CHECK(g_MockPhxRundownBalance == 0 && g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0 && g_MockPhoenixQueueAsyncCalls == 0);
 
     /* Open sensor session and publish real pkg154 boot sample. */
-    Bc250PhxSensorsOpen(&dev.Sensors, luid, g_MockNow100Ns - 5000000ull);
-    epoch = dev.Sensors.Cache.Last.Epoch;
+    Bc250PhxSensorsOpen(dev.PhoenixSensors, luid, g_MockNow100Ns - 5000000ull);
+    epoch = dev.PhoenixSensors->Cache.Last.Epoch;
     memset(&clk, 0, sizeof(clk));
     memset(&basic, 0, sizeof(basic));
     memset(&full, 0, sizeof(full));
@@ -1228,7 +1231,7 @@ static void test_kmd_phoenix_dispatch(void)
     Bc250PhxSensorSample(&sample, luid, epoch,
                          BC250_SENSOR_CLOCK_BITS | BC250_SENSOR_BIT(MetricsCounter),
                          &clk, &basic);
-    CHECK(Bc250PhxSensorsPublish(&dev.Sensors, &sample, &full,
+    CHECK(Bc250PhxSensorsPublish(dev.PhoenixSensors, &sample, &full,
                                  g_MockNow100Ns - 1000000ull, g_MockNow100Ns - 2000000ull));
 
     /* Last sample was 500 ms ago (< 2000 ms) -> active succeeds, 23 entries, 0 async queues. */
@@ -1284,7 +1287,7 @@ static void test_kmd_phoenix_dispatch(void)
     }
 
     /* Paused for engine reset -> STATUS_DEVICE_NOT_READY, entries zeroed, no async queue! */
-    pauseTok = Bc250PhxSensorsPause(&dev.Sensors);
+    pauseTok = Bc250PhxSensorsPause(dev.PhoenixSensors);
     CHECK(pauseTok != 0ull);
     phxState.SmuLastSampleTicks = (LONG64)(g_MockNow100Ns - 50000000ull);
     memset(buf, 0xEE, sizeof(buf));
@@ -1295,7 +1298,7 @@ static void test_kmd_phoenix_dispatch(void)
           g_MockSensorLockBalance == 0 && g_MockRundownBalance == 0);
 
     /* Resume after engine reset: AwaitingChange for >= 4000 ms sets HDR_TABLE_STALE without leaking old FullTable. */
-    Bc250PhxSensorsResume(&dev.Sensors, luid, pauseTok, g_MockNow100Ns);
+    Bc250PhxSensorsResume(dev.PhoenixSensors, luid, pauseTok, g_MockNow100Ns);
     g_MockNow100Ns += 45000000ull; /* +4500 ms without counter advancing */
     phxState.SmuLastSampleTicks = (LONG64)g_MockNow100Ns;
     CHECK(TelemetryEscapeDispatch(&dev, &esc) == STATUS_SUCCESS);
@@ -1321,7 +1324,7 @@ int main(void)
     test_phoenix_range_fail_closed();
     test_phoenix_independent_ttl_and_stale();
     test_phoenix_buffer_boundaries();
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     test_kmd_phoenix_dispatch();
 #endif
     printf("telemetry_escape: %d checks, %d failures\n", g_checks, g_failures);

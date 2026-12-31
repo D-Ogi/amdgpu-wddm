@@ -173,6 +173,22 @@ static void DcnCursorRefresh(BC250_DEVICE* d){cursorRefreshes++;cursorRefreshRot
 #include "../cross_adapter.h"
 #include "describe_timing_actual.inc"
 #include "inherited_vidpn_fixture.h"
+static BOOLEAN TestOpsNoopOfferTargetModes(const BC250_DEVICE* d, void* hSet, const void* set, NTSTATUS* outStatus)
+{ (void)d; (void)hSet; (void)set; *outStatus = STATUS_SUCCESS; return FALSE; }
+static BOOLEAN TestOpsNoopMatchRefreshSignal(const BC250_DEVICE* d, const D3DKMDT_VIDEO_SIGNAL_INFO* target)
+{ (void)d; (void)target; return FALSE; }
+static BOOLEAN TestOpsNoopUpdateExternalPath(const BC250_DEVICE* d, const D3DKMDT_VIDPN_PRESENT_PATH* path,
+    NTSTATUS* outStatus)
+{ (void)d; (void)path; *outStatus = STATUS_SUCCESS; return FALSE; }
+typedef struct {
+    BOOLEAN (*OfferTargetModes)(const BC250_DEVICE*, void*, const void*, NTSTATUS*);
+    BOOLEAN (*MatchRefreshSignal)(const BC250_DEVICE*, const D3DKMDT_VIDEO_SIGNAL_INFO*);
+    BOOLEAN (*UpdateExternalPath)(const BC250_DEVICE*, const D3DKMDT_VIDPN_PRESENT_PATH*, NTSTATUS*);
+} BC250_DISPLAY_OPS;
+static const BC250_DISPLAY_OPS g_test_display_ops = {
+    TestOpsNoopOfferTargetModes, TestOpsNoopMatchRefreshSignal, TestOpsNoopUpdateExternalPath
+};
+static const BC250_DISPLAY_OPS* Bc250DisplayOpsOf(const BC250_DEVICE* d) { (void)d; return &g_test_display_ops; }
 #include "inherited_vidpn_actual.inc"
 static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* Device,
     const D3DKMDT_VIDPN_SOURCE_MODE* Mode, const D3DKMDT_VIDPN_PRESENT_PATH* Path,

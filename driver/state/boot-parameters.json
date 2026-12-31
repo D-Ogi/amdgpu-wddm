@@ -27,14 +27,9 @@
       "LabScaledPlane",
       "LabSharedV1Local",
       "PagingBoundaryMode"
-    ],
-    "lab-phoenix": [
-      "LabPhoenixWddm"
     ]
   },
   "defaults_v2": [
-    "DwmForceCpu",
-    "LabAccessRecord",
-    "LabPhoenixWddm"
+    "LabAccessRecord"
   ]
 }

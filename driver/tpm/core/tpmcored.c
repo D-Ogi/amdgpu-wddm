@@ -30,6 +30,7 @@
 #include <openssl/sha.h>
 #include "tpmcore.h"
 #include "espstate.h"
+#include "log_stream.h"
 #include "state_store.h"
 #include "../handoff.h"
 #include "../tpmserv_ioctl.h"
@@ -41,8 +42,7 @@
 static SERVICE_STATUS_HANDLE g_status_handle;
 static SERVICE_STATUS g_status;
 static HANDLE g_stop;
-static int g_console;
-static FILE *g_log;
+static struct tpm_log_stream g_log = TPM_LOG_STREAM_INIT;
 static struct tpm_state_store g_store;
 static struct espstate g_esp;	/* the state files of the pre-OS TPM, open after a resume */
 
@@ -56,23 +56,20 @@ static void say(const char *fmt, ...)
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
 	GetSystemTime(&t);
-	if (g_console) printf("%02u:%02u:%02u.%03uZ %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
-	if (g_log != NULL) {
-		fprintf(g_log, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ %s\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
-			t.wSecond, t.wMilliseconds, line);
-		fflush(g_log);
-	}
+	tpm_log_stream_write(&g_log, &t, line);
 }
 
 static void open_log(void)
 {
 	HANDLE handle = NULL;
+	FILE *file;
 	int fd;
 	if (tpm_state_store_open_log(&g_store, &handle) != ERROR_SUCCESS) return;
 	fd = _open_osfhandle((intptr_t)handle, _O_APPEND | _O_TEXT);
 	if (fd == -1) { CloseHandle(handle); return; }
-	g_log = fdopen(fd, "a"); /* the libtpms headers need _POSIX_, which hides _fdopen */
-	if (g_log == NULL) _close(fd);
+	file = fdopen(fd, "a"); /* the libtpms headers need _POSIX_, which hides _fdopen */
+	if (file == NULL) { _close(fd); return; }
+	tpm_log_stream_attach(&g_log, file);
 }
 
 /* Restarts every ACPI\MSFT0101 device node that has a problem. Returns the number of restarts asked for. */
@@ -320,7 +317,9 @@ static void run(void)
 		espstate_close(&g_esp);
 		say("core stopped");
 	}
-	if (g_log != NULL) { fclose(g_log); g_log = NULL; }
+	/* Close the log stream under its lock before CRT exit runs _fcloseall(), while detached restart_thread
+	 * may still be inside say(). */
+	tpm_log_stream_close(&g_log);
 	tpm_state_store_close(&g_store);
 }
 
@@ -367,7 +366,7 @@ int wmain(int argc, wchar_t **argv)
 	g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
 	if (g_stop == NULL) return 1;
 	if (argc > 1 && wcscmp(argv[1], L"--console") == 0) {
-		g_console = 1;
+		tpm_log_stream_set_console(&g_log, 1);
 		SetConsoleCtrlHandler(console_break, TRUE);
 		run();
 		return 0;

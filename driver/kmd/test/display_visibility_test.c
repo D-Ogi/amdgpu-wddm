@@ -68,7 +68,7 @@ typedef struct {
     ULONG VisibilityTrueCalls,VisibilityFalseCalls,VisibilityFailures;
     NTSTATUS VisibilityFirstTrueStatus,VisibilityLastTrueStatus;
     BC250_VISIBILITY_EVENT VisibilityHistory[BC250_VISIBILITY_HISTORY_COUNT];
-    volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks;
+    volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks,DcnVsyncAckNoToken;
     volatile LONG OtgActiveMask;
     BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
@@ -126,6 +126,11 @@ typedef BOOLEAN (*PKSYNCHRONIZE_ROUTINE)(PVOID);
 #define DISPATCH_LEVEL 2
 #define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184u)
 static KIRQL KeGetCurrentIrql(void){return model.irq?3:0;}
+static NTSTATUS TestOpsVisUnsupported(BC250_DEVICE*d,BOOLEAN v,BOOLEAN o,BOOLEAN*t)
+{(void)d;(void)v;(void)o;if(t)*t=FALSE;return STATUS_NOT_SUPPORTED;}
+typedef struct { NTSTATUS (*SetVisibilityCore)(BC250_DEVICE*,BOOLEAN,BOOLEAN,BOOLEAN*); } BC250_DISPLAY_OPS;
+static const BC250_DISPLAY_OPS g_test_display_ops={TestOpsVisUnsupported};
+static const BC250_DISPLAY_OPS* Bc250DisplayOpsOf(const BC250_DEVICE*d){(void)d;return &g_test_display_ops;}
 static NTSTATUS DcnVsyncEnable(BC250_DEVICE*,BOOLEAN);
 static NTSTATUS MockSync(void*h,BOOLEAN(*f)(void*),void*c,ULONG message,BOOLEAN*out)
 {
@@ -583,20 +588,26 @@ int main(void)
         // Fail-closed EpochInvalidationPending handling on DCN 2.01 ISR, DcnVsyncEnable, and WddmVSyncArm.
         {
             LONG oldGen;
-            unsigned queuesBefore;
+            unsigned queuesBefore, writesBefore;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
             d.Mmio=&model;d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.DcnVsyncArmed=1;
             w.Stopping=0;w.VSyncArmed=0;
             d.Dxgk.DxgkCbSynchronizeExecution=MockSync;model.sync_status=STATUS_SUCCESS;
             Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0x250001u,0u);
             oldGen=d.Otg[0].RouteGen;
-            // The ISR dismisses our hardware event but must not publish a stale route token.
+            // DcnVsyncInterrupt refuses the ACK token while EpochInvalidationPending != 0, yet it dismissed the
+            // hardware event, so the shared-line answer is "handled" and only the DPC is suppressed.
             Bc250OtgMarkInvalidationPending(d.Otg,0u);
             model.sync=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK |
                        OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
-            queuesBefore=model.queues;
+            queuesBefore=model.queues;writesBefore=model.writes;
+            d.DcnVsyncAckNoToken=0;d.DcnVsyncTicks=0;d.DcnVsyncAckTime=0;
             model.irq=1;CHECK(DcnVsyncInterrupt(&d));model.irq=0;
-            CHECK(d.Otg[0].PendingAckGen==0 && model.queues==queuesBefore && d.Otg[0].EpochInvalidationPending==1);
+            CHECK(model.writes==writesBefore+1 && d.Otg[0].PendingAckGen==0 &&
+                  model.queues==queuesBefore && d.Otg[0].EpochInvalidationPending==1);
+            // The dismissed event leaves its trace: one counted token refusal, no tick, and the ack stamp of
+            // the vblank the driver really did claim.
+            CHECK(d.DcnVsyncAckNoToken==1 && d.DcnVsyncTicks==0 && d.DcnVsyncAckTime>0);
             // DcnVsyncEnable(TRUE) fails closed on failing sync, preserving pending state.
             d.DcnVsyncArmed=0;
             d.Otg[0].PendingAckGen=oldGen;

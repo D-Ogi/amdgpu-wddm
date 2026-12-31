@@ -1216,6 +1216,38 @@ static int phx_dp_apply_vsemph(const PHX_EXT_LINK_OPS *Ops,
     return phx_dp_dpcd_write(Aux, PHX_DPCD_TRAINING_LANE0_SET, burst, LaneCount);
 }
 
+/* Linux 7.3 link_dp_phy.c:69: wake sink to D0 after PHY enable and before
+ * training AUX writes; ignore NACK as in PhxExtLinkProbe (D3 sink may not reply). */
+static int phx_dp_wake_and_program_link_cfg(const PHX_EXT_LINK_OPS *Ops,
+                                            PHX_DP_AUX_SCOPE *Aux,
+                                            const PHX_EXT_LINK_SINK *Sink,
+                                            uint8_t Rate,
+                                            uint8_t Lanes)
+{
+    uint8_t pwrD0 = 0x01u;
+    uint8_t linkCfg[2];
+    uint8_t downspread = 0x00u;
+    uint8_t coding8b10b = 0x01u;
+    int rc;
+
+    /* DPCD 1.0 has no SET_POWER; drm_dp_link_power_up skips it there too. */
+    if (Sink->DpcdRev >= 0x11u) {
+        (void)phx_dp_dpcd_write(Aux, PHX_DPCD_SET_POWER, &pwrD0, 1u);
+        phx_dp_wait_us(Ops, 1000u);
+    }
+
+    linkCfg[0] = Rate;
+    linkCfg[1] = (uint8_t)(Lanes | (Sink->EnhancedFraming ? 0x80u : 0x00u));
+    rc = phx_dp_dpcd_write(Aux, PHX_DPCD_LINK_BW_SET, linkCfg, 2u);
+    if (rc == PHX_EXT_LINK_OK) {
+        rc = phx_dp_dpcd_write(Aux, PHX_DPCD_DOWNSPREAD_CTRL, &downspread, 1u);
+    }
+    if (rc == PHX_EXT_LINK_OK) {
+        rc = phx_dp_dpcd_write(Aux, PHX_DPCD_MAIN_LINK_CHANNEL_CODING, &coding8b10b, 1u);
+    }
+    return rc;
+}
+
 static PHX_EXT_LINK_RESULT phx_dp_try_train_config(const PHX_EXT_LINK_OPS *Ops,
                                                    const PHX_EXT_LINK_PORT *Port,
                                                    const PHX_EXT_LINK_SINK *Sink,
@@ -1225,9 +1257,6 @@ static PHX_EXT_LINK_RESULT phx_dp_try_train_config(const PHX_EXT_LINK_OPS *Ops,
                                                    uint32_t Fallbacks,
                                                    PHX_EXT_LINK_ACTIVE *OutActive)
 {
-    uint8_t linkCfg[2];
-    uint8_t downspread = 0x00u;
-    uint8_t coding8b10b = 0x01u;
     uint8_t statusBuf[6];
     uint8_t reqVs[4];
     uint8_t reqPe[4];
@@ -1262,25 +1291,8 @@ static PHX_EXT_LINK_RESULT phx_dp_try_train_config(const PHX_EXT_LINK_OPS *Ops,
         return phx_dp_res(rc, PHX_EXT_STAGE_PHY_ENABLE, 0u);
     }
 
-    /* A recommit can skip Probe after Disable put the sink into D3. DP 1.1
-     * section 2.5.3.1 allows the sink 1 ms to wake before link training. */
-    if (Sink->DpcdRev >= 0x11u) {
-        uint8_t power = 0x01u;
-        rc = phx_dp_dpcd_write(Aux, PHX_DPCD_SET_POWER, &power, 1u);
-        if (rc != PHX_EXT_LINK_OK) return phx_dp_res(rc, PHX_EXT_STAGE_PHY_ENABLE, 0u);
-        phx_dp_wait_us(Ops, 1000u);
-    }
-
-    /* 2. Program DPCD 0x100..0x101 (rate, lanes), 0x107 (downspread), 0x108 (8b/10b). */
-    linkCfg[0] = Rate;
-    linkCfg[1] = (uint8_t)(Lanes | (Sink->EnhancedFraming ? 0x80u : 0x00u));
-    rc = phx_dp_dpcd_write(Aux, PHX_DPCD_LINK_BW_SET, linkCfg, 2u);
-    if (rc == PHX_EXT_LINK_OK) {
-        rc = phx_dp_dpcd_write(Aux, PHX_DPCD_DOWNSPREAD_CTRL, &downspread, 1u);
-    }
-    if (rc == PHX_EXT_LINK_OK) {
-        rc = phx_dp_dpcd_write(Aux, PHX_DPCD_MAIN_LINK_CHANNEL_CODING, &coding8b10b, 1u);
-    }
+    /* 2. Wake sink to D0 and program DPCD 0x100..0x101 (rate, lanes), 0x107, 0x108. */
+    rc = phx_dp_wake_and_program_link_cfg(Ops, Aux, Sink, Rate, Lanes);
     if (rc != PHX_EXT_LINK_OK) {
         return phx_dp_res(rc, PHX_EXT_STAGE_TRAIN_CR, 0u);
     }
@@ -1667,6 +1679,32 @@ static int phx_dp_rollback_enable(const PHX_EXT_LINK_OPS *Ops,
     return otgStopFailed;
 }
 
+/* VID_STREAM=0 -> STATUS==0 (50 ms) -> STEER_FIFO reset (10 us + 100 us) -> VID_STREAM=1. */
+static int phx_dp_unblank_stream(const PHX_EXT_LINK_OPS *Ops, uint32_t se)
+{
+    uint32_t vidReg = phx_dp_dig_reg(se, BC250_PHX_DCN314_DP0_DP_VID_STREAM_CNTL);
+    uint32_t steerReg = phx_dp_dig_reg(se, BC250_PHX_DCN314_DP0_DP_STEER_FIFO);
+    int rc = phx_dp_reg2_update(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK, 0u);
+    if (rc == PHX_EXT_LINK_OK) {
+        rc = phx_dp_poll_reg2_bit(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_STATUS_MASK,
+                                  0u, PHX_DP_UNBLANK_POLL_US);
+    }
+    if (rc == PHX_EXT_LINK_OK) {
+        rc = phx_dp_reg2_update(Ops, steerReg, BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK,
+                                BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK);
+    }
+    if (rc == PHX_EXT_LINK_OK) {
+        phx_dp_wait_us(Ops, 10u);
+        rc = phx_dp_reg2_update(Ops, steerReg, BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK, 0u);
+    }
+    if (rc == PHX_EXT_LINK_OK) {
+        phx_dp_wait_us(Ops, 100u);
+        rc = phx_dp_reg2_update(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK,
+                                BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK);
+    }
+    return rc;
+}
+
 /* ============================================================================
  * 6. Call 2: PhxExtLinkEnable
  * ========================================================================== */
@@ -1825,31 +1863,11 @@ PHX_EXT_LINK_RESULT PhxExtLinkEnable(const PHX_EXT_LINK_OPS *Ops,
         }
     }
 
-    /* 6. Unblank DP stream: VID_STREAM=0 -> STATUS==0 (50 ms) -> STEER_FIFO reset
-     *    (10 us + 100 us) -> VID_STREAM=1 -> enc314_enable_fifo (50 ms poll). */
+    /* 6. Unblank DP stream -> enc314_enable_fifo (50 ms poll). */
     {
         uint32_t se = Port->StreamEncIndex;
-        uint32_t vidReg = phx_dp_dig_reg(se, BC250_PHX_DCN314_DP0_DP_VID_STREAM_CNTL);
-        uint32_t steerReg = phx_dp_dig_reg(se, BC250_PHX_DCN314_DP0_DP_STEER_FIFO);
 
-        rc = phx_dp_reg2_update(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK, 0u);
-        if (rc == PHX_EXT_LINK_OK) {
-            rc = phx_dp_poll_reg2_bit(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_STATUS_MASK,
-                                      0u, PHX_DP_UNBLANK_POLL_US);
-        }
-        if (rc == PHX_EXT_LINK_OK) {
-            rc = phx_dp_reg2_update(Ops, steerReg, BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK,
-                                    BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK);
-        }
-        if (rc == PHX_EXT_LINK_OK) {
-            phx_dp_wait_us(Ops, 10u);
-            rc = phx_dp_reg2_update(Ops, steerReg, BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK, 0u);
-        }
-        if (rc == PHX_EXT_LINK_OK) {
-            phx_dp_wait_us(Ops, 100u);
-            rc = phx_dp_reg2_update(Ops, vidReg, BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK,
-                                    BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK);
-        }
+        rc = phx_dp_unblank_stream(Ops, se);
         if (rc != PHX_EXT_LINK_OK) {
             memset(OutActive, 0, sizeof(*OutActive));
             if (phx_dp_rollback_enable(Ops, Port, 1, 1, 1, otgReadyInvoked,

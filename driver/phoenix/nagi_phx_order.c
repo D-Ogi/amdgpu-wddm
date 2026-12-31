@@ -231,6 +231,7 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
     memset(&blk, 0, sizeof(blk));
     blk.adev = &a->adev;
 
+#if !defined(NAGI_PHX_RELEASE_NO_VCN)
     if (a->adev.ip_blocks[8].status.sw && vcn_v4_0_ip_block.funcs && vcn_v4_0_ip_block.funcs->sw_fini) {
         cancel_delayed_work_sync(&a->adev.vcn.inst[0].idle_work);
         (void)vcn_v4_0_ip_block.funcs->sw_fini(&blk);
@@ -247,6 +248,7 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
     a->adev.vcn.inst[0].fw_shared.cpu_addr = NULL;
     a->adev.vcn.inst[0].fw_shared.gpu_addr = 0ULL;
     a->adev.vcn.inst[0].cur_state = AMD_PG_STATE_GATE;
+#endif
     if (a->adev.ip_blocks[7].status.sw && sdma_v6_0_ip_funcs.sw_fini) {
         (void)sdma_v6_0_ip_funcs.sw_fini(&blk);
         a->adev.ip_blocks[7].status.sw = false;
@@ -356,6 +358,12 @@ static int m5_sw_init_engines(NagiPhxAdapter *a)
     /* 4b. P013 V1a: VCN 4.0.2 early_init + sw_init (non-DPG, lab opt-in). Runs BEFORE STEP_PSP
      * so vcn_4_0_2.bin populates adev->firmware.ucode[AMDGPU_UCODE_ID_VCN] before PSP loads it,
      * and BEFORE amdgpu_gmc_allocate_vm_inv_eng() so the VCN unified ring gets an MMHUB0 slot. */
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+    if (a->inv.enable_vcn) {
+        rc = NAGI_PHX_ERR_NOTSUPP;
+        goto err;
+    }
+#else
     if (a->inv.enable_vcn && a->vcn_state == NAGI_PHX_HARVEST_PRESENT) {
         rc = vcn_v4_0_ip_block.funcs->early_init(&blk);
         if (rc != 0) goto err;
@@ -364,6 +372,7 @@ static int m5_sw_init_engines(NagiPhxAdapter *a)
         a->adev.vcn.inst[0].idle_work.work.owner = a;
         a->adev.ip_blocks[8].status.sw = true;
     }
+#endif
 
     /* 5. Allocate VM invalidation engines for all scheduled rings. */
     rc = amdgpu_gmc_allocate_vm_inv_eng(&a->adev);
@@ -642,6 +651,31 @@ static int phx_cg_pg_activate(NagiPhxAdapter *adapter)
     return NAGI_PHX_OK;
 }
 
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+static int phx_vcn_stop_safe(NagiPhxAdapter *a, bool lost)
+{
+    (void)a;
+    (void)lost;
+    return NAGI_PHX_OK;
+}
+
+static int phx_vcn_start_step(NagiPhxAdapter *adapter)
+{
+    (void)adapter;
+    return NAGI_PHX_ERR_NOTSUPP;
+}
+
+int nagi_phx_vcn_context_acquire(NagiPhxAdapter *adapter)
+{
+    (void)adapter;
+    return NAGI_PHX_ERR_NOTSUPP;
+}
+
+void nagi_phx_vcn_context_release(NagiPhxAdapter *adapter)
+{
+    (void)adapter;
+}
+#else
 /* P013 V1a: Safe non-DPG VCN 4.0.2 stop helper (Stop / D3 / Hibernate / S0ix / error unwind).
  * Cancels idle_work, runs vcn_v4_0_hw_fini() -> vcn_v4_0_stop() which verifies UVD_STATUS == IDLE,
  * LMI/UMC clean raw masks, and UVD_PGFSM_STATUS tiles OFF BEFORE sending PowerDownVcn (0x06).
@@ -918,6 +952,7 @@ static int phx_vcn_start_step(NagiPhxAdapter *adapter)
     }
     return NAGI_PHX_OK;
 }
+#endif /* !defined(NAGI_PHX_RELEASE_NO_VCN) */
 
 static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_access_lost)
 {

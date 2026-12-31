@@ -1759,6 +1759,23 @@ static void test_d_explicit_blanked_vs_start_blanked(void)
           "D3_SET_BLANK_0_AFTER_FIRST_FLIP_UNBLANKS");
 }
 
+static int PhxDualDrainPipe1ForDestroy(const PHX_DUAL_OPS *Ops, PHX_EXT_PIPE *Pipe)
+{
+    int armed = 0;
+    int rc;
+
+    if (Ops == NULL || Pipe == NULL || Ops->ReadSeg2 == NULL || Ops->WriteSeg2 == NULL) {
+        return PHX_DUAL_ERR_INVALID;
+    }
+    rc = PhxDualBeginDrainPipe1Locked(Ops, Pipe, &armed);
+    if (rc != PHX_DUAL_OK || armed == 0) {
+        return rc;
+    }
+    rc = PhxDualPollDrainPipe1Passive(Ops, Pipe);
+    PhxDualEndDrainPipe1Locked(Pipe);
+    return rc;
+}
+
 /* Test E: PhxDualDrainPipe1ForDestroy blanks, disables TTU, polls via SleepUs, and guards addr 0. */
 static void test_e_drain_pipe1_for_destroy(void)
 {

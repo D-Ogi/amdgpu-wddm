@@ -20,9 +20,9 @@
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 #include "inventory_report.h"
 #include "state_kernel.h"
+#endif
 #ifdef AMDGPU_WDDM_PHOENIX_KMD
 #include "phoenix_kmd.h"
-#endif
 #endif
 #include "soc15_hw_ip.h"
 #define __maybe_unused                  // an attribute of GCC in the next header
@@ -346,7 +346,7 @@ NTSTATUS InventoryAdmit(_Inout_ BC250_DEVICE* Device)
         status = Refuse(Device, reason, "the IP table was not read (0x%08X), video memory 0x%X MiB", status, size);
     } else switch (Bc250IpTableCheck(table)) {
     case BC250_IP_GOOD:
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (Bc250StartProcedureOf(Device->Profile) == BC250_PROCEDURE_GC_11_0_1) {
             status = PhoenixKmdCaptureInventory(Device, table, size);
             break;
@@ -355,11 +355,6 @@ NTSTATUS InventoryAdmit(_Inout_ BC250_DEVICE* Device)
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
         if (capture) {
             status = Capture(Device, &Device->PciIdentity, table, size, attempt);
-#ifdef AMDGPU_WDDM_PHOENIX_KMD
-            if (status == STATUS_REQUEST_ABORTED && PhoenixKmdIsTargetProfile(Device)) {
-                status = PhoenixKmdCaptureInventory(Device, table, size);
-            }
-#endif
             break;
         }
 #endif

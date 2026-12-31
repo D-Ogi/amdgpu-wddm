@@ -123,6 +123,21 @@ $package = Split-Path -Parent $here
 . (Join-Path $here 'rocm-venvs.ps1')
 . (Join-Path $here 'efi-stage.ps1')
 . (Join-Path $here 'tpm-servicer.ps1')
+
+$script:TargetFamilyId = 'cyan-skillfish'
+$script:TargetInfName  = 'bc250kmd.inf'
+$script:TargetCatName  = 'bc250kmd.cat'
+
+function Get-TargetInfPath([string]$Root) {
+    $name = if ($script:TargetInfName) { $script:TargetInfName } else { 'bc250kmd.inf' }
+    return (Join-Path $Root ("payload\kmd\$name"))
+}
+
+function Get-TargetFirmware($Firmware) {
+    if (-not $Firmware) { return $null }
+    $fid = if ($script:TargetFamilyId) { $script:TargetFamilyId } else { 'cyan-skillfish' }
+    return (Get-FamilyFirmware -Firmware $Firmware -FamilyId $fid)
+}
 $enginePackage=$package
 $engineHere=$here
 $legacyRollback=[bool]$RollbackPackage
@@ -289,6 +304,18 @@ function Invoke-Preflight {
         $id = if ($dev.Count -eq 1) { [string]$dev[0].DeviceID } else { $script:HardwareIdPrefix }
         $script:BoardFunctions = @((Get-DriverFamilyEntryForDeviceId -DeviceId $id).functions)
     }
+    $script:TargetFamilyId = 'cyan-skillfish'
+    $script:TargetInfName  = 'bc250kmd.inf'
+    $script:TargetCatName  = 'bc250kmd.cat'
+    $targetDevId = if ($dev.Count -eq 1) { [string]$dev[0].DeviceID } else { $script:HardwareIdPrefix }
+    $targetFam = Get-DriverFamilyInfForDeviceId -DeviceId $targetDevId
+    if ($targetFam) {
+        $script:TargetFamilyId = [string]$targetFam.family_id
+        $script:TargetInfName  = [string]$targetFam.inf_name
+        $script:TargetCatName  = [string]$targetFam.cat_name
+    } elseif ($dev.Count -eq 1) {
+        Add-Check 'BC-250 GPU' 'fail' "detected device '$targetDevId' does not map to a release driver family" 'gpu.family-unknown'
+    }
 
     # The detail names the source that decided; a firmware without Secure Boot reads "off (not built into the firmware)".
     $sbRead = Read-SecureBootState
@@ -338,7 +365,7 @@ function Invoke-Preflight {
     $freeGb = [math]::Round($drive.FreeSpace / 1GB, 1)
     if ($freeGb -lt 2) { Add-Check 'free space' 'fail' "$freeGb GB free on $($env:SystemDrive); 2 GB needed" 'space.low' } else { Add-Check 'free space' 'ok' "$freeGb GB free on $($env:SystemDrive)" 'space.ok' }
 
-    $fw = if ($script:Manifest) { $script:Manifest.firmware } else { $null }
+    $fw = if ($script:Manifest) { Get-TargetFirmware $script:Manifest.firmware } else { $null }
     if (-not $fw) { Add-Check 'GPU firmware' 'fail' 'manifest.json has no firmware list' 'firmware.no-list' }
     elseif ($FirmwareDir) {
         $bad = Test-FirmwareFolder $fw $FirmwareDir
@@ -347,7 +374,7 @@ function Invoke-Preflight {
     } else {
         $h = Test-FirmwareHosts -Firmware $fw
         if ($h.ok.Count) { Add-Check 'GPU firmware' 'ok' ("download from linux-firmware $($fw.commit): $($h.ok -join ', ') reachable" + $(if ($h.bad.Count) { "; not reachable: $($h.bad -join '; ')" } else { '' })) 'firmware.download-ok' }
-        else { Add-Check 'GPU firmware' 'fail' "no download host answers ($($h.bad -join '; ')). The installer downloads the GPU firmware: connect this computer to the internet, or download the 9 files on another computer (INSTALL.md, section 'GPU firmware') and run install.cmd -FirmwareDir <folder>." 'firmware.unreachable' }
+        else { Add-Check 'GPU firmware' 'fail' "no download host answers ($($h.bad -join '; ')). The installer downloads the GPU firmware: connect this computer to the internet, or download the $(@($fw.files).Count) files on another computer (INSTALL.md, section 'GPU firmware') and run install.cmd -FirmwareDir <folder>." 'firmware.unreachable' }
     }
 
     $lab = @(Get-LabInstallPaths)
@@ -395,7 +422,7 @@ function Invoke-Preflight {
 # not install, or a driver set that is staged already (the binding check after the restart owns it).
 function Test-DriverSetRank($InstallState) {
     if ($legacyRollback -or -not $script:Device -or $action.action -notin @('install', 'upgrade', 'repair', 'resume')) { return $null }
-    $inf = Join-Path $package 'payload\kmd\bc250kmd.inf'
+    $inf = Get-TargetInfPath $package
     if (-not (Test-Path -LiteralPath $inf -PathType Leaf)) { return $null }
     $sha = Get-Sha256 $inf
     $receipt = $null
@@ -441,7 +468,7 @@ function Initialize-Closure {
     $script:Closure = Get-ClosureDir $packageVersion
     if (Test-SamePath $package $script:Closure) { Write-Info "this run starts from its continuation closure $($script:Closure)" }
     Invoke-Change "stage the continuation closure: every file of this package and $(if ($FirmwareDir) { "the firmware folder $FirmwareDir" } else { 'no firmware folder (downloaded in phase 2)' }) into $($script:Closure), each SHA256 checked there" {
-        [void](Save-ContinuationClosure -PackageRoot $package -Manifest $script:Manifest -FirmwareDir $FirmwareDir -Destination $script:Closure)
+        [void](Save-ContinuationClosure -PackageRoot $package -Manifest $script:Manifest -FirmwareDir $FirmwareDir -Destination $script:Closure -FamilyId $script:TargetFamilyId)
     } | Out-Null
     if ($FirmwareDir -and -not $script:DryRunMode) {
         $script:FirmwareDir = Join-Path $script:Closure 'firmware'
@@ -608,12 +635,6 @@ if ($failed.Count) {
     Exit-Engine -Code 2 -Outcome 'refused' -MessageId 'result.preflight-refused' -Detail (($failed | ForEach-Object { "$($_.check): $($_.detail)" }) -join ' | ')
 }
 
-# Completing a rollback changes the trust available on the next boot. Include Phase 1 in the plan
-# even when this version was verified before the rollback request.
-if ($action.action -eq 'already' -and $efiRecovery.Valid -and $efiRecovery.Action -eq 'rollback' -and $script:EfiBoardDecision.Allowed) {
-    $action = [ordered]@{ action = 'install'; message = $null }
-    $script:EngineAction = $action.action
-}
 $state = $early
 if (-not $state) { $state = [pscustomobject]@{ schema = 1; phase = 'new'; created_utc = [DateTime]::UtcNow.ToString('o'); updated_utc = $null } }
 }
@@ -1350,16 +1371,7 @@ $script:HasFullCksKit = $false
 $script:EfiStageSelected = $false
 $script:EfiStagePhase2 = $false
 $script:ResetWarningShown = $false
-# A pending recovery blocks discovery, but cannot make a current Code 52 disappear.
-$deviceProblemCode = 0
-$discDev = Get-Variable -Scope Script -Name Device -ValueOnly -ErrorAction SilentlyContinue
-$discSvc = [string](Get-Variable -Scope Script -Name DeviceService -ValueOnly -ErrorAction SilentlyContinue)
-$discExpectedSvc = [string](Get-Variable -Scope Script -Name ServiceName -ValueOnly -ErrorAction SilentlyContinue)
-if ($discDev -and $discExpectedSvc -and $discSvc -eq $discExpectedSvc -and
-    $discDev.PSObject.Properties['ConfigManagerErrorCode'] -and $null -ne $discDev.ConfigManagerErrorCode) {
-    $deviceProblemCode = [int]$discDev.ConfigManagerErrorCode
-}
-$script:EfiStagePlan = Resolve-EfiStagePlan -KernelTrustRoute ([string]$script:KernelTrust.route) -DeviceProblemCode $deviceProblemCode
+$script:EfiStagePlan = [pscustomobject]@{ selected = $false; stage_in_phase2 = $false; cks_code52 = $false; requires_reset_warning = $false; reason = 'not-evaluated' }
 $script:EfiDiskChoices = @()
 $script:EfiSelectedDisk = $EfiTargetDisk
 $script:EfiStageProbeEspRoot = ''
@@ -1387,6 +1399,14 @@ try {
                 [bool](($es0.PSObject.Properties['boot_entry_permanent'] -and $es0.boot_entry_permanent) -or
                        ($es0.PSObject.Properties['cks_policy_staged'] -and $es0.cks_policy_staged))
             }
+        }
+        $deviceProblemCode = 0
+        $discDev = Get-Variable -Scope Script -Name Device -ValueOnly -ErrorAction SilentlyContinue
+        $discSvc = [string](Get-Variable -Scope Script -Name DeviceService -ValueOnly -ErrorAction SilentlyContinue)
+        $discExpectedSvc = [string](Get-Variable -Scope Script -Name ServiceName -ValueOnly -ErrorAction SilentlyContinue)
+        if ($discDev -and $discExpectedSvc -and $discSvc -eq $discExpectedSvc -and
+            $discDev.PSObject.Properties['ConfigManagerErrorCode'] -and $null -ne $discDev.ConfigManagerErrorCode) {
+            $deviceProblemCode = [int]$discDev.ConfigManagerErrorCode
         }
         $script:EfiStagePlan = Resolve-EfiStagePlan `
             -Action ([string]$action.action) `
@@ -1436,19 +1456,16 @@ try {
 $restarts = 0
 if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
     $restarts = 2 # driver-set activation, then configuration
-    $planInf = Join-Path $package 'payload\kmd\bc250kmd.inf'
+    $planInf = Get-TargetInfPath $package
     if ((Test-Path -LiteralPath $planInf) -and
         (Get-DriverSetAction $state.driver_set (Get-Sha256 $planInf) ([string](Get-BootIdentity).boot_id)) -eq 'verify-binding') {
         $restarts = 1 # this driver set has already crossed its shutdown boundary
     }
     $isEfiCksTakeoverPlan = ($action.action -eq 'install' -and [string]$state.phase -eq 'efi-cks-pending' -and
         $state.PSObject.Properties['package_version'] -and [string]$state.package_version -and ([string]$state.package_version -ne $packageVersion))
-    $willAbandonEfiCks = $efiRecovery.Valid -and $script:EfiBoardDecision.Allowed -and (
-        $efiRecovery.Action -eq 'rollback' -or
-        (-not $efiRecovery.Action -and [string]$state.phase -eq 'efi-cks-pending' -and (
-            [bool]$NoEfiStage -or
-            ($isEfiCksTakeoverPlan -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
-        ))
+    $willAbandonEfiCks = ([string]$state.phase -eq 'efi-cks-pending') -and (
+        [bool]$NoEfiStage -or
+        ($isEfiCksTakeoverPlan -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
     )
     $abandonEfiUnderSecureBoot = ($willAbandonEfiCks -and $script:SecureBoot -eq 'on')
     $needsPhase1TrustRestart = ($state.phase -in @('new', 'recovered-for-uninstall', 'efi-cks-pending', 'efi-revert-pending', 'testsigning-pending') -and -not $script:TestSigningActive -and $script:KernelTrust.route -ne 'custom-kernel-signers')
@@ -1463,10 +1480,10 @@ $notes = @(Get-ChildItem -LiteralPath $package -File -Filter 'RELEASE-NOTES*.md'
 # only when it verifies (G-RB, Ph 3).
 $compat = $null
 if ($action.action -ne 'verify' -and $script:Manifest) {
-    try { $cv = Test-CompatibilityRecord -PackageRoot $package -CheckedManifest $script:Manifest; $compat = [ordered]@{ ok = $cv.ok; reasons = @($cv.reasons) }; if (-not $cv.ok) { Write-Log "   compatibility record: $($cv.detail)" } } catch { Write-Log "   compatibility record: $($_.Exception.Message)" }
+    try { $cv = Test-CompatibilityRecord -PackageRoot $package -CheckedManifest $script:Manifest -FamilyId $script:TargetFamilyId; $compat = [ordered]@{ ok = $cv.ok; reasons = @($cv.reasons) }; if (-not $cv.ok) { Write-Log "   compatibility record: $($cv.detail)" } } catch { Write-Log "   compatibility record: $($_.Exception.Message)" }
 }
 if($legacyRollback) {
-    $script:RollbackTarget=Get-LegacyRollbackTarget -PackageRoot $package -FirmwareDir $FirmwareDir
+    $script:RollbackTarget=Get-LegacyRollbackTarget -PackageRoot $package -FirmwareDir $FirmwareDir -FamilyId $script:TargetFamilyId
     $refusal = if ($early) { Get-LegacyRollbackStateRefusal $early } else { Get-LegacyRollbackStateRefusal ([pscustomobject]@{}) }
     if (-not $refusal -and -not $script:DryRunMode) { $refusal = Get-LegacyRollbackOwnerRefusal $script:DriverOwner $early }
     if ($refusal) { throw $refusal }
@@ -1790,10 +1807,10 @@ if (-not $efiRecovery.Valid) {
             $revDesc = "revert pending EFI stage boot entry and stage files before switching to test signing ($abandonWhy)"
             if ($script:DryRunMode) {
                 [void](Invoke-Change $revDesc { })
-                $revRes = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -RecordedStage $state.efi_stage -DryRun $true
+                $revRes = Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -DryRun $true
             } else {
                 $revRes = Invoke-Change $revDesc {
-                    Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -RecordedStage $state.efi_stage -DryRun $false
+                    Invoke-EfiStageRevert -ConfirmRemoveTpmState $false -TargetDisk $revertDisk -DryRun $false
                 }
             }
         } catch {
@@ -1801,33 +1818,27 @@ if (-not $efiRecovery.Valid) {
         }
         if ($revErr -or -not $revRes -or $revRes.ok -isnot [bool] -or -not $revRes.ok) {
             $whyRev = $(if ($revErr) { $revErr } elseif ($revRes -and $revRes.refusal) { [string]$revRes.refusal } else { 'EFI stage revert did not succeed' })
-            Write-Fail "EFI stage revert failed ($abandonWhy): $whyRev"
+            Write-Fail "EFI stage revert failed while abandoning efi-cks-pending: $whyRev"
             Exit-Engine -Code 5 -Outcome 'failed' -MessageId 'result.efi-stage-failed' -Detail $whyRev
         }
         if (-not $script:DryRunMode) {
             Set-StateValue $state 'efi_stage' $null
             Set-StateValue $state 'efi_deferred' $null
+            if (-not $pendingCks) { Save-InstallState $state }
         }
     }
-    # The current boot can still report CKS after its policy was removed. Persist the cleared stage,
-    # continuation switches and Phase 1 together, including after a repair or an upgrade.
-    $revertedPendingEfiStage = $true
+    $revertedPendingEfiStage = $pendingCks
     $NoEfiStage = [switch]$true
     $EfiStage = [switch]$false
     $script:EfiStageSelected = $false
     $script:EfiStagePhase2 = $false
-    if ($null -ne $installInputs) {
+    if ($pendingCks -and $null -ne $installInputs) {
         $nextSwitches = @(@($installInputs.switches) | Where-Object { $_ -ne 'EfiStage' })
         if ($nextSwitches -notcontains 'NoEfiStage') { $nextSwitches += 'NoEfiStage' }
         $installInputs.switches = $nextSwitches
         Save-InstallInputs $state $installInputs
     }
-    if ($script:SecureBoot -eq 'on') {
-        # Keep the boot boundary on disk even if Phase 1 is interrupted before it arms continuation.
-        Save-Phase 'efi-revert-pending'
-    } else {
-        Save-Phase 'new'
-    }
+    if ($pendingCks) { Save-Phase 'new' }
 } elseif ($state.phase -eq 'efi-cks-pending' -and $efiCksTakeover) {
     Save-Phase 'new'
 }
@@ -1839,8 +1850,7 @@ if ($action.action -eq 'already') {
     Exit-Engine -Code 0 -Outcome 'already' -MessageId 'result.already'
 }
 if ($SeenDriverOwner -or -not $LogonContinuation) { Set-StateValue $state 'accepted_driver_owner' (Get-DriverOwnerKey $script:DriverOwner) }
-# Offline staging can save the shared state again. Keep the restart phase until the next boot.
-if ($revertedPendingEfiStage -or $state.phase -in @('new', 'recovered-for-uninstall')) {
+if ($state.phase -in @('new', 'recovered-for-uninstall')) {
     Enter-Stage 'test-signing' 'Phase 1: save state, restore point, kernel trust'
     Set-StateValue $state 'previous_service' $script:DeviceService
     Set-StateValue $state 'previous_testsigning' $script:TestSigningConfigured
@@ -2043,8 +2053,8 @@ Enter-Stage 'firmware' 'GPU firmware'
 # The firmware comes first: every install downloads it again (or takes it from -FirmwareDir) into a staging folder and
 # checks each SHA256 before phase 2 changes anything, so a failed download leaves the computer and the phase as they
 # were.
-$fw = $script:Manifest.firmware
-$driverStoreFirmware = Test-DriverStoreFirmware $fw
+$fw = Get-TargetFirmware $script:Manifest.firmware
+$driverStoreFirmware = Test-DriverStoreFirmware -Firmware $script:Manifest.firmware -FamilyId $script:TargetFamilyId
 $driverStoreUmd = Test-DriverStoreUmdPackage $script:Manifest
 $fwStaging = Join-Path $script:StateDir 'firmware-staging'
 $fwFrom = $(if ($FirmwareDir) { "from $FirmwareDir" } else { "from linux-firmware $($fw.commit)" })
@@ -2059,7 +2069,8 @@ $fwStaged = Invoke-Change "get the $(@($fw.files).Count) GPU firmware files $fwF
 }
 $hydrated = $null
 if ($driverStoreFirmware -and -not $script:DryRunMode) {
-    $hydrated = New-HydratedDriverPackage -Manifest $script:Manifest -PackageRoot $package -FirmwareDir $fwStaging -Parent $script:StateDir
+    $hydrated = New-HydratedDriverPackage -Manifest $script:Manifest -PackageRoot $package -FirmwareDir $fwStaging -Parent $script:StateDir `
+        -FamilyId $script:TargetFamilyId -InfName $script:TargetInfName -CatName $script:TargetCatName
 }
 try {
 # The closure before the driver package, which can end this run in a restart (driver-pending-restart).
@@ -2328,7 +2339,7 @@ if($legacyRollback){$stateWorker=$script:RollbackWorker}
 # install from staging forever; a different, known boot permits the exact image checks below (BD-150).
 # No Reboot directive, live GPU rebind, or DWM restart. The KMD's session markers (BD-059) remain under its
 # ownership.
-$infFile = Join-Path $package 'payload\kmd\bc250kmd.inf'
+$infFile = Get-TargetInfPath $package
 # Observations around the driver package, in the log and in the state (dwm_observations, the last 12 of every run of
 # this install): the session's DWM instances (process ID and creation time) before it, right after it and at the end
 # of phase 2, with the boot they were made in. The device's own outcome after it is a separate field: a device-loss
@@ -2382,8 +2393,8 @@ if ($driverSetAction -eq 'stage' -or $script:DryRunMode) {
         $stageInf = $infFile
         if ($driverStoreFirmware) {
             if (-not $hydrated) { throw 'firmware package was not hydrated' }
-            Assert-DriverCatalogSigner -Directory $hydrated.DirectoryPath -Certificate $cer
-            $stageInf = Join-Path $hydrated.DirectoryPath 'bc250kmd.inf'
+            Assert-DriverCatalogSigner -Directory $hydrated.DirectoryPath -Certificate $cer -CatName $script:TargetCatName
+            $stageInf = Join-Path $hydrated.DirectoryPath $script:TargetInfName
         }
         $o = Invoke-DriverSetStage -InfFile $stageInf
         Set-StateValue $state 'driver_set' ([pscustomobject]@{ method = $o.method; inf_sha256 = $driverSetSha
@@ -3068,7 +3079,7 @@ Enter-Stage 'finish' 'Finish'
 # neither the downloaded folder nor the network.
 Invoke-Change "keep $($script:Closure) as the active repair set (with the installed firmware), the one before it as the previous set, remove older sets" {
     $repairFirmware = if ($driverStoreFirmware) { Join-Path $script:Closure 'firmware' } else { $script:FirmwareInstallDir }
-    [void](Complete-RepairSet -Manifest $script:Manifest -Closure $script:Closure -FirmwareFiles @(@($fw.files) | ForEach-Object { Join-Path $repairFirmware $_.name }))
+    [void](Complete-RepairSet -Manifest $script:Manifest -Closure $script:Closure -FirmwareFiles @(@($fw.files) | ForEach-Object { Join-Path $repairFirmware $_.name }) -FamilyId $script:TargetFamilyId)
 } | Out-Null
 # BD-089: our older driver packages in the store. Every release adds one bc250kmd.inf package, Windows binds the newest
 # one, and until this release every older one stayed. Kept: the package the GPU is bound to now, and the package of the

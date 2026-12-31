@@ -187,7 +187,7 @@ actual+=ws[a:b]
 a=ws.index('static NTSTATUS WddmReserveCaptures(');b=ws.index('static void WddmReleaseCaptures(',a)
 actual+=ws[a:b]
 
-a=ws.index('static NTSTATUS WddmPublishPagingRecordCore(');b=ws.index('static DXGKDDI_BUILDPAGINGBUFFER',a)
+a=ws.index('static NTSTATUS WddmPublishPagingRecordCore(');b=ws.index('static void WddmLogBuildPagingBuffer(',a)
 actual+=ws[a:b]
 
 for marker in ['static NTSTATUS WddmQuerySegment4(', 'static NTSTATUS WddmPageTableLevelDesc(']:

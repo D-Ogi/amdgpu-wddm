@@ -347,7 +347,8 @@ RELEASE_COMPILES = {
     # The ROCm payload recipe delegates its two DLLs: the face amdhip64_7.dll and the hipBLASLt front.
     'compute/hip/build-rocm-payload.ps1': (('compute/hip/build-amd-abi.ps1', 'cl'),
                                            ('compute/hip/build-blaslt-front.ps1', 'cl')),
-    'driver/kmd/build.ps1': (('driver/kmd/build.ps1', 'cl'),),
+    'driver/kmd/build.ps1': (('driver/kmd/build.ps1', 'cl'),
+                             ('driver/phoenix/tools/build_phoenix_lib.py', 'cl')),
     'tools/build/build-umd-router.ps1': (('tools/build/build-umd-router.ps1', 'cl'),),
     'tools/efi/stage/build.ps1': (('tools/efi/stage/build.ps1', 'clang'),),
     'driver/tpm/filter/build.ps1': (('driver/tpm/filter/build.ps1', 'cl'),),
@@ -424,6 +425,10 @@ def release_recipe_findings(rows, read):
                 found.append((recipe, '%s: no such file' % path))
                 continue
             text = recipe_code(text)
+            if path == 'driver/phoenix/tools/build_phoenix_lib.py':
+                # Inspect the library compile section before the link-gate entry TU so
+                # kmd_gate_entry.c alone cannot satisfy /DNDEBUG or /O2 for nagi_phoenix.lib.
+                text = text.split('kmd_gate_entry.c', 1)[0]
             if not RELEASE_OPTIMISE[compiler].search(text):
                 found.append((recipe, '%s spells no optimisation level (%s)' % (path, RELEASE_OPTIMISE[compiler].pattern)))
             if pending and RELEASE_DEFINE[compiler] in text:

@@ -721,8 +721,10 @@ if (Test-DriverStoreFirmware $m.firmware) {
 $fwPre = Get-FirmwarePreflight $r.text (Get-FirmwareHosts $m.firmware)
 Check ($null -ne $fwPre) 'preflight: the GPU firmware line is [ok] (at least one download host reachable)'
 Get-FirmwarePreflightWarning $fwPre
-Check ($r.text -match 'would: get the 9 GPU firmware files from linux-firmware [0-9a-f]{40} into ') 'phase 2 shows the firmware download'
-foreach ($f in @($m.firmware.files)) {
+$dryRunFw = Get-FamilyFirmware -Firmware $m.firmware -FamilyId 'cyan-skillfish'
+$dryRunFwCount = @($dryRunFw.files).Count
+Check ($r.text -match "would: get the $dryRunFwCount GPU firmware files from linux-firmware [0-9a-f]{40} into ") 'phase 2 shows the firmware download'
+foreach ($f in @($dryRunFw.files)) {
     $u1 = [regex]::Escape("https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$($f.path)?id=$($m.firmware.commit)")
     $u2 = [regex]::Escape("https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$($m.firmware.commit)/$($f.path)")
     Check (($r.text -match "firmware $([regex]::Escape($f.name))\s+SHA256 $($f.sha256)") -and ($r.text -match $u1) -and ($r.text -match $u2)) "dry run prints $($f.name): SHA256 and both URLs"
@@ -992,15 +994,23 @@ Check ((Get-FileHash -LiteralPath (Join-Path $Package 'payload\tools\bc250contro
 Check (-not (Test-Path -LiteralPath (Join-Path $Package 'payload\firmware'))) 'no payload\firmware in the package'
 Check (-not @(Get-ChildItem -LiteralPath $Package -Recurse -File -Filter '*.bin' | Where-Object { $_.FullName -ine (Join-Path $Package 'payload\kmd\amdgpu-state.bin') }).Count) 'no firmware binary in the public package; state catalog is included'
 Check (-not @($m.files | Where-Object { $_.path -like 'payload/firmware/*' }).Count) 'manifest files: no firmware'
-Check (@($m.firmware.files).Count -eq 9 -and [string]$m.firmware.commit -match '^[0-9a-f]{40}$') "manifest firmware: $(@($m.firmware.files).Count) files at $($m.firmware.commit)"
-Check (@($m.components | Where-Object { $_.role -eq 'firmware' -and -not $_.package_path }).Count -eq 9) 'manifest components: 9 firmware files with install path and SHA256, no package path'
+$fwHasFamilies = Test-FirmwareProp $m.firmware 'families'
+$expectedFwTotal = if ($fwHasFamilies) { @(Get-DriverStoreFirmwareNames -FamilyId 'all').Count + 1 } else { 9 }
+Check (@($m.firmware.files).Count -eq $expectedFwTotal -and [string]$m.firmware.commit -match '^[0-9a-f]{40}$') "manifest firmware: $(@($m.firmware.files).Count) files at $($m.firmware.commit)"
+Check (@($m.components | Where-Object { $_.role -eq 'firmware' -and -not $_.package_path }).Count -eq $expectedFwTotal) "manifest components: $expectedFwTotal firmware files with install path and SHA256, no package path"
 Check (Test-DriverStoreFirmware $m.firmware) 'manifest firmware: immutable Driver Store contract'
-Check (@($m.components | Where-Object { $_.role -eq 'firmware' -and $_.install_path -like 'DriverStore (bc250kmd.inf)\*.bin' }).Count -eq 8) 'eight firmware binaries belong to the Driver Store package'
+Check (@($m.components | Where-Object { $_.role -eq 'firmware' -and $_.install_path -like 'DriverStore (bc250kmd.inf)\*.bin' }).Count -eq 8) 'eight Cyan Skillfish firmware binaries belong to the bc250kmd.inf Driver Store package'
+if ($fwHasFamilies) {
+    $cyanFw = Get-FamilyFirmware -Firmware $m.firmware -FamilyId 'cyan-skillfish'
+    $phxFw = Get-FamilyFirmware -Firmware $m.firmware -FamilyId 'phoenix'
+    Check (@($cyanFw.files).Count -eq 9 -and @($phxFw.files).Count -eq 12) "manifest firmware families: cyan-skillfish $(@($cyanFw.files).Count), phoenix $(@($phxFw.files).Count)"
+    Check (@($m.components | Where-Object { $_.role -eq 'firmware' -and $_.install_path -like 'DriverStore (bc250kmd_phoenix.inf)\*.bin' }).Count -eq 11) 'eleven Phoenix firmware binaries belong to the bc250kmd_phoenix.inf Driver Store package'
+}
 $r = $w1['firmware']
 "  (pid $($r.pid), exit $($r.code), no window)"
 $r.text
 Check ($r.code -eq 0) "firmware download, fallback, offline folder and wrong-hash refusal: exit $($r.code)"
-Check (([regex]::Matches($r.text, 'SHA256 [0-9A-F]{64} ok  https://git\.kernel\.org/')).Count -eq 9) 'all 9 files came from the first address (git.kernel.org), not only from the fallback'
+Check (([regex]::Matches($r.text, 'SHA256 [0-9A-F]{64} ok  https://git\.kernel\.org/')).Count -eq $expectedFwTotal) "all $expectedFwTotal files came from the first address (git.kernel.org), not only from the fallback"
 
 'the extras: llama.cpp, Ollama and the models (test-components.ps1 under 5.1, HKCU scratch key, no network)'
 if (-not $hasComponents) {

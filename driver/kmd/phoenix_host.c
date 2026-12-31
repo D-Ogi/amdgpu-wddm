@@ -6,7 +6,7 @@
 #include <ntstrsafe.h>
 #include "phoenix_kmd.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #define PHOENIX_BO_HANDLE_MAGIC      0x5048424Fu /* 'PHBO' */
 #define PHOENIX_HOST_MAX_BO_BYTES    0x10000000ULL /* 256 MiB per single BO */
@@ -2943,4 +2943,4 @@ PhoenixHostInitOps(_Inout_ PHOENIX_KMD_STATE *State)
 
 #else
 typedef int phoenix_host_disabled_tu_t;
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

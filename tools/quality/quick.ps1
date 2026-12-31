@@ -259,7 +259,7 @@ Check 'dev-swap' { $env:BC250_TEST_TMP=(New-Item -ItemType Directory -Force "$Ou
  Check 'tool-python-suites' {
   $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\tool-python-suites").FullName; $env:TEMP=$env:BC250_TEST_OUT; $env:TMP=$env:TEMP
   foreach($suite in 'compute\hip\tools','tools\fwinfo','tools\nagi-usb-creator\tests','tools\packagecheck','tools\runcompare','tools\spi-smu',
-      'tools\win\bc250mon','tools\win\d3d11bench','tools\win\d3d12caps','tools\win\d3d12queue','tools\win\perf-tensor') {
+      'tools\win\bc250mon','tools\win\d3d11bench','tools\win\d3d12caps','tools\win\d3d9probe','tools\win\d3d12queue','tools\win\perf-tensor') {
    & python -B -m unittest discover -s "$repo\$suite"; if($LASTEXITCODE -ne 0){throw "$suite failed"}
   }
  }
@@ -360,6 +360,8 @@ Check 'wddm-contract-tests' { & python -B "$repo\tools\wddm_contract_check\test_
  Check 'd3d12-build-queue' { & pwsh -NoProfile -File "$repo\tools\build\test-d3d12-build.ps1" -OutputDir "$Out\d3d12-build-queue" }
  Check 'sdk-compiler-arguments' { & pwsh -NoProfile -File "$repo\tools\build\test-sdk-compiler.ps1" }
 # One image from two trees and two output directories with the reproducible flags of umd-compiler.ps1 (BD-268).
+# The debug path maps of the Vulkan headers in a RADV build: a missing or different map makes the link hang.
+Check 'radv-header-maps' { & pwsh -NoProfile -File "$repo\tools\build\test-radv-header-maps.ps1" -Out "$Out\radv-header-maps" }
 Check 'pdb-repro' { & pwsh -NoProfile -File "$repo\tools\build\test-pdb-repro.ps1" -Out (New-Item -ItemType Directory -Force "$Out\pdb-repro").FullName }
  Check 'release-flavour' { & python -m unittest discover -s "$repo\tools\release" -p 'test_release_flavour.py' }
  # BD-167: the source lookup of the flavour byte check (tools/release/flavour_bytes.py) on a throwaway repository. A
@@ -384,7 +386,7 @@ Check 'pdb-repro' { & pwsh -NoProfile -File "$repo\tools\build\test-pdb-repro.ps
  Check 'version-stamp-records' { & python -m unittest discover -s "$repo\tools\build" -p 'test_versionstamp_records.py' }
  # The driver package's own AddReg against the release defaults table (BD-091): every setting the INF writes is the
  # released value and carries NOCLOBBER, so no install outside our installer closes a gate while another stays open.
- Check 'inf-gates' { & python "$repo\tools\quality\inf_gates.py" --inf "$repo\driver\kmd\bc250kmd.inf" --defaults "$repo\tools\release\installer\registry-defaults.json" --out "$Out\inf-gates" }
+ Check 'inf-gates' { & python "$repo\tools\quality\inf_gates.py" --defaults "$repo\tools\release\installer\registry-defaults.json" --out "$Out\inf-gates" }
 Check 'family-manifest' { & python -B "$repo\tools\quality\family_manifest_check.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_family_manifest_check.py' }; if($LASTEXITCODE -eq 0){ & powershell -NoProfile -NonInteractive -File "$repo\tools\release\test-families.ps1" } }
  # BD-190: every setting the KMD reads is a catalog entry with the same code default. A name outside the catalog
  # reads as 0 at run time, which turned the boot logo and the lab diagnostics off without a log line.
@@ -430,7 +432,13 @@ Check 'bd167probe' { & pwsh -NoProfile -File "$repo\tools\win\bd167probe\test-ho
  Check 'driver-state-infverif' {
   $infverif=Join-Path $Kits 'microsoft.windows.wdk.x64\c\tools\10.0.26100.0\x64\infverif.exe'
   if(-not (Test-Path -LiteralPath $infverif)){throw "InfVerif is required: $infverif"}
-  & $infverif /h /v "$repo\driver\kmd\bc250kmd.inf"
+  $famDoc = Get-Content -LiteralPath "$repo\driver\families.json" -Raw | ConvertFrom-Json
+  $relInfs = @($famDoc.families | Where-Object { $_.status -eq 'release' } | ForEach-Object { $_.inf } | Select-Object -Unique)
+  if ($relInfs.Count -eq 0) { throw 'driver/families.json declares no release INFs' }
+  foreach ($relInf in $relInfs) {
+   & $infverif /h /v (Join-Path $repo $relInf)
+   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
  }
  # Upgrade defaults and explicit clock choices must survive the same registry writes as an installation.
  Check 'registry-defaults' { & powershell -NoProfile -File "$repo\tools\release\test-registry-defaults.ps1" }

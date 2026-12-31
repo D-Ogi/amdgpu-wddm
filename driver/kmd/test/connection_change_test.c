@@ -112,6 +112,13 @@ static ULONG ConnectorSnapshotLinkType(BC250_DEVICE* d) { (void)d; CHECK(!cc_loc
 static NTSTATUS ConnectorPollHpd(BC250_DEVICE* d) { (void)d; CHECK(!cc_lock_held); cc_polls++; return STATUS_SUCCESS; }
 static NTSTATUS MockIndicateConnectorChange(HANDLE h) { (void)h; CHECK(!cc_lock_held); cc_notifies++; return STATUS_SUCCESS; }
 
+#define D3DKMDT_VOT_DISPLAYPORT_EXTERNAL TECH_DP_EXTERNAL
+static BOOLEAN TestExternalConnected(const BC250_DEVICE* d, ULONG ch) { (void)d; (void)ch; return FALSE; }
+static void TestSetExternalHpd(BC250_DEVICE* d, BOOLEAN en, ULONG ch) { (void)d; (void)en; (void)ch; }
+typedef struct { BOOLEAN (*ExternalConnected)(const BC250_DEVICE*, ULONG); void (*SetExternalHpd)(BC250_DEVICE*, BOOLEAN, ULONG); } BC250_DISPLAY_OPS;
+static const BC250_DISPLAY_OPS g_test_display_ops = { TestExternalConnected, TestSetExternalHpd };
+static const BC250_DISPLAY_OPS* Bc250DisplayOpsOf(const BC250_DEVICE* d) { (void)d; return &g_test_display_ops; }
+
 #include "connection_change_actual.inc"
 
 static void test_detect_control_enablehpd(void)

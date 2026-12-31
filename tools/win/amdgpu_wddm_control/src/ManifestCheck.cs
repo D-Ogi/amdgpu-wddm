@@ -16,7 +16,7 @@ namespace AmdgpuWddmControl
 {
     public sealed class ManifestComponent
     {
-        public string Role, InstallPath, Version, Sha256;
+        public string Role, InstallPath, DriverInf, Version, Sha256;
     }
 
     public sealed class ManifestInfo
@@ -58,8 +58,8 @@ namespace AmdgpuWddmControl
                     if (c == null) continue;
                     m.Components.Add(new ManifestComponent
                     {
-                        Role = Field(c, "role"), InstallPath = Field(c, "install_path"), Version = Field(c, "version"),
-                        Sha256 = Field(c, "sha256").ToUpperInvariant(),
+                        Role = Field(c, "role"), InstallPath = Field(c, "install_path"), DriverInf = Field(c, "driver_inf"),
+                        Version = Field(c, "version"), Sha256 = Field(c, "sha256").ToUpperInvariant(),
                     });
                 }
             object defaults;
@@ -147,16 +147,57 @@ namespace AmdgpuWddmControl
             return false;
         }
 
+        // Extract the running INF name from a DriverStore FileRepository KMD path
+        // (e.g. "...\bc250kmd_phoenix.inf_amd64_5678\bc250kmd.sys" -> "bc250kmd_phoenix.inf").
+        // Returns null when the path is not inside a DriverStore package folder.
+        public static string ActiveDriverInf(string kmdImage)
+        {
+            if (string.IsNullOrEmpty(kmdImage)) return null;
+            string dir = Path.GetDirectoryName(kmdImage.TrimEnd('\\', '/'));
+            if (string.IsNullOrEmpty(dir)) return null;
+            string leaf = Path.GetFileName(dir);
+            if (string.IsNullOrEmpty(leaf)) return null;
+            int idx = leaf.IndexOf(".inf_", StringComparison.OrdinalIgnoreCase);
+            return idx > 0 ? leaf.Substring(0, idx + 4) : null;
+        }
+
+        // Family-scoped DriverStore INF for a component, or null when the component is shared across families.
+        static string ComponentDriverInf(ManifestComponent c)
+        {
+            if (c == null) return null;
+            if (!string.IsNullOrEmpty(c.DriverInf)) return c.DriverInf;
+            if (string.IsNullOrEmpty(c.InstallPath) || !c.InstallPath.StartsWith("DriverStore (", StringComparison.OrdinalIgnoreCase))
+                return null;
+            int close = c.InstallPath.IndexOf(")\\", StringComparison.Ordinal);
+            if (close <= "DriverStore (".Length) return null;
+            string inf = c.InstallPath.Substring("DriverStore (".Length, close - "DriverStore (".Length);
+            string rel = c.InstallPath.Substring(close + 2);
+            bool familyScoped = string.Equals(c.Role, "firmware", StringComparison.OrdinalIgnoreCase) ||
+                rel.EndsWith(".inf", StringComparison.OrdinalIgnoreCase) ||
+                rel.EndsWith(".cat", StringComparison.OrdinalIgnoreCase);
+            return familyScoped ? inf : null;
+        }
+
         // One line per component: OK, MISMATCH, MISSING or UNRESOLVED, then a count line. storeCerts lists a
         // LocalMachine store's certificates as (thumbprint, SHA-256 of the DER bytes).
         public static string Report(ManifestInfo m, string installDir, string kmdImage, Func<string, string> expand,
             Func<string, bool> exists, Func<string, string> sha256, Func<string, IEnumerable<KeyValuePair<string, string>>> storeCerts)
         {
+            string activeInf = ActiveDriverInf(kmdImage);
+            var active = new List<ManifestComponent>(m.Components.Count);
+            foreach (var c in m.Components)
+            {
+                string scopeInf = ComponentDriverInf(c);
+                if (!string.IsNullOrEmpty(activeInf) && !string.IsNullOrEmpty(scopeInf) &&
+                    !string.Equals(scopeInf, activeInf, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                active.Add(c);
+            }
             var w = new StringBuilder();
-            w.AppendLine("release " + m.Release + " version " + m.Version + " INF " + m.KmdVersion + " KMD " + m.KmdBuild + ", " + m.Components.Count + " components");
+            w.AppendLine("release " + m.Release + " version " + m.Version + " INF " + m.KmdVersion + " KMD " + m.KmdBuild + ", " + active.Count + " components");
             int ok = 0, bad = 0;
             string thumbprint = (m.ReleaseCertificate ?? "").Replace(" ", "").Replace(":", "");
-            foreach (var c in m.Components)
+            foreach (var c in active)
             {
                 var stores = c.Role == "certificate" ? CertificateStores(c.InstallPath) : null;
                 if (stores != null)

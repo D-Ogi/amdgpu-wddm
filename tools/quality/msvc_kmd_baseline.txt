@@ -15,14 +15,10 @@
 1	C28023	driver/kmd/wddm.c	126630a91db28663	KSYNCHRONIZE_ROUTINE | status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle, WddmNotifyRoutine, &notify, 0, &returned);
 1	C28023	driver/kmd/wddm.c	30b2a4e2e38762ec	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterEndLocked, &w);
 1	C28023	driver/kmd/wddm.c	56437351b32bc67a	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterResumeLocked, &w);
-2	C28023	driver/kmd/wddm.c	5ed464cb22f58d20	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmDestroyTakeLocked, &d);
 1	C28023	driver/kmd/wddm.c	807619d1278829fa	KSYNCHRONIZE_ROUTINE | const NTSTATUS section = WddmSection(device, WddmFlipLocked, &flip);
 1	C28023	driver/kmd/wddm.c	807817eed68c8017	KSYNCHRONIZE_ROUTINE | if (WddmOf(Device) == NULL || !NT_SUCCESS(WddmSection(Device, WddmCommitBlankClearLocked, Device)))
 1	C28023	driver/kmd/wddm.c	98ea8797f9b12b91	KSYNCHRONIZE_ROUTINE | return NT_SUCCESS(WddmSection(Device, WddmWuCopyLocked, &s));
-1	C28023	driver/kmd/wddm.c	bd7ac5b176bece29	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterRetiredLocked, &w);
 1	C28023	driver/kmd/wddm.c	cf9953bff2eefa74	KSYNCHRONIZE_ROUTINE | (void)WddmSection(Device, WddmWriterRecoveryLocked, Device);
-1	C28023	driver/kmd/wddm.c	db1bfc37faa7066c	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterBeginLocked, &w);
-1	C28023	driver/kmd/wddm.c	dd249eae0f4d809d	KSYNCHRONIZE_ROUTINE | if (!NT_SUCCESS(WddmSection(Device, WddmFlipFlushedLocked, &w))) InterlockedIncrement(&wddm->WriterSyncFailed);
 1	C28197	driver/kmd/wddm.c	83b2aabd0c391a91	buckets | buckets=(void**)ExAllocatePool2(POOL_FLAG_NON_PAGED,BC250_OBJECT_INDEX_BYTES,BC250_WDDM_TAG);
 1	C28250	driver/kmd/wddm.c	0cb4d8c44e9d5c5b	Bc250WddmOpenAllocation, DXGKDDI_OPENALLOCATIONINFO | static NTSTATUS Bc250WddmOpenAllocation(_In_ const HANDLE hDevice, _In_ const DXGKARG_OPENALLOCATION* pOpenAllocation)
 1	C28250	driver/kmd/wddm.c	12cd4bda0f7c1090	Bc250WddmDestroyDevice, DXGKDDI_DESTROYDEVICE | static NTSTATUS Bc250WddmDestroyDevice(_In_ const HANDLE hDevice)
@@ -76,8 +72,4 @@
 1	C6011	driver/kmd/wddm.c	8247366ebe418679	pData->pCreateGdiSurfaceData | pData->pCreateGdiSurfaceData->Pitch = answer.Surface.Pitch;
 1	C6011	driver/kmd/wddm.c	998cd453da767b1d	pData->pCreateStagingSurfaceData | pData->pCreateStagingSurfaceData->Pitch = answer.Surface.Pitch;
 1	C6011	driver/kmd/wddm.c	a0a6e3fc37b84324	pData->pCreateShadowSurfaceData | pData->pCreateShadowSurfaceData->Pitch = answer.Surface.Pitch;
-1	C6101	driver/kmd/wddm.c	32e588faf3010f9e	*Address | static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
-1	C6101	driver/kmd/wddm.c	3ba65801117a2212	*Token | static BOOLEAN WddmSubmitProgress(_Inout_ BC250_DEVICE* Device, _Out_ ULONGLONG* Token)
-1	C6101	driver/kmd/wddm.c	44f6b9af1d681add	*Address | static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, _Out_ PHYSICAL_ADDRESS* Address)
-1	C6101	driver/kmd/wddm.c	635115909cca0d01	*Sequence | static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
 1	C6320	driver/kmd/wddm.c	1d832fc85850da08	- | __except (EXCEPTION_EXECUTE_HANDLER)

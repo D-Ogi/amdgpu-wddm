@@ -491,6 +491,83 @@ static partial class UnitTests
         Throws<FormatException>(() => ManifestCheck.Parse(@"{""schema"": 2}"), "schema 2 refused");
         Throws<FormatException>(() => ManifestCheck.Parse("[1]"), "not an object refused");
 
+        // 2-INF multi-family manifest: family-scoped components are checked only for the running DriverStore INF.
+        var cyanBlobs = new[] { "ce", "me", "mec", "mec2", "pfp", "rlc", "sdma", "sdma1" }
+            .Select(s => "cyan_skillfish2_" + s + ".bin").ToArray();
+        var phoenixBlobs = new[]
+        {
+            "psp_13_0_4_toc.bin", "psp_13_0_4_ta.bin",
+            "gc_11_0_1_imu.bin", "gc_11_0_1_rlc.bin", "gc_11_0_1_pfp.bin",
+            "gc_11_0_1_me.bin", "gc_11_0_1_mec.bin", "gc_11_0_1_mes_2.bin", "gc_11_0_1_mes1.bin",
+            "sdma_6_0_1.bin", "dcn_3_1_4_dmcub.bin"
+        };
+        Func<bool, string> makeMultiJson = withDriverInf =>
+        {
+            var rows = new List<string>
+            {
+                @"{""role"":""kmd"",""install_path"":""DriverStore (bc250kmd.inf)\\bc250kmd.sys"",""version"":""40.7.216.1"",""sha256"":""AA01""}",
+                @"{""role"":""d3d12-shell"",""install_path"":""DriverStore (bc250kmd.inf)\\d3d12\\amdgpu_wddm_d3d12.dll"",""version"":""1"",""sha256"":""AA02""}",
+                @"{""role"":""firmware"",""install_path"":""<InstallDir>\\licenses\\LICENSE.amdgpu"",""version"":"""",""sha256"":""AA03""}",
+            };
+            Action<string, string, string, string> addScoped = (role, inf, rel, hash) =>
+            {
+                string scope = withDriverInf ? @",""driver_inf"":""" + inf + @"""" : "";
+                rows.Add(@"{""role"":""" + role + @""",""install_path"":""DriverStore (" + inf + @")\\" + rel + @""",""version"":"""",""sha256"":""" + hash + @"""" + scope + "}");
+            };
+            addScoped("kmd", "bc250kmd.inf", "bc250kmd.inf", "BB01");
+            addScoped("kmd", "bc250kmd.inf", "bc250kmd.cat", "BB02");
+            for (int i = 0; i < cyanBlobs.Length; i++) addScoped("firmware", "bc250kmd.inf", cyanBlobs[i], "BC" + i.ToString("D2"));
+            addScoped("kmd", "bc250kmd_phoenix.inf", "bc250kmd_phoenix.inf", "CC01");
+            addScoped("kmd", "bc250kmd_phoenix.inf", "bc250kmd_phoenix.cat", "CC02");
+            for (int i = 0; i < phoenixBlobs.Length; i++) addScoped("firmware", "bc250kmd_phoenix.inf", phoenixBlobs[i], "CD" + i.ToString("D2"));
+            return @"{""schema"":1,""release"":""amdgpu-wddm"",""version"":""0.7.216.1-tester.40"",""kmd_version"":""40.7.216.1"",""components"":[" + string.Join(",", rows) + @"],""files"":[]}";
+        };
+        foreach (bool withDriverInf in new[] { true, false })
+        {
+            string tag = withDriverInf ? "driver_inf" : "fallback";
+            var multi = ManifestCheck.Parse(makeMultiJson(withDriverInf));
+            const string cyanDir = @"C:\Windows\System32\DriverStore\FileRepository\bc250kmd.inf_amd64_1234";
+            const string cyanKmd = cyanDir + @"\bc250kmd.sys";
+            var cyanFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { cyanKmd, "AA01" },
+                { cyanDir + @"\d3d12\amdgpu_wddm_d3d12.dll", "AA02" },
+                { dir + @"\licenses\LICENSE.amdgpu", "AA03" },
+                { cyanDir + @"\bc250kmd.inf", "BB01" },
+                { cyanDir + @"\bc250kmd.cat", "BB02" },
+            };
+            for (int i = 0; i < cyanBlobs.Length; i++) cyanFiles[cyanDir + @"\" + cyanBlobs[i]] = "BC" + i.ToString("D2");
+            var cyanReport = ManifestCheck.Report(multi, dir, cyanKmd, expand, cyanFiles.ContainsKey, p => cyanFiles[p], both);
+            Check(!cyanReport.Contains("MISSING"), "BC-250 2-INF (" + tag + "): 0 MISSING for Phoenix-only rows");
+            Check(cyanReport.Contains("13 match, 0 differ, missing or unresolved"), "BC-250 2-INF (" + tag + "): 13/13 active components match");
+            cyanFiles.Remove(cyanDir + @"\cyan_skillfish2_rlc.bin");
+            var cyanMissing = ManifestCheck.Report(multi, dir, cyanKmd, expand, cyanFiles.ContainsKey, p => cyanFiles[p], both);
+            Check(Regex.IsMatch(cyanMissing, @"(?m)^MISSING\s+firmware\s+.*cyan_skillfish2_rlc\.bin"), "BC-250 2-INF (" + tag + "): missing BC-250 blob reported MISSING");
+            Check(cyanMissing.Contains("12 match, 1 differ, missing or unresolved"), "BC-250 2-INF (" + tag + "): 12 match, 1 missing");
+
+            const string phxDir = @"C:\Windows\System32\DriverStore\FileRepository\bc250kmd_phoenix.inf_amd64_5678";
+            const string phxKmd = phxDir + @"\bc250kmd.sys";
+            var phxFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { phxKmd, "AA01" },
+                { phxDir + @"\d3d12\amdgpu_wddm_d3d12.dll", "AA02" },
+                { dir + @"\licenses\LICENSE.amdgpu", "AA03" },
+                { phxDir + @"\bc250kmd_phoenix.inf", "CC01" },
+                { phxDir + @"\bc250kmd_phoenix.cat", "CC02" },
+            };
+            for (int i = 0; i < phoenixBlobs.Length; i++) phxFiles[phxDir + @"\" + phoenixBlobs[i]] = "CD" + i.ToString("D2");
+            var phxReport = ManifestCheck.Report(multi, dir, phxKmd, expand, phxFiles.ContainsKey, p => phxFiles[p], both);
+            Check(!phxReport.Contains("MISSING"), "Legion Go 2-INF (" + tag + "): 0 MISSING for BC-250-only rows");
+            Check(phxReport.Contains("16 match, 0 differ, missing or unresolved"), "Legion Go 2-INF (" + tag + "): 16/16 active components match");
+            phxFiles.Remove(phxDir + @"\dcn_3_1_4_dmcub.bin");
+            var phxMissing = ManifestCheck.Report(multi, dir, phxKmd, expand, phxFiles.ContainsKey, p => phxFiles[p], both);
+            Check(Regex.IsMatch(phxMissing, @"(?m)^MISSING\s+firmware\s+.*dcn_3_1_4_dmcub\.bin"), "Legion Go 2-INF (" + tag + "): missing Phoenix blob reported MISSING");
+            Check(phxMissing.Contains("15 match, 1 differ, missing or unresolved"), "Legion Go 2-INF (" + tag + "): 15 match, 1 missing");
+        }
+        var nonStore = ManifestCheck.Parse(makeMultiJson(true));
+        var nonStoreReport = ManifestCheck.Report(nonStore, dir, @"C:\Windows\System32\drivers\bc250kmd.sys", expand, p => false, p => "", both);
+        Check(nonStoreReport.Contains("0 match, 26 differ, missing or unresolved"), "non-DriverStore KMD path fails safe and checks all components");
+
         var interop = new InteropState { Flags = InteropState.FlagValid, Effective = 3, Users = 1 };
         Equal("GPU (1 device on the GPU path)", KmdReply.CompositionText(interop), "interop composition text");
     }

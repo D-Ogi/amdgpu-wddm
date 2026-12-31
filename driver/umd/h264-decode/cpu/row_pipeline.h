@@ -46,18 +46,29 @@ public:
     // Stops and joins the persistent worker thread cleanly.
     void Shutdown();
 
-    // True when the persistent worker thread is running (false only if thread creation failed).
-    bool HasWorker() const { return m_workerThread != nullptr; }
+    // True when the persistent worker thread is running (false if creation failed or the worker exited).
+    bool HasWorker() const {
+        return m_workerThread != nullptr && !m_workerDead.load(std::memory_order_acquire);
+    }
 
     // Forwards an optional fault-injection hook to the owned RowReconstructor for host testing.
     void SetFaultHook(RowReconstructor::FaultHook hook, void *ctx) noexcept {
         m_recon.SetFaultHook(hook, ctx);
     }
 
+    // Optional fault-injection hook invoked inside WorkerLoop outside the per-packet try/catch
+    // blocks so host tests can exercise the outer WorkerThreadEntry catch(...) path.
+    using LoopFaultHook = void (*)(void *ctx);
+    void SetWorkerLoopFaultHook(LoopFaultHook hook, void *ctx) noexcept {
+        m_loopFaultHook = hook;
+        m_loopFaultCtx = ctx;
+    }
+
 private:
     static unsigned long __stdcall WorkerThreadEntry(void *param);
     void WorkerLoop();
     bool EnsureWorkerStarted();
+    void ReapDeadWorker();
     void WaitOnU32(std::atomic<uint32_t> &addr, uint32_t expected);
     void WakeU32(std::atomic<uint32_t> &addr);
 
@@ -76,6 +87,7 @@ private:
     alignas(64) std::atomic<uint32_t> m_workerSleeping{0};
     alignas(64) std::atomic<uint32_t> m_producerSleeping{0};
     alignas(64) std::atomic<bool> m_pictureFailed{false};
+    alignas(64) std::atomic<bool> m_workerDead{false};
 
     uint32_t m_localHead = 0;
     uint32_t m_jobSeq = 0;
@@ -84,6 +96,8 @@ private:
     bool m_spawnAttempted = false;
     void *m_workerThread = nullptr;
     SyncBackend *m_sync = nullptr;
+    LoopFaultHook m_loopFaultHook = nullptr;
+    void *m_loopFaultCtx = nullptr;
 };
 
 } // namespace bc250::h264dec::cpu

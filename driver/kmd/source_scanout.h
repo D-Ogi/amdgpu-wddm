@@ -60,6 +60,14 @@ typedef struct _BC250_SOURCE_SCANOUT {
      * so DestroyAllocation compares the unique serial instead of a pointer that could be reused. */
     volatile LONG64 ScanoutObject;
 
+    /* The same serial for a flip that was accepted while no route of this source runs, with the address its
+     * restore has to program. The plane has not received that surface yet, and the restore can be minutes away,
+     * so both records are live at once: the plane still names the one it last received, and the restore still
+     * needs the one it will program. Only WddmPendingScanoutTake, WddmPendingScanoutPromote and
+     * WddmPendingScanoutDrop (wddm.c) write this pair; read the rule above them before you add a fourth. */
+    volatile LONG64 PendingScanoutObject;
+    ULONGLONG PendingScanoutAddress;
+
     /* Per-source committed mode dimensions (0 = unset; falls back to adapter display dimensions). */
     ULONG ModeWidth;
     ULONG ModeHeight;

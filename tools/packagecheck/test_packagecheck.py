@@ -504,6 +504,139 @@ class NegativeTests(TempCaseMixin, unittest.TestCase):
         self.assertTrue(report.failed)
         self.assertIn("HW006", codes(report, pc.ERROR))
 
+    def test_phoenix_subsys_rev_and_d3d12_slot4_exports(self):
+        pkg_dir = self.tmp / "phoenix-slot4"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "desktop").mkdir(exist_ok=True)
+        (pkg_dir / "d3d12").mkdir(exist_ok=True)
+        (pkg_dir / "wow64" / "desktop").mkdir(parents=True, exist_ok=True)
+        inf_text = """\
+[Version]
+Signature   = "$Windows NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+CatalogFile = bc250kmd_phoenix.cat
+DriverVer   = 12/25/2026,0.7.4.1
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+Amdgpu_Files_desktop = 13,desktop
+Amdgpu_Files_d3d12 = 13,d3d12
+Amdgpu_Files_wow64_desktop = 13,wow64\\desktop
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+bc250kmd.sys = 1
+bc250d3d_router.dll = 1,desktop
+amdgpu_wddm_d3d12.dll = 1,d3d12
+bc250d3d_router32.dll = 1,wow64\\desktop
+
+[Manufacturer]
+%Provider% = Models,NTamd64.10.0...22631
+
+[Models.NTamd64.10.0...22631]
+%DeviceName% = Phoenix_Install, PCI\\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04
+
+[Phoenix_Install]
+FeatureScore = D1
+CopyFiles    = Phoenix_Files, Amdgpu_Files_desktop, Amdgpu_Files_d3d12, Amdgpu_Files_wow64_desktop
+AddReg       = Amdgpu_UserModeDriver
+
+[Phoenix_Files]
+bc250kmd.sys
+
+[Amdgpu_Files_desktop]
+bc250d3d_router.dll
+
+[Amdgpu_Files_d3d12]
+amdgpu_wddm_d3d12.dll
+
+[Amdgpu_Files_wow64_desktop]
+bc250d3d_router32.dll
+
+[Amdgpu_UserModeDriver]
+HKR,,UserModeDriverName,0x00010000,"<>","%13%\\desktop\\bc250d3d_router.dll","%13%\\desktop\\bc250d3d_router.dll","%13%\\d3d12\\amdgpu_wddm_d3d12.dll"
+
+[Phoenix_Install.Services]
+AddService = bc250kmd, 0x00000002, Phoenix_Service
+
+[Phoenix_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %13%\\bc250kmd.sys
+
+[Strings]
+Provider    = "Nagi (amdgpu-wddm)"
+DiskName    = "Nagi Phoenix installation media"
+DeviceName  = "AMD Radeon Graphics"
+ServiceName = "Nagi kernel-mode driver (amdgpu-wddm)"
+"""
+        (pkg_dir / "bc250kmd_phoenix.inf").write_text(inf_text, encoding="utf-8", newline="\r\n")
+        make_pe(pkg_dir / "bc250kmd.sys", code=version_code((0, 7, 4)))
+        make_pe(pkg_dir / "desktop" / "bc250d3d_router.dll", subsystem=pc.SUBSYSTEM_GUI,
+                characteristics=0x2022, exports=["OpenAdapter10", "OpenAdapter10_2"])
+        make_pe(pkg_dir / "d3d12" / "amdgpu_wddm_d3d12.dll", subsystem=pc.SUBSYSTEM_GUI,
+                characteristics=0x2022, exports=["OpenAdapter12"])
+        make_pe(pkg_dir / "wow64" / "desktop" / "bc250d3d_router32.dll",
+                machine=pc.IMAGE_FILE_MACHINE_I386, pe32plus=False, subsystem=pc.SUBSYSTEM_GUI,
+                characteristics=0x2022, exports=["OpenAdapter10", "OpenAdapter10_2"])
+        (pkg_dir / "bc250kmd_phoenix.cat").write_bytes(b"\x30\x82fake catalog")
+        chk = pc.PackageCheck(pkg_dir, model="full", expect_version="0.7.4", use_tools=False)
+        chk.run_all()
+        self.assertFalse(chk.report.failed, [f.text for f in chk.report.findings if f.level == pc.ERROR])
+        self.assertIn("HW004", codes(chk.report, pc.OK))
+        self.assertTrue(any(f.code == "EXP002" and "OpenAdapter12" in f.text for f in chk.report.findings))
+
+        # Missing OpenAdapter12 in slot 4 must fail EXP004.
+        make_pe(pkg_dir / "d3d12" / "amdgpu_wddm_d3d12.dll", subsystem=pc.SUBSYSTEM_GUI,
+                characteristics=0x2022, exports=["OpenAdapter10_2"])
+        chk_bad = pc.PackageCheck(pkg_dir, model="full", expect_version="0.7.4", use_tools=False)
+        chk_bad.run_all()
+        self.assertTrue(chk_bad.report.failed)
+        self.assertIn("EXP004", codes(chk_bad.report, pc.ERROR))
+
+        # Wrong subsystem in Phoenix INF must fail HW005/HW006.
+        make_pe(pkg_dir / "d3d12" / "amdgpu_wddm_d3d12.dll", subsystem=pc.SUBSYSTEM_GUI,
+                characteristics=0x2022, exports=["OpenAdapter12"])
+        (pkg_dir / "bc250kmd_phoenix.inf").write_text(
+            inf_text.replace("SUBSYS_381217AA", "SUBSYS_380317AA"), encoding="utf-8", newline="\r\n")
+        chk_sub = pc.PackageCheck(pkg_dir, model="full", expect_version="0.7.4", use_tools=False)
+        chk_sub.run_all()
+        self.assertTrue(chk_sub.report.failed)
+        self.assertIn("HW005", codes(chk_sub.report, pc.ERROR))
+        self.assertIn("HW006", codes(chk_sub.report, pc.ERROR))
+
+    def test_inf2cat_preserves_dirid13_subdirectories(self):
+        from unittest import mock
+        pkg_dir = self.tmp / "inf2cat-subdirs"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "desktop").mkdir(exist_ok=True)
+        write_inf(pkg_dir / "bc250kmd.inf", umd=False, driver_ver="0.7.4.0")
+        make_pe(pkg_dir / "bc250kmd.sys", code=version_code((0, 7, 4)))
+        (pkg_dir / "desktop" / "dummy.dll").write_bytes(b"MZ")
+        (pkg_dir / "bc250kmd.cat").write_bytes(b"\x30\x82fake")
+        chk = pc.PackageCheck(pkg_dir, model="display-only", use_tools=True)
+        chk.collect_files()
+        seen_paths = []
+
+        def fake_run(argv):
+            driver_arg = [str(a) for a in argv if str(a).startswith("/driver:")][0]
+            staged = Path(driver_arg.split(":", 1)[1])
+            seen_paths.extend(sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()))
+            return 0, "ok"
+
+        with mock.patch.object(pc, "find_tool", return_value=Path("Inf2Cat.exe")), \
+             mock.patch.object(pc, "run", side_effect=fake_run):
+            chk.check_inf2cat()
+        self.assertIn("desktop/dummy.dll", seen_paths)
+        self.assertNotIn("dummy.dll", seen_paths)
+
     def test_package_board_reply(self):
         fixture = PackageFixture(self.tmp / "package-reply")
         path = self.tmp / "board-caps.bin"

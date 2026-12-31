@@ -123,15 +123,17 @@ If Microsoft Defender SmartScreen shows **Windows protected your PC**, select **
 
 ## GPU firmware
 
-The release does not contain the AMD GPU firmware. At each installation and update, the installer downloads eight
-firmware files and the AMD licence text `LICENSE.amdgpu` from the linux-firmware project at commit
-`2b8daaf611fbade74f26a5b58ec1defe6a02f5e0`. It checks the SHA256 of each file before it stages the driver. A missing
-or changed file stops the installation before any change.
+The release does not contain the AMD GPU firmware. At each installation and update, the installer downloads the
+firmware files for the detected GPU family and the AMD licence text `LICENSE.amdgpu` from the linux-firmware project
+at commit `2b8daaf611fbade74f26a5b58ec1defe6a02f5e0`. It checks the SHA256 of each file before it stages the driver.
+A missing or changed file stops the installation before any change.
 
 The installer tries the first address of each file, then the second (3 tries each):
 
 - `https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/<path>?id=2b8daaf611fbade74f26a5b58ec1defe6a02f5e0`
 - `https://gitlab.com/kernel-firmware/linux-firmware/-/raw/2b8daaf611fbade74f26a5b58ec1defe6a02f5e0/<path>`
+
+### Cyan Skillfish (ASRock BC-250 and AMD Oberon)
 
 | File | `<path>` | SHA256 |
 |---|---|---|
@@ -145,14 +147,32 @@ The installer tries the first address of each file, then the second (3 tries eac
 | `cyan_skillfish2_sdma1.bin` | `amdgpu/cyan_skillfish2_sdma1.bin` | `bd1c0b0f6a6a4f17ede034f2c844b6553fc444e08915c7bb500c09fde59d6255` |
 | `LICENSE.amdgpu` | `LICENSES/LICENSE.amdgpu` | `572872598565dc3513470de971a32bf9db301f47afeef3636345eadae33b2eee` |
 
-The same list is in `manifest.json` (section `firmware`). `install.cmd -DryRun` shows the addresses and the SHA256
+### Phoenix (Lenovo Legion Go)
+
+| File | `<path>` | SHA256 |
+|---|---|---|
+| `psp_13_0_4_toc.bin` | `amdgpu/psp_13_0_4_toc.bin` | `11e3529d748e2b6b204681183360a6ead80665b8deda996dfcf35973f789fc3d` |
+| `psp_13_0_4_ta.bin` | `amdgpu/psp_13_0_4_ta.bin` | `d54846f099aaa5f4f93c024cc64ce476ff569a2eacc033bee022f25391f9b19c` |
+| `gc_11_0_1_imu.bin` | `amdgpu/gc_11_0_1_imu.bin` | `ac71f4eec713fc35b4a1fe27531e3eb04edd81eeac2cef64df01ac50d8510805` |
+| `gc_11_0_1_rlc.bin` | `amdgpu/gc_11_0_1_rlc.bin` | `5f07dc1f0a75ecd9cb56d805ea869184a50ed9e43d811ebf833b8906534650ef` |
+| `gc_11_0_1_pfp.bin` | `amdgpu/gc_11_0_1_pfp.bin` | `fb1ee527c05c55679c80a8bcf60fbb533724891baeb0eabc2917fc44e63a45dc` |
+| `gc_11_0_1_me.bin` | `amdgpu/gc_11_0_1_me.bin` | `476db2ec7e33d1e126b1736649208443e3ccc68aa60e4978574cdbced2b26543` |
+| `gc_11_0_1_mec.bin` | `amdgpu/gc_11_0_1_mec.bin` | `505ae64eccb2e4b4751fe18ec1b584e1f6b4c81d0f5ec089afbcf378cad59711` |
+| `gc_11_0_1_mes_2.bin` | `amdgpu/gc_11_0_1_mes_2.bin` | `061f8820d6a06e80fe0def43cafb5d0a201810463ec86f38b99b6f63ad7b5cbb` |
+| `gc_11_0_1_mes1.bin` | `amdgpu/gc_11_0_1_mes1.bin` | `3a8b60ea88b7adbbc71da0ddee0370d5d65c1d66186fd4f4ba9d16a854b24db8` |
+| `sdma_6_0_1.bin` | `amdgpu/sdma_6_0_1.bin` | `708c2c2c45262c98ebe8e34e32c3f1ce8eb5b007bab560c9ea9b576a8e4d6768` |
+| `dcn_3_1_4_dmcub.bin` | `amdgpu/dcn_3_1_4_dmcub.bin` | `41b8891cf59ee8f8d2fbb81d406308b3432c19d6e05c827e3439d615a79dbf32` |
+| `LICENSE.amdgpu` | `LICENSES/LICENSE.amdgpu` | `572872598565dc3513470de971a32bf9db301f47afeef3636345eadae33b2eee` |
+
+The same lists are in `manifest.json` (section `firmware`). `install.cmd -DryRun` shows the addresses and the SHA256
 values and downloads nothing.
 
-If the BC-250 has no internet connection:
+If the target computer has no internet connection:
 
-1. On a computer with internet, download the nine files from the addresses above (replace `<path>`). Keep the file
+1. On a computer with internet, download the files for your GPU family (9 files for Cyan Skillfish, 12 files for
+   Phoenix, or all 20 unique files for an offline folder) from the addresses above (replace `<path>`). Keep the file
    names of the first column.
-2. Copy the files to one folder on the BC-250, for example `C:\amdgpu-wddm-firmware`.
+2. Copy the files to one folder on the target computer, for example `C:\amdgpu-wddm-firmware`.
 3. From an administrator command prompt, run `install.cmd -FirmwareDir C:\amdgpu-wddm-firmware`. The installer checks
    the SHA256 of each file in the same way.
 

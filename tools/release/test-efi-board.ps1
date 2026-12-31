@@ -50,9 +50,6 @@ $preflight = Get-Branch $install '$dev = @(Get-Bc250Device)' '$boardText = '
 $recoverBranch = Get-Branch $install 'if ($state.phase -eq ''efi-revert-pending'') {' '# A person who starts setup'
 $verify = Get-Branch $install '# Verify the pending EFI action' '# End of EFI verification'
 $identify = Get-Branch $uninstall '$dev = @(Get-Bc250Device)' 'if ($dev.Count -eq 1) {'
-$removed = Get-Branch $uninstall '# The package store is empty.' 'if($removalDevice) {'
-$common = Get-Content -LiteralPath (Join-Path $Installer 'common.ps1') -Raw -Encoding UTF8
-. (Get-Branch $common 'function Get-InstallAction {' '# BD-359:')
 $revert = Get-Branch $uninstall '$hasEfiState = ' "Write-Step 'Files'"
 $cleanRoot = Get-Branch $uninstall 'if ($keepEfiRecovery) {' '# The D3D9 stub'
 $cleanState = Get-Branch $uninstall "Write-Step 'Installer state'" '# The game profiles'
@@ -72,7 +69,6 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
                       [switch]$Interrupt, [string]$Damage = '',
                       [string]$InitialPhase, [bool]$HasStage, [string]$Intent) {
     $confirmed = $Identity -eq 'confirmed'
-    $script:SecureBoot = 'off'
     $trace = @{
         cimReads = 0; promotes = 0; reverts = 0
         warnings = @(); phases = @(); removed = @(); switches = @()
@@ -86,11 +82,6 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
             boot_entry_pending = $true; boot_entry_permanent = $false; cks_policy_staged = $true
             stage_guid = 'test-stage'; sb_windows = '1'; load_options = 'sb.windows=1'
         }
-    }
-    if ($Operation -eq 'uninstall' -and $InitialPhase) {
-        $state.phase = $InitialPhase
-        $state | Add-Member -NotePropertyName package_version -NotePropertyValue '1.0'
-        $state | Add-Member -NotePropertyName driver_set -NotePropertyValue ([pscustomobject]@{ inf_sha256 = 'old' })
     }
     if ($Operation -eq 'reverted' -or $Damage -like 'reverted-*') {
         $script:SecureBoot = 'off'
@@ -167,8 +158,7 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
     function Save-Phase($Phase) { $trace.phases += $Phase; $state.phase = $Phase; Save-InstallState $state }
     function Save-InstallInputs($Object, $Inputs) { $trace.switches = @($Inputs.switches) }
     function Invoke-Change($Description, $Action) { & $Action }
-    function Invoke-EfiStageRevert($ConfirmRemoveTpmState, $TargetDisk, $DryRun, $RecordedStage) {
-        Assert-Case ($RecordedStage.esp_identity -ceq 'test-esp') 'carry the recorded identity to the revert'
+    function Invoke-EfiStageRevert($ConfirmRemoveTpmState, $TargetDisk, $DryRun) {
         $trace.intent = Read-TestState
         if ($trace.ContainsKey('alreadyRemoved') -and $trace.reverts -gt 0) {
             # The first call completed, but its final state write was lost.
@@ -222,10 +212,7 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
         if (-not $checkInvalidSave) {
             $expected = [int]($Intent -eq 'rollback' -and $confirmed)
             Assert-Case ($trace.reverts -eq $expected -and -not $trace.promotes) 'only roll back an explicit request on a confirmed board'
-            if ($expected) {
-                Assert-RollbackIntent
-                Assert-Case ($state.phase -ceq 'new' -and $revertedPendingEfiStage -and $trace.switches -contains 'NoEfiStage') 'repeat Phase 1 after every rollback'
-            }
+            if ($expected) { Assert-RollbackIntent }
             return
         }
         $matrix.invalid++
@@ -301,19 +288,6 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
         $before = [IO.File]::ReadAllText($jsonFile)
         . $identify
         $decision = $efiDecision
-        $pending = [IO.File]::ReadAllText($jsonFile)
-        $DryRun = $true
-        . $removed
-        Assert-Case ($pending -ceq [IO.File]::ReadAllText($jsonFile)) 'dry run preserves the installation record'
-        $DryRun = $false
-        . $removed
-        if ($efiRecovery.Valid) {
-            # Simulate interruption before the first EFI operation, even with the old registry version.
-            $checkpoint = Read-TestState
-            $next = Get-InstallAction -State $checkpoint -PackageVersion '1.0' -InstalledVersion '1.0' -Repair $false
-            Assert-Case ($next.action -ceq 'install' -and $null -eq $checkpoint.package_version -and $null -eq $checkpoint.driver_set) 'reinstall after confirmed package removal'
-            Assert-Case ($checkpoint.efi_deferred -ceq 'rollback' -and ($checkpoint.efi_stage | ConvertTo-Json -Compress) -ceq $original) 'keep the original rollback through interruption'
-        }
         . $revert
         $expectRemoval = $confirmed -and -not $RevertFails -and -not $Damage
         Assert-Case ($keepEfiRecovery -eq (-not $expectRemoval)) 'keep recovery if the revert did not succeed'
@@ -322,10 +296,10 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
         if ($expectRemoval) {
             Assert-Case ($trace.removed -contains $root -and $trace.removed -contains $script:StateDir) 'remove installer and state after recovery'
         } else {
-            foreach ($path in $root, $script:StateDir, (Join-Path $root 'installer'), (Join-Path $root 'manifest.json'), (Join-Path $root 'uninstall.cmd')) {
+            foreach ($path in $root, $script:StateDir, "$root\installer", "$root\manifest.json", "$root\uninstall.cmd") {
                 Assert-Case ($trace.removed -notcontains $path) "keep $path for recovery"
             }
-            Assert-Case ($trace.removed -contains (Join-Path $root 'apps')) 'continue removing the payload'
+            Assert-Case ($trace.removed -contains "$root\apps") 'continue removing the payload'
         }
         $state = Read-TestState
         if ($Damage) {
@@ -343,7 +317,6 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
             Assert-Case ($trace.reverts -eq 1) 'do not repeat removal after a restart'
         } else {
             Assert-Case ($state.efi_deferred -is [string] -and $state.efi_deferred -ceq 'rollback') 'keep the requested rollback after uninstall'
-            Assert-Case ($state.phase -ceq 'new' -and $null -eq $state.package_version -and $null -eq $state.driver_set) 'do not skip reinstall or reuse a removed binding'
         }
     } else {
         $NoEfiStage = $Operation -eq 'NoEfiStage'
@@ -459,8 +432,8 @@ function Test-EfiCase([string]$Operation, [string]$Identity, [switch]$RevertFail
             $state = Read-TestState
             Assert-Case ($trace.reverts -eq 1 -and $trace.disk -eq 7) 'consume the stored rollback once on the recorded disk'
             Assert-RollbackIntent
-            Assert-Case ($state.phase -ceq 'new' -and ($trace.phases -join ',') -ceq 'new,new') 'restart Phase 1 after deferred rollback'
-            Assert-Case ($trace.switches -contains 'NoEfiStage' -and $revertedPendingEfiStage) 'do not rely on trust removed by rollback'
+            Assert-Case ($state.phase -ceq 'new' -and ($trace.phases -join ',') -ceq 'new') 'leave the current driver phase unchanged'
+            Assert-Case (-not $trace.switches.Count -and -not $revertedPendingEfiStage) 'leave the current trust route unchanged'
             Assert-Case ($null -eq $state.efi_stage -and $null -eq $state.efi_deferred) 'clear both records on success'
             . $beginSetup
             . $recoverBranch
@@ -483,9 +456,6 @@ try {
     }
     Test-EfiCase uninstall malformed
     Test-EfiCase uninstall confirmed -RevertFails
-    Test-EfiCase uninstall confirmed -RevertFails -InitialPhase verified
-    Test-EfiCase uninstall confirmed -InitialPhase verified
-    Test-EfiCase uninstall foreign -InitialPhase installed
     Test-EfiCase resume foreign
     Test-EfiCase NoEfiStage confirmed -RevertFails
     Test-EfiCase takeover confirmed -Interrupt

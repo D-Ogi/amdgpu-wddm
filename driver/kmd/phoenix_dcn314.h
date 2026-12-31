@@ -11,7 +11,7 @@
 #ifndef BC250_PHOENIX_DCN314_H
 #define BC250_PHOENIX_DCN314_H
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #include "bc250kmd.h"
 #include "phoenix_dcn314_regs.h"
@@ -231,6 +231,7 @@ BOOLEAN PhoenixDcn314QueryExternalMode(_In_ const BC250_DEVICE *Device,
                                        _Out_opt_ ULONG *OutWidth,
                                        _Out_opt_ ULONG *OutHeight);
 void PhoenixDcn314LogNoCableProbe(_In_ const BC250_DEVICE *Device);
+void PhoenixDcn314LogPipe0StartupDiag(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314HpdOpen(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314HpdClose(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314SetExternalHpdIrq(_Inout_ BC250_DEVICE *Device,
@@ -378,16 +379,11 @@ NTSTATUS PhoenixDcn314SmuSetDppclkKhz(_In_ const BC250_DEVICE *Device,
 NTSTATUS PhoenixDcn314SmuSetHardMinDcfclkKhz(_In_ const BC250_DEVICE *Device,
                                              ULONG RequestedKhz,
                                              _Out_opt_ ULONG *ActualKhz);
-NTSTATUS PhoenixDcn314SmuSetDisplayIdleOpt(_In_ const BC250_DEVICE *Device,
-                                           ULONG IdleInfo);
-NTSTATUS PhoenixDcn314SmuDisallowZstates(_In_ const BC250_DEVICE *Device);
-NTSTATUS PhoenixDcn314SmuSetDtbClk(_In_ const BC250_DEVICE *Device,
-                                   BOOLEAN Enable);
 
 #if defined(__cplusplus)
 }
 #endif
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */
 
 #endif /* BC250_PHOENIX_DCN314_H */

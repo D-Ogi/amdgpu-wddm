@@ -397,14 +397,6 @@ if (-not $DryRun) {
         exit 6
     }
 }
-# The package store is empty. A device, service or EFI cleanup failure from here on must
-# leave a reinstallable record with the original EFI rollback request.
-if (-not $DryRun -and $state -and $efiRecovery.Valid -and ($RemoveEfiStage -or $efiRecovery.HasStage)) {
-    Set-StateValue $state 'phase' 'new'
-    Set-StateValue $state 'package_version' $null
-    Set-StateValue $state 'driver_set' $null
-    Save-InstallState $state
-}
 if($removalDevice) {
     Invoke-Change 'enable the archived, removed device for its inbox display driver' {
         $enabled=Invoke-Native pnputil.exe @('/enable-device',$removalDevice)
@@ -464,17 +456,16 @@ if (-not $efiRecovery.Valid) {
     Write-Warn2 "EFI stage removal skipped. $($efiDecision.Warning)"
 } elseif ($hasEfiState) {
     Write-Step 'EFI stage'
-    $recordedStage = if ($efiRecovery.HasStage) { $state.efi_stage } else { $null }
-    $efiTargetDisk = if ($recordedStage) { [int]$recordedStage.disk_number } else { -1 }
+    $efiTargetDisk = if ($efiRecovery.HasStage) { [int]$state.efi_stage.disk_number } else { -1 }
     $efiRevertDesc = "revert EFI stage boot entry and \\EFI\\BC250 stage files ($(if ($RemoveEfiTpmState) { 'removing \\EFI\\BC250\\tpm as requested' } else { 'preserving \\EFI\\BC250\\tpm state' }))"
     $efiRevert = $null
     try {
         if ($DryRun) {
             [void](Invoke-Change $efiRevertDesc { })
-            $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -RecordedStage $recordedStage -DryRun $true
+            $efiRevert = Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -DryRun $true
         } else {
             $efiRevert = Invoke-Change $efiRevertDesc {
-                Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -RecordedStage $recordedStage -DryRun $false
+                Invoke-EfiStageRevert -ConfirmRemoveTpmState ([bool]$RemoveEfiTpmState) -TargetDisk $efiTargetDisk -DryRun $false
             }
         }
         if ($efiRevert -and $efiRevert.ok -is [bool] -and $efiRevert.ok) {
@@ -482,6 +473,7 @@ if (-not $efiRecovery.Valid) {
             if ($efiRecovery.HasStage -and -not $DryRun) {
                 Set-StateValue $state 'efi_stage' $null
                 Set-StateValue $state 'efi_deferred' $null
+                if ($state.phase -eq 'efi-cks-pending') { Set-StateValue $state 'phase' 'new' }
                 Save-InstallState $state
             }
             Write-Info "EFI stage reverted on $($efiRevert.media_route); $(if ($RemoveEfiTpmState) { 'pre-OS TPM state removed' } else { '\\EFI\\BC250\\tpm preserved' })"

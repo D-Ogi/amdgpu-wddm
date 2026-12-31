@@ -55,7 +55,8 @@ def phoenix_library(a):
     with log.open('wb') as f:
         failed = subprocess.call(
             [sys.executable, '-I', '-B', str(a.repo / 'driver/phoenix/tools/build_phoenix_lib.py'),
-             '--root', root, '--out', str(target)], cwd=a.repo, stdout=f, stderr=subprocess.STDOUT)
+             '--root', root, '--out', str(target), '--flavour', 'lab', '--lib-only'], cwd=a.repo, stdout=f,
+            stderr=subprocess.STDOUT)
     if failed or not library.is_file():
         print('\n'.join(log.read_text(encoding='utf-8', errors='replace').splitlines()[-15:]))
         raise GateError(f'the Phoenix library of the lab build failed ({log})')

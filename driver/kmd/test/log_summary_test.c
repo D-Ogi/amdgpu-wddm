@@ -259,6 +259,7 @@ typedef struct _BC250_DEVICE {
     BOOLEAN VidPnFlipEnabled;
     volatile LONG DcnFlipsHardware, DcnFlipRefused;
     volatile LONG DcnVsyncArmed, DcnVsyncTicks, DcnVsyncRefused, DcnVsyncDeferred, DcnVsyncOldBufferReports;
+    volatile LONG DcnVsyncAckNoToken, DcnVsyncStaleEpoch;
     volatile LONG DcnImmediateFlips, DcnImmediateSameFrame;
     volatile LONG DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_OUTCOMES];
     volatile LONG DcnImmediateDoneMaxUs, DcnImmediateObserveMaxUs, DcnImmediateOverruns;

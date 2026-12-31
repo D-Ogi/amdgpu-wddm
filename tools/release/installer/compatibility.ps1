@@ -21,6 +21,15 @@ function New-CompatibilityRecord {
     $infRel = 'payload/kmd/bc250kmd.inf'
     $inf = Join-Path $PackageRoot ($infRel -replace '/', '\')
     $lines = [IO.File]::ReadAllLines($inf)
+    $kmdDir = Join-Path $PackageRoot 'payload\kmd'
+    $allInfs = @(Get-ChildItem -LiteralPath $kmdDir -File -Filter '*.inf' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+        $rel = "payload/kmd/$($_.Name)"
+        [ordered]@{
+            inf = $rel
+            inf_sha256 = (Get-Sha256 $_.FullName)
+            install_sections = [string[]](Get-InfInstallSections ([IO.File]::ReadAllLines($_.FullName)))
+        }
+    })
     $tableRel = 'installer/registry-defaults.json'
     $table = Join-Path $PackageRoot ($tableRel -replace '/', '\')
     $tbl = Get-Content -LiteralPath $table -Raw | ConvertFrom-Json
@@ -30,6 +39,21 @@ function New-CompatibilityRecord {
     if (Test-DriverStoreFirmware $Firmware) {
         $fwRecord.delivery = 'driver-store-v1'
         $fwRecord.files = @($Firmware.files | ForEach-Object { [ordered]@{ name = [string]$_.name; sha256 = ([string]$_.sha256).ToUpperInvariant(); size = [long]$_.size } })
+        $fwFamilies = Get-FirmwareProp $Firmware 'families'
+        if ($null -ne $fwFamilies) {
+            $famRec = [ordered]@{}
+            foreach ($fid in (Get-FirmwareFamilyKeys $fwFamilies)) {
+                $fe = Get-FirmwareProp $fwFamilies $fid
+                $famRec[$fid] = [ordered]@{
+                    inf   = [string](Get-FirmwareProp $fe 'inf')
+                    cat   = [string](Get-FirmwareProp $fe 'cat')
+                    files = @(@(Get-FirmwareProp $fe 'files') | ForEach-Object {
+                        [ordered]@{ name = [string]$_.name; sha256 = ([string]$_.sha256).ToUpperInvariant(); size = [long]$_.size }
+                    })
+                }
+            }
+            $fwRecord.families = $famRec
+        }
     }
     return [ordered]@{
         schema = $script:CompatibilitySchema
@@ -38,7 +62,7 @@ function New-CompatibilityRecord {
         engine = [ordered]@{ contract = $script:EngineContract; result_schema = $script:ResultSchema; event_schema = $script:EventSchema
             witness_schema = $script:WitnessSchema }
         # Older readers require reboot_directive=true and therefore refuse this new method safely.
-        no_live_rebind = [ordered]@{ inf = $infRel; inf_sha256 = (Get-Sha256 $inf); reboot_directive = $false
+        no_live_rebind = [ordered]@{ inf = $infRel; inf_sha256 = (Get-Sha256 $inf); infs = @($allInfs); reboot_directive = $false
             method = 'di-install-as-set'; flags = 0x40; helper_sha256 = (Get-Sha256 (Join-Path $PackageRoot 'installer\deferred-driver.ps1'))
             install_sections = [string[]](Get-InfInstallSections $lines) }
         firmware = $fwRecord
@@ -56,7 +80,7 @@ function New-CompatibilityRecord {
 # (a kept repair set or a prepared folder). Package integrity (manifest.json) is checked first: the record is one of
 # its files.
 function Test-CompatibilityRecord {
-    param([Parameter(Mandatory)][string]$PackageRoot, [string]$FirmwareDir, $CheckedManifest)
+    param([Parameter(Mandatory)][string]$PackageRoot, [string]$FirmwareDir, $CheckedManifest, [string]$FamilyId = '')
     $reasons = New-Object System.Collections.ArrayList
     $details = New-Object System.Collections.ArrayList
     function Add-Reason([string]$Id, [string]$Detail) { [void]$reasons.Add($Id); [void]$details.Add("${Id}: $Detail") }
@@ -86,6 +110,12 @@ function Test-CompatibilityRecord {
     if ($rec) {
         if ([string]$rec.version -ne [string]$m.version) { Add-Reason 'compat.other-package' "record of $($rec.version) in package $($m.version)" }
         if ([string]$rec.engine.contract -ne $script:EngineContract -or [string]$rec.engine.result_schema -ne $script:ResultSchema) { Add-Reason 'compat.engine' "engine $($rec.engine.contract), result $($rec.engine.result_schema); this engine speaks $($script:EngineContract), $($script:ResultSchema)" }
+        $infEntries = @()
+        if ($rec.no_live_rebind.PSObject.Properties['infs'] -and @($rec.no_live_rebind.infs).Count) {
+            $infEntries = @($rec.no_live_rebind.infs)
+        } else {
+            $infEntries = @([pscustomobject]@{ inf = 'payload/kmd/bc250kmd.inf'; inf_sha256 = [string]$rec.no_live_rebind.inf_sha256 })
+        }
         $inf = Join-Path $PackageRoot 'payload\kmd\bc250kmd.inf'
         $infOk = Test-Path -LiteralPath $inf
         $method = [string]$rec.no_live_rebind.method
@@ -94,7 +124,10 @@ function Test-CompatibilityRecord {
             $helperOk = (Test-Path -LiteralPath $helper) -and
                 ((Get-Sha256 $helper) -eq [string]$rec.no_live_rebind.helper_sha256) -and
                 (@($m.files | Where-Object { $_.path -eq 'installer/deferred-driver.ps1' }).Count -eq 1)
-            $infOk = $infOk -and -not (Test-InfHasReboot ([IO.File]::ReadAllLines($inf)))
+            foreach ($ie in $infEntries) {
+                $ip = Join-Path $PackageRoot (([string]$ie.inf) -replace '/', '\')
+                $infOk = $infOk -and (Test-Path -LiteralPath $ip) -and -not (Test-InfHasReboot ([IO.File]::ReadAllLines($ip)))
+            }
             if (-not $infOk -or -not $helperOk -or $rec.no_live_rebind.flags -ne 0x40 -or
                 $rec.no_live_rebind.reboot_directive -ne $false) {
                 Add-Reason 'compat.live-rebind' 'INSTALL_AS_SET contract, helper or display INF differs from the record (BD-152)'
@@ -106,6 +139,12 @@ function Test-CompatibilityRecord {
                 Add-Reason 'compat.live-rebind' 'legacy package lacks its recorded deferred binding method (BD-060)'
             }
         } else { Add-Reason 'compat.live-rebind' "unsupported deferred binding method: $method" }
+        foreach ($ie in $infEntries) {
+            $ip = Join-Path $PackageRoot (([string]$ie.inf) -replace '/', '\')
+            if ((Test-Path -LiteralPath $ip) -and (Get-Sha256 $ip) -ne [string]$ie.inf_sha256) {
+                Add-Reason 'compat.live-rebind' "the INF $($ie.inf) is not the one the record describes"
+            }
+        }
         if ((Test-Path -LiteralPath $inf) -and (Get-Sha256 $inf) -ne [string]$rec.no_live_rebind.inf_sha256) {
             Add-Reason 'compat.live-rebind' 'the INF is not the one the record describes'
         }
@@ -121,10 +160,47 @@ function Test-CompatibilityRecord {
                     $recordFile = @($rec.firmware.files | Where-Object { $_.name -ceq $f.name })[0]
                     if ($recordFile.size -ne $f.size) { throw 'firmware size differs from manifest' }
                 }
+                $mHasFam = Test-FirmwareProp $m.firmware 'families'
+                $rHasFam = Test-FirmwareProp $rec.firmware 'families'
+                if ($mHasFam -ne $rHasFam) { throw 'firmware families map presence differs from manifest' }
+                if ($mHasFam) {
+                    $mFamMap = Get-FirmwareProp $m.firmware 'families'
+                    $rFamMap = Get-FirmwareProp $rec.firmware 'families'
+                    $mKeys = @(Get-FirmwareFamilyKeys $mFamMap | Sort-Object)
+                    $rKeys = @(Get-FirmwareFamilyKeys $rFamMap | Sort-Object)
+                    if (($mKeys -join ';') -cne ($rKeys -join ';')) { throw 'firmware families keys differ from manifest' }
+                    foreach ($fid in $mKeys) {
+                        $mf = Get-FirmwareProp $mFamMap $fid
+                        $rf = Get-FirmwareProp $rFamMap $fid
+                        if ([string](Get-FirmwareProp $mf 'inf') -cne [string](Get-FirmwareProp $rf 'inf')) { throw "firmware family '$fid' INF differs from manifest" }
+                        if ([string](Get-FirmwareProp $mf 'cat') -cne [string](Get-FirmwareProp $rf 'cat')) { throw "firmware family '$fid' CAT differs from manifest" }
+                        $mFamFiles = @(@(Get-FirmwareProp $mf 'files') | ForEach-Object { "$($_.name)=$(([string]$_.sha256).ToUpperInvariant())=$([long]$_.size)" } | Sort-Object)
+                        $rFamFiles = @(@(Get-FirmwareProp $rf 'files') | ForEach-Object { "$($_.name)=$(([string]$_.sha256).ToUpperInvariant())=$([long]$_.size)" } | Sort-Object)
+                        if (-not $mFamFiles.Count -or (($mFamFiles -join ';') -cne ($rFamFiles -join ';'))) { throw "firmware family '$fid' file set differs from manifest" }
+                    }
+                }
             }
         } catch { Add-Reason 'compat.firmware' $_.Exception.Message }
         if ($FirmwareDir) {
-            $bad = Test-FirmwareFolder $m.firmware $FirmwareDir
+            if ($FamilyId) {
+                try {
+                    $targetFw = Get-FamilyFirmware -Firmware $m.firmware -FamilyId $FamilyId
+                    $bad = Test-FirmwareFolder $targetFw $FirmwareDir
+                } catch {
+                    $bad = @($_.Exception.Message)
+                }
+            } else {
+                $bad = Test-FirmwareFolder $m.firmware $FirmwareDir
+                if ($bad.Count -and (Test-FirmwareProp $m.firmware 'families')) {
+                    $anyFamilyOk = $false
+                    foreach ($fid in (Get-FirmwareFamilyKeys (Get-FirmwareProp $m.firmware 'families'))) {
+                        if ((Test-FirmwareFolder (Get-FamilyFirmware -Firmware $m.firmware -FamilyId $fid) $FirmwareDir).Count -eq 0) {
+                            $anyFamilyOk = $true; break
+                        }
+                    }
+                    if ($anyFamilyOk) { $bad = @() }
+                }
+            }
             if ($bad.Count) { Add-Reason 'compat.firmware-incomplete' "${FirmwareDir}: $($bad -join '; ')" }
         }
         if ([string]$rec.settings.table_schema -ne [string]$script:SettingsTableSchema) { Add-Reason 'compat.settings' "settings table schema $($rec.settings.table_schema), this engine reads $($script:SettingsTableSchema)" }

@@ -13,6 +13,8 @@
 . (Join-Path $PSScriptRoot 'driver-owner.ps1')
 
 $script:DriverFamilies      = Get-DriverFamiliesManifest -SearchDir $PSScriptRoot
+$script:ReleaseInfNames     = @($script:DriverFamilies.release_infs)
+$script:ReleaseInfName      = [string]$script:ReleaseInfNames[0]
 $script:ReleaseName         = 'amdgpu-wddm'
 $script:ServiceName         = [string]$script:DriverFamilies.service
 $script:HardwareIdPrefixes  = @($script:DriverFamilies.hardware_prefixes)
@@ -943,9 +945,14 @@ function Test-PackageManifest {
     }
     if ($m.PSObject.Properties['version_identity']) {
         try {
-            $inf = Join-Path $PackageRoot 'payload\kmd\bc250kmd.inf'
             $sys = Join-Path $PackageRoot 'payload\kmd\bc250kmd.sys'
-            [void](Test-PackageVersionIdentity $m ([IO.File]::ReadAllText($inf)) (Get-Sha256 $sys))
+            $sysSha = Get-Sha256 $sys
+            $kmdInfs = @($m.files | Where-Object { $_.path -cmatch '\Apayload/kmd/[^/]+\.inf\z' } | ForEach-Object { [string]$_.path })
+            if (-not $kmdInfs.Count) { $kmdInfs = @('payload/kmd/bc250kmd.inf') }
+            foreach ($infRel in $kmdInfs) {
+                $inf = Join-Path $PackageRoot ($infRel -replace '/', '\')
+                [void](Test-PackageVersionIdentity $m ([IO.File]::ReadAllText($inf)) $sysSha)
+            }
         } catch { $bad += "version identity: $($_.Exception.Message)" }
     }
     try { [void](Test-DriverStoreFirmware $m.firmware) }
@@ -3148,7 +3155,7 @@ function Get-OurDriverPackageRows {
     $seen = @{}
     foreach ($p in $Packages) {
         if (-not $p -or -not $p.OriginalFileName) { throw 'Driver-store inventory has a package without an original INF name' }
-        if (-not [string]::Equals([IO.Path]::GetFileName([string]$p.OriginalFileName), 'bc250kmd.inf', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (-not (Test-ReleaseInfName ([string]$p.OriginalFileName))) { continue }
         $published = [string]$p.Driver
         if ($published -notmatch '\Aoem[0-9]+\.inf\z') { throw 'Driver-store inventory has an invalid published INF name for our driver' }
         # The INF name alone is not enough: another program can ship its own build under it (driver-owner.ps1).
@@ -3248,8 +3255,9 @@ function Remove-LegacyDriverVersionTags {
     $infName = Get-DeviceDriverPackage $InstanceId
     if ($infName -notmatch '\Aoem[0-9]+\.inf\z') { throw 'version cleanup requires the bound OEM INF' }
     $infPath = Join-Path (Join-Path $env:windir 'INF') $infName
-    $expected = @($Manifest.files | Where-Object { $_.path -ceq 'payload/kmd/bc250kmd.inf' })
-    if ($expected.Count -ne 1 -or (Get-Sha256 $infPath) -ine $expected[0].sha256) { throw 'bound INF differs from this package' }
+    $infSha = Get-Sha256 $infPath
+    $expected = @($Manifest.files | Where-Object { $_.path -cmatch '\Apayload/kmd/[^/]+\.inf\z' -and $_.sha256 -ieq $infSha })
+    if ($expected.Count -lt 1) { throw 'bound INF differs from this package' }
     [void](Test-PackageVersionIdentity $Manifest ([IO.File]::ReadAllText($infPath)) $LoadedSha256)
     $property = (Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName DEVPKEY_Device_DriverVersion -ErrorAction Stop).Data
     $key = Get-DeviceDriverKey $InstanceId
@@ -3540,7 +3548,7 @@ function Get-ReleaseFootprint {
             @{ present = $p; detail = "$stub$(if (Test-Path -LiteralPath $stub) { ' is there' } else { ' is gone' })$(if ($old) { ", $old old copy/copies" } else { '' })" }
         }
     }
-    & $probe 'driver store' { $pk = @(Get-OurDriverPackages); @{ present = ($pk.Count -gt 0); detail = $(if ($pk.Count) { "$($pk.Count) package(s) of bc250kmd.inf: $($pk -join ', ')" } else { 'no package of ours' }) } }
+    & $probe 'driver store' { $pk = @(Get-OurDriverPackages); @{ present = ($pk.Count -gt 0); detail = $(if ($pk.Count) { "$($pk.Count) package(s) of $($script:ReleaseInfNames -join ', '): $($pk -join ', ')" } else { 'no package of ours' }) } }
     & $probe 'driver service' { $k = (Split-Path $script:ParametersKey); $p = (Test-Path -LiteralPath $k); @{ present = $p; detail = "$k$(if ($p) { ' is there' } else { ' is gone' })" } } $KeepShared
     & $probe 'TPM driver store' {
         $tp = @(@(Read-DriverStorePackages) | Where-Object { $_ -and $_.OriginalFileName -and ([IO.Path]::GetFileName([string]$_.OriginalFileName) -ieq 'tpmserv.inf') } | ForEach-Object { ([string]$_.Driver).ToLowerInvariant() } | Select-Object -Unique)
@@ -4082,10 +4090,11 @@ function Test-FirmwareFolder($Firmware, [string]$Dir) {
 # Copies the firmware files into <closure>\firmware (from a folder, or from a list of checked files) and checks each
 # SHA256 there. Throws on a missing or changed file.
 function Save-ClosureFirmware {
-    param([Parameter(Mandatory)]$Firmware, [Parameter(Mandatory)][string]$Closure, [string]$FromDir, [string[]]$FromFiles = @())
+    param([Parameter(Mandatory)]$Firmware, [Parameter(Mandatory)][string]$Closure, [string]$FromDir, [string[]]$FromFiles = @(), [string]$FamilyId = '')
+    $targetFw = if ($FamilyId) { Get-FamilyFirmware -Firmware $Firmware -FamilyId $FamilyId } else { $Firmware }
     $dst = Join-Path $Closure 'firmware'
     if (-not ($FromDir -and (Test-SamePath $FromDir $dst))) {
-        foreach ($f in @($Firmware.files)) {
+        foreach ($f in @($targetFw.files)) {
             $src = $null
             if ($FromDir) { $src = Join-Path $FromDir $f.name }
             else { $src = @($FromFiles | Where-Object { (Split-Path $_ -Leaf) -ieq $f.name }) | Select-Object -First 1 }
@@ -4093,13 +4102,13 @@ function Save-ClosureFirmware {
             [void](Copy-FileSafe -Source $src -Destination (Join-Path $dst $f.name))
         }
     }
-    $bad = Test-FirmwareFolder $Firmware $dst
+    $bad = Test-FirmwareFolder $targetFw $dst
     if ($bad.Count) { throw "firmware in ${dst}: $($bad -join '; ')" }
     return $dst
 }
 # Copies the package into the closure (or only checks it when this run starts from there) and returns the closure.
 function Save-ContinuationClosure {
-    param([Parameter(Mandatory)][string]$PackageRoot, [Parameter(Mandatory)]$Manifest, [string]$FirmwareDir, [string]$Destination)
+    param([Parameter(Mandatory)][string]$PackageRoot, [Parameter(Mandatory)]$Manifest, [string]$FirmwareDir, [string]$Destination, [string]$FamilyId = '')
     if (-not $Destination) { $Destination = Get-ClosureDir ([string]$Manifest.version) }
     $src = [IO.Path]::GetFullPath($PackageRoot).TrimEnd('\')
     $dst = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
@@ -4117,7 +4126,7 @@ function Save-ContinuationClosure {
     if ((Get-Sha256 (Join-Path $dst 'manifest.json')) -ne (Get-Sha256 (Join-Path $src 'manifest.json'))) { throw "continuation closure ${dst}: manifest.json is not this package's" }
     $check = Test-PackageManifest -PackageRoot $dst
     if (-not $check.ok) { throw "continuation closure ${dst}: $($check.detail)" }
-    if ($FirmwareDir) { [void](Save-ClosureFirmware -Firmware $Manifest.firmware -Closure $dst -FromDir $FirmwareDir) }
+    if ($FirmwareDir) { [void](Save-ClosureFirmware -Firmware $Manifest.firmware -Closure $dst -FromDir $FirmwareDir -FamilyId $FamilyId) }
     Write-Info "continuation closure $dst`: $(@($Manifest.files).Count) files checked$(if ($FirmwareDir) { ', firmware checked' })"
     return $dst
 }
@@ -4164,9 +4173,10 @@ function Get-RepairSetPlan {
 }
 # After phase 2: the closure becomes the active repair set, with the firmware that phase 2 installed. Returns the index.
 function Complete-RepairSet {
-    param([Parameter(Mandatory)]$Manifest, [Parameter(Mandatory)][string]$Closure, [string[]]$FirmwareFiles = @())
-    $bad = Test-FirmwareFolder $Manifest.firmware (Join-Path $Closure 'firmware')
-    if ($bad.Count) { [void](Save-ClosureFirmware -Firmware $Manifest.firmware -Closure $Closure -FromFiles $FirmwareFiles) }
+    param([Parameter(Mandatory)]$Manifest, [Parameter(Mandatory)][string]$Closure, [string[]]$FirmwareFiles = @(), [string]$FamilyId = '')
+    $targetFw = if ($FamilyId) { Get-FamilyFirmware -Firmware $Manifest.firmware -FamilyId $FamilyId } else { $Manifest.firmware }
+    $bad = Test-FirmwareFolder $targetFw (Join-Path $Closure 'firmware')
+    if ($bad.Count) { [void](Save-ClosureFirmware -Firmware $Manifest.firmware -Closure $Closure -FromFiles $FirmwareFiles -FamilyId $FamilyId) }
     $dir = Get-PackagesDir
     $present = @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
     $plan = Get-RepairSetPlan (Read-RepairSetIndex) ([string]$Manifest.version) $present
@@ -4182,8 +4192,21 @@ function Complete-RepairSet {
         $own = $null
         if (Test-Path -LiteralPath $m) { try { $own = Get-Content -LiteralPath $m -Raw | ConvertFrom-Json } catch { $own = $null } }
         $valid = ($own -is [pscustomobject]) -and ([string]$own.version -eq $Version) -and $own.firmware -and @($own.firmware.files).Count
+        $fwComplete = $false
+        if ($valid) {
+            $fwDir = Join-Path $d 'firmware'
+            if ($FamilyId -and (Test-FirmwareProp $own.firmware 'families') -and ((Get-FirmwareFamilyKeys (Get-FirmwareProp $own.firmware 'families')) -ccontains $FamilyId)) {
+                $fwComplete = ((Test-FirmwareFolder (Get-FamilyFirmware -Firmware $own.firmware -FamilyId $FamilyId) $fwDir).Count -eq 0)
+            } elseif ((Test-FirmwareFolder $own.firmware $fwDir).Count -eq 0) {
+                $fwComplete = $true
+            } elseif (Test-FirmwareProp $own.firmware 'families') {
+                foreach ($fid in (Get-FirmwareFamilyKeys (Get-FirmwareProp $own.firmware 'families'))) {
+                    if ((Test-FirmwareFolder (Get-FamilyFirmware -Firmware $own.firmware -FamilyId $fid) $fwDir).Count -eq 0) { $fwComplete = $true; break }
+                }
+            }
+        }
         return [ordered]@{ version = $Version; dir = $d; manifest_sha256 = $(if (Test-Path -LiteralPath $m) { Get-Sha256 $m } else { $null }); manifest_valid = [bool]$valid
-            firmware_complete = [bool]($valid -and (Test-FirmwareFolder $own.firmware (Join-Path $d 'firmware')).Count -eq 0); setup = (Test-Path -LiteralPath (Join-Path $d $script:SetupExeName)) }
+            firmware_complete = [bool]$fwComplete; setup = (Test-Path -LiteralPath (Join-Path $d $script:SetupExeName)) }
     }
     $index = [ordered]@{ schema = $script:RepairIndexSchema; updated_utc = [DateTime]::UtcNow.ToString('o'); active = (& $entry $plan.active); previous = (& $entry $plan.previous) }
     [IO.File]::WriteAllText((Join-Path $dir 'index.json'), ($index | ConvertTo-Json -Depth 4))

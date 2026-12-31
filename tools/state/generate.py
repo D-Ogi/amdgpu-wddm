@@ -146,14 +146,24 @@ def main():
     release=json.loads((ROOT/release_path).read_text(encoding='utf-8'))
     release['defaults']['parameters']={s['name']:s['factory'] for s in catalog['values'] if s['factory'] is not None}
     files[release_path]=(json.dumps(release,indent=2,ensure_ascii=True)+'\n').encode('ascii')
-    inf=ROOT/'driver/kmd/bc250kmd.inf'
-    text=inf.read_text(encoding='ascii')
     begin='; BEGIN GENERATED STATE DEFAULTS\n'
     end='; END GENERATED STATE DEFAULTS'
-    if text.count(begin)!=1 or text.count(end)!=1: raise SystemExit('INF state markers missing/duplicated')
-    first=text.index(begin)+len(begin);last=text.index(end,first)
     generated=files['driver/state/defaults.generated.inf'].decode('ascii')
-    files['driver/kmd/bc250kmd.inf']=(text[:first]+generated+text[last:]).replace('\n','\r\n').encode('ascii')
+    families_doc=json.loads((ROOT/'driver/families.json').read_text(encoding='utf-8'))
+    release_infs=[]
+    for fam in families_doc.get('families',[]):
+        if fam.get('status')=='release':
+            inf_rel=fam.get('inf')
+            if inf_rel and inf_rel not in release_infs:
+                release_infs.append(inf_rel)
+    if not release_infs: raise SystemExit('No release INFs declared in driver/families.json')
+    for inf_rel in release_infs:
+        inf=ROOT/inf_rel
+        text=inf.read_text(encoding='ascii')
+        if text.count(begin)!=1 or text.count(end)!=1:
+            raise SystemExit(f'{inf_rel}: INF state markers missing/duplicated')
+        first=text.index(begin)+len(begin);last=text.index(end,first)
+        files[inf_rel]=(text[:first]+generated+text[last:]).replace('\n','\r\n').encode('ascii')
     changed=[]
     for relative,text in files.items():
         path=ROOT/relative

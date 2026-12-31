@@ -57,7 +57,7 @@ static partial class UnitTests
         Check(selected.Contains("failed test install") && selected.Contains("Section end"), "complete matching SetupAPI section");
         Check(!selected.Contains("private foreign") && !selected.Contains("other disk"), "unrelated sections omitted");
         Check(StartupDiagnosticData.SetupSections("truncated header\n" + StartupDiagnosticData.DeviceId).Contains("No matching"), "do not misattribute headless tail");
-        Check(DriverFamilies.ReleasePciEntries.Count == 6, "embedded families.json declares all 6 release Cyan Skillfish PCI IDs");
+        Check(DriverFamilies.ReleasePciEntries.Count == 7, "embedded families.json declares all 7 release PCI IDs (6 Cyan Skillfish + 1 Phoenix)");
         Check(DriverFamilies.ReleasePciEntries.IsReadOnly, "ReleasePciEntries is read-only");
         Equal("{4d36e968-e325-11ce-bfc1-08002be10318}", DriverFamilies.DisplayClassGuid, "display_class_guid loaded from manifest");
         Check(DriverFamilies.ReleaseAudioPrefixes.Count >= 1 && DriverFamilies.MatchesAudioSubKey("VEN_1002&DEV_13FF&SUBSYS_13FF1002"), "audio prefix loaded and matched");
@@ -65,17 +65,30 @@ static partial class UnitTests
         Check(DriverFamilies.MatchesHardwareId(@"PCI\VEN_1002&DEV_13FE&SUBSYS_00001022"), "matches primary release PCI ID");
         Check(DriverFamilies.MatchesHardwareId(@"pci\ven_1002&dev_13fc&rev_00"), "matches Oberon release PCI ID case-insensitively");
         Check(!DriverFamilies.MatchesHardwareId(@"PCI\VEN_1002&DEV_13FE0&REV_00"), "hardware id match enforces boundary after DEV_XXXX");
-        Check(!DriverFamilies.MatchesHardwareId(@"PCI\VEN_1002&DEV_15BF&SUBSYS_380317AA"), "rejects unlisted Phoenix PCI ID");
+        Check(DriverFamilies.MatchesHardwareId(@"PCI\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04\4&1234"), "matches Lenovo Legion Go Phoenix PCI ID");
+        Check(!DriverFamilies.MatchesHardwareId(@"PCI\VEN_1002&DEV_15BF&SUBSYS_380317AA&REV_04"), "rejects wrong Phoenix subsystem");
+        Check(!DriverFamilies.MatchesHardwareId(@"PCI\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_05"), "rejects wrong Phoenix revision");
+        Check(!DriverFamilies.MatchesHardwareId(@"PCI\VEN_1002&DEV_15BF"), "rejects bare Phoenix PCI ID without subsystem/revision");
         Check(DriverFamilies.ContainsAnyHardwareId(">>> [Device Install - PCI\\VEN_1002&DEV_13FC&REV_00]"), "ContainsAnyHardwareId matches Oberon SetupAPI header");
+        Check(DriverFamilies.ContainsAnyHardwareId(">>> [Device Install - PCI\\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04]"), "ContainsAnyHardwareId matches Phoenix SetupAPI header");
         Check(!DriverFamilies.ContainsAnyHardwareId(">>> [Device Install - PCI\\VEN_1002&DEV_13FE0&REV_00]"), "ContainsAnyHardwareId rejects 5-hex suffix collision");
         var wql = DriverFamilies.BuildPnpWqlWhere();
-        Check(wql.StartsWith("(") && wql.EndsWith(")") && wql.Contains("DEV_13FE") && !wql.Contains("DEV_15BF"), "WQL filter is parenthesized and carries declared release IDs only");
+        Check(wql.StartsWith("(") && wql.EndsWith(")") && wql.Contains("DEV_13FE") && wql.Contains("DEV_15BF&SUBSYS_381217AA&REV_04"), "WQL filter is parenthesized and carries declared release IDs");
         var parsedLab = DriverFamilies.ParseReleaseEntries(
             "{\"schema\":1,\"service\":\"bc250kmd\",\"display_class_guid\":\"{4d36e968-e325-11ce-bfc1-08002be10318}\",\"families\":[" +
             "{\"id\":\"a\",\"status\":\"release\",\"functions\":[\"fan\"],\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"13FE\",\"audio_device\":\"13FF\",\"board_features\":true}]}," +
             "{\"id\":\"b\",\"status\":\"lab-only\",\"functions\":[],\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"15BF\",\"board_features\":false}]}]}");
         Equal(1, parsedLab.Length, "ParseReleaseEntries excludes lab-only families");
         Check(parsedLab[0].BoardFeatures, "ParseReleaseEntries keeps board_features flag");
+        bool badSubRevThrew = false;
+        try
+        {
+            DriverFamilies.ParseManifest(
+                "{\"schema\":1,\"service\":\"bc250kmd\",\"display_class_guid\":\"{4d36e968-e325-11ce-bfc1-08002be10318}\",\"families\":[" +
+                "{\"id\":\"a\",\"status\":\"release\",\"functions\":[],\"pci_ids\":[{\"vendor\":\"1002\",\"device\":\"15BF\",\"subsystem\":\"381217AA\",\"board_features\":false}]}]}");
+        }
+        catch (InvalidOperationException) { badSubRevThrew = true; }
+        Check(badSubRevThrew, "ParseManifest rejects subsystem without revision");
         bool badHexThrew = false;
         try
         {

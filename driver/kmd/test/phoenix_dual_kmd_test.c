@@ -352,6 +352,24 @@ static LONG InterlockedExchange(volatile LONG *Target, LONG Value)
     return oldVal;
 }
 
+/* The interrupt time stamps of the VSync ISR. The clock only has to move forward. */
+typedef long long LONG64;
+
+static LONG64 g_interrupt_time = 1000000LL;
+
+static LONG64 KeQueryInterruptTime(void)
+{
+    g_interrupt_time += 10000LL;
+    return g_interrupt_time;
+}
+
+static LONG64 InterlockedExchange64(volatile LONG64 *Target, LONG64 Value)
+{
+    LONG64 oldVal = *Target;
+    *Target = Value;
+    return oldVal;
+}
+
 static LONG InterlockedCompareExchange(volatile LONG *Dest, LONG Exchange, LONG Comperand)
 {
     LONG oldVal = *Dest;
@@ -470,6 +488,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN MonitorSavedVsyncArmed;
 #endif
     volatile LONG VsyncArmed;
+    volatile LONG VsyncCount;
     ULONG DmuSeg1Dw;
     ULONG DmuSeg2Dw;
     ULONG DmuSeg3Dw;
@@ -544,6 +563,11 @@ typedef struct _BC250_DEVICE {
     BOOLEAN DcnWriteEnabled;
     volatile LONG CommitBlankPending;
     volatile LONG DcnVsyncArmed;
+    /* Witnesses of the real PhoenixDcn314VsyncInterrupt, in the order that function touches them. */
+    volatile LONGLONG DcnVsyncEntryTime, DcnVsyncAckTime;
+    volatile LONG DcnVsyncNoMmio, DcnVsyncFlipDisabled, DcnVsyncUnarmed, DcnVsyncNoEvent;
+    volatile LONG DcnVsyncReadFailed, DcnVsyncAckFailed, DcnVsyncRefused, DcnVsyncLastStatus;
+    volatile LONG DcnVsyncAckNoToken, DcnVsyncTicks;
     volatile LONG OtgActiveMask;
     BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     volatile LONG DcnFlipsHardware;
@@ -573,6 +597,7 @@ typedef struct _BC250_DEVICE {
         NTSTATUS (*DxgkCbSynchronizeExecution)(HANDLE, PKSYNCHRONIZE_ROUTINE, PVOID, ULONG, BOOLEAN *);
         NTSTATUS (*DxgkCbIndicateChildStatus)(HANDLE, DXGK_CHILD_STATUS *);
         NTSTATUS (*DxgkCbQueryVidPnInterface)(D3DKMDT_HVIDPN, ULONG, const DXGK_VIDPN_INTERFACE **);
+        void (*DxgkCbQueueDpc)(HANDLE);
     } Dxgk;
 } BC250_DEVICE;
 
@@ -693,6 +718,7 @@ typedef struct _TEST_CTX {
     ULONG nt_assert_failures;
     ULONG log_count;
     ULONG log_in_section_errors;
+    char prev_log[256];
     char last_log[256];
     uint32_t pipe0_writes_before;
     ULONG stall_calls;
@@ -706,6 +732,8 @@ typedef struct _TEST_CTX {
     ULONG pipe0_vis_calls;
     ULONG pipe0_set_vis_calls;
     BOOLEAN last_pipe0_vis;
+    BOOLEAN pipe0_set_vis_saw_otg1_running;
+    BOOLEAN pipe0_set_vis_saw_ext_active;
     ULONG pipe0_refresh_calls;
     ULONG pipe0_writer_bridge_calls;
     ULONG pipe0_flip_calls;
@@ -714,13 +742,15 @@ typedef struct _TEST_CTX {
     BOOLEAN inject_teardown_override;
     NTSTATUS inject_teardown_status;
     ULONG teardown_spy_calls;
+    ULONG queue_dpc_calls;
     ULONG otg_bind_stopped_calls;
-    NTSTATUS fail_bind_stopped;
     ULONG otg_set_running_calls;
     ULONG otg_detach_calls;
     ULONG otg_pause_recommit_calls;
     ULONG otg_resume_recommit_calls;
     NTSTATUS fail_resume_recommit;
+    /* A synchronization refusal of the OTG bind, as a commit path sees it. */
+    NTSTATUS fail_otg_bind_stopped;
     ULONG link_probe_calls;
     ULONG link_enable_calls;
     ULONG link_disable_calls;
@@ -1000,6 +1030,7 @@ static void GuardLog(const char *Format, ...)
         g_test.log_in_section_errors++;
     }
     g_test.log_count++;
+    memcpy(g_test.prev_log, g_test.last_log, sizeof(g_test.prev_log));
     va_start(args, Format);
     (void)vsnprintf(g_test.last_log, sizeof(g_test.last_log), Format, args);
     va_end(args);
@@ -1659,7 +1690,7 @@ NTSTATUS PhoenixDcn314WriterBridge(BC250_DEVICE *Device, volatile LONG *Generati
 NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *Device, ULONGLONG CardAddress, ULONG Pitch, ULONGLONG AllocationBytes, BOOLEAN Immediate, ULONGLONG *PhysicalOut, BOOLEAN *Wrote);
 void WddmSourceSetMode(BC250_DEVICE *Device, ULONG SourceId, ULONG Width, ULONG Height);
 NTSTATUS WddmRunSection(BC250_DEVICE *Device, PKSYNCHRONIZE_ROUTINE Routine, PVOID Context);
-NTSTATUS WddmOtgBindStopped(BC250_DEVICE *Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId);
+NTSTATUS WddmOtgBindStoppedChecked(BC250_DEVICE *Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId, BOOLEAN *CallbackRan);
 NTSTATUS WddmOtgSetRunningChecked(BC250_DEVICE *Device, ULONG OtgIndex, BOOLEAN Running, BOOLEAN *CallbackRan);
 NTSTATUS WddmDetachOtgChecked(BC250_DEVICE *Device, ULONG OtgIndex, BOOLEAN *CallbackRan, BOOLEAN *SourceRetired);
 NTSTATUS WddmOtgPauseForRecommitChecked(BC250_DEVICE *Device, ULONG OtgIndex, BOOLEAN *CallbackRan);
@@ -1820,9 +1851,12 @@ NTSTATUS PhoenixDcn314SetSourceVisibility(BC250_DEVICE *Device, BOOLEAN Visible)
 
 NTSTATUS PhoenixDcn314SetVisibility(BC250_DEVICE *Device, BOOLEAN Visible)
 {
-    UNREFERENCED_PARAMETER(Device);
     g_test.pipe0_set_vis_calls++;
     g_test.last_pipe0_vis = Visible;
+    g_test.pipe0_set_vis_saw_otg1_running =
+        (Device != NULL && Bc250OtgIsRunning(&Device->Otg[1])) ? TRUE : FALSE;
+    g_test.pipe0_set_vis_saw_ext_active =
+        (g_kmd.Dcn314.ExtPipe.State == PHX_EXT_STATE_ACTIVE) ? TRUE : FALSE;
     g_hw.pipe0_writes++;
     return STATUS_SUCCESS;
 }
@@ -1967,6 +2001,13 @@ static NTSTATUS test_indicate_child_status(HANDLE Handle, DXGK_CHILD_STATUS *Chi
     return STATUS_SUCCESS;
 }
 
+/* The DPC request of the VSync ISR. Only the count matters: whether the ISR asked for a report at all. */
+static void test_queue_dpc(HANDLE Handle)
+{
+    UNREFERENCED_PARAMETER(Handle);
+    g_test.queue_dpc_calls++;
+}
+
 NTSTATUS WddmRunSection(BC250_DEVICE *Device, PKSYNCHRONIZE_ROUTINE Routine, PVOID Context)
 {
     BOOLEAN returned = FALSE;
@@ -2004,19 +2045,30 @@ static BOOLEAN test_otg_bind_locked(PVOID Ctx)
     return TRUE;
 }
 
-NTSTATUS WddmOtgBindStopped(BC250_DEVICE *Device, ULONG OtgIndex,
-                            D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId)
+NTSTATUS WddmOtgBindStoppedChecked(BC250_DEVICE *Device, ULONG OtgIndex,
+                                   D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                   BOOLEAN *CallbackRan)
 {
     TEST_OTG_REQ req;
+    NTSTATUS status;
+    if (CallbackRan != NULL) {
+        *CallbackRan = FALSE;
+    }
     g_test.otg_bind_stopped_calls++;
-    if (!NT_SUCCESS(g_test.fail_bind_stopped)) return g_test.fail_bind_stopped;
+    if (!NT_SUCCESS(g_test.fail_otg_bind_stopped)) {
+        return g_test.fail_otg_bind_stopped;
+    }
     memset(&req, 0, sizeof(req));
     req.Device = Device;
     req.OtgIndex = OtgIndex;
     req.TargetId = TargetId;
     req.SourceId = SourceId;
     req.Running = FALSE;
-    return WddmRunSection(Device, test_otg_bind_locked, &req);
+    status = WddmRunSection(Device, test_otg_bind_locked, &req);
+    if (CallbackRan != NULL) {
+        *CallbackRan = (BOOLEAN)(NT_SUCCESS(status) ? TRUE : FALSE);
+    }
+    return status;
 }
 
 static BOOLEAN test_otg_set_running_locked(PVOID Ctx)
@@ -2657,6 +2709,7 @@ static void fixture_init(void)
     g_test.conn_model_active = TRUE;
     g_test.fail_vsync_enable = STATUS_SUCCESS;
     g_test.fail_resume_recommit = STATUS_SUCCESS;
+    g_test.fail_otg_bind_stopped = STATUS_SUCCESS;
 
     /* Device and WDDM state. */
     g_dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
@@ -2687,6 +2740,7 @@ static void fixture_init(void)
     g_dev.Dxgk.DxgkCbSynchronizeExecution = test_sync_exec;
     g_dev.Dxgk.DxgkCbIndicateChildStatus = test_indicate_child_status;
     g_dev.Dxgk.DxgkCbQueryVidPnInterface = test_query_vidpn_iface_stub;
+    g_dev.Dxgk.DxgkCbQueueDpc = test_queue_dpc;
     Bc250DisplayLifecycleReset(&g_dev.DisplayLifecycle);
     Bc250DisplaySetSourceVisible(&g_dev.DisplayLifecycle, 0ul, 1);
     Bc250DisplaySetSourceVisible(&g_dev.DisplayLifecycle, 1ul, 1);
@@ -3948,7 +4002,7 @@ static void test_rejected_otg_binding(void)
     Bc250OtgUnbind(g_dev.Otg, &g_dev.OtgActiveMask, 0u);
     test_h1_fill_edp_and_ext_paths(&panel, &ext);
     panel.SourceId = panel.PathCopy.VidPnSourceId = 1u;
-    g_test.fail_bind_stopped = STATUS_DEVICE_NOT_READY;
+    g_test.fail_otg_bind_stopped = STATUS_DEVICE_NOT_READY;
     st = PhxMultiCommitPanelPath(&g_dev, &panel, BC250_PATH_ACTIVE, &result, FALSE);
     CHECK(st == STATUS_DEVICE_NOT_READY && result.Outcome == BC250_PATH_INCOMPLETE &&
           result.Status == st && g_test.otg_bind_stopped_calls == 1u &&
@@ -3965,7 +4019,7 @@ static void test_rejected_otg_binding(void)
     fixture_init();
     CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u) &&
           PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "PIPE1_BIND_SETUP");
-    g_test.fail_bind_stopped = STATUS_DEVICE_NOT_READY;
+    g_test.fail_otg_bind_stopped = STATUS_DEVICE_NOT_READY;
     st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
     CHECK(st == STATUS_DEVICE_NOT_READY && g_test.otg_bind_stopped_calls == 1u &&
           g_test.otg_set_running_calls == 0u && !Bc250OtgIsBound(&g_dev.Otg[1]) &&
@@ -4253,7 +4307,7 @@ static void test_h1_fault_multipath_recovery(void)
      *     ALL THREE sites STILL abort with STATUS_DEVICE_HARDWARE_ERROR. */
     fixture_init();
     test_h1_fill_edp_and_ext_paths(&edpInfo, &extInfo);
-    WddmOtgBindStopped(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, 1u);
+    (void)WddmOtgBindStoppedChecked(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, 1u, NULL);
     CHECK(Bc250OtgIsBound(&g_dev.Otg[1]), "H1MP_F_OTG1_STILL_BOUND");
     g_test.inject_teardown_override = TRUE;
     g_test.inject_teardown_status = STATUS_DEVICE_HARDWARE_ERROR;
@@ -4574,6 +4628,149 @@ static void test_v1_vsync_isolation_and_reconcile(void)
 
     PhoenixDcn314HpdClose(&g_dev);
     fixture_check_invariants_ex("V1_D2", g_hw.pipe0_writes, 0);
+}
+
+/* ============================================================================
+ * Scenario BIND: a refused OTG bind must stop the publication. The route still
+ * carries the previous target, so starting it or reporting success would put
+ * the wrong source on the external display.
+ * ========================================================================== */
+
+static void test_pipe1_publish_stops_on_a_refused_bind(void)
+{
+    D3DKMDT_VIDEO_SIGNAL_INFO sig;
+    ULONG w = 0u, h = 0u;
+    ULONG runCallsBefore;
+    NTSTATUS st;
+
+    fixture_init();
+    PhoenixDcn314HpdOpen(&g_dev);
+    PhoenixDcn314QueueHpdWork(&g_dev, (1ul << 2u), 0ul);
+    fixture_pump_hpd_work();
+    CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "BIND_MODE_OK");
+
+    g_test.fail_otg_bind_stopped = STATUS_UNSUCCESSFUL;
+    runCallsBefore = g_test.otg_set_running_calls;
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
+    CHECK(!NT_SUCCESS(st) &&
+          g_test.otg_set_running_calls == runCallsBefore &&
+          !Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_dev.Modeset.InheritedCommitCalls == 0L,
+          "BIND_REFUSED_PUBLISHES_NOTHING");
+
+    /* The same commit with the bind working publishes as before, so the refusal is the only difference. */
+    g_test.fail_otg_bind_stopped = STATUS_SUCCESS;
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
+    CHECK(NT_SUCCESS(st) &&
+          g_test.otg_set_running_calls > runCallsBefore &&
+          Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_dev.Otg[1].TargetId == BC250_DISPLAY_FIRST_UID + 1u,
+          "BIND_ACCEPTED_PUBLISHES");
+    PhoenixDcn314HpdClose(&g_dev);
+
+    /* The panel path of the multi-path commit answers the same way: a refused rebind of OTG 0 stops before the
+     * route is started and before the source dimensions are published. */
+    {
+        BC250_PHX_PATH_INFO edpInfo, extInfo;
+        BC250_PATH_RESULT edpRes;
+
+        fixture_init();
+        Bc250OtgUnbind(g_dev.Otg, &g_dev.OtgActiveMask, 0u);
+        test_h1_fill_edp_and_ext_paths(&edpInfo, &extInfo);
+        memset(&edpRes, 0, sizeof(edpRes));
+        g_test.source_mode_w[0] = 0u;
+        runCallsBefore = g_test.otg_set_running_calls;
+        g_test.fail_otg_bind_stopped = STATUS_UNSUCCESSFUL;
+        st = PhxMultiCommitPanelPath(&g_dev, &edpInfo, BC250_PATH_ACTIVE, &edpRes, FALSE);
+        CHECK(!NT_SUCCESS(st) &&
+              g_test.otg_set_running_calls == runCallsBefore &&
+              g_test.source_mode_w[0] == 0u &&
+              !Bc250OtgIsBound(&g_dev.Otg[0]) &&
+              edpRes.Outcome == BC250_PATH_INCOMPLETE,
+              "BIND_REFUSED_PANEL_PATH_PUBLISHES_NOTHING");
+
+        /* And the single-screen return, which starts OTG 0 right after the same bind. */
+        g_test.fail_otg_bind_stopped = STATUS_UNSUCCESSFUL;
+        g_test.source_mode_w[0] = 0u;
+        runCallsBefore = g_test.otg_set_running_calls;
+        st = PhxInheritedOnSingleCommit(&g_dev, 1600u, 2560u);
+        CHECK(!NT_SUCCESS(st) &&
+              g_test.otg_set_running_calls == runCallsBefore &&
+              g_test.source_mode_w[0] == 0u,
+              "BIND_REFUSED_SINGLE_COMMIT_PUBLISHES_NOTHING");
+        g_test.fail_otg_bind_stopped = STATUS_SUCCESS;
+    }
+}
+
+/* ============================================================================
+ * Scenario VISR: the two answers of the DCN 3.1.4 VSync ISR. "Handled" belongs
+ * to the hardware acknowledgment, the DPC request to the generation token. The
+ * interrupt line is shared, so an event this driver dismissed must never be
+ * answered as somebody else's.
+ * ========================================================================== */
+
+static void test_vsync_isr_answers_handled_without_a_token(void)
+{
+    const ULONG otg0Gss = BC250_PHX_DCN314_OTG0_GLOBAL_SYNC_STATUS;
+    const ULONG occurred = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_OCCURRED;
+    const ULONG enBit = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN;
+    const ULONG clearBit = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_EVENT_CLEAR;
+    uint32_t writesBefore;
+    ULONG dpcBefore;
+
+    fixture_init();
+    Bc250OtgSetRunning(g_dev.Otg, 0u, TRUE);
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit;
+
+    /* (a) An armed OTG with an accepted token: handled, one acknowledgment write, one DPC request. */
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit | occurred;
+    writesBefore = g_hw.otg0_gss_writes;
+    dpcBefore = g_test.queue_dpc_calls;
+    CHECK(PhoenixDcn314VsyncInterrupt(&g_dev) &&
+          g_hw.otg0_gss_writes == writesBefore + 1u &&
+          g_test.queue_dpc_calls == dpcBefore + 1u &&
+          g_dev.DcnVsyncTicks == 1L && g_dev.DcnVsyncAckNoToken == 0L &&
+          (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & clearBit) == clearBit,
+          "VISR_A_ACCEPTED_TOKEN_REPORTS");
+
+    /* (b) The same event with the token refused, which is what a route change leaves behind. The event is
+     * dismissed in hardware all the same, so the answer stays "handled" and only the DPC is suppressed. */
+    Bc250OtgMarkInvalidationPending(g_dev.Otg, 0u);
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit | occurred;
+    writesBefore = g_hw.otg0_gss_writes;
+    dpcBefore = g_test.queue_dpc_calls;
+    CHECK(PhoenixDcn314VsyncInterrupt(&g_dev) &&
+          g_hw.otg0_gss_writes == writesBefore + 1u &&
+          (g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] & clearBit) == clearBit &&
+          g_test.queue_dpc_calls == dpcBefore &&
+          g_dev.DcnVsyncAckNoToken == 1L && g_dev.DcnVsyncTicks == 1L &&
+          g_dev.Otg[0].EpochInvalidationPending == 1L,
+          "VISR_B_REFUSED_TOKEN_STILL_HANDLED");
+
+    /* (c) No event of ours at all: not handled, nothing written, and the reason is counted. */
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit;
+    writesBefore = g_hw.otg0_gss_writes;
+    dpcBefore = g_test.queue_dpc_calls;
+    g_dev.DcnVsyncNoEvent = 0L;
+    CHECK(!PhoenixDcn314VsyncInterrupt(&g_dev) &&
+          g_hw.otg0_gss_writes == writesBefore &&
+          g_test.queue_dpc_calls == dpcBefore &&
+          g_dev.DcnVsyncNoEvent == 1L,
+          "VISR_C_NO_EVENT_NOT_HANDLED");
+
+    /* (d) The acknowledgment write failed, so the event may still stand and claiming it would invite the same
+     * interrupt without end. */
+    g_hw.bar5[KMD_SEG2_BASE_DW + otg0Gss] = enBit | occurred;
+    g_hw.vsync_fail_write_reg = otg0Gss;
+    g_hw.vsync_fail_write_nth = g_hw.otg0_gss_writes + 1u;
+    dpcBefore = g_test.queue_dpc_calls;
+    g_dev.DcnVsyncAckFailed = 0L;
+    CHECK(!PhoenixDcn314VsyncInterrupt(&g_dev) &&
+          g_test.queue_dpc_calls == dpcBefore &&
+          g_dev.DcnVsyncAckFailed == 1L,
+          "VISR_D_ACK_WRITE_FAILED_NOT_HANDLED");
+    g_hw.vsync_fail_write_reg = 0u;
+    g_hw.vsync_fail_write_nth = 0u;
 }
 
 /* ============================================================================
@@ -5335,6 +5532,363 @@ static void test_inherited_commit_refused_before_a_write_keeps_the_mode(void)
     g_ivpn.On = FALSE;
 }
 
+/* ============================================================================
+ * Pipe 0 Compatibility Diagnostics (Startup Probe + Refusal Snapshot)
+ *
+ * Reproduces Legion Go 144 Hz Pipe 0 (1600x2560, 1820x2690, 704990 kHz, DET0=3,
+ * 24000 kHz) + Dell 2560x1440 failing on each of the 3 GOP-owned checks
+ * (VSTARTUP, DPPCLK0_DTO underclock, ARB urgency watermark) and verifies BOTH
+ * read-only startup probe (PhxDualProbePipe0Compat / PhoenixDcn314LogPipe0StartupDiag)
+ * and Pipe 1 bring-up refusal (PhxDualBringUpPipe1 / PhoenixDcn314CommitExternalPath)
+ * report the exact check name, live/req values, and full GOP snapshot with 0 writes.
+ * ========================================================================== */
+
+static void fixture_seed_legion_go_144hz_pipe0(void)
+{
+    size_t wsSize = nagi_phx_dml314_workspace_size();
+    void *ws = calloc(1u, wsSize);
+    NagiPhxDmlPipesIn dmlIn;
+    NagiPhxDmlPipesOut dmlOut;
+    NagiPhxDmlRqDlgTtu dmlRegs[NAGI_PHX_DML_MAX_PIPES];
+    BC250_PHX_DCN314_RQ_DLG_TTU_IN encIn;
+    BC250_PHX_DCN314_RQ_DLG_TTU_REGS encRegs;
+
+    g_kmd.Dcn314.RefreshTimings[0].VTotal = 2690u;
+    g_kmd.Dcn314.RefreshTimings[0].VBlank = 130u;
+    g_kmd.Dcn314.RefreshTimings[0].VSyncOffset = 20u;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_OTG0_V_BLANK_START_END] =
+        (2670u & BC250_PHX_DCN314_OTG_V_BLANK_START_MASK) |
+        ((110u << BC250_PHX_DCN314_OTG_V_BLANK_END_SHIFT) & BC250_PHX_DCN314_OTG_V_BLANK_END_MASK);
+
+    memset(&dmlIn, 0, sizeof(dmlIn));
+    dmlIn.pipe_count = 1u;
+    dmlIn.det_size_kb = KMD_LIVE_DET0 * NAGI_PHX_DML_DET_SEG_KB;
+    dmlIn.modes[0].h_active = 1600u;
+    dmlIn.modes[0].v_active = 2560u;
+    dmlIn.modes[0].h_total = 1820u;
+    dmlIn.modes[0].v_total = 2690u;
+    dmlIn.modes[0].h_blank_end = 160u;
+    dmlIn.modes[0].h_blank_start = 1760u;
+    dmlIn.modes[0].v_blank_end = 110u;
+    dmlIn.modes[0].v_blank_start = 2670u;
+    dmlIn.modes[0].h_sync_width = 32u;
+    dmlIn.modes[0].v_sync_width = 8u;
+    dmlIn.modes[0].pixel_clock_khz = 704990u;
+    dmlIn.modes[0].pitch_pixels = 1600u;
+    dmlIn.modes[0].bpp = 32u;
+    dmlIn.modes[0].dram_channels = 4u;
+    dmlIn.modes[0].dram_width_bits = 32u;
+    dmlIn.modes[0].output_type = NAGI_PHX_DML_OUT_EDP;
+    memset(&dmlOut, 0, sizeof(dmlOut));
+    memset(dmlRegs, 0, sizeof(dmlRegs));
+    (void)nagi_phx_dml314_calc_rq_dlg_ttu_pipes(ws, wsSize, &dmlIn, 24000u, &dmlOut, dmlRegs);
+    copy_dml_to_enc_in(&dmlRegs[0], &encIn);
+    (void)Bc250PhxDcn314EncodeRqDlgTtu(&encIn, &encRegs);
+    free(ws);
+
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL] =
+        (encRegs.VreadyAtOrAfterVsync != 0u) ? BC250_PHX_DCN314_DCHUBP_CNTL_VREADY_AFTER_VSYNC : 0u;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG] = encRegs.ReqSizeConfig;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBPREQ0_REF_FREQ_TO_PIX_FREQ] = encRegs.RefFreqToPixFreq;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBPREQ0_DCN_GLOBAL_TTU_CNTL] = encRegs.GlobalTtuCntl;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_HUBPREQ0_DCN_SURF0_TTU_CNTL0] = encRegs.Surf0TtuCntl0;
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_OTG0_VSTARTUP_PARAM] = dmlRegs[0].vstartup_start;
+}
+
+static void test_pipe0_incompat_diagnostics(void)
+{
+    const uint32_t vstartDw = KMD_SEG2_BASE_DW + BC250_PHX_DCN314_OTG0_VSTARTUP_PARAM;
+    const uint32_t dtoCtrlDw = KMD_SEG1_BASE_DW + BC250_PHX_DCN314_DPPCLK_DTO_CTRL;
+    const uint32_t dto0Dw = KMD_SEG1_BASE_DW + BC250_PHX_DCN314_DPPCLK0_DTO_PARAM;
+    const uint32_t wmSelDw = KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_ARB_WATERMARK_CHANGE_CNTL;
+    const uint32_t urgWmADw = KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A;
+    const uint32_t dramWmADw = KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_A;
+    const uint32_t dto800To705 = PhxDualEncodeDppDto(705000u, 800000u);
+    D3DKMDT_VIDEO_SIGNAL_INFO sig;
+    ULONG w = 0u, h = 0u;
+    PHX_DUAL_KMD_CTX ioCtx;
+    PHX_DUAL_OPS ops;
+    NagiPhxDmlModeIn panelDml;
+    PHX_DUAL_COMPAT_DIAG diag;
+    PHX_DCHUB_REFCLK_KHZ dchubClk;
+    uint32_t writesBefore;
+    NTSTATUS st;
+    int rc;
+
+    /* Case 1 (C4): OTG0_VSTARTUP_PARAM = 128 (< 129) while DTO + WM are populated. */
+    fixture_init();
+    fixture_seed_legion_go_144hz_pipe0();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "P0DIAG_C4_PROBE_OK");
+    CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h) && w == 2560u && h == 1440u,
+          "P0DIAG_C4_MODE_2560X1440");
+    g_hw.bar5[vstartDw] = 128u;
+    g_hw.bar5[dtoCtrlDw] = 1u;
+    g_hw.bar5[dto0Dw] = 0x00FF00FFu;
+    g_hw.bar5[wmSelDw] = 0u;
+    g_hw.bar5[urgWmADw] = 0x00001234u;
+    g_hw.bar5[dramWmADw] = 0x0000069Cu;
+
+    PhxDualKmdBuildOps(&g_dev, &g_kmd, &g_kmd.Dcn314, PHX_DDC_ENGINES, &ioCtx, &ops);
+    PhxDualKmdBuildPanelDml(&g_kmd.Dcn314, &ioCtx, &panelDml);
+    dchubClk = PhxDchubRefclkFromGlobalTimer(
+        g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL]);
+
+    writesBefore = g_hw.total_hw_writes;
+    rc = PhxDualProbePipe0Compat(&ops, dchubClk, &panelDml, &diag);
+    CHECK(rc == PHX_DUAL_ERR_PANEL_INCOMPAT && g_hw.total_hw_writes == writesBefore,
+          "P0DIAG_C4_PROBE_RC_INCOMPAT_ZERO_WRITES");
+    CHECK(diag.Reason == PHX_DUAL_COMPAT_VSTARTUP &&
+          strcmp(PhxDualCompatReasonName(diag.Reason), "vstartup") == 0 &&
+          diag.LiveVal == 128u && diag.ReqVal == 129u &&
+          diag.VstartupLive == 128u && diag.VstartupReq == 129u,
+          "P0DIAG_C4_PROBE_EXACT_VSTARTUP_REASON");
+    CHECK(diag.DtoCtrl == 1u && diag.Dto0Param == 0x00FF00FFu &&
+          diag.WmSel == 0u && diag.UrgWm == 0x00001234u && diag.DramWm == 0x0000069Cu &&
+          diag.BaseDppclkKhz > 0u && diag.BaseDppclkKhz == diag.Pipe0DppclkKhz,
+          "P0DIAG_C4_PROBE_CAPTURES_ALL_GOP_SNAPSHOTS");
+
+    PhoenixDcn314LogPipe0StartupDiag(&g_dev);
+    CHECK(g_hw.total_hw_writes == writesBefore &&
+          strstr(g_test.prev_log, "phx-ext: probe pipe0 vstart=0x00000080(128)") != NULL &&
+          strstr(g_test.prev_log, "dto=0x00000001/0x00FF00FF wm=0:0x00001234/0x0000069C") != NULL &&
+          strstr(g_test.last_log, "phx-ext: probe pipe0 compat rc=-12 check=vstartup") != NULL &&
+          strstr(g_test.last_log, "live=0x80 req=0x81") != NULL &&
+          strstr(g_test.last_log, "vstart_req=129") != NULL,
+          "P0DIAG_C4_STARTUP_LOG_FORMAT_AND_ZERO_WRITES");
+
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+          g_hw.total_hw_writes == writesBefore &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_VSTARTUP &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.LiveVal == 128u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.ReqVal == 129u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.DtoCtrl == 1u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Dto0Param == 0x00FF00FFu &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.UrgWm == 0x00001234u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.DramWm == 0x0000069Cu,
+          "P0DIAG_C4_BRINGUP_REFUSAL_DIAG_AND_SNAPSHOT");
+    CHECK(strstr(g_test.prev_log, "phx-ext: pipe0 incompat check=vstartup live=0x80 req=0x81 vstart=128/129") != NULL &&
+          strstr(g_test.last_log, "phx-ext: pipe0 snap dto=0x1/0xFF00FF") != NULL &&
+          strstr(g_test.last_log, "wm=0:0x1234/0x69C") != NULL,
+          "P0DIAG_C4_BRINGUP_REFUSAL_LOG_LINES");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("P0DIAG_C4");
+
+    /* Case 2 (C8b): DPPCLK_DTO_CTRL=1, DPPCLK0_DTO_PARAM divides 800 -> 705 MHz. */
+    fixture_init();
+    fixture_seed_legion_go_144hz_pipe0();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "P0DIAG_C8B_PROBE_OK");
+    CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "P0DIAG_C8B_MODE_OK");
+    g_hw.bar5[dtoCtrlDw] = 1u;
+    g_hw.bar5[dto0Dw] = dto800To705;
+
+    PhxDualKmdBuildOps(&g_dev, &g_kmd, &g_kmd.Dcn314, PHX_DDC_ENGINES, &ioCtx, &ops);
+    PhxDualKmdBuildPanelDml(&g_kmd.Dcn314, &ioCtx, &panelDml);
+    dchubClk = PhxDchubRefclkFromGlobalTimer(
+        g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL]);
+
+    writesBefore = g_hw.total_hw_writes;
+    rc = PhxDualProbePipe0Compat(&ops, dchubClk, &panelDml, &diag);
+    CHECK(rc == PHX_DUAL_ERR_PANEL_INCOMPAT && g_hw.total_hw_writes == writesBefore &&
+          diag.Reason == PHX_DUAL_COMPAT_DPPCLK0_DTO_UNDERCLOCK &&
+          strcmp(PhxDualCompatReasonName(diag.Reason), "dppclk0_dto_underclock") == 0 &&
+          diag.DtoCtrl == 1u && diag.Dto0Param == dto800To705 &&
+          diag.BaseDppclkKhz == diag.Pipe0DppclkKhz &&
+          diag.LiveVal < diag.ReqVal && diag.ReqVal == diag.Pipe0DppclkKhz,
+          "P0DIAG_C8B_PROBE_DTO_UNDERCLOCK");
+
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+          g_hw.total_hw_writes == writesBefore &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_DPPCLK0_DTO_UNDERCLOCK &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.DtoCtrl == 1u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Dto0Param == dto800To705 &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.BaseDppclkKhz == g_kmd.Dcn314.ExtPipe.CompatDiag.Pipe0DppclkKhz &&
+          strstr(g_test.prev_log, "check=dppclk0_dto_underclock") != NULL,
+          "P0DIAG_C8B_BRINGUP_DTO_UNDERCLOCK");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("P0DIAG_C8B");
+
+    /* Case 3 (C8a): ARB urgency watermark == 0 -> wm_invalid. */
+    fixture_init();
+    fixture_seed_legion_go_144hz_pipe0();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "P0DIAG_C8A_PROBE_OK");
+    CHECK(PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "P0DIAG_C8A_MODE_OK");
+    g_hw.bar5[wmSelDw] = 0u;
+    g_hw.bar5[urgWmADw] = 0u;
+    g_hw.bar5[dramWmADw] = 0x0000069Cu;
+
+    PhxDualKmdBuildOps(&g_dev, &g_kmd, &g_kmd.Dcn314, PHX_DDC_ENGINES, &ioCtx, &ops);
+    PhxDualKmdBuildPanelDml(&g_kmd.Dcn314, &ioCtx, &panelDml);
+    dchubClk = PhxDchubRefclkFromGlobalTimer(
+        g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL]);
+
+    writesBefore = g_hw.total_hw_writes;
+    rc = PhxDualProbePipe0Compat(&ops, dchubClk, &panelDml, &diag);
+    CHECK(rc == PHX_DUAL_ERR_PANEL_INCOMPAT && g_hw.total_hw_writes == writesBefore &&
+          diag.Reason == PHX_DUAL_COMPAT_WM_INVALID &&
+          strcmp(PhxDualCompatReasonName(diag.Reason), "wm_invalid") == 0 &&
+          diag.WmSel == 0u && diag.UrgWm == 0u && diag.DramWm == 0x0000069Cu &&
+          diag.LiveVal == 0u && diag.ReqVal == 1u,
+          "P0DIAG_C8A_PROBE_WM_INVALID");
+
+    st = PhoenixDcn314CommitExternalPath(&g_dev, 1u, BC250_DISPLAY_FIRST_UID + 1u, &sig, NULL, w, h, NULL);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+          g_hw.total_hw_writes == writesBefore &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.Reason == PHX_DUAL_COMPAT_WM_INVALID &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.WmSel == 0u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.UrgWm == 0u &&
+          g_kmd.Dcn314.ExtPipe.CompatDiag.DramWm == 0x0000069Cu &&
+          strstr(g_test.prev_log, "check=wm_invalid") != NULL,
+          "P0DIAG_C8A_BRINGUP_WM_INVALID");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("P0DIAG_C8A");
+}
+
+/* ============================================================================
+ * PhxMultiCommitAll Teardown Ordering ("Show only on 2")
+ *
+ * Verifies that external-only commit (Edp=Off/omitted, Ext=Commit) attempts
+ * Pipe 1 bring-up BEFORE detaching Pipe 0 (eDP):
+ *  - On Pipe 1 refusal (e.g. rc=-12), eDP stays live (detachCount == 0,
+ *    ModeActive == TRUE, Edp result stays REFUSED/KEPT, never 0 displays).
+ *  - On Pipe 1 success, External commits FIRST (Otg[1] running & active) and
+ *    eDP detaches SECOND (clean zero-blackout handoff).
+ * ========================================================================== */
+
+static void test_multipath_show_only_on_2_teardown_order(void)
+{
+    BC250_PHX_PATH_INFO edpInfo, extInfo, twoInfos[2];
+    BC250_PATH_INPUT inputs[2];
+    BC250_PATH_RESULT results[2];
+    BC250_PHX_VIDPN_REQ req;
+    NTSTATUS st;
+
+    /* (a) Show only on 2 (1-path ext VidPN) with Pipe 1 refusal (VSTARTUP=128 -> rc=-12):
+     *     eDP (OTG0) MUST NOT be detached; 0 displays must never occur. */
+    fixture_init();
+    fixture_seed_legion_go_144hz_pipe0();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "MPO_A_PROBE_OK");
+    test_h1_fill_edp_and_ext_paths(&edpInfo, &extInfo);
+    g_hw.bar5[KMD_SEG2_BASE_DW + BC250_PHX_DCN314_OTG0_VSTARTUP_PARAM] = 128u;
+    g_dev.ModeActive = TRUE;
+    g_test.pipe0_set_vis_calls = 0u;
+
+    memset(inputs, 0, sizeof(inputs));
+    inputs[0].TargetId = BC250_CHILD_UID;
+    inputs[0].Flags = 0u; /* PhxTargetExplicitOff */
+    inputs[1].TargetId = BC250_DISPLAY_FIRST_UID + 1u;
+    inputs[1].Flags = BC250_PATH_ACTIVE; /* PhxTargetCommit */
+    memset(results, 0, sizeof(results));
+    results[0].Owner = BC250_PATH_OWNER_STATIC;
+    results[0].Outcome = BC250_PATH_REFUSED;
+    results[0].Picture = BC250_PATH_PICTURE_KEPT;
+    results[1].Owner = BC250_PATH_OWNER_STATIC;
+    results[1].Outcome = BC250_PATH_REFUSED;
+    results[1].Picture = BC250_PATH_PICTURE_KEPT;
+    memset(&req, 0, sizeof(req));
+    req.Inputs = inputs;
+    req.InputCount = 2u;
+    req.Results = results;
+    req.Commit = TRUE;
+
+    st = PhxMultiCommitAll(&g_dev, &req, &extInfo, 1u);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED, "MPO_A_REFUSED_STATUS");
+    CHECK(Bc250OtgIsBound(&g_dev.Otg[0]) && Bc250OtgIsRunning(&g_dev.Otg[0]) &&
+          !Bc250OtgIsBound(&g_dev.Otg[1]) && g_dev.ModeActive == TRUE,
+          "MPO_A_EDP_STAYS_LIVE_ON_EXT_REFUSAL");
+    CHECK(g_test.pipe0_set_vis_calls == 0u, "MPO_A_OTG0_DETACH_NOT_CALLED");
+    CHECK(results[0].Outcome == BC250_PATH_REFUSED &&
+          results[0].Picture == BC250_PATH_PICTURE_KEPT &&
+          results[1].Outcome == BC250_PATH_REFUSED &&
+          results[1].Picture == BC250_PATH_PICTURE_KEPT,
+          "MPO_A_RESULTS_KEEP_EDP_AND_REFUSE_EXT");
+
+    /* (a2) Same refusal with 2-path VidPN where Edp is explicitly off (Edp != NULL). */
+    twoInfos[0] = edpInfo;
+    twoInfos[1] = extInfo;
+    g_test.pipe0_set_vis_calls = 0u;
+    results[0].Outcome = BC250_PATH_REFUSED;
+    results[0].Picture = BC250_PATH_PICTURE_KEPT;
+    results[1].Outcome = BC250_PATH_REFUSED;
+    results[1].Picture = BC250_PATH_PICTURE_KEPT;
+    st = PhxMultiCommitAll(&g_dev, &req, twoInfos, 2u);
+    CHECK(st == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+          Bc250OtgIsRunning(&g_dev.Otg[0]) && !Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_dev.ModeActive == TRUE && g_test.pipe0_set_vis_calls == 0u,
+          "MPO_A2_EXPLICIT_OFF_2PATH_EDP_STAYS_LIVE");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants("MPO_A");
+
+    /* (b) Show only on 2 with Pipe 1 success: External commits FIRST (order 1),
+     *     then eDP (OTG0) detaches SECOND (order 2) while OTG1 is already running. */
+    fixture_init();
+    CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u), "MPO_B_PROBE_OK");
+    test_h1_fill_edp_and_ext_paths(&edpInfo, &extInfo);
+    g_dev.ModeActive = TRUE;
+    g_test.pipe0_set_vis_calls = 0u;
+    g_test.pipe0_set_vis_saw_otg1_running = FALSE;
+    g_test.pipe0_set_vis_saw_ext_active = FALSE;
+
+    memset(inputs, 0, sizeof(inputs));
+    inputs[0].TargetId = BC250_CHILD_UID;
+    inputs[0].Flags = 0u;
+    inputs[1].TargetId = BC250_DISPLAY_FIRST_UID + 1u;
+    inputs[1].Flags = BC250_PATH_ACTIVE;
+    memset(results, 0, sizeof(results));
+    results[0].Owner = BC250_PATH_OWNER_STATIC;
+    results[0].Outcome = BC250_PATH_REFUSED;
+    results[0].Picture = BC250_PATH_PICTURE_KEPT;
+    results[1].Owner = BC250_PATH_OWNER_STATIC;
+    results[1].Outcome = BC250_PATH_REFUSED;
+    results[1].Picture = BC250_PATH_PICTURE_KEPT;
+    memset(&req, 0, sizeof(req));
+    req.Inputs = inputs;
+    req.InputCount = 2u;
+    req.Results = results;
+    req.Commit = TRUE;
+
+    st = PhxMultiCommitAll(&g_dev, &req, &extInfo, 1u);
+    CHECK(st == STATUS_SUCCESS, "MPO_B_SUCCESS_STATUS");
+    CHECK(!Bc250OtgIsBound(&g_dev.Otg[0]) &&
+          Bc250OtgIsBound(&g_dev.Otg[1]) && Bc250OtgIsRunning(&g_dev.Otg[1]) &&
+          g_dev.ModeActive == TRUE,
+          "MPO_B_EXT_ACTIVE_AND_EDP_DETACHED");
+    CHECK(g_test.pipe0_set_vis_calls == 1u && g_test.last_pipe0_vis == FALSE &&
+          g_test.pipe0_set_vis_saw_otg1_running == TRUE &&
+          g_test.pipe0_set_vis_saw_ext_active == TRUE,
+          "MPO_B_EXT_COMMITTED_BEFORE_EDP_DETACH");
+    CHECK(results[0].Outcome == BC250_PATH_OFF &&
+          results[0].Picture == BC250_PATH_PICTURE_OFF &&
+          results[0].Status == STATUS_SUCCESS &&
+          results[1].Outcome == BC250_PATH_TIMING &&
+          results[1].Picture == BC250_PATH_PICTURE_DRIVER &&
+          results[1].PrimaryPipes == 1u &&
+          results[1].Status == STATUS_SUCCESS,
+          "MPO_B_RESULTS_OFF_AND_TIMING");
+
+    /* (c) Opposite direction ("Show only on 1": Edp=Commit, Ext=Off):
+     *     tears down external cleanly and re-attaches eDP. */
+    inputs[0].Flags = BC250_PATH_ACTIVE;
+    inputs[1].Flags = 0u;
+    memset(results, 0, sizeof(results));
+    results[0].Owner = BC250_PATH_OWNER_STATIC;
+    results[0].Outcome = BC250_PATH_REFUSED;
+    results[0].Picture = BC250_PATH_PICTURE_KEPT;
+    results[1].Owner = BC250_PATH_OWNER_STATIC;
+    results[1].Outcome = BC250_PATH_REFUSED;
+    results[1].Picture = BC250_PATH_PICTURE_KEPT;
+    st = PhxMultiCommitAll(&g_dev, &req, &edpInfo, 1u);
+    CHECK(st == STATUS_SUCCESS &&
+          Bc250OtgIsRunning(&g_dev.Otg[0]) && !Bc250OtgIsBound(&g_dev.Otg[1]) &&
+          g_kmd.Dcn314.ExtPipe.State == PHX_EXT_STATE_CONNECTED &&
+          results[1].Outcome == BC250_PATH_OFF &&
+          results[1].Status == STATUS_SUCCESS,
+          "MPO_C_SHOW_ONLY_ON_1_TEARS_DOWN_EXT_AND_RESTORES_EDP");
+    PhoenixDcn314HpdClose(&g_dev);
+    fixture_check_invariants_ex("MPO_BC", g_hw.pipe0_writes, 0);
+}
+
 int main(void)
 {
     test_pipe0_write_guard_coverage();
@@ -5349,12 +5903,16 @@ int main(void)
     test_hpd_reopen_and_enable_resample();
     test_m4_read_raw_all_ones_and_hpd_guard();
     test_v1_vsync_isolation_and_reconcile();
+    test_pipe1_publish_stops_on_a_refused_bind();
+    test_vsync_isr_answers_handled_without_a_token();
     test_external_d0_retry_reset();
     test_vsync_os_intent_and_hpd_races();
     test_dmub_ready_gate_refuses_unready();
     test_inherited_commit_refresh_step();
     test_detached_panel_visibility();
     test_inherited_commit_refused_before_a_write_keeps_the_mode();
+    test_pipe0_incompat_diagnostics();
+    test_multipath_show_only_on_2_teardown_order();
 
     printf("phoenix_dual_kmd_test: %u checks, %u failures\n", g_checks, g_failures);
     return (g_failures == 0u) ? 0 : 1;

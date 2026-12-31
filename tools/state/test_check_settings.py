@@ -288,7 +288,7 @@ class CheckSettingsTests(unittest.TestCase):
 
     def test_boot_parameter_calls(self):
         manifest = dict(scope='service', read='DriverEntry', type='REG_DWORD',
-                        groups={'all': ['Enabled'], 'lab': ['HangA', 'HangB'], 'lab-phoenix': ['UseGpu']},
+                        groups={'all': ['Enabled'], 'lab': ['HangA', 'HangB', 'UseGpu']},
                         defaults_v2=['UseGpu'])
         source = (
             'static void Hang(PDRIVER_OBJECT d, ULONG Node, PCWSTR Key) { ParameterDword(d, Key, &v); }\n'

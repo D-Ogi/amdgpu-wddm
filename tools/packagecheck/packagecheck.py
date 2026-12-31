@@ -63,7 +63,9 @@ WORKSPACE = REPO.parent                             # ...\BC-250
 # What a driver package must say about itself. Hardware IDs and display ClassGuid come from the
 # single declarative manifest driver/families.json (loaded lazily per run, never crashing on import).
 DISPLAY_CLASS = "display"
+_HEX2_RE = re.compile(r"^[0-9A-F]{2}$")
 _HEX4_RE = re.compile(r"^[0-9A-F]{4}$")
+_HEX8_RE = re.compile(r"^[0-9A-F]{8}$")
 
 
 def resolve_families_manifest(manifest_path=None, package_dir=None):
@@ -131,7 +133,17 @@ def load_families_manifest(manifest_path=None, package_dir=None, board_caps=None
             dev = str(entry.get("device", "")).upper()
             if not _HEX4_RE.match(ven) or not _HEX4_RE.match(dev):
                 raise OSError("invalid PCI ID %r:%r in %s" % (ven, dev, path))
+            sub = entry.get("subsystem")
+            rev = entry.get("revision")
+            if (sub is None) != (rev is None):
+                raise OSError("PCI ID %s:%s in %s must declare both subsystem and revision or neither" % (ven, dev, path))
             hwid = r"PCI\VEN_%s&DEV_%s" % (ven, dev)
+            if sub is not None:
+                sub_u = str(sub).upper()
+                rev_u = str(rev).upper()
+                if not _HEX8_RE.match(sub_u) or not _HEX2_RE.match(rev_u):
+                    raise OSError("invalid PCI subsystem/revision %r/%r in %s" % (sub, rev, path))
+                hwid += "&SUBSYS_%s&REV_%s" % (sub_u, rev_u)
             by_inf.setdefault(inf_name, []).append(hwid)
             all_ids.append(hwid)
     if not all_ids:
@@ -165,6 +177,7 @@ REG_MULTI_SZ = 0x00010000
 # driver\umd-stub\bc250umd.def (the linker's /DEF: switch - the source has no __declspec(dllexport)), and
 # the runtime does GetProcAddress by exactly these strings, so a decorated name is a name it cannot find.
 UMD_REQUIRED_EXPORTS = ("OpenAdapter", "OpenAdapter10", "OpenAdapter10_2")
+UMD_SLOT_EXPORTS = ("OpenAdapter", "OpenAdapter10", "OpenAdapter10_2", "OpenAdapter12")
 E_NOTIMPL = 0x80004001
 
 # The argument block passed to the entry points by --load. Both D3DDDIARG_OPENADAPTER (d3dumddi.h) and
@@ -1299,7 +1312,15 @@ class PackageCheck:
             "pdb_guid": ("%s+%d" % (image.codeview[0], image.codeview[1])) if image.codeview else None,
         })
         suffix = Path(name).suffix.lower()
-        if image.machine != IMAGE_FILE_MACHINE_AMD64:
+        rel_posix = self.files[name].relative_to(self.dir).as_posix().lower() if name in self.files else name
+        expect_x86 = suffix == ".dll" and rel_posix.startswith("wow64/")
+        if expect_x86:
+            if image.machine != IMAGE_FILE_MACHINE_I386:
+                r.error("pe", "PE002", "%s is %s, not x86 (wow64): it cannot load in WOW64"
+                        % (name, image.machine_name))
+            else:
+                r.ok("pe", "PE003", "%s is x86 (wow64)" % name)
+        elif image.machine != IMAGE_FILE_MACHINE_AMD64:
             r.error("pe", "PE002", "%s is %s, not AMD64: it cannot load on this machine"
                     % (name, image.machine_name))
         else:
@@ -1354,11 +1375,41 @@ class PackageCheck:
                     out.append(leaf)
         return out
 
+    def umd_expected_exports(self):
+        """Map each UserModeDriverName DLL present in the package to the slot entry points it serves."""
+        expected = {}
+        for entry in self.report.facts.get("umd_entries", []):
+            if entry["value"].lower() != "usermodedrivername":
+                continue
+            names = entry["names"]
+            if len(names) == 1:
+                if names[0] == "<>":
+                    continue
+                leaf = Path(names[0].replace("\\", "/")).name.lower()
+                if leaf in self.files:
+                    bucket = expected.setdefault(leaf, [])
+                    for wanted in UMD_REQUIRED_EXPORTS:
+                        if wanted not in bucket:
+                            bucket.append(wanted)
+                continue
+            for idx, dll in enumerate(names):
+                if dll == "<>" or idx >= len(UMD_SLOT_EXPORTS):
+                    continue
+                leaf = Path(dll.replace("\\", "/")).name.lower()
+                if leaf not in self.files:
+                    continue
+                bucket = expected.setdefault(leaf, [])
+                wanted = UMD_SLOT_EXPORTS[idx]
+                if wanted not in bucket:
+                    bucket.append(wanted)
+        return expected
+
     def check_exports(self):
-        """The built DLL must export the three names undecorated. Verified against the PE export table,
-        not against the .def file: what ships is what the runtime will call GetProcAddress on."""
+        """The built DLL must export the entry points for its UserModeDriverName slots undecorated.
+        Verified against the PE export table, not against the .def file: what ships is what the
+        runtime will call GetProcAddress on."""
         r = self.report
-        for name in self.umd_dll_names():
+        for name, wanted_exports in self.umd_expected_exports().items():
             image = self.images.get(name)
             if image is None or not image.valid:
                 continue
@@ -1368,7 +1419,7 @@ class PackageCheck:
                 continue
             r.facts.setdefault("exports", {})[name] = image.exports
             have = set(image.exports)
-            for wanted in UMD_REQUIRED_EXPORTS:
+            for wanted in wanted_exports:
                 if wanted in have:
                     r.ok("exports", "EXP002", "%s exports %s" % (name, wanted))
                     continue
@@ -1382,9 +1433,8 @@ class PackageCheck:
                             "found. A C++ build or an x86 __stdcall build does this")
                 else:
                     r.error("exports", "EXP004", "%s does not export %s" % (name, wanted),
-                            "driver\\umd-stub\\bc250umd.def lists the three names and build.ps1 passes it "
-                            "to the linker with /DEF:; this DLL was built without it or the name was renamed")
-            extra = sorted(have - set(UMD_REQUIRED_EXPORTS))
+                            "this DLL was built without the required undecorated entry point or the name was renamed")
+            extra = sorted(have - set(wanted_exports))
             if extra:
                 r.note("exports", "EXP005", "%s also exports: %s" % (name, ", ".join(extra)))
             if image.export_name and image.export_name.lower() != name:
@@ -1729,7 +1779,10 @@ class PackageCheck:
             for name, path in self.files.items():
                 if path.suffix.lower() == ".cat":
                     continue            # Inf2Cat would catalogue a stale .cat into the new one
-                shutil.copy2(path, staging / path.name)
+                rel = path.relative_to(self.dir)
+                dst = staging / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dst)
             code, out = run([inf2cat, "/driver:%s" % staging, "/os:10_X64", "/uselocaltime"])
             if code is None:
                 r.error("tools", "I2C003", "Inf2Cat could not be run: %s" % out)

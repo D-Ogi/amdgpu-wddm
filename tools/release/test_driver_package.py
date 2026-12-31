@@ -153,21 +153,56 @@ class DriverPackageTests(unittest.TestCase):
         self.assertEqual(package.registrations(rows)["OpenGLDriverNameWow"]["value"], ["%13%\\wow64\\opengl\\amdgpu_wddm_gl32.dll"])
 
     def test_inf_preserves_kernel_and_state_and_has_each_copy(self):
-        text = (REPO / "driver/kmd/bc250kmd.inf").read_text()
         rows = package.members(self.sources())
-        generated = package.render_inf(text, rows)
-        self.assertIn('ServiceBinary = %13%\\bc250kmd.sys', generated)
-        self.assertIn('AmdgpuStateCatalog', generated)
-        self.assertIn('HKR,,UserModeDriverName,0x00010000,"<>"', generated)
-        self.assertIn('HKR,,UserModeDriverNameWow,0x00010000,"<>"', generated)
-        for row in rows:
-            path = Path(row["member"])
-            folder = str(path.parent).replace("/", "\\")
-            self.assertIn(f'{path.name} = 1,{folder}', generated)
-            self.assertIn(f' = 13,{folder}', generated)
-            self.assertIn('\n' + path.name + '\n', generated)
-        with self.assertRaises(ValueError):
-            package.render_inf(generated, rows)
+        for rel_inf, files_sec, id_sec in (
+            ("driver/kmd/bc250kmd.inf", "Bc250_Files", "Bc250_PackageIdentity"),
+            ("driver/phoenix/inf/bc250kmd_phoenix.inf", "Phoenix_Files", "Phoenix_PackageIdentity"),
+        ):
+            with self.subTest(inf=rel_inf):
+                text = (REPO / rel_inf).read_text()
+                generated = package.render_inf(text, rows)
+                self.assertIn(f"CopyFiles = {files_sec}, Amdgpu_Files_", generated)
+                self.assertIn(f"DelReg = Amdgpu_PreviousUserModeDriver\nAddReg = {id_sec}, Amdgpu_UserModeDriver", generated)
+                self.assertRegex(generated, r'ServiceBinary\s*=\s*%13%\\bc250kmd\.sys')
+                self.assertIn('AmdgpuStateCatalog', generated)
+                self.assertEqual(generated.count("AmdgpuDriverPackage"), 1)
+                self.assertIn('HKR,,UserModeDriverName,0x00010000,"<>"', generated)
+                self.assertIn('HKR,,UserModeDriverNameWow,0x00010000,"<>"', generated)
+                for row in rows:
+                    path = Path(row["member"])
+                    folder = str(path.parent).replace("/", "\\")
+                    self.assertIn(f'{path.name} = 1,{folder}', generated)
+                    self.assertIn(f' = 13,{folder}', generated)
+                    self.assertIn('\n' + path.name + '\n', generated)
+                with self.assertRaises(ValueError):
+                    package.render_inf(generated, rows)
+
+    def test_stage_renders_both_release_infs_with_shared_umds_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sources = self.fixture(root)
+            phx_inf = root / "payload/kmd/bc250kmd_phoenix.inf"
+            phx_inf.write_bytes((REPO / "driver/phoenix/inf/bc250kmd_phoenix.inf").read_bytes())
+            with patch.object(package, 'image_digest', side_effect=lambda p: hashlib.sha256(p.read_bytes()).hexdigest()):
+                report = package.stage(root, sources)
+            self.assertEqual(report["infs"], ["bc250kmd.inf", "bc250kmd_phoenix.inf"])
+            for name, files_sec in (("bc250kmd.inf", "Bc250_Files"), ("bc250kmd_phoenix.inf", "Phoenix_Files")):
+                data = (root / "payload/kmd" / name).read_bytes()
+                self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+                text = data.decode("utf-8")
+                self.assertIn(f"CopyFiles = {files_sec}, ", text)
+                self.assertIn("[Amdgpu_UserModeDriver]", text)
+            self.assertEqual(len(report["members"]), 26)
+
+    def test_stage_rejects_bad_second_inf_atomically_before_moves(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sources = self.fixture(root)
+            (root / "payload/kmd/bc250kmd_phoenix.inf").write_text("[Version]\r\n", encoding="ascii")
+            with self.assertRaises(ValueError):
+                package.stage(root, sources)
+            self.assertFalse((root / "payload/kmd/desktop").exists())
+            self.assertTrue((root / sources["files"][0]["path"]).exists())
 
     def test_move_preserves_pe_bytes_and_binds_manifest(self):
         with tempfile.TemporaryDirectory() as temp:

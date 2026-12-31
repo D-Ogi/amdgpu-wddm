@@ -63,7 +63,7 @@ void PspDriverCleanup(void)
     }
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 HANDLE PspFirmwareDirectory(void)
 {
     return g_FirmwareDirectory;

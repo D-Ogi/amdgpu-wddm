@@ -341,28 +341,33 @@ ULONG GuardHardwarePointerSetting(void)
 // worker. The read is one of Bc250DesktopKillSwitch's inputs (gdi_admission.h); WddmStart takes the answer.
 static int g_DesktopKillSwitch;
 
+static int ClassifyDesktopSwitchRead(NTSTATUS Status)
+{
+    if (NT_SUCCESS(Status)) return BC250_KILL_SWITCH_READ_VALUE;
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND) return BC250_KILL_SWITCH_READ_ABSENT;
+    if (Status == STATUS_OBJECT_TYPE_MISMATCH) return BC250_KILL_SWITCH_READ_OTHER_TYPE;
+    return BC250_KILL_SWITCH_READ_FAILED;
+}
+
+static const char* DesktopSwitchReadText(int Read)
+{
+    if (Read == BC250_KILL_SWITCH_READ_VALUE) return "read";
+    if (Read == BC250_KILL_SWITCH_READ_ABSENT) return "absent";
+    if (Read == BC250_KILL_SWITCH_READ_OTHER_TYPE) return "other type";
+    return "unreadable";
+}
+
 void GuardReadDesktopKillSwitch(_In_ PDRIVER_OBJECT DriverObject)
 {
     ULONG value;
-    int read;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    const char* source;
-    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"DwmForceCpu", &value, &source);
-#else
     NTSTATUS status = ParameterDword(DriverObject, L"DwmForceCpu", &value);
-#endif
+    int read = ClassifyDesktopSwitchRead(status);
 
-    if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
-    else if (status == STATUS_OBJECT_NAME_NOT_FOUND) read = BC250_KILL_SWITCH_READ_ABSENT;
-    else if (status == STATUS_OBJECT_TYPE_MISMATCH) read = BC250_KILL_SWITCH_READ_OTHER_TYPE;
-    else read = BC250_KILL_SWITCH_READ_FAILED;
     g_DesktopKillSwitch = Bc250DesktopKillSwitch(read, value);
     // One line, in DriverEntry: absent and unreadable keep the answer of the release before BD-296 (off).
     GuardLog("desktop: kill switch DwmForceCpu %s, value %lu, status 0x%08X: %s",
-             read == BC250_KILL_SWITCH_READ_VALUE ? "read" :
-             read == BC250_KILL_SWITCH_READ_ABSENT ? "absent" :
-             read == BC250_KILL_SWITCH_READ_OTHER_TYPE ? "other type" : "unreadable",
-             value, (ULONG)status, g_DesktopKillSwitch ? "on, CPU route" : "off");
+             DesktopSwitchReadText(read), value, (ULONG)status,
+             g_DesktopKillSwitch ? "on, CPU route" : "off");
 }
 
 int GuardDesktopKillSwitch(void)
@@ -380,19 +385,13 @@ static int g_DesktopDxvk = 1;
 void GuardReadDesktopDxvk(_In_ PDRIVER_OBJECT DriverObject)
 {
     ULONG value;
-    int read;
     NTSTATUS status = ParameterDword(DriverObject, L"DwmUseDxvk", &value);
+    int read = ClassifyDesktopSwitchRead(status);
 
-    if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
-    else if (status == STATUS_OBJECT_NAME_NOT_FOUND) read = BC250_KILL_SWITCH_READ_ABSENT;
-    else if (status == STATUS_OBJECT_TYPE_MISMATCH) read = BC250_KILL_SWITCH_READ_OTHER_TYPE;
-    else read = BC250_KILL_SWITCH_READ_FAILED;
     g_DesktopDxvk = Bc250DesktopDxvkAdmitted(read, value);
     GuardLog("desktop: DXVK switch DwmUseDxvk %s, value %lu, status 0x%08X: %s",
-             read == BC250_KILL_SWITCH_READ_VALUE ? "read" :
-             read == BC250_KILL_SWITCH_READ_ABSENT ? "absent" :
-             read == BC250_KILL_SWITCH_READ_OTHER_TYPE ? "other type" : "unreadable",
-             value, (ULONG)status, g_DesktopDxvk ? "on, DXVK" : "off, MPO suppressed");
+             DesktopSwitchReadText(read), value, (ULONG)status,
+             g_DesktopDxvk ? "on, DXVK" : "off, MPO suppressed");
 }
 
 int GuardDesktopDxvk(void)
@@ -896,28 +895,7 @@ void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject)
     AccessRecordEnable(NT_SUCCESS(status) ? value : 0);
     if (status != STATUS_OBJECT_NAME_NOT_FOUND)
         GuardLog("lab: access record selector from %s (read only, value %lu, 0x%08X)", source, value, status);
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    GuardLabReadPhoenixWddm(DriverObject);
-#endif
 }
-
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-// Non-catalog lab Phoenix live WDDM 2.9 gate: reads Parameters\LabPhoenixWddm first and falls back to
-// Parameters\DefaultsV2\LabPhoenixWddm when absent. 1 = live WDDM 2.9 start; any other result = M4 proof.
-static BOOLEAN g_LabPhoenixWddm = FALSE;
-
-void GuardLabReadPhoenixWddm(_In_ PDRIVER_OBJECT DriverObject)
-{
-    const char* source;
-    ULONG value;
-    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"LabPhoenixWddm", &value, &source);
-
-    g_LabPhoenixWddm = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
-    if (status != STATUS_OBJECT_NAME_NOT_FOUND)
-        GuardLog("lab: phoenix wddm selector from %s (read only, value %lu, 0x%08X): %s",
-                 source, value, status, g_LabPhoenixWddm ? "live WDDM 2.9" : "off");
-}
-#endif
 #endif
 
 // BD-235: the ring boundary rule (bc250_ring.c, gfx.c). The lab flavour takes the arm's selector; the release flavour
@@ -979,15 +957,6 @@ BOOLEAN GuardLabGdiEngineOnly(void)
 {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     return g_LabGdiEngineOnly;
-#else
-    return FALSE;
-#endif
-}
-
-BOOLEAN GuardLabPhoenixWddm(void)
-{
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    return g_LabPhoenixWddm;
 #else
     return FALSE;
 #endif

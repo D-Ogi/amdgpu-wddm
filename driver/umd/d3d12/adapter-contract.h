@@ -53,7 +53,7 @@ inline HRESULT query_contract(D3D12DDI_HRTADAPTER adapter,
     std::memcpy(&candidate.caps,data,sizeof(candidate.caps));
     std::memcpy(&identity,data+BC250_ADAPTER_IDENTITY_OFFSET,sizeof(identity));
     const auto& caps=candidate.caps;
-    if(caps.magic!=BC250_UMD_PRIVATE_MAGIC || caps.version!=BC250_UMD_PRIVATE_VERSION ||
+    if(caps.magic!=BC250_UMD_PRIVATE_MAGIC || !bc250_umd_private_version_supported(caps.version) ||
        caps.size!=sizeof(caps) || (caps.flags&BC250_UMD_F_UNMEASURED) ||
        !(caps.submittable_node_mask&1u) || !(caps.hw_ip_mask&(1u<<AMDGPU_HW_IP_GFX)) ||
        !caps.hw_ip[AMDGPU_HW_IP_GFX].available_rings ||

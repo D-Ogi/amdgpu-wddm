@@ -149,12 +149,20 @@ function Get-KmdFileSha256([string]$Path) {
     try { return ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s)) -replace '-', '') } finally { $s.Dispose() }
 }
 
-# Our packages in the driver store, one row per FileRepository folder (bc250kmd.inf_amd64_<hash>): the folder name and
-# the SHA256 of its bc250kmd.sys. A folder name is not translated text, so no DISM or pnputil output is parsed.
+# Our packages in the driver store, one row per FileRepository folder (<release-inf>_amd64_<hash>): the folder name
+# and the SHA256 of its bc250kmd.sys. A folder name is not translated text, so no DISM or pnputil output is parsed.
 function Read-KmdStoreImages([string]$Repository = (Join-Path $env:windir 'System32\DriverStore\FileRepository')) {
-    return @(Get-ChildItem -LiteralPath $Repository -Directory -Filter 'bc250kmd.inf_*' -ErrorAction SilentlyContinue | ForEach-Object {
-        [pscustomobject]@{ folder = $_.Name; sha256 = (Get-KmdFileSha256 (Join-Path $_.FullName 'bc250kmd.sys')) }
-    })
+    $infs = if ($script:ReleaseInfNames -and @($script:ReleaseInfNames).Count) { @($script:ReleaseInfNames) } else { @('bc250kmd.inf', 'bc250kmd_phoenix.inf') }
+    $seen = @{}
+    $rows = @()
+    foreach ($infName in $infs) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $Repository -Directory -Filter ($infName + '_*') -ErrorAction SilentlyContinue)) {
+            if ($seen.ContainsKey($dir.Name)) { continue }
+            $seen[$dir.Name] = $true
+            $rows += [pscustomobject]@{ folder = $dir.Name; sha256 = (Get-KmdFileSha256 (Join-Path $dir.FullName 'bc250kmd.sys')) }
+        }
+    }
+    return $rows
 }
 
 # The image that the next start of the service loads: its ImagePath as Windows writes it, as a Win32 path, and the

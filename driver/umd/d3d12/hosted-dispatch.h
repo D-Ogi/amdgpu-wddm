@@ -77,9 +77,11 @@ class HostedDispatch final {
     SRWLOCK lock_=SRWLOCK_INIT;
     // Under lock_ from here to paging_busy_.
     static constexpr uint32_t kAllocBuckets=256u;
+    static constexpr uint32_t kTagBuckets=256u;
     static constexpr uint32_t kSyncBuckets=64u;
     Allocation* allocations_{};
     Allocation* alloc_buckets_[kAllocBuckets]{};
+    Allocation* tag_buckets_[kTagBuckets]{};    // intrusive hash buckets for allocations with owner_tag != 0
     Allocation* va_root_{};                     // augmented AVL interval tree of live (va && !freeing && !lost) allocations
     uint32_t lost_alloc_count_{};               // count of Allocation records with lost == true
     Reservation* reservations_{};
@@ -87,6 +89,7 @@ class HostedDispatch final {
     Sync* sync_buckets_[kSyncBuckets]{};
     uint64_t next_sync_{};                      // identity of each monitored fence (ProgressMark::sync)
     void index_alloc(Allocation* record) noexcept;
+    void set_alloc_tag(Allocation* record,uint32_t new_tag) noexcept;
     void index_sync(Sync* sync) noexcept;
     void va_insert(Allocation* record) noexcept;
     void va_remove(Allocation* record) noexcept;
@@ -132,6 +135,7 @@ class HostedDispatch final {
     // it back, and a later successful retry of that destroy does not undo the event.
     std::atomic<unsigned> lost_ranges_{0};
     std::atomic<UINT64> lost_bytes_{0};
+    std::atomic<uint64_t> last_tag_query_visited_{0};
     // The replay worker of this thread (WorkerScope), and a removal it found, which a DDI thread reports.
     inline static thread_local const HostedDispatch* worker_{};
     std::atomic<bool> removal_deferred_{false};
@@ -281,5 +285,6 @@ public:
         AllocationTagScope& operator=(const AllocationTagScope&)=delete;
     };
     uint32_t query_tagged_allocations(uint32_t tag,CapturedAllocation* out,uint32_t capacity) noexcept;
+    uint64_t last_tagged_query_visited() const noexcept {return last_tag_query_visited_.load(std::memory_order_relaxed);}
 };
 }

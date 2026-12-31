@@ -3,6 +3,7 @@
 // Display side of the M3 miniport: one source, one target, one mode (the one the firmware left), present by
 // CPU copy into the firmware's framebuffer. No MMIO. Written against the documented display-only DDI.
 #include "bc250kmd.h"
+#include "display_ops.h"
 #include "bc250kmd_escape.h"
 #include "wave_snapshot.h"
 #include "hip_journal.h"
@@ -25,7 +26,7 @@
 #include "gdi_admission.h"          // BD-296 part (b): Bc250CompositorAccount, the caller check of the compositor report
 #include "dcn_caps.h"               // per-IP display promotion gates (Hdr10, Vrr)
 #include "hdr10_policy.h"           // 10-bit RGB / HDR10 wire format admission
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_dcn314.h"
 #endif
 
@@ -1193,7 +1194,7 @@ NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device)
     Signal->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
     if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (PhoenixDcn314IsActive(Device)) {
             return PhoenixDcn314PrepareInheritedTiming(Device);
         }
@@ -1364,26 +1365,11 @@ static NTSTATUS OfferTargetMode(_In_ const BC250_DEVICE* Device, _In_ const DXGK
     status = VidPn->pfnCreateNewTargetModeSet(hVidPn, TargetId, &hSet, &set);
     if (!NT_SUCCESS(status)) return status;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixDcn314RefreshModeCount(Device) > 1u) {
-        ULONG refreshCount = PhoenixDcn314RefreshModeCount(Device);
-        ULONG idx;
-        for (idx = 0u; idx < refreshCount && NT_SUCCESS(status); ++idx) {
-            mode = NULL;
-            status = set->pfnCreateNewModeInfo(hSet, &mode);
-            if (!NT_SUCCESS(status)) break;
-            status = PhoenixDcn314GetRefreshSignal(Device, idx, &mode->VideoSignalInfo);
-            mode->WireFormatAndPreference.Value = 0;
-            mode->WireFormatAndPreference.Preference = (idx == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
-            mode->WireFormatAndPreference.Rgb = D3DKMDT_BITS_PER_COMPONENT_08;
-            if (NT_SUCCESS(status)) status = set->pfnAddMode(hSet, mode);
-            if (!NT_SUCCESS(status)) set->pfnReleaseModeInfo(hSet, mode);
-        }
+    if (Bc250DisplayOpsOf(Device)->OfferTargetModes(Device, hSet, set, &status)) {
         if (NT_SUCCESS(status)) status = VidPn->pfnAssignTargetModeSet(hVidPn, TargetId, hSet);
         if (!NT_SUCCESS(status)) VidPn->pfnReleaseTargetModeSet(hVidPn, hSet);
         return status;
     }
-#endif
 
     status = set->pfnCreateNewModeInfo(hSet, &mode);
     if (NT_SUCCESS(status))
@@ -1463,13 +1449,29 @@ static void DisplayRecordRotation(BC250_DEVICE* Device, ULONG Angle, const char*
     DcnCursorRefresh(Device);       // the hardware pointer's image turns with the content (dcn_cursor.c)
 }
 
+static const char* DisplayTargetSignalRefusal(const D3DKMDT_VIDEO_SIGNAL_INFO* Target,
+    const D3DKMDT_VIDEO_SIGNAL_INFO* Actual)
+{
+    if (Target->ActiveSize.cx != Actual->ActiveSize.cx || Target->ActiveSize.cy != Actual->ActiveSize.cy)
+        return "target-active";
+    if (Target->TotalSize.cx != Actual->TotalSize.cx || Target->TotalSize.cy != Actual->TotalSize.cy)
+        return "target-total";
+    if (Target->PixelRate != Actual->PixelRate) return "target-clock";
+    if (Target->ScanLineOrdering != Actual->ScanLineOrdering) return "target-scan";
+    if (!Target->HSyncFreq.Denominator || !Target->VSyncFreq.Denominator ||
+        (ULONGLONG)Target->HSyncFreq.Numerator * Actual->HSyncFreq.Denominator !=
+            (ULONGLONG)Actual->HSyncFreq.Numerator * Target->HSyncFreq.Denominator ||
+        (ULONGLONG)Target->VSyncFreq.Numerator * Actual->VSyncFreq.Denominator !=
+            (ULONGLONG)Actual->VSyncFreq.Numerator * Target->VSyncFreq.Denominator) return "target-frequency";
+    return NULL;
+}
+
 // Exact inherited tuple only. The same check serves IsSupportedVidPn and the
 // final commit, so a saved OS mode cannot silently reprogram this pipeline.
 static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
     const D3DKMDT_VIDPN_SOURCE_MODE* Mode, const D3DKMDT_VIDPN_PRESENT_PATH* Path,
     const D3DKMDT_VIDEO_SIGNAL_INFO* Target)
 {
-    const D3DKMDT_VIDEO_SIGNAL_INFO* actual = &Device->InheritedSignal;
     ULONG scaling = ScalingFromPath(Path->ContentTransformation.Scaling);
     if (!Device->InheritedSignalValid) return "signal-invalid";
     if (Mode->Type != D3DKMDT_RMT_GRAPHICS) return "source-type";
@@ -1487,20 +1489,8 @@ static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
         Mode->Format.Graphics.VisibleRegionSize.cy != Device->Post.Height) return "source-visible";
     if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(Device),(ULONG)Mode->Format.Graphics.PixelFormat)) return "source-format";
     if (Mode->Format.Graphics.Stride != Bc250SourceModeStride((ULONG)Mode->Format.Graphics.PixelFormat,Device->Post.Pitch)) return "source-stride";
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixDcn314RefreshModeCount(Device) > 1u && PhoenixDcn314MatchRefreshSignal(Device, Target))
-        return NULL;
-#endif
-    if (Target->ActiveSize.cx != actual->ActiveSize.cx || Target->ActiveSize.cy != actual->ActiveSize.cy) return "target-active";
-    if (Target->TotalSize.cx != actual->TotalSize.cx || Target->TotalSize.cy != actual->TotalSize.cy) return "target-total";
-    if (Target->PixelRate != actual->PixelRate) return "target-clock";
-    if (Target->ScanLineOrdering != actual->ScanLineOrdering) return "target-scan";
-    if (!Target->HSyncFreq.Denominator || !Target->VSyncFreq.Denominator ||
-        (ULONGLONG)Target->HSyncFreq.Numerator * actual->HSyncFreq.Denominator !=
-            (ULONGLONG)actual->HSyncFreq.Numerator * Target->HSyncFreq.Denominator ||
-        (ULONGLONG)Target->VSyncFreq.Numerator * actual->VSyncFreq.Denominator !=
-            (ULONGLONG)actual->VSyncFreq.Numerator * Target->VSyncFreq.Denominator) return "target-frequency";
-    return NULL;
+    if (Bc250DisplayOpsOf(Device)->MatchRefreshSignal(Device, Target)) return NULL;
+    return DisplayTargetSignalRefusal(Target, &Device->InheritedSignal);
 }
 
 // Runtime connector modes are exact, progressive, unscaled EDID targets. The
@@ -2181,7 +2171,7 @@ static void DisplayRetainVisibility(_Inout_ BC250_DEVICE* Device,
     event->EndQpc=KeQueryPerformanceCounter(NULL).QuadPart;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static NTSTATUS DisplaySetVisibilityPhoenix(_Inout_ BC250_DEVICE* Device,
                                             _In_ const DXGKARG_SETVIDPNSOURCEVISIBILITY* Visibility)
 {
@@ -2210,7 +2200,7 @@ static void DisplayUpdateSourceVisible(_Inout_ BC250_DEVICE* Device,
     // Visibility does not suppress requested VSync signals. A visible source
     // can queue a flip immediately, so ensure its report source is armed.
     WddmSourceVisibility(Device, Visibility->Visible);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Visibility->Visible && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
         PhoenixDcn314NotifySourceVisible(Device, Visibility->VidPnSourceId);
     }
@@ -2241,7 +2231,7 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
         Visibility->VidPnSourceId >= Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Sources)
         status=STATUS_INVALID_PARAMETER;
     else if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend)) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         status = DisplaySetVisibilityPhoenix(device, Visibility);
 #else
         // Phase 1 DCN 3.1.4 inherited SDR: accept visibility without touching DCN 2.01 MMIO.
@@ -2527,7 +2517,7 @@ static NTSTATUS DisplayPathValidateInputs(_In_ BC250_DEVICE* Device,
     return STATUS_SUCCESS;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 static BOOLEAN DisplayPhoenixUseMultiPath(_In_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
     _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count)
 {
@@ -2573,7 +2563,7 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
         Results[i].Picture = BC250_PATH_PICTURE_KEPT;
     }
     if (!NT_SUCCESS(status)) return status;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (DisplayPhoenixUseMultiPath(Device, VidPnHandle, Paths, Count)) {
         BOOLEAN supported = FALSE;
         const BOOLEAN wholeTopo = (BOOLEAN)((Paths[0].Flags & BC250_PATH_WHOLE_TOPOLOGY) != 0u);
@@ -2613,7 +2603,7 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
     // the epoch; detach, failed commit and path power-off close presentation.
     StartHealthDisplayLocked(Device,Device->SourceVisible,
         (NT_SUCCESS(status) || ConnectorIsEnabled(Device) ||
-         Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) &&
+         Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) &&
         Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);
     StartHealthLeave(Device);
     if (first && Device->Modeset.InheritedFixed)
@@ -2728,28 +2718,38 @@ NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITV
     return DisplayPathCommit(device,Commit->hFunctionalVidPn,&path,1,&result);
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-static NTSTATUS DisplayPhoenixUpdateExternalPath(_In_ const BC250_DEVICE* Device,
-                                                 _In_ const D3DKMDT_VIDPN_PRESENT_PATH* Path)
+static NTSTATUS DisplayUpdateConnectorPath(_Inout_ BC250_DEVICE* Device,
+                                           _In_ const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH* Update)
 {
-    const D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling = Path->ContentTransformation.Scaling;
-    if (Path->VidPnSourceId >= 2u ||
-        Path->VisibleFromActiveTLOffset.cx || Path->VisibleFromActiveTLOffset.cy ||
-        Path->VisibleFromActiveBROffset.cx || Path->VisibleFromActiveBROffset.cy)
-        return STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED;
-    if (Bc250RotationAngle((ULONG)Path->ContentTransformation.Rotation, Device->FullWddm) == BC250_ROTATION_REFUSED)
-        return STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED;
-    if (ScalingPinned(scaling) && scaling != D3DKMDT_VPPS_IDENTITY)
-        return STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED;
-    return STATUS_SUCCESS;
+    BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(Device);
+    D3DKMDT_VIDEO_SIGNAL_INFO signal;
+    const BC250_TARGET_TIMING* timing;
+    NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+
+    if (!snapshot) return STATUS_DEVICE_NOT_READY;
+    if (ConnectorPathValid(Device, &Update->VidPnPresentPathInfo) && Device->ModeActive) {
+        status = ConnectorLinkCurrentSignal(Device, &signal);
+        timing = NT_SUCCESS(status) ? ConnectorFindTiming(Device, snapshot, NULL, &signal) : NULL;
+        if (!timing || timing->HActive != Device->CommittedSourceWidth ||
+            timing->VActive != Device->CommittedSourceHeight)
+            status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        if (!ConnectorGenerationCurrent(Device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
+    }
+    // Identity scaling only: updating the path cannot change the already selected
+    // timing. A timing change goes through CommitVidPN with both modes pinned.
+    // BD-247: the rotation can change here (smooth rotation); the timing and the plane stay as they are.
+    if (NT_SUCCESS(status))
+        DisplayRecordRotation(Device, Bc250RotationAngle(
+            (ULONG)Update->VidPnPresentPathInfo.ContentTransformation.Rotation, Device->FullWddm), "connector update");
+    ConnectorSnapshotRelease(snapshot);
+    return status;
 }
-#endif
 
 static NTSTATUS DisplayUpdateActiveRouteStatus(_In_ const BC250_DEVICE* Device,
                                                _In_ const D3DKMDT_VIDPN_PRESENT_PATH* Path)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 &&
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend) &&
         Path->VidPnTargetId == BC250_CHILD_UID && Path->VidPnSourceId < 2u) {
         D3DKMDT_VIDPN_PRESENT_PATH norm = *Path;
         norm.VidPnSourceId = 0u;
@@ -2773,34 +2773,11 @@ NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ cons
     scaling = Update->VidPnPresentPathInfo.ContentTransformation.Scaling;
 
     if (ConnectorIsEnabled(device)) {
-        BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(device);
-        D3DKMDT_VIDEO_SIGNAL_INFO signal;
-        const BC250_TARGET_TIMING* timing;
-        NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-        if (!snapshot) return STATUS_DEVICE_NOT_READY;
-        if (ConnectorPathValid(device, &Update->VidPnPresentPathInfo) && device->ModeActive) {
-            status = ConnectorLinkCurrentSignal(device, &signal);
-            timing = NT_SUCCESS(status) ? ConnectorFindTiming(device, snapshot, NULL, &signal) : NULL;
-            if (!timing || timing->HActive != device->CommittedSourceWidth ||
-                timing->VActive != device->CommittedSourceHeight)
-                status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-            if (!ConnectorGenerationCurrent(device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
-        }
-        // Identity scaling only: updating the path cannot change the already selected
-        // timing. A timing change goes through CommitVidPN with both modes pinned.
-        // BD-247: the rotation can change here (smooth rotation); the timing and the plane stay as they are.
-        if (NT_SUCCESS(status))
-            DisplayRecordRotation(device, Bc250RotationAngle(
-                (ULONG)Update->VidPnPresentPathInfo.ContentTransformation.Rotation, device->FullWddm), "connector update");
-        ConnectorSnapshotRelease(snapshot);
-        return status;
+        return DisplayUpdateConnectorPath(device, Update);
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 &&
-        Update->VidPnPresentPathInfo.VidPnTargetId == (BC250_DISPLAY_FIRST_UID + 1u)) {
-        return DisplayPhoenixUpdateExternalPath(device, &Update->VidPnPresentPathInfo);
+    if (Bc250DisplayOpsOf(device)->UpdateExternalPath(device, &Update->VidPnPresentPathInfo, &result)) {
+        return result;
     }
-#endif
     result = DisplayUpdateActiveRouteStatus(device, &Update->VidPnPresentPathInfo);
     if (!NT_SUCCESS(result)) return result;
     if (device->Modeset.InheritedFixed && !device->InheritedSignalValid)
@@ -2822,6 +2799,42 @@ NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ cons
     return result;
 }
 
+static NTSTATUS DisplayRecommendConnectorModes(_Inout_ BC250_DEVICE* Device,
+                                               _In_ const DXGKARG_RECOMMENDMONITORMODES* Recommend)
+{
+    BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(Device);
+    D3DKMDT_MONITOR_SOURCE_MODE* mode = NULL;
+    NTSTATUS status;
+    ULONG i;
+
+    if (Recommend->VideoPresentTargetId != BC250_CHILD_UID) {
+        ConnectorSnapshotRelease(snapshot);
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (!snapshot) return STATUS_DEVICE_NOT_READY;
+    status = STATUS_SUCCESS;
+    for (i = 0; i < snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
+        status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
+        if (!NT_SUCCESS(status)) break;
+        ConnectorSignal(&snapshot->Sink.Targets[i], &mode->VideoSignalInfo);
+        mode->ColorBasis = D3DKMDT_CB_SRGB;
+        mode->ColorCoeffDynamicRanges.FirstChannel = 8;
+        mode->ColorCoeffDynamicRanges.SecondChannel = 8;
+        mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
+        mode->ColorCoeffDynamicRanges.FourthChannel = 8;
+        mode->Origin = D3DKMDT_MCO_DRIVER;
+        mode->Preference = i ? D3DKMDT_MP_NOTPREFERRED : D3DKMDT_MP_PREFERRED;
+        status = Recommend->pMonitorSourceModeSetInterface->pfnAddMode(Recommend->hMonitorSourceModeSet, mode);
+        if (!NT_SUCCESS(status)) {
+            Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
+            if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) status = STATUS_SUCCESS;
+        }
+    }
+    if (!ConnectorGenerationCurrent(Device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
+    ConnectorSnapshotRelease(snapshot);
+    return status;
+}
+
 NTSTATUS Bc250RecommendMonitorModes(_In_ const HANDLE hAdapter, _In_ const DXGKARG_RECOMMENDMONITORMODES* const Recommend)
 {
     // Tell the OS that this monitor can do the mode it is showing right now. Without an EDID (EnableDisplayModes 0,
@@ -2834,93 +2847,11 @@ NTSTATUS Bc250RecommendMonitorModes(_In_ const HANDLE hAdapter, _In_ const DXGKA
     if (device == NULL || Recommend == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (ConnectorIsEnabled(device)) {
-        BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(device);
-        ULONG i;
-        if (Recommend->VideoPresentTargetId != BC250_CHILD_UID) {
-            ConnectorSnapshotRelease(snapshot);
-            return STATUS_INVALID_PARAMETER;
-        }
-        if (!snapshot) return STATUS_DEVICE_NOT_READY;
-        status = STATUS_SUCCESS;
-        for (i = 0; i < snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
-            status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
-            if (!NT_SUCCESS(status)) break;
-            ConnectorSignal(&snapshot->Sink.Targets[i], &mode->VideoSignalInfo);
-            mode->ColorBasis = D3DKMDT_CB_SRGB;
-            mode->ColorCoeffDynamicRanges.FirstChannel = 8;
-            mode->ColorCoeffDynamicRanges.SecondChannel = 8;
-            mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
-            mode->ColorCoeffDynamicRanges.FourthChannel = 8;
-            mode->Origin = D3DKMDT_MCO_DRIVER;
-            mode->Preference = i ? D3DKMDT_MP_NOTPREFERRED : D3DKMDT_MP_PREFERRED;
-            status = Recommend->pMonitorSourceModeSetInterface->pfnAddMode(Recommend->hMonitorSourceModeSet, mode);
-            if (!NT_SUCCESS(status)) {
-                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
-                if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) status = STATUS_SUCCESS;
-            }
-        }
-        if (!ConnectorGenerationCurrent(device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
-        ConnectorSnapshotRelease(snapshot);
+        return DisplayRecommendConnectorModes(device, Recommend);
+    }
+    if (Bc250DisplayOpsOf(device)->RecommendMonitorModes(device, Recommend, &status)) {
         return status;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 &&
-        Recommend->VideoPresentTargetId == (BC250_DISPLAY_FIRST_UID + 1u)) {
-        const ULONG extCount = PhoenixDcn314QueryExternalModeCount(device);
-        ULONG idx;
-        status = STATUS_SUCCESS;
-        for (idx = 0u; idx < extCount && NT_SUCCESS(status); ++idx) {
-            mode = NULL;
-            status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
-            if (!NT_SUCCESS(status)) break;
-            if (!PhoenixDcn314QueryExternalMode(device, idx, &mode->VideoSignalInfo, NULL, NULL)) {
-                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
-                continue;
-            }
-            mode->ColorBasis = D3DKMDT_CB_SRGB;
-            mode->ColorCoeffDynamicRanges.FirstChannel = 8;
-            mode->ColorCoeffDynamicRanges.SecondChannel = 8;
-            mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
-            mode->ColorCoeffDynamicRanges.FourthChannel = 8;
-            mode->Origin = D3DKMDT_MCO_DRIVER;
-            mode->Preference = (idx == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
-            status = Recommend->pMonitorSourceModeSetInterface->pfnAddMode(Recommend->hMonitorSourceModeSet, mode);
-            if (!NT_SUCCESS(status)) {
-                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
-                if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) status = STATUS_SUCCESS;
-            }
-        }
-        return status;
-    }
-    if (PhoenixDcn314RefreshModeCount(device) > 1u) {
-        ULONG refreshCount = PhoenixDcn314RefreshModeCount(device);
-        ULONG idx;
-        status = STATUS_SUCCESS;
-        for (idx = 0u; idx < refreshCount && NT_SUCCESS(status); ++idx) {
-            mode = NULL;
-            status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
-            if (!NT_SUCCESS(status)) break;
-            status = PhoenixDcn314GetRefreshSignal(device, idx, &mode->VideoSignalInfo);
-            if (!NT_SUCCESS(status)) {
-                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
-                break;
-            }
-            mode->ColorBasis = D3DKMDT_CB_SRGB;
-            mode->ColorCoeffDynamicRanges.FirstChannel = 8;
-            mode->ColorCoeffDynamicRanges.SecondChannel = 8;
-            mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
-            mode->ColorCoeffDynamicRanges.FourthChannel = 8;
-            mode->Origin = D3DKMDT_MCO_DRIVER;
-            mode->Preference = (idx == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
-            status = Recommend->pMonitorSourceModeSetInterface->pfnAddMode(Recommend->hMonitorSourceModeSet, mode);
-            if (!NT_SUCCESS(status)) {
-                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
-                if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) status = STATUS_SUCCESS;
-            }
-        }
-        return status;
-    }
-#endif
     status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
     if (!NT_SUCCESS(status)) return status;
 
@@ -3007,6 +2938,33 @@ NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_
 
 // ---- system display (bugcheck screen): high IRQL, no pool, no registry ---------------------------------------
 
+static NTSTATUS SystemDisplayRestorePost(_Inout_ BC250_DEVICE* device, BOOLEAN runtime)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    // The serialized restore entry stays as on main: this callback is one of the OS's
+    // serialized bugcheck/reset entries and must not take the normal writer protocol.
+    // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
+    // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
+    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) {
+        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+    } else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
+            return STATUS_NOT_SUPPORTED;
+        // A closed flip path can also mean that an earlier restore failed.
+        status = PhoenixDcn314RestorePostDisplaySerialized(device);
+        if (!NT_SUCCESS(status)) return status;
+#else
+        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+#endif
+    } else {
+        status=DcnRestorePostDisplaySerialized(device);
+        if (!NT_SUCCESS(status)) return status;
+        if (!runtime) ModesetRestoreQuiet(device);
+    }
+    return status;
+}
+
 NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ const D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
                                   _In_ const PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS Flags, _Out_ UINT* Width, _Out_ UINT* Height,
                                   _Out_ D3DDDIFORMAT* ColorFormat)
@@ -3051,27 +3009,8 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     InterlockedExchange(&device->StartVisibilityPending,0);
     InterlockedExchange(&device->CommitBlankPending,0);
     DcnCursorOffQuiet(device);      // no pointer over the bugcheck screen
-    // The serialized restore entry stays as on main: this callback is one of the OS's
-    // serialized bugcheck/reset entries and must not take the normal writer protocol.
-    // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
-    // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) {
-        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
-    } else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
-            return STATUS_NOT_SUPPORTED;
-        // A closed flip path can also mean that an earlier restore failed.
-        status = PhoenixDcn314RestorePostDisplaySerialized(device);
-        if (!NT_SUCCESS(status)) return status;
-#else
-        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
-#endif
-    } else {
-        status=DcnRestorePostDisplaySerialized(device);
-        if (!NT_SUCCESS(status)) return status;
-        if (!runtime) ModesetRestoreQuiet(device);
-    }
+    status = SystemDisplayRestorePost(device, runtime);
+    if (!NT_SUCCESS(status)) return status;
     // BD-247: the OS draws the bugcheck screen in the desktop's orientation, so a rotated path reports its logical
     // size and SystemDisplayWrite turns each block onto the unrotated firmware surface.
     Bc250RotationLogicalSize(Bc250RotationAngle((ULONG)device->Rotation, TRUE), post->Width, post->Height, Width, Height);

@@ -198,7 +198,7 @@ static inline int PhxExtCaptureSnapshot(PHX_EXT_READ_SEG2_FN ReadSeg2, void *Ctx
     return Out->Valid != 0u ? 1 : 0;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 struct _PHOENIX_KMD_STATE;
 struct _PHOENIX_DCN314_STATE;
 void PhoenixDcn314ObserveExternalPorts(const struct _PHOENIX_KMD_STATE *Kmd, struct _PHOENIX_DCN314_STATE *Dcn);

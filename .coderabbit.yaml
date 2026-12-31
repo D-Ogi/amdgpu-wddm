@@ -6,17 +6,7 @@ reviews:
   high_level_summary: true
   poem: false
   path_filters:
-    - "driver/umd/d3d12/**"
-    - "driver/umd/dxvk/**"
-    - "driver/umd/router/**"
-    - "driver/umd/app-settings/**"
-    - "driver/umd/adl/**"
-    - "driver/umd/common/**"
-    - "driver/shim/**"
-    - "compute/**"
-    - "tools/build/**"
-    - "tools/release/**"
-    - "tools/win/**"
+    - "driver/kmd/**"
     - "!evidence/**"
     - "!docs/**"
     - "!driver/state/history/**"

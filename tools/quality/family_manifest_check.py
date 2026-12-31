@@ -46,11 +46,20 @@ TOOL_GLOB_DIRS = (
 )
 
 VALID_STATUSES = {"release", "lab-only"}
+HEX2_RE = re.compile(r"^[0-9A-F]{2}$")
 HEX4_RE = re.compile(r"^[0-9A-F]{4}$")
 HEX8_RE = re.compile(r"^[0-9A-F]{8}$")
-HWID_RE = re.compile(r"PCI\\VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})", re.IGNORECASE)
+HWID_RE = re.compile(
+    r"PCI\\VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})(?:&SUBSYS_([0-9A-Fa-f]{8})&REV_([0-9A-Fa-f]{2}))?",
+    re.IGNORECASE,
+)
 ZERO_INT_RE = re.compile(r"^(?:0|0x0+)[uUlL]*$", re.IGNORECASE)
 IP_VERSION_RE = re.compile(r"^BC250_IP_VERSION\s*\(\s*([^,]+),\s*([^,]+),\s*([^)]+)\)$")
+
+
+def _fmt_hwid_tuple(hwid: tuple[str, str, str, str]) -> str:
+    ven, dev, sub, rev = hwid
+    return f"{ven}:{dev}:{sub}:{rev}" if sub else f"{ven}:{dev}"
 
 
 def _is_nonempty_str(value: object) -> bool:
@@ -135,7 +144,7 @@ def load_manifest(path: Path) -> tuple[dict | None, list[str]]:
         return data, errors
 
     seen_family_ids: set[str] = set()
-    seen_pci: set[tuple[str, str]] = set()
+    seen_pci: set[tuple[str, str, str, str]] = set()
     for idx, fam in enumerate(families):
         if not isinstance(fam, dict):
             errors.append(f"{path}: families[{idx}] must be an object")
@@ -175,10 +184,28 @@ def load_manifest(path: Path) -> tuple[dict | None, list[str]]:
             if not isinstance(dev, str) or not HEX4_RE.match(dev):
                 errors.append(f"{path}: family {fid!r} pci_ids[{pidx}].device invalid: {dev!r}")
                 continue
-            pair = (ven.upper(), dev.upper())
-            if pair in seen_pci:
-                errors.append(f"{path}: duplicate PCI ID {ven}:{dev}")
-            seen_pci.add(pair)
+            sub = entry.get("subsystem")
+            rev = entry.get("revision")
+            if (sub is None) != (rev is None):
+                errors.append(
+                    f"{path}: family {fid!r} pci_ids[{pidx}] must declare both subsystem and revision or neither"
+                )
+                continue
+            sub_norm = ""
+            rev_norm = ""
+            if sub is not None:
+                if not isinstance(sub, str) or not HEX8_RE.match(sub):
+                    errors.append(f"{path}: family {fid!r} pci_ids[{pidx}].subsystem invalid: {sub!r}")
+                    continue
+                if not isinstance(rev, str) or not HEX2_RE.match(rev):
+                    errors.append(f"{path}: family {fid!r} pci_ids[{pidx}].revision invalid: {rev!r}")
+                    continue
+                sub_norm = sub.upper()
+                rev_norm = rev.upper()
+            hwid_key = (ven.upper(), dev.upper(), sub_norm, rev_norm)
+            if hwid_key in seen_pci:
+                errors.append(f"{path}: duplicate PCI ID {_fmt_hwid_tuple(hwid_key)}")
+            seen_pci.add(hwid_key)
             audio = entry.get("audio_device")
             if audio is not None and (not isinstance(audio, str) or not HEX4_RE.match(audio)):
                 errors.append(f"{path}: family {fid!r} pci_ids[{pidx}].audio_device invalid: {audio!r}")
@@ -263,8 +290,8 @@ def parse_inf_details(inf_path: Path) -> tuple[dict, list[str]]:
     if not models_sections:
         errors.append(f"{inf_path}: [Manufacturer] names no models section present in this INF")
 
-    hwids: list[tuple[str, str]] = []
-    models_by_hwid: dict[tuple[str, str], str] = {}
+    hwids: list[tuple[str, str, str, str]] = []
+    models_by_hwid: dict[tuple[str, str, str, str], str] = {}
     install_bases: set[str] = set()
     for sec in models_sections:
         for lineno, lhs, rhs in sections.get(sec, []):
@@ -279,9 +306,14 @@ def parse_inf_details(inf_path: Path) -> tuple[dict, list[str]]:
                 if not m:
                     errors.append(f"{inf_path}:{lineno}: unsupported hardware ID form {hwid!r}")
                     continue
-                pair = (m.group(1).upper(), m.group(2).upper())
-                hwids.append(pair)
-                models_by_hwid[pair] = model_tok
+                key = (
+                    m.group(1).upper(),
+                    m.group(2).upper(),
+                    (m.group(3) or "").upper(),
+                    (m.group(4) or "").upper(),
+                )
+                hwids.append(key)
+                models_by_hwid[key] = model_tok
 
     services: set[str] = set()
     for sec_name, entries in sections.items():
@@ -303,7 +335,7 @@ def parse_inf_details(inf_path: Path) -> tuple[dict, list[str]]:
     }, errors
 
 
-def parse_inf_models(inf_path: Path) -> tuple[list[tuple[str, str]], list[str]]:
+def parse_inf_models(inf_path: Path) -> tuple[list[tuple[str, str, str, str]], list[str]]:
     details, errors = parse_inf_details(inf_path)
     return details["hwids"], errors
 
@@ -447,32 +479,40 @@ def check_repo(root: Path, check_hardcoded: bool = True, board_caps: Path | None
     expected_service = str(data["service"]).lower()
     expected_guid = str(data["display_class_guid"]).lower()
     for inf_rel, entries in sorted(release_by_inf.items()):
-        expected_pairs = [(e["vendor"].upper(), e["device"].upper()) for e in entries]
+        expected_keys = [
+            (
+                e["vendor"].upper(),
+                e["device"].upper(),
+                (e.get("subsystem") or "").upper(),
+                (e.get("revision") or "").upper(),
+            )
+            for e in entries
+        ]
         details, inf_errors = parse_inf_details(root / inf_rel)
         errors.extend(inf_errors)
-        inf_hwids: list[tuple[str, str]] = details["hwids"]
-        seen_in_inf: set[tuple[str, str]] = set()
-        dups: set[tuple[str, str]] = set()
-        for pair in inf_hwids:
-            if pair in seen_in_inf:
-                dups.add(pair)
-            seen_in_inf.add(pair)
+        inf_hwids: list[tuple[str, str, str, str]] = details["hwids"]
+        seen_in_inf: set[tuple[str, str, str, str]] = set()
+        dups: set[tuple[str, str, str, str]] = set()
+        for key in inf_hwids:
+            if key in seen_in_inf:
+                dups.add(key)
+            seen_in_inf.add(key)
         if dups:
             errors.append(
-                f"{inf_rel}: duplicate PCI ID(s) in INF: " + ", ".join(f"{v}:{d}" for v, d in sorted(dups))
+                f"{inf_rel}: duplicate PCI ID(s) in INF: " + ", ".join(_fmt_hwid_tuple(k) for k in sorted(dups))
             )
-        if set(inf_hwids) != set(expected_pairs):
-            extra = sorted(set(inf_hwids) - set(expected_pairs))
-            missing = sorted(set(expected_pairs) - set(inf_hwids))
+        if set(inf_hwids) != set(expected_keys):
+            extra = sorted(set(inf_hwids) - set(expected_keys))
+            missing = sorted(set(expected_keys) - set(inf_hwids))
             if extra:
                 errors.append(
                     f"{inf_rel}: unlisted or non-release PCI ID(s) in release INF: "
-                    + ", ".join(f"{v}:{d}" for v, d in extra)
+                    + ", ".join(_fmt_hwid_tuple(k) for k in extra)
                 )
             if missing:
                 errors.append(
                     f"{inf_rel}: missing declared release PCI ID(s) from INF: "
-                    + ", ".join(f"{v}:{d}" for v, d in missing)
+                    + ", ".join(_fmt_hwid_tuple(k) for k in missing)
                 )
         if details["class_guid"] is not None and details["class_guid"].lower() != expected_guid:
             errors.append(
@@ -484,10 +524,15 @@ def check_repo(root: Path, check_hardcoded: bool = True, board_caps: Path | None
             )
         for e in entries:
             want_model = e.get("model")
-            pair = (e["vendor"].upper(), e["device"].upper())
-            if want_model and pair in details["models_by_hwid"] and details["models_by_hwid"][pair] != want_model:
+            key = (
+                e["vendor"].upper(),
+                e["device"].upper(),
+                (e.get("subsystem") or "").upper(),
+                (e.get("revision") or "").upper(),
+            )
+            if want_model and key in details["models_by_hwid"] and details["models_by_hwid"][key] != want_model:
                 errors.append(
-                    f"{inf_rel}: PCI {pair[0]}:{pair[1]} model token {details['models_by_hwid'][pair]!r} "
+                    f"{inf_rel}: PCI {_fmt_hwid_tuple(key)} model token {details['models_by_hwid'][key]!r} "
                     f"disagrees with manifest {want_model!r}"
                 )
 

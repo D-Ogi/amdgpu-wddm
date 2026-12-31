@@ -522,6 +522,31 @@ class TheCheck(unittest.TestCase):
         self.assertTrue(any("THIRD-PARTY.md of the package has no row" in problem
                             for problem in out), out)
 
+    def test_a_repo_copied_release_inf_without_build_record_gets_project_licence(self):
+        said = json.loads(json.dumps(MANIFEST))
+        said["components"].append({
+            "role": "kmd",
+            "package_path": "payload/kmd/bc250kmd_phoenix.inf",
+            "source_path": "payload/kmd/bc250kmd_phoenix.inf",
+            "version": None,
+            "sha256": "27",
+        })
+        said["files"].append({
+            "path": "payload/kmd/bc250kmd_phoenix.inf",
+            "sha256": "27",
+            "size": 1,
+        })
+        with tempfile.TemporaryDirectory() as temp:
+            files = a_package(Path(temp), said)
+            text, problems = table(said)
+            self.assertEqual(problems, [])
+            row = next(line for line in text.splitlines()
+                       if "payload/kmd/bc250kmd_phoenix.inf" in line)
+            self.assertIn("PolyForm-Noncommercial-1.0.0", row)
+            self.assertIn("`amdgpu-wddm` `" + "f" * 12 + "`", row)
+            (files / "CONTENTS.md").write_text(text, encoding="utf-8")
+            self.assertEqual(pc.check(files, files / "CONTENTS.md"), [])
+
 
 class AFinishedPackage(unittest.TestCase):
     """The check on a package that a release built, unpacked from its zip.

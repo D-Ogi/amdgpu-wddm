@@ -90,6 +90,8 @@ struct HostedDispatch::Allocation {
     Allocation* prev{};
     Allocation* next{};
     Allocation* hash_next{};
+    Allocation* tag_prev{};
+    Allocation* tag_next{};
     Allocation* va_parent{};
     Allocation* va_left{};
     Allocation* va_right{};
@@ -142,6 +144,7 @@ unsigned HostedDispatch::discard_metadata() noexcept {
         if(record->owner.handle())++unresolved;
         record->owner.invalidate_runtime();delete record;}
     std::memset(alloc_buckets_,0,sizeof(alloc_buckets_));
+    std::memset(tag_buckets_,0,sizeof(tag_buckets_));
     va_root_=nullptr;lost_alloc_count_=0;
     while(reservations_){auto range=reservations_;reservations_=range->next;++unresolved;delete range;}
     for(auto& ctx:contexts_){if(ctx.handle)++unresolved;ctx.reset();}
@@ -157,6 +160,24 @@ void HostedDispatch::index_alloc(Allocation* record) noexcept {
     alloc_buckets_[b]=record;
     record->hash_indexed=true;
 }
+void HostedDispatch::set_alloc_tag(Allocation* record,uint32_t new_tag) noexcept {
+    if(!record || record->owner_tag==new_tag)return;
+    if(record->owner_tag){
+        auto& head=tag_buckets_[hash_handle(record->owner_tag,kTagBuckets-1u)];
+        if(record->tag_prev)record->tag_prev->tag_next=record->tag_next;
+        else if(head==record)head=record->tag_next;
+        if(record->tag_next)record->tag_next->tag_prev=record->tag_prev;
+        record->tag_prev=record->tag_next=nullptr;
+    }
+    record->owner_tag=new_tag;
+    if(new_tag){
+        auto& head=tag_buckets_[hash_handle(new_tag,kTagBuckets-1u)];
+        record->tag_prev=nullptr;
+        record->tag_next=head;
+        if(head)head->tag_prev=record;
+        head=record;
+    }
+}
 void HostedDispatch::index_sync(Sync* sync) noexcept {
     if(!sync->handle || sync->hash_indexed)return;
     const uint32_t b=hash_handle(sync->handle,kSyncBuckets-1u);
@@ -165,6 +186,7 @@ void HostedDispatch::index_sync(Sync* sync) noexcept {
     sync->hash_indexed=true;
 }
 void HostedDispatch::unlink(Allocation* record) noexcept {
+    set_alloc_tag(record,0u);
     va_remove(record);
     if(record->lost && lost_alloc_count_)--lost_alloc_count_;
     if(record->hash_indexed){
@@ -386,14 +408,17 @@ void HostedDispatch::capture_freed_reservation(UINT64 va,UINT64 bytes) noexcept 
     }
 }
 uint32_t HostedDispatch::query_tagged_allocations(uint32_t tag,CapturedAllocation* out,uint32_t capacity) noexcept {
-    if(!tag)return 0;
-    DroppableLock held(lock_);
+    if(!tag){last_tag_query_visited_.store(0,std::memory_order_relaxed);return 0;}
+    const SrwShared held(lock_);
     uint32_t total=0;
-    for(const Allocation* r=allocations_;r;r=r->next){
+    uint64_t visited=0;
+    for(const Allocation* r=tag_buckets_[hash_handle(tag,kTagBuckets-1u)];r;r=r->tag_next){
+        ++visited;
         if(r->owner_tag!=tag || !r->handle || r->busy || r->freeing || r->lost)continue;
         if(out && total<capacity)out[total]={r->handle,r->va,r->bytes};
         ++total;
     }
+    last_tag_query_visited_.store(visited,std::memory_order_relaxed);
     return total;
 }
 HostedDispatch::Allocation* HostedDispatch::find(D3DKMT_HANDLE handle) noexcept {
@@ -989,7 +1014,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(FAILED(hr)){unlink(record);held.release();delete record;return hr;}
         record->handle=record->owner.handle();
         index_alloc(record);
-        if(const uint32_t tag=active_allocation_tag())record->owner_tag=tag;
+        if(const uint32_t tag=active_allocation_tag())set_alloc_tag(record,tag);
         const D3DKMT_HANDLE handle=record->handle;const auto address=record->owner.address();
         held.release();
         a.pAllocationInfo2->hAllocation=handle;a.pAllocationInfo2->GpuVirtualAddress=address;
@@ -1204,9 +1229,9 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
             auto record=find(a.handle);
             if(!record || record->busy || record->freeing || record->lost)return E_INVALIDARG;
             if(a.action==BC250_HOST_RETAG_RELEASE){
-                record->owner_tag=0;
+                set_alloc_tag(record,0u);
             }else{
-                record->owner_tag=active_allocation_tag();
+                set_alloc_tag(record,active_allocation_tag());
                 va=record->va;bytes=record->bytes;
             }
         }

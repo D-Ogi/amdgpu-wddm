@@ -20,7 +20,7 @@
 #include "flip_state.h"
 #include "opm_policy.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #if defined(__has_include)
 #if __has_include("nagi_phx_dcn314_api.h")
@@ -534,39 +534,6 @@ PhxDcnSendSmuClock(_In_ const BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS
-PhxDcnSendSmuSimple(_In_ const BC250_DEVICE *Device,
-                    ULONG MsgId,
-                    ULONG Param)
-{
-    const PHOENIX_KMD_STATE *kmd;
-    PHOENIX_DCN314_STATE *dcn;
-    PHX_DCN_SMU_CTX ctx;
-    BC250_PHX_SMU_IO io;
-    BC250_PHX_SMU_REPLY rep;
-    int rc;
-
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
-        return STATUS_INVALID_DEVICE_STATE;
-    }
-    kmd = PhxDcnKmdState(Device);
-    dcn = PhxDcnState(Device);
-    if (kmd == NULL || dcn == NULL || dcn->Mp1Seg0Dw == 0u || dcn->HwAccessLost ||
-        !dcn->SmuLockInitialized) {
-        return STATUS_DEVICE_NOT_READY;
-    }
-    PhxDcnInitSmuIo(&ctx, &io, kmd, dcn);
-    ExAcquireFastMutex(&dcn->SmuLock);
-    rc = Bc250PhxDcn314SmuSendMsg(&io, (uint32_t)MsgId, (uint32_t)Param, &rep);
-    ExReleaseFastMutex(&dcn->SmuLock);
-    if (rc != BC250_PHX_SMU_TX_OK) {
-        GuardLog("phx-dcn314: smu msg=0x%X param=0x%X rc=%d pre91=0x%X resp91=0x%X",
-                 MsgId, Param, rc, rep.PreResp91, rep.PostResp91);
-        return PhxDcnMapSmuTxStatus(rc, ctx.LastIoStatus);
-    }
-    return STATUS_SUCCESS;
-}
-
 NTSTATUS
 PhoenixDcn314SmuSetDispclkKhz(_In_ const BC250_DEVICE *Device,
                               ULONG RequestedKhz,
@@ -599,28 +566,6 @@ PhoenixDcn314SmuSetHardMinDcfclkKhz(_In_ const BC250_DEVICE *Device,
 {
     return PhxDcnSendSmuClock(Device, BC250_PHX_VBIOSSMC_MSG_SetHardMinDcfclkByFreq,
                               RequestedKhz, ActualKhz);
-}
-
-NTSTATUS
-PhoenixDcn314SmuSetDisplayIdleOpt(_In_ const BC250_DEVICE *Device,
-                                  ULONG IdleInfo)
-{
-    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_SetDisplayIdleOptimizations,
-                               IdleInfo);
-}
-
-NTSTATUS
-PhoenixDcn314SmuDisallowZstates(_In_ const BC250_DEVICE *Device)
-{
-    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry, 0u);
-}
-
-NTSTATUS
-PhoenixDcn314SmuSetDtbClk(_In_ const BC250_DEVICE *Device,
-                          BOOLEAN Enable)
-{
-    return PhxDcnSendSmuSimple(Device, BC250_PHX_VBIOSSMC_MSG_SetDtbClk,
-                               Enable ? 1u : 0u);
 }
 
 static NTSTATUS
@@ -2136,6 +2081,14 @@ PhxDcnCheckOtgTiming(_In_ const PHOENIX_KMD_STATE *Kmd,
                                   BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_MASK);
 }
 
+typedef struct _PHX_DCN_OTG_VTIMING_REGS {
+    ULONG VTotal;
+    ULONG VTotalMin;
+    ULONG VTotalMax;
+    ULONG VBlankStartEnd;
+    ULONG VSyncA;
+} PHX_DCN_OTG_VTIMING_REGS;
+
 typedef struct _PHX_DCN_OTG_VTIMING_CTX {
     BC250_DEVICE *Device;
     const PHOENIX_KMD_STATE *Kmd;
@@ -2417,11 +2370,7 @@ static NTSTATUS
 PhxDcnProgramOtgVTiming(_Inout_ BC250_DEVICE *Device,
                         _In_ const PHOENIX_KMD_STATE *Kmd,
                         _Inout_ PHOENIX_DCN314_STATE *Dcn,
-                        ULONG VTotalReg,
-                        ULONG VTotalMinReg,
-                        ULONG VTotalMaxReg,
-                        ULONG VBlankStartEndReg,
-                        ULONG VSyncAReg,
+                        _In_ const PHX_DCN_OTG_VTIMING_REGS *Regs,
                         BOOLEAN Serialized,
                         _Out_opt_ BOOLEAN *TimingWritten)
 {
@@ -2440,11 +2389,11 @@ PhxDcnProgramOtgVTiming(_Inout_ BC250_DEVICE *Device,
     ctx.Device = Device;
     ctx.Kmd = Kmd;
     ctx.Dcn = Dcn;
-    ctx.VTotalReg = VTotalReg;
-    ctx.VTotalMinReg = VTotalMinReg;
-    ctx.VTotalMaxReg = VTotalMaxReg;
-    ctx.VBlankStartEndReg = VBlankStartEndReg;
-    ctx.VSyncAReg = VSyncAReg;
+    ctx.VTotalReg = Regs->VTotal;
+    ctx.VTotalMinReg = Regs->VTotalMin;
+    ctx.VTotalMaxReg = Regs->VTotalMax;
+    ctx.VBlankStartEndReg = Regs->VBlankStartEnd;
+    ctx.VSyncAReg = Regs->VSyncA;
     ctx.PatchBlankOffset0 = TRUE;
     ctx.TimingWritten = FALSE;
     ctx.Status = STATUS_DEVICE_NOT_READY;
@@ -3869,7 +3818,7 @@ PhxDcnTarget0CloneRunning(_In_ const BC250_DEVICE *Device)
 static BOOLEAN
 PhxDcnSourceVisible(_In_ const BC250_DEVICE *Device, ULONG SourceId)
 {
-    if (SourceId < (ULONG)BC250_SCANOUT_SOURCES && SourceId < 32u &&
+    if (SourceId < (ULONG)BC250_SCANOUT_SOURCES &&
         (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0ul) {
         return TRUE;
     }
@@ -4590,6 +4539,16 @@ PhxDcnResetStatePreserveLocks(_Inout_ PHOENIX_DCN314_STATE *Dcn)
     Dcn->DprefclkKhz = BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ;
 }
 
+static void
+PhxDcnLogStartTelemetry(_In_ const BC250_DEVICE *Device,
+                        _In_ const PHOENIX_KMD_STATE *Kmd,
+                        _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    PhoenixDcn314LogNoCableProbe(Device);
+    PhoenixDcn314LogPipe0StartupDiag(Device);
+    PhxDcnLogAdmission(Kmd, Dcn);
+}
+
 NTSTATUS
 PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
 {
@@ -4916,8 +4875,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     PhxDcnAdmitDisplay(Device, dcn, dpgCtrl);
 
     PhoenixDcn314ObserveExternalPorts(kmd, dcn);
-    PhoenixDcn314LogNoCableProbe(Device);
-    PhxDcnLogAdmission(kmd, dcn);
+    PhxDcnLogStartTelemetry(Device, kmd, dcn);
     return STATUS_SUCCESS;
 }
 
@@ -5667,7 +5625,8 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
     PHOENIX_DCN314_STATE *dcn;
     ULONG otgMask;
     ULONG k;
-    BOOLEAN handled = FALSE, anyAck = FALSE;
+    BOOLEAN anyAck = FALSE;   /* an event was dismissed in hardware: the interrupt is this driver's */
+    BOOLEAN queueDpc = FALSE; /* an OTG accepted the generation token: a report is due */
 
     if (Device == NULL) {
         return FALSE;
@@ -5719,16 +5678,24 @@ PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device)
             InterlockedIncrement(&Device->DcnVsyncRefused);
             continue;
         }
-        handled = TRUE;
+        anyAck = TRUE;
         if (Bc250OtgAckIsr(&Device->Otg[k])) {
-            anyAck = TRUE;
+            queueDpc = TRUE;
+        } else {
+            InterlockedIncrement(&Device->DcnVsyncAckNoToken);
         }
     }
     if (!anyAck) {
-        if (!handled) InterlockedIncrement(&Device->DcnVsyncNoEvent);
-        return handled;
+        InterlockedIncrement(&Device->DcnVsyncNoEvent);
+        return FALSE;
     }
     InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
+    /* No OTG accepted the generation token, so there is nothing for the DPC to report. The write above already
+     * dismissed the event in hardware, so the interrupt was this driver's and is answered as handled: on a
+     * shared line "not handled" sends the kernel looking for another owner of an interrupt nobody else raised. */
+    if (!queueDpc) {
+        return TRUE;
+    }
     InterlockedIncrement(&dcn->VsyncCount);
     InterlockedIncrement(&Device->DcnVsyncTicks);
     if (Device->Dxgk.DxgkCbQueueDpc != NULL) {
@@ -6210,9 +6177,9 @@ PhxDcnRestoreGopTiming(_Inout_ BC250_DEVICE *Device,
     NTSTATUS status = STATUS_SUCCESS;
 
     if (Dcn->OtgTimingModified) {
-        status = PhxDcnProgramOtgVTiming(Device, Kmd, Dcn,
-                                         Dcn->GopOtgVTotal, Dcn->GopOtgVTotalMin, Dcn->GopOtgVTotalMax,
-                                         Dcn->GopOtgVBlankStartEnd, Dcn->GopOtgVSyncA, TRUE, NULL);
+        const PHX_DCN_OTG_VTIMING_REGS gop = { Dcn->GopOtgVTotal, Dcn->GopOtgVTotalMin, Dcn->GopOtgVTotalMax,
+                                               Dcn->GopOtgVBlankStartEnd, Dcn->GopOtgVSyncA };
+        status = PhxDcnProgramOtgVTiming(Device, Kmd, Dcn, &gop, TRUE, NULL);
         if (!NT_SUCCESS(status)) {
             return status;
         }
@@ -7190,6 +7157,7 @@ PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
     uint32_t vTotalReg;
     uint32_t vBlankReg;
     uint32_t vSyncReg;
+    PHX_DCN_OTG_VTIMING_REGS regs;
     NagiPhxDmlModeIn dmlIn;
     NagiPhxDmlModeOut dmlOut;
     size_t wsSize;
@@ -7298,13 +7266,12 @@ PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
 
-    status = PhxDcnProgramOtgVTiming(Device, kmd, dcn,
-                                     (ULONG)vTotalReg,
-                                     (ULONG)vTotalReg,
-                                     (ULONG)vTotalReg,
-                                     (ULONG)vBlankReg,
-                                     (ULONG)vSyncReg,
-                                     FALSE, TimingWritten);
+    regs.VTotal = (ULONG)vTotalReg;
+    regs.VTotalMin = (ULONG)vTotalReg;
+    regs.VTotalMax = (ULONG)vTotalReg;
+    regs.VBlankStartEnd = (ULONG)vBlankReg;
+    regs.VSyncA = (ULONG)vSyncReg;
+    status = PhxDcnProgramOtgVTiming(Device, kmd, dcn, &regs, FALSE, TimingWritten);
     if (!NT_SUCCESS(status)) {
         GuardLog("phx-dcn314: refresh modeset OTG0 write failed vtotal=%u status=0x%08X",
                  mode->VTotal, (ULONG)status);
@@ -7597,4 +7564,4 @@ PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

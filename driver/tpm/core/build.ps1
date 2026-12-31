@@ -149,6 +149,7 @@ Push-Location $Out
 try {
     & $Clang @ownFlags -c (Join-Path $here 'posix\vdprintf.c') -o 'obj\own_vdprintf.o'; if ($LASTEXITCODE) { throw 'vdprintf.c' }
     & $Clang @ownFlags -c (Join-Path $here 'posix\clock_gettime.c') -o 'obj\own_clock_gettime.o'; if ($LASTEXITCODE) { throw 'clock_gettime.c' }
+    & $Clang @ownFlags -c (Join-Path $here 'log_stream.c') -o 'obj\own_log_stream.o'; if ($LASTEXITCODE) { throw 'log_stream.c' }
     & $Clang @ownFlags -c (Join-Path $here 'state_store.c') -o 'obj\own_state_store.o'; if ($LASTEXITCODE) { throw 'state_store.c' }
     & $Clang @ownFlags -c (Join-Path $here 'tpmcore.c') -o 'obj\own_tpmcore.o'; if ($LASTEXITCODE) { throw 'tpmcore.c' }
     & $Clang @ownFlags -c (Join-Path $here 'tpmcored.c') -o 'obj\own_tpmcored.o'; if ($LASTEXITCODE) { throw 'tpmcored.c' }
@@ -172,7 +173,7 @@ Write-Host 'link'
 $coreExe = Join-Path $Out 'tpmcored.exe'
 Push-Location $Out
 try {
-    & $Clang @linkCore ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_state_store.o', 'obj\own_tpmcore.o', 'obj\own_tpmcored.o', 'obj\own_handoff.o', 'obj\own_statefile.o', 'obj\own_gcm_openssl.o', 'obj\own_espstate.o') + $sys + @('-o', 'tpmcored.exe'))
+    & $Clang @linkCore ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_log_stream.o', 'obj\own_state_store.o', 'obj\own_tpmcore.o', 'obj\own_tpmcored.o', 'obj\own_handoff.o', 'obj\own_statefile.o', 'obj\own_gcm_openssl.o', 'obj\own_espstate.o') + $sys + @('-o', 'tpmcored.exe'))
     if ($LASTEXITCODE) { throw 'link tpmcored.exe' }
     & $Clang @linkCommon ($lib + @('obj\own_vdprintf.o', 'obj\own_clock_gettime.o', 'obj\own_state_store.o', 'obj\own_tpmcore.o', 'obj\test_crb.o', 'obj\test_bridge.o') + $sys + @('-o', 'crb_bridge_test.exe'))
     if ($LASTEXITCODE) { throw 'link crb_bridge_test.exe' }
@@ -188,6 +189,15 @@ if (Test-Path $espDir) { Remove-Item -Recurse -Force $espDir }
 New-Item -ItemType Directory -Force $espDir | Out-Null
 & (Join-Path $Out 'espstate_test.exe') $espDir
 if ($LASTEXITCODE) { throw 'espstate_test failed' }
+# Synchronized log stream: post-close silence and concurrent writer vs close race.
+& $Clang @ownFlags -c (Join-Path $tpm 'test\log_stream_test.c') -o (Join-Path $obj 'test_log_stream.o'); if ($LASTEXITCODE) { throw 'log_stream_test.c' }
+& $Clang @linkCommon -municode @((Join-Path $obj 'test_log_stream.o'), (Join-Path $obj 'own_log_stream.o'), '-o', (Join-Path $Out 'log_stream_test.exe'))
+if ($LASTEXITCODE) { throw 'link log_stream_test.exe' }
+$logDir = Join-Path $Out 'log-stream-test'
+if (Test-Path $logDir) { Remove-Item -Recurse -Force $logDir }
+New-Item -ItemType Directory -Force $logDir | Out-Null
+& (Join-Path $Out 'log_stream_test.exe') $logDir
+if ($LASTEXITCODE) { throw 'log_stream_test failed' }
 # The protected ProgramData namespace and handle-relative blob operations over an in-memory Windows file adapter.
 & $Clang @ownFlags -c (Join-Path $tpm 'test\state_store_test.c') -o (Join-Path $obj 'test_state_store.o'); if ($LASTEXITCODE) { throw 'state_store_test.c' }
 & $Clang @linkCommon @((Join-Path $obj 'test_state_store.o'), '-ladvapi32', '-o', (Join-Path $Out 'state_store_test.exe'))

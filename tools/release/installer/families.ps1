@@ -16,9 +16,19 @@ function Get-ParentPathSafe {
     return $cur
 }
 
+function Test-Hex2String {
+    param([string]$Value)
+    return [bool]($Value -and ($Value -cmatch '^[0-9A-F]{2}$'))
+}
+
 function Test-Hex4String {
     param([string]$Value)
     return [bool]($Value -and ($Value -cmatch '^[0-9A-F]{4}$'))
+}
+
+function Test-Hex8String {
+    param([string]$Value)
+    return [bool]($Value -and ($Value -cmatch '^[0-9A-F]{8}$'))
 }
 
 function Get-DriverFamiliesManifest {
@@ -57,6 +67,8 @@ function Get-DriverFamiliesManifest {
     $hwPrefixes = @()
     $audioPrefixes = @()
     $pairs = @()
+    $releaseInfs = @()
+    $releaseFamilies = @()
     $knownFunctions = @('sensors', 'clocks', 'fan', 'voltage', 'cu-mode', 'cores', 'efi-stage', 'tpm', 'uma')
     foreach ($fam in @($doc.families)) {
         $property = $fam.PSObject.Properties['functions']
@@ -70,10 +82,26 @@ function Get-DriverFamiliesManifest {
             }
         }
         if ([string]$fam.status -ne 'release') { continue }
+        $infRel = [string]$fam.inf
+        $infName = if ($infRel) { [IO.Path]::GetFileName($infRel) } else { '' }
+        if (-not $infName -or $infName -notmatch '\.inf$') {
+            throw "invalid INF path in driver family manifest ($chosen): $infRel"
+        }
+        $catName = [IO.Path]::ChangeExtension($infName, '.cat')
+        if ($releaseInfs -notcontains $infName) { $releaseInfs += $infName }
         $boardProvider = ''
         $provider = $fam.PSObject.Properties['board_provider']
         if ($provider -and $provider.Name -ceq 'board_provider' -and $provider.Value -is [string]) {
             $boardProvider = $provider.Value
+        }
+        $famName = if ($fam.PSObject.Properties['name'] -and $fam.name) { [string]$fam.name } else { '' }
+        $releaseFamilies += [ordered]@{
+            id             = [string]$fam.id
+            name           = $famName
+            inf            = $infRel
+            inf_name       = $infName
+            cat_name       = $catName
+            board_provider = $boardProvider
         }
         $boardMfg = ''
         $boardProd = ''
@@ -96,7 +124,21 @@ function Get-DriverFamiliesManifest {
             if (-not (Test-Hex4String $ven) -or -not (Test-Hex4String $dev)) {
                 throw "invalid PCI ID in driver family manifest ($chosen): ${ven}:${dev}"
             }
-            $prefix = "PCI\VEN_$ven&DEV_$dev"
+            $hasSub = ($p.PSObject.Properties['subsystem'] -and $null -ne $p.subsystem -and [string]$p.subsystem -ne '')
+            $hasRev = ($p.PSObject.Properties['revision'] -and $null -ne $p.revision -and [string]$p.revision -ne '')
+            if ($hasSub -ne $hasRev) {
+                throw "invalid PCI subsystem/revision in driver family manifest ($chosen): ${ven}:${dev} must declare both or neither"
+            }
+            $sub = ''
+            $rev = ''
+            if ($hasSub) {
+                $sub = ([string]$p.subsystem).ToUpperInvariant()
+                $rev = ([string]$p.revision).ToUpperInvariant()
+                if (-not (Test-Hex8String $sub) -or -not (Test-Hex2String $rev)) {
+                    throw "invalid PCI subsystem/revision in driver family manifest ($chosen): ${ven}:${dev} subsys=$sub rev=$rev"
+                }
+            }
+            $prefix = if ($hasSub) { "PCI\VEN_$ven&DEV_$dev&SUBSYS_$sub&REV_$rev" } else { "PCI\VEN_$ven&DEV_$dev" }
             $hwPrefixes += $prefix
             $audioPrefix = ''
             if ($p.PSObject.Properties['audio_device'] -and $p.audio_device) {
@@ -109,8 +151,12 @@ function Get-DriverFamiliesManifest {
             }
             $pairs += [ordered]@{
                 family_id           = [string]$fam.id
+                inf_name            = $infName
+                cat_name            = $catName
                 vendor              = "0x$ven"
                 device              = "0x$dev"
+                subsystem           = $sub
+                revision            = $rev
                 prefix              = $prefix
                 audio_prefix        = $audioPrefix
                 board_features      = ($p.board_features -is [bool] -and $p.board_features)
@@ -134,6 +180,8 @@ function Get-DriverFamiliesManifest {
         primary_hardware_id = [string]$hwPrefixes[0]
         audio_prefixes      = @($audioPrefixes)
         primary_audio_id    = $primaryAudio
+        release_infs        = @($releaseInfs)
+        release_families    = @($releaseFamilies)
         device_pairs        = @($pairs)
     }
 }
@@ -171,6 +219,17 @@ function Get-DriverFamilyEntryForDeviceId {
         }
     }
     return $null
+}
+
+function Get-DriverFamilyInfForDeviceId {
+    param([string]$DeviceId, $DevicePairs = $null)
+    $entry = Get-DriverFamilyEntryForDeviceId -DeviceId $DeviceId -DevicePairs $DevicePairs
+    if ($null -eq $entry) { return $null }
+    return [ordered]@{
+        family_id = [string]$entry.family_id
+        inf_name  = [string]$entry.inf_name
+        cat_name  = [string]$entry.cat_name
+    }
 }
 
 function Test-Bc250BoardEntry {

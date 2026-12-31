@@ -90,7 +90,7 @@ if (Test-Path -LiteralPath $Destination) {
     if (Test-Path -LiteralPath (Join-Path $Destination $script:OfflineSetFile)) { $replace = $true; Write-Info "$Destination is a prepared folder: it is replaced when the new one is complete" }
     elseif (@(Get-ChildItem -LiteralPath $Destination -Force).Count) { Stop-Refused 'prepare.destination-not-empty' 'result.prepare-destination' "$Destination is not empty; choose an empty or a new folder" }
 }
-$fw = $m.firmware
+$fw = Get-FamilyFirmware -Firmware $m.firmware
 if (-not $fw -or -not @($fw.files).Count) { Stop-Refused 'firmware.no-list' 'result.package-damaged' 'manifest.json has no firmware list' }
 $script:Partial = $Destination + '.partial'
 if (Test-Path -LiteralPath $script:Partial) { Remove-Item -LiteralPath $script:Partial -Recurse -Force }
@@ -100,7 +100,7 @@ if ($FirmwareDir) {
     $bad = Test-FirmwareFolder $fw $FirmwareDir
     if ($bad.Count) { Stop-Refused 'firmware.folder-bad' 'result.firmware-folder-bad' "$FirmwareDir`: $($bad -join '; ')" }
     $fwSource = $FirmwareDir
-    Write-Info "$(@($fw.files).Count) files in $FirmwareDir match the pinned SHA256"
+    Write-Info "$(@($fw.files).Count) files in $FirmwareDir match the pinned SHA256 (all supported GPU families)"
 } else {
     $fwSource = Join-Path $script:Partial 'firmware-download'
     try { [void](Get-FirmwareStaged -Firmware $fw -Staging $fwSource) }
@@ -179,6 +179,7 @@ $set = [ordered]@{
     manifest_sha256 = (Get-Sha256 (Join-Path $script:Partial 'manifest.json'))
     prepared_utc = [DateTime]::UtcNow.ToString('o')
     firmware = [ordered]@{ commit = [string]$fw.commit; dir = 'firmware'; source = $(if ($FirmwareDir) { 'folder' } else { 'download' })
+        families = $(if (Test-FirmwareProp $fw 'families') { @(Get-FirmwareFamilyKeys (Get-FirmwareProp $fw 'families')) } else { @('cyan-skillfish') })
         files = @(@($fw.files) | ForEach-Object { [ordered]@{ name = [string]$_.name; sha256 = ([string]$_.sha256).ToUpperInvariant() } }) }
     components = [ordered]@{ dir = $script:ComponentSetDir; source = $(if ($ComponentDir) { 'folder' } else { 'download' }); files = @($componentSet) }
     models = [ordered]@{ dir = $script:ModelSetDir; source = $(if ($ComponentDir) { 'folder' } else { 'download' }); files = @($modelSet) }

@@ -201,16 +201,17 @@ struct StreamDecoder::Impl {
             p.width = f.width - l - r;
             p.height = f.height - t - b;
             p.i420.reserve(size_t(p.width) * p.height * 3 / 2);
-            for (size_t y = 0; y < p.height; ++y) {
-                const auto row = f.y.begin() + (y + t) * f.width + l;
-                p.i420.insert(p.i420.end(), row, row + p.width);
+            // The row offsets are computed in size_t: a product of unsigned ints would wrap before it reached
+            // the iterator's signed difference type.
+            for (unsigned y = 0; y < p.height; ++y) {
+                const size_t row = (size_t(y) + t) * f.width + l;
+                p.i420.insert(p.i420.end(), f.y.begin() + row, f.y.begin() + row + p.width);
             }
-            for (const auto *pl : {&f.cb, &f.cr}) {
-                for (size_t y = 0; y < p.height / 2; ++y) {
-                    const auto row = pl->begin() + (y + t / 2) * (f.width / 2) + l / 2;
-                    p.i420.insert(p.i420.end(), row, row + p.width / 2);
+            for (const auto *pl : {&f.cb, &f.cr})
+                for (unsigned y = 0; y < p.height / 2; ++y) {
+                    const size_t row = (size_t(y) + t / 2) * (f.width / 2) + l / 2;
+                    p.i420.insert(p.i420.end(), pl->begin() + row, pl->begin() + row + p.width / 2);
                 }
-            }
             (*sink)(p);
         }
         group.clear();

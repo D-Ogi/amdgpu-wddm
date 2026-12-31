@@ -32,6 +32,19 @@ static HRESULT APIENTRY query(HANDLE adapter,const D3DDDICB_QUERYADAPTERINFO* re
     if(queryMode==7)caps.hw_ip[AMDGPU_HW_IP_GFX].available_rings=0;
     if(queryMode==8)caps.size-=4;
     if(queryMode==10)caps.hw_ip_mask=0;
+    if(queryMode==13)caps.version=5u;
+    if(queryMode==14)caps.version=0u;
+    if(queryMode==15)caps.version=0xffffffffu;
+    if(queryMode==16)caps.version=1u;
+    if(queryMode==100){
+        caps.version=BC250_UMD_PRIVATE_VERSION_VCN;
+        caps.flags=BC250_UMD_F_APU|BC250_UMD_F_ALL_VRAM_VISIBLE|BC250_UMD_F_MULTI_IB_SUBMIT;
+        caps.hw_ip_mask=(1u<<AMDGPU_HW_IP_GFX)|(1u<<AMDGPU_HW_IP_VCN_ENC);
+        caps.submittable_node_mask=0xdu;
+        caps.vcn_fw_version=0x09118022u;
+        caps.vcn_unified_queues=1u;
+        caps.vcn_node_ordinal=3u;
+    }
     memcpy(bytes,&caps,sizeof(caps));
     bc250_adapter_identity id{BC250_ADAPTER_IDENTITY_MAGIC,BC250_ADAPTER_IDENTITY_VERSION,
         BC250_ADAPTER_IDENTITY_BYTES,0x1234,0x87654321,0};
@@ -165,9 +178,20 @@ int main(int argc,char** argv) {
     assert(open(&a)==E_INVALIDARG && !a.hAdapter.pDrvPrivate && !funcs.pfnCreateDevice);
     callbacks.pfnQueryAdapterInfoCb=query;a.pAdapterCallbacks=&callbacks;
     a.hRTAdapter.handle=reinterpret_cast<HANDLE>(UINT_PTR(0x1234));
-    for(queryMode=1;queryMode<=12;++queryMode){
+    for(queryMode=1;queryMode<=16;++queryMode){
         assert(open(&a)==(queryMode==1?E_ACCESSDENIED:E_NOINTERFACE));
         assert(!a.hAdapter.pDrvPrivate && !funcs.pfnCreateDevice);
+    }
+    // Version 4 (VCN-enabled caps blob, same 1472-byte layout) must be accepted like version 3.
+    queryMode=100;
+    {
+        D3D12DDI_ADAPTERFUNCS v4Funcs{};
+        D3D12DDIARG_OPENADAPTER v4{};v4.pAdapterFuncs=&v4Funcs;v4.pAdapterCallbacks=&callbacks;
+        v4.hRTAdapter=a.hRTAdapter;
+        assert(open(&v4)==S_OK && v4.hAdapter.pDrvPrivate);
+        const auto& c4=static_cast<native12::Adapter*>(v4.hAdapter.pDrvPrivate)->contract;
+        assert(c4.caps.version==BC250_UMD_PRIVATE_VERSION_VCN && c4.luid==0x8765432100001234ULL);
+        assert(v4Funcs.pfnCloseAdapter(v4.hAdapter)==S_OK);
     }
     queryMode=0;
     assert(open(&a)==S_OK && a.hAdapter.pDrvPrivate);

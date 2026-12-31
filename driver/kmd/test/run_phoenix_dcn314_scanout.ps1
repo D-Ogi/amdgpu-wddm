@@ -61,30 +61,25 @@ if ($IgnorePartialBlank) {
         'active = (!blankEn) ? 1u : 0u;' 1 'IgnorePartialBlank'
 }
 if ($AllowNonZeroVmid) {
-    $h = Edit-Count $h 'if (vmid != 0u || width == 0u || height == 0u || surfaceBytes == 0ULL) {' `
-        'if (width == 0u || height == 0u || surfaceBytes == 0ULL) {' 1 'AllowNonZeroVmid'
+    $h = Edit-Count $h 'if (vmid != 0u || width == 0u || height == 0u || surfaceBytes == 0ULL ||' `
+        'if (width == 0u || height == 0u || surfaceBytes == 0ULL ||' 1 'AllowNonZeroVmid'
 }
 if ($AllowFlipPending) {
-    $h = Edit-Count $h '} else if (flipPending != 0u) {' `
-        '} else if (0 && flipPending != 0u) {' 1 'AllowFlipPending'
+    $h = Edit-Count $h 'flipPending != 0u ||' '0 ||' 1 'AllowFlipPending'
 }
 if ($IgnorePitchMaskBeforeZero) {
     $h = Edit-Count $h 'pitchPixels = (rawPitch != 0u) ? (rawPitch + 1u) : width;' `
         'pitchPixels = (Regs->SurfacePitch != 0u) ? (rawPitch + 1u) : width;' 1 'IgnorePitchMaskBeforeZero'
 }
 if ($SkipPrimaryVramBounds) {
-    $h = Edit-Count $h '} else if (primaryAddr < VramMcBase || primaryAddr >= vramEnd ||' `
-        '} else if (0 && (primaryAddr < VramMcBase || primaryAddr >= vramEnd ||' 1 'SkipPrimaryVramBounds'
-    $h = Edit-Count $h 'surfaceBytes > (vramEnd - primaryAddr)) {' `
-        'surfaceBytes > (vramEnd - primaryAddr))) {' 1 'SkipPrimaryVramBounds-end'
+    $h = Edit-Count $h 'primaryAddr < VramMcBase || primaryAddr >= vramEnd ||' '0 ||' 1 'SkipPrimaryVramBounds'
+    $h = Edit-Count $h 'surfaceBytes > (vramEnd - primaryAddr) ||' '0 ||' 1 'SkipPrimaryVramBounds-end'
 }
 if ($SkipEarliestInuseBounds) {
-    $h = Edit-Count $h '} else if (inuseAddr != 0ULL &&' `
-        '} else if (0 && inuseAddr != 0ULL &&' 1 'SkipEarliestInuseBounds'
+    $h = Edit-Count $h '(inuseAddr != 0ULL &&' '(0 && inuseAddr != 0ULL &&' 1 'SkipEarliestInuseBounds'
 }
 if ($SkipDccMetaBounds) {
-    $h = Edit-Count $h '} else if (dccEnabled != 0u &&' `
-        '} else if (0 && dccEnabled != 0u &&' 1 'SkipDccMetaBounds'
+    $h = Edit-Count $h '(dccEnabled != 0u &&' '(0 && dccEnabled != 0u &&' 1 'SkipDccMetaBounds'
 }
 # Normalize relative include only in the staged copy inside $Out.
 $hStaged = Edit-Count $h '#include "../phoenix/include/nagi_phoenix_api.h"' '#include "nagi_phoenix_api.h"' 1 'stage-phx-api'

@@ -9,7 +9,7 @@
 #ifndef BC250_PHOENIX_KMD_H
 #define BC250_PHOENIX_KMD_H
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #include "bc250kmd.h"
 #include "phoenix_dcn314_scanout.h"
@@ -123,7 +123,7 @@ typedef struct _PHOENIX_KMD_STATE {
     BOOLEAN VcnPresent;
     BOOLEAN HwProgrammed;
 
-    /* M5 Live WDDM 2.9 runtime state (active only when LabPhoenixWddm == 1). */
+    /* Live WDDM 2.9 runtime state (TRUE once start finishes, cleared on stop/TDR). */
     BOOLEAN LiveWddmActive;
     BOOLEAN TdrResetPendingRestart;
     BOOLEAN RuntimeGfxOffAllowed;
@@ -171,7 +171,9 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG SmuLastInfraGfxMaxMhz;
     ULONG SmuMinInfraGfxMaxMhz;
     BC250_PHX_SMU_CLOCK_STATS SmuClockStats;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     BC250_PHX_SMU_TRACE SmuTrace;
+#endif
     ULONGLONG AdapterId;
     ULONG SmuioSeg1Dw;
     ULONG FlushInvEng;
@@ -179,7 +181,9 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG MmhubFlushInvEng;
     BOOLEAN MmhubFlushInvEngAllocated;
     BOOLEAN VcnLive;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     ULONG VcnContextRefCount;
+#endif
     ULONGLONG OsApertureGartOffset;
     ULONGLONG OsApertureBytes;
     ULONGLONG MaxKernelVramEnd;
@@ -221,9 +225,11 @@ typedef struct _PHOENIX_KMD_STATE {
 BOOLEAN PhoenixKmdIsTargetProfile(_In_ const BC250_DEVICE *Device);
 BOOLEAN PhoenixKmdIsActive(_In_ const BC250_DEVICE *Device);
 BOOLEAN PhoenixKmdIsLiveWddm(_In_ const BC250_DEVICE *Device);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 BOOLEAN PhoenixKmdHasVcn(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixKmdVcnContextAcquire(_Inout_ BC250_DEVICE *Device);
 void PhoenixKmdVcnContextRelease(_Inout_ BC250_DEVICE *Device);
+#endif
 NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
                                     _In_ const BC250_IP_TABLE *Table,
                                     ULONG MiB);
@@ -301,7 +307,6 @@ uint64_t PhoenixKmdSensorsPause(_Inout_ PHOENIX_KMD_STATE *State);
 void PhoenixKmdSensorsResume(_Inout_ PHOENIX_KMD_STATE *State, uint64_t Token);
 void PhoenixPagingSignalRetire(_Inout_ PHOENIX_KMD_STATE *State, ULONG NodeMask);
 BOOLEAN PhoenixPagingIsStopping(_Inout_ PHOENIX_KMD_STATE *State);
-BOOLEAN PhoenixKmdNodeUnreported(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal);
 BOOLEAN PhoenixKmdTryFreezeForReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal);
 void PhoenixKmdUnfreezeReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal);
 void PhoenixBridgeHoldCompletionsLocked(_Inout_ PHOENIX_KMD_STATE *State,
@@ -326,6 +331,6 @@ void PhoenixKmdDrainDeferredPagingBos(_Inout_ PHOENIX_KMD_STATE *State);
 }
 #endif
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */
 
 #endif /* BC250_PHOENIX_KMD_H */

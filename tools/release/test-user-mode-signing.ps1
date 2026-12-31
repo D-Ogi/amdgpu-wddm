@@ -120,8 +120,8 @@ Check ((Pos 'Split-UnsignedPeFiles -PackageRoot \$pkgRoot -DriverDirectory \$kmd
        (Pos 'foreach \(\$f in \$toSign\.driver\) \{ Invoke-Sign \$f \}') -gt 0 -and
        (Pos 'foreach \(\$f in \$toSign\.user\) \{ Invoke-UserModeSign \$f \}') -gt 0) 'driver package files take the test certificate, the others the user-mode signer'
 Check ((Pos 'Get-SignToolSignArguments -Signer \$userSigner') -gt 0 -and (Pos 'Test-UserModeSignature -Signer \$userSigner -Path \$Path') -gt 0) 'every user-mode signature is read back at once'
-$cab = Pos 'New-DriverSubmissionCab -DriverDirectory'
-$cabSign = Pos "if \(\`$userSigner\.mode -eq 'store'\) \{\s*Invoke-UserModeSign \`$SubmissionCab"
+$cab = Pos 'New-DriverSubmissionCab -DriverDirectory \$fs\.dir -Destination \$famCab'
+$cabSign = Pos "if \(\`$userSigner\.mode -eq 'store'\) \{\s*Invoke-UserModeSign \`$famCab"
 Check ($cab -gt 0 -and $cabSign -gt $cab) 'the store route signs the submission CAB after it is written'
 $one = Pos "make-setup-exe\.ps1'\) -PackageTop \`$pkgRoot -Out \`$setupOne -Check -ReleaseZip"
 $oneSign = Pos 'Invoke-UserModeSign \$setupOne'

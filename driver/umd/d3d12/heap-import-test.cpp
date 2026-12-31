@@ -11,6 +11,7 @@
 #include "../../contract/bc250_hosted_va.h"
 #include <bc250_host_bootstrap.h>
 #include <d3dkmthk.h>
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <cstdio>
@@ -100,6 +101,8 @@ static bool refuse_shareable_create=false;    // the runtime's E_INVALIDARG for 
 static HRESULT refuse_shareable_status=E_INVALIDARG;
 // private-tiled (EnvelopeCreate::Probe): the next GPU-only BC2A allocation is the probe, which keeps its CPU view.
 static bool expect_cpu_view=false;
+static UINT64 accepted_view_bytes=0;          // GPU-only BC2A probes accepted with a create-time CPU view
+static void* expected_rt_owner=handle<void*>(2);
 static uint32_t shared_width=256,shared_height=64,shared_pitch=1024,shared_dxgi=0,shared_bind=0;
 static uint64_t shared_size=65536;
 static unsigned creates=0,makes_resident=0,evictions=0,waits=0,probes=0;
@@ -135,7 +138,7 @@ static unsigned reserves=0;
 static HRESULT reserve_result=S_OK;
 static UINT64 map_answer=0;                          // the address the map mock answers, 0: the ordinary one
 // What the allocation holds: the request's 4096 bytes rounded up to the alignment asked for.
-// BD-373: the size of an adopted allocation that is not the 64 KiB of the other cases (0: none).
+// Override the size for an adopted allocation or a larger texture without changing the alignment.
 static UINT64 held_override=0;
 static UINT64 held_bytes(){return held_override?held_override:msaa_alignment?msaa_alignment:UINT64_C(65536);}
 // BD-133: the Present copy's surface is allocated on the driver's own request, with no runtime resource.
@@ -150,7 +153,7 @@ static BC250_SHARED_RESOURCE engine_layout_record{};
 static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_0022* a){
  last_alloc_scanout=false;
  assert(d.handle==handle<void*>(1) && !a->hKMResource);
- assert(a->hResource==(driver_surface_request?nullptr:handle<void*>(2)));
+ assert(a->hResource==(driver_surface_request?nullptr:expected_rt_owner));
  assert(a->NumAllocations==1);
  if(a->pAllocationInfo->PrivateDriverDataSize==32 && a->PrivateDriverDataSize==64 &&
     a->pAllocationInfo->Flags==D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY){
@@ -229,7 +232,7 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
  assert(a->pAllocationInfo->Flags==D3D12DDI_ALLOCATION_INFO_FLAGS_0022_NONE && !a->pAllocationInfo->VidPnSourceId);
  assert(a->pAllocationInfo->PrivateDriverDataSize==sizeof(bc250_umd_alloc_private));
  auto blob=static_cast<const bc250_umd_alloc_private*>(a->pAllocationInfo->pPrivateDriverData);
- assert(blob->alloc_size==held_bytes() && blob->phys_alignment==held_bytes());
+ assert(blob->alloc_size==held_bytes() && blob->phys_alignment==(msaa_alignment?msaa_alignment:65536));
  if(blob->flags==BC250_UMD_A_SHARED){
   assert(blob->preferred_heap==uint32_t(AMDGPU_GEM_DOMAIN_GTT));
   assert(blob->gem_flags==(expected_type==1
@@ -248,11 +251,11 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
  // BD-075: the runtime's measured answer to the allocate callback of a shared resource whose allocation
  // carries no resource-level private data (lab-20261005T172552Z, ddi.log line 50860).
  if(refuse_shareable_create)return refuse_shareable_status;
+ if(blob->preferred_heap==uint32_t(AMDGPU_GEM_DOMAIN_VRAM) && !blob->gem_flags)accepted_view_bytes+=blob->alloc_size;
  a->pAllocationInfo->hAllocation=++next_allocation;return S_OK;
 }
 // D: by handle list, with the resident object's two flags. R: by the runtime resource with both flags (retired).
 // r: by the runtime resource with flags NONE (unproved). O: by handle list with flags NONE (BD-201 R v2).
-static void* expected_rt_owner=handle<void*>(2);
 static HRESULT APIENTRY deallocate_cb(D3D12DDI_HRTDEVICE,const D3D12DDICB_DEALLOCATE_0022* a){
  if(a->hResource){
   assert(a->hResource==expected_rt_owner && !a->NumAllocations && !a->HandleList &&
@@ -355,7 +358,7 @@ static void VKAPI_CALL memory_properties(VkPhysicalDevice d,VkPhysicalDeviceMemo
   out->memoryTypes[4].propertyFlags=local_types_first?host_coherent:local_visible;
  }
 }
-// The size every probe must have: the request's 4096 bytes, or (BD-373) the adopted allocation of an opened buffer.
+// The probe uses the request's byte size, usually 4096 bytes.
 static UINT64 probe_size=4096;
 static VkResult VKAPI_CALL buffer_create(VkDevice d,const VkBufferCreateInfo* info,const VkAllocationCallbacks*,VkBuffer* out){
  assert(d==handle<VkDevice>(4) && info->size==probe_size && (info->usage&VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT));++probes;*out=handle<VkBuffer>(7);return VK_SUCCESS;
@@ -1062,6 +1065,64 @@ int main(int argc,char** argv){
    assert(owner.envelope_shared()==shared+1);
    refuse_shareable_create=false;
    owner.create_envelope_with(EnvelopeCreate::Linear);
+  }
+  // #62: keep the WPF target, unrelated private BGRA targets and one shared texture live together.
+  // Count accepted BC2A view bytes at the peak. The fake runtime cannot measure process VA.
+  {
+   constexpr unsigned private_count=5;
+   constexpr UINT64 tiled_bytes=589824;       // #62 before the linear retry, also 384 x 384 x 4
+   auto peak=[&](std::optional<EnvelopeCreate> forced){
+    ImportReleasePolicy policy{};policy.progress_gate=true;
+    RuntimeHeapImports batch(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),
+                             gipa,identity,policy);
+    batch.bind_progress({&batch,progress_snapshot_cb,progress_retired_cb});
+    assert(batch.initialize()==S_OK);
+    if(forced)batch.create_envelope_with(*forced);
+    else if(*ddi_experiment_name())batch.create_envelope_with(envelope_create(nullptr));
+    const auto before=accepted_view_bytes;
+    engine_ddi::ImportedMemory items[private_count+1]{};
+    expect_cpu_view=batch.envelope()==EnvelopeCreate::Probe;
+    for(unsigned i=0;i<=private_count;++i){
+     auto image=target;
+     image.Width=shared_width=384;image.Height=shared_height=(i?384:261);
+     image.Format=i?DXGI_FORMAT_B8G8R8A8_UNORM:DXGI_FORMAT_B8G8R8X8_UNORM;
+     shared_dxgi=image.Format;shared_pitch=1536;shared_size=i?tiled_bytes:405504;
+     auto p=req;p.resource=&image;p.flags=shareable_flags;p.byte_size=probe_size=held_override=tiled_bytes;
+     p.rt_owner.handle=expected_rt_owner=handle<void*>(2+i);
+     OwnerScope create(&batch,0);
+     refuse_shareable_create=(i==private_count);
+     HRESULT hr=batch.allocate(&p,&items[i]);
+     if(refuse_shareable_create)assert(hr==engine_ddi::kShareRequired);
+     refuse_shareable_create=false;
+     if(hr==engine_ddi::kShareRequired){
+      p.flags=shared_flags;p.memory_type_bits=1;p.alignment=128;p.surface_row_pitch=shared_pitch;
+      p.byte_size=p.surface_layout_size=held_override=shared_size;
+      hr=batch.allocate(&p,&items[i]);
+     }
+     assert(hr==S_OK && batch.owns_allocation(items[i].allocation));
+    }
+    const UINT64 bytes=accepted_view_bytes-before;
+    events.clear();progress_retired_flag=false;
+    for(unsigned i=0;i<=private_count;++i){
+     held_override=items[i].byte_size;expected_rt_owner=handle<void*>(2+i);
+     OwnerScope destroy(&batch,items[i].allocation);
+     assert(batch.free(&items[i])==S_OK);
+    }
+    // Only accepted private probes can outlive their destroy. All have the same size in this batch.
+    const auto held=batch.held_count();
+    assert(batch.held_bytes()==bytes && held*tiled_bytes==bytes);
+    assert(std::count(events.begin(),events.end(),'R')==int(private_count+1-held));
+    events.clear();progress_retired_flag=true;batch.retire_held();
+    assert(std::count(events.begin(),events.end(),'D')==int(held));
+    assert(!batch.held_count() && !batch.held_bytes() && !batch.forced_releases());
+    assert(batch.close_after_engine_retirement()==S_OK && batch.discard_metadata()==0);
+    return bytes;
+   };
+   const auto probe=peak(EnvelopeCreate::Probe),linear=peak(EnvelopeCreate::Linear);
+   assert(probe==private_count*tiled_bytes && !linear);
+   assert(peak(std::nullopt)==(sizeof(void*)<8?linear:probe));
+   expected_rt_owner=handle<void*>(2);expect_cpu_view=false;held_override=0;probe_size=4096;
+   shared_width=256;shared_height=64;shared_pitch=1024;shared_size=65536;
   }
   // Every refusal of the shared surface names its own check, before any callback, and allocates nothing.
   auto refused=[&](HRESULT expected,const char* why){

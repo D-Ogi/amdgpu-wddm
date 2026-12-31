@@ -2134,6 +2134,10 @@ int nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
         return rc;
     }
     if (queue_type == NAGI_PHX_QUEUE_VCN) {
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+        nagi_phx_scope_leave(adapter);
+        return NAGI_PHX_ERR_NOTSUPP;
+#else
         struct amdgpu_vcn_inst *vinst = &adapter->adev.vcn.inst[0];
         struct amdgpu_ring *vring = &vinst->ring_enc[0];
 
@@ -2172,6 +2176,7 @@ int nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
         nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[NAGI_PHX_QUEUE_VCN]);
         nagi_phx_scope_leave(adapter);
         return rc;
+#endif
     }
     /* Runtime autonomous GFXOFF safety: wake/pin GC (refcount 0->1 -> DisallowGfxOff)
      * before MES/KCQ/SDMA queue reset touches MES rings, HQD MMIO, or test_ring scratch. */

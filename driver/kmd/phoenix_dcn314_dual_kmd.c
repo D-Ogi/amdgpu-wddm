@@ -16,7 +16,7 @@
 #include "phoenix_kmd.h"
 #include "phoenix_dcn314.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #include "nagi_phx_dcn314_api.h"
 #include "phoenix_dcn314_routes.h"
@@ -988,6 +988,42 @@ PhxDualKmdBuildPanelDml(_In_ const PHOENIX_DCN314_STATE *Dcn,
     OutPanel->output_type = NAGI_PHX_DML_OUT_EDP;
 }
 
+/* Read-only startup probe of live Pipe 0 GOP-owned registers (VSTARTUP,
+ * DPPCLK0_DTO, ARB watermarks) and 1-pipe DML compatibility check. Performs
+ * ZERO register writes. */
+void
+PhoenixDcn314LogPipe0StartupDiag(_In_ const BC250_DEVICE *Device)
+{
+    PHOENIX_KMD_STATE *kmd = (Device != NULL) ? (PHOENIX_KMD_STATE *)Device->PhoenixKmd : NULL;
+    PHOENIX_DCN314_STATE *dcn = (kmd != NULL) ? &kmd->Dcn314 : NULL;
+    PHX_DUAL_KMD_CTX ioCtx;
+    PHX_DUAL_OPS ops;
+    NagiPhxDmlModeIn panelDml;
+    PHX_DUAL_COMPAT_DIAG diag;
+    PHX_DCHUB_REFCLK_KHZ dchubClk;
+    uint32_t gtimer = 0u;
+    int rc;
+
+    if (Device == NULL || kmd == NULL || dcn == NULL || dcn->HwAccessLost) {
+        return;
+    }
+    PhxDualKmdBuildOps((BC250_DEVICE *)Device, kmd, dcn, PHX_DDC_ENGINES, &ioCtx, &ops);
+    if (PhxDualKmdReadSeg2(&ioCtx, BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL, &gtimer) != 0 ||
+        gtimer == 0xFFFFFFFFu) {
+        gtimer = 0u;
+    }
+    dchubClk = PhxDchubRefclkFromGlobalTimer(gtimer);
+    PhxDualKmdBuildPanelDml(dcn, &ioCtx, &panelDml);
+    rc = PhxDualProbePipe0Compat(&ops, dchubClk, &panelDml, &diag);
+
+    GuardLog("phx-ext: probe pipe0 vstart=0x%08X(%u) dto=0x%08X/0x%08X wm=%u:0x%08X/0x%08X",
+             diag.VstartupRaw, diag.VstartupLive, diag.DtoCtrl, diag.Dto0Param,
+             diag.WmSel, diag.UrgWm, diag.DramWm);
+    GuardLog("phx-ext: probe pipe0 compat rc=%d check=%.24s live=0x%X req=0x%X dpp=%u/%u vstart_req=%u",
+             rc, PhxDualCompatReasonName(diag.Reason), diag.LiveVal, diag.ReqVal,
+             diag.BaseDppclkKhz, diag.Pipe0DppclkKhz, diag.VstartupReq);
+}
+
 static void
 PhxDualKmdSeedPanelRoute(_In_ const PHOENIX_DCN314_STATE *Dcn,
                          _In_ const PHX_DUAL_KMD_CTX *IoCtx,
@@ -1315,7 +1351,7 @@ PhxDualKmdWantPipe1Blank(_In_ const BC250_DEVICE *Device,
     BOOLEAN srcVisible;
     if (SourceVisibleOverride >= 0) {
         srcVisible = (SourceVisibleOverride != 0) ? TRUE : FALSE;
-    } else if (SourceId < (ULONG)BC250_SCANOUT_SOURCES && SourceId < 32u &&
+    } else if (SourceId < (ULONG)BC250_SCANOUT_SOURCES &&
                (Device->DisplayLifecycle.TargetVisibleMask & (1ul << SourceId)) != 0ul) {
         srcVisible = TRUE;
     } else {
@@ -1352,6 +1388,7 @@ PhxDualKmdPublishPipe1Locked(_Inout_ BC250_DEVICE *Device,
                              BOOLEAN RecommitInPlace)
 {
     const BOOLEAN wantBlank = PhxDualKmdWantPipe1Blank(Device, Args->SourceId, -1);
+    BOOLEAN boundHere = FALSE;
     NTSTATUS status;
 
     status = PhxDualKmdSetPipe1BlankUnderExtLock(Device, Kmd, Dcn, wantBlank);
@@ -1359,15 +1396,21 @@ PhxDualKmdPublishPipe1Locked(_Inout_ BC250_DEVICE *Device,
         if (RecommitInPlace) {
             status = WddmOtgResumeAfterRecommitChecked(Device, 1u, NULL);
         } else {
-            status = WddmOtgBindStopped(Device, 1u, Args->TargetId, Args->SourceId);
-            if (NT_SUCCESS(status)) status = WddmOtgSetRunningChecked(Device, 1u, TRUE, NULL);
+            /* A refused bind leaves Pipe 1 on its previous source, so it must not be started or published.
+             * boundHere says whether this call established the binding before the failure, which is what the
+             * rollback below and a later reading of the log need to tell the two refusals apart. */
+            status = WddmOtgBindStoppedChecked(Device, 1u, Args->TargetId, Args->SourceId, &boundHere);
+            if (NT_SUCCESS(status)) {
+                status = WddmOtgSetRunningChecked(Device, 1u, TRUE, NULL);
+            }
         }
     }
     if (NT_SUCCESS(status)) {
         status = PhoenixDcn314VsyncReconcile(Device);
     }
     if (!NT_SUCCESS(status)) {
-        GuardLog("phx-ext: pipe1 publication failed st=0x%08X - rolling back", (ULONG)status);
+        GuardLog("phx-ext: pipe1 publication failed st=0x%08X bound-here %u - rolling back",
+                 (ULONG)status, (ULONG)(boundHere ? 1u : 0u));
         (void)PhxDualKmdTeardownLocked(Device, Kmd, Dcn, FALSE, FALSE);
         return status;
     }
@@ -1494,6 +1537,15 @@ PhxDualKmdCommitLocked(_Inout_ BC250_DEVICE *Device,
     if (rc != PHX_DUAL_OK) {
         GuardLog("phx-ext: pipe1 bring-up refused rc=%d step=%u err=%u dchub=%u kHz (pipe0 untouched)",
                  rc, Dcn->ExtPipe.FailedStep, Dcn->ExtPipe.LastError, Req->DchubRefclk.Khz);
+        if (rc == PHX_DUAL_ERR_PANEL_INCOMPAT) {
+            const PHX_DUAL_COMPAT_DIAG *cd = &Dcn->ExtPipe.CompatDiag;
+            GuardLog("phx-ext: pipe0 incompat check=%.24s live=0x%X req=0x%X vstart=%u/%u",
+                     PhxDualCompatReasonName(cd->Reason), cd->LiveVal, cd->ReqVal,
+                     cd->VstartupLive, cd->VstartupReq);
+            GuardLog("phx-ext: pipe0 snap dto=0x%X/0x%X dpp=%u/%u wm=%u:0x%X/0x%X",
+                     cd->DtoCtrl, cd->Dto0Param, cd->BaseDppclkKhz, cd->Pipe0DppclkKhz,
+                     cd->WmSel, cd->UrgWm, cd->DramWm);
+        }
         if (recommitInPlace) {
             (void)PhxDualKmdTeardownLocked(Device, Kmd, Dcn, FALSE, FALSE);
         }
@@ -2119,6 +2171,44 @@ PhoenixDcn314SetSourceVisibilityForSource(_Inout_ BC250_DEVICE *Device,
 
 /* ---- Race-Free KSPIN_LOCK + KEVENT HPD1..4 Worker & M2 IRQ Gate ----------- */
 
+/* Sets the interrupt enables of one port. Returns the bit of the port when its cached state needs a refresh. */
+static ULONG
+PhxDualKmdConfigurePortHpdIrq(_In_ PHX_DUAL_KMD_CTX *IoCtx, uint32_t HpdEngine, BOOLEAN Enable)
+{
+    ULONG ctlReg, stReg;
+    uint32_t ctlVal = 0u, stVal = 0u;
+    ULONG refresh = 0u;
+
+    stReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_STATUS + HpdEngine * BC250_PHX_DCN314_HPD_STRIDE;
+    ctlReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_CONTROL + HpdEngine * BC250_PHX_DCN314_HPD_STRIDE;
+    if (PhxDualKmdReadSeg2(IoCtx, ctlReg, &ctlVal) != 0 || ctlVal == 0xFFFFFFFFu) {
+        return 0u;
+    }
+    if (Enable) {
+        const BOOLEAN cached = (IoCtx->Dcn->ExtPipe.State == PHX_EXT_STATE_ACTIVE ||
+                                IoCtx->Dcn->ExtPipe.State == PHX_EXT_STATE_CONNECTED) &&
+                               IoCtx->Dcn->ExtPipe.Port.HpdEngine == HpdEngine;
+        BOOLEAN sense;
+        if (PhxDualKmdReadSeg2(IoCtx, stReg, &stVal) != 0 || stVal == 0xFFFFFFFFu) return 0u;
+        sense = (stVal & BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK) != 0u;
+        // Enabling clears the latched edge. Reconcile missed edges at PASSIVE_LEVEL.
+        if (sense != cached || (stVal & BC250_PHX_DCN314_HPD_INT_STATUS_MASK) != 0u) {
+            refresh = 1ul << HpdEngine;
+        }
+        if (sense) {
+            ctlVal &= ~BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
+        } else {
+            ctlVal |= BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
+        }
+        ctlVal |= BC250_PHX_DCN314_HPD_INT_EN_MASK | BC250_PHX_DCN314_HPD_RX_INT_EN_MASK |
+                  BC250_PHX_DCN314_HPD_INT_ACK_MASK | BC250_PHX_DCN314_HPD_RX_INT_ACK_MASK;
+    } else {
+        ctlVal &= ~(BC250_PHX_DCN314_HPD_INT_EN_MASK | BC250_PHX_DCN314_HPD_RX_INT_EN_MASK);
+    }
+    (void)PhxDualKmdWriteSeg2(IoCtx, ctlReg, ctlVal);
+    return refresh;
+}
+
 static ULONG
 PhxDualKmdConfigureExternalHpdIrq(_In_ BC250_DEVICE *Device,
                                   _In_ PHOENIX_KMD_STATE *Kmd,
@@ -2143,39 +2233,11 @@ PhxDualKmdConfigureExternalHpdIrq(_In_ BC250_DEVICE *Device,
     ioCtx.Dcn = Dcn;
     for (i = 1u; i < Kmd->DisplayPorts.Count && i < PHX_DDC_ENGINES; i++) {
         PHX_PORT_ROUTE route;
-        ULONG ctlReg, stReg;
-        uint32_t ctlVal = 0u, stVal = 0u;
         if (!Phx314ResolvePins(&Kmd->DisplayPorts.Items[i], &route) ||
             route.HpdEngine == 0u || route.HpdEngine >= PHX_DDC_ENGINES) {
             continue;
         }
-        stReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_STATUS + route.HpdEngine * BC250_PHX_DCN314_HPD_STRIDE;
-        ctlReg = BC250_PHX_DCN314_HPD0_DC_HPD_INT_CONTROL + route.HpdEngine * BC250_PHX_DCN314_HPD_STRIDE;
-        if (PhxDualKmdReadSeg2((void *)&ioCtx, ctlReg, &ctlVal) != 0 || ctlVal == 0xFFFFFFFFu) {
-            continue;
-        }
-        if (Enable) {
-            const BOOLEAN cached = (Dcn->ExtPipe.State == PHX_EXT_STATE_ACTIVE ||
-                                    Dcn->ExtPipe.State == PHX_EXT_STATE_CONNECTED) &&
-                                   Dcn->ExtPipe.Port.HpdEngine == route.HpdEngine;
-            BOOLEAN sense;
-            if (PhxDualKmdReadSeg2((void *)&ioCtx, stReg, &stVal) != 0 || stVal == 0xFFFFFFFFu) continue;
-            sense = (stVal & BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK) != 0u;
-            // Enabling clears the latched edge. Reconcile missed edges at PASSIVE_LEVEL.
-            if (sense != cached || (stVal & BC250_PHX_DCN314_HPD_INT_STATUS_MASK) != 0u) {
-                refresh |= 1ul << route.HpdEngine;
-            }
-            if (sense) {
-                ctlVal &= ~BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
-            } else {
-                ctlVal |= BC250_PHX_DCN314_HPD_INT_POLARITY_MASK;
-            }
-            ctlVal |= BC250_PHX_DCN314_HPD_INT_EN_MASK | BC250_PHX_DCN314_HPD_RX_INT_EN_MASK |
-                      BC250_PHX_DCN314_HPD_INT_ACK_MASK | BC250_PHX_DCN314_HPD_RX_INT_ACK_MASK;
-        } else {
-            ctlVal &= ~(BC250_PHX_DCN314_HPD_INT_EN_MASK | BC250_PHX_DCN314_HPD_RX_INT_EN_MASK);
-        }
-        (void)PhxDualKmdWriteSeg2((void *)&ioCtx, ctlReg, ctlVal);
+        refresh |= PhxDualKmdConfigurePortHpdIrq(&ioCtx, route.HpdEngine, Enable);
     }
     Dcn->HpdIrqEnabled = Enable;
     return refresh;
@@ -2710,4 +2772,4 @@ PhoenixDcn314QueueHpdWork(_Inout_ BC250_DEVICE *Device,
     }
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

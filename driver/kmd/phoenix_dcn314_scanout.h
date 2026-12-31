@@ -500,22 +500,17 @@ Bc250PhxDcn314DecodePipe(const BC250_PHX_DCN314_PIPE_REGS *Regs,
             unknownTrans = 1u;
         } else {
             vramEnd = VramMcBase + VramSize;
-            if (vmid != 0u || width == 0u || height == 0u || surfaceBytes == 0ULL) {
-                unknownTrans = 1u;
-            } else if (flipPending != 0u) {
-                unknownTrans = 1u;
-            } else if (primaryAddr == 0ULL && inuseAddr == 0ULL) {
-                unknownTrans = 1u;
-            } else if (primaryAddr < VramMcBase || primaryAddr >= vramEnd ||
-                       surfaceBytes > (vramEnd - primaryAddr)) {
-                unknownTrans = 1u;
-            } else if (inuseAddr != 0ULL &&
-                       (inuseAddr < VramMcBase || inuseAddr >= vramEnd ||
-                        surfaceBytes > (vramEnd - inuseAddr))) {
-                unknownTrans = 1u;
-            } else if (dccEnabled != 0u &&
-                       (metaBytes == 0ULL || metaAddr < VramMcBase || metaAddr >= vramEnd ||
-                        metaBytes > (vramEnd - metaAddr))) {
+            if (vmid != 0u || width == 0u || height == 0u || surfaceBytes == 0ULL ||
+                flipPending != 0u ||
+                (primaryAddr == 0ULL && inuseAddr == 0ULL) ||
+                primaryAddr < VramMcBase || primaryAddr >= vramEnd ||
+                surfaceBytes > (vramEnd - primaryAddr) ||
+                (inuseAddr != 0ULL &&
+                 (inuseAddr < VramMcBase || inuseAddr >= vramEnd ||
+                  surfaceBytes > (vramEnd - inuseAddr))) ||
+                (dccEnabled != 0u &&
+                 (metaBytes == 0ULL || metaAddr < VramMcBase || metaAddr >= vramEnd ||
+                  metaBytes > (vramEnd - metaAddr)))) {
                 unknownTrans = 1u;
             }
         }

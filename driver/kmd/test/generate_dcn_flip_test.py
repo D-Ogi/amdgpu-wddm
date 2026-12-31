@@ -28,7 +28,9 @@ for name in ['BOOLEAN DcnPlaneFormatsOpen(', 'void DcnPipeConnectorPlan(']:
 # BD-195: the runtime bridge pitch and the link writers' adoption of the reserved buffer (invariant I3).
 for name in ['static NTSTATUS DcnReadScanoutPhysical(', 'static BOOLEAN DcnWriterBridgeCurrent(',
              'static ULONG DcnRuntimeBridgePitch(', 'void DcnLinkSurfaceAdopt(',
-             'NTSTATUS DcnWriterBridge(', 'NTSTATUS DcnWriterBridgeRetire(']:
+             'static BOOLEAN DcnWriterBridgeFirmwareCurrent(',
+             'NTSTATUS DcnWriterBridge(', 'static BOOLEAN DcnStoppedPlaneIdle(',
+             'NTSTATUS DcnWriterBridgeRetire(']:
     start = s.index(name)
     body += s[start:s.index('\n}\n', start)+3]
 start = s.index('#define DCN_WITNESS_EVENTS ')

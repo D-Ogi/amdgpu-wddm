@@ -42,8 +42,8 @@ $incSysClang = @("/imsvc$($msvc.FullName)\include", "/imsvc$sdk\ucrt", "/imsvc$s
 $env:INCLUDE = ''; $env:LIB = ''
 
 $variants = @(
-    @{ Name = 'release'; Defines = @() },
-    @{ Name = 'lab-phoenix'; Defines = @('/DAMDGPU_WDDM_LAB_FLAVOUR=1', '/DAMDGPU_WDDM_PHOENIX_KMD=1') }
+    @{ Name = 'release'; Defines = @('/DAMDGPU_WDDM_PHOENIX_KMD=1') },
+    @{ Name = 'lab'; Defines = @('/DAMDGPU_WDDM_LAB_FLAVOUR=1', '/DAMDGPU_WDDM_PHOENIX_KMD=1') }
 )
 
 foreach ($v in $variants) {

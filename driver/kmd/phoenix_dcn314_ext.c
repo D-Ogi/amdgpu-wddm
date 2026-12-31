@@ -5,7 +5,7 @@
 #include "bc250kmd.h"
 #include "phoenix_kmd.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #include "phoenix_dcn314_ext.h"
 
@@ -87,4 +87,4 @@ void PhoenixDcn314ObserveExternalPorts(_In_ const PHOENIX_KMD_STATE *Kmd, _Inout
     PhxExtLogSnapshotSummary(snap);
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */
