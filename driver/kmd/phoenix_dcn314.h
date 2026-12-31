@@ -256,6 +256,7 @@ NTSTATUS PhoenixDcn314RevalidateExternalForPanelRefresh(_Inout_ BC250_DEVICE *De
 NTSTATUS PhoenixDcn314TeardownExternalPath(_Inout_ BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314DrainPipe1ForDestroy(_Inout_ BC250_DEVICE *Device,
                                            _Out_opt_ BOOLEAN *DrainArmed);
+void PhoenixDcn314WaitPipe1Transition(_In_opt_ BC250_DEVICE *Device);
 void PhoenixDcn314EndPipe1DrainLocked(_Inout_ BC250_DEVICE *Device);
 void PhoenixDcn314AbortPipe1Drain(_Inout_ BC250_DEVICE *Device);
 BOOLEAN PhoenixDcn314Pipe1CanAcceptFlip(_In_ const BC250_DEVICE *Device,

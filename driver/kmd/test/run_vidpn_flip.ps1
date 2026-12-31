@@ -88,7 +88,8 @@ param(
                  'destroy-clears-live-record', 'destroy-ends-a-debt-without-a-report',
                  'detach-keeps-pending-record', 'promote-ignores-pending-address',
                  'writer-end-skips-promote', 'restore-promote-needs-success',
-                 'pending-destroy-keeps-desired-owed',
+                 'pending-destroy-keeps-desired-owed', 'writer-end-failure-skips-promote',
+                 'destroy-keeps-repeated-pending', 'destroy-drops-newer-pending', 'destroy-without-transition-barrier',
                  'destroy-skip-section-failure',
                  'tdr-skip-otg-invalidate',
                  'tdr-skip-epoch-advance',
@@ -163,10 +164,10 @@ $mutations = [ordered]@{
     'owed-not-reported' = @{ find = "            source->DesiredOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported);"
         with = "            source->DesiredOwed = FALSE;`n            InterlockedIncrement(&wddm->OwedReported); source->DesiredOwed = TRUE;"
         why = 'the report that carries Desired does not complete the owed success' }
-    # The pending destroy copies this same move, so the anchor carries End's own counter to stay unique.
+    # The pending destroy makes the same move, so the anchor carries End's own counter.
     'end-drops-owed' = @{
-        find = "            InterlockedIncrement(&wddm->OwedInvalidated);`n            if (source->DesiredOwed) {`n                source->RetireOwed = TRUE;"
-        with = "            InterlockedIncrement(&wddm->OwedInvalidated);`n            if (source->DesiredOwed) {"
+        find = "            InterlockedIncrement(&wddm->OwedInvalidated);`n            WddmFlipDebtRetireLocked(source);"
+        with = "            InterlockedIncrement(&wddm->OwedInvalidated);`n            source->DesiredOwed = FALSE;"
         why = 'End drops the owed flip that it could not program, and no report ever carries it (BD-407)' }
     'unshown-blank-ignored' = @{ find = '             (DcnPlaneBlankedForOtg(Device, OtgIndex) == 1 || Source->PrimaryNeedsRestore))'
         with = '             (DcnPlaneBlankedForOtg(Device, OtgIndex) == 2 || Source->PrimaryNeedsRestore))'
@@ -462,19 +463,19 @@ $mutations = [ordered]@{
         with = "    WddmPendingScanoutTake(source, (ULONGLONG)WddmFlipScanoutSerial(Flip, Surface),`n                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);`n    InterlockedExchange64(&source->ScanoutObject,`n                          (LONG64)(Surface->Scanout ? Surface->Scanout->Serial : 0ull));`n    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);"
         why = 'a flip deferred by a stopped route takes the record of the surface the plane is still reading' }
     'destroy-clears-live-record' = @{
-        find = "            WddmPendingScanoutDrop(source);`n            InterlockedExchange64(&source->PrimaryAddress.QuadPart, 0);`n            source->PrimaryNeedsRestore = TRUE;"
-        with = "            WddmPrimaryInvalidate(source);"
+        find = "        if ((ULONGLONG)source->PendingScanoutObject == d->Serial) {`n            WddmPrimaryDropLocked(source);"
+        with = "        if ((ULONGLONG)source->PendingScanoutObject == d->Serial) {`n            WddmPrimaryInvalidate(source);"
         why = 'destroying the pending surface also clears the record of the surface the plane still reads' }
     'destroy-ends-a-debt-without-a-report' = @{
-        find = "            if (source->DesiredOwed) {`n                source->RetireOwed = TRUE;`n                source->RetireAddress = source->PrimaryAddress;`n            }`n            source->DesiredOwed = FALSE;`n            // Drop: the address of the dying surface"
-        with = "            source->DesiredOwed = FALSE;`n            // Drop: the address of the dying surface"
+        find = "    if (Source->DesiredOwed) {`n        Source->RetireOwed = TRUE;`n        Source->RetireAddress = Source->PrimaryAddress;`n    }`n    Source->DesiredOwed = FALSE;"
+        with = "    Source->DesiredOwed = FALSE;"
         why = 'the pending destroy cancels an owed flip, so no report ever carries that present (BD-407)' }
     'detach-keeps-pending-record' = @{
         find = "        // Drop: the address this block clears is the one a pending restore would have programmed.`n        WddmPendingScanoutDrop(src);`n"
         with = ''
         why = 'the detach leaves a pending record whose restore it just killed' }
     'writer-end-skips-promote' = @{
-        find = "            WddmPendingScanoutPromote(source, (ULONGLONG)source->PrimaryAddress.QuadPart);`n"
+        find = "        if (wrote) WddmPendingScanoutPromote(source, (ULONGLONG)source->PrimaryAddress.QuadPart);`n"
         with = ''
         why = "a writer's End programs the deferred surface and leaves its record pending, so the destroy of that surface frees it unparked" }
     'restore-promote-needs-success' = @{
@@ -482,9 +483,25 @@ $mutations = [ordered]@{
         with = "            if (wrote && NT_SUCCESS(req->ProgramStatus))`n                WddmPendingScanoutPromote(src, (ULONGLONG)src->PrimaryAddress.QuadPart);"
         why = 'a restore that wrote the plane and then failed leaves the record of that surface pending' }
     'pending-destroy-keeps-desired-owed' = @{
-        find = "            source->DesiredOwed = FALSE;`n            // Drop: the address of the dying surface must not stay armed for the restore either."
-        with = "            // Drop: the address of the dying surface must not stay armed for the restore either."
+        find = "    WddmFlipDebtRetireLocked(Source);`n    // Drop: the address that a pending restore would have programmed goes away here."
+        with = "    // Drop: the address that a pending restore would have programmed goes away here."
         why = 'the pending destroy leaves the debt on DesiredOwed, whose report then carries the zeroed address' }
+    'writer-end-failure-skips-promote' = @{
+        find = "        if (wrote) WddmPendingScanoutPromote(source, (ULONGLONG)source->PrimaryAddress.QuadPart);`n"
+        with = "        if (wrote && NT_SUCCESS(status))`n            WddmPendingScanoutPromote(source, (ULONGLONG)source->PrimaryAddress.QuadPart);`n"
+        why = "a writer's End that wrote and then failed leaves the surface on the plane recorded as never received" }
+    'destroy-keeps-repeated-pending' = @{
+        find = "        if (pending == 0ull || pending == d->Serial) {"
+        with = "        if (pending == 0ull) {"
+        why = 'the destroy of a surface in both records leaves its address armed for the restore' }
+    'destroy-drops-newer-pending' = @{
+        find = "        if (pending == 0ull || pending == d->Serial) {"
+        with = "        if (((void)pending, 1)) {"
+        why = 'the destroy of the surface on the plane also cancels the newer flip that waits for the restore' }
+    'destroy-without-transition-barrier' = @{
+        find = "            PhoenixDcn314WaitPipe1Transition(Device);`n            return;"
+        with = "            if (FALSE) { PhoenixDcn314WaitPipe1Transition(Device); }`n            return;"
+        why = 'a destroy frees a surface that a teardown of Pipe 1 has not stopped fetching' }
     'promote-ignores-pending-address' = @{
         find = "    if (pending != 0 && Address != 0ULL && Source->PendingScanoutAddress == Address)"
         with = "    if (pending != 0 && Address != 0xFFFFFFFFFFFFFFFFULL)"

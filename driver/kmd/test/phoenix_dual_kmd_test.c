@@ -4031,6 +4031,23 @@ static void test_rejected_otg_binding(void)
           Bc250OtgIsBound(&g_dev.Otg[0]) && g_dev.Otg[0].SourceId == 1u && !g_dev.SourceVisible &&
           g_test.otg_set_running_calls == 0u, "PANEL_BIND_LATE_FAILURE_MOVES_VISIBILITY");
 
+    /* The barrier of a destroy waits for the lock of the external pipe and changes nothing. Without an initialized
+     * Phoenix display there is no lock to wait for. */
+    fixture_init();
+    {
+        const uint32_t before = g_test.ext_lock_acquires;
+        PhoenixDcn314WaitPipe1Transition(&g_dev);
+        CHECK(g_test.ext_lock_acquires == before + 1u && g_test.ext_lock_depth == 0u, "TRANSITION_WAIT_TAKES_LOCK");
+        g_dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+        PhoenixDcn314WaitPipe1Transition(&g_dev);
+        g_dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        g_kmd.Dcn314.Initialized = FALSE;
+        PhoenixDcn314WaitPipe1Transition(&g_dev);
+        g_kmd.Dcn314.Initialized = TRUE;
+        PhoenixDcn314WaitPipe1Transition(NULL);
+        CHECK(g_test.ext_lock_acquires == before + 1u, "TRANSITION_WAIT_ONLY_WITH_A_LOCK");
+    }
+
     fixture_init();
     CHECK(PhxDualKmdProbeExternalPort(&g_dev, &g_kmd, &g_kmd.Dcn314, 2u) &&
           PhoenixDcn314QueryExternalMode(&g_dev, 0u, &sig, &w, &h), "PIPE1_BIND_SETUP");

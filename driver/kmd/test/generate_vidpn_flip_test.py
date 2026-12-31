@@ -50,6 +50,7 @@ body='\n'.join([
     function('static void WddmOtgInvalidateAll('),
     between('// ---- BD-170 r6: the flip state machine','// ---- interrupts'),
     *(function(x) for x in (
+        'static void WddmDestroyWaitScanoutTransition(',
         'static NTSTATUS Bc250WddmDestroyAllocation(',
         'static NTSTATUS WddmControlInterruptCommon(',
         'static NTSTATUS Bc250WddmControlInterrupt(',

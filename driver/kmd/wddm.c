@@ -8744,6 +8744,27 @@ static NTSTATUS Bc250WddmCreateAllocation(_In_ const HANDLE hAdapter, _Inout_ DX
 }
 
 static NTSTATUS WddmDestroyRestore(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, ULONGLONG Serial);
+
+// A teardown of Pipe 1 stops the route and clears its records first, and stops the hardware after that. In between, no
+// record names a surface that the pipe still fetches. The records therefore cannot say that the free is safe: storage
+// that a plane can read waits until the transition ends.
+static void WddmDestroyWaitScanoutTransition(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_DESTROYALLOCATION* Args)
+{
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    UINT i;
+    for (i = 0; i < Args->NumAllocations; i++) {
+        const BC250_WDDM_OBJECT* object = WddmObject(Args->pAllocationList[i], BC250_WDDM_MAGIC_ALLOCATION);
+        if (object != NULL && object->Scannable) {
+            PhoenixDcn314WaitPipe1Transition(Device);
+            return;
+        }
+    }
+#else
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Args);
+#endif
+}
+
 static DXGKDDI_DESTROYALLOCATION Bc250WddmDestroyAllocation;
 static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
                                            _In_ const DXGKARG_DESTROYALLOCATION* pDestroyAllocation)
@@ -8764,6 +8785,7 @@ static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
             if (!NT_SUCCESS(retired)) return retired;
         }
     }
+    WddmDestroyWaitScanoutTransition(device, pDestroyAllocation);
     for (i = 0; i < pDestroyAllocation->NumAllocations; i++) {
         BC250_WDDM_OBJECT* object = WddmObject(pDestroyAllocation->pAllocationList[i], BC250_WDDM_MAGIC_ALLOCATION);
         if (object != NULL)
@@ -14522,6 +14544,30 @@ static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
     Bc250Mpo3Invalidate(&Source->Mpo3);
 }
 
+// The plane never shows the flip that PrimaryAddress names, but the OS still waits for its report (BD-407). The debt
+// moves to RetireOwed with the address of its present, which the software vblank reports. Only the D3 flush ends a debt
+// without a report (docs/design/vidpn-flip.md section 7.2).
+static void WddmFlipDebtRetireLocked(_Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    if (Source->DesiredOwed) {
+        Source->RetireOwed = TRUE;
+        Source->RetireAddress = Source->PrimaryAddress;
+    }
+    Source->DesiredOwed = FALSE;
+}
+
+// The surface that PrimaryAddress names is gone for this source, and no route fetches it: no restore may program it.
+// An owed flip keeps its report. StoppedRouteEpoch and a pending PresentId stay, because the report of a
+// stopped route needs them. The record of the surface that the plane reads is not touched.
+static void WddmPrimaryDropLocked(_Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    WddmFlipDebtRetireLocked(Source);
+    // Drop: the address that a pending restore would have programmed goes away here.
+    WddmPendingScanoutDrop(Source);
+    InterlockedExchange64(&Source->PrimaryAddress.QuadPart, 0);
+    Source->PrimaryNeedsRestore = TRUE;
+}
+
 static BOOLEAN WddmOtgHasStoppedBoundLocked(_In_ const BC250_DEVICE* Device, ULONG SourceId)
 {
     return (Bc250OtgRunningCloneCount(Device->Otg, SourceId) <
@@ -14576,26 +14622,20 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
             NULL, source->PrimaryPitch, source->PrimaryPlaneFormat, FALSE };
         const NTSTATUS status = DcnFlipSourceAddressForSource(device, srcId, &flipReq, NULL, &wrote);
         result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, 0u, 0u);
+        // Promote: a write gave the plane source->PrimaryAddress, which is the pending record's address when a stopped
+        // route deferred that flip. Without it the plane reads a surface whose only record is the pending one, and the
+        // destroy of that surface then frees it as one the plane never received. The write decides and not the status:
+        // after a failure the plane can have the surface too.
+        if (wrote) WddmPendingScanoutPromote(source, (ULONGLONG)source->PrimaryAddress.QuadPart);
         if (result == BC250_FLIP_RESULT_SUCCESS) {
             programmed = TRUE;
-            // Promote: this End programmed the plane with source->PrimaryAddress, which is the pending record's
-            // address when a stopped route deferred that flip. Without it the plane reads a surface whose only
-            // record is the pending one, and the destroy of that surface then frees it as one the plane never
-            // received.
-            WddmPendingScanoutPromote(source, (ULONGLONG)source->PrimaryAddress.QuadPart);
             if (WddmDisplayReadyPictureAllowed(device)) source->PrimaryNeedsRestore = FALSE;
             WddmOtgPreserveRestoreIfStoppedLocked(device, srcId, source);
             InterlockedExchange(&source->PrimaryProgrammedSequence, (LONG)(w->Generation + 2u));
             InterlockedIncrement(&wddm->EndPrograms);
         } else if (result == BC250_FLIP_RESULT_REFUSED) {
-            // BD-407: nothing was written, so the plane cannot show the owed flip. The OS still waits for its
-            // report: the debt moves to RetireOwed, and the next vblank reports the address in software.
             InterlockedIncrement(&wddm->OwedInvalidated);
-            if (source->DesiredOwed) {
-                source->RetireOwed = TRUE;
-                source->RetireAddress = source->PrimaryAddress;
-            }
-            source->DesiredOwed = FALSE;
+            WddmFlipDebtRetireLocked(source);
             source->PreviousPrimaryAddress.QuadPart = 0;
             source->PrimaryNeedsRestore = TRUE;
             w->Status = status;
@@ -15484,19 +15524,7 @@ static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
         // The plane's own record is NOT touched here. It names the surface the plane is still reading, and this
         // branch claims no writer, so nothing parks the plane: clearing it would free that surface unseen.
         if ((ULONGLONG)source->PendingScanoutObject == d->Serial) {
-            // An owed flip was never written, and its address goes away with this surface. The debt therefore
-            // moves to RetireOwed with the address of the present it belongs to, which the software vblank
-            // reports: a destroy is not the D3 flush, and only that flush ends a debt without a report. Leaving
-            // DesiredOwed instead would report PrimaryAddress, which this branch is about to zero.
-            if (source->DesiredOwed) {
-                source->RetireOwed = TRUE;
-                source->RetireAddress = source->PrimaryAddress;
-            }
-            source->DesiredOwed = FALSE;
-            // Drop: the address of the dying surface must not stay armed for the restore either.
-            WddmPendingScanoutDrop(source);
-            InterlockedExchange64(&source->PrimaryAddress.QuadPart, 0);
-            source->PrimaryNeedsRestore = TRUE;
+            WddmPrimaryDropLocked(source);
             d->Taken = TRUE;
         }
         return TRUE;
@@ -15505,16 +15533,18 @@ static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
     // OTG latches nothing, and waiting for that latch ends in a bridge timeout instead of a free. Nothing needs
     // to be written either, because the restore programs the plane before it starts the route again.
     if (d->Device != NULL && Bc250OtgRunningCloneCount(d->Device->Otg, d->SourceId) == 0u) {
-        if ((ULONGLONG)source->PendingScanoutObject != 0ull) {
-            // A later flip is already waiting for the restore. Its address and record stay; only the record of
-            // the surface being freed goes, and the restore programs the newer one.
-            InterlockedExchange64(&source->ScanoutObject, 0);
-            source->PrimaryNeedsRestore = TRUE;
-        } else {
-            WddmPrimaryInvalidate(source);
+        const ULONGLONG pending = (ULONGLONG)source->PendingScanoutObject;
+        InterlockedExchange64(&source->ScanoutObject, 0);
+        source->PrimaryNeedsRestore = TRUE;
+        // A later flip of another surface can wait for the restore. Its address and record stay, and the restore
+        // programs it. A repeat on the stopped route names this same surface in both records, and then both go.
+        if (pending == 0ull || pending == d->Serial) {
+            WddmPrimaryDropLocked(source);
+            source->PreviousPrimaryAddress.QuadPart = 0;
+            source->PrimaryPitch = 0;
+            source->PrimaryPlaneFormat = 0;
+            if (source->Mpo3.PendingValid == 0u) Bc250Mpo3Invalidate(&source->Mpo3);
         }
-        // An owed flip stays owed: a destroy is not the D3 flush, and only that flush ends a debt without a
-        // report (docs/design/vidpn-flip.md section 7.2). The existing report paths retire it.
         d->Taken = TRUE;
         return TRUE;
     }
