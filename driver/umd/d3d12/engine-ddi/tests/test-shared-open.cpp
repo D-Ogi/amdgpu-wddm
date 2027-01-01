@@ -53,19 +53,7 @@ bool records(const Surface& s, BC250_WDDM_ALLOCATION_PRIVATE& allocation, BC250_
     return Bc250SharedSurfaceEncode(&shared, &allocation, &resource) == BC250_SHARED_SURFACE_OK;
 }
 
-struct Opened {
-    void* heap = nullptr;
-    void* resource = nullptr;
-    int rt = 0;
-    D3D12DDI_HHEAP hheap() const { return D3D12DDI_HHEAP{heap}; }
-    D3D12DDI_HRESOURCE hres() const { return D3D12DDI_HRESOURCE{resource}; }
-    Buffer as_buffer() const {                  // for transition(), which names a resource handle
-        Buffer b;
-        b.heap = heap;
-        b.resource = resource;
-        return b;
-    }
-};
+using Opened = Buffer;
 
 // The open of one allocation with the two private-data blobs the runtime hands over, whatever their wire form.
 HRESULT open_blobs(Env& env, Device& device, D3DKMT_HANDLE handle, const void* allocation, UINT allocation_bytes,
@@ -152,6 +140,25 @@ void gdi_surface_open(Env& env);
 
 } // namespace
 
+static BC250_GDI_PRIVATE gdi_texture(UINT width, UINT height, UINT pitch, UINT64 bytes) {
+    BC250_GDI_PRIVATE gdi{};
+    gdi.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC;
+    gdi.Surface.Version = 1;
+    gdi.Surface.Width = width;
+    gdi.Surface.Height = height;
+    gdi.Surface.Pitch = pitch;
+    gdi.Surface.Format = 21;                    // A8R8G8B8 redirection surface
+    gdi.Surface.Size = bytes;
+    gdi.Magic = BC250_GDI_PRIVATE_MAGIC;
+    gdi.Type = BC250_SHARED_GDI_TEXTURE;
+    return gdi;
+}
+
+HRESULT open_window_destination(Env& env, Device& device, D3DKMT_HANDLE handle, Buffer& out) {
+    const auto gdi = gdi_texture(384, 261, 1536, 405504);
+    return open_blobs(env, device, handle, &gdi, sizeof(gdi), nullptr, 0, out);
+}
+
 void test_shared_open(Env& env) {
     StubMemory m;
     check(load_stub(env, m), "shared open: GetVulkanHandles and the stub shell's Vulkan entry points");
@@ -234,7 +241,7 @@ void test_shared_open(Env& env) {
                    static_cast<unsigned long>(target_named));
             // Nothing is placed beside it, as on any linear surface.
             Buffer beside;
-            const Buffer base = opened.as_buffer();
+            const Buffer& base = opened;
             const HRESULT placed = create_placed_buffer(env, device, base, 0, 4096, beside);
             checkf(placed == E_OUTOFMEMORY,
                    "shared open: a buffer placed on the opened surface's memory is refused (hr %08lx)",
@@ -692,16 +699,7 @@ void gdi_surface_open(Env& env) {
 
     // The kernel driver's blob of the same surface: Width 624, Height 441, Pitch 2560 (the width rounded up to 64
     // pixels, DcnPrimaryPitch), D3DDDIFMT_A8R8G8B8 (21), Size 2560 * 444 = 1136640, GDI1 Type 1, Flags 0.
-    BC250_GDI_PRIVATE gdi{};
-    gdi.Surface.Magic = BC250_WDDM_ALLOCATION_PRIVATE_MAGIC;
-    gdi.Surface.Version = 1;
-    gdi.Surface.Width = 624;
-    gdi.Surface.Height = 441;
-    gdi.Surface.Pitch = 2560;
-    gdi.Surface.Format = 21;
-    gdi.Surface.Size = 1136640;
-    gdi.Magic = BC250_GDI_PRIVATE_MAGIC;
-    gdi.Type = BC250_SHARED_GDI_TEXTURE;
+    const auto gdi = gdi_texture(624, 441, 2560, 1136640);
     static_assert(sizeof(gdi) == 48, "the measured blob is 48 bytes");
     // The empty resource record in both forms: the lab's runtime gave a pointer with 0 bytes (the open declined at
     // "record length", not at "record arguments"), and nothing in the DDI says that a runtime cannot give none.
@@ -953,7 +951,7 @@ void engine_layout_open(Env& env) {
                static_cast<unsigned long long>(m.last_adopt_alignment), m.last_adopt_type_bits);
     }
     if (hr == S_OK) {
-        const Buffer base = opened.as_buffer();
+        const Buffer& base = opened;
         Buffer beside;
         const HRESULT placed = create_placed_buffer(env, device, base, 0, 4096, beside);
         checkf(placed == E_OUTOFMEMORY, "engine layout open: a buffer placed on the opened buffer is refused (hr %08lx)",
@@ -1132,7 +1130,7 @@ void engine_layout_open(Env& env) {
                static_cast<unsigned long long>(m.last_adopt_alignment), m.last_adopt_type_bits);
         if (hr == S_OK) {
             Buffer beside;
-            const HRESULT placed = create_placed_buffer(env, device, o.as_buffer(), 0, 4096, beside);
+            const HRESULT placed = create_placed_buffer(env, device, o, 0, 4096, beside);
             checkf(placed == E_OUTOFMEMORY, "%s: a buffer placed on the opened texture's heap is refused (hr %08lx)",
                    what, static_cast<unsigned long>(placed));
             if (SUCCEEDED(placed)) destroy_buffer(env, device, beside);
