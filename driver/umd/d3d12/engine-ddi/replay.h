@@ -43,8 +43,8 @@
 // Fields, writer -> readers:
 //   DeviceContext::replay: set_replay_policy, before the device is used on another thread and at teardown -> every
 //     slot. Replay::rings and count: the thread lookup under Replay::lock (count stored with release) -> drains.
-//   ReplayRing producer fields (write, cached_done, snapshots, tag, owner): the owner thread; a ring passes to
-//     another thread only under Replay::lock, after its owner thread has exited.
+//   ReplayRing producer fields (write, cached_done, last_wake_check, snapshots, tag, owner): the owner thread.
+//     A ring passes to another thread only under Replay::lock, after its owner thread has exited.
 //   Ring bytes in [done, published): immutable, read by the worker. published: the producer (release). done: the
 //     worker (seq_cst, after the entry's engine call returned). sleeping: the worker; wakers clear it by exchange.
 //     next_wake: waiters under the ring's lock, the worker reads it lock-free. base_priority, applied_priority,
@@ -157,6 +157,7 @@ struct ReplayRing {
     // The producer: the owner thread, or under Replay::lock the thread that takes the ring over.
     uint64_t write;                             // the end of the last reserved entry
     uint64_t cached_done;                       // a value of done read earlier: done is at least this
+    uint64_t last_wake_check = 0;               // last full publish check, never proof of free bytes or slots
     HANDLE owner;                               // SYNCHRONIZE handle of the owner thread, signalled once it exits
     DWORD owner_id;
     SnapshotHeap snapshots[4];                  // by D3D12_DESCRIPTOR_HEAP_TYPE; none for samplers
@@ -603,17 +604,13 @@ inline uint8_t* reserve(ReplayRing* r, size_t size) noexcept {
 }
 
 inline void publish(ReplayRing* r, CommandListRecord* l, uint64_t end, size_t size) noexcept {
-    // Fast path: cached_done is producer-owned and monotonically <= done, so after the first entry of a list,
-    // end - cached_done < wake_bytes guarantees end - done < wake_bytes without an expensive locked RMW (seq_cst
-    // store) or cross-core read of done/sleeping. On a list's first entry (replay_tail == 0), wake a sleeping worker
-    // immediately so lightweight command lists (< wake_bytes) overlap worker replay with recording instead of waiting
-    // until CloseCommandList. Once end - cached_done reaches wake_bytes, refresh cached_done once; if the worker has
-    // kept up, stay on the plain release store. Only on a list's first entry or when at least wake_bytes are genuinely
-    // pending beyond done do we emit the full Dekker seq_cst store + sleeping load so a worker going to sleep cannot
-    // miss the burst.
+    // Always check the first entry of a list. A full check either wakes the worker or pairs with its
+    // sleeping.store / published.fetch_add(0) so it cannot sleep again before reaching that end. Only
+    // bytes published since then can form a new sleeping backlog. Count absolute positions, including
+    // wrap padding. Close and drains keep their own wake checks.
     const uint64_t wake_bytes = r->replay->wake_bytes;
     bool check_wake = (l->replay_tail.load(std::memory_order_relaxed) == 0);
-    if (!check_wake && end - r->cached_done >= wake_bytes) {
+    if (!check_wake && end - r->last_wake_check >= wake_bytes && end - r->cached_done >= wake_bytes) {
         r->cached_done = r->done.load(std::memory_order_acquire);
         check_wake = (end - r->cached_done >= wake_bytes);
     }
@@ -631,8 +628,10 @@ inline void publish(ReplayRing* r, CommandListRecord* l, uint64_t end, size_t si
     l->replay_tail.store(r->tag | end, std::memory_order_relaxed);
     r->entries.store(r->entries.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     r->entry_bytes.store(r->entry_bytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
-    if (check_wake && r->sleeping.load(std::memory_order_seq_cst))
-        replay_wake(r);
+    if (check_wake) {
+        if (r->sleeping.load(std::memory_order_seq_cst)) replay_wake(r);
+        r->last_wake_check = end;
+    }
 }
 
 // Direct: the direct entry's encode, which leaves an entry it cannot write to the slot (no fallback drain here; the

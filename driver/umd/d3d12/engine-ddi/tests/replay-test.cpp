@@ -51,6 +51,7 @@
 #include "../../../contract/amdgpu_wddm_surface_format.h"
 #include "../../../contract/bc250_shared_resource_alloc.h"
 #include "../../../contract/bc250_shared_surface.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -2346,6 +2347,79 @@ std::string difference(const std::string& a, const std::string& b) {
 bool starts(const std::string& line, const char* prefix) { return line.rfind(prefix, 0) == 0; }
 unsigned long long ull(uint64_t v) { return static_cast<unsigned long long>(v); }
 
+// No worker: arm sleeping before each publish so every full check is observable through replay_wake.
+// The synthetic entries need no payload. Even when skipping a check, publish both watermarks immediately.
+void test_publish_wakes() {
+    Replay replay{};
+    ReplayRing ring{};
+    replay.wake_bytes = 2048;
+    replay.rings[0] = &ring;
+    ring.replay = &replay;
+    ring.tag = uint64_t{1} << 56;
+    CommandListRecord a{}, b{};
+    bool visible = true;
+    auto publish = [&](CommandListRecord& list, size_t bytes) {
+        ring.sleeping.store(1);
+        ring.write += bytes;
+        replay_detail::publish(&ring, &list, ring.write, bytes);
+        if (ring.published.load() != ring.write || list.replay_tail.load() != (ring.tag | ring.write)) visible = false;
+        return ring.sleeping.load() == 0;
+    };
+
+    bool cadence = true;
+    for (unsigned i = 0; i < 1024; ++i)
+        if (publish(a, 48) != (i % 43 == 0)) cadence = false; // first, then ceil(2048 / 48) entries apart
+    check(cadence && visible && ring.wakes == 24 && ring.published == 49152 && !ring.cached_done && !ring.done,
+          "replay: stalled worker, %llu full checks for 1024 entries, %llu bytes published, none reclaimed",
+          ull(ring.wakes.load()), ull(ring.published.load()));
+
+    const bool first = publish(b, 32);
+    const bool below = publish(a, 2032);
+    const bool exact = publish(a, 16);
+    check(first && !below && exact, "replay: a new list wakes immediately and restarts the ring's byte interval");
+
+    const bool partial = publish(a, 1024);
+    ring.done.store(ring.write);
+    const bool caught_up = publish(a, 1024);
+    const bool pending = publish(a, 1024);
+    check(!partial && !caught_up && pending, "replay: after progress, check again at exactly 2 KiB pending");
+
+    const bool small = publish(a, 32);
+    wake_for(&replay, a.replay_tail.load());
+    check(visible && !small && !ring.sleeping, "replay: Close can still wake for a sub-threshold tail");
+}
+
+// Time each burst separately. A faster producer can leave the worker more to do at Close, so also
+// measure through the drain. Compute the total from each pair before taking the percentile.
+void measure_replay_bursts(Fixture& f) {
+    constexpr UINT warmup = 16, rounds = 512, draws = 1024;
+    std::vector<uint64_t> record(rounds), drain(rounds), total(rounds);
+    ListBox& l = f.list();
+    l.engine.quiet = true;
+    l.engine.ordered = true;
+    for (UINT i = 0; i < warmup + rounds; ++i) {
+        f.reset(l);
+        const uint64_t start = qpc();
+        f.draws(l, i * draws + 1, draws);
+        const uint64_t recorded = qpc();
+        f.close(l);
+        const uint64_t finished = qpc();
+        if (i < warmup) continue;
+        record[i - warmup] = recorded - start;
+        drain[i - warmup] = finished - recorded;
+        total[i - warmup] = finished - start;
+    }
+    check(l.engine.calls == (warmup + rounds) * (draws + 2) && !l.engine.disorder && !l.engine.crossed &&
+              !l.engine.unexpected,
+          "cost: replay bursts delivered every Reset, draw and Close in order");
+    auto p99_us = [](std::vector<uint64_t>& ticks) {
+        std::sort(ticks.begin(), ticks.end());
+        return ns_per(ticks[(ticks.size() * 99 - 1) / 100], 1) / 1000.0;
+    };
+    std::printf("measure  p99 over %u bursts of %u DrawInstanced: record %.1f us, Close + drain %.1f us, "
+                "total %.1f us\n", rounds, draws, p99_us(record), p99_us(drain), p99_us(total));
+}
+
 // Tier 1.2 sources: geometry descriptions of the three types, the triangles and linkages of the two OMM_TRIANGLES
 // geometries, an opacity micromap array with its histogram, and two AABB geometries. prepare(n) fills them with bytes
 // that depend on n and then makes valid what the slots validate; garble() overwrites them once the slot has
@@ -4312,6 +4386,8 @@ int main() {
         CloseHandle(hold);
     }
 
+    test_publish_wakes();
+
     // 8. Cost on the calling thread. The fake list's own cost is in the off figure; with the policy on it runs on
     //    the worker. A 64 MiB ring holds the whole measurement, so the producer never waits for room.
     {
@@ -4370,6 +4446,7 @@ int main() {
         check(!allocations[0] && !allocations[1],
               "cost: no allocation while recording (off %llu, on %llu over %llu calls)", ull(allocations[0]),
               ull(allocations[1]), ull(kCalls));
+        measure_replay_bursts(f);
         check(f.off(), "cost: policy off");
     }
 
@@ -9196,13 +9273,28 @@ int main() {
         const uint64_t wakes_before = r0->wakes.load();
         const uint64_t entries_before = r0->worker_entries.load();
         f.reset(l);
-        f.draws(l, 2, 1); // 1 entry (~48 bytes, far below 8 KiB)
+        const uint64_t draw_start = r0->write;
+        f.draws(l, 2, 1);
         const uint64_t wake_deadline = qpc() + 2 * qpf();
         while (r0->worker_entries.load(std::memory_order_acquire) == entries_before && qpc() < wake_deadline)
             YieldProcessor();
         check(r0->wakes.load() > wakes_before && r0->worker_entries.load() > entries_before,
               "Wave 1 replay: first entry of a list woke sleeping worker before Close (wakes=%llu->%llu entries=%llu->%llu)",
               ull(wakes_before), ull(r0->wakes.load()), ull(entries_before), ull(r0->worker_entries.load()));
+
+        // Let the worker sleep again with the list still open. Send exactly enough whole draws to
+        // cross the threshold on the last one. Neither Close nor a drain may supply this wake.
+        const uint64_t idle_deadline = qpc() + 2 * qpf();
+        while ((r0->done.load() != r0->write || !r0->sleeping.load()) && qpc() < idle_deadline) Sleep(1);
+        const uint64_t draw_bytes = r0->write - draw_start;
+        const uint64_t threshold = f.replay()->wake_bytes;
+        const UINT batch = draw_bytes ? static_cast<UINT>((threshold + draw_bytes - 1) / draw_bytes) : 0;
+        const uint64_t mid_wakes = r0->wakes.load();
+        f.draws(l, 3, batch);
+        const uint64_t mid_deadline = qpc() + 2 * qpf();
+        while (r0->done.load() < r0->write && qpc() < mid_deadline) YieldProcessor();
+        check(batch && r0->wakes.load() > mid_wakes && r0->done.load() == r0->write,
+              "replay: %u more draws woke the idle worker and completed before Close", batch);
         f.close(l);
 
         // 32 lightweight single-threaded frames (~40 draws each, < 6 KiB/frame, the scale of a small game scene) with
@@ -9210,7 +9302,7 @@ int main() {
         const int64_t lifts_before = f.early_lifts();
         const uint64_t asleep_before = f.replay()->asleep_waits.load();
         const uint64_t ecl_qpc_before = f.replay()->drains[static_cast<size_t>(Drain::Ecl)].qpc.load();
-        UINT next_v = 3;
+        UINT next_v = 3 + batch;
         for (int frame = 0; frame < 32; ++frame) {
             f.reset(l);
             f.draws(l, next_v, 40);
