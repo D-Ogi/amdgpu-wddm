@@ -76,7 +76,7 @@ facts:
     date: "2026-09-21"
     date_from: "git"
     claim: "Platform facts for the Windows side"
-    detail: "UEFI 2.6 (AMI), Secure Boot off, BIOS P3.00; 16 x 1 GiB memory chips, split 8 GiB VRAM / 7.85 GiB system; GPU BARs: 0 = 256 MiB (resizable to 1 GiB), 2 = 2 MiB doorbells, 4 = I/O, 5 = 512 KiB MMIO; MSI-X with 3 vectors; PCIe reports 16 GT/s x16; VBIOS `113-AMDRBN-003` is delivered through the ACPI `VFCT` table (no PCI ROM BAR); ACPI tables and VBIOS captured outside the repo (`REDACTED.txt` in the recon directory says where)"
+    detail: "UEFI 2.6 (AMI), Secure Boot off, BIOS P3.00; 16 GiB of GDDR6 on 8 chips of 2 GiB (chip positions and part text of the board file r1.00; the SMBIOS table of the firmware lists 16 devices of 1 GiB instead, `dmidecode.txt`), split 8 GiB VRAM / 7.85 GiB system; GPU BARs: 0 = 256 MiB (resizable to 1 GiB), 2 = 2 MiB doorbells, 4 = I/O, 5 = 512 KiB MMIO; MSI-X with 3 vectors; PCIe reports 16 GT/s x16; VBIOS `113-AMDRBN-003` is delivered through the ACPI `VFCT` table (no PCI ROM BAR); ACPI tables and VBIOS captured outside the repo (`REDACTED.txt` in the recon directory says where)"
   - id: M15
     status: MEASURED
     date: "2026-09-21"
